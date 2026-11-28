@@ -116,13 +116,32 @@ fn fleet_self_test_and_custom_cadence_job_preserve_incomplete_exit_two() {
     std::fs::write(&config, "").unwrap();
     let manifest = dir.path().join("cadence.json");
     std::fs::write(&manifest, r#"{"jobs":[{"program":"Example","team":"DEV","id":"custom-self-check","kind":"fleet_self_test","interval_secs":3600,"command":["fleet","self-test"],"owner_role":"minder"}]}"#).unwrap();
-    for args in [vec!["--json", "fleet", "self-test"], vec!["--json", "cadence", "run", "custom-self-check", "--manifest", manifest.to_str().unwrap()]] {
-        let output = Command::cargo_bin("ix-board").unwrap()
+    for args in [
+        vec!["--json", "fleet", "self-test"],
+        vec![
+            "--json",
+            "cadence",
+            "run",
+            "custom-self-check",
+            "--manifest",
+            manifest.to_str().unwrap(),
+        ],
+    ] {
+        let output = Command::cargo_bin("ix-board")
+            .unwrap()
             .env("IX_BOARD_CONFIG_PATH", &config)
             .env("IX_BOARD_LEDGER_PATH", dir.path().join("ledger.sqlite3"))
             .env("IX_RELAY_URL", "redis://127.0.0.1:1")
             .env_remove("IX_PROMETHEUS_URL")
-            .args(&args).output().unwrap();
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {} {}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

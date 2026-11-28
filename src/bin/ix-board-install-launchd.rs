@@ -216,7 +216,13 @@ mod tests {
                 let fields = parsed.as_dictionary().unwrap();
                 if *name == "self-test" {
                     assert_eq!(fields["StartInterval"].as_unsigned_integer(), Some(3600));
-                    assert!(fields["ProgramArguments"].as_array().unwrap().iter().any(|arg| arg.as_string() == Some("fleet-self-test")));
+                    assert!(
+                        fields["ProgramArguments"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|arg| arg.as_string() == Some("fleet-self-test"))
+                    );
                 }
                 let expected = format!("{home}/Library/Logs/ix-board-cadence-{name}.log");
                 assert_eq!(

@@ -869,7 +869,7 @@ host-b = "builder@host-b.example"
 ```
 
 Enabled Herdr machine profiles supply access when no activity host override exists.
-Host collection uses current Herdr topology over the configured SSH target even when
+Host collection uses current Herdr topology over the configured Secure Shell (SSH) target even when
 the relay registry is stale. Stale registry warnings remain visible. A configured
 `fleet.capacity_limits.<host>.build_slots` is an interim limit and adds `interim_mode`.
 

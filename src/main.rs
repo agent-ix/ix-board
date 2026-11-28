@@ -924,8 +924,18 @@ fn output_outcome(output: &Output) -> Outcome {
         Output::CadenceDue(report) if report.exit_code() == 2 => Outcome::Refused,
         Output::FleetSelfTest(report) if report.exit_code == 1 => Outcome::Partial,
         Output::FleetSelfTest(report) if report.exit_code == 2 => Outcome::Refused,
-        Output::CadenceRun(report) if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest) && report.exit_status == Some(1) => Outcome::Partial,
-        Output::CadenceRun(report) if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest) && report.exit_status == Some(2) => Outcome::Refused,
+        Output::CadenceRun(report)
+            if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest)
+                && report.exit_status == Some(1) =>
+        {
+            Outcome::Partial
+        }
+        Output::CadenceRun(report)
+            if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest)
+                && report.exit_status == Some(2) =>
+        {
+            Outcome::Refused
+        }
         Output::CadenceRun(report) if !report.succeeded => Outcome::Internal,
         Output::FleetSaturation(report) if !report.complete => Outcome::Partial,
         Output::Agents(report) => match report.coverage() {
