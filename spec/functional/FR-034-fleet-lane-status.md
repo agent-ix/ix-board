@@ -136,7 +136,6 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-21 | A host with registered lanes that never published a lane list gets one `host_lane_list_absent` defect and its lanes are UNREACHABLE; a host whose lanes have no hook event while others do gets one `host_hook_events_absent` defect. | Test |
 | FR-034-AC-22 | The relay's expired-order list is mapped per lane address; a `truncated` list, `skipped` rows and an expiry index that has not started (`indexed_since_ms` empty) are each an `unreadable_source` defect on `relay.receipts` and the rows stay; an expired order whose recipient has no registered lane address adds one `unreadable_source` defect per recipient listing the order ids and hides no row. | Test |
 | FR-034-AC-23 | The expired-order read is one read-only `Relay::expired_orders` call; a failure to read it is an `unreadable_source` defect on `relay.receipts`, never an empty list. | Test |
-
 | FR-034-AC-24 | Pane-tail fixtures distinguish a Working timer, prompt, build claim and background wait; persisted repeated fingerprints record stale tails and ages without retaining tail text, and first polls are unknown. | Test |
 | FR-034-AC-25 | Full-owner running requests verify an idle-pane lane; queued requests flag it; terminal/dead requests and unmatched owners cannot verify a running label; recent completions are counted in both inclusive policy windows. | Test |
 | FR-034-AC-26 | Table-driven verdict fixtures exercise VERIFIED-WORKING, SUSPECT, IDLE-CONFIRMED and UNKNOWN, exact/one-second-over policy boundaries, long waits, missing sources, stale wait tails and dead builds. | Test |
@@ -182,8 +181,9 @@ A background wait strictly over the long-wait threshold SHALL set `long_wait`.
 
 The collector SHALL report last branch commit, last merge, PR presence, and last native
 Linear comment time attributed by `[fleet.activity.linear_users]` (full lane address to a
-lane-exclusive native Linear author ID). Missing author mappings and shared author IDs
-SHALL remain unknown; absence SHALL be confirmed only by a complete native author read. Comment text SHALL NOT count as execution. A branch ahead of `origin/main` with
+lane-exclusive native Linear author ID). Missing author mappings SHALL remain unknown.
+Shared author IDs SHALL be refused as ambiguous configuration. Absence SHALL be confirmed
+only by a complete native author read. Comment text SHALL NOT count as execution. A branch ahead of `origin/main` with
 no PR and neither a lane report nor a new commit for strictly more than the unreported
 threshold SHALL yield `SUSPECT` with `branch ahead of main with no PR and no lane report`.
 Unavailable git, GitHub or Linear reads SHALL retain explicit unknown reasons.

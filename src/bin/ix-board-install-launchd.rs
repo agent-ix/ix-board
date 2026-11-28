@@ -35,10 +35,6 @@ struct Args {
 
 const TEMPLATES: [(&str, &str); 5] = [
     (
-        "self-test",
-        include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-self-test.plist.in"),
-    ),
-    (
         "retro",
         include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-retro.plist.in"),
     ),
@@ -53,6 +49,10 @@ const TEMPLATES: [(&str, &str); 5] = [
     (
         "due",
         include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-due.plist.in"),
+    ),
+    (
+        "self-test",
+        include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-self-test.plist.in"),
     ),
 ];
 
