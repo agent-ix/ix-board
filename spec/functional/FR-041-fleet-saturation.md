@@ -65,10 +65,10 @@ The command family `ix-board fleet capacity` SHALL also record capacity discover
   when covered, then relay-watcher free memory derived from
   `ix_fleet_host_memory_total_bytes - ix_fleet_host_memory_used_bytes`; the
   explicit per-host memory reserve is in `[fleet.capacity_limits.<host>]`.
-  Temperature uses a CPU-package sensor selected by host name: titan uses
+  Temperature uses a CPU-package sensor selected by host name: host-d uses
   `node_hwmon_temp_celsius{chip="pci0000:00_0000:00:18_3",sensor="temp1"}`,
-  luna uses `node_thermal_zone_temp{type="x86_pkg_temp"}`, terra uses
-  `node_thermal_zone_temp{sensor="CPU Package"}`, draco uses
+  host-b uses `node_thermal_zone_temp{type="x86_pkg_temp"}`, host-c uses
+  `node_thermal_zone_temp{sensor="CPU Package"}`, host-a uses
   `node_thermal_temperature_celsius{sensor=~"PMU tdie.*"}`, and any other host
   uses `node_thermal_temperature_celsius`. The explicit per-host thermal limit
   comes from `fleet.capacity_limits.<host>`; the selector, limit and source
@@ -112,7 +112,7 @@ The command family `ix-board fleet capacity` SHALL also record capacity discover
   when the deficit first appeared and when it cleared.
 - `fleet saturation --json` is a read-only report. The `fleet saturation collect
   --json` subcommand SHALL append one live saturation sample per configured host
-  to the local ledger without sending relay messages or lane orders. A draco
+  to the local ledger without sending relay messages or lane orders. A host-a
   macOS LaunchAgent SHALL run this collector every 300 seconds, matching the
   default `fleet.tick_interval_secs`; collection is independent of panel reads
   and manual invocation. Missing or unavailable samples do not count as zero.

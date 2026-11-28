@@ -104,7 +104,7 @@ struct Lane {
 }
 
 fn lane(relay: &mut Relay, session: &str, tab: &str) -> Lane {
-    let machine = "terra".parse().unwrap();
+    let machine = "host-c".parse().unwrap();
     let session_id: relay_core::SessionId = session.parse().unwrap();
     let name = AgentName::for_session(&machine, &session_id);
     let reg = Registration {
@@ -183,7 +183,7 @@ fn batch(issues: Vec<Issue>) -> IssueBatch {
 
 fn orchestrator() -> AssignWriter {
     AssignWriter {
-        name: "orchestrator@terra".into(),
+        name: "orchestrator@host-c".into(),
         orchestrator: true,
         caller_lane: None,
     }
@@ -1124,14 +1124,14 @@ impl AssignBus for Fake {
         Ok(RegistryView {
             now_ms: 1,
             lanes: vec![FleetLane {
-                address: "terra:SWM:one".into(),
+                address: "host-c:SWM:one".into(),
                 stale: self.stale,
             }],
             registrations: (0..self.registrations)
                 .map(|n| {
                     (
                         format!("session/x{n}").parse().unwrap(),
-                        "terra:SWM:one".into(),
+                        "host-c:SWM:one".into(),
                     )
                 })
                 .collect(),
@@ -1170,7 +1170,7 @@ impl AssignBus for Fake {
 fn a_non_orchestrator_an_own_lane_a_stale_host_and_no_recipient_refuse_before_any_send() {
     let issues = batch(vec![open("SWM-211")]);
     let req = AssignRequest {
-        lane: "terra:SWM:one".into(),
+        lane: "host-c:SWM:one".into(),
         tickets: vec!["SWM-211".into()],
         deadline: Duration::from_secs(10),
         poll: Duration::from_millis(10),
@@ -1191,7 +1191,7 @@ fn a_non_orchestrator_an_own_lane_a_stale_host_and_no_recipient_refuse_before_an
         AssignError::NotOrchestrator
     ));
     let own = AssignWriter {
-        caller_lane: Some("terra:SWM:one".parse().unwrap()),
+        caller_lane: Some("host-c:SWM:one".parse().unwrap()),
         ..orchestrator()
     };
     assert!(matches!(

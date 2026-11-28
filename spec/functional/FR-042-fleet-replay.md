@@ -27,7 +27,7 @@ begins_at, max_detection_delay}`. A replay adapter converts transcripts and the
 as unavailable evidence. The report states for each expectation whether the class
 was emitted within its delay and the measured delay. The command exits non-zero if
 any expectation fails. The recorded-night expectations (2026-11-23/24) are:
-terra host idle, lanes wE:p28 and p1Z IDLE, and titan lanes wB:pJ, wB:pM and wB:pN
+host-c host idle, lanes wE:p28 and p1Z IDLE, and host-d lanes wB:pJ, wB:pM and wB:pN
 BLOCKED, each within 10 minutes of `begins_at`. The result is recorded on the ticket.
 
 ## Acceptance Criteria
@@ -37,7 +37,7 @@ BLOCKED, each within 10 minutes of `begins_at`. The result is recorded on the ti
 | FR-042-AC-1 | A synthetic evidence directory with a lane going idle at T is reported IDLE within the cadence, and an expectation with a shorter delay fails the run. | Test |
 | FR-042-AC-2 | Replay uses the production classifier and no live source (a test fails on any network, relay or herdr access). | Test |
 | FR-042-AC-3 | Transcript and `monitor-ledger.jsonl` fixtures convert to events; unmappable records are listed as unavailable evidence. | Test |
-| FR-042-AC-4 | Replay over the captured 2026-11-23/24 evidence flags terra host idle, wE:p28 and p1Z idle, and titan wB:pJ, wB:pM, wB:pN blocked, each within 10 minutes of its start. | Demonstration |
+| FR-042-AC-4 | Replay over the captured 2026-11-23/24 evidence flags host-c host idle, wE:p28 and p1Z idle, and host-d wB:pJ, wB:pM, wB:pN blocked, each within 10 minutes of its start. | Demonstration |
 | FR-042-AC-5 | A missing lane in the evidence yields a `missing_lane` defect and a failed expectation, not a pass. | Test |
 
 ## Dependencies

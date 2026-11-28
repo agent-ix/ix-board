@@ -42,8 +42,7 @@ job kinds are `retro_snapshot`, `fleet_tick`, `hygiene` and `host_check`. A
 machine where cadence is invoked. Jobs are configured
 by program and team and declare a stable job id, positive interval, kind, argv
 sequence and owner role. The cadence loader SHALL reject an invalid or
-ambiguous manifest entry before execution. Cadence does not install or run a
-host scheduler.
+ambiguous manifest entry before execution. Cadence does not start a host scheduler. A separate installer stages rendered launchd units.
 
 ## Configuration
 
@@ -86,20 +85,23 @@ manifest is shared configuration and is not stored in the fleet ledger.
 | FR-049-AC-8 | First `cadence due` without an explicit or environment manifest creates a default 30-minute retro snapshot job for the requested program/team, followed by `retro delta --team <team>` without notifications; reruns are byte-for-byte no-ops and existing manifests are never replaced. | Test |
 | FR-049-AC-9 | A host-check job accepts only `host check`, runs that argv as a child without shell expansion, and records its success or failure in the cadence ledger. | Test |
 | FR-049-AC-10 | Default generation adds a 300-second local host-check heartbeat and a 300-second local hygiene check. Check runs without host flags using local identity; cadence rejects hygiene clean and apply argv. Existing manifests remain unchanged. | Test |
+| FR-049-AC-12 | The launchd installer renders four templates using HOME and the detected host label, supports host/binary/output directory overrides and program/team selection, escapes XML values, and stages units without loading them. | Test |
 | FR-049-AC-11 | An alert dry run validates and names one full relay recipient without starting notification transport; broadcast addresses are rejected. | Test |
 
 ## Deployment
 
-Cadence does not install a scheduler. The examples under `deploy/` invoke the
+The templates under `deploy/` invoke the
 Rust CLI directly; no script or shell loop is needed. They schedule CHECK
 only and never delete targets. Install the binary at `~/.local/bin/ix-board`
 on each host. Ensure non-login PATH contains `gh`, `agent-msg`, and any source
 tools required by retro. Supply host identity and telemetry through the host's
 existing ix-board setup. Never copy credential values into unit files.
 
-On draco, the `deploy/launchd/com.agentix.ix-board-cadence-*.plist` examples
-use Peter's `/Users/peter` paths. Copy them to `~/Library/LaunchAgents/` and
-bootstrap each into `gui/<uid>`. There are separate 30-minute snapshot,
+On macOS, run `ix-board-install-launchd --program QSL --team qsl`. The
+installer renders `deploy/launchd/*.plist.in` into `~/Library/LaunchAgents/`,
+using `HOME` and `IX_BOARD_HOST` (or the local hostname). Override `--host`,
+`--binary` or `--output-dir` when needed. It creates the log directory but does
+not load jobs. Bootstrap each rendered plist into `gui/<uid>`. There are separate 30-minute snapshot,
 5-minute host-check and hygiene-check jobs, plus a one-minute `due`
 checker without `--alert`. All scheduled jobs omit `--notify` and `--alert`;
 `alert_recipient` remains available for interactive harness-run commands only.

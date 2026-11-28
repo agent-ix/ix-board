@@ -87,11 +87,14 @@ mod tests {
             not_working: lanes,
         };
         let mut report = finish(1, Vec::new(), Vec::new());
-        report.hosts = vec![host("draco", 2), host("terra", 1)];
+        report.hosts = vec![host("host-a", 2), host("host-c", 1)];
 
-        assert_eq!(covered_hosts(&report, &[]), ["draco", "terra"]);
-        let extra = ["Titan".to_owned(), "DRACO".to_owned()];
-        assert_eq!(covered_hosts(&report, &extra), ["draco", "terra", "titan"]);
+        assert_eq!(covered_hosts(&report, &[]), ["host-a", "host-c"]);
+        let extra = ["Host-d".to_owned(), "HOST-A".to_owned()];
+        assert_eq!(
+            covered_hosts(&report, &extra),
+            ["host-a", "host-c", "host-d"]
+        );
     }
 
     #[trace("FR-039-AC-14")]

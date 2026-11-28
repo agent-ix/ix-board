@@ -43,7 +43,7 @@ combines those existing behaviors into the inline focus-expansion result.
 
 ## Delivery Verification
 
-Before SWM-33 is accepted, verify the delivered binary on luna:
+Before SWM-33 is accepted, verify the delivered binary on host-b:
 
 - `command -v ix-board` returns the path to the installed executable.
 - `ix-board --version` exits successfully.

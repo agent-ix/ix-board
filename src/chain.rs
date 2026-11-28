@@ -512,15 +512,15 @@ name = "Review Project"
 primary_initiative = "Review"
 
 [[lanes]]
-address = "terra:QSL:code"
+address = "host-c:QSL:code"
 owns = "QSL work"
 
 [[lanes]]
-address = "draco:IR:code"
+address = "host-a:IR:code"
 owns = "IR work"
 
 [[lanes]]
-address = "terra:ECZ:code"
+address = "host-c:ECZ:code"
 owns = "ECZ work"
 "#,
         )
@@ -581,7 +581,7 @@ owns = "ECZ work"
             .find(|node| node.identifier == "ECZ-3")
             .expect("root node");
         assert_eq!(root.team, "ECZ");
-        assert_eq!(root.owner_lane.as_deref(), Some("terra:ECZ:code"));
+        assert_eq!(root.owner_lane.as_deref(), Some("host-c:ECZ:code"));
         assert_eq!(root.age_days, Some(41));
         let start = report
             .nodes

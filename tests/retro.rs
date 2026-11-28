@@ -873,19 +873,19 @@ fn unnamed_wait_collector_uses_structured_agent_activity_and_named_waits() {
     let mut rig = base_rig();
     rig.wait_activities = Some(Ok(vec![
         ix_board::retro::sources::WaitActivity {
-            lane: "draco:SWM:lead".into(),
+            lane: "host-a:SWM:lead".into(),
             age_secs: Some(1_800),
             wait_loop: true,
             named_wait: false,
         },
         ix_board::retro::sources::WaitActivity {
-            lane: "draco:SWM:named".into(),
+            lane: "host-a:SWM:named".into(),
             age_secs: Some(3_600),
             wait_loop: true,
             named_wait: true,
         },
         ix_board::retro::sources::WaitActivity {
-            lane: "draco:SWM:working".into(),
+            lane: "host-a:SWM:working".into(),
             age_secs: Some(5_400),
             wait_loop: false,
             named_wait: false,
@@ -894,7 +894,7 @@ fn unnamed_wait_collector_uses_structured_agent_activity_and_named_waits() {
     let record = snapshot(&rig);
     assert_eq!(value(&record, "unnamed_wait_minutes_max"), Some(30.0));
     rig.wait_activities = Some(Ok(vec![ix_board::retro::sources::WaitActivity {
-        lane: "draco:SWM:named".into(),
+        lane: "host-a:SWM:named".into(),
         age_secs: Some(3_600),
         wait_loop: true,
         named_wait: true,
@@ -1534,23 +1534,23 @@ fn relay_addresses_resolve_to_registered_session_queues_and_settings_follow_prec
     let registrations = vec![
         (
             "session/6c/aa".to_owned(),
-            registration("luna", "IR", "plan"),
+            registration("host-b", "IR", "plan"),
         ),
         (
             "session/6c/bb".to_owned(),
-            registration("luna", "IR", "plan"),
+            registration("host-b", "IR", "plan"),
         ),
         (
             "session/64/cc".to_owned(),
-            registration("draco", "IR", "plan"),
+            registration("host-a", "IR", "plan"),
         ),
     ];
     assert_eq!(
-        queue_names_for_address("luna:IR:plan", &registrations).unwrap(),
+        queue_names_for_address("host-b:IR:plan", &registrations).unwrap(),
         ["session/6c/aa", "session/6c/bb"]
     );
     // An unregistered or malformed address is an error, never an empty queue.
-    for bad in ["luna:IR:code", "peter", "luna:IR", "a:b:c:d", ""] {
+    for bad in ["host-b:IR:code", "peter", "host-b:IR", "a:b:c:d", ""] {
         assert!(
             queue_names_for_address(bad, &registrations).is_err(),
             "{bad}"
@@ -1573,11 +1573,11 @@ fn relay_addresses_resolve_to_registered_session_queues_and_settings_follow_prec
     assert_eq!((env.url.as_str(), env.prefix.as_str()), ("redis://h", "e:"));
     assert_eq!(relay_settings(None, None, None).prefix, "ixr:v3:");
     assert_eq!(
-        parse_redis_url("redis://draco:secret@10.99.0.1:6380").unwrap(),
+        parse_redis_url("redis://host-a:secret@10.99.0.1:6380").unwrap(),
         RedisTarget {
             host: "10.99.0.1".to_owned(),
             port: 6380,
-            user: Some("draco".to_owned()),
+            user: Some("host-a".to_owned()),
             password: Some("secret".to_owned()),
             db: None,
         }
@@ -2534,19 +2534,19 @@ fn delta_notification_is_opt_in_and_uses_the_configured_minder() {
     ];
     let report = delta(&records, "{}").unwrap();
     let mut sent = Vec::new();
-    ix_board::retro::notify_defects(&report, false, Some("terra:QSL:minder"), |to, message| {
+    ix_board::retro::notify_defects(&report, false, Some("host-c:QSL:minder"), |to, message| {
         sent.push((to.to_owned(), message.to_owned()));
         Ok(())
     })
     .unwrap();
     assert!(sent.is_empty(), "without --notify the sender is not called");
-    ix_board::retro::notify_defects(&report, true, Some("terra:QSL:minder"), |to, message| {
+    ix_board::retro::notify_defects(&report, true, Some("host-c:QSL:minder"), |to, message| {
         sent.push((to.to_owned(), message.to_owned()));
         Ok(())
     })
     .unwrap();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "terra:QSL:minder");
+    assert_eq!(sent[0].0, "host-c:QSL:minder");
     assert!(sent[0].1.contains("prs_idle"));
 
     let mut sent_without_route = 0;
@@ -3864,14 +3864,14 @@ fn a_missing_host_names_itself_in_the_unavailable_agent_metrics() {
     let mut rig = base_rig();
     let mut report = agents_report(vec![agent_row(Verdict::Working, Some(0))]);
     report.missing_hosts.push(ix_board::agents::MissingHost {
-        machine: "luna".into(),
+        machine: "host-b".into(),
         reason: "timed out after 45s".into(),
         elapsed_ms: 45_000,
     });
     rig.agents = Some(Ok(report));
     let record = snapshot(&rig);
     assert_eq!(value(&record, "agents_working_share"), None);
-    assert!(reason(&record, "agents_working_share").contains("luna: timed out after 45s"));
+    assert!(reason(&record, "agents_working_share").contains("host-b: timed out after 45s"));
 }
 
 #[test]
@@ -3879,44 +3879,44 @@ fn a_missing_host_names_itself_in_the_unavailable_agent_metrics() {
 fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_existing_defects() {
     let mut rig = base_rig();
     let now_ms = (NOW * 1000.0) as u64;
-    let source = serde_json::json!({"schema_version":1,"host":"draco","observed_at_ms":now_ms,"requests":[
+    let source = serde_json::json!({"schema_version":1,"host":"host-a","observed_at_ms":now_ms,"requests":[
         {"request_id":"one","state":"succeeded","class":"point","enqueued_at_ms":now_ms-5000,"started_at_ms":now_ms-4000,"ended_at_ms":now_ms-3000,"exit_code":0},
         {"request_id":"two","state":"failed","class":"block","enqueued_at_ms":now_ms-5000,"started_at_ms":now_ms-2000,"ended_at_ms":now_ms-1000,"code":"LB_OOM_KILLED"},
         {"request_id":"three","state":"failed","class":"point","enqueued_at_ms":now_ms-5000,"started_at_ms":now_ms-3000,"ended_at_ms":now_ms-1000,"reason":"supervisor_lost"}
     ],"events":[]});
     rig.build_status
-        .insert("draco".to_owned(), source.to_string());
+        .insert("host-a".to_owned(), source.to_string());
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(&directory);
     let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
-    assert_eq!(value(&record, "build_kill_rate_draco"), Some(2.0 / 3.0));
-    assert_eq!(value(&record, "build_oom_count_draco"), Some(1.0));
+    assert_eq!(value(&record, "build_kill_rate_host-a"), Some(2.0 / 3.0));
+    assert_eq!(value(&record, "build_oom_count_host-a"), Some(1.0));
     assert_eq!(
-        value(&record, "build_supervision_loss_count_draco"),
+        value(&record, "build_supervision_loss_count_host-a"),
         Some(1.0)
     );
     assert_eq!(
-        value(&record, "build_queue_wait_p95_seconds_draco"),
+        value(&record, "build_queue_wait_p95_seconds_host-a"),
         Some(3.0)
     );
     assert_eq!(rig.count("build_stability"), 1);
-    for host in ["luna", "titan", "terra"] {
+    for host in ["host-b", "host-d", "host-c"] {
         for kind in [
             "build_kill_rate",
             "build_oom_count",
             "build_supervision_loss_count",
             "build_queue_wait_p95_seconds",
         ] {
-            assert_eq!(value(&record, &format!("{kind}_{host}")), None);
+            assert!(!record.metrics.contains_key(&format!("{kind}_{host}")));
         }
     }
     let mut previous = record.clone();
     previous.taken_at = "2026-11-07T11:00:00Z".into();
     for id in [
-        "build_kill_rate_draco",
-        "build_oom_count_draco",
-        "build_supervision_loss_count_draco",
-        "build_queue_wait_p95_seconds_draco",
+        "build_kill_rate_host-a",
+        "build_oom_count_host-a",
+        "build_supervision_loss_count_host-a",
+        "build_queue_wait_p95_seconds_host-a",
     ] {
         previous.metrics.get_mut(id).unwrap().value = Some(0.0);
     }
@@ -3947,7 +3947,7 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
     ix_board::retro::notify_defects(
         &delta,
         true,
-        Some("draco:tooling:minder"),
+        Some("host-a:tooling:minder"),
         |recipient, message| {
             delivered.push((recipient.to_owned(), message.to_owned()));
             Ok(())
@@ -3957,7 +3957,7 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
     assert!(
         delivered
             .iter()
-            .any(|(recipient, message)| recipient == "draco:tooling:minder"
-                && message.contains("build_queue_wait_p95_seconds_draco"))
+            .any(|(recipient, message)| recipient == "host-a:tooling:minder"
+                && message.contains("build_queue_wait_p95_seconds_host-a"))
     );
 }

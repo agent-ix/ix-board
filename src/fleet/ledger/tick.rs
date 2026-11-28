@@ -779,7 +779,7 @@ mod tests {
         let facts = TickFacts {
             need_ready_tickets: Some(vec![NeedReadyTickets {
                 project: "SWM".to_owned(),
-                planner: "draco:workspace:planner".to_owned(),
+                planner: "host-a:workspace:planner".to_owned(),
                 need: 7,
                 ready: 1,
                 lanes: 3,
@@ -802,7 +802,7 @@ mod tests {
         let reduced = TickFacts {
             need_ready_tickets: Some(vec![NeedReadyTickets {
                 project: "SWM".to_owned(),
-                planner: "draco:workspace:planner".to_owned(),
+                planner: "host-a:workspace:planner".to_owned(),
                 need: 5,
                 ready: 3,
                 lanes: 3,
@@ -874,13 +874,13 @@ mod tests {
         };
         let facts = TickFacts {
             drain_done: vec![crate::fleet::tick::DrainDoneSample {
-                host: "draco".to_owned(),
-                lane: "draco:workspace:build".to_owned(),
+                host: "host-a".to_owned(),
+                lane: "host-a:workspace:build".to_owned(),
                 source_basis: "watcher_state+compile_increase_300s".to_owned(),
                 lane_lost: false,
             }],
             host_output_samples: vec![crate::fleet::tick::HostOutputSample {
-                host: "draco".to_owned(),
+                host: "host-a".to_owned(),
                 at_ms: 40_000,
                 lanes: Some(1),
                 tickets_closed: None,
@@ -913,7 +913,7 @@ mod tests {
             .connection
             .query_row(
                 "SELECT tickets_closed,prs_merged,source_basis FROM host_output_sample
-                 WHERE host='draco' AND at=40000",
+                 WHERE host='host-a' AND at=40000",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
@@ -934,7 +934,7 @@ mod tests {
                 .iter()
                 .map(|(lane, class)| LaneRow {
                     lane: (*lane).to_owned(),
-                    host: "draco".to_owned(),
+                    host: "host-a".to_owned(),
                     class: *class,
                     reason: None,
                     state_age_secs: None,
@@ -956,7 +956,7 @@ mod tests {
                 run_ms,
                 rows,
                 hosts: vec![HostSummary {
-                    host: "draco".to_owned(),
+                    host: "host-a".to_owned(),
                     lanes: lanes.len(),
                     working,
                     not_working: lanes.len().saturating_sub(working),
@@ -971,22 +971,22 @@ mod tests {
         let facts = TickFacts::default();
         let focus = BTreeMap::new();
         for report in [
-            report(10_000, &[("draco:workspace:a", ClassKind::Working)]),
+            report(10_000, &[("host-a:workspace:a", ClassKind::Working)]),
             report(
                 20_000,
                 &[
-                    ("draco:workspace:a", ClassKind::Working),
-                    ("draco:workspace:b", ClassKind::Working),
+                    ("host-a:workspace:a", ClassKind::Working),
+                    ("host-a:workspace:b", ClassKind::Working),
                 ],
             ),
             report(
                 30_000,
                 &[
-                    ("draco:workspace:a", ClassKind::Dead),
-                    ("draco:workspace:b", ClassKind::Working),
+                    ("host-a:workspace:a", ClassKind::Dead),
+                    ("host-a:workspace:b", ClassKind::Working),
                 ],
             ),
-            report(40_000, &[("draco:workspace:b", ClassKind::Working)]),
+            report(40_000, &[("host-a:workspace:b", ClassKind::Working)]),
         ] {
             ledger
                 .commit_tick(&TickCommit {
@@ -1011,12 +1011,12 @@ mod tests {
             events,
             vec![
                 (
-                    "draco:workspace:b".to_owned(),
+                    "host-a:workspace:b".to_owned(),
                     "lane_added".to_owned(),
                     "lane_change_unrecorded".to_owned()
                 ),
                 (
-                    "draco:workspace:a".to_owned(),
+                    "host-a:workspace:a".to_owned(),
                     "lane_lost".to_owned(),
                     "DEAD".to_owned()
                 )
@@ -1026,7 +1026,7 @@ mod tests {
             .connection
             .execute(
                 "INSERT INTO capacity_event(host,lane,kind,reason,evidence_kind,at)
-                 VALUES('draco','draco:workspace:b','draining_mark','thermal_abort','build_abort',45000)",
+                 VALUES('host-a','host-a:workspace:b','draining_mark','thermal_abort','build_abort',45000)",
                 [],
             )
             .unwrap();
@@ -1045,7 +1045,7 @@ mod tests {
             .connection
             .query_row(
                 "SELECT reason,evidence_kind FROM capacity_event
-                 WHERE lane='draco:workspace:b' AND kind='lane_removed'",
+                 WHERE lane='host-a:workspace:b' AND kind='lane_removed'",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
@@ -1058,7 +1058,7 @@ mod tests {
             .connection
             .query_row(
                 "SELECT COUNT(*) FROM lane_reductions_without_throttle_evidence
-                 WHERE lane='draco:workspace:b'",
+                 WHERE lane='host-a:workspace:b'",
                 [],
                 |row| row.get(0),
             )

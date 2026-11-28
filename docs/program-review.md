@@ -26,7 +26,7 @@ name = "agent-ix/quire"
 purpose = "QSpec tooling and language requirements"
 
 [[lanes]]
-address = "terra:QSL:program-review"
+address = "host-c:QSL:program-review"
 owns = "cross-lane QSL review"
 ```
 

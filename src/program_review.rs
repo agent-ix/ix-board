@@ -1098,7 +1098,7 @@ name = "agent-ix/quire"
 purpose = "QSpec tooling"
 
 [[lanes]]
-address = "terra:QSL:program-review"
+address = "host-c:QSL:program-review"
 owns = "program review"
 "#,
         )
@@ -1190,7 +1190,7 @@ primary_initiative = "QSL Core"
 name = "agent-ix/quire"
 purpose = "Spec tooling"
 [[lanes]]
-address = "terra:QSL:program-review"
+address = "host-c:QSL:program-review"
 owns = "program review"
 "#;
         let file = tempfile::NamedTempFile::new().unwrap();

@@ -111,67 +111,27 @@ pub const CATALOG: &[MetricDef] = &[
     def("non_code_check_reruns", "rework", "check_runs", Down),
     def("unnamed_wait_minutes_max", "utilization", "minutes", Down),
     def("host_load_per_core_max", "resource", "ratio", Down),
-    def("build_kill_rate_draco", "stability", "ratio", Down),
-    def("build_oom_count_draco", "stability", "requests", Down),
-    def(
-        "build_supervision_loss_count_draco",
-        "stability",
-        "requests",
-        Down,
-    ),
-    def(
-        "build_queue_wait_p95_seconds_draco",
-        "stability",
-        "seconds",
-        Down,
-    ),
-    def("build_kill_rate_luna", "stability", "ratio", Down),
-    def("build_oom_count_luna", "stability", "requests", Down),
-    def(
-        "build_supervision_loss_count_luna",
-        "stability",
-        "requests",
-        Down,
-    ),
-    def(
-        "build_queue_wait_p95_seconds_luna",
-        "stability",
-        "seconds",
-        Down,
-    ),
-    def("build_kill_rate_titan", "stability", "ratio", Down),
-    def("build_oom_count_titan", "stability", "requests", Down),
-    def(
-        "build_supervision_loss_count_titan",
-        "stability",
-        "requests",
-        Down,
-    ),
-    def(
-        "build_queue_wait_p95_seconds_titan",
-        "stability",
-        "seconds",
-        Down,
-    ),
-    def("build_kill_rate_terra", "stability", "ratio", Down),
-    def("build_oom_count_terra", "stability", "requests", Down),
-    def(
-        "build_supervision_loss_count_terra",
-        "stability",
-        "requests",
-        Down,
-    ),
-    def(
-        "build_queue_wait_p95_seconds_terra",
-        "stability",
-        "seconds",
-        Down,
-    ),
 ];
 
-/// Looks up a catalog entry by id.
+/// Host-independent definitions for metrics suffixed by a discovered host label.
+pub const BUILD_METRICS: &[MetricDef] = &[
+    def("build_kill_rate", "stability", "ratio", Down),
+    def("build_oom_count", "stability", "requests", Down),
+    def(
+        "build_supervision_loss_count",
+        "stability",
+        "requests",
+        Down,
+    ),
+    def("build_queue_wait_p95_seconds", "stability", "seconds", Down),
+];
+
+/// Looks up a catalog entry, including a host-suffixed build metric.
 pub fn definition(id: &str) -> Option<&'static MetricDef> {
-    CATALOG.iter().find(|entry| entry.id == id)
+    CATALOG.iter().find(|entry| entry.id == id).or_else(|| {
+        let (kind, _) = crate::build_stability::metric_host(id)?;
+        BUILD_METRICS.iter().find(|entry| entry.id == kind)
+    })
 }
 
 /// One metric as stored in a record (FR-026).
@@ -348,16 +308,12 @@ impl Serialize for SnapshotOutput {
 }
 
 impl Record {
-    /// Ids of the metrics that are unavailable, in catalog order.
+    /// Ids of the metrics that are unavailable, in stable id order.
     pub fn unavailable_ids(&self) -> Vec<&str> {
-        CATALOG
-            .iter()
-            .filter(|entry| {
-                self.metrics
-                    .get(entry.id)
-                    .is_some_and(|metric| metric.status == Status::Unavailable)
-            })
-            .map(|entry| entry.id)
+        self.metrics
+            .values()
+            .filter(|metric| metric.status == Status::Unavailable)
+            .map(|metric| metric.id.as_str())
             .collect()
     }
 }

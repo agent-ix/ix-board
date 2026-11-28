@@ -668,7 +668,7 @@ fn prometheus_responses_become_host_series_with_relay_thresholds() {
     let mut canned = BTreeMap::new();
     canned.insert(
         "ix_fleet_lane_blocked",
-        vector(r#"{"metric":{"lane":"Titan:wB:pJ","reason":"permission","host":"titan"},"value":[1,"1"]},{"metric":{"lane":"titan:wB:pM","reason":"login"},"value":[1,"0"]}"#),
+        vector(r#"{"metric":{"lane":"Host-d:wB:pJ","reason":"permission","host":"host-d"},"value":[1,"1"]},{"metric":{"lane":"host-d:wB:pM","reason":"login"},"value":[1,"0"]}"#),
     );
     canned.insert(
         "ix_fleet_probe_ok",
@@ -680,11 +680,11 @@ fn prometheus_responses_become_host_series_with_relay_thresholds() {
     );
     canned.insert(
         "ix_fleet_lane_compile_seconds_total",
-        vector(r#"{"metric":{"lane":"titan:wB:pN"},"value":[1,"42.5"]}"#),
+        vector(r#"{"metric":{"lane":"host-d:wB:pN"},"value":[1,"42.5"]}"#),
     );
     canned.insert(
         "ix_fleet_host_busy_ratio",
-        vector(r#"{"metric":{"host":"titan"},"value":[1,"0.73"]}"#),
+        vector(r#"{"metric":{"host":"host-d"},"value":[1,"0.73"]}"#),
     );
     canned.insert(
         "time() - timestamp",
@@ -693,25 +693,25 @@ fn prometheus_responses_become_host_series_with_relay_thresholds() {
     let source = PrometheusSeries {
         query: CannedProm(canned),
     };
-    let read = source.host_series("titan").unwrap();
+    let read = source.host_series("host-d").unwrap();
     assert_eq!(
-        read.blocked.get("titan:wb:pj").map(String::as_str),
+        read.blocked.get("host-d:wb:pj").map(String::as_str),
         Some("permission")
     );
-    assert!(!read.blocked.contains_key("titan:wb:pm"));
+    assert!(!read.blocked.contains_key("host-d:wb:pm"));
     assert_eq!(read.config.working_window, Some(Duration::from_secs(300)));
-    assert_eq!(read.compile_seconds.get("titan:wb:pn"), Some(&42.5));
+    assert_eq!(read.compile_seconds.get("host-d:wb:pn"), Some(&42.5));
     assert_eq!(read.busy_ratio, Some(0.73));
     assert_eq!(read.sample_age, Some(Duration::from_secs(12)));
     assert_eq!(read.probes.iter().filter(|p| !p.ok).count(), 1);
     let failing = PrometheusSeries {
         query: CannedProm(BTreeMap::new()),
     };
-    assert!(failing.host_series("titan").is_err());
+    assert!(failing.host_series("host-d").is_err());
     let bad = PrometheusSeries {
         query: CannedProm(BTreeMap::from([("ix_fleet", r#"{"status":"error"}"#)])),
     };
-    assert!(bad.host_series("titan").is_err());
+    assert!(bad.host_series("host-d").is_err());
 }
 
 #[trace("FR-038-AC-23")]
@@ -723,7 +723,7 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
                 ("ix_fleet_host_busy_ratio", vector(busy)),
                 (
                     "ix_fleet_lane_blocked",
-                    vector(r#"{"metric":{"host":"draco","lane":"draco:w:1","reason":"login"},"value":[1,"1"]}"#),
+                    vector(r#"{"metric":{"host":"host-a","lane":"host-a:w:1","reason":"login"},"value":[1,"1"]}"#),
                 ),
                 (
                     "ix_fleet_probe_ok",
@@ -744,15 +744,15 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
                 ),
             ])),
         }
-        .host_series("draco")
+        .host_series("host-a")
         .unwrap()
     };
 
-    let invalid = read(r#"{"metric":{"host":"draco"},"value":[1,"NaN"]}"#);
+    let invalid = read(r#"{"metric":{"host":"host-a"},"value":[1,"NaN"]}"#);
     assert!(invalid.busy_ratio.is_none());
     assert!(invalid.busy_ratio_error.is_some());
     assert_eq!(
-        invalid.blocked.get("draco:w:1").map(String::as_str),
+        invalid.blocked.get("host-a:w:1").map(String::as_str),
         Some("login")
     );
     assert_eq!(
@@ -770,16 +770,16 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
     let invalid_report = report_with_busy_reading(invalid);
     assert!(invalid_report.defects.iter().any(|defect| {
         defect.source == "prometheus.host_busy"
-            && defect.host.as_deref() == Some("draco")
+            && defect.host.as_deref() == Some("host-a")
             && defect.kind == DefectKind::UnreadableSource
     }));
 
-    let out_of_range = read(r#"{"metric":{"host":"draco"},"value":[1,"1.5"]}"#);
+    let out_of_range = read(r#"{"metric":{"host":"host-a"},"value":[1,"1.5"]}"#);
     assert!(out_of_range.busy_ratio.is_none());
     assert!(out_of_range.busy_ratio_error.is_some());
 
     let duplicate = read(
-        r#"{"metric":{"host":"draco","job":"watcher"},"value":[1,"0.2"]},{"metric":{"host":"draco","job":"other"},"value":[1,"0.3"]}"#,
+        r#"{"metric":{"host":"host-a","job":"watcher"},"value":[1,"0.2"]},{"metric":{"host":"host-a","job":"other"},"value":[1,"0.3"]}"#,
     );
     assert!(duplicate.busy_ratio.is_none());
     assert!(duplicate.busy_ratio_error.is_some());
@@ -797,14 +797,14 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
     let missing_report = report_with_busy_reading(missing);
     assert!(missing_report.defects.iter().any(|defect| {
         defect.source == "prometheus.host_busy"
-            && defect.host.as_deref() == Some("draco")
+            && defect.host.as_deref() == Some("host-a")
             && defect.kind == DefectKind::UnreadableSource
     }));
 }
 
 fn report_with_busy_reading(reading: HostSeries) -> FleetReport {
-    let mut world = World::one_host(&["draco:w:1"], vec![], &[]);
-    world.series.hosts.insert("draco".to_owned(), Ok(reading));
+    let mut world = World::one_host(&["host-a:w:1"], vec![], &[]);
+    world.series.hosts.insert("host-a".to_owned(), Ok(reading));
     world.run()
 }
 

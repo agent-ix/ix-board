@@ -1467,7 +1467,7 @@ mod tests {
             window_secs: 3_600,
             queue_depth: 1,
             hosts: vec![HostInput {
-                host: "draco".to_owned(),
+                host: "host-a".to_owned(),
                 sustainable_slots: Evidence::available(2, "config", 1.0),
                 lane_capacity: Evidence::unavailable(
                     "config",
@@ -1528,7 +1528,7 @@ mod tests {
 
     fn duty_vector(values: &[(&str, f64)]) -> String {
         serde_json::json!({"status":"success","data":{"result":values.iter().map(|(lane,value)|
-            serde_json::json!({"metric":{"host":"draco","lane":lane},"value":[0,value.to_string()]}))
+            serde_json::json!({"metric":{"host":"host-a","lane":lane},"value":[0,value.to_string()]}))
             .collect::<Vec<_>>()}}).to_string()
     }
 
@@ -1546,8 +1546,8 @@ mod tests {
                 return Ok(r#"{"status":"success","data":{"result":[]}}"#.to_owned());
             }
             Ok(duty_vector(&[
-                ("draco:ix-relay:builder", value),
-                ("draco:workspace:unselected", value * 2.0),
+                ("host-a:ix-relay:builder", value),
+                ("host-a:workspace:unselected", value * 2.0),
             ]))
         }
     }
@@ -1567,8 +1567,8 @@ mod tests {
                     return Err(SourceError(format!("unexpected query: {expression}")));
                 };
             Ok(duty_vector(&[
-                ("draco:workspace:good", good),
-                ("draco:workspace:short", short),
+                ("host-a:workspace:good", good),
+                ("host-a:workspace:short", short),
             ]))
         }
     }
@@ -1580,7 +1580,7 @@ mod tests {
             if expression.contains("ix_fleet_lane_compile_seconds_total") {
                 return Ok(r#"{"status":"success","data":{"result":[]}}"#.to_owned());
             }
-            Ok(duty_vector(&[("draco:workspace:idle", 108.0)]))
+            Ok(duty_vector(&[("host-a:workspace:idle", 108.0)]))
         }
     }
 
@@ -1641,7 +1641,7 @@ mod tests {
             compile: None,
         };
         assert_eq!(
-            live_drain_done(&source, "draco", "draco:workspace:build", 30, 300).value,
+            live_drain_done(&source, "host-a", "host-a:workspace:build", 30, 300).value,
             Some(true)
         );
         let building = DrainPrometheus {
@@ -1649,7 +1649,7 @@ mod tests {
             ..source
         };
         assert_eq!(
-            live_drain_done(&building, "draco", "draco:workspace:build", 30, 300).value,
+            live_drain_done(&building, "host-a", "host-a:workspace:build", 30, 300).value,
             Some(false)
         );
         let stale = DrainPrometheus {
@@ -1658,7 +1658,7 @@ mod tests {
             compile: None,
         };
         assert_eq!(
-            live_drain_done(&stale, "draco", "draco:workspace:build", 30, 300).value,
+            live_drain_done(&stale, "host-a", "host-a:workspace:build", 30, 300).value,
             None
         );
     }
@@ -1671,7 +1671,7 @@ mod tests {
             samples: Some(9.0),
             queries: Mutex::new(Vec::new()),
         };
-        let evidence = live_admission_blocked_share(&source, "draco", 300, 30);
+        let evidence = live_admission_blocked_share(&source, "host-a", 300, 30);
         assert_eq!(evidence.value, Some(0.1));
         assert_eq!(evidence.coverage, Some(0.9));
         let queries = source.queries.lock().unwrap();
@@ -1695,7 +1695,7 @@ mod tests {
             samples: Some(8.0),
             queries: Mutex::new(Vec::new()),
         };
-        let evidence = live_admission_blocked_share(&source, "draco", 300, 30);
+        let evidence = live_admission_blocked_share(&source, "host-a", 300, 30);
         assert_eq!(evidence.value, None);
         assert_eq!(
             evidence.reason.as_deref(),
@@ -1712,8 +1712,8 @@ mod tests {
         };
         let duty = live_duty(
             &source,
-            "draco",
-            &["draco:ix-relay:builder".to_owned()],
+            "host-a",
+            &["host-a:ix-relay:builder".to_owned()],
             3_600,
             30,
             3_000,
@@ -1729,7 +1729,7 @@ mod tests {
         assert!(queries.iter().any(|query| {
             query.contains("ix_fleet_lane_state_ratio")
                 && query.contains("count_over_time(")
-                && query.contains("host=\"draco\"")
+                && query.contains("host=\"host-a\"")
                 && !query.contains("lane=")
                 && query.contains("job=\"ix-relay-watcher\"")
                 && query.contains("max by (host,lane)")
@@ -1754,7 +1754,7 @@ mod tests {
             } else {
                 108.0
             };
-            Ok(duty_vector(&[("draco:workspace:builder", value)]))
+            Ok(duty_vector(&[("host-a:workspace:builder", value)]))
         }
     }
 
@@ -1766,10 +1766,10 @@ mod tests {
             compiler_samples: 108.0,
         };
         let lanes = vec![
-            "draco:ix-relay:builder".to_owned(),
-            "draco:workspace:missing".to_owned(),
+            "host-a:ix-relay:builder".to_owned(),
+            "host-a:workspace:missing".to_owned(),
         ];
-        let duty = live_duty(&source, "draco", &lanes, 3_600, 30, 3_000);
+        let duty = live_duty(&source, "host-a", &lanes, 3_600, 30, 3_000);
         assert_eq!(source.queries.lock().unwrap().len(), 4);
         assert_eq!(duty.value, Some(360.0 / 3_240.0));
         assert_eq!(duty.coverage, Some(0.9));
@@ -1788,20 +1788,20 @@ mod tests {
                 Ok(self.0.clone())
             }
         }
-        let lane = "draco:workspace:builder";
+        let lane = "host-a:workspace:builder";
         let duplicate = duty_vector(&[(lane, 108.0), (lane, 108.0)]);
-        let wrong_host = duty_vector(&[(lane, 108.0)]).replace("\"draco\"", "\"luna\"");
+        let wrong_host = duty_vector(&[(lane, 108.0)]).replace("\"host-a\"", "\"host-b\"");
         let nonfinite = duty_vector(&[(lane, f64::NAN)]);
         for body in [duplicate, wrong_host, nonfinite] {
-            let duty = live_duty(&Rows(body), "draco", &[lane.to_owned()], 3_600, 30, 3_000);
+            let duty = live_duty(&Rows(body), "host-a", &[lane.to_owned()], 3_600, 30, 3_000);
             assert_eq!(duty.value, None);
             assert!(duty.reason.is_some());
         }
-        let valid = "draco:workspace:good";
+        let valid = "host-a:workspace:good";
         let body = duty_vector(&[(lane, f64::NAN), (valid, 108.0)]);
         let duty = live_duty(
             &Rows(body),
-            "draco",
+            "host-a",
             &[lane.to_owned(), valid.to_owned()],
             3_600,
             30,
@@ -1819,8 +1819,8 @@ mod tests {
     fn lane_duty_uses_engaged_time_and_excludes_idle_samples() {
         let duty = live_duty(
             &StarvedLanePrometheus,
-            "draco",
-            &["draco:workspace:builder".to_owned()],
+            "host-a",
+            &["host-a:workspace:builder".to_owned()],
             3_600,
             30,
             1_000,
@@ -1837,8 +1837,8 @@ mod tests {
         };
         let duty = live_duty(
             &source,
-            "draco",
-            &["draco:ix-relay:builder".to_owned()],
+            "host-a",
+            &["host-a:ix-relay:builder".to_owned()],
             3_600,
             30,
             3_000,
@@ -1851,15 +1851,15 @@ mod tests {
     #[test]
     fn live_duty_excludes_undercovered_lanes_and_applies_minimum_observation() {
         let lanes = vec![
-            "draco:workspace:good".to_owned(),
-            "draco:workspace:short".to_owned(),
+            "host-a:workspace:good".to_owned(),
+            "host-a:workspace:short".to_owned(),
         ];
-        let duty = live_duty(&LaneCoveragePrometheus, "draco", &lanes, 3_600, 30, 3_000);
+        let duty = live_duty(&LaneCoveragePrometheus, "host-a", &lanes, 3_600, 30, 3_000);
         assert_eq!(duty.value, Some(0.1));
 
         let minimum_not_met = live_duty(
             &LaneCoveragePrometheus,
-            "draco",
+            "host-a",
             &lanes[..1],
             3_600,
             30,
@@ -1877,8 +1877,8 @@ mod tests {
     fn current_watcher_lane_without_compile_series_is_zero_duty() {
         let duty = live_duty(
             &NoCompileSeries,
-            "draco",
-            &["draco:workspace:idle".to_owned()],
+            "host-a",
+            &["host-a:workspace:idle".to_owned()],
             3_600,
             30,
             3_000,
@@ -1889,7 +1889,7 @@ mod tests {
             window_secs: 3_600,
             queue_depth: 2,
             hosts: vec![HostInput {
-                host: "draco".to_owned(),
+                host: "host-a".to_owned(),
                 sustainable_slots: Evidence::available(2, "config", 1.0),
                 lane_capacity: Evidence::available(4, "relay", 1.0),
                 build_slots_busy: Evidence::unavailable("broker", "missing", None),
@@ -1922,10 +1922,10 @@ mod tests {
             window_secs: 3_600,
             queue_depth: 2,
             hosts: vec![HostInput {
-                host: "draco".to_owned(),
+                host: "host-a".to_owned(),
                 sustainable_slots: Evidence::available(2, "config", 1.0),
                 lane_capacity: Evidence::unavailable(
-                    "ix_board_config.fleet.capacity_limits.draco.lane_capacity",
+                    "ix_board_config.fleet.capacity_limits.host-a.lane_capacity",
                     "lane_capacity_not_configured",
                     None,
                 ),
@@ -1969,7 +1969,7 @@ mod tests {
             assignment_evidence_available: true,
             stale_host,
         };
-        let mut assigned = make_host("titan", false);
+        let mut assigned = make_host("host-d", false);
         assigned.active_lanes = 4;
         assigned.unsupplied_lanes = 4;
         let report = evaluate(SaturationInput {
@@ -1978,9 +1978,9 @@ mod tests {
             queue_depth: 2,
             hosts: vec![
                 assigned,
-                make_host("luna", true),
-                make_host("terra", false),
-                make_host("draco", false),
+                make_host("host-b", true),
+                make_host("host-c", false),
+                make_host("host-a", false),
             ],
             project_ready: Some(BTreeMap::from([("QSL".to_owned(), 1)])),
             queued_behind_first: Some(3),
@@ -2000,7 +2000,7 @@ mod tests {
     fn a_never_registered_host_has_no_current_registry_lease() {
         assert!(!host_has_current_registry_lease(
             &crate::fleet::report::RelaySnapshot::default(),
-            "draco",
+            "host-a",
         ));
     }
 
@@ -2044,7 +2044,7 @@ mod tests {
             observed_at_ms: 1,
             window_secs: 3_600,
             queue_depth: 1,
-            hosts: vec![make_host("terra"), make_host("draco")],
+            hosts: vec![make_host("host-c"), make_host("host-a")],
             project_ready: Some(BTreeMap::from([("QSL".to_owned(), 1)])),
             queued_behind_first: Some(0),
             planners: BTreeMap::new(),
@@ -2055,15 +2055,15 @@ mod tests {
             .iter()
             .map(|host| (host.host.as_str(), host.ready_share.value.unwrap()))
             .collect();
-        assert_eq!(shares.get("draco"), Some(&1));
-        assert_eq!(shares.get("terra"), Some(&0));
+        assert_eq!(shares.get("host-a"), Some(&1));
+        assert_eq!(shares.get("host-c"), Some(&0));
         assert_eq!(shares.values().sum::<u32>(), 1);
     }
 
     #[test]
     #[trace("FR-041-AC-11")]
     fn per_host_ready_buffers_and_deficits_sum_to_the_global_values() {
-        let hosts = ["draco", "terra", "titan"]
+        let hosts = ["host-a", "host-c", "host-d"]
             .into_iter()
             .map(|host| HostInput {
                 host: host.to_owned(),
@@ -2121,7 +2121,7 @@ mod tests {
             window_secs: 3_600,
             queue_depth: 1,
             hosts: vec![HostInput {
-                host: "draco".to_owned(),
+                host: "host-a".to_owned(),
                 sustainable_slots: Evidence::available(1, "config", 1.0),
                 lane_capacity: Evidence::unavailable(
                     "config",
@@ -2159,7 +2159,7 @@ mod tests {
             window_secs: 3_600,
             queue_depth: 2,
             hosts: vec![HostInput {
-                host: "draco".to_owned(),
+                host: "host-a".to_owned(),
                 sustainable_slots: Evidence::available(2, "config", 1.0),
                 lane_capacity: Evidence::available(3, "ix_board_config.lane_capacity", 1.0),
                 build_slots_busy: Evidence::unavailable("broker", "missing", None),
@@ -2214,8 +2214,8 @@ mod tests {
             complete: true,
             run_ms: 1_000,
             rows: vec![crate::fleet::report::LaneRow {
-                lane: "draco:ws:ready".to_owned(),
-                host: "draco".to_owned(),
+                lane: "host-a:ws:ready".to_owned(),
+                host: "host-a".to_owned(),
                 class: crate::fleet::classify::ClassKind::Working,
                 reason: None,
                 state_age_secs: None,
@@ -2232,8 +2232,8 @@ mod tests {
             relay_unavailable: false,
         };
         let assignments = vec![
-            ("draco:ws:ready".to_owned(), vec!["qsl-1".to_owned()]),
-            ("terra:ws:unreachable".to_owned(), vec!["qsl-2".to_owned()]),
+            ("host-a:ws:ready".to_owned(), vec!["qsl-1".to_owned()]),
+            ("host-c:ws:unreachable".to_owned(), vec!["qsl-2".to_owned()]),
         ];
         let assigned = reachable_assignment_ticket_keys(&report, &assignments);
         let reachable_issue = ready_issue("Backlog", crate::WorkflowStateType::Unstarted);
@@ -2274,14 +2274,14 @@ mod tests {
             window_secs: 86_400,
             queue_depth: 2,
             hosts: vec![HostInput {
-                host: "draco".to_owned(),
+                host: "host-a".to_owned(),
                 sustainable_slots: Evidence::available(
                     4,
-                    "fleet.capacity_limits.draco.build_slots",
+                    "fleet.capacity_limits.host-a.build_slots",
                     1.0,
                 ),
                 lane_capacity: Evidence::unavailable(
-                    "ix_board_config.fleet.capacity_limits.draco.lane_capacity",
+                    "ix_board_config.fleet.capacity_limits.host-a.lane_capacity",
                     "lane_capacity_not_configured",
                     None,
                 ),
@@ -2309,8 +2309,8 @@ mod tests {
             project_ready: Some(BTreeMap::from([("p1".to_owned(), 1), ("p2".to_owned(), 2)])),
             queued_behind_first: Some(0),
             planners: BTreeMap::from([
-                ("p1".to_owned(), "draco:w:p1".to_owned()),
-                ("p2".to_owned(), "draco:w:p2".to_owned()),
+                ("p1".to_owned(), "host-a:w:p1".to_owned()),
+                ("p2".to_owned(), "host-a:w:p2".to_owned()),
             ]),
             project_lanes: BTreeMap::from([("p1".to_owned(), 2), ("p2".to_owned(), 1)]),
         };
@@ -2351,15 +2351,15 @@ mod tests {
             window_secs: 3_600,
             queue_depth: 2,
             hosts: vec![
-                host("draco", Evidence::available(1.0, "watcher", 1.0)),
+                host("host-a", Evidence::available(1.0, "watcher", 1.0)),
                 host(
-                    "terra",
+                    "host-c",
                     Evidence::unavailable("watcher", "no_lane_with_usable_watcher_coverage", None),
                 ),
             ],
             project_ready: Some(BTreeMap::from([("QSL".to_owned(), 1)])),
             queued_behind_first: Some(0),
-            planners: BTreeMap::from([("qsl".to_owned(), "draco:factory:minder".to_owned())]),
+            planners: BTreeMap::from([("qsl".to_owned(), "host-a:factory:minder".to_owned())]),
             project_lanes: BTreeMap::from([("QSL".to_owned(), 2)]),
         });
         assert!(!report.complete);
@@ -2374,7 +2374,7 @@ mod tests {
         );
         assert_eq!(
             report.projects[0].planner.as_deref(),
-            Some("draco:factory:minder")
+            Some("host-a:factory:minder")
         );
     }
 
@@ -2400,8 +2400,8 @@ mod tests {
                     stale_host: true,
                 },
                 HostInput {
-                    host: "draco".to_owned(),
-                    sustainable_slots: Evidence::available(2, "config.draco.build_slots", 1.0),
+                    host: "host-a".to_owned(),
+                    sustainable_slots: Evidence::available(2, "config.host-a.build_slots", 1.0),
                     lane_capacity: Evidence::available(4, "ix_board_config.lane_capacity", 1.0),
                     build_slots_busy: Evidence::unavailable("broker", "missing", None),
                     build_slots_configured: Evidence::unavailable("broker", "missing", None),
@@ -2415,7 +2415,7 @@ mod tests {
             ],
             project_ready: Some(BTreeMap::from([("QSL".to_owned(), 0)])),
             queued_behind_first: Some(0),
-            planners: BTreeMap::from([("qsl".to_owned(), "draco:factory:minder".to_owned())]),
+            planners: BTreeMap::from([("qsl".to_owned(), "host-a:factory:minder".to_owned())]),
             project_lanes: BTreeMap::from([("QSL".to_owned(), 1)]),
         });
         assert!(report.complete);

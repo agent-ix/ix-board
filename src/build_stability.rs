@@ -15,22 +15,20 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::Host;
 
-/// Hosts with stable additive retro metric identities.
-pub const HOSTS: [&str; 4] = ["draco", "luna", "titan", "terra"];
-
-/// Recognizes only the additive stability catalog ids for the four owned hosts.
+/// Recognizes stability metric ids suffixed with any nonempty host label.
 #[implements("FR-051-AC-4")]
 pub fn metric_host(id: &str) -> Option<(&str, &str)> {
-    let (kind, host) = id.rsplit_once('_')?;
-    (HOSTS.contains(&host)
-        && matches!(
-            kind,
-            "build_kill_rate"
-                | "build_oom_count"
-                | "build_supervision_loss_count"
-                | "build_queue_wait_p95_seconds"
-        ))
-    .then_some((kind, host))
+    [
+        "build_kill_rate",
+        "build_oom_count",
+        "build_supervision_loss_count",
+        "build_queue_wait_p95_seconds",
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        let host = id.strip_prefix(kind)?.strip_prefix('_')?;
+        (!host.is_empty()).then_some((kind, host))
+    })
 }
 
 impl Window {
@@ -1051,11 +1049,11 @@ pub fn collect(hosts: &[Arc<dyn Host>], now_ms: u64) -> StabilityReport {
 fn collect_at(hosts: &[Arc<dyn Host>], window_end_ms: u64, freshness_ms: u64) -> StabilityReport {
     let collection_started = Instant::now();
     let mut report = StabilityReport {
-        hosts: HOSTS
-            .into_iter()
+        hosts: hosts
+            .iter()
             .map(|host| {
                 (
-                    host.to_owned(),
+                    host.label().to_lowercase(),
                     HostStability::unavailable("host_unavailable"),
                 )
             })
@@ -1089,9 +1087,12 @@ fn collect_at(hosts: &[Arc<dyn Host>], window_end_ms: u64, freshness_ms: u64) ->
                         .map(str::to_lowercase)
                 })
         } else {
-            Some(label)
+            Some(label.clone())
         };
-        if let Some(host) = host.filter(|host| HOSTS.contains(&host.as_str())) {
+        if let Some(host) = host {
+            if label == "local" {
+                report.hosts.remove("local");
+            }
             if report
                 .hosts
                 .get(&host)
@@ -1170,7 +1171,7 @@ mod tests {
     const NOW: u64 = 100_000_000;
 
     fn status(requests: serde_json::Value, events: serde_json::Value) -> serde_json::Value {
-        json!({"schema_version":1,"host":"draco","observed_at_ms":NOW,"requests":requests,"events":events})
+        json!({"schema_version":1,"host":"host-a","observed_at_ms":NOW,"requests":requests,"events":events})
     }
 
     #[test]
@@ -1192,7 +1193,7 @@ mod tests {
                 {"request_id":"refused","observed_at_ms":99_999_001,"lifecycle_state":"refused","class":"point","finished_at_ms":99_999_000,"code":"LB_REFUSED_QUEUE","limit_key":"policy.queue"}
             ]),
         );
-        let report = from_status(&source.to_string(), "draco", NOW);
+        let report = from_status(&source.to_string(), "host-a", NOW);
         assert_eq!(report.reason, None);
         let hour = report.last_1h.unwrap();
         assert_eq!(hour.requests, 6);
@@ -1253,7 +1254,7 @@ mod tests {
                 json!([{"request_id":"one","state":state,"class":"block","enqueued_at_ms":99_000_000,"ended_at_ms":99_010_000,"reason":reason,"signal":signal,"exit_code":exit_code}]),
                 json!([]),
             );
-            let report = from_status(&source.to_string(), "draco", NOW)
+            let report = from_status(&source.to_string(), "host-a", NOW)
                 .last_1h
                 .unwrap();
             assert_eq!(
@@ -1279,7 +1280,7 @@ mod tests {
             ]),
             json!([]),
         );
-        let hour = from_status(&source.to_string(), "draco", NOW)
+        let hour = from_status(&source.to_string(), "host-a", NOW)
             .last_1h
             .unwrap();
         let all = &hour.queue["all"];
@@ -1327,7 +1328,7 @@ mod tests {
             ]),
             json!([]),
         );
-        let hour = from_status(&source.to_string(), "draco", NOW)
+        let hour = from_status(&source.to_string(), "host-a", NOW)
             .last_1h
             .unwrap();
         let all = &hour.queue["all"];
@@ -1347,30 +1348,30 @@ mod tests {
         let source = status(json!([]), json!([]));
         for (field, value, reason) in [
             ("schema_version", json!(0), "incompatible_status_or_host"),
-            ("host", json!("terra"), "incompatible_status_or_host"),
+            ("host", json!("host-c"), "incompatible_status_or_host"),
             ("observed_at_ms", json!(99_879_999), "stale_status"),
             ("observed_at_ms", json!(100_005_001), "stale_status"),
             ("pruned_events", json!(1), "pruned_history"),
         ] {
             let mut input = source.clone();
             input[field] = value;
-            let report = from_status(&input.to_string(), "draco", NOW);
+            let report = from_status(&input.to_string(), "host-a", NOW);
             assert_eq!(report.reason.as_deref(), Some(reason));
             assert_eq!(report.last_1h, None);
             assert_eq!(report.last_24h, None);
         }
         let truncated = from_status(
-            r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"events":[]}"#,
-            "draco",
+            r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"events":[]}"#,
+            "host-a",
             NOW,
         );
         assert_eq!(truncated.reason.as_deref(), Some("invalid_status"));
-        let bad = from_status("secret credential command", "draco", NOW);
+        let bad = from_status("secret credential command", "host-a", NOW);
         assert_eq!(
             serde_json::to_string(&bad).unwrap(),
             r#"{"invalid_requests":0,"invalid_events":0,"unknown_class_requests":0,"reason":"invalid_status","last_1h":null,"last_24h":null}"#
         );
-        let empty = from_status(&source.to_string(), "draco", NOW)
+        let empty = from_status(&source.to_string(), "host-a", NOW)
             .last_1h
             .unwrap();
         assert_eq!(empty.requests, 0);
@@ -1379,17 +1380,15 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-051-AC-5")]
-    fn stability_missing_inventory_still_names_every_host() {
+    #[trace("FR-051-AC-4", "FR-051-AC-5")]
+    fn stability_empty_inventory_has_no_invented_hosts() {
+        assert_eq!(
+            metric_host("build_kill_rate_build_host"),
+            Some(("build_kill_rate", "build_host"))
+        );
+        assert_eq!(metric_host("build_kill_rate_"), None);
         let report = collect(&[], NOW);
-        assert_eq!(report.hosts.len(), 4);
-        for host in HOSTS {
-            assert_eq!(
-                report.hosts[host].reason.as_deref(),
-                Some("host_unavailable")
-            );
-        }
-        assert!(render_text(&report).contains("stability terra unavailable=host_unavailable"));
+        assert!(report.hosts.is_empty());
     }
 }
 
@@ -1421,57 +1420,63 @@ mod collection_tests {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-5")]
     fn review_local_host_identity_survives_an_individually_malformed_request() {
-        let host: Arc<dyn Host> = Arc::new(FixtureHost { label: "local".into(), status: r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"good","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000},{"request_id":"bad","enqueued_at_ms":"invalid"}],"events":[]}"#.into() });
+        let host: Arc<dyn Host> = Arc::new(FixtureHost { label: "local".into(), status: r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"good","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000},{"request_id":"bad","enqueued_at_ms":"invalid"}],"events":[]}"#.into() });
         let report = collect(&[host], 100_000_000);
-        assert_eq!(report.hosts["draco"].reason, None);
-        assert_eq!(report.hosts["draco"].invalid_requests, 1);
-        assert_eq!(report.hosts["draco"].last_1h.as_ref().unwrap().completed, 1);
+        assert_eq!(report.hosts["host-a"].reason, None);
+        assert_eq!(report.hosts["host-a"].invalid_requests, 1);
+        assert_eq!(
+            report.hosts["host-a"].last_1h.as_ref().unwrap().completed,
+            1
+        );
     }
 
     #[test]
     #[trace("FR-051-AC-5")]
     fn review_duplicate_sources_keep_the_first_valid_host_row() {
-        let good = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"one","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0}],"events":[]}"#;
+        let good = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"one","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0}],"events":[]}"#;
         let hosts: Vec<Arc<dyn Host>> = vec![
             Arc::new(FixtureHost {
                 label: "local".into(),
                 status: good.into(),
             }),
             Arc::new(FixtureHost {
-                label: "draco".into(),
+                label: "host-a".into(),
                 status: "invalid".into(),
             }),
             Arc::new(FixtureHost {
-                label: "draco".into(),
+                label: "host-a".into(),
                 status: good.into(),
             }),
         ];
         let report = collect(&hosts, 100_000_000);
-        assert_eq!(report.hosts["draco"].reason, None);
-        assert_eq!(report.hosts["draco"].last_1h.as_ref().unwrap().completed, 1);
+        assert_eq!(report.hosts["host-a"].reason, None);
+        assert_eq!(
+            report.hosts["host-a"].last_1h.as_ref().unwrap().completed,
+            1
+        );
     }
 
     #[test]
     #[trace("FR-051-AC-5")]
     fn stability_collects_every_injected_host_and_refuses_mismatched_identity() {
-        let hosts=HOSTS.iter().map(|host| Arc::new(FixtureHost { label: if *host=="draco" {"local".into()} else {(*host).into()}, status: format!(r#"{{"schema_version":1,"host":"{host}","observed_at_ms":100000000,"requests":[],"events":[]}}"#) }) as Arc<dyn Host>).collect::<Vec<_>>();
+        let hosts=["host-a", "host-b", "host-d", "host-c"].iter().map(|host| Arc::new(FixtureHost { label: if *host=="host-a" {"local".into()} else {(*host).into()}, status: format!(r#"{{"schema_version":1,"host":"{host}","observed_at_ms":100000000,"requests":[],"events":[]}}"#) }) as Arc<dyn Host>).collect::<Vec<_>>();
         let report = collect(&hosts, 100_000_000);
         assert_eq!(report.hosts.len(), 4);
         assert!(report.hosts.values().all(|row| row.reason.is_none()));
-        let mismatch: Arc<dyn Host>=Arc::new(FixtureHost {label:"terra".into(),status:r#"{"schema_version":1,"host":"luna","observed_at_ms":100000000,"requests":[],"events":[]}"#.into()});
+        let mismatch: Arc<dyn Host>=Arc::new(FixtureHost {label:"host-c".into(),status:r#"{"schema_version":1,"host":"host-b","observed_at_ms":100000000,"requests":[],"events":[]}"#.into()});
         let report = collect(&[mismatch], 100_000_000);
         assert_eq!(
-            report.hosts["terra"].reason.as_deref(),
+            report.hosts["host-c"].reason.as_deref(),
             Some("incompatible_status_or_host")
         );
-        assert!(report.hosts["luna"].last_1h.is_none());
+        assert!(!report.hosts.contains_key("host-b"));
     }
 
     #[test]
     #[trace("FR-051-AC-3")]
     fn stability_blocked_seconds_subtract_exact_window_boundary_observation() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"old","class":"point","lifecycle_state":"running","queued_at_ms":96000000,"admitted_at_ms":96410000,"queued_seconds":410,"blocked_reasons":[{"reason":"memory_budget","value":100,"limit":90,"seconds":15.0},{"reason":"load","value":20,"limit":16,"seconds":10.0}]}],"events":[{"event_id":"baseline","observed_at_ms":96400000,"request_id":"old","lifecycle_state":"queued","blocked_reasons":[{"reason":"memory_budget","value":100,"limit":90,"seconds":10.0},{"reason":"load","value":20,"limit":16,"seconds":8.0}]}]}"#;
-        let report = from_status(input, "draco", 100_000_000);
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"old","class":"point","lifecycle_state":"running","queued_at_ms":96000000,"admitted_at_ms":96410000,"queued_seconds":410,"blocked_reasons":[{"reason":"memory_budget","value":100,"limit":90,"seconds":15.0},{"reason":"load","value":20,"limit":16,"seconds":10.0}]}],"events":[{"event_id":"baseline","observed_at_ms":96400000,"request_id":"old","lifecycle_state":"queued","blocked_reasons":[{"reason":"memory_budget","value":100,"limit":90,"seconds":10.0},{"reason":"load","value":20,"limit":16,"seconds":8.0}]}]}"#;
+        let report = from_status(input, "host-a", 100_000_000);
         let hour = report.last_1h.unwrap();
         assert_eq!(
             hour.queue["all"].blocked_seconds.as_ref().unwrap()["memory_budget"],
@@ -1494,15 +1499,15 @@ mod review_regressions {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-5")]
     fn stability_freshness_after_slow_reads_preserves_requested_window_end() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100010000,"requests":[{"request_id":"before","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000},{"request_id":"after","class":"point","state":"succeeded","enqueued_at_ms":100001000,"ended_at_ms":100009000}],"events":[]}"#;
-        let report = from_status_at(input, "draco", 100_000_000, 100_010_000);
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100010000,"requests":[{"request_id":"before","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000},{"request_id":"after","class":"point","state":"succeeded","enqueued_at_ms":100001000,"ended_at_ms":100009000}],"events":[]}"#;
+        let report = from_status_at(input, "host-a", 100_000_000, 100_010_000);
         assert_eq!(report.reason, None);
         let hour = report.last_1h.unwrap();
         assert_eq!(hour.end_ms, 100_000_000);
         assert_eq!(hour.completed, 1);
         assert_eq!(hour.requests, 1);
         assert_eq!(
-            from_status_at(input, "draco", 100_000_000, 100_200_000)
+            from_status_at(input, "host-a", 100_000_000, 100_200_000)
                 .reason
                 .as_deref(),
             Some("stale_status")
@@ -1512,7 +1517,7 @@ mod review_regressions {
     #[test]
     #[trace("FR-051-AC-3", "FR-051-AC-5")]
     fn stability_invalid_event_blocker_baselines_cannot_inflate_seconds() {
-        let source = json!({"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"old","class":"point","lifecycle_state":"running","queued_at_ms":96000000,"admitted_at_ms":96410000,"queued_seconds":410,"blocked_reasons":[{"reason":"memory_budget","value":100,"limit":90,"seconds":15.0}]}],"events":[{"event_id":"baseline","observed_at_ms":96400000,"request_id":"old","lifecycle_state":"queued","blocked_reasons":[]}]});
+        let source = json!({"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"old","class":"point","lifecycle_state":"running","queued_at_ms":96000000,"admitted_at_ms":96410000,"queued_seconds":410,"blocked_reasons":[{"reason":"memory_budget","value":100,"limit":90,"seconds":15.0}]}],"events":[{"event_id":"baseline","observed_at_ms":96400000,"request_id":"old","lifecycle_state":"queued","blocked_reasons":[]}]});
         for baseline in [
             json!([{"reason":"memory_budget","value":100,"limit":90,"seconds":-10.0}]),
             json!([{"reason":"unknown","value":100,"limit":90,"seconds":10.0}]),
@@ -1522,13 +1527,13 @@ mod review_regressions {
         ] {
             let mut input = source.clone();
             input["events"][0]["blocked_reasons"] = baseline;
-            let report = from_status(&input.to_string(), "draco", 100_000_000);
+            let report = from_status(&input.to_string(), "host-a", 100_000_000);
             assert_eq!(report.last_1h.unwrap().queue["all"].blocked_seconds, None);
         }
         let mut input = source;
         input["events"][0]["blocked_reasons"] =
             json!([{"reason":"memory_budget","value":100,"limit":90,"seconds":10.0}]);
-        let report = from_status(&input.to_string(), "draco", 100_000_000);
+        let report = from_status(&input.to_string(), "host-a", 100_000_000);
         assert_eq!(
             report.last_1h.unwrap().queue["all"]
                 .blocked_seconds
@@ -1541,8 +1546,8 @@ mod review_regressions {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-3")]
     fn stability_refused_attempt_retains_requested_memory_without_queue_entry() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[],"events":[{"event_id":"refused","observed_at_ms":99999000,"request_id":"memory-refusal","class":"block","lifecycle_state":"refused","queued_at_ms":null,"finished_at_ms":99999000,"requested_memory_bytes":500,"granted_memory_bytes":null,"code":"LB_REFUSED_MEMORY_BUDGET"}]}"#;
-        let report = from_status(input, "draco", 100_000_000).last_1h.unwrap();
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[],"events":[{"event_id":"refused","observed_at_ms":99999000,"request_id":"memory-refusal","class":"block","lifecycle_state":"refused","queued_at_ms":null,"finished_at_ms":99999000,"requested_memory_bytes":500,"granted_memory_bytes":null,"code":"LB_REFUSED_MEMORY_BUDGET"}]}"#;
+        let report = from_status(input, "host-a", 100_000_000).last_1h.unwrap();
         assert_eq!(report.requests, 1);
         for class in ["all", "block"] {
             let memory = &report.queue[class].memory;
@@ -1569,8 +1574,8 @@ mod contract_clarification_tests {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-2", "FR-051-AC-4")]
     fn stability_successful_degraded_supervision_is_success_with_a_diagnostic() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"degraded","class":"point","state":"succeeded","lifecycle_state":"succeeded","queued_at_ms":99990000,"admitted_at_ms":99991000,"running_at_ms":99992000,"finished_at_ms":99999000,"exit_code":0,"code":"LB_SUPERVISION_LOST","message":"degraded supervision"}],"events":[]}"#;
-        let hour = from_status(input, "draco", 100_000_000).last_1h.unwrap();
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"degraded","class":"point","state":"succeeded","lifecycle_state":"succeeded","queued_at_ms":99990000,"admitted_at_ms":99991000,"running_at_ms":99992000,"finished_at_ms":99999000,"exit_code":0,"code":"LB_SUPERVISION_LOST","message":"degraded supervision"}],"events":[]}"#;
+        let hour = from_status(input, "host-a", 100_000_000).last_1h.unwrap();
         assert_eq!(hour.completed, 1);
         assert_eq!(hour.success_rate, Some(1.0));
         assert_eq!(hour.kill_rate, Some(0.0));
@@ -1587,8 +1592,8 @@ mod status_memory_tests {
     #[test]
     #[trace("FR-051-AC-3", "FR-051-AC-5")]
     fn stability_status_memory_needed_and_free_budget_are_distinct_and_optional() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"waiting","class":"block","state":"queued","enqueued_at_ms":99990000,"requested_memory_bytes":500,"granted_memory_bytes":null,"memory_needed_bytes":600,"memory_free_budget_bytes":300}],"events":[]}"#;
-        let report = from_status(input, "draco", 100_000_000);
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"waiting","class":"block","state":"queued","enqueued_at_ms":99990000,"requested_memory_bytes":500,"granted_memory_bytes":null,"memory_needed_bytes":600,"memory_free_budget_bytes":300}],"events":[]}"#;
+        let report = from_status(input, "host-a", 100_000_000);
         let hour = report.last_1h.as_ref().unwrap();
         for class in ["all", "block"] {
             let memory = &hour.queue[class].memory;
@@ -1601,7 +1606,7 @@ mod status_memory_tests {
             assert_eq!(memory.memory_free_budget_bytes.p50_bytes, Some(300));
         }
         let text = render_text(&StabilityReport {
-            hosts: [("draco".to_owned(), report)].into(),
+            hosts: [("host-a".to_owned(), report)].into(),
         });
         assert!(text.contains("memory_needed_bytes count=1 unknown=0 p50_bytes=600"));
         assert!(text.contains("memory_free_budget_bytes count=1 unknown=0 p50_bytes=300"));
@@ -1626,8 +1631,8 @@ mod reservation_contract_tests {
     #[test]
     #[trace("FR-051-AC-3", "FR-051-AC-5")]
     fn stability_admission_reservation_is_distinct_from_hard_cap() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"waiting","class":"block","state":"queued","lifecycle_state":"queued","queued_at_ms":99990000,"requested_memory_bytes":4096,"requested_memory_reservation_bytes":512,"memory_needed_bytes":512,"memory_free_budget_bytes":256},{"request_id":"admitted","class":"block","state":"running","lifecycle_state":"running","queued_at_ms":99990000,"admitted_at_ms":99991000,"requested_memory_bytes":8192,"granted_memory_bytes":8192,"requested_memory_reservation_bytes":1024,"granted_memory_reservation_bytes":1024,"memory_needed_bytes":1024,"memory_free_budget_bytes":256}],"events":[]}"#;
-        let report = from_status(input, "draco", 100_000_000);
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"waiting","class":"block","state":"queued","lifecycle_state":"queued","queued_at_ms":99990000,"requested_memory_bytes":4096,"requested_memory_reservation_bytes":512,"memory_needed_bytes":512,"memory_free_budget_bytes":256},{"request_id":"admitted","class":"block","state":"running","lifecycle_state":"running","queued_at_ms":99990000,"admitted_at_ms":99991000,"requested_memory_bytes":8192,"granted_memory_bytes":8192,"requested_memory_reservation_bytes":1024,"granted_memory_reservation_bytes":1024,"memory_needed_bytes":1024,"memory_free_budget_bytes":256}],"events":[]}"#;
+        let report = from_status(input, "host-a", 100_000_000);
         let hour = report.last_1h.as_ref().unwrap();
         for class in ["all", "block"] {
             let memory = &hour.queue[class].memory;
@@ -1653,7 +1658,7 @@ mod reservation_contract_tests {
             assert_eq!(memory.memory_free_budget_bytes.p50_bytes, Some(256));
         }
         let text = render_text(&StabilityReport {
-            hosts: [("draco".into(), report)].into(),
+            hosts: [("host-a".into(), report)].into(),
         });
         assert!(text.contains(
             "requested_memory_reservation_bytes count=2 unknown=0 p50_bytes=512 p95_bytes=1024"
@@ -1671,14 +1676,14 @@ mod correction_contract_tests {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-2", "FR-051-AC-5")]
     fn stability_correction_of_a_historical_outcome_counts_one_attempt() {
-        let mut source = json!({"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[],"events":[
+        let mut source = json!({"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[],"events":[
             {"event_id":"original","observed_at_ms":99995000,"request_id":"one","class":"point","state":"failed","lifecycle_state":"failed","queued_at_ms":99990000,"admitted_at_ms":99991000,"finished_at_ms":99995000,"code":"LB_COMMAND_EXIT","exit_code":101},
             {"event_id":"repair","correction":true,"observed_at_ms":99999000,"request_id":"one","class":"point","state":"succeeded","lifecycle_state":"succeeded","queued_at_ms":99990000,"admitted_at_ms":99991000,"finished_at_ms":99999000,"code":"LB_SUPERVISION_LOST","exit_code":0}
         ]});
         let decoded = serde_json::from_value::<StatusInput>(source.clone()).unwrap();
         assert!(!decoded.events[0].correction);
         assert!(decoded.events[1].correction);
-        let event_only = from_status(&source.to_string(), "draco", 100_000_000)
+        let event_only = from_status(&source.to_string(), "host-a", 100_000_000)
             .last_1h
             .unwrap();
         assert_eq!(event_only.requests, 1);
@@ -1692,12 +1697,12 @@ mod correction_contract_tests {
         let mut tied = source.clone();
         tied["events"][1]["observed_at_ms"] = json!(99995000);
         tied["events"][1]["finished_at_ms"] = json!(99995000);
-        let tied_report = from_status(&tied.to_string(), "draco", 100_000_000)
+        let tied_report = from_status(&tied.to_string(), "host-a", 100_000_000)
             .last_1h
             .unwrap();
         assert_eq!(tied_report, event_only);
         source["requests"] = json!([source["events"][1].clone()]);
-        let retained = from_status(&source.to_string(), "draco", 100_000_000)
+        let retained = from_status(&source.to_string(), "host-a", 100_000_000)
             .last_1h
             .unwrap();
         assert_eq!(retained, event_only);
@@ -1713,8 +1718,8 @@ mod independent_review_fixes {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-5")]
     fn review_duplicate_identity_is_quarantined_even_when_one_record_is_type_invalid() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"same","enqueued_at_ms":"bad"},{"request_id":"same","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0},{"request_id":"healthy","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0}],"events":[{"request_id":"same","observed_at_ms":99999000,"class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0}]}"#;
-        let report = from_status(input, "draco", 100_000_000);
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"same","enqueued_at_ms":"bad"},{"request_id":"same","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0},{"request_id":"healthy","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0}],"events":[{"request_id":"same","observed_at_ms":99999000,"class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0}]}"#;
+        let report = from_status(input, "host-a", 100_000_000);
         assert_eq!(report.reason, None);
         assert_eq!(report.invalid_requests, 2);
         let hour = report.last_1h.unwrap();
@@ -1725,8 +1730,8 @@ mod independent_review_fixes {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-5")]
     fn review_type_invalid_records_cannot_discard_healthy_requests_or_leak_labels() {
-        let input = r#"{"schema_version":2,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"good","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0},{"request_id":"bad-type","class":"point","state":"running","enqueued_at_ms":"private-invalid-time"},{"request_id":"future-code","class":"point","state":"failed","enqueued_at_ms":99990000,"ended_at_ms":99999000,"code":"LB_PRIVATE_FUTURE"}],"events":[{"request_id":"bad-type","observed_at_ms":99998000,"class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99998000,"exit_code":0},{"request_id":"broken-event","observed_at_ms":"private-event-time"}],"metrics":{"ix_build_terminations_total":[{"host":"draco","class":"point","code":"LB_PRIVATE_FUTURE","value":1}]}}"#;
-        let report = from_status(input, "draco", 100_000_000);
+        let input = r#"{"schema_version":2,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"good","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"exit_code":0},{"request_id":"bad-type","class":"point","state":"running","enqueued_at_ms":"private-invalid-time"},{"request_id":"future-code","class":"point","state":"failed","enqueued_at_ms":99990000,"ended_at_ms":99999000,"code":"LB_PRIVATE_FUTURE"}],"events":[{"request_id":"bad-type","observed_at_ms":99998000,"class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99998000,"exit_code":0},{"request_id":"broken-event","observed_at_ms":"private-event-time"}],"metrics":{"ix_build_terminations_total":[{"host":"host-a","class":"point","code":"LB_PRIVATE_FUTURE","value":1}]}}"#;
+        let report = from_status(input, "host-a", 100_000_000);
         assert_eq!(report.reason, None);
         assert_eq!(report.last_1h.as_ref().unwrap().completed, 1);
         let value = serde_json::to_value(&report).unwrap();
@@ -1739,8 +1744,8 @@ mod independent_review_fixes {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-2")]
     fn review_legacy_supervision_and_refusal_spellings_keep_outcome_semantics() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"lost","class":"point","state":"failed","enqueued_at_ms":99990000,"ended_at_ms":99999000,"reason":"supervision_lost"},{"request_id":"degraded","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"reason":"supervision_degraded","exit_code":0},{"request_id":"refused","class":"point","state":"failed","ended_at_ms":99999000,"reason":"refused"}],"events":[]}"#;
-        let hour = from_status(input, "draco", 100_000_000).last_1h.unwrap();
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"lost","class":"point","state":"failed","enqueued_at_ms":99990000,"ended_at_ms":99999000,"reason":"supervision_lost"},{"request_id":"degraded","class":"point","state":"succeeded","enqueued_at_ms":99990000,"ended_at_ms":99999000,"reason":"supervision_degraded","exit_code":0},{"request_id":"refused","class":"point","state":"failed","ended_at_ms":99999000,"reason":"refused"}],"events":[]}"#;
+        let hour = from_status(input, "host-a", 100_000_000).last_1h.unwrap();
         assert_eq!(hour.completed, 3);
         assert_eq!(
             hour.terminations_by_code,
@@ -1756,8 +1761,8 @@ mod independent_review_fixes {
     #[test]
     #[trace("FR-051-AC-3")]
     fn review_open_queue_observation_after_as_of_is_clipped_not_null() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100003000,"requests":[{"request_id":"open","class":"point","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":13,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":9}]}],"events":[]}"#;
-        let hour = from_status(input, "draco", 100_000_000).last_1h.unwrap();
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100003000,"requests":[{"request_id":"open","class":"point","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":13,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":9}]}],"events":[]}"#;
+        let hour = from_status(input, "host-a", 100_000_000).last_1h.unwrap();
         assert_eq!(hour.end_ms, 100_000_000);
         assert_eq!(
             hour.queue["all"].blocked_seconds.as_ref().unwrap()["memory_budget"],
@@ -1767,8 +1772,8 @@ mod independent_review_fixes {
             serde_json::to_value(&hour.queue["all"]).unwrap()["blocked_observation_gap_ms"],
             json!(3000)
         );
-        let longer = r#"{"schema_version":1,"host":"draco","observed_at_ms":100003000,"requests":[{"request_id":"open","class":"point","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":13,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":12}]}],"events":[]}"#;
-        let hour = from_status(longer, "draco", 100_000_000).last_1h.unwrap();
+        let longer = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100003000,"requests":[{"request_id":"open","class":"point","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":13,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":12}]}],"events":[]}"#;
+        let hour = from_status(longer, "host-a", 100_000_000).last_1h.unwrap();
         assert_eq!(
             hour.queue["all"].blocked_seconds.as_ref().unwrap()["memory_budget"],
             10.0
@@ -1778,8 +1783,8 @@ mod independent_review_fixes {
     #[test]
     #[trace("FR-051-AC-3", "FR-051-AC-5")]
     fn review_nearest_prior_baseline_and_one_missing_baseline_keep_known_contributions() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"prior","class":"point","lifecycle_state":"running","queued_at_ms":96000000,"admitted_at_ms":96410000,"queued_seconds":410,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":15}]},{"request_id":"missing","class":"point","lifecycle_state":"running","queued_at_ms":96000000,"admitted_at_ms":96410000,"queued_seconds":410,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":3}]},{"request_id":"fresh","class":"point","lifecycle_state":"running","queued_at_ms":99990000,"admitted_at_ms":99995000,"queued_seconds":5,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":2}]}],"events":[{"request_id":"prior","observed_at_ms":96350000,"lifecycle_state":"queued","blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":8}]},{"request_id":"prior","observed_at_ms":96400500,"lifecycle_state":"queued","blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":11}]},{"request_id":"prior","observed_at_ms":96399000,"lifecycle_state":"queued","blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":10}]}]}"#;
-        let hour = from_status(input, "draco", 100_000_000).last_1h.unwrap();
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"prior","class":"point","lifecycle_state":"running","queued_at_ms":96000000,"admitted_at_ms":96410000,"queued_seconds":410,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":15}]},{"request_id":"missing","class":"point","lifecycle_state":"running","queued_at_ms":96000000,"admitted_at_ms":96410000,"queued_seconds":410,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":3}]},{"request_id":"fresh","class":"point","lifecycle_state":"running","queued_at_ms":99990000,"admitted_at_ms":99995000,"queued_seconds":5,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":2}]}],"events":[{"request_id":"prior","observed_at_ms":96350000,"lifecycle_state":"queued","blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":8}]},{"request_id":"prior","observed_at_ms":96400500,"lifecycle_state":"queued","blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":11}]},{"request_id":"prior","observed_at_ms":96399000,"lifecycle_state":"queued","blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":10}]}]}"#;
+        let hour = from_status(input, "host-a", 100_000_000).last_1h.unwrap();
         let queue = &hour.queue["point"];
         assert_eq!(
             queue.blocked_seconds.as_ref().unwrap()["memory_budget"],
@@ -1794,8 +1799,8 @@ mod independent_review_fixes {
     #[test]
     #[trace("FR-051-AC-1", "FR-051-AC-3", "FR-051-AC-5")]
     fn review_additive_labels_and_two_bad_requests_preserve_a_healthy_host() {
-        let input = r#"{"schema_version":2,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"good","class":"point","state":"succeeded","enqueued_at_ms":99990000,"started_at_ms":99991000,"ended_at_ms":99992000,"exit_code":0},{"request_id":"future","class":"private-new-class","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":10,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":2},{"reason":"private-new-reason","value":1,"limit":0,"seconds":3}]},{"request_id":"missing-time","class":"point","state":"running"},{"request_id":"backwards","class":"point","state":"failed","enqueued_at_ms":99999000,"ended_at_ms":99990000}],"events":[]}"#;
-        let report = from_status(input, "draco", 100_000_000);
+        let input = r#"{"schema_version":2,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"good","class":"point","state":"succeeded","enqueued_at_ms":99990000,"started_at_ms":99991000,"ended_at_ms":99992000,"exit_code":0},{"request_id":"future","class":"private-new-class","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":10,"blocked_reasons":[{"reason":"memory_budget","value":12,"limit":10,"seconds":2},{"reason":"private-new-reason","value":1,"limit":0,"seconds":3}]},{"request_id":"missing-time","class":"point","state":"running"},{"request_id":"backwards","class":"point","state":"failed","enqueued_at_ms":99999000,"ended_at_ms":99990000}],"events":[]}"#;
+        let report = from_status(input, "host-a", 100_000_000);
         assert_eq!(report.reason, None);
         let hour = report.last_1h.as_ref().unwrap();
         assert_eq!(hour.requests, 2);
@@ -1817,7 +1822,7 @@ mod independent_review_fixes {
             json!(1)
         );
         let rendered = render_text(&StabilityReport {
-            hosts: [("draco".into(), report)].into(),
+            hosts: [("host-a".into(), report)].into(),
         });
         assert!(!rendered.contains("private-new-class"));
         assert!(!rendered.contains("private-new-reason"));
@@ -1826,8 +1831,8 @@ mod independent_review_fixes {
     #[test]
     #[trace("FR-051-AC-3", "FR-051-AC-5")]
     fn review_bad_blocker_timing_only_loses_that_requests_blocking_evidence() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"good","class":"point","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":10,"blocked_reasons":[{"reason":"load","value":20,"limit":16,"seconds":2}]},{"request_id":"bad","class":"point","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":10,"blocked_reasons":[{"reason":"load","value":20,"limit":16,"seconds":-1}]}],"events":[]}"#;
-        let report = from_status(input, "draco", 100_000_000);
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"good","class":"point","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":10,"blocked_reasons":[{"reason":"load","value":20,"limit":16,"seconds":2}]},{"request_id":"bad","class":"point","lifecycle_state":"queued","queued_at_ms":99990000,"queued_seconds":10,"blocked_reasons":[{"reason":"load","value":20,"limit":16,"seconds":-1}]}],"events":[]}"#;
+        let report = from_status(input, "host-a", 100_000_000);
         assert_eq!(report.reason, None);
         let queue = &report.last_1h.unwrap().queue["point"];
         assert_eq!(queue.blocked_seconds.as_ref().unwrap()["load"], 2.0);
@@ -1839,8 +1844,8 @@ mod independent_review_fixes {
     #[test]
     #[trace("FR-051-AC-3")]
     fn review_memory_is_a_bounded_quantile_summary_with_explicit_unknown_counts() {
-        let input = r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[{"request_id":"a","class":"point","lifecycle_state":"running","queued_at_ms":99990000,"admitted_at_ms":99991000,"requested_memory_bytes":100,"granted_memory_bytes":80,"requested_memory_reservation_bytes":10,"granted_memory_reservation_bytes":8,"memory_needed_bytes":20,"memory_free_budget_bytes":1000},{"request_id":"b","class":"point","lifecycle_state":"running","queued_at_ms":99990000,"admitted_at_ms":99991000,"requested_memory_bytes":300,"granted_memory_bytes":280,"requested_memory_reservation_bytes":30,"granted_memory_reservation_bytes":28,"memory_needed_bytes":40,"memory_free_budget_bytes":2000},{"request_id":"legacy","class":"point","state":"queued","enqueued_at_ms":99990000}],"events":[]}"#;
-        let report = from_status(input, "draco", 100_000_000);
+        let input = r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[{"request_id":"a","class":"point","lifecycle_state":"running","queued_at_ms":99990000,"admitted_at_ms":99991000,"requested_memory_bytes":100,"granted_memory_bytes":80,"requested_memory_reservation_bytes":10,"granted_memory_reservation_bytes":8,"memory_needed_bytes":20,"memory_free_budget_bytes":1000},{"request_id":"b","class":"point","lifecycle_state":"running","queued_at_ms":99990000,"admitted_at_ms":99991000,"requested_memory_bytes":300,"granted_memory_bytes":280,"requested_memory_reservation_bytes":30,"granted_memory_reservation_bytes":28,"memory_needed_bytes":40,"memory_free_budget_bytes":2000},{"request_id":"legacy","class":"point","state":"queued","enqueued_at_ms":99990000}],"events":[]}"#;
+        let report = from_status(input, "host-a", 100_000_000);
         let memory = &serde_json::to_value(report.last_1h.as_ref().unwrap()).unwrap()["queue"]["all"]
             ["memory"];
         assert!(memory.is_object());
@@ -1862,7 +1867,7 @@ mod independent_review_fixes {
         assert_eq!(memory["memory_free_budget_bytes"]["p50_bytes"], json!(1000));
         assert!(!memory.to_string().contains("request_id"));
         let text = render_text(&StabilityReport {
-            hosts: [("draco".into(), report)].into(),
+            hosts: [("host-a".into(), report)].into(),
         });
         assert!(text.contains(
             "requested_memory_bytes count=2 unknown=1 p50_bytes=100 p95_bytes=300 max_bytes=300"

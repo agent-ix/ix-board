@@ -1094,16 +1094,16 @@ mod stability_inventory_review {
     #[trace("FR-051-AC-5")]
     fn review_local_machine_and_duplicate_saved_profiles_are_not_probed_twice() {
         let hosts = inventory_hosts(
-            Some("draco"),
+            Some("host-a"),
             vec![
                 HerdrMachine {
-                    label: "draco".into(),
-                    target: "peter@draco.local".into(),
+                    label: "host-a".into(),
+                    target: "peter@host-a.local".into(),
                     enabled: true,
                 },
                 HerdrMachine {
                     label: "local-alias".into(),
-                    target: "draco".into(),
+                    target: "host-a".into(),
                     enabled: true,
                 },
                 HerdrMachine {
@@ -1112,25 +1112,25 @@ mod stability_inventory_review {
                     enabled: true,
                 },
                 HerdrMachine {
-                    label: "terra".into(),
-                    target: "terra-ssh".into(),
+                    label: "host-c".into(),
+                    target: "host-c-ssh".into(),
                     enabled: true,
                 },
                 HerdrMachine {
-                    label: "TERRA".into(),
+                    label: "HOST-C".into(),
                     target: "other-alias".into(),
                     enabled: true,
                 },
                 HerdrMachine {
-                    label: "luna".into(),
-                    target: "luna".into(),
+                    label: "host-b".into(),
+                    target: "host-b".into(),
                     enabled: false,
                 },
             ],
         );
         assert_eq!(
             hosts.iter().map(|host| host.label()).collect::<Vec<_>>(),
-            ["local", "terra"]
+            ["local", "host-c"]
         );
     }
 }

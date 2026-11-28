@@ -62,7 +62,7 @@ fn connect(port: u16) -> Relay {
 }
 
 fn lane(relay: &mut Relay, session: &str, tab: &str) -> (AgentName, String) {
-    let machine = "terra".parse().unwrap();
+    let machine = "host-c".parse().unwrap();
     let session_id: relay_core::SessionId = session.parse().unwrap();
     let name = AgentName::for_session(&machine, &session_id);
     let reg = Registration {

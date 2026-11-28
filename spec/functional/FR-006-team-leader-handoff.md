@@ -17,7 +17,7 @@ dependencies: []
 The team-leader skill SHALL direct users to `ix-board next --team <T>`,
 `ix-board project-chunk <project>`, and `ix-board search <query>` for their
 corresponding read tasks. Delivery SHALL remove
-`/home/peter/dev/linear-initiative-export.py` only after the replacement read
+`/home/example/dev/linear-initiative-export.py` only after the replacement read
 commands work.
 
 ## Acceptance Criteria
@@ -25,7 +25,7 @@ commands work.
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-006-AC-1 | The team-leader skill names all three commands and describes when to use each. | Inspection |
-| FR-006-AC-2 | The named Python exporter remains until the three replacement commands work; after they work, delivery removes `/home/peter/dev/linear-initiative-export.py`. | Inspection |
+| FR-006-AC-2 | The named Python exporter remains until the three replacement commands work; after they work, delivery removes `/home/example/dev/linear-initiative-export.py`. | Inspection |
 
 ## Dependencies
 

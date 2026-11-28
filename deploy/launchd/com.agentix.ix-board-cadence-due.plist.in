@@ -4,20 +4,20 @@
 <plist version="1.0"><dict>
 <key>Label</key><string>com.agentix.ix-board-cadence-due</string>
 <key>ProgramArguments</key><array>
-<string>/Users/peter/.local/bin/ix-board</string>
+<string>@BINARY@</string>
 <string>cadence</string>
 <string>due</string>
 <string>--program</string>
-<string>QSL</string>
+<string>@PROGRAM@</string>
 <string>--team</string>
-<string>qsl</string>
+<string>@TEAM@</string>
 </array>
 <key>EnvironmentVariables</key><dict>
-<key>PATH</key><string>/Users/peter/.local/bin:/Users/peter/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
-<key>IX_BOARD_HOST</key><string>draco</string>
+<key>PATH</key><string>@HOME@/.local/bin:@HOME@/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+<key>IX_BOARD_HOST</key><string>@HOST@</string>
 </dict>
 <key>StartInterval</key><integer>60</integer>
 <key>RunAtLoad</key><true/>
-<key>StandardOutPath</key><string>/Users/peter/Library/Logs/ix-board-cadence-due.log</string>
-<key>StandardErrorPath</key><string>/Users/peter/Library/Logs/ix-board-cadence-due.err.log</string>
+<key>StandardOutPath</key><string>@HOME@/Library/Logs/ix-board-cadence-due.log</string>
+<key>StandardErrorPath</key><string>@HOME@/Library/Logs/ix-board-cadence-due.err.log</string>
 </dict></plist>

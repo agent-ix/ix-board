@@ -15,7 +15,7 @@ relationships:
 ## Description
 
 When an operator runs `ix-board host check`, ix-board SHALL report rolling build
-stability and queue evidence for draco, luna, titan and terra from locked-build's
+stability and queue evidence for every discovered host from locked-build's
 redacted retained status and transition events.
 
 ## Inputs
@@ -120,8 +120,8 @@ Legacy status supplies `state`, `enqueued_at_ms`, `started_at_ms`, `ended_at_ms`
 | FR-051-AC-1 | Hand-written status and event evidence produces per-host 1h/24h requests, completions, success rates and termination counts with exact boundary inclusion and one count per attempt, including event-only refusals and historical corrections sharing a timestamp with the original outcome. | Test |
 | FR-051-AC-2 | Stable codes override legacy reasons; legacy RSS, timeout, supervision, refusal, cancellation, external signal and command exits map correctly; successful degraded supervision retains its diagnostic without becoming a failed or killed attempt; top violated limit carries limit and measured evidence. | Test |
 | FR-051-AC-3 | Per-host/class queue p50/p95, depth steps and clipped blocker contributions match hand-written values; nearest prior baselines and missing-request contributions have explicit gap/availability counts. Memory JSON/text contains bounded count/p50/p95/max summaries for separate hard caps, reservations and needed/free-budget fields, including unknown-value counts. | Test |
-| FR-051-AC-4 | Additive retro ids for all four hosts collect injected stability values and rising values become existing delta defects; missing hosts stay unavailable and notifications require explicit request through the existing recipient. | Test |
-| FR-051-AC-5 | No-argument host check includes all four host rows through bounded read-only collection, rejects stale/malformed-envelope/wrong-host/pruned history without leaking raw payloads, preserves valid records alongside counted invalid requests or unknown additive labels, and keeps the first valid duplicate host row while discovery deduplicates local profiles; default cadence includes the view and retro metrics without notification flags. | Test |
+| FR-051-AC-4 | Additive retro ids for arbitrary discovered hosts collect injected stability values and rising values become existing delta defects; missing hosts stay unavailable and notifications require explicit request through the existing recipient. | Test |
+| FR-051-AC-5 | No-argument host check includes every discovered host row through bounded read-only collection, rejects stale/malformed-envelope/wrong-host/pruned history without leaking raw payloads, preserves valid records alongside counted invalid requests or unknown additive labels, and keeps the first valid duplicate host row while discovery deduplicates local profiles; default cadence includes the view and retro metrics without notification flags. | Test |
 
 ## Dependencies
 

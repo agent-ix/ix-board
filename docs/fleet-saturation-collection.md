@@ -7,7 +7,7 @@ sources and appends one sample per configured host to the local ledger. The
 collector does not send relay messages or issue lane orders.
 
 The included macOS LaunchAgent runs the collector every 900 seconds to reduce
-source reads. Install it on draco after ix-board is
+source reads. Install it on host-a after ix-board is
 installed and the fleet configuration, Prometheus URL, and read credentials
 are available:
 
