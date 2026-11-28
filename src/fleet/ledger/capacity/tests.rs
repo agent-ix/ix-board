@@ -58,16 +58,17 @@ fn value<T>(value: T, source: &str, at_ms: i64) -> Observation<T> {
 
 fn capacity_config() -> FleetConfig {
     let mut config = FleetConfig {
-        hosts: vec!["draco".to_owned()],
+        hosts: vec!["host-a".to_owned()],
         ..FleetConfig::default()
     };
     config.capacity_limits.insert(
-        "draco".to_owned(),
+        "host-a".to_owned(),
         crate::fleet::config::HostCapacityLimits {
             build_slots: Some(2),
             lane_capacity: None,
             memory_reserve_bytes: Some(1024),
             thermal_limit_celsius: Some(85.0),
+            temperature_selector: None,
         },
     );
     config
@@ -115,7 +116,7 @@ fn sample(request: &WindowRequest) -> WindowMeasurements {
         build_slots_busy: value(2, "prometheus.ix_build_slots_busy", at),
         build_slots_sustainable: value(
             2,
-            "ix_board_config:fleet.capacity_limits.draco.build_slots",
+            "ix_board_config:fleet.capacity_limits.host-a.build_slots",
             at,
         ),
         window_start_ms: request.start_ms,
@@ -138,15 +139,15 @@ fn sample(request: &WindowRequest) -> WindowMeasurements {
             ),
             (
                 "memory_reserve".to_owned(),
-                "ix_board_config:fleet.capacity_limits.draco.memory_reserve".to_owned(),
+                "ix_board_config:fleet.capacity_limits.host-a.memory_reserve".to_owned(),
             ),
             (
                 "thermal_limit".to_owned(),
-                "ix_board_config:fleet.capacity_limits.draco.thermal_limit".to_owned(),
+                "ix_board_config:fleet.capacity_limits.host-a.thermal_limit".to_owned(),
             ),
         ]),
         lane_output: vec![SourceLaneOutput {
-            lane: "draco:w:1".to_owned(),
+            lane: "host-a:w:1".to_owned(),
             tickets_closed: value(2, "linear.closed_tickets", at),
             prs_merged: value(1, "github.merged_pull_requests", at),
             commits_pushed: value(1, "git.push_events", at),
@@ -197,7 +198,7 @@ impl MeasurementSource for UnavailableSlotsSource {
 fn run_window_and_level_round_trip_with_each_field_basis() {
     let (_dir, path) = path();
     let config = capacity_config();
-    let run_id = start(&path, &config, "draco", "first", START).unwrap();
+    let run_id = start(&path, &config, "host-a", "first", START).unwrap();
     let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
     let window = open_step(&path, &config, run_id, 2, None, START, rampup_end).unwrap();
     assert_eq!(window.step_no, 1);
@@ -211,7 +212,7 @@ fn run_window_and_level_round_trip_with_each_field_basis() {
                 .connection
                 .execute(
                     "INSERT INTO saturation_sample(host,at,deficit,source_basis,coverage,ready_buffer,active_lanes,supplied_lanes,unsupplied_lanes,ready_share,registry_current)
-                     VALUES('draco',?1,0,'test',1.0,2,2,0,2,2,1)",
+                     VALUES('host-a',?1,0,'test',1.0,2,2,0,2,2,1)",
                     [at],
                 )
                 .unwrap();
@@ -222,7 +223,7 @@ fn run_window_and_level_round_trip_with_each_field_basis() {
         end(
             &path,
             &config,
-            "draco",
+            "host-a",
             "build_slots_saturated",
             rampup_end + 3_601_000
         )
@@ -237,7 +238,7 @@ fn run_window_and_level_round_trip_with_each_field_basis() {
     assert_eq!(history.steps[0].host_output_per_hour, Some(30.0));
     assert_eq!(
         history.steps[0].source_basis["build_slots_sustainable"].source,
-        "ix_board_config:fleet.capacity_limits.draco.build_slots"
+        "ix_board_config:fleet.capacity_limits.host-a.build_slots"
     );
     assert_eq!(
         history.steps[0].source_basis["throttled_share"].source,
@@ -253,16 +254,16 @@ fn run_window_and_level_round_trip_with_each_field_basis() {
     assert!(output_share.rows[0]["source_basis"].is_object());
     assert!(output_share.rows[0].get("unavailable_reason").is_some());
     let exposition = metrics(&path).unwrap();
-    assert!(exposition.contains("ix_fleet_capacity_recorded_level{host=\"draco\"} 2"));
+    assert!(exposition.contains("ix_fleet_capacity_recorded_level{host=\"host-a\"} 2"));
     assert!(
-        exposition.contains("ix_fleet_capacity_discovery_state{host=\"draco\",state=\"ended\"} 1")
+        exposition.contains("ix_fleet_capacity_discovery_state{host=\"host-a\",state=\"ended\"} 1")
     );
     record_saturation_samples(
         &path,
         &config,
         rampup_end + 3_602_000,
         &[SaturationSampleInput {
-            host: "draco",
+            host: "host-a",
             active_lanes: 2,
             supplied_lanes: Some(0),
             unsupplied_lanes: Some(2),
@@ -281,7 +282,7 @@ fn run_window_and_level_round_trip_with_each_field_basis() {
     assert!(
         metrics_at(&path, rampup_end + 3_602_000)
             .unwrap()
-            .contains("ix_fleet_ready_buffer_deficit{host=\"draco\"} 2")
+            .contains("ix_fleet_ready_buffer_deficit{host=\"host-a\"} 2")
     );
     let json = serde_json::to_value(history).unwrap();
     assert_eq!(
@@ -295,7 +296,7 @@ fn run_window_and_level_round_trip_with_each_field_basis() {
 fn unavailable_slots_do_not_invalidate_a_demand_covered_window_or_allow_slot_end() {
     let (_dir, path) = path();
     let config = capacity_config();
-    let run_id = start(&path, &config, "draco", "first", START).unwrap();
+    let run_id = start(&path, &config, "host-a", "first", START).unwrap();
     let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
     open_step(&path, &config, run_id, 2, None, START, rampup_end).unwrap();
     {
@@ -306,7 +307,7 @@ fn unavailable_slots_do_not_invalidate_a_demand_covered_window_or_allow_slot_end
                 .connection
                 .execute(
                     "INSERT INTO saturation_sample(host,at,deficit,source_basis,coverage,ready_buffer,active_lanes,supplied_lanes,unsupplied_lanes,ready_share,registry_current)
-                     VALUES('draco',?1,0,'test',1.0,2,2,0,2,2,1)",
+                     VALUES('host-a',?1,0,'test',1.0,2,2,0,2,2,1)",
                     [at],
                 )
                 .unwrap();
@@ -326,7 +327,7 @@ fn unavailable_slots_do_not_invalidate_a_demand_covered_window_or_allow_slot_end
     let error = end(
         &path,
         &config,
-        "draco",
+        "host-a",
         "build_slots_saturated",
         rampup_end + 3_601_000,
     )
@@ -343,7 +344,7 @@ fn unavailable_slots_do_not_invalidate_a_demand_covered_window_or_allow_slot_end
 fn saturation_coverage_controls_window_validity_when_metrics_are_unavailable() {
     let (_dir, path) = path();
     let config = capacity_config();
-    let run_id = start(&path, &config, "draco", "first", START).unwrap();
+    let run_id = start(&path, &config, "host-a", "first", START).unwrap();
     let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
     let window = open_step(&path, &config, run_id, 2, None, START, rampup_end).unwrap();
     for tick in 1..=12 {
@@ -353,7 +354,7 @@ fn saturation_coverage_controls_window_validity_when_metrics_are_unavailable() {
             &config,
             at,
             &[SaturationSampleInput {
-                host: "draco",
+                host: "host-a",
                 active_lanes: 2,
                 supplied_lanes: Some(0),
                 unsupplied_lanes: Some(2),
@@ -412,7 +413,7 @@ fn demand_coverage_validates_positive_deficit_and_names_short_demand() {
     let run_case = |ready_buffer: u32| {
         let (_dir, path) = path();
         let config = capacity_config();
-        let run_id = start(&path, &config, "draco", "first", START).unwrap();
+        let run_id = start(&path, &config, "host-a", "first", START).unwrap();
         let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
         let window = open_step(&path, &config, run_id, 2, None, START, rampup_end).unwrap();
         for tick in 1..=12 {
@@ -421,7 +422,7 @@ fn demand_coverage_validates_positive_deficit_and_names_short_demand() {
                 &config,
                 rampup_end + i64::from(tick) * 300_000,
                 &[SaturationSampleInput {
-                    host: "draco",
+                    host: "host-a",
                     active_lanes: 2,
                     supplied_lanes: Some(0),
                     unsupplied_lanes: Some(2),
@@ -471,7 +472,7 @@ fn demand_coverage_validates_positive_deficit_and_names_short_demand() {
 fn demand_coverage_does_not_depend_on_deficit_availability() {
     let (_dir, path) = path();
     let config = capacity_config();
-    let run_id = start(&path, &config, "draco", "first", START).unwrap();
+    let run_id = start(&path, &config, "host-a", "first", START).unwrap();
     let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
     let window = open_step(&path, &config, run_id, 2, None, START, rampup_end).unwrap();
     for tick in 1..=12 {
@@ -480,7 +481,7 @@ fn demand_coverage_does_not_depend_on_deficit_availability() {
             &config,
             rampup_end + i64::from(tick) * 300_000,
             &[SaturationSampleInput {
-                host: "draco",
+                host: "host-a",
                 active_lanes: 2,
                 supplied_lanes: Some(0),
                 unsupplied_lanes: Some(2),
@@ -531,18 +532,18 @@ fn judged_without_demand_view_reports_each_invalid_transition_once() {
     connection
         .execute_batch(
             "INSERT INTO capacity_run(run_id,host,trigger,started_at)
-               VALUES(1,'draco','first',1000);
+               VALUES(1,'host-a','first',1000);
              INSERT INTO capacity_step(run_id,step_no,repeat_of,host,valid,knee_signal,window_end)
-               VALUES(1,1,NULL,'draco',0,0,2000),
-                     (1,2,NULL,'draco',0,1,3000);
+               VALUES(1,1,NULL,'host-a',0,0,2000),
+                     (1,2,NULL,'host-a',0,1,3000);
              INSERT INTO capacity_level(host,level,recorded_at,run_id,reason,evidence_steps)
-               VALUES('draco',2,5000,1,'step_bound','[2]');
+               VALUES('host-a',2,5000,1,'step_bound','[2]');
              INSERT INTO capacity_run(run_id,host,trigger,started_at)
-               VALUES(2,'draco','first',1000);
+               VALUES(2,'host-a','first',1000);
              INSERT INTO capacity_step(run_id,step_no,repeat_of,host,valid,knee_signal,window_end)
-               VALUES(2,1,NULL,'draco',0,0,2000),
-                     (2,1,1,'draco',1,0,3000),
-                     (2,2,NULL,'draco',1,0,4000);",
+               VALUES(2,1,NULL,'host-a',0,0,2000),
+                     (2,1,1,'host-a',1,0,3000),
+                     (2,2,NULL,'host-a',1,0,4000);",
         )
         .unwrap();
     let rows = query_ledger(&path, "discovery_steps_judged_without_demand", None)
@@ -580,7 +581,7 @@ fn discovery_start_view_requires_demand_and_an_available_run_slot() {
         &config,
         sampled_at,
         &[SaturationSampleInput {
-            host: "draco",
+            host: "host-a",
             active_lanes: 0,
             supplied_lanes: Some(0),
             unsupplied_lanes: Some(0),
@@ -607,7 +608,7 @@ fn discovery_start_view_requires_demand_and_an_available_run_slot() {
     connection
         .execute(
             "INSERT INTO capacity_run(host,trigger,started_at)
-             VALUES('draco','first',?1)",
+             VALUES('host-a','first',?1)",
             [now],
         )
         .unwrap();
@@ -629,7 +630,7 @@ fn discovery_start_view_requires_demand_and_an_available_run_slot() {
     connection
         .execute(
             "INSERT INTO capacity_run(host,trigger,started_at,ended_at,end_reason)
-             VALUES('draco','first',?1,?2,'inconclusive_no_demand')",
+             VALUES('host-a','first',?1,?2,'inconclusive_no_demand')",
             rusqlite::params![now, now + 1],
         )
         .unwrap();
@@ -644,7 +645,7 @@ fn discovery_start_view_requires_demand_and_an_available_run_slot() {
     let connection = Connection::open(&path).unwrap();
     connection
         .execute(
-            "UPDATE saturation_sample SET at=?1 WHERE host='draco'",
+            "UPDATE saturation_sample SET at=?1 WHERE host='host-a'",
             [sampled_at - 600_001],
         )
         .unwrap();
@@ -678,7 +679,7 @@ fn discovery_violation_view_keeps_each_sample_and_accounts_for_later_start() {
             &config,
             at,
             &[SaturationSampleInput {
-                host: "draco",
+                host: "host-a",
                 active_lanes: 0,
                 supplied_lanes: Some(0),
                 unsupplied_lanes: Some(0),
@@ -707,7 +708,7 @@ fn discovery_violation_view_keeps_each_sample_and_accounts_for_later_start() {
         .unwrap()
         .execute(
             "INSERT INTO capacity_run(host,trigger,started_at,ended_at,end_reason)
-             VALUES('draco','first',?1,?2,'step_bound')",
+             VALUES('host-a','first',?1,?2,'step_bound')",
             rusqlite::params![first + 60_000, first + 120_000],
         )
         .unwrap();
@@ -727,7 +728,7 @@ fn discovery_violation_view_keeps_each_sample_and_accounts_for_later_start() {
 fn zero_lane_bootstrap_never_covers_a_capacity_step() {
     let (_dir, path) = path();
     let config = capacity_config();
-    let run_id = start(&path, &config, "draco", "first", START).unwrap();
+    let run_id = start(&path, &config, "host-a", "first", START).unwrap();
     let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
     let window = open_step(&path, &config, run_id, 2, None, START, rampup_end).unwrap();
     for tick in 1..=12 {
@@ -736,7 +737,7 @@ fn zero_lane_bootstrap_never_covers_a_capacity_step() {
             &config,
             rampup_end + i64::from(tick) * 300_000,
             &[SaturationSampleInput {
-                host: "draco",
+                host: "host-a",
                 active_lanes: 0,
                 supplied_lanes: Some(0),
                 unsupplied_lanes: Some(0),
@@ -780,7 +781,7 @@ fn zero_lane_bootstrap_never_covers_a_capacity_step() {
 fn partial_host_coverage_cannot_certify_demand() {
     let (_dir, path) = path();
     let config = capacity_config();
-    let run_id = start(&path, &config, "draco", "first", START).unwrap();
+    let run_id = start(&path, &config, "host-a", "first", START).unwrap();
     let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
     let window = open_step(&path, &config, run_id, 2, None, START, rampup_end).unwrap();
     for tick in 1..=12 {
@@ -790,7 +791,7 @@ fn partial_host_coverage_cannot_certify_demand() {
             &config,
             rampup_end + i64::from(tick) * 300_000,
             &[SaturationSampleInput {
-                host: "draco",
+                host: "host-a",
                 active_lanes: 2,
                 supplied_lanes: Some(0),
                 unsupplied_lanes: Some(2),
@@ -831,7 +832,7 @@ fn partial_host_coverage_cannot_certify_demand() {
 fn duplicate_and_clumped_saturation_samples_do_not_inflate_window_coverage() {
     let (_dir, path) = path();
     let config = capacity_config();
-    let run_id = start(&path, &config, "draco", "first", START).unwrap();
+    let run_id = start(&path, &config, "host-a", "first", START).unwrap();
     let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
     let window = open_step(&path, &config, run_id, 2, None, START, rampup_end).unwrap();
     for sample_no in 0..6 {
@@ -841,7 +842,7 @@ fn duplicate_and_clumped_saturation_samples_do_not_inflate_window_coverage() {
                 &config,
                 rampup_end + 300_000 + i64::from(sample_no) * 10_000,
                 &[SaturationSampleInput {
-                    host: "draco",
+                    host: "host-a",
                     active_lanes: 2,
                     supplied_lanes: Some(0),
                     unsupplied_lanes: Some(2),
@@ -977,12 +978,12 @@ fn host_output_share_normalizes_multi_hour_samples() {
     connection
         .execute_batch(
             "INSERT INTO capacity_step(run_id,step_no,host,valid,output_basis,host_output_per_hour)
-               VALUES(1,1,'draco',1,'tickets_prs',3.0),(1,2,'draco',1,'tickets_prs',4.0);
+               VALUES(1,1,'host-a',1,'tickets_prs',3.0),(1,2,'host-a',1,'tickets_prs',4.0);
              INSERT INTO capacity_level(host,level,output_basis,recorded_at,run_id,reason,evidence_steps)
-               VALUES('draco',2,'tickets_prs',1000,1,'step_bound','[1,2]');
+               VALUES('host-a',2,'tickets_prs',1000,1,'step_bound','[1,2]');
              INSERT INTO host_output_sample(host,at,lanes,tickets_closed,prs_merged,commits_pushed,
                source_basis,sample_interval_ms)
-               VALUES('draco',14401000,2,6,2,NULL,
+               VALUES('host-a',14401000,2,6,2,NULL,
                  '{\"tickets_closed\":{\"availability\":\"available\"},\"prs_merged\":{\"availability\":\"available\"}}',
                  14400000);",
         )
@@ -996,10 +997,10 @@ fn host_output_share_normalizes_multi_hour_samples() {
     assert_eq!(output_share.rows[0]["share_percent"], 50.0);
     let exposition = metrics_at(&path, 14_401_000).unwrap();
     assert!(
-        exposition.contains("ix_fleet_host_output_share_of_recorded_level{host=\"draco\"} 0.5")
+        exposition.contains("ix_fleet_host_output_share_of_recorded_level{host=\"host-a\"} 0.5")
     );
     assert!(exposition.contains(
-        "ix_fleet_host_output_share_of_recorded_level_timestamp_seconds{host=\"draco\"} 14401"
+        "ix_fleet_host_output_share_of_recorded_level_timestamp_seconds{host=\"host-a\"} 14401"
     ));
 }
 
@@ -1013,7 +1014,7 @@ fn unavailable_saturation_deficit_is_not_exported_as_zero() {
         &config,
         START,
         &[SaturationSampleInput {
-            host: "draco",
+            host: "host-a",
             active_lanes: 2,
             supplied_lanes: Some(0),
             unsupplied_lanes: Some(2),
@@ -1032,7 +1033,7 @@ fn unavailable_saturation_deficit_is_not_exported_as_zero() {
     assert!(
         !metrics(&path)
             .unwrap()
-            .contains("ix_fleet_ready_buffer_deficit{host=\"draco\"}")
+            .contains("ix_fleet_ready_buffer_deficit{host=\"host-a\"}")
     );
 }
 
@@ -1047,7 +1048,7 @@ fn ready_deficit_export_requires_a_fresh_sample_and_exposes_its_timestamp() {
         &config,
         now - 601_000,
         &[SaturationSampleInput {
-            host: "draco",
+            host: "host-a",
             active_lanes: 2,
             supplied_lanes: Some(0),
             unsupplied_lanes: Some(2),
@@ -1067,7 +1068,7 @@ fn ready_deficit_export_requires_a_fresh_sample_and_exposes_its_timestamp() {
         .unwrap()
         .query_row(
             "SELECT source_basis,unavailable_reason,coverage FROM saturation_sample
-             WHERE lower(host)='draco' ORDER BY at DESC LIMIT 1",
+             WHERE lower(host)='host-a' ORDER BY at DESC LIMIT 1",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
@@ -1079,10 +1080,12 @@ fn ready_deficit_export_requires_a_fresh_sample_and_exposes_its_timestamp() {
     assert_eq!(persisted.1, None);
     assert_eq!(persisted.2, Some(1.0));
     let exposition = metrics_at(&path, now).unwrap();
-    assert!(!exposition.contains("ix_fleet_ready_buffer_deficit{host=\"draco\"}"));
-    assert!(exposition.contains("ix_fleet_ready_buffer_deficit_timestamp_seconds{host=\"draco\"}"));
+    assert!(!exposition.contains("ix_fleet_ready_buffer_deficit{host=\"host-a\"}"));
+    assert!(
+        exposition.contains("ix_fleet_ready_buffer_deficit_timestamp_seconds{host=\"host-a\"}")
+    );
     assert!(exposition.contains(
-        "ix_fleet_ready_buffer_deficit_unavailable{host=\"draco\",reason=\"sample_stale\"} 1"
+        "ix_fleet_ready_buffer_deficit_unavailable{host=\"host-a\",reason=\"sample_stale\"} 1"
     ));
 }
 
@@ -1097,7 +1100,7 @@ fn throttled_export_requires_twelve_covered_admission_samples() {
     connection
         .execute(
             "INSERT INTO capacity_level(host,level,output_basis,recorded_at,reason,evidence_steps)
-             VALUES('draco',2,'tickets_prs',?1,'step_bound','[]')",
+             VALUES('host-a',2,'tickets_prs',?1,'step_bound','[]')",
             [now - 4_000_000],
         )
         .unwrap();
@@ -1105,7 +1108,7 @@ fn throttled_export_requires_twelve_covered_admission_samples() {
         connection
             .execute(
                 "INSERT INTO capacity_throttle_sample(host,at,interval_s,throttled_share,
-                   coverage,source_basis) VALUES('draco',?1,300,0.06,0.95,'admission_only')",
+                   coverage,source_basis) VALUES('host-a',?1,300,0.06,0.95,'admission_only')",
                 [now - 3_300_000 + index * 300_000],
             )
             .unwrap();
@@ -1113,8 +1116,10 @@ fn throttled_export_requires_twelve_covered_admission_samples() {
     drop(connection);
 
     let exposition = metrics_at(&path, now).unwrap();
-    assert!(exposition.contains("ix_fleet_capacity_throttled_at_level{host=\"draco\"} 1"));
-    assert!(exposition.contains("ix_fleet_capacity_throttled_without_step_down{host=\"draco\"} 1"));
+    assert!(exposition.contains("ix_fleet_capacity_throttled_at_level{host=\"host-a\"} 1"));
+    assert!(
+        exposition.contains("ix_fleet_capacity_throttled_without_step_down{host=\"host-a\"} 1")
+    );
 
     Connection::open(&path)
         .unwrap()
@@ -1124,7 +1129,7 @@ fn throttled_export_requires_twelve_covered_admission_samples() {
         )
         .unwrap();
     let exposition = metrics_at(&path, now).unwrap();
-    assert!(!exposition.contains("ix_fleet_capacity_throttled_at_level{host=\"draco\"}"));
+    assert!(!exposition.contains("ix_fleet_capacity_throttled_at_level{host=\"host-a\"}"));
 }
 
 #[trace("FR-041-AC-10")]
@@ -1147,7 +1152,7 @@ fn incomplete_observation_is_null_with_its_source_and_reason() {
 fn a_failed_measurement_keeps_the_open_hold_for_retry() {
     let (_dir, path) = path();
     let config = capacity_config();
-    let run_id = start(&path, &config, "draco", "first", START).unwrap();
+    let run_id = start(&path, &config, "host-a", "first", START).unwrap();
     let rampup_end = START + i64::try_from(config.capacity_rampup.as_millis()).unwrap();
     let expected = open_step(&path, &config, run_id, 1, None, START, rampup_end).unwrap();
     let error = measure_open_step(
@@ -1172,8 +1177,8 @@ fn capacity_events_keep_verified_evidence() {
         &path,
         &config,
         &CapacityEventInput {
-            host: "draco",
-            lane: Some("draco:w:1"),
+            host: "host-a",
+            lane: Some("host-a:w:1"),
             kind: "draining_mark",
             reason: Some("thermal_abort"),
             evidence_kind: Some("thermal_abort"),
@@ -1191,8 +1196,8 @@ fn capacity_events_keep_verified_evidence() {
         &path,
         &config,
         &CapacityEventInput {
-            host: "draco",
-            lane: Some("draco:w:1"),
+            host: "host-a",
+            lane: Some("host-a:w:1"),
             kind: "draining_mark",
             reason: Some("thermal_abort"),
             evidence_kind: Some("pause"),
@@ -1276,8 +1281,8 @@ fn marking_a_lane_draining_requires_live_watcher_evidence() {
     let error = mark_draining(
         &path,
         &config,
-        "draco",
-        "draco:workspace:a",
+        "host-a",
+        "host-a:workspace:a",
         "memory_below_reserve",
         START,
         Duration::from_secs(4 * 60 * 60),
@@ -1312,15 +1317,15 @@ fn drain_freshness_uses_the_sample_timestamp_not_the_query_timestamp() {
     let stale = TimestampedLaneState(1_699_999_999.0);
     assert!(live_lane_current(
         &current,
-        "draco",
-        "draco:workspace:a",
+        "host-a",
+        "host-a:workspace:a",
         at_ms,
         Duration::from_secs(30),
     ));
     assert!(!live_lane_current(
         &stale,
-        "draco",
-        "draco:workspace:a",
+        "host-a",
+        "host-a:workspace:a",
         at_ms,
         Duration::from_secs(30),
     ));
@@ -1345,8 +1350,8 @@ fn live_drain_records_missing_evidence_idempotently_and_knee_has_no_ceiling() {
             .execute_batch(&format!(
                 "INSERT INTO run(kind,relay_ms,tick_interval_s) VALUES('status',{},{});
                  INSERT INTO lane_tick(run_seq,lane,host,class,observed_ms,evidence) VALUES
-                   (1,'draco:workspace:a','draco','IDLE',{},'{{}}'),
-                   (1,'draco:workspace:b','draco','IDLE',{},'{{}}');",
+                   (1,'host-a:workspace:a','host-a','IDLE',{},'{{}}'),
+                   (1,'host-a:workspace:b','host-a','IDLE',{},'{{}}');",
                 now_ms - 10_000,
                 300,
                 now_ms - 1_000,
@@ -1395,8 +1400,8 @@ fn live_drain_records_missing_evidence_idempotently_and_knee_has_no_ceiling() {
     mark_draining(
         &path,
         &config,
-        "draco",
-        "draco:workspace:a",
+        "host-a",
+        "host-a:workspace:a",
         "memory_below_reserve",
         now_ms,
         Duration::from_secs(4 * 60 * 60),
@@ -1405,8 +1410,8 @@ fn live_drain_records_missing_evidence_idempotently_and_knee_has_no_ceiling() {
     mark_draining(
         &path,
         &config,
-        "draco",
-        "draco:workspace:a",
+        "host-a",
+        "host-a:workspace:a",
         "memory_below_reserve",
         now_ms + 1,
         Duration::from_secs(4 * 60 * 60),
@@ -1415,8 +1420,8 @@ fn live_drain_records_missing_evidence_idempotently_and_knee_has_no_ceiling() {
     mark_draining(
         &path,
         &config,
-        "draco",
-        "draco:workspace:b",
+        "host-a",
+        "host-a:workspace:b",
         "knee_step_back",
         now_ms + 2,
         Duration::from_secs(4 * 60 * 60),
@@ -1472,17 +1477,17 @@ fn lane_removal_view_requires_a_drain_for_each_removal() {
     connection
         .execute_batch(
             "INSERT INTO capacity_event(host,lane,kind,at) VALUES
-               ('draco','draco:workspace:a','draining_mark',100),
-               ('draco','draco:workspace:a','drain_done',150),
-               ('draco','draco:workspace:a','lane_removed',200),
-               ('draco','draco:workspace:b','draining_mark',100),
-               ('draco','draco:workspace:b','lane_removed',150),
-               ('draco','draco:workspace:c','draining_mark',100),
-               ('draco','draco:workspace:c','drain_done',150),
-               ('draco','draco:workspace:c','lane_removed',200),
-               ('draco','draco:workspace:c','lane_added',250),
-               ('draco','draco:workspace:c','lane_removed',300),
-               ('draco','draco:workspace:d','lane_removed',150);",
+               ('host-a','host-a:workspace:a','draining_mark',100),
+               ('host-a','host-a:workspace:a','drain_done',150),
+               ('host-a','host-a:workspace:a','lane_removed',200),
+               ('host-a','host-a:workspace:b','draining_mark',100),
+               ('host-a','host-a:workspace:b','lane_removed',150),
+               ('host-a','host-a:workspace:c','draining_mark',100),
+               ('host-a','host-a:workspace:c','drain_done',150),
+               ('host-a','host-a:workspace:c','lane_removed',200),
+               ('host-a','host-a:workspace:c','lane_added',250),
+               ('host-a','host-a:workspace:c','lane_removed',300),
+               ('host-a','host-a:workspace:d','lane_removed',150);",
         )
         .unwrap();
     let view = query_ledger(&path, "lane_removals_before_drain", None).unwrap();
@@ -1494,9 +1499,9 @@ fn lane_removal_view_requires_a_drain_for_each_removal() {
     assert_eq!(
         lanes,
         vec![
-            "draco:workspace:b",
-            "draco:workspace:c",
-            "draco:workspace:d"
+            "host-a:workspace:b",
+            "host-a:workspace:c",
+            "host-a:workspace:d"
         ]
     );
 }
@@ -1516,7 +1521,7 @@ fn drain_over_cap_uses_the_recorded_drain_cap_not_the_cool_off() {
     connection
         .execute(
             "INSERT INTO capacity_event(host,lane,kind,at,ceiling_until,drain_cap_ms)
-             VALUES('draco','draco:workspace:a','draining_mark',?1,NULL,4000)",
+             VALUES('host-a','host-a:workspace:a','draining_mark',?1,NULL,4000)",
             [START],
         )
         .unwrap();
@@ -1534,18 +1539,18 @@ fn cool_off_view_uses_the_captured_lane_ceiling_with_or_without_a_recorded_level
         .execute_batch(
             "INSERT INTO run(kind,relay_ms,tick_interval_s) VALUES('status',1000000,300);
              INSERT INTO capacity_event(host,lane,kind,at,ceiling_until,ceiling_lanes)
-               VALUES('draco','draco:workspace:a','step_down',50000,900000,2);
+               VALUES('host-a','host-a:workspace:a','step_down',50000,900000,2);
              INSERT INTO capacity_event(host,lane,kind,at)
-               VALUES('draco','draco:workspace:a','draining_mark',45000);
+               VALUES('host-a','host-a:workspace:a','draining_mark',45000);
              INSERT INTO capacity_event(host,lane,kind,at)
-               VALUES('draco','draco:workspace:d','lane_added',100000);
+               VALUES('host-a','host-a:workspace:d','lane_added',100000);
              INSERT INTO lane_tick(run_seq,lane,host,class,observed_ms,evidence) VALUES
-               (1,'draco:workspace:a','draco','IDLE',40000,'{}'),
-               (1,'draco:workspace:b','draco','IDLE',40000,'{}'),
-               (1,'draco:workspace:c','draco','IDLE',40000,'{}'),
-               (1,'draco:workspace:b','draco','IDLE',200000,'{}'),
-               (1,'draco:workspace:c','draco','IDLE',200000,'{}'),
-               (1,'draco:workspace:d','draco','IDLE',200000,'{}');",
+               (1,'host-a:workspace:a','host-a','IDLE',40000,'{}'),
+               (1,'host-a:workspace:b','host-a','IDLE',40000,'{}'),
+               (1,'host-a:workspace:c','host-a','IDLE',40000,'{}'),
+               (1,'host-a:workspace:b','host-a','IDLE',200000,'{}'),
+               (1,'host-a:workspace:c','host-a','IDLE',200000,'{}'),
+               (1,'host-a:workspace:d','host-a','IDLE',200000,'{}');",
         )
         .unwrap();
     let view = query_ledger(&path, "raises_during_cool_off", None).unwrap();
@@ -1554,7 +1559,7 @@ fn cool_off_view_uses_the_captured_lane_ceiling_with_or_without_a_recorded_level
         .iter()
         .filter_map(|row| row.get("lane").and_then(serde_json::Value::as_str))
         .collect::<Vec<_>>();
-    assert_eq!(lanes, vec!["draco:workspace:d"]);
+    assert_eq!(lanes, vec!["host-a:workspace:d"]);
     Connection::open(&path)
         .unwrap()
         .execute("DELETE FROM capacity_level", [])

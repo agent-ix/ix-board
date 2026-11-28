@@ -728,7 +728,7 @@ mod tests {
         std::fs::write(
             &manifest_path,
             serde_json::to_vec(&json!({
-                "alert_recipient": "draco:SWM:minder",
+                "alert_recipient": "host-a:SWM:minder",
                 "jobs": [{
                     "program": "QSL",
                     "team": "qsl",
@@ -781,7 +781,7 @@ mod tests {
         assert_eq!(
             sent,
             Some((
-                "draco:SWM:minder".to_owned(),
+                "host-a:SWM:minder".to_owned(),
                 "ix-board cadence checker needs attention for QSL/qsl".to_owned()
             ))
         );

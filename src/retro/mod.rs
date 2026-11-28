@@ -195,10 +195,17 @@ pub fn collect_department_report(
 }
 
 /// One line per metric: id, status, value and unit, or the reason it is unavailable.
+#[implements("FR-051-AC-4")]
 pub fn render_text(record: &Record) -> String {
     let mut text = CATALOG
         .iter()
         .filter_map(|entry| record.metrics.get(entry.id))
+        .chain(
+            record
+                .metrics
+                .values()
+                .filter(|metric| crate::build_stability::metric_host(&metric.id).is_some()),
+        )
         .map(|metric| match (metric.value, &metric.reason) {
             (Some(value), _) => format!("{} ok {value} {}", metric.id, metric.unit),
             (None, reason) => format!(

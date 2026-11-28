@@ -23,7 +23,7 @@ use locked-build lease evidence instead of identifying a shell wrapper by its na
 ## Behavior
 
 - **Host policy.** Disk free-space floors, worktree roots and clean idle age are configuration
-  fields. The default fleet policy uses 150 GB for terra and 100 GB for other hosts. Policy values
+  fields. The default fleet policy uses 100 GiB for every host; per-host floors are configured explicitly. Policy values
   are not embedded in check or clean logic.
 - **Check.** `hygiene check --host H` reports free bytes and floor, target directories in worktrees,
   worktree age, active process use, prune status and orphan processes. Exit status is stable:
@@ -48,7 +48,7 @@ use locked-build lease evidence instead of identifying a shell wrapper by its na
 - **Build status.** The all-host table reports one-minute load per core, memory and swap use,
   `ix_build_queue_depth`, active `ix_build_lane_running` leases and an eligibility verdict from
   explicit per-host policy. A host with missing or stale evidence is ineligible. A heavy gate is
-  eligible on luna only when fewer than one heavy gate is running and one-minute system load is
+  eligible on host-b only when fewer than one heavy gate is running and one-minute system load is
   below 8;
   policy may set different limits for other hosts.
 - **Lease detection.** Agent activity reports a build as active when the current owner has a
@@ -66,7 +66,7 @@ use locked-build lease evidence instead of identifying a shell wrapper by its na
 | FR-048-AC-5 | Clean is dry-run by default, removes only eligible idle targets under `--apply`, and preserves active targets, source, `.git`, `dev_bak` and `dev_archive`. | Test |
 | FR-048-AC-6 | An injected process table produces the same cleanup decisions independent of the host's live process list. | Test |
 | FR-048-AC-7 | Build status parses Prometheus text exposition and reports per-host load per core, memory, swap, queue depth and running leases in one deterministic table. | Test |
-| FR-048-AC-8 | Eligibility uses the host policy and missing or stale telemetry is ineligible; luna is eligible for one heavy gate only when no heavy gate is running and system load is below 8. | Test |
+| FR-048-AC-8 | Eligibility uses the host policy and missing or stale telemetry is ineligible; host-b is eligible for one heavy gate only when no heavy gate is running and system load is below 8. | Test |
 | FR-048-AC-9 | Agent activity recognizes locked-build ownership from lease evidence and does not infer it from `locked-build.sh` command text. | Test |
 | FR-048-AC-10 | An injected mount table proves hygiene ignores worktrees on an unexpected filesystem and refuses to scan or clean a target containing a nested mount point; unreadable mount evidence prevents cleanup. | Test |
 | FR-048-AC-11 | Target discovery includes worktree targets at depths one through three under the configured root, deterministically, without following symlinks, traversing backups, or crossing filesystem boundaries; directories without a containing worktree are excluded. | Test |

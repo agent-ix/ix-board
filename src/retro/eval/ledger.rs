@@ -742,7 +742,7 @@ mod tests {
         let views = BTreeMap::from([(
             "unrecorded_hosts_with_demand".to_owned(),
             Ok(vec![row(&[
-                ("host", Value::from("draco")),
+                ("host", Value::from("host-a")),
                 ("at_ms", Value::from(150)),
                 ("ready_buffer", Value::from(3)),
                 ("active_lanes", Value::from(2)),
@@ -764,7 +764,7 @@ mod tests {
             result["ledger.unrecorded_hosts_with_demand"],
             QueryValue::Value {
                 value: 1.0,
-                evidence_refs: vec!["fleet-ledger:unrecorded_hosts_with_demand:draco".into()],
+                evidence_refs: vec!["fleet-ledger:unrecorded_hosts_with_demand:host-a".into()],
             }
         );
     }

@@ -499,7 +499,7 @@ Reports free disk space, target directories and their ages, prunable worktrees, 
 processes without a Herdr pane association. The root may contain Git clones and linked worktrees;
 its directory name is unrestricted. Values
 may be set in the ix-board settings file under `[hygiene]`; command-line values override the
-configured ones. The default policy floor is 100 GiB, with 150 GiB for terra; the default idle age
+configured ones. The default policy floor is 100 GiB for every host; the default idle age
 is 60 minutes. Set `hygiene.default_free_floor_gb`, a host-specific
 `hygiene.hosts.<host>.free_floor_gb`, or `hygiene.idle_minutes` to change those policy fields.
 Discovery includes targets up to three directory levels below the configured root.
@@ -536,12 +536,13 @@ worktree_root = "/srv/dev/worktrees"
 idle_minutes = 90
 default_free_floor_gb = 100
 
-[hygiene.hosts.terra]
+[hygiene.hosts.host-c]
+free_floor_gb = 150
 free_floor_gb = 150
 max_load1 = 32.0
 heavy_gate_slots = 2
 
-[hygiene.hosts.luna]
+[hygiene.hosts.host-b]
 free_floor_gb = 100
 max_load1 = 8.0
 heavy_gate_slots = 1
@@ -558,7 +559,7 @@ load per core, root filesystem free space, memory, swap, queued requests, runnin
 leases and policy eligibility.
 Without `--policy`, the command uses configured `[hygiene.hosts.<host>]` entries that provide
 both `max_load1` and `heavy_gate_slots`. Pass one `--policy` for each host to override the
-configured host list. For luna's current rule use `luna:8:1` (raw load must be below 8 and no
+configured host list. For host-b's current rule use `host-b:8:1` (raw load must be below 8 and no
 heavy gate may already be running).
 
 ## ix-board host check
@@ -814,3 +815,18 @@ cargo run --example export_schema -- <TYPE> > <type>.schema.json
 schemas describe the serialized shape, including flattened availability fields
 and enum values. Downstream projects can generate TypeScript declarations from
 them without copying the Rust models.
+
+The capacity measurement reads CPU temperature from
+`node_thermal_temperature_celsius{instance="<host>"}` by default. Set
+`temperature_selector` in `[fleet.capacity_limits.<host>]` to a Prometheus
+instant-vector selector for another exporter or a specific CPU sensor. The same
+selector supplies the temperature value and its coverage check.
+
+On macOS, `ix-board-install-launchd --program QSL --team qsl` stages four
+cadence jobs in `~/Library/LaunchAgents/`. It derives paths from `HOME` and the
+host label from `IX_BOARD_HOST`, falling back to `hostname`. Use `--host`,
+`--binary` and `--output-dir` to override those choices. Load the rendered jobs
+with `launchctl bootstrap gui/<uid> <plist>` after configuring the cadence manifest.
+Existing equal plists are left unchanged. Differing plists are refused unless
+`--force` is supplied; the installer reports whether each file was created,
+unchanged or overwritten.

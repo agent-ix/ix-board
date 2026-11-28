@@ -848,10 +848,10 @@ mod tests {
     #[test]
     fn repository_scope_failure_is_attached_to_each_mapped_lane() {
         let assignments =
-            BTreeMap::from([("QSL-1".to_owned(), vec!["draco:QSL:builder".to_owned()])]);
+            BTreeMap::from([("QSL-1".to_owned(), vec!["host-a:QSL:builder".to_owned()])]);
         let read = read_lane_prs(&assignments, &mut RepositoryScanUnavailable).unwrap();
         assert!(read.unavailable.iter().any(|unavailable| {
-            unavailable.lane.as_deref() == Some("draco:QSL:builder")
+            unavailable.lane.as_deref() == Some("host-a:QSL:builder")
                 && unavailable.pr.is_none()
                 && unavailable.source_basis == "github_repository_title_branch_scan"
         }));
@@ -965,16 +965,16 @@ mod tests {
         let assignments = BTreeMap::from([
             (
                 "SWM-252".to_owned(),
-                vec!["draco:workspace:build".to_owned()],
+                vec!["host-a:workspace:build".to_owned()],
             ),
             (
                 "SWM-999".to_owned(),
-                vec!["terra:workspace:build".to_owned()],
+                vec!["host-c:workspace:build".to_owned()],
             ),
         ]);
         let prs = read_lane_prs(&assignments, &mut Facts(vec![issue])).unwrap();
         assert_eq!(prs.items.len(), 1);
-        assert_eq!(prs.items[0].lane, "draco:workspace:build");
+        assert_eq!(prs.items[0].lane, "host-a:workspace:build");
         assert_eq!(prs.items[0].last_activity_ms, 12_345);
         assert_eq!(prs.unavailable.len(), 2);
         assert!(
@@ -1082,7 +1082,7 @@ mod tests {
                 "truncated": false,
                 "events": [{
                     "at_ms": 1700000001000_i64,
-                    "binding": {"machine":"draco", "pane":"p1", "session":"session-1", "address":"draco:QSL:arch"},
+                    "binding": {"machine":"host-a", "pane":"p1", "session":"session-1", "address":"host-a:QSL:arch"},
                     "change": {"kind":"agent", "agent":{"ticket":"QSL-2128", "role":"coder", "status":"running", "reported_at_ms":1700000001000_i64}}
                 }]
             }),
@@ -1093,7 +1093,7 @@ mod tests {
                 "truncated": false,
                 "events": [{
                     "at_ms": 1700000002000_i64,
-                    "binding": {"machine":"terra", "pane":"p2", "session":"session-2", "address":"terra:QSL:review"},
+                    "binding": {"machine":"host-c", "pane":"p2", "session":"session-2", "address":"host-c:QSL:review"},
                     "change": {"kind":"agent", "agent":{"ticket":"SWM-281", "role":"reviewer", "status":"running", "reported_at_ms":1700000002000_i64}}
                 }]
             }),
@@ -1111,8 +1111,8 @@ mod tests {
         assert_eq!(
             mapping,
             vec![
-                ("draco:qsl:arch".to_owned(), "QSL-2128".to_owned()),
-                ("terra:qsl:review".to_owned(), "SWM-281".to_owned()),
+                ("host-a:qsl:arch".to_owned(), "QSL-2128".to_owned()),
+                ("host-c:qsl:review".to_owned(), "SWM-281".to_owned()),
             ]
         );
         assert_eq!(cursors, vec![None, Some("cursor-1".to_owned())]);
@@ -1133,7 +1133,7 @@ mod tests {
                 "truncated": false,
                 "events": [{
                     "at_ms": at_ms,
-                    "binding": {"address":"draco:QSL:arch"},
+                    "binding": {"address":"host-a:QSL:arch"},
                     "change": {"agent": {
                         "ticket":"QSL-2128", "name":"coder", "status":"running"
                     }}

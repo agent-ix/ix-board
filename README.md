@@ -196,7 +196,7 @@ low.
 
 ## Releases
 
-Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which builds `ix-board` and `ix-team-exporter` for `x86_64-unknown-linux-gnu`. It attaches both binaries and the license in one tarball, with a `.sha256` checksum. Native Windows binaries are not published; Windows hosts use the WSL/Linux build for ix-board and exporter collection. The `aarch64-apple-darwin` asset uses the Linux archive layout and is built and attached by hand. When the release already exists, upload it with `gh release upload <tag> <tarball> <tarball>.sha256`.
+Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`, which builds `ix-board`, `ix-team-exporter` and `ix-board-install-launchd` for `x86_64-unknown-linux-gnu`. It attaches the binaries and the license in one tarball, with a `.sha256` checksum. Native Windows binaries are not published; Windows hosts use the WSL/Linux build for ix-board and exporter collection. The `aarch64-apple-darwin` asset uses the Linux archive layout and is built and attached by hand. When the release already exists, upload it with `gh release upload <tag> <tarball> <tarball>.sha256`.
 
 ## Contributing
 

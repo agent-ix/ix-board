@@ -168,6 +168,7 @@ pub struct HygieneConfig {
 }
 
 impl Default for HygieneConfig {
+    #[implements("FR-048-AC-1")]
     fn default() -> Self {
         Self {
             worktree_root: None,
@@ -175,13 +176,7 @@ impl Default for HygieneConfig {
             default_free_floor_gb: Some(100),
             mtime_scan_entries: Some(100_000),
             mtime_scan_duration_ms: Some(2_000),
-            hosts: BTreeMap::from([(
-                "terra".to_owned(),
-                HostPolicyConfig {
-                    free_floor_gb: Some(150),
-                    ..Default::default()
-                },
-            )]),
+            hosts: BTreeMap::new(),
         }
     }
 }
@@ -1538,7 +1533,7 @@ mod tests {
             (124, b"OTHER=value\0".to_vec()),
         ]);
         let table = parse_native_process_output(
-            b"p123\nfcwd\nn/Users/peter/dev/worktrees/active\nftxt\nn/usr/bin/cargo\np124\nfcwd\nn/Users/peter/other\nf0\nn/dev/null\n",
+            b"p123\nfcwd\nn/home/example/dev/worktrees/active\nftxt\nn/usr/bin/cargo\np124\nfcwd\nn/home/example/other\nf0\nn/dev/null\n",
             &BTreeMap::from([(123, b"cargo".to_vec()), (124, b"cargo".to_vec())]),
             &environments,
             true,
@@ -1548,7 +1543,7 @@ mod tests {
         assert_eq!(table.processes[0].cmdline, b"cargo");
         assert_eq!(
             table.processes[0].cwd.as_deref(),
-            Some(Path::new("/Users/peter/dev/worktrees/active"))
+            Some(Path::new("/home/example/dev/worktrees/active"))
         );
         assert_eq!(table.processes[0].environ, b"HERDR_PANE_ID=tab-123\0");
         assert_eq!(table.processes[1].cmdline, b"cargo");
@@ -1568,7 +1563,7 @@ mod tests {
         assert_eq!(defaults.default_free_floor_gb, Some(100));
         assert_eq!(defaults.mtime_scan_entries, Some(100_000));
         assert_eq!(defaults.mtime_scan_duration_ms, Some(2_000));
-        assert_eq!(defaults.hosts["terra"].free_floor_gb, Some(150));
+        assert!(defaults.hosts.is_empty());
 
         let settings = toml::from_str::<toml::Value>(
             r#"
@@ -1578,11 +1573,12 @@ mod tests {
             mtime_scan_entries = 500
             mtime_scan_duration_ms = 150
 
-            [hygiene.hosts.terra]
+            [hygiene.hosts.host-c]
+            free_floor_gb = 150
             max_load1 = 32.0
             heavy_gate_slots = 2
 
-            [hygiene.hosts.luna]
+            [hygiene.hosts.host-b]
             free_floor_gb = 100
             max_load1 = 8.0
             heavy_gate_slots = 1
@@ -1597,20 +1593,20 @@ mod tests {
         assert_eq!(config.idle_minutes, Some(90));
         assert_eq!(config.mtime_scan_entries, Some(500));
         assert_eq!(config.mtime_scan_duration_ms, Some(150));
-        assert_eq!(config.hosts["terra"].free_floor_gb, Some(150));
-        assert_eq!(config.hosts["luna"].free_floor_gb, Some(100));
+        assert_eq!(config.hosts["host-c"].free_floor_gb, Some(150));
+        assert_eq!(config.hosts["host-b"].free_floor_gb, Some(100));
         assert_eq!(
-            config.build_policy("LUNA"),
+            config.build_policy("HOST-B"),
             Some(BuildPolicy {
                 max_load1: 8.0,
                 heavy_gate_slots: 1,
             })
         );
-        assert_eq!(normalize_host_label("LuNa"), "luna");
+        assert_eq!(normalize_host_label("Host-b"), "host-b");
         assert_eq!(
-            parse_build_policy("LuNa:8:1").expect("case-insensitive CLI policy"),
+            parse_build_policy("Host-b:8:1").expect("case-insensitive CLI policy"),
             (
-                "luna".to_owned(),
+                "host-b".to_owned(),
                 BuildPolicy {
                     max_load1: 8.0,
                     heavy_gate_slots: 1,
@@ -2027,22 +2023,22 @@ mod tests {
     #[trace("FR-048-AC-7")]
     fn locked_build_metrics_aggregate_priorities_and_owner_leases() {
         let rows = parse_build_metrics(concat!(
-            "node_load1{host=\"luna\"} 6.5\n",
-            "node_cpu_seconds_total{host=\"luna\",cpu=\"0\",mode=\"idle\"} 1\n",
-            "node_cpu_seconds_total{host=\"luna\",cpu=\"1\",mode=\"idle\"} 1\n",
-            "node_memory_MemTotal_bytes{host=\"luna\"} 1000\n",
-            "node_memory_MemAvailable_bytes{host=\"luna\"} 400\n",
-            "node_memory_SwapTotal_bytes{host=\"luna\"} 200\n",
-            "node_memory_SwapFree_bytes{host=\"luna\"} 10\n",
-            "node_filesystem_avail_bytes{host=\"luna\",mountpoint=\"/\",fstype=\"ext4\"} 700\n",
-            "ix_build_queue_depth{host=\"luna\",priority=\"must-fix\"} 2\n",
-            "ix_build_queue_depth{host=\"luna\",priority=\"periodic\"} 3\n",
-            "ix_build_slots_busy{host=\"luna\"} 1\n",
-            "ix_build_lane_running{host=\"luna\",lane=\"luna:team:coder\"} 1\n",
-            "ix_build_lane_running{host=\"luna\",lane=\"luna:team:idle\"} 0\n",
-            "node_load1{host=\"LUNA\"} 7.6 1700000000\n",
+            "node_load1{host=\"host-b\"} 6.5\n",
+            "node_cpu_seconds_total{host=\"host-b\",cpu=\"0\",mode=\"idle\"} 1\n",
+            "node_cpu_seconds_total{host=\"host-b\",cpu=\"1\",mode=\"idle\"} 1\n",
+            "node_memory_MemTotal_bytes{host=\"host-b\"} 1000\n",
+            "node_memory_MemAvailable_bytes{host=\"host-b\"} 400\n",
+            "node_memory_SwapTotal_bytes{host=\"host-b\"} 200\n",
+            "node_memory_SwapFree_bytes{host=\"host-b\"} 10\n",
+            "node_filesystem_avail_bytes{host=\"host-b\",mountpoint=\"/\",fstype=\"ext4\"} 700\n",
+            "ix_build_queue_depth{host=\"host-b\",priority=\"must-fix\"} 2\n",
+            "ix_build_queue_depth{host=\"host-b\",priority=\"periodic\"} 3\n",
+            "ix_build_slots_busy{host=\"host-b\"} 1\n",
+            "ix_build_lane_running{host=\"host-b\",lane=\"host-b:team:coder\"} 1\n",
+            "ix_build_lane_running{host=\"host-b\",lane=\"host-b:team:idle\"} 0\n",
+            "node_load1{host=\"HOST-B\"} 7.6 1700000000\n",
         ));
-        let row = &rows["luna"];
+        let row = &rows["host-b"];
         assert_eq!(rows.len(), 1);
         assert_eq!(row.load1, Some(7.6));
         assert_eq!(row.cores, Some(2.0));
@@ -2053,15 +2049,15 @@ mod tests {
         assert!(row.queue_depth_available);
         assert_eq!(row.running_leases, 1);
         assert!(row.running_leases_available);
-        assert_eq!(row.leases_by_lane["luna:team:coder"], 1);
-        assert!(!row.leases_by_lane.contains_key("luna:team:idle"));
+        assert_eq!(row.leases_by_lane["host-b:team:coder"], 1);
+        assert!(!row.leases_by_lane.contains_key("host-b:team:idle"));
         assert_eq!(row.load1, Some(7.6));
-        assert_eq!(row.host, "luna");
+        assert_eq!(row.host, "host-b");
     }
 
     #[test]
     #[trace("FR-048-AC-8", "FR-050-AC-3")]
-    fn luna_policy_rejects_load_eight_and_any_existing_heavy_gate() {
+    fn configured_policy_rejects_load_eight_and_any_existing_heavy_gate() {
         let policy = BuildPolicy {
             max_load1: 8.0,
             heavy_gate_slots: 1,
@@ -2099,16 +2095,16 @@ mod tests {
     #[trace("FR-048-AC-8", "FR-050-AC-3")]
     fn one_stale_required_metric_cannot_be_hidden_by_a_fresh_sample() {
         let rows = parse_build_metrics(concat!(
-            "node_load1{host=\"luna\"} 1 1700000000000\n",
-            "node_cpu_seconds_total{host=\"luna\",cpu=\"0\",mode=\"idle\"} 1 1700000000000\n",
-            "node_memory_MemTotal_bytes{host=\"luna\"} 1000 1700000000000\n",
-            "node_memory_MemAvailable_bytes{host=\"luna\"} 800 1700000000000\n",
-            "node_memory_SwapTotal_bytes{host=\"luna\"} 0 1700000000000\n",
-            "node_memory_SwapFree_bytes{host=\"luna\"} 0 1699999000000\n",
-            "ix_build_queue_depth{host=\"luna\",class=\"must-fix\"} 0 1700000000000\n",
-            "ix_build_slots_busy{host=\"luna\"} 0 1700000000000\n",
+            "node_load1{host=\"host-b\"} 1 1700000000000\n",
+            "node_cpu_seconds_total{host=\"host-b\",cpu=\"0\",mode=\"idle\"} 1 1700000000000\n",
+            "node_memory_MemTotal_bytes{host=\"host-b\"} 1000 1700000000000\n",
+            "node_memory_MemAvailable_bytes{host=\"host-b\"} 800 1700000000000\n",
+            "node_memory_SwapTotal_bytes{host=\"host-b\"} 0 1700000000000\n",
+            "node_memory_SwapFree_bytes{host=\"host-b\"} 0 1699999000000\n",
+            "ix_build_queue_depth{host=\"host-b\",class=\"must-fix\"} 0 1700000000000\n",
+            "ix_build_slots_busy{host=\"host-b\"} 0 1700000000000\n",
         ));
-        let metrics = &rows["luna"];
+        let metrics = &rows["host-b"];
         assert_eq!(metrics.observed_at_epoch_secs, Some(1_699_999_000));
         assert_eq!(
             eligibility_at(
@@ -2127,19 +2123,19 @@ mod tests {
     #[trace("FR-048-AC-7", "FR-048-AC-8", "FR-050-AC-3")]
     fn empty_locked_build_lease_gauge_is_known_zero() {
         let rows = parse_build_metrics(concat!(
-            "node_load1{host=\"luna\"} 1\n",
-            "node_cpu_seconds_total{host=\"luna\",cpu=\"0\",mode=\"idle\"} 1\n",
-            "node_memory_MemTotal_bytes{host=\"luna\"} 1000\n",
-            "node_memory_MemAvailable_bytes{host=\"luna\"} 800\n",
-            "node_memory_SwapTotal_bytes{host=\"luna\"} 0\n",
-            "node_memory_SwapFree_bytes{host=\"luna\"} 0\n",
-            "ix_build_queue_depth{host=\"luna\",class=\"must-fix\"} 0\n",
-            "ix_build_queue_depth{host=\"luna\",class=\"point\"} 0\n",
-            "ix_build_queue_depth{host=\"luna\",class=\"block\"} 0\n",
-            "ix_build_queue_depth{host=\"luna\",class=\"periodic\"} 0\n",
-            "ix_build_slots_busy{host=\"luna\"} 0\n",
+            "node_load1{host=\"host-b\"} 1\n",
+            "node_cpu_seconds_total{host=\"host-b\",cpu=\"0\",mode=\"idle\"} 1\n",
+            "node_memory_MemTotal_bytes{host=\"host-b\"} 1000\n",
+            "node_memory_MemAvailable_bytes{host=\"host-b\"} 800\n",
+            "node_memory_SwapTotal_bytes{host=\"host-b\"} 0\n",
+            "node_memory_SwapFree_bytes{host=\"host-b\"} 0\n",
+            "ix_build_queue_depth{host=\"host-b\",class=\"must-fix\"} 0\n",
+            "ix_build_queue_depth{host=\"host-b\",class=\"point\"} 0\n",
+            "ix_build_queue_depth{host=\"host-b\",class=\"block\"} 0\n",
+            "ix_build_queue_depth{host=\"host-b\",class=\"periodic\"} 0\n",
+            "ix_build_slots_busy{host=\"host-b\"} 0\n",
         ));
-        let metrics = &rows["luna"];
+        let metrics = &rows["host-b"];
         assert!(metrics.queue_depth_available);
         assert_eq!(metrics.queue_depth, 0);
         assert!(metrics.running_leases_available);
@@ -2221,7 +2217,7 @@ mod tests {
     #[trace("FR-048-AC-1", "FR-048-AC-4", "FR-048-AC-10")]
     fn check_exit_code_compares_free_bytes_with_policy_floor() {
         let report = |free_bytes| HygieneReport {
-            host: "draco".into(),
+            host: "host-a".into(),
             free_bytes,
             free_floor_bytes: 100,
             targets: Vec::new(),

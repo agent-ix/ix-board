@@ -5331,8 +5331,8 @@ mod tests {
         let path = dir.path().join("ledger.sqlite");
         let config = FleetConfig::default();
         assert!(config.hosts.is_empty());
-        let writer = super::saturation_writer_config(&config, ["draco", "draco"].into_iter());
-        assert_eq!(writer.hosts, ["draco"]);
+        let writer = super::saturation_writer_config(&config, ["host-a", "host-a"].into_iter());
+        assert_eq!(writer.hosts, ["host-a"]);
         assert!(
             config.hosts.is_empty(),
             "live source configuration is unchanged"
@@ -5342,7 +5342,7 @@ mod tests {
             &writer,
             1234,
             &[SaturationSampleInput {
-                host: "draco",
+                host: "host-a",
                 active_lanes: 0,
                 supplied_lanes: None,
                 unsupplied_lanes: None,
@@ -5375,7 +5375,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             row,
-            ("draco".into(), 0, None, "registry unavailable".into())
+            ("host-a".into(), 0, None, "registry unavailable".into())
         );
     }
     #[trace("FR-039-AC-8", "FR-041-AC-7")]
@@ -5439,7 +5439,7 @@ mod tests {
                 command: HostCommand::Check
             }
         ));
-        assert!(Cli::try_parse_from(["ix-board", "host", "check", "--host", "terra"]).is_err());
+        assert!(Cli::try_parse_from(["ix-board", "host", "check", "--host", "host-c"]).is_err());
     }
 
     #[test]
@@ -5461,31 +5461,31 @@ mod tests {
         let mounts = vec![
             ix_board::host_hygiene::MountEntry {
                 source: "/dev/root".to_owned(),
-                mount_point: std::path::PathBuf::from("/Users/peter/dev"),
+                mount_point: std::path::PathBuf::from("/home/example/dev"),
                 fs_type: "apfs".to_owned(),
             },
             ix_board::host_hygiene::MountEntry {
                 source: "/dev/external".to_owned(),
-                mount_point: std::path::PathBuf::from("/Users/peter/dev/worktrees/nested"),
+                mount_point: std::path::PathBuf::from("/home/example/dev/worktrees/nested"),
                 fs_type: "apfs".to_owned(),
             },
         ];
         let output = concat!(
-            "worktree /Users/peter/dev/worktrees/safe\n",
+            "worktree /home/example/dev/worktrees/safe\n",
             "HEAD abc\n",
             "prunable gitdir file points to missing location\n",
             "\n",
-            "worktree /Users/peter/dev/worktrees/nested/unsafe\n",
+            "worktree /home/example/dev/worktrees/nested/unsafe\n",
             "HEAD def\n",
             "prunable gitdir file points to missing location\n",
         );
         assert_eq!(
             prunable_paths_from_git_output(
-                std::path::Path::new("/Users/peter/dev/worktrees"),
+                std::path::Path::new("/home/example/dev/worktrees"),
                 &mounts,
                 output,
             ),
-            [std::path::PathBuf::from("/Users/peter/dev/worktrees/safe")]
+            [std::path::PathBuf::from("/home/example/dev/worktrees/safe")]
                 .into_iter()
                 .collect()
         );
@@ -5496,8 +5496,8 @@ mod tests {
     #[trace("FR-051-AC-1", "FR-051-AC-3")]
     fn host_check_text_contains_safe_statuses_without_credential_material() {
         let report = ix_board::host_check::HostCheckReport {
-            host: "terra".to_owned(),
-            stability: ix_board::build_stability::StabilityReport { hosts: [("draco".to_owned(), ix_board::build_stability::from_status(r#"{"schema_version":1,"host":"draco","observed_at_ms":100000000,"requests":[],"events":[]}"#, "draco", 100000000))].into() },
+            host: "host-c".to_owned(),
+            stability: ix_board::build_stability::StabilityReport { hosts: [("host-a".to_owned(), ix_board::build_stability::from_status(r#"{"schema_version":1,"host":"host-a","observed_at_ms":100000000,"requests":[],"events":[]}"#, "host-a", 100000000))].into() },
             auth: vec![
                 ix_board::host_check::AuthCheck {
                     service: "gh".to_owned(),
@@ -5520,8 +5520,8 @@ mod tests {
         assert!(text.contains("auth gh=Ready"));
         assert!(text.contains("auth linear=Unauthorized"));
         assert!(!text.contains("LINEAR_API_KEY"));
-        assert!(text.contains("stability draco 1h requests=0 completed=0"));
-        assert!(text.contains("queue draco 24h class=all"));
+        assert!(text.contains("stability host-a 1h requests=0 completed=0"));
+        assert!(text.contains("queue host-a 24h class=all"));
     }
 
     #[trace("FR-047-AC-7")]

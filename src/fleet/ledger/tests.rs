@@ -470,11 +470,11 @@ fn seed_v2_capacity_rows(path: &Path) {
     tx.commit().unwrap();
     connection
         .execute_batch(
-            "INSERT INTO capacity_run(host,trigger,started_at) VALUES('draco','first',11);
+            "INSERT INTO capacity_run(host,trigger,started_at) VALUES('host-a','first',11);
              INSERT INTO capacity_step(run_id,step_no,host,lanes,window_end,valid)
-               VALUES(1,1,'draco',2,13,1);
+               VALUES(1,1,'host-a',2,13,1);
              INSERT INTO capacity_level(host,level,recorded_at,run_id,reason)
-               VALUES('draco',2,15,1,'step_bound');",
+               VALUES('host-a',2,15,1,'step_bound');",
         )
         .unwrap();
 }
@@ -529,7 +529,10 @@ fn a_v3_migration_failure_rolls_back_and_preserves_v2_capacity_rows() {
             2
         );
         assert_eq!(
-            count(&path, "SELECT level FROM capacity_level WHERE host='draco'"),
+            count(
+                &path,
+                "SELECT level FROM capacity_level WHERE host='host-a'"
+            ),
             2
         );
         assert_eq!(
@@ -543,7 +546,10 @@ fn a_v3_migration_failure_rolls_back_and_preserves_v2_capacity_rows() {
         2
     );
     assert_eq!(
-        count(&path, "SELECT level FROM capacity_level WHERE host='draco'"),
+        count(
+            &path,
+            "SELECT level FROM capacity_level WHERE host='host-a'"
+        ),
         2
     );
 }
@@ -565,7 +571,10 @@ fn v3_migration_preserves_seeded_runs_steps_and_levels() {
         2
     );
     assert_eq!(
-        count(&path, "SELECT level FROM capacity_level WHERE host='draco'"),
+        count(
+            &path,
+            "SELECT level FROM capacity_level WHERE host='host-a'"
+        ),
         2
     );
     drop(open(&path));
@@ -574,7 +583,10 @@ fn v3_migration_preserves_seeded_runs_steps_and_levels() {
         2
     );
     assert_eq!(
-        count(&path, "SELECT level FROM capacity_level WHERE host='draco'"),
+        count(
+            &path,
+            "SELECT level FROM capacity_level WHERE host='host-a'"
+        ),
         2
     );
     assert_eq!(count(&path, "SELECT COUNT(*) FROM capacity_window"), 0);

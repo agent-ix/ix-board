@@ -1458,7 +1458,7 @@ impl Host for SlowHost {
 #[test]
 fn a_slow_machine_is_listed_missing_while_healthy_machines_still_report() {
     let mut slow = machine();
-    slow.label = "luna";
+    slow.label = "host-b";
     let hosts: Vec<Arc<dyn Host>> = vec![Arc::new(machine()), Arc::new(SlowHost(slow))];
     let started = std::time::Instant::now();
     let r = build_report_with_timeout(
@@ -1474,11 +1474,11 @@ fn a_slow_machine_is_listed_missing_while_healthy_machines_still_report() {
     assert_eq!(r.agents[0].verdict, Verdict::Idle);
     assert_eq!(r.missing_hosts.len(), 1);
     let missing = &r.missing_hosts[0];
-    assert_eq!(missing.machine, "luna");
+    assert_eq!(missing.machine, "host-b");
     assert!(missing.reason.contains("timed out"));
     assert!(missing.elapsed_ms >= 250 && missing.elapsed_ms < 2000);
-    assert!(render_text(&r).contains("Missing host: luna"));
-    assert!(r.errors.iter().any(|e| e.starts_with("luna:")));
+    assert!(render_text(&r).contains("Missing host: host-b"));
+    assert!(r.errors.iter().any(|e| e.starts_with("host-b:")));
     assert_eq!(r.coverage(), Coverage::Partial);
     let mut down = machine();
     down.label = "down";
@@ -1632,7 +1632,7 @@ fn missing_hosts_alone_make_coverage_partial_and_a_total_loss_failed() {
     let mut healthy = report(vec![machine()]);
     assert_eq!(healthy.coverage(), Coverage::Complete);
     healthy.missing_hosts.push(MissingHost {
-        machine: "luna".into(),
+        machine: "host-b".into(),
         reason: "timed out after 45s".into(),
         elapsed_ms: 45_000,
     });

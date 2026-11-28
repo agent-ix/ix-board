@@ -819,7 +819,7 @@ mod tests {
         let open = [OpenAction {
             id: 1,
             kind: ActionKind::EscalateStalePr,
-            subject: "draco:ws:lane".to_owned(),
+            subject: "host-a:ws:lane".to_owned(),
             started_at: 1_000,
             due_by: 2_000,
             rung: None,
@@ -862,12 +862,12 @@ mod tests {
 
         let mapped_unavailable = TickFacts {
             prs: Some(vec![super::super::LanePr {
-                lane: "draco:ws:lane".to_owned(),
+                lane: "host-a:ws:lane".to_owned(),
                 pr: "https://example.invalid/pr/1".to_owned(),
                 last_activity_ms: 0,
             }]),
             pr_unavailable: vec![LanePrUnavailable {
-                lane: Some("draco:ws:lane".to_owned()),
+                lane: Some("host-a:ws:lane".to_owned()),
                 ticket: Some("QSL-1".to_owned()),
                 pr: Some("https://example.invalid/pr/1".to_owned()),
                 source_basis: "github_repository_title_branch_scan".to_owned(),
@@ -905,7 +905,7 @@ mod tests {
         let facts = TickFacts {
             need_ready_tickets: Some(vec![NeedReadyTickets {
                 project: "QSL".to_owned(),
-                planner: "draco:factory:minder".to_owned(),
+                planner: "host-a:factory:minder".to_owned(),
                 need: 3,
                 ready: 1,
                 lanes: 2,
@@ -935,7 +935,7 @@ mod tests {
         assert_eq!(action.action.subject, "QSL");
         assert_eq!(
             action.action.target.addr.as_deref(),
-            Some("draco:factory:minder")
+            Some("host-a:factory:minder")
         );
         assert_eq!(action.action.detail["need"], 3);
     }
@@ -998,7 +998,7 @@ mod tests {
         let facts = TickFacts {
             need_ready_tickets: Some(vec![NeedReadyTickets {
                 project: "QSL".to_owned(),
-                planner: "draco:factory:minder".to_owned(),
+                planner: "host-a:factory:minder".to_owned(),
                 need: 2,
                 ready: 1,
                 lanes: 1,

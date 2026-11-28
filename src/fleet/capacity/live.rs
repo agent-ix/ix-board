@@ -272,29 +272,8 @@ fn validate_evaluation_time(end_ms: i64) -> Result<(), CapacityError> {
 }
 
 #[implements("FR-041-AC-10")]
-fn temp_query(host: &str, selector: &str, span: &str) -> String {
-    match host.to_lowercase().as_str() {
-        "titan" => format!(
-            "max(max_over_time(node_hwmon_temp_celsius{{instance=\"{}\",chip=\"pci0000:00_0000:00:18_3\",sensor=\"temp1\"}}[{span}]))",
-            esc(host)
-        ),
-        "luna" => format!(
-            "max(max_over_time(node_thermal_zone_temp{{instance=\"{}\",type=\"x86_pkg_temp\"}}[{span}]))",
-            esc(host)
-        ),
-        "terra" => format!(
-            "max(max_over_time(node_thermal_zone_temp{{instance=\"{}\",sensor=\"CPU Package\"}}[{span}]))",
-            esc(host)
-        ),
-        "draco" => format!(
-            "max(max_over_time(node_thermal_temperature_celsius{{instance=\"{}\",sensor=~\"PMU tdie.*\"}}[{span}]))",
-            esc(host)
-        ),
-        _ => format!(
-            "max_over_time({selector}{{host=\"{}\"}}[{span}])",
-            esc(host)
-        ),
-    }
+fn temp_query(selector: &str, span: &str) -> String {
+    format!("max(max_over_time({selector}[{span}]))")
 }
 
 #[implements("FR-041-AC-10")]
@@ -1006,22 +985,10 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
                 at,
             )
         };
-        let temperature_expression = temp_query(&host, "node_thermal_temperature_celsius", &span);
-        let temperature_selector = match host.as_str() {
-            "titan" => format!(
-                "node_hwmon_temp_celsius{{instance=\"{label}\",chip=\"pci0000:00_0000:00:18_3\",sensor=\"temp1\"}}"
-            ),
-            "luna" => {
-                format!("node_thermal_zone_temp{{instance=\"{label}\",type=\"x86_pkg_temp\"}}")
-            }
-            "terra" => {
-                format!("node_thermal_zone_temp{{instance=\"{label}\",sensor=\"CPU Package\"}}")
-            }
-            "draco" => format!(
-                "node_thermal_temperature_celsius{{instance=\"{label}\",sensor=~\"PMU tdie.*\"}}"
-            ),
-            _ => format!("node_thermal_temperature_celsius{{instance=\"{label}\"}}"),
-        };
+        let temperature_selector = limits
+            .and_then(|limit| limit.temperature_selector.clone())
+            .unwrap_or_else(|| format!("node_thermal_temperature_celsius{{instance=\"{label}\"}}"));
+        let temperature_expression = temp_query(&temperature_selector, &span);
         let temperature_coverage = coverage_query(
             &[temperature_selector.as_str()],
             span_secs,
@@ -1032,13 +999,7 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
             &host,
             temperature_expression,
             temperature_coverage,
-            match host.as_str() {
-                "draco" => "node_exporter.node_thermal_temperature_celsius",
-                "titan" => "node_exporter.node_hwmon_temp_celsius:cpu_chip_temp1",
-                "luna" => "node_exporter.node_thermal_zone_temp:x86_pkg_temp",
-                "terra" => "windows_sensors.physical_cpu",
-                _ => "node_exporter.host_temperature",
-            },
+            "node_exporter.host_temperature",
             at,
         );
         let memory_headroom = limits
@@ -1211,27 +1172,27 @@ mod tests {
     #[trace("FR-041-AC-10")]
     fn coverage_query_uses_valid_subqueries_for_series_and_fallback_selectors() {
         assert_eq!(
-            coverage_query(&["ix_build_slots_busy{host=\"draco\"}"], 3600, 30),
-            "count_over_time((max(present_over_time(ix_build_slots_busy{host=\"draco\"}[30s])))[3600s:30s]) / 120"
+            coverage_query(&["ix_build_slots_busy{host=\"host-a\"}"], 3600, 30),
+            "count_over_time((max(present_over_time(ix_build_slots_busy{host=\"host-a\"}[30s])))[3600s:30s]) / 120"
         );
         assert_eq!(
             coverage_query(
-                &["ix_build_admission_blocked_seconds_total{host=\"draco\"}"],
+                &["ix_build_admission_blocked_seconds_total{host=\"host-a\"}"],
                 3600,
                 30,
             ),
-            "count_over_time((max(present_over_time(ix_build_admission_blocked_seconds_total{host=\"draco\"}[30s])))[3600s:30s]) / 120"
+            "count_over_time((max(present_over_time(ix_build_admission_blocked_seconds_total{host=\"host-a\"}[30s])))[3600s:30s]) / 120"
         );
         assert_eq!(
             coverage_query(
                 &[
-                    "ix_fleet_host_memory_total_bytes{host=\"draco\"}",
-                    "ix_fleet_host_memory_used_bytes{host=\"draco\"}",
+                    "ix_fleet_host_memory_total_bytes{host=\"host-a\"}",
+                    "ix_fleet_host_memory_used_bytes{host=\"host-a\"}",
                 ],
                 3600,
                 30,
             ),
-            "count_over_time((max(present_over_time(ix_fleet_host_memory_total_bytes{host=\"draco\"}[30s])) and max(present_over_time(ix_fleet_host_memory_used_bytes{host=\"draco\"}[30s])))[3600s:30s]) / 120"
+            "count_over_time((max(present_over_time(ix_fleet_host_memory_total_bytes{host=\"host-a\"}[30s])) and max(present_over_time(ix_fleet_host_memory_used_bytes{host=\"host-a\"}[30s])))[3600s:30s]) / 120"
         );
     }
 
@@ -1260,53 +1221,57 @@ mod tests {
     #[trace("FR-041-AC-10")]
     fn live_measurement_reads_host_build_memory_and_thermal_series() {
         let mut config = FleetConfig {
-            hosts: vec!["draco".to_owned()],
+            hosts: vec!["host-a".to_owned()],
             push_interval: Duration::from_secs(30),
             ..FleetConfig::default()
         };
         config.capacity_limits.insert(
-            "draco".to_owned(),
+            "host-a".to_owned(),
             HostCapacityLimits {
                 build_slots: Some(3),
                 lane_capacity: None,
                 memory_reserve_bytes: Some(1_073_741_824),
                 thermal_limit_celsius: Some(85.0),
+                temperature_selector: Some(
+                    "node_thermal_temperature_celsius{instance=\"host-a\",sensor=~\"PMU tdie.*\"}"
+                        .to_owned(),
+                ),
             },
         );
-        let busy_selector = "ix_build_slots_busy{host=\"draco\"}";
-        let queue_selector = "ix_build_queue_wait_seconds_bucket{host=\"draco\"}";
-        let admission_selector = "ix_build_admission_blocked_seconds_total{host=\"draco\"}";
-        let memory_selector = "node_memory_MemAvailable_bytes{instance=\"draco\"}";
+        let busy_selector = "ix_build_slots_busy{host=\"host-a\"}";
+        let queue_selector = "ix_build_queue_wait_seconds_bucket{host=\"host-a\"}";
+        let admission_selector = "ix_build_admission_blocked_seconds_total{host=\"host-a\"}";
+        let memory_selector = "node_memory_MemAvailable_bytes{instance=\"host-a\"}";
         let temperature_selector =
-            "node_thermal_temperature_celsius{instance=\"draco\",sensor=~\"PMU tdie.*\"}";
+            "node_thermal_temperature_celsius{instance=\"host-a\",sensor=~\"PMU tdie.*\"}";
         let values = HashMap::from([
             (
-                "min_over_time(ix_build_slots_busy{host=\"draco\"}[3600s])".to_owned(),
+                "min_over_time(ix_build_slots_busy{host=\"host-a\"}[3600s])".to_owned(),
                 2.0,
             ),
             (coverage_query(&[busy_selector], 3600, 30), 1.0),
             (
-                "histogram_quantile(0.9, sum by (le) (increase(ix_build_queue_wait_seconds_bucket{host=\"draco\"}[3600s])))".to_owned(),
+                "histogram_quantile(0.9, sum by (le) (increase(ix_build_queue_wait_seconds_bucket{host=\"host-a\"}[3600s])))".to_owned(),
                 4.0,
             ),
             (coverage_query(&[queue_selector], 3600, 30), 1.0),
             (
-                "sum(increase(ix_build_admission_blocked_seconds_total{host=\"draco\"}[3600s]))".to_owned(),
+                "sum(increase(ix_build_admission_blocked_seconds_total{host=\"host-a\"}[3600s]))".to_owned(),
                 0.0,
             ),
             (coverage_query(&[admission_selector], 3600, 30), 1.0),
             (
-                "min(min_over_time(node_memory_MemAvailable_bytes{instance=\"draco\"}[3600s]))".to_owned(),
+                "min(min_over_time(node_memory_MemAvailable_bytes{instance=\"host-a\"}[3600s]))".to_owned(),
                 2_147_483_648.0,
             ),
             (coverage_query(&[memory_selector], 3600, 30), 1.0),
             (
-                "max(max_over_time(node_thermal_temperature_celsius{instance=\"draco\",sensor=~\"PMU tdie.*\"}[3600s]))".to_owned(),
+                "max(max_over_time(node_thermal_temperature_celsius{instance=\"host-a\",sensor=~\"PMU tdie.*\"}[3600s]))".to_owned(),
                 70.0,
             ),
             (coverage_query(&[temperature_selector], 3600, 30), 1.0),
             (
-                "count(count by (lane) (last_over_time(ix_fleet_lane_state_ratio{host=\"draco\",job=\"ix-relay-watcher\"}[60s])))".to_owned(),
+                "count(count by (lane) (last_over_time(ix_fleet_lane_state_ratio{host=\"host-a\",job=\"ix-relay-watcher\"}[60s])))".to_owned(),
                 2.0,
             ),
             ("vector(1)".to_owned(), 1.0),
@@ -1317,7 +1282,7 @@ mod tests {
             prometheus: Some(&prometheus),
         };
         let request = WindowRequest {
-            host: "draco".to_owned(),
+            host: "host-a".to_owned(),
             lanes: 2,
             start_ms: 1_000,
             end_ms: 3_601_000,

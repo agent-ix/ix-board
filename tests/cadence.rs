@@ -112,7 +112,7 @@ fn alert_dry_run_names_one_recipient_without_starting_transport() {
     let ledger = directory.path().join("ledger.sqlite3");
     std::fs::write(
         &path,
-        br#"{"alert_recipient":"draco:tooling:minder","jobs":[]}"#,
+        br#"{"alert_recipient":"host-a:tooling:minder","jobs":[]}"#,
     )
     .unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
@@ -135,7 +135,7 @@ fn alert_dry_run_names_one_recipient_without_starting_transport() {
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        "dry-run: cadence alert to draco:tooling:minder; no notification sent\n"
+        "dry-run: cadence alert to host-a:tooling:minder; no notification sent\n"
     );
     std::fs::write(&path, br#"{"alert_recipient":"all","jobs":[]}"#).unwrap();
     assert_eq!(due_command(&path, &ledger).status.code(), Some(3));

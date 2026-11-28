@@ -59,7 +59,7 @@ fn flat_clone_root_is_accepted_from_flag_and_configuration() {
                 "hygiene",
                 "check",
                 "--host",
-                "draco",
+                "host-a",
                 "--free-floor-gb",
                 "1",
             ])

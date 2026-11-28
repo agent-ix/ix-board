@@ -254,7 +254,7 @@ mod tests {
             },
         ];
         let metrics = BuildHostMetrics {
-            host: "terra".to_owned(),
+            host: "host-c".to_owned(),
             ..Default::default()
         };
         assert_eq!(

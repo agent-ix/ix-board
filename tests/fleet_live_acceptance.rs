@@ -59,15 +59,15 @@ fn live_acceptance_uses_temporary_state_and_prints_source_evidence() {
         scenario
             .hosts
             .iter()
-            .any(|host| host.host.eq_ignore_ascii_case("draco")),
-        "scenario must include draco"
+            .any(|host| host.host.eq_ignore_ascii_case("host-a")),
+        "scenario must include host-a"
     );
     assert!(
         scenario
             .hosts
             .iter()
-            .any(|host| host.host.eq_ignore_ascii_case("titan")),
-        "scenario must include titan"
+            .any(|host| host.host.eq_ignore_ascii_case("host-d")),
+        "scenario must include host-d"
     );
     for host in &scenario.hosts {
         assert_work_event_coverage(host);
@@ -90,7 +90,7 @@ fn live_acceptance_uses_temporary_state_and_prints_source_evidence() {
         &prometheus_url,
         &["fleet", "saturation", "--json"],
     );
-    for host_name in ["draco", "titan"] {
+    for host_name in ["host-a", "host-d"] {
         let host = saturation["hosts"]
             .as_array()
             .expect("saturation report lists hosts")
@@ -182,7 +182,7 @@ fn live_acceptance_uses_temporary_state_and_prints_source_evidence() {
                 "--json",
             ],
         );
-        if host.host.eq_ignore_ascii_case("draco") && host.expect_work_event {
+        if host.host.eq_ignore_ascii_case("host-a") && host.expect_work_event {
             assert_eq!(
                 first_window["host_output_per_hour"]["availability"], "available",
                 "a Linear-linked PR without a ticket id in its title/branch must not void host output"

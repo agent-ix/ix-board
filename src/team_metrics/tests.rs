@@ -27,7 +27,7 @@ fn config(path: &std::path::Path) -> Config {
                 team: Some("QSL".into()),
                 ..Default::default()
             },
-            leads: vec!["draco:QSL:code".into()],
+            leads: vec!["host-a:QSL:code".into()],
             herdr_teams: vec!["QSL".into()],
             retro_config: path.join("retro.json"),
         }],
@@ -35,12 +35,12 @@ fn config(path: &std::path::Path) -> Config {
 }
 fn binding() -> Binding {
     Binding {
-        machine: "draco".into(),
+        machine: "host-a".into(),
         pane: "w1:p1".into(),
         session: "parent".into(),
         process_id: 42,
         kind: "codex".into(),
-        address: "draco:QSL:code".into(),
+        address: "host-a:QSL:code".into(),
     }
 }
 fn event(at: i64, change: Change) -> Event {
@@ -80,14 +80,14 @@ fn state(config: &Config) -> State {
 fn sample(at: i64, working: bool) -> Vec<ExecutionSample> {
     vec![
         ExecutionSample {
-            machine: "draco".into(),
+            machine: "host-a".into(),
             session: "parent".into(),
             parent_session: None,
             working: false,
             at_ms: at,
         },
         ExecutionSample {
-            machine: "draco".into(),
+            machine: "host-a".into(),
             session: "child".into(),
             parent_session: Some("parent".into()),
             working,
@@ -292,7 +292,7 @@ fn journal_restores_cursor_and_totals_and_prunes_older_evidence() {
     assert!(
         journal.load().unwrap().scopes["factory:completion"]
             .assignments
-            .contains_key("draco:parent:42:child")
+            .contains_key("host-a:parent:42:child")
     );
 }
 
@@ -428,7 +428,7 @@ fn delayed_completion_after_history_outage_remains_replayable() {
     state.history_at_ms = 31000;
     state.observe(&config, &[], 61000, false);
     assert_eq!(
-        state.scopes["factory:completion"].assignments["draco:parent:42:child"].accounted_ms,
+        state.scopes["factory:completion"].assignments["host-a:parent:42:child"].accounted_ms,
         31000
     );
     state
@@ -473,7 +473,7 @@ fn same_stage_upsert_updates_worker_binding_without_resetting_start() {
     state
         .apply(&config, &event(2000, Change::Agent { agent: updated }))
         .unwrap();
-    let a = &state.scopes["factory:completion"].assignments["draco:parent:42:child"];
+    let a = &state.scopes["factory:completion"].assignments["host-a:parent:42:child"];
     assert_eq!(a.assignment.session.as_deref(), Some("new-worker-session"));
     assert_eq!(a.started_ms, 1000);
 }
@@ -522,7 +522,7 @@ fn bootstrap_never_invents_historical_stage_starts() {
             paused: None,
         },
     );
-    let a = &state.scopes["factory:completion"].assignments["draco:parent:42:child"];
+    let a = &state.scopes["factory:completion"].assignments["host-a:parent:42:child"];
     assert!(!a.start_known);
     assert_eq!(a.started_ms, 5000);
     state
@@ -536,7 +536,7 @@ fn bootstrap_never_invents_historical_stage_starts() {
             ),
         )
         .unwrap();
-    assert!(!state.scopes["factory:completion"].assignments["draco:parent:42:child"].start_known);
+    assert!(!state.scopes["factory:completion"].assignments["host-a:parent:42:child"].start_known);
 }
 
 /// Provenance: SWM-181; Unicode-heavy events stay within the actual byte ceiling.
@@ -634,7 +634,7 @@ fn a_lead_working_a_different_reported_scope_has_unknown_parent_attribution() {
         },
     );
     let samples = vec![ExecutionSample {
-        machine: "draco".into(),
+        machine: "host-a".into(),
         session: "parent".into(),
         parent_session: None,
         working: true,
@@ -730,7 +730,7 @@ fn github_schedule_defaults_hourly_and_rejects_faster_polling() {
     assert!(cfg.validate().is_ok());
     cfg.github_interval_seconds = 900;
     assert!(cfg.validate().is_err());
-    let value = serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":dir.path().join("state.sqlite"),"scopes":[{"team_id":"fixture","scope_id":"work","selectors":{},"leads":["draco:fixture:code"],"herdr_teams":[],"retro_config":"unused"}]});
+    let value = serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":dir.path().join("state.sqlite"),"scopes":[{"team_id":"fixture","scope_id":"work","selectors":{},"leads":["host-a:fixture:code"],"herdr_teams":[],"retro_config":"unused"}]});
     let restored: Config = serde_json::from_value(value).unwrap();
     assert_eq!(restored.github_interval_seconds, 3600);
 }

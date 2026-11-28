@@ -193,6 +193,12 @@ pub(crate) fn compare_records(
     let metrics = CATALOG
         .iter()
         .filter_map(|entry| latest.metrics.get(entry.id))
+        .chain(
+            latest
+                .metrics
+                .values()
+                .filter(|metric| crate::build_stability::metric_host(&metric.id).is_some()),
+        )
         .map(|metric| {
             let since_previous = compare(metric, previous);
             let since_baseline = compare(metric, baseline);

@@ -15,10 +15,10 @@ struct CannedProm;
 
 impl PromQuery for CannedProm {
     fn query(&self, expr: &str) -> Result<String, SourceError> {
-        let result = if expr.starts_with("ix_fleet_host_busy_ratio{host=\"draco\"}") {
-            r#"[{"metric":{"host":"draco"},"value":[1,"0.2"]}]"#
+        let result = if expr.starts_with("ix_fleet_host_busy_ratio{host=\"host-a\"}") {
+            r#"[{"metric":{"host":"host-a"},"value":[1,"0.2"]}]"#
         } else if expr.starts_with("time() - timestamp(ix_fleet_host_busy_ratio") {
-            r#"[{"metric":{"host":"draco"},"value":[1,"1"]}]"#
+            r#"[{"metric":{"host":"host-a"},"value":[1,"1"]}]"#
         } else {
             "[]"
         };
@@ -82,17 +82,17 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
                 now_ms: 1_000,
                 lists: vec![
                     HostLaneList {
-                        machine: "draco".parse().unwrap(),
+                        machine: "host-a".parse().unwrap(),
                         refreshed_ms: 1_000,
-                        lanes: vec!["draco:w:1".to_owned()],
+                        lanes: vec!["host-a:w:1".to_owned()],
                     },
                     HostLaneList {
-                        machine: "luna".parse().unwrap(),
+                        machine: "host-b".parse().unwrap(),
                         refreshed_ms: 1_000,
-                        lanes: vec!["luna:w:1".to_owned()],
+                        lanes: vec!["host-b:w:1".to_owned()],
                     },
                 ],
-                registrations: ["draco:w:1", "luna:w:1"]
+                registrations: ["host-a:w:1", "host-b:w:1"]
                     .into_iter()
                     .map(|addr| RegInfo {
                         addr: addr.to_owned(),
@@ -110,8 +110,8 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
         1_000,
     );
     let mut settings = TickSettings::default();
-    settings.lane_capacity.insert("draco".to_owned(), 2);
-    settings.lane_capacity.insert("luna".to_owned(), 2);
+    settings.lane_capacity.insert("host-a".to_owned(), 2);
+    settings.lane_capacity.insert("host-b".to_owned(), 2);
     let facts = TickFacts::read(
         &TickSourcesWithReady(&live_sources(
             &report,
@@ -124,7 +124,7 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
     );
     let capacity = Capacity {
         open_runs: BTreeSet::new(),
-        levels: BTreeMap::from([("draco".to_owned(), 2)]),
+        levels: BTreeMap::from([("host-a".to_owned(), 2)]),
         cool_off_until: BTreeMap::new(),
         draining: BTreeMap::new(),
     };
@@ -141,7 +141,7 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
 
     assert_eq!(
         facts.host_busy,
-        Some(BTreeMap::from([("draco".to_owned(), 0.2)]))
+        Some(BTreeMap::from([("host-a".to_owned(), 0.2)]))
     );
     let add_lanes: Vec<_> = plan
         .actions
@@ -149,7 +149,7 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
         .filter(|action| action.action.kind == super::super::ActionKind::AddLane)
         .collect();
     assert_eq!(add_lanes.len(), 1);
-    assert_eq!(add_lanes[0].action.subject, "draco");
+    assert_eq!(add_lanes[0].action.subject, "host-a");
 }
 
 #[trace("FR-041-AC-16")]
@@ -161,11 +161,11 @@ fn live_tick_hosts_come_from_registry_lanes_without_fleet_hosts() {
         settings: TickSettings::default(),
         host_busy: BTreeMap::new(),
         lanes: Vec::new(),
-        host_lane_counts: BTreeMap::from([("draco".to_owned(), 2), ("terra".to_owned(), 1)]),
+        host_lane_counts: BTreeMap::from([("host-a".to_owned(), 2), ("host-c".to_owned(), 1)]),
     };
     assert!(sources.config.hosts.is_empty());
-    assert_eq!(sources.hosts(), ["draco", "terra"]);
+    assert_eq!(sources.hosts(), ["host-a", "host-c"]);
 
-    sources.config.hosts = vec!["Titan".to_owned()];
-    assert_eq!(sources.hosts(), ["draco", "terra", "titan"]);
+    sources.config.hosts = vec!["Host-d".to_owned()];
+    assert_eq!(sources.hosts(), ["host-a", "host-c", "host-d"]);
 }

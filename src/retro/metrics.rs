@@ -218,9 +218,9 @@ fn collect_inner(
             if out.metrics.contains_key(id) {
                 continue;
             }
-            if let Some(entry) = definition(id) {
+            if definition(id).is_some() {
                 out.put(
-                    entry.id,
+                    id,
                     Err(
                         "requested retro metric was not produced by its selected source family"
                             .to_owned(),
@@ -282,21 +282,36 @@ fn explicit_unavailable_metrics(out: &mut Out<'_>) {
 
 #[implements("FR-051-AC-4")]
 fn build_stability(out: &mut Out<'_>, sources: &Sources<'_>) {
-    let entries: Vec<_> = CATALOG
-        .iter()
-        .filter_map(|entry| {
-            crate::build_stability::metric_host(entry.id)
-                .filter(|_| out.wants(entry.id))
-                .map(|(kind, host)| (entry.id, kind, host))
-        })
-        .collect();
-    if entries.is_empty() {
+    if out.requested.is_some_and(|ids| {
+        !ids.iter()
+            .any(|id| crate::build_stability::metric_host(id).is_some())
+    }) {
         return;
     }
     let report = sources
         .local
         .build_stability((out.frame.now.max(0.0) * 1000.0) as u64);
-    for (id, kind, host) in entries {
+    let mut ids = report
+        .hosts
+        .keys()
+        .flat_map(|host| {
+            super::catalog::BUILD_METRICS
+                .iter()
+                .map(move |entry| format!("{}_{host}", entry.id))
+        })
+        .collect::<BTreeSet<_>>();
+    if let Some(requested) = out.requested {
+        ids.extend(
+            requested
+                .iter()
+                .filter(|id| crate::build_stability::metric_host(id).is_some())
+                .cloned(),
+        );
+    }
+    for id in ids {
+        let Some((kind, host)) = crate::build_stability::metric_host(&id) else {
+            continue;
+        };
         let value = report
             .hosts
             .get(host)
@@ -314,7 +329,7 @@ fn build_stability(out: &mut Out<'_>, sources: &Sources<'_>) {
                     .metric_value(kind)
                     .ok_or_else(|| "empty population".to_owned())
             });
-        out.put(id, value);
+        out.put(&id, value);
     }
 }
 
@@ -342,7 +357,7 @@ struct Out<'a> {
 
 impl Out<'_> {
     #[implements("FR-047-AC-1")]
-    fn put(&mut self, id: &'static str, outcome: Outcome) {
+    fn put(&mut self, id: &str, outcome: Outcome) {
         if !self.wants(id) {
             return;
         }
@@ -369,7 +384,8 @@ impl Out<'_> {
         );
     }
 
-    fn unavailable(&mut self, id: &'static str, reason: String) {
+    #[implements("FR-024-AC-20")]
+    fn unavailable(&mut self, id: &str, reason: String) {
         if definition(id).is_some() {
             self.put(id, Err(reason));
         }

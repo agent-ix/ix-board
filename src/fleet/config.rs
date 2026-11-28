@@ -59,6 +59,8 @@ pub struct HostCapacityLimits {
     pub memory_reserve_bytes: Option<u64>,
     /// Maximum permitted CPU temperature, in Celsius.
     pub thermal_limit_celsius: Option<f64>,
+    /// Prometheus instant-vector selector for this host's CPU temperature.
+    pub temperature_selector: Option<String>,
 }
 
 /// The relay defaults for the three relay-owned thresholds (ix-relay `[fleet]` documentation).
@@ -316,6 +318,7 @@ impl FleetConfig {
                                 | "lane_capacity"
                                 | "memory_reserve_bytes"
                                 | "thermal_limit_celsius"
+                                | "temperature_selector"
                         )
                     }) {
                         return Err(FleetError::Config(format!(
@@ -364,6 +367,10 @@ impl FleetConfig {
                                 )))
                         })
                         .transpose()?;
+                    let temperature_selector = fields.get("temperature_selector").map(|value| {
+                        value.as_str().filter(|text| !text.trim().is_empty()).map(str::to_owned)
+                            .ok_or_else(|| FleetError::Config(format!("capacity_limits.{host}.temperature_selector must be a nonempty string")))
+                    }).transpose()?;
                     config.capacity_limits.insert(
                         host.to_lowercase(),
                         HostCapacityLimits {
@@ -371,6 +378,7 @@ impl FleetConfig {
                             lane_capacity,
                             memory_reserve_bytes: positive_u64("memory_reserve_bytes")?,
                             thermal_limit_celsius,
+                            temperature_selector,
                         },
                     );
                 }
@@ -383,5 +391,33 @@ impl FleetConfig {
             config.prometheus_url = Some(url);
         }
         Ok(config)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-041-AC-5", "FR-041-AC-10")]
+    fn temperature_selector_is_configured_per_host_and_rejects_bad_values() {
+        let settings: toml::Value = toml::from_str(
+            "[fleet.capacity_limits.build_host]\ntemperature_selector = 'cpu_temperature{instance=\"build_host\"}'\n",
+        ).unwrap();
+        let config = FleetConfig::from_toml(Some(&settings), None).unwrap();
+        assert_eq!(
+            config.capacity_limits["build_host"]
+                .temperature_selector
+                .as_deref(),
+            Some("cpu_temperature{instance=\"build_host\"}")
+        );
+        for value in ["''", "42", "true", "[]"] {
+            let settings: toml::Value = toml::from_str(&format!(
+                "[fleet.capacity_limits.build_host]\ntemperature_selector = {value}\n"
+            ))
+            .unwrap();
+            assert!(FleetConfig::from_toml(Some(&settings), None).is_err());
+        }
     }
 }
