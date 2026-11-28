@@ -1228,6 +1228,40 @@ impl LinearGraphQlSource {
         })
     }
 
+    /// Last native comment time for a configured, lane-exclusive Linear author identity.
+    #[implements("FR-034-AC-28")]
+    pub(crate) fn latest_author_comment(&self, author: &str) -> Result<Option<u64>, String> {
+        #[derive(Serialize)]
+        struct AuthorVariables<'a> {
+            first: i32,
+            after: Option<String>,
+            author: &'a str,
+        }
+        let comments = crate::retro::sources::read_all_pages(|after| {
+            let data: CommentData = self.request(
+                "query LaneAuthorComments($first:Int!,$after:String,$author:ID!) { comments(first:$first,after:$after,filter:{user:{id:{eq:$author}}}) { nodes { id createdAt body } pageInfo { hasNextPage endCursor } } }",
+                AuthorVariables { first: ISSUE_PAGE_SIZE, after: after.map(str::to_owned), author },
+            ).map_err(|e| e.to_string())?;
+            Ok(crate::retro::sources::Page {
+                items: data.comments.nodes,
+                has_next: data.comments.page_info.has_next_page,
+                cursor: data.comments.page_info.end_cursor,
+            })
+        })?;
+        let times = comments
+            .iter()
+            .map(|comment| {
+                comment
+                    .created_at
+                    .as_deref()
+                    .and_then(|time| chrono::DateTime::parse_from_rfc3339(time).ok())
+                    .and_then(|time| u64::try_from(time.timestamp()).ok())
+                    .ok_or_else(|| "native comment creation time unavailable".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(times.into_iter().max())
+    }
+
     /// Reads the id and update time of every issue updated at or after `since` (Unix seconds),
     /// to prove whether a cached workspace snapshot still describes them.
     pub fn fetch_issue_updates(&self, since: f64) -> Result<Vec<(String, String)>, String> {
@@ -3004,6 +3038,31 @@ mod tests {
         fn cache_namespace(&self) -> String {
             self.namespace.clone()
         }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-28")]
+    fn lane_author_comments_use_native_author_and_paginate_before_confirming_absence() {
+        let (endpoint, server) = mock_linear(vec![
+            serde_json::json!({"data":{"comments":{"nodes":[{"id":"one","createdAt":"1970-01-01T00:00:10Z","body":"ordinary lane report"}],"pageInfo":{"hasNextPage":true,"endCursor":"page-2"}}}}),
+            serde_json::json!({"data":{"comments":{"nodes":[{"id":"two","createdAt":"1970-01-01T00:00:20Z","body":"follow-up"}],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}),
+            serde_json::json!({"data":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}),
+        ]);
+        let source = LinearGraphQlSource::with_endpoint("test-key", endpoint).unwrap();
+        assert_eq!(
+            source.latest_author_comment("native-lane-author").unwrap(),
+            Some(20)
+        );
+        assert_eq!(source.latest_author_comment("other-author").unwrap(), None);
+        let requests = server.join().unwrap();
+        assert_eq!(requests[0]["variables"]["author"], "native-lane-author");
+        assert!(
+            requests[0]["query"]
+                .as_str()
+                .unwrap()
+                .contains("user:{id:{eq:$author}}")
+        );
+        assert_eq!(requests[1]["variables"]["after"], "page-2");
     }
 
     fn mock_linear(responses: Vec<Value>) -> (String, JoinHandle<Vec<Value>>) {

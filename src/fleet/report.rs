@@ -19,7 +19,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Version of the JSON evidence schema.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// One relay registration, reduced to what classification reads.
 #[derive(Clone, Debug)]
@@ -334,6 +334,8 @@ pub struct Defect {
 /// One lane row.
 #[derive(Clone, Debug, Serialize)]
 pub struct LaneRow {
+    /// Independently verified activity evidence (absent for legacy library builders).
+    pub activity: Option<super::activity::Activity>,
     /// Lane address.
     pub lane: String,
     /// Host.
@@ -1007,6 +1009,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             );
         }
         rows.push(LaneRow {
+            activity: None,
             lane: lane.address.clone(),
             host,
             class: result.class.kind,

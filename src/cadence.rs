@@ -80,6 +80,8 @@ pub enum JobKind {
     RetroSnapshot,
     /// Run one fleet tick.
     FleetTick,
+    /// Compare fleet status with current host evidence.
+    FleetSelfTest,
     /// Run the hygiene command.
     Hygiene,
     /// Run the local no-argument host check.
@@ -242,7 +244,7 @@ pub fn load_manifest(path: &Path) -> Result<Manifest, CadenceError> {
 }
 
 /// Creates the local team jobs once, without replacing an existing manifest.
-#[implements("FR-049-AC-4", "FR-049-AC-8", "FR-049-AC-10")]
+#[implements("FR-034-AC-30", "FR-049-AC-4", "FR-049-AC-8", "FR-049-AC-10")]
 #[implements("FR-051-AC-5")]
 pub fn generate_default_manifest(
     path: &Path,
@@ -289,6 +291,16 @@ pub fn generate_default_manifest(
                 interval_secs: 300,
                 kind: JobKind::Hygiene,
                 command: vec!["hygiene".into(), "check".into()],
+                after_success: None,
+                owner_role: "minder".into(),
+            },
+            Job {
+                program: program.to_owned(),
+                team: team.to_owned(),
+                id: "fleet-self-test".into(),
+                interval_secs: 3600,
+                kind: JobKind::FleetSelfTest,
+                command: vec!["fleet".into(), "self-test".into()],
                 after_success: None,
                 owner_role: "minder".into(),
             },
@@ -396,12 +408,13 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
     Ok(())
 }
 
-#[implements("FR-049-AC-9", "FR-049-AC-10")]
+#[implements("FR-034-AC-30", "FR-049-AC-9", "FR-049-AC-10")]
 #[implements("FR-052-AC-5")]
 fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
     match (kind, command) {
         (JobKind::RetroSnapshot, [root, sub, ..]) => root == "retro" && sub == "snapshot",
         (JobKind::FleetTick, [root, sub, ..]) => root == "fleet" && sub == "tick",
+        (JobKind::FleetSelfTest, [root, sub]) => root == "fleet" && sub == "self-test",
         (JobKind::Hygiene, [root, sub, rest @ ..]) => {
             (root == "focus" && sub == "hygiene")
                 || (root == "hygiene" && sub == "check" && !rest.iter().any(|arg| arg == "--apply"))
@@ -551,6 +564,7 @@ fn run_job_with_manifest_path_and_executor(
             )?;
             Ok(JobRunReport {
                 id: job.id.clone(),
+                kind: Some(job.kind),
                 succeeded: outcome.succeeded,
                 exit_status: outcome.exit_status,
                 finished_at_ms,
@@ -608,6 +622,9 @@ fn unix_time_ms() -> i64 {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobRunReport {
+    /// Job category; absent in older reports.
+    #[serde(default)]
+    pub kind: Option<JobKind>,
     /// Job identifier.
     pub id: String,
     /// Whether the process exited successfully.

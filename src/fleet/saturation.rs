@@ -2214,6 +2214,7 @@ mod tests {
             complete: true,
             run_ms: 1_000,
             rows: vec![crate::fleet::report::LaneRow {
+                activity: None,
                 lane: "host-a:ws:ready".to_owned(),
                 host: "host-a".to_owned(),
                 class: crate::fleet::classify::ClassKind::Working,

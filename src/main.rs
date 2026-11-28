@@ -270,6 +270,8 @@ fn default_worktree_root() -> PathBuf {
 
 #[derive(Subcommand, Debug)]
 enum FleetCommand {
+    /// Compare fleet status against fresh per-lane evidence (hourly cadence job).
+    SelfTest,
     /// Classify every registered agent lane from relay, Prometheus and order evidence.
     Status,
     /// Send a lane its ordered tickets as a relay order, store the list, and wait for the outcome.
@@ -692,6 +694,7 @@ enum Output {
     Drift(DriftReport),
     Agents(AgentsReport),
     Fleet(ix_board::fleet::FleetReport),
+    FleetSelfTest(ix_board::fleet::activity::SelfTest),
     FleetLedger(ix_board::fleet::ledger::LedgerRows),
     FleetDefectRoute {
         defect_id: i64,
@@ -919,6 +922,20 @@ fn output_outcome(output: &Output) -> Outcome {
         Output::FleetTick(tick) if !tick.complete => Outcome::Partial,
         Output::CadenceDue(report) if report.exit_code() == 1 => Outcome::Partial,
         Output::CadenceDue(report) if report.exit_code() == 2 => Outcome::Refused,
+        Output::FleetSelfTest(report) if report.exit_code == 1 => Outcome::Partial,
+        Output::FleetSelfTest(report) if report.exit_code == 2 => Outcome::Refused,
+        Output::CadenceRun(report)
+            if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest)
+                && report.exit_status == Some(1) =>
+        {
+            Outcome::Partial
+        }
+        Output::CadenceRun(report)
+            if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest)
+                && report.exit_status == Some(2) =>
+        {
+            Outcome::Refused
+        }
         Output::CadenceRun(report) if !report.succeeded => Outcome::Internal,
         Output::FleetSaturation(report) if !report.complete => Outcome::Partial,
         Output::Agents(report) => match report.coverage() {
@@ -1074,6 +1091,9 @@ fn run(command: Command) -> Result<Output, Error> {
                     policies,
                 },
         } => run_build_status(&metrics_url, &policies).map(Output::BuildStatus),
+        Command::Fleet {
+            command: FleetCommand::SelfTest,
+        } => run_fleet_self_test().map(Output::FleetSelfTest),
         Command::Fleet {
             command: FleetCommand::Status,
         } => run_fleet_status().map(Output::Fleet),
@@ -1384,7 +1404,7 @@ fn count_roadmap_from_cache(
     }
 }
 
-#[implements("FR-039-AC-14")]
+#[implements("FR-034-AC-29", "FR-039-AC-14")]
 fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
     use ix_board::fleet::live;
     let settings = ix_board::settings_value()?;
@@ -1418,6 +1438,8 @@ fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
     let mut report = ix_board::fleet::build_report(&config, &sources, local_now_ms);
+    let observations = ix_board::fleet::activity::collect(&config, &report);
+    ix_board::fleet::activity::enrich(&mut report, &config, observations);
     let tick_settings = match ix_board::fleet::tick::TickSettings::from_toml(settings.as_ref()) {
         Ok(settings) => settings,
         Err(error) => {
@@ -4310,6 +4332,7 @@ fn render_human(output: &Output) -> String {
         Output::Drift(report) => render_drift_text(report),
         Output::Agents(report) => render_text(report),
         Output::Fleet(report) => ix_board::fleet::render_text(report),
+        Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
                 "{} hygiene: free={} floor={} targets={} process_evidence_complete={} process_evidence_scope={:?} unsupported={}",
@@ -6620,4 +6643,28 @@ mod fleet_assign_output {
         );
         assert!(render_human(&Output::FleetAssign(ledger)).contains("defect: ledger_unwritable"));
     }
+}
+
+#[implements("FR-034-AC-30")]
+fn run_fleet_self_test() -> Result<ix_board::fleet::activity::SelfTest, Error> {
+    let report = run_fleet_status()?;
+    let settings = ix_board::settings_value()?;
+    let config = ix_board::fleet::FleetConfig::from_toml(settings.as_ref(), None)?;
+    let truth = ix_board::fleet::activity::collect(&config, &report);
+    Ok(ix_board::fleet::activity::compare(
+        &report,
+        truth,
+        &config.activity,
+        |recipient, message| {
+            let output = std::process::Command::new("agent-msg")
+                .args(["send", recipient, message])
+                .output()
+                .map_err(|e| e.to_string())?;
+            if output.status.success() {
+                Ok(())
+            } else {
+                Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+            }
+        },
+    ))
 }

@@ -1,3 +1,6 @@
+---
+type: reference
+---
 # CLI reference
 
 Run `ix-board <command> --help` for current usage.
@@ -830,3 +833,58 @@ with `launchctl bootstrap gui/<uid> <plist>` after configuring the cadence manif
 Existing equal plists are left unchanged. Differing plists are refused unless
 `--force` is supplied; the installer reports whether each file was created,
 unchanged or overwritten.
+
+## Fleet activity evidence and hourly self-test
+
+`ix-board fleet status` prints an evidence verdict before the legacy hook class:
+`VERIFIED-WORKING`, `SUSPECT`, `IDLE-CONFIRMED` or `UNKNOWN`. JSON schema 2 adds
+`rows[].activity` with the verdict, `long_wait`, evidence phrases and nullable source
+observations. A repeated normalized tail marks execution or wait output stale; a repeated
+prompt remains idle. Working timer ticks do not count as changed output. Fingerprints
+and change/wait times persist in `fleet-activity.sqlite3` beside the fleet ledger.
+
+Configure access and policy in the ix-board config:
+
+```toml
+[fleet]
+hosts = ["host-a", "host-b"]
+
+[fleet.activity]
+working_without_progress_secs = 2700
+long_wait_secs = 3600
+recent_build_secs = 1800
+extended_build_secs = 3600
+unreported_branch_secs = 3600
+recipient = "host-a:team:arch"
+
+[fleet.activity.hosts]
+host-a = "local"
+host-b = "builder@host-b.example"
+
+[fleet.activity.owners]
+"host-b:team:lane-a" = "builder@host-b:ticket-worktree"
+
+[fleet.activity.linear_users]
+"host-b:team:lane-a" = "lane-exclusive-native-linear-user-id"
+```
+
+Enabled Herdr machine profiles supply access when no activity host override exists.
+Host collection uses current Herdr topology over the configured Secure Shell (SSH) target even when
+the relay registry is stale. Stale registry warnings remain visible. A configured
+`fleet.capacity_limits.<host>.build_slots` is an interim limit and adds `interim_mode`.
+
+Build attribution defaults to the complete lane address, compared without case sensitivity.
+The `owners` table maps an existing ix-build owner to its lane when the formats differ.
+Linear attribution requires a lane-exclusive author ID; a shared human account cannot
+prove which lane wrote a comment. Missing mappings remain unknown. GitHub failures also
+remain unknown. A verified working verdict requires readable evidence sources.
+
+`ix-board fleet self-test` recollects pane, build and branch evidence and compares each lane
+with the status report. It sends mismatches and incomplete observations to `recipient`.
+It exits 0 for agreement, 1 for mismatches, and 2 for incomplete evidence, a missing
+recipient or failed notification. `cadence run fleet-self-test` preserves those codes.
+
+New cadence manifests include this job hourly. Existing manifests can add the job from
+[the example manifest](../examples/fleet-self-test.json). The generic LaunchAgent installer
+stages the hourly `self-test` plist. For systemd, use the `fleet-self-test` instance and
+[its hourly timer override](../deploy/systemd-user/ix-board-cadence@fleet-self-test.timer.d/interval.conf).

@@ -33,7 +33,7 @@ struct Args {
     force: bool,
 }
 
-const TEMPLATES: [(&str, &str); 4] = [
+const TEMPLATES: [(&str, &str); 5] = [
     (
         "retro",
         include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-retro.plist.in"),
@@ -50,9 +50,13 @@ const TEMPLATES: [(&str, &str); 4] = [
         "due",
         include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-due.plist.in"),
     ),
+    (
+        "self-test",
+        include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-self-test.plist.in"),
+    ),
 ];
 
-#[implements("FR-049-AC-12")]
+#[implements("FR-034-AC-30", "FR-049-AC-12")]
 fn main() -> io::Result<()> {
     let args = Args::parse();
     let home = std::env::var_os("HOME")
@@ -202,7 +206,7 @@ mod tests {
                 "DEV",
             )
             .unwrap();
-            assert_eq!(output.len(), 4);
+            assert_eq!(output.len(), 5);
             for (name, text) in &output {
                 assert!(text.contains("/opt/ix-board"));
                 assert!(text.contains(&format!("{escaped_home}/Library/Logs")));
@@ -210,6 +214,16 @@ mod tests {
                 assert!(!text.contains('@'));
                 let parsed = plist::Value::from_reader_xml(text.as_bytes()).unwrap();
                 let fields = parsed.as_dictionary().unwrap();
+                if *name == "self-test" {
+                    assert_eq!(fields["StartInterval"].as_unsigned_integer(), Some(3600));
+                    assert!(
+                        fields["ProgramArguments"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|arg| arg.as_string() == Some("fleet-self-test"))
+                    );
+                }
                 let expected = format!("{home}/Library/Logs/ix-board-cadence-{name}.log");
                 assert_eq!(
                     fields["StandardOutPath"].as_string(),

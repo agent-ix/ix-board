@@ -933,6 +933,7 @@ mod tests {
             let rows: Vec<_> = lanes
                 .iter()
                 .map(|(lane, class)| LaneRow {
+                    activity: None,
                     lane: (*lane).to_owned(),
                     host: "host-a".to_owned(),
                     class: *class,

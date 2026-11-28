@@ -27,6 +27,7 @@ const MINDER: &str = "minder:w:0";
 
 fn row(lane: &str, class: ClassKind, reason: Option<&str>, relay: Option<&str>) -> LaneRow {
     LaneRow {
+        activity: None,
         lane: lane.to_owned(),
         host: lane.split(':').next().unwrap().to_owned(),
         class,

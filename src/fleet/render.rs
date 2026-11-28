@@ -4,6 +4,7 @@
 //! Human text for the fleet report; it carries the same rows, defects and `complete` as JSON.
 
 use super::report::{Defect, FleetReport, LaneRow};
+use ix_trace_rs::implements;
 use std::fmt::Write;
 
 fn class_text(row: &LaneRow) -> String {
@@ -39,9 +40,28 @@ fn defect_text(defect: &Defect) -> String {
 }
 
 /// Renders the report as text: one line per lane, one per defect, then `complete`.
+#[implements("FR-034-AC-29")]
 pub fn render_text(report: &FleetReport) -> String {
     let mut out = String::new();
     for row in &report.rows {
+        if let Some(activity) = &row.activity {
+            let _ = writeln!(
+                out,
+                "{}  {}  {}{}  {}  legacy={}",
+                row.lane,
+                row.host,
+                activity.verdict.label(),
+                if activity.long_wait { " long-wait" } else { "" },
+                activity
+                    .phrases
+                    .iter()
+                    .map(|phrase| phrase.split_whitespace().collect::<Vec<_>>().join(" "))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                class_text(row)
+            );
+            continue;
+        }
         let age = row
             .state_age_secs
             .map_or_else(|| "-".to_owned(), |secs| format!("{secs}s"));
