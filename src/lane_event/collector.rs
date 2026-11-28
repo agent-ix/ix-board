@@ -4,6 +4,7 @@
 //! Checkpointed local collection; complete lines only, bounded work per pass.
 
 use super::model::{Event, Kind, text};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -66,6 +67,7 @@ struct Session {
     turns: BTreeSet<String>,
 }
 
+#[implements("FR-052-AC-3", "FR-052-AC-4")]
 pub(super) fn collect(spool: &Path, sessions: &Path, textfile: &Path) -> io::Result<()> {
     fs::create_dir_all(spool)?;
     let lock = OpenOptions::new()
@@ -117,6 +119,7 @@ pub(super) fn collect(spool: &Path, sessions: &Path, textfile: &Path) -> io::Res
     atomic_write(textfile, rendered.as_bytes())
 }
 
+#[implements("FR-052-AC-4")]
 fn discover(
     root: &Path,
     rollout: bool,
@@ -151,6 +154,7 @@ fn discover(
     Ok(())
 }
 
+#[implements("FR-052-AC-4")]
 fn tail(path: &Path, rollout: bool, state: &mut State, budget: &mut u64) -> io::Result<()> {
     if *budget == 0 {
         return Ok(());
@@ -246,6 +250,7 @@ fn tail(path: &Path, rollout: bool, state: &mut State, budget: &mut u64) -> io::
     Ok(())
 }
 
+#[implements("FR-052-AC-3")]
 fn record(state: &mut State, event: &Event) -> io::Result<()> {
     let key = format!("{}\0{}", event.lane, event.host);
     let counters = state.lanes.entry(key.clone()).or_insert_with(|| Counters {
@@ -292,6 +297,7 @@ fn record(state: &mut State, event: &Event) -> io::Result<()> {
     Ok(())
 }
 
+#[implements("FR-052-AC-3")]
 fn rollout_line(line: &[u8], cursor: &mut Cursor, state: &mut State) -> io::Result<bool> {
     let Ok(value) = serde_json::from_slice::<Value>(line) else {
         return Ok(true);
@@ -377,6 +383,7 @@ fn rollout_line(line: &[u8], cursor: &mut Cursor, state: &mut State) -> io::Resu
     Ok(true)
 }
 
+#[implements("FR-052-AC-3")]
 fn metrics(state: &State) -> String {
     let mut out = String::new();
     for (key, counters) in &state.lanes {

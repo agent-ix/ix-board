@@ -397,6 +397,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
 }
 
 #[implements("FR-049-AC-9", "FR-049-AC-10")]
+#[implements("FR-052-AC-5")]
 fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
     match (kind, command) {
         (JobKind::RetroSnapshot, [root, sub, ..]) => root == "retro" && sub == "snapshot",

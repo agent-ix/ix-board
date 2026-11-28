@@ -4,6 +4,7 @@
 //! Bounded, local-only hook writes with serialized rotation.
 
 use super::model::{Event, normalize};
+use ix_trace_rs::implements;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
@@ -13,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const MAX_INPUT: u64 = 64 * 1024;
 pub(super) const MAX_SPOOL: u64 = 1024 * 1024;
 
+#[implements("FR-052-AC-1", "FR-052-AC-2")]
 pub(super) fn emit(payload: Option<&str>) {
     let Ok(home) = super::default_home() else {
         return;
@@ -49,6 +51,7 @@ pub(super) fn detected_host() -> String {
         .into_owned()
 }
 
+#[implements("FR-052-AC-2")]
 pub(super) fn append(directory: &Path, event: &Event, cap: u64) -> io::Result<()> {
     fs::create_dir_all(directory)?;
     let stem = format!("{:x}", Sha256::digest(event.lane.as_bytes()));

@@ -3,6 +3,7 @@
 
 //! Shared version-one spool contract, used by both writer and reader.
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -49,6 +50,7 @@ impl Kind {
 
 /// Upstream hook payloads are extensible and may contain prompts or tool inputs.
 /// Project only the activity fields, without persisting any payload content.
+#[implements("FR-052-AC-1")]
 pub(super) fn normalize(input: &[u8], lane: &str, host: &str, now: f64) -> Event {
     let value: Value = serde_json::from_slice(input).unwrap_or(Value::Null);
     let mut kind = match value

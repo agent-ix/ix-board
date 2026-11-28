@@ -10,6 +10,7 @@ mod model;
 mod tests;
 
 use clap::Subcommand;
+use ix_trace_rs::implements;
 use std::path::PathBuf;
 
 /// Local hook emission subcommands.
@@ -40,6 +41,7 @@ pub enum CollectCommand {
 }
 
 /// Execute a parsed hook command. Local failures always return success.
+#[implements("FR-052-AC-1")]
 pub fn run_emit(command: EmitCommand) -> std::process::ExitCode {
     let EmitCommand::Emit { payload } = command;
     emitter::emit(payload.as_deref());
@@ -47,6 +49,7 @@ pub fn run_emit(command: EmitCommand) -> std::process::ExitCode {
 }
 
 /// Execute a collection pass without initializing credentials or network clients.
+#[implements("FR-052-AC-3")]
 pub fn run_collect(command: CollectCommand) -> std::process::ExitCode {
     let CollectCommand::Collect {
         textfile,
