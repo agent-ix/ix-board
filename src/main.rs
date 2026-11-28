@@ -59,6 +59,16 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Append a local agent hook event.
+    LaneEvent {
+        #[command(subcommand)]
+        command: ix_board::lane_event::EmitCommand,
+    },
+    /// Collect local lane events for node_exporter.
+    LaneEvents {
+        #[command(subcommand)]
+        command: ix_board::lane_event::CollectCommand,
+    },
     /// Inspect shared cache and quota state without resolving credentials.
     Cache {
         #[command(subcommand)]
@@ -763,7 +773,28 @@ fn parse_positive_size(value: &str) -> Result<NonZeroUsize, String> {
 }
 
 fn main() -> std::process::ExitCode {
-    let cli = Cli::parse();
+    let mut cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            let args: Vec<_> = std::env::args_os().collect();
+            let hook = args
+                .iter()
+                .position(|arg| arg == "lane-event")
+                .is_some_and(|index| args.iter().skip(index + 1).any(|arg| arg == "emit"));
+            let code = if hook {
+                0
+            } else {
+                u8::try_from(error.exit_code()).unwrap_or(2)
+            };
+            let _ = error.print();
+            return std::process::ExitCode::from(code);
+        }
+    };
+    match cli.command {
+        Command::LaneEvent { command } => return ix_board::lane_event::run_emit(command),
+        Command::LaneEvents { command } => return ix_board::lane_event::run_collect(command),
+        command => cli.command = command,
+    }
     let diagnostics = Diagnostics::resolved(cli.diagnostics_format, cli.color);
     if matches!(&cli.command, Command::AgentProbe) {
         let result = std::env::var_os("HOME")
@@ -3468,6 +3499,9 @@ fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
     let result = match command {
+        Command::LaneEvent { .. } | Command::LaneEvents { .. } => {
+            unreachable!("local activity commands are handled before normal dispatch")
+        }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),
         Command::Auth { .. } => unreachable!("auth commands are handled before Linear dispatch"),
         Command::AgentProbe => unreachable!("probe is handled before normal dispatch"),
