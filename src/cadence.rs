@@ -84,6 +84,8 @@ pub enum JobKind {
     Hygiene,
     /// Run the local no-argument host check.
     HostCheck,
+    /// Collect local agent events into a node_exporter textfile.
+    LaneEvents,
 }
 
 /// Cadence manifest containing program/team job entries.
@@ -395,6 +397,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
 }
 
 #[implements("FR-049-AC-9", "FR-049-AC-10")]
+#[implements("FR-052-AC-5")]
 fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
     match (kind, command) {
         (JobKind::RetroSnapshot, [root, sub, ..]) => root == "retro" && sub == "snapshot",
@@ -404,6 +407,7 @@ fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
                 || (root == "hygiene" && sub == "check" && !rest.iter().any(|arg| arg == "--apply"))
         }
         (JobKind::HostCheck, [root, sub]) => root == "host" && sub == "check",
+        (JobKind::LaneEvents, [root, sub, ..]) => root == "lane-events" && sub == "collect",
         _ => false,
     }
 }
@@ -832,6 +836,59 @@ mod tests {
         manifest.jobs[0].interval_secs = 1800;
         manifest.alert_recipient = Some("all".to_owned());
         assert!(validate_manifest(&manifest).is_err());
+    }
+
+    #[test]
+    #[trace("FR-052-AC-5", "FR-049-AC-3")]
+    fn lane_events_cadence_records_collector_outcome() {
+        let directory = tempfile::tempdir().unwrap();
+        let ledger_path = directory.path().join("ledger.sqlite3");
+        let manifest = Manifest {
+            alert_recipient: None,
+            jobs: vec![Job {
+                program: "example-program".to_owned(),
+                team: "example-team".to_owned(),
+                id: "lane-events".to_owned(),
+                interval_secs: 60,
+                kind: JobKind::LaneEvents,
+                command: vec![
+                    "lane-events".to_owned(),
+                    "collect".to_owned(),
+                    "--textfile".to_owned(),
+                    "metrics.prom".to_owned(),
+                ],
+                after_success: None,
+                owner_role: "minder".to_owned(),
+            }],
+        };
+        validate_manifest(&manifest).unwrap();
+        let report = run_job_with_executor(
+            &manifest,
+            || Ok(Ledger::open(&ledger_path, &FleetConfig::default())?),
+            "lane-events",
+            1000,
+            |job| {
+                assert_eq!(
+                    job.command,
+                    ["lane-events", "collect", "--textfile", "metrics.prom"]
+                );
+                Ok(RunOutcome {
+                    succeeded: true,
+                    exit_status: Some(0),
+                })
+            },
+        )
+        .unwrap();
+        assert!(report.succeeded);
+        let ledger = Ledger::open(&ledger_path, &FleetConfig::default()).unwrap();
+        let last = ledger
+            .cadence_last_run("example-program", "example-team", "lane-events")
+            .unwrap()
+            .unwrap();
+        assert_eq!(last.outcome, "succeeded");
+        let mut invalid = manifest;
+        invalid.jobs[0].command = vec!["lane-events".to_owned(), "emit".to_owned()];
+        assert!(validate_manifest(&invalid).is_err());
     }
 
     #[test]

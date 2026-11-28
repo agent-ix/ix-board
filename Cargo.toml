@@ -31,7 +31,7 @@ redis = { version = "=1.8.3", default-features = false, features = ["streams"] }
 # version provenance, config precedence. Follow main; Cargo.lock records the
 # resolved commit (see agent-ix/ix-cli-kit README, "Consuming this crate").
 ix-cli-kit = { git = "https://github.com/agent-ix/ix-cli-kit", branch = "main", features = ["secrets"] }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 thiserror = "2.0.20"
@@ -45,7 +45,7 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.1" }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["fs", "process"] }
+rustix = { version = "1.1", features = ["fs", "process", "system"] }
 
 [dev-dependencies]
 assert_cmd = "2"

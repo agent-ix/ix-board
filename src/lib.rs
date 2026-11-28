@@ -15,6 +15,7 @@ mod focus_activity;
 pub mod host_check;
 pub mod host_hygiene;
 mod hygiene;
+pub mod lane_event;
 mod linear;
 pub mod linear_summary;
 mod model;
