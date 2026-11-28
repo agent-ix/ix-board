@@ -564,6 +564,7 @@ fn run_job_with_manifest_path_and_executor(
             )?;
             Ok(JobRunReport {
                 id: job.id.clone(),
+                kind: Some(job.kind),
                 succeeded: outcome.succeeded,
                 exit_status: outcome.exit_status,
                 finished_at_ms,
@@ -621,6 +622,9 @@ fn unix_time_ms() -> i64 {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobRunReport {
+    /// Job category; absent in older reports.
+    #[serde(default)]
+    pub kind: Option<JobKind>,
     /// Job identifier.
     pub id: String,
     /// Whether the process exited successfully.

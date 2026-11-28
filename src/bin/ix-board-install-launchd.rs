@@ -34,7 +34,10 @@ struct Args {
 }
 
 const TEMPLATES: [(&str, &str); 5] = [
-    ("self-test", include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-self-test.plist.in")),
+    (
+        "self-test",
+        include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-self-test.plist.in"),
+    ),
     (
         "retro",
         include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-retro.plist.in"),
@@ -211,6 +214,10 @@ mod tests {
                 assert!(!text.contains('@'));
                 let parsed = plist::Value::from_reader_xml(text.as_bytes()).unwrap();
                 let fields = parsed.as_dictionary().unwrap();
+                if *name == "self-test" {
+                    assert_eq!(fields["StartInterval"].as_unsigned_integer(), Some(3600));
+                    assert!(fields["ProgramArguments"].as_array().unwrap().iter().any(|arg| arg.as_string() == Some("fleet-self-test")));
+                }
                 let expected = format!("{home}/Library/Logs/ix-board-cadence-{name}.log");
                 assert_eq!(
                     fields["StandardOutPath"].as_string(),

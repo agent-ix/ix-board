@@ -68,7 +68,9 @@ pub fn compare(
         };
         let observed = decide(input, policy, now);
         if !observed.sources.complete() || !reported.sources.flags.is_empty() {
-            result.unknown.push(format!("{}: incomplete evidence or flagged host", row.lane));
+            result
+                .unknown
+                .push(format!("{}: incomplete evidence or flagged host", row.lane));
         }
         if observed.verdict == Verdict::Unknown || reported.verdict == Verdict::Unknown {
             result

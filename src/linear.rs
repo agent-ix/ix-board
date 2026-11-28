@@ -3049,11 +3049,19 @@ mod tests {
             serde_json::json!({"data":{"comments":{"nodes":[],"pageInfo":{"hasNextPage":false,"endCursor":null}}}}),
         ]);
         let source = LinearGraphQlSource::with_endpoint("test-key", endpoint).unwrap();
-        assert_eq!(source.latest_author_comment("native-lane-author").unwrap(), Some(20));
+        assert_eq!(
+            source.latest_author_comment("native-lane-author").unwrap(),
+            Some(20)
+        );
         assert_eq!(source.latest_author_comment("other-author").unwrap(), None);
         let requests = server.join().unwrap();
         assert_eq!(requests[0]["variables"]["author"], "native-lane-author");
-        assert!(requests[0]["query"].as_str().unwrap().contains("user:{id:{eq:$author}}"));
+        assert!(
+            requests[0]["query"]
+                .as_str()
+                .unwrap()
+                .contains("user:{id:{eq:$author}}")
+        );
         assert_eq!(requests[1]["variables"]["after"], "page-2");
     }
 

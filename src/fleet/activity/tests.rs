@@ -309,7 +309,13 @@ fn self_test_agreement_mismatch_missing_and_notification_failure() {
         ..Policy::default()
     };
     let mut report = report(idle());
-    report.rows[0].activity.as_mut().unwrap().sources.flags.clear();
+    report.rows[0]
+        .activity
+        .as_mut()
+        .unwrap()
+        .sources
+        .flags
+        .clear();
     let agreed = compare(
         &report,
         BTreeMap::from([("host-a:team:lane".into(), idle())]),

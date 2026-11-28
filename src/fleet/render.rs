@@ -3,8 +3,8 @@
 
 //! Human text for the fleet report; it carries the same rows, defects and `complete` as JSON.
 
-use ix_trace_rs::implements;
 use super::report::{Defect, FleetReport, LaneRow};
+use ix_trace_rs::implements;
 use std::fmt::Write;
 
 fn class_text(row: &LaneRow) -> String {

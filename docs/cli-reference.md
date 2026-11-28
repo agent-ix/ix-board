@@ -1,3 +1,6 @@
+---
+type: reference
+---
 # CLI reference
 
 Run `ix-board <command> --help` for current usage.

@@ -181,8 +181,14 @@ pub struct Input {
 impl Input {
     /// Whether every required source is readable, including PR and merge lookups.
     pub fn complete(&self) -> bool {
-        self.pane.value.is_some() && self.builds.value.is_some() && self.last_report.value.is_some()
-            && self.branch.value.as_ref().is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some())
+        self.pane.value.is_some()
+            && self.builds.value.is_some()
+            && self.last_report.value.is_some()
+            && self
+                .branch
+                .value
+                .as_ref()
+                .is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some())
     }
 }
 
