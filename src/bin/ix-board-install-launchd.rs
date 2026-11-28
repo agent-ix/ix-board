@@ -3,7 +3,7 @@
 
 //! Stages local cadence LaunchAgents without loading or starting them.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -28,6 +28,9 @@ struct Args {
     /// Staging directory (defaults to ~/Library/LaunchAgents).
     #[arg(long)]
     output_dir: Option<PathBuf>,
+    /// Replace existing plists whose contents differ from the rendered templates.
+    #[arg(long)]
+    force: bool,
 }
 
 const TEMPLATES: [(&str, &str); 4] = [
@@ -83,10 +86,40 @@ fn main() -> io::Result<()> {
     std::fs::create_dir_all(home.join("Library/Logs"))?;
     for (name, content) in rendered {
         let path = output_dir.join(format!("com.agentix.ix-board-cadence-{name}.plist"));
-        std::fs::write(&path, content)?;
-        println!("{}", path.display());
+        let outcome = install_file(&path, &content, args.force)?;
+        println!("{outcome}: {}", path.display());
     }
     Ok(())
+}
+
+fn install_file(path: &Path, content: &str, force: bool) -> io::Result<&'static str> {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+    {
+        Ok(mut file) => {
+            file.write_all(content.as_bytes())?;
+            Ok("created")
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if std::fs::read(path)? == content.as_bytes() {
+                Ok("unchanged")
+            } else if force {
+                std::fs::write(path, content)?;
+                Ok("overwritten (--force)")
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    format!(
+                        "refused: {} differs; use --force to replace it",
+                        path.display()
+                    ),
+                ))
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 fn xml(value: &str) -> io::Result<String> {
@@ -156,23 +189,35 @@ mod tests {
     #[test]
     #[trace("FR-049-AC-12")]
     fn templates_render_user_paths_identity_and_xml_values() {
-        let output = render(
-            Path::new("/home/a & b"),
-            Path::new("/opt/ix-board"),
-            "host-a",
-            "Example",
-            "DEV",
-        )
-        .unwrap();
-        assert_eq!(output.len(), 4);
-        for (_, text) in &output {
-            assert!(text.contains("/opt/ix-board"));
-            assert!(text.contains("/home/a &amp; b/Library/Logs"));
-            assert!(text.contains("<string>host-a</string>"));
-            assert!(!text.contains('@'));
+        for (home, escaped_home) in [
+            ("/home/a & b", "/home/a &amp; b"),
+            ("/home/a < b", "/home/a &lt; b"),
+        ] {
+            let output = render(
+                Path::new(home),
+                Path::new("/opt/ix-board"),
+                "host-a",
+                "Example",
+                "DEV",
+            )
+            .unwrap();
+            assert_eq!(output.len(), 4);
+            for (name, text) in &output {
+                assert!(text.contains("/opt/ix-board"));
+                assert!(text.contains(&format!("{escaped_home}/Library/Logs")));
+                assert!(text.contains("<string>host-a</string>"));
+                assert!(!text.contains('@'));
+                let parsed = plist::Value::from_reader_xml(text.as_bytes()).unwrap();
+                let fields = parsed.as_dictionary().unwrap();
+                let expected = format!("{home}/Library/Logs/ix-board-cadence-{name}.log");
+                assert_eq!(
+                    fields["StandardOutPath"].as_string(),
+                    Some(expected.as_str())
+                );
+            }
+            assert!(output[0].1.contains("retro-dev"));
+            assert!(output[3].1.contains("<string>Example</string>"));
         }
-        assert!(output[0].1.contains("retro-dev"));
-        assert!(output[3].1.contains("<string>Example</string>"));
         assert!(
             render(
                 Path::new("/home/user"),
@@ -183,5 +228,51 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-049-AC-12")]
+    fn existing_equal_plist_is_an_unchanged_no_op() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("job.plist");
+        assert_eq!(install_file(&path, "rendered", false).unwrap(), "created");
+        let modified = path.metadata().unwrap().modified().unwrap();
+        assert_eq!(install_file(&path, "rendered", false).unwrap(), "unchanged");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "rendered");
+        assert_eq!(path.metadata().unwrap().modified().unwrap(), modified);
+    }
+
+    #[test]
+    #[trace("FR-049-AC-12")]
+    fn existing_different_plist_is_refused_and_preserves_operator_edits() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("job.plist");
+        std::fs::write(&path, "operator edits").unwrap();
+        let error = install_file(&path, "rendered", false).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert!(error.to_string().contains("--force"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "operator edits");
+    }
+
+    #[test]
+    #[trace("FR-049-AC-12")]
+    fn force_flag_overwrites_an_existing_different_plist() {
+        let args = Args::try_parse_from([
+            "installer",
+            "--program",
+            "Example",
+            "--team",
+            "DEV",
+            "--force",
+        ])
+        .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("job.plist");
+        std::fs::write(&path, "operator edits").unwrap();
+        assert_eq!(
+            install_file(&path, "rendered", args.force).unwrap(),
+            "overwritten (--force)"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "rendered");
     }
 }

@@ -827,3 +827,6 @@ cadence jobs in `~/Library/LaunchAgents/`. It derives paths from `HOME` and the
 host label from `IX_BOARD_HOST`, falling back to `hostname`. Use `--host`,
 `--binary` and `--output-dir` to override those choices. Load the rendered jobs
 with `launchctl bootstrap gui/<uid> <plist>` after configuring the cadence manifest.
+Existing equal plists are left unchanged. Differing plists are refused unless
+`--force` is supplied; the installer reports whether each file was created,
+unchanged or overwritten.

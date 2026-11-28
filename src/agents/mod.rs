@@ -1098,7 +1098,7 @@ mod stability_inventory_review {
             vec![
                 HerdrMachine {
                     label: "host-a".into(),
-                    target: "peter@host-a.local".into(),
+                    target: "user@host-a.local".into(),
                     enabled: true,
                 },
                 HerdrMachine {
@@ -1108,7 +1108,7 @@ mod stability_inventory_review {
                 },
                 HerdrMachine {
                     label: "loopback".into(),
-                    target: "peter@LOCALHOST".into(),
+                    target: "user@LOCALHOST".into(),
                     enabled: true,
                 },
                 HerdrMachine {

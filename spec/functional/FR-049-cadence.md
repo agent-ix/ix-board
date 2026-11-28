@@ -85,7 +85,7 @@ manifest is shared configuration and is not stored in the fleet ledger.
 | FR-049-AC-8 | First `cadence due` without an explicit or environment manifest creates a default 30-minute retro snapshot job for the requested program/team, followed by `retro delta --team <team>` without notifications; reruns are byte-for-byte no-ops and existing manifests are never replaced. | Test |
 | FR-049-AC-9 | A host-check job accepts only `host check`, runs that argv as a child without shell expansion, and records its success or failure in the cadence ledger. | Test |
 | FR-049-AC-10 | Default generation adds a 300-second local host-check heartbeat and a 300-second local hygiene check. Check runs without host flags using local identity; cadence rejects hygiene clean and apply argv. Existing manifests remain unchanged. | Test |
-| FR-049-AC-12 | The launchd installer renders four templates using HOME and the detected host label, supports host/binary/output directory overrides and program/team selection, escapes XML values, and stages units without loading them. | Test |
+| FR-049-AC-12 | The launchd installer renders four templates using HOME and the detected host label, supports host/binary/output directory overrides and program/team selection, escapes XML values, and stages units without loading them. Equal existing files are unchanged; differing files are refused unless --force is set. Installation reports each outcome. | Test |
 | FR-049-AC-11 | An alert dry run validates and names one full relay recipient without starting notification transport; broadcast addresses are rejected. | Test |
 
 ## Deployment
