@@ -92,6 +92,7 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
+#[implements("FR-049-AC-12")]
 fn install_file(path: &Path, content: &str, force: bool) -> io::Result<&'static str> {
     match std::fs::OpenOptions::new()
         .write(true)
