@@ -1,2 +1,6 @@
 Checking root filters
 • Working (45m 0s • esc to interrupt)
+Warning: reconnecting background stream
+› Ask Codex to do anything
+  model-x medium · 100% left · /work/repo · ticket-a
+  ? for shortcuts

@@ -172,6 +172,7 @@ fn pane_fixtures_and_persistent_fingerprints_do_not_store_transcripts() {
     let wait = include_str!("../../../tests/fixtures/fleet-activity/waiting.txt");
     assert!(store::parse(prompt).prompt);
     assert_eq!(store::parse(working).working_secs, Some(2700));
+    assert!(!store::parse(working).prompt, "Working timer supersedes the always-present input footer");
     assert_eq!(store::parse(wait).wait_secs, Some(39600));
     let mut state = store::Store::open(&path).unwrap();
     assert_eq!(
@@ -437,16 +438,34 @@ fn stale_title_claims_are_negative_evidence_at_a_live_prompt() {
     let directory = tempfile::tempdir().unwrap();
     let mut store = store::Store::open(&directory.path().join("activity.sqlite3")).unwrap();
     let prompt = include_str!("../../../tests/fixtures/fleet-activity/prompt.txt");
-    let pane = store.observe("host-a:team:lane", prompt, "root filters still running", 100).unwrap();
-    let mut input = idle(); input.pane = Observation::known(pane);
-    assert_eq!(decide(input, &Policy::default(), 100).verdict, Verdict::Suspect);
-    store.observe("host-a:team:wait", prompt, "waiting on 4 shells", 100).unwrap();
-    let pane = store.observe("host-a:team:wait", prompt, "waiting on 4 shells", 3701).unwrap();
+    let pane = store
+        .observe(
+            "host-a:team:lane",
+            prompt,
+            "root filters still running",
+            100,
+        )
+        .unwrap();
+    let mut input = idle();
+    input.pane = Observation::known(pane);
+    assert_eq!(
+        decide(input, &Policy::default(), 100).verdict,
+        Verdict::Suspect
+    );
+    store
+        .observe("host-a:team:wait", prompt, "waiting on 4 shells", 100)
+        .unwrap();
+    let pane = store
+        .observe("host-a:team:wait", prompt, "waiting on 4 shells", 3701)
+        .unwrap();
     assert_eq!(pane.wait_secs, Some(3601));
-    let mut input = idle(); input.pane = Observation::known(pane);
+    let mut input = idle();
+    input.pane = Observation::known(pane);
     let result = decide(input, &Policy::default(), 3701);
     assert_eq!(result.verdict, Verdict::Suspect);
     assert!(result.long_wait);
-    let pane = store.observe("host-a:team:title", prompt, "Working (1m 0s)", 100).unwrap();
+    let pane = store
+        .observe("host-a:team:title", prompt, "Working (1m 0s)", 100)
+        .unwrap();
     assert_eq!(pane.working_secs, None, "title alone cannot verify working");
 }

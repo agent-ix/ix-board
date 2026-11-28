@@ -400,10 +400,14 @@ fn collect_with(
                             read.read(&["herdr", "agent", "read", &agent.pane_id, "--lines", "30"])
                                 .and_then(|text| pane_text(&text))
                                 .and_then(|tail| {
-                                    state
-                                        .as_mut()
-                                        .map_err(|e| e.clone())
-                                        .and_then(|state| state.observe(&lane, &tail, &agent.terminal_title_stripped, now))
+                                    state.as_mut().map_err(|e| e.clone()).and_then(|state| {
+                                        state.observe(
+                                            &lane,
+                                            &tail,
+                                            &agent.terminal_title_stripped,
+                                            now,
+                                        )
+                                    })
                                 }),
                         ),
                         branch: result(branch(&read, &agent.cwd)),

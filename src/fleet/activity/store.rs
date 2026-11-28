@@ -28,7 +28,13 @@ impl Store {
     }
 
     #[implements("FR-034-AC-24", "FR-034-AC-26")]
-    pub(super) fn observe(&mut self, lane: &str, tail: &str, title: &str, now: u64) -> Result<Pane, String> {
+    pub(super) fn observe(
+        &mut self,
+        lane: &str,
+        tail: &str,
+        title: &str,
+        now: u64,
+    ) -> Result<Pane, String> {
         let mut pane = parse(tail);
         let title = parse(title);
         // Titles may warn about a stale claimed run or wait, but never verify execution.
@@ -150,7 +156,7 @@ pub(super) fn parse(tail: &str) -> Pane {
             || line.trim_start().starts_with("› ")
     });
     Pane {
-        prompt,
+        prompt: prompt && working_secs.is_none(),
         working_secs,
         build_claim: lower.contains("still running")
             || lower.contains("runs running")
