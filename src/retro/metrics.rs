@@ -384,6 +384,7 @@ impl Out<'_> {
         );
     }
 
+    #[implements("FR-024-AC-20")]
     fn unavailable(&mut self, id: &str, reason: String) {
         if definition(id).is_some() {
             self.put(id, Err(reason));

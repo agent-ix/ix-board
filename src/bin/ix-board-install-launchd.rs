@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use clap::Parser;
+use ix_trace_rs::implements;
 
 #[derive(Parser)]
 #[command(about = "Render cadence LaunchAgents using this user's home and host identity")]
@@ -48,6 +49,7 @@ const TEMPLATES: [(&str, &str); 4] = [
     ),
 ];
 
+#[implements("FR-049-AC-12")]
 fn main() -> io::Result<()> {
     let args = Args::parse();
     let home = std::env::var_os("HOME")
@@ -101,6 +103,7 @@ fn xml(value: &str) -> io::Result<String> {
         .replace('\'', "&apos;"))
 }
 
+#[implements("FR-049-AC-12")]
 fn render(
     home: &Path,
     binary: &Path,

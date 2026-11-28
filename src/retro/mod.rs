@@ -195,6 +195,7 @@ pub fn collect_department_report(
 }
 
 /// One line per metric: id, status, value and unit, or the reason it is unavailable.
+#[implements("FR-051-AC-4")]
 pub fn render_text(record: &Record) -> String {
     let mut text = CATALOG
         .iter()

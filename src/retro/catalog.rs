@@ -3,6 +3,7 @@
 
 //! The fixed metric catalog and the stored record types (FR-024, FR-025, FR-026).
 
+use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
 use serde::ser::{Error as SerError, SerializeMap};
@@ -127,6 +128,7 @@ pub const BUILD_METRICS: &[MetricDef] = &[
 ];
 
 /// Looks up a catalog entry, including a host-suffixed build metric.
+#[implements("FR-051-AC-4")]
 pub fn definition(id: &str) -> Option<&'static MetricDef> {
     CATALOG.iter().find(|entry| entry.id == id).or_else(|| {
         let (kind, _) = crate::build_stability::metric_host(id)?;
@@ -309,6 +311,7 @@ impl Serialize for SnapshotOutput {
 
 impl Record {
     /// Ids of the metrics that are unavailable, in stable id order.
+    #[implements("FR-024-AC-20", "FR-051-AC-4")]
     pub fn unavailable_ids(&self) -> Vec<&str> {
         self.metrics
             .values()

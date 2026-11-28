@@ -168,6 +168,7 @@ pub struct HygieneConfig {
 }
 
 impl Default for HygieneConfig {
+    #[implements("FR-048-AC-1")]
     fn default() -> Self {
         Self {
             worktree_root: None,
