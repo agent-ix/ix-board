@@ -42,6 +42,19 @@ fn defect_text(defect: &Defect) -> String {
 pub fn render_text(report: &FleetReport) -> String {
     let mut out = String::new();
     for row in &report.rows {
+        if let Some(activity) = &row.activity {
+            let _ = writeln!(
+                out,
+                "{}  {}  {}{}  {}  legacy={}",
+                row.lane,
+                row.host,
+                activity.verdict.label(),
+                if activity.long_wait { " long-wait" } else { "" },
+                activity.phrases.join("; "),
+                class_text(row)
+            );
+            continue;
+        }
         let age = row
             .state_age_secs
             .map_or_else(|| "-".to_owned(), |secs| format!("{secs}s"));

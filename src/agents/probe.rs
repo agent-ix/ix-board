@@ -303,7 +303,7 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<V
     })
 }
 
-pub(super) fn run(
+pub(crate) fn run(
     command: &mut Command,
     stdin: Option<&str>,
     timeout: Duration,

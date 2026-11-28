@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use super::Pane;
+use ix_trace_rs::implements;
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+
+pub(super) struct Store(Connection);
+struct Previous {
+    fingerprint: String,
+    observed: i64,
+    changed: i64,
+    waiting: Option<i64>,
+    stale: Option<bool>,
+}
+impl Store {
+    pub(super) fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let db = Connection::open(path).map_err(|e| e.to_string())?;
+        db.busy_timeout(std::time::Duration::from_secs(1))
+            .map_err(|e| e.to_string())?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS pane_poll (lane TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, observed INTEGER NOT NULL, changed INTEGER NOT NULL, waiting INTEGER, stale INTEGER);") .map_err(|e| e.to_string())?;
+        Ok(Self(db))
+    }
+
+    #[implements("FR-034-AC-24", "FR-034-AC-26")]
+    pub(super) fn observe(&mut self, lane: &str, tail: &str, now: u64) -> Result<Pane, String> {
+        let mut pane = parse(tail);
+        let normalized = tail
+            .lines()
+            .filter(|line| !line.contains("Working ("))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let fingerprint = format!("{:x}", Sha256::digest(normalized.as_bytes()));
+        let now = i64::try_from(now).map_err(|e| e.to_string())?;
+        let tx = self.0.transaction().map_err(|e| e.to_string())?;
+        let previous: Option<Previous> = tx
+            .query_row(
+                "SELECT fingerprint,observed,changed,waiting,stale FROM pane_poll WHERE lane=?1",
+                [lane.to_lowercase()],
+                |row| Ok(Previous { fingerprint: row.get(0)?, observed: row.get(1)?, changed: row.get(2)?, waiting: row.get(3)?, stale: row.get(4)? }),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let same = previous
+            .as_ref()
+            .is_some_and(|p| p.fingerprint == fingerprint && p.observed <= now);
+        let changed = previous
+            .as_ref()
+            .filter(|p| p.fingerprint == fingerprint && p.observed <= now)
+            .map_or(now, |p| p.changed);
+        let waiting = if pane.waiting {
+            Some(
+                previous
+                    .as_ref()
+                    .and_then(|p| p.waiting)
+                    .filter(|wait| *wait <= now)
+                    .unwrap_or(now),
+            )
+        } else {
+            None
+        };
+        pane.stale = previous.as_ref().filter(|p| p.observed <= now).and_then(|p| {
+            if p.observed == now && same { p.stale } else { Some(same) }
+        });
+        pane.unchanged_secs = pane.stale.map(|_| u64::try_from(now.saturating_sub(changed)).unwrap_or(0));
+        if let Some(wait) = waiting {
+            pane.wait_secs = Some(
+                pane.wait_secs
+                    .unwrap_or(0)
+                    .max(u64::try_from(now.saturating_sub(wait)).unwrap_or(0)),
+            );
+        }
+        tx.execute("INSERT INTO pane_poll VALUES (?1,?2,?3,?4,?5,?6) ON CONFLICT(lane) DO UPDATE SET fingerprint=excluded.fingerprint,observed=excluded.observed,changed=excluded.changed,waiting=excluded.waiting,stale=excluded.stale", params![lane.to_lowercase(), fingerprint, now, changed, waiting, pane.stale]).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(pane)
+    }
+}
+
+fn duration(text: &str) -> Option<u64> {
+    let mut total = 0_u64;
+    let mut number = String::new();
+    let mut found = false;
+    for c in text.chars() {
+        if c.is_ascii_digit() {
+            number.push(c);
+        } else if matches!(c, 'h' | 'm' | 's') && !number.is_empty() {
+            let n = number.parse::<u64>().ok()?;
+            let multiplier = match c {
+                'h' => 3600,
+                'm' => 60,
+                _ => 1,
+            };
+            total = total.checked_add(n.checked_mul(multiplier)?)?;
+            number.clear();
+            found = true;
+        } else if !c.is_whitespace() {
+            number.clear();
+        }
+    }
+    found.then_some(total)
+}
+
+#[implements("FR-034-AC-24")]
+pub(super) fn parse(tail: &str) -> Pane {
+    // Inspect the live footer, not historical claims quoted above it.
+    let lines = tail.lines().rev().take(8).collect::<Vec<_>>();
+    let footer = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");
+    let lower = footer.to_lowercase();
+    let working_secs = footer.lines().find_map(|line| {
+        line.split_once("Working (")
+            .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
+    });
+    let waiting = lower.contains("waiting on")
+        || lower.contains("waiting for")
+        || lower.contains("wait_agent");
+    let prompt = lines
+        .iter()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| {
+            matches!(line.trim(), ">" | "❯" | "›")
+                || line.trim_start().starts_with("❯ ")
+                || line.trim_start().starts_with("› ")
+        });
+    Pane {
+        prompt,
+        working_secs,
+        build_claim: lower.contains("still running")
+            || lower.contains("runs running")
+            || (waiting && lower.contains("shell")),
+        waiting,
+        wait_secs: if waiting { duration(&lower) } else { None },
+        ..Pane::default()
+    }
+}

@@ -7,6 +7,7 @@
 //! per-host Prometheus series and the order receipts through the traits below, so every source
 //! can be faked. Time is the relay server clock: no host-local timestamp enters an age.
 
+pub mod activity;
 pub mod assign;
 pub mod capacity;
 mod classify;

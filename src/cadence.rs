@@ -80,6 +80,8 @@ pub enum JobKind {
     RetroSnapshot,
     /// Run one fleet tick.
     FleetTick,
+    /// Compare fleet status with current host evidence.
+    FleetSelfTest,
     /// Run the hygiene command.
     Hygiene,
     /// Run the local no-argument host check.
@@ -255,6 +257,16 @@ pub fn generate_default_manifest(
             Job {
                 program: program.to_owned(),
                 team: team.to_owned(),
+                id: "fleet-self-test".into(),
+                interval_secs: 3600,
+                kind: JobKind::FleetSelfTest,
+                command: vec!["fleet".into(), "self-test".into()],
+                after_success: None,
+                owner_role: "minder".into(),
+            },
+            Job {
+                program: program.to_owned(),
+                team: team.to_owned(),
                 id: format!("retro-{}", team.to_ascii_lowercase()),
                 interval_secs: 30 * 60,
                 kind: JobKind::RetroSnapshot,
@@ -402,6 +414,7 @@ fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
     match (kind, command) {
         (JobKind::RetroSnapshot, [root, sub, ..]) => root == "retro" && sub == "snapshot",
         (JobKind::FleetTick, [root, sub, ..]) => root == "fleet" && sub == "tick",
+        (JobKind::FleetSelfTest, [root, sub]) => root == "fleet" && sub == "self-test",
         (JobKind::Hygiene, [root, sub, rest @ ..]) => {
             (root == "focus" && sub == "hygiene")
                 || (root == "hygiene" && sub == "check" && !rest.iter().any(|arg| arg == "--apply"))

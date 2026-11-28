@@ -11,6 +11,7 @@ const NEXT_VERSION: i64 = VERSION + 1;
 
 fn row(lane: &str, class: ClassKind) -> LaneRow {
     LaneRow {
+        activity: None,
         lane: lane.to_owned(),
         host: "mac".to_owned(),
         class,

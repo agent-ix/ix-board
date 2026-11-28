@@ -14,6 +14,7 @@ mod harness;
 mod herdr;
 mod lifecycle;
 mod probe;
+pub(crate) use probe::run as run_command;
 
 pub use harness::{Harness, HarnessKind, adapter_for};
 pub use herdr::{

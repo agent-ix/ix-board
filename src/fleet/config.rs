@@ -21,7 +21,8 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, ten minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 600;
-const KNOWN: [&str; 24] = [
+const KNOWN: [&str; 25] = [
+    "activity",
     "team_keys",
     "focus_window_secs",
     "ledger_path",
@@ -75,6 +76,8 @@ pub const RELAY_DEFAULT_NO_EVENTS_AFTER: Duration = Duration::from_secs(30 * 60)
 /// ix-board-owned fleet settings and the configured lanes and hosts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FleetConfig {
+    /// Evidence verification thresholds and configured host access.
+    pub activity: super::activity::Policy,
     /// Prometheus base URL; unset makes the Prometheus source unreadable.
     pub prometheus_url: Option<String>,
     /// Lanes that must appear in the registry.
@@ -129,6 +132,7 @@ pub struct FleetConfig {
 impl Default for FleetConfig {
     fn default() -> Self {
         Self {
+            activity: super::activity::Policy::default(),
             prometheus_url: None,
             lanes: Vec::new(),
             hosts: Vec::new(),
@@ -211,6 +215,15 @@ impl FleetConfig {
                 }
                 if !KNOWN.contains(&key.as_str()) {
                     return Err(FleetError::Config(format!("unknown key {key}")));
+                }
+            }
+            if let Some(activity) = table.get("activity") {
+                config.activity = activity
+                    .clone()
+                    .try_into()
+                    .map_err(|e| FleetError::Config(format!("activity: {e}")))?;
+                if !config.activity.valid() {
+                    return Err(FleetError::Config("invalid activity policy".into()));
                 }
             }
             config.prometheus_url = table
