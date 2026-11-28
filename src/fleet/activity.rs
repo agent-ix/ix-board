@@ -220,6 +220,8 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         b.ahead > 0 && b.last_commit <= now && now - b.last_commit <= policy.recent_build_secs
     });
     let running = builds.is_some_and(|b| b.running > 0);
+    let complete = pane.is_some() && builds.is_some() && input.last_report.value.is_some()
+        && branch.is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some());
     let long_wait = pane
         .and_then(|p| p.wait_secs)
         .is_some_and(|s| s > policy.long_wait_secs);
@@ -246,6 +248,11 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         ));
         if b.interim_mode {
             phrases.push("interim_mode".into());
+        }
+    }
+    if let Some(branch) = branch {
+        for (name, reason) in [("GitHub PR", &branch.has_pr.unknown), ("merge", &branch.last_merge.unknown)] {
+            if let Some(reason) = reason { phrases.push(format!("{name} unknown: {reason}")); }
         }
     }
     if long_wait {
@@ -289,7 +296,7 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         || builds.is_some_and(|b| b.queued > 0 && b.running == 0)
     {
         Verdict::Suspect
-    } else if running {
+    } else if running && complete {
         phrases.push("live build request matched by full owner".into());
         Verdict::Working
     } else if pane.is_some_and(|p| {
@@ -299,7 +306,7 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         phrases.push("Working timer with changed pane output".into());
         Verdict::Working
     } else if pane.is_some_and(|p| p.prompt && !p.waiting && p.working_secs.is_none())
-        && builds.is_some()
+        && complete
     {
         phrases.push("current prompt; no owned running or queued request".into());
         Verdict::Idle

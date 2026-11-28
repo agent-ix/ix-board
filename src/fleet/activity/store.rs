@@ -42,7 +42,15 @@ impl Store {
             .query_row(
                 "SELECT fingerprint,observed,changed,waiting,stale FROM pane_poll WHERE lane=?1",
                 [lane.to_lowercase()],
-                |row| Ok(Previous { fingerprint: row.get(0)?, observed: row.get(1)?, changed: row.get(2)?, waiting: row.get(3)?, stale: row.get(4)? }),
+                |row| {
+                    Ok(Previous {
+                        fingerprint: row.get(0)?,
+                        observed: row.get(1)?,
+                        changed: row.get(2)?,
+                        waiting: row.get(3)?,
+                        stale: row.get(4)?,
+                    })
+                },
             )
             .optional()
             .map_err(|e| e.to_string())?;
@@ -64,10 +72,19 @@ impl Store {
         } else {
             None
         };
-        pane.stale = previous.as_ref().filter(|p| p.observed <= now).and_then(|p| {
-            if p.observed == now && same { p.stale } else { Some(same) }
-        });
-        pane.unchanged_secs = pane.stale.map(|_| u64::try_from(now.saturating_sub(changed)).unwrap_or(0));
+        pane.stale = previous
+            .as_ref()
+            .filter(|p| p.observed <= now)
+            .and_then(|p| {
+                if p.observed == now && same {
+                    p.stale
+                } else {
+                    Some(same)
+                }
+            });
+        pane.unchanged_secs = pane
+            .stale
+            .map(|_| u64::try_from(now.saturating_sub(changed)).unwrap_or(0));
         if let Some(wait) = waiting {
             pane.wait_secs = Some(
                 pane.wait_secs

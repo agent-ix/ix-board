@@ -280,6 +280,9 @@ fn reports() -> Result<BTreeMap<String, u64>, String> {
 /// Collect current observations regardless of relay registration lease age.
 #[implements("FR-034-AC-24", "FR-034-AC-27", "FR-034-AC-28")]
 pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, Input> {
+    if config.hosts.is_empty() && config.activity.hosts.is_empty() && report.rows.is_empty() {
+        return BTreeMap::new();
+    }
     let comments = reports();
     collect_with(&SystemReader, config, report, &comments)
 }
@@ -351,8 +354,7 @@ fn collect_with(
             .collect::<BTreeSet<_>>();
         let Some(target) = targets.get(&host) else {
             for lane in lanes {
-                let mut input = Input::default();
-                input.pane = Observation::unknown(format!("no configured access for host {host}"));
+                let input = Input { pane: Observation::unknown(format!("no configured access for host {host}")), ..Input::default() };
                 inputs.insert(lane, input);
             }
             continue;
@@ -376,14 +378,12 @@ fn collect_with(
         match topology {
             Err(error) => {
                 for lane in lanes {
-                    let mut input = Input::default();
-                    input.pane = Observation::unknown(error.clone());
-                    input.builds = result(
+                    let input = Input { pane: Observation::unknown(error.clone()), builds: result(
                         status
                             .as_ref()
                             .map_err(Clone::clone)
                             .and_then(|text| builds(text, &lane, policy, now)),
-                    );
+                    ), ..Input::default() };
                     inputs.insert(lane, input);
                 }
             }
@@ -402,14 +402,12 @@ fn collect_with(
                         continue;
                     };
                     let lane = format!("{}:{}:{}", host, workspace.label, tab.label).to_lowercase();
-                    let mut input = Input::default();
-                    input.builds = result(
+                    let mut input = Input { builds: result(
                         status
                             .as_ref()
                             .map_err(Clone::clone)
                             .and_then(|text| builds(text, &lane, policy, now)),
-                    );
-                    input.pane = result(
+                    ), pane: result(
                         read.read(&["herdr", "agent", "read", &agent.pane_id, "--lines", "30"])
                             .and_then(|text| pane_text(&text))
                             .and_then(|tail| {
@@ -418,14 +416,12 @@ fn collect_with(
                                     .map_err(|e| e.clone())
                                     .and_then(|state| state.observe(&lane, &tail, now))
                             }),
-                    );
-                    input.branch = result(branch(&read, &agent.cwd));
-                    input.last_report = result(
+                    ), branch: result(branch(&read, &agent.cwd)), last_report: result(
                         comments
                             .as_ref()
                             .map(|rows| rows.get(&lane).copied())
                             .map_err(Clone::clone),
-                    );
+                    ), ..Input::default() };
                     if !discovered.insert(lane.clone()) {
                         input.pane =
                             Observation::unknown("multiple live panes share lane identity");
@@ -433,14 +429,12 @@ fn collect_with(
                     inputs.insert(lane, input);
                 }
                 for lane in lanes.difference(&discovered) {
-                    let mut input = Input::default();
-                    input.pane = Observation::unknown("no live pane for registered lane");
-                    input.builds = result(
+                    let input = Input { pane: Observation::unknown("no live pane for registered lane"), builds: result(
                         status
                             .as_ref()
                             .map_err(Clone::clone)
                             .and_then(|text| builds(text, lane, policy, now)),
-                    );
+                    ), ..Input::default() };
                     inputs.insert(lane.clone(), input);
                 }
             }
@@ -599,5 +593,61 @@ mod tests {
                 .running,
             1
         );
+    }
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use std::sync::Mutex;
+
+    struct Fixture(Mutex<Vec<String>>);
+    impl Reader for Fixture {
+        fn read(&self, target: Option<&str>, argv: &[&str], _: Duration) -> Result<String, String> {
+            self.0.lock().unwrap().push(format!("{target:?} {argv:?}"));
+            if target == Some("ssh-b") { return Err("host-b offline".into()); }
+            match argv {
+                ["hostname", "-s"] => Ok("host-local".into()),
+                ["herdr", "machine", "list", "--json"] => Ok("[]".into()),
+                ["herdr", "agent", "list", "--json"] => Ok(serde_json::json!({"result":{"agents": (1..=4).map(|i| serde_json::json!({"agent":"codex","agent_status":"idle","pane_id":format!("p{i}"),"tab_id":format!("t{i}"),"workspace_id":"w","cwd":"/work/repo"})).collect::<Vec<_>>()}}).to_string()),
+                ["herdr", "tab", "list", "--json"] => Ok(serde_json::json!({"result":{"tabs": (1..=4).map(|i| serde_json::json!({"label":format!("lane-{i}"),"tab_id":format!("t{i}"),"workspace_id":"w"})).collect::<Vec<_>>()}}).to_string()),
+                ["herdr", "workspace", "list", "--json"] => Ok(r#"{"result":{"workspaces":[{"workspace_id":"w","label":"team"}]}}"#.into()),
+                ["herdr", "agent", "read", _, "--lines", "30"] => Ok(include_str!("../../../tests/fixtures/fleet-activity/prompt.txt").into()),
+                ["ix-build", "status"] => Ok(r#"{"interim_mode":true,"requests":[]}"#.into()),
+                ["git", "-C", _, "branch", "--show-current"] => Ok("ticket-a".into()),
+                ["git", "-C", _, "log", "-1", "--format=%ct"] => Ok("1".into()),
+                ["git", "-C", _, "rev-list", "--count", "origin/main..HEAD"] => Ok("0".into()),
+                ["git", "-C", _, "remote", "get-url", "origin"] => Ok("https://github.com/example/project".into()),
+                ["gh", "pr", "list", ..] => Ok(r#"[{"mergedAt":"1970-01-01T00:00:10Z"}]"#.into()),
+                _ => Err(format!("unexpected command {argv:?}")),
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-27", "FR-034-AC-28")]
+    fn configured_stale_host_reads_herdr_over_ssh_and_keeps_healthy_lanes_when_a_host_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = FleetConfig { hosts: vec!["host-a".into(), "host-b".into()], lanes: vec!["host-b:team:lane".into()], ledger_path: Some(dir.path().join("ledger.sqlite3")), activity: Policy { hosts: BTreeMap::from([("host-a".into(), "ssh-a".into()), ("host-b".into(), "ssh-b".into())]), ..Policy::default() }, ..FleetConfig::default() };
+        let reader = Fixture(Mutex::new(Vec::new()));
+        let mut report = FleetReport { schema_version: 2, complete: false, run_ms: 14 * 3600 * 1000, rows: Vec::new(), hosts: Vec::new(), defects: Vec::new(), host_busy: BTreeMap::new() };
+        let inputs = collect_with(&reader, &config, &report, &Ok(BTreeMap::new()));
+        assert_eq!(inputs.len(), 5);
+        assert!(inputs["host-b:team:lane"].pane.unknown.as_deref().unwrap().contains("offline"));
+        for i in 1..=4 {
+            let lane = format!("host-a:team:lane-{i}");
+            let input = &inputs[&lane];
+            assert!(input.pane.value.as_ref().unwrap().prompt);
+            assert_eq!(input.branch.value.as_ref().unwrap().last_commit, 1);
+            assert_eq!(input.branch.value.as_ref().unwrap().last_merge.value, Some(Some(10)));
+        }
+        enrich(&mut report, &config, inputs);
+        assert_eq!(report.rows.iter().filter(|r| r.activity.as_ref().unwrap().verdict == super::super::Verdict::Idle).count(), 4);
+        assert!(!report.complete);
+        let text = crate::fleet::render_text(&report);
+        assert!(text.contains("stale_host_registry"));
+        assert!(text.contains("interim_mode"));
+        assert!(reader.0.lock().unwrap().iter().any(|call| call.starts_with("Some(\"ssh-a\") [\"herdr\", \"agent\", \"read\"")));
     }
 }

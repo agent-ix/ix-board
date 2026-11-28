@@ -186,6 +186,7 @@ fn pane_fixtures_and_persistent_fingerprints_do_not_store_transcripts() {
     let repeat = state.observe("HOST-A:team:lane", working, 160).unwrap();
     assert_eq!(repeat.stale, Some(true));
     assert_eq!(repeat.unchanged_secs, Some(60));
+    assert_eq!(state.observe("host-a:team:lane", working, 160).unwrap().stale, Some(true));
     let ticking = working.replace("45m 0s", "45m 1s");
     assert_eq!(
         state

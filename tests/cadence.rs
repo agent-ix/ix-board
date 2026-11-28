@@ -165,7 +165,7 @@ fn default_retro_manifest_generation_is_idempotent_and_never_clobbers() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("nested/cadence.json");
     let generated = ix_board::cadence::generate_default_manifest(&path, "SWM", "qsl").unwrap();
-    assert_eq!(generated.jobs.len(), 3);
+    assert_eq!(generated.jobs.len(), 4);
     assert_eq!(generated.jobs[0].interval_secs, 1800);
     assert_eq!(
         generated.jobs[0].command,
@@ -477,7 +477,7 @@ fn generated_cadence_manifest_uses_the_auto_detected_team_sources() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("qsl-cadence.json");
     let manifest = ix_board::cadence::generate_default_manifest(&path, "QSL", "QSL").unwrap();
-    assert_eq!(manifest.jobs.len(), 3);
+    assert_eq!(manifest.jobs.len(), 4);
     assert_eq!(manifest.jobs[0].interval_secs, 1800);
     assert_eq!(manifest.jobs[0].owner_role, "minder");
     assert_eq!(
@@ -621,4 +621,25 @@ fn stability_default_cadence_needs_no_flags_and_schedules_no_notifications() {
                 .any(|arg| arg == "--notify")
         );
     }
+}
+
+#[test]
+#[trace("FR-034-AC-30")]
+fn generated_hourly_fleet_self_test_uses_validated_cadence_route() {
+    let directory = tempfile::tempdir().unwrap();
+    let manifest = ix_board::cadence::generate_default_manifest(
+        &directory.path().join("cadence.json"),
+        "program",
+        "team",
+    )
+    .unwrap();
+    let job = manifest
+        .jobs
+        .iter()
+        .find(|job| job.id == "fleet-self-test")
+        .unwrap();
+    assert_eq!(job.interval_secs, 3600);
+    assert_eq!(job.kind, ix_board::cadence::JobKind::FleetSelfTest);
+    assert_eq!(job.command, ["fleet", "self-test"]);
+    ix_board::cadence::validate_manifest(&manifest).unwrap();
 }
