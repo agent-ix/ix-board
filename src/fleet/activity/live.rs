@@ -403,7 +403,7 @@ fn collect_with(
                                     state
                                         .as_mut()
                                         .map_err(|e| e.clone())
-                                        .and_then(|state| state.observe(&lane, &tail, now))
+                                        .and_then(|state| state.observe(&lane, &tail, &agent.terminal_title_stripped, now))
                                 }),
                         ),
                         branch: result(branch(&read, &agent.cwd)),

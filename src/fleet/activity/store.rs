@@ -28,8 +28,13 @@ impl Store {
     }
 
     #[implements("FR-034-AC-24", "FR-034-AC-26")]
-    pub(super) fn observe(&mut self, lane: &str, tail: &str, now: u64) -> Result<Pane, String> {
+    pub(super) fn observe(&mut self, lane: &str, tail: &str, title: &str, now: u64) -> Result<Pane, String> {
         let mut pane = parse(tail);
+        let title = parse(title);
+        // Titles may warn about a stale claimed run or wait, but never verify execution.
+        pane.build_claim |= title.build_claim;
+        pane.waiting |= title.waiting;
+        pane.wait_secs = pane.wait_secs.into_iter().chain(title.wait_secs).max();
         let normalized = tail
             .lines()
             .filter(|line| !line.contains("Working ("))

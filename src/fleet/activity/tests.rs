@@ -176,19 +176,19 @@ fn pane_fixtures_and_persistent_fingerprints_do_not_store_transcripts() {
     let mut state = store::Store::open(&path).unwrap();
     assert_eq!(
         state
-            .observe("host-a:team:lane", working, 100)
+            .observe("host-a:team:lane", working, "", 100)
             .unwrap()
             .stale,
         None
     );
     drop(state);
     let mut state = store::Store::open(&path).unwrap();
-    let repeat = state.observe("HOST-A:team:lane", working, 160).unwrap();
+    let repeat = state.observe("HOST-A:team:lane", working, "", 160).unwrap();
     assert_eq!(repeat.stale, Some(true));
     assert_eq!(repeat.unchanged_secs, Some(60));
     assert_eq!(
         state
-            .observe("host-a:team:lane", working, 160)
+            .observe("host-a:team:lane", working, "", 160)
             .unwrap()
             .stale,
         Some(true)
@@ -196,12 +196,12 @@ fn pane_fixtures_and_persistent_fingerprints_do_not_store_transcripts() {
     let ticking = working.replace("45m 0s", "45m 1s");
     assert_eq!(
         state
-            .observe("host-a:team:lane", &ticking, 161)
+            .observe("host-a:team:lane", &ticking, "", 161)
             .unwrap()
             .unchanged_secs,
         Some(61)
     );
-    let changed = state.observe("host-a:team:lane", prompt, 200).unwrap();
+    let changed = state.observe("host-a:team:lane", prompt, "", 200).unwrap();
     assert_eq!(changed.stale, Some(false));
     assert_eq!(changed.unchanged_secs, Some(0));
     drop(state);
@@ -429,4 +429,24 @@ fn missing_sources_never_verify_execution() {
 fn shared_linear_users_are_refused_instead_of_attributing_another_lanes_report() {
     let value = toml::from_str("[fleet.activity.linear_users]\n'host-a:team:lane-a'='same-user'\n'host-a:team:lane-b'='same-user'\n").unwrap();
     assert!(FleetConfig::from_toml(Some(&value), None).is_err());
+}
+
+#[test]
+#[trace("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-26")]
+fn stale_title_claims_are_negative_evidence_at_a_live_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = store::Store::open(&directory.path().join("activity.sqlite3")).unwrap();
+    let prompt = include_str!("../../../tests/fixtures/fleet-activity/prompt.txt");
+    let pane = store.observe("host-a:team:lane", prompt, "root filters still running", 100).unwrap();
+    let mut input = idle(); input.pane = Observation::known(pane);
+    assert_eq!(decide(input, &Policy::default(), 100).verdict, Verdict::Suspect);
+    store.observe("host-a:team:wait", prompt, "waiting on 4 shells", 100).unwrap();
+    let pane = store.observe("host-a:team:wait", prompt, "waiting on 4 shells", 3701).unwrap();
+    assert_eq!(pane.wait_secs, Some(3601));
+    let mut input = idle(); input.pane = Observation::known(pane);
+    let result = decide(input, &Policy::default(), 3701);
+    assert_eq!(result.verdict, Verdict::Suspect);
+    assert!(result.long_wait);
+    let pane = store.observe("host-a:team:title", prompt, "Working (1m 0s)", 100).unwrap();
+    assert_eq!(pane.working_secs, None, "title alone cannot verify working");
 }
