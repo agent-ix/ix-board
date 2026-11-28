@@ -19,7 +19,8 @@ ix-board lane-events collect --textfile METRICS.prom [--spool DIRECTORY] [--sess
 It exits zero on malformed input, missing identity, and filesystem errors.
 It performs local operations only and emits no stdout.
 Normal input is bounded to 64 KiB; malformed or oversized JSON becomes `unparsed`.
-The hook budget is 50 ms on a healthy local filesystem, with at most 20 ms spent waiting for an append lock.
+The steady-state hook budget is 50 ms on a healthy local filesystem, including at most 20 ms waiting for an append lock.
+Operating-system verification of a newly linked executable can delay its first launch.
 
 Set `IX_LANE` to the lane identity.
 `IX_RELAY_IDENTITY` supplies a fallback binding established by the caller's relay integration.
@@ -89,6 +90,7 @@ Label values escape quotes, backslashes, and newlines using Prometheus text form
 
 The collector reads at most 1 MiB per file and 8 MiB per pass.
 It discovers at most 4,096 files in either input tree, with rollout recursion limited to eight levels.
+Discovery examines at most 16,384 directory entries per input tree.
 Oversized lines are discarded in bounded chunks; ordinary partial final lines wait for the next pass.
 Checkpoints retain at most 8,192 files, 16,384 sessions, and 16,384 explicit turns per session within 32 MiB.
 Exceeding a limit returns an error and leaves the prior checkpoint intact.
