@@ -220,7 +220,9 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         b.ahead > 0 && b.last_commit <= now && now - b.last_commit <= policy.recent_build_secs
     });
     let running = builds.is_some_and(|b| b.running > 0);
-    let complete = pane.is_some() && builds.is_some() && input.last_report.value.is_some()
+    let complete = pane.is_some()
+        && builds.is_some()
+        && input.last_report.value.is_some()
         && branch.is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some());
     let long_wait = pane
         .and_then(|p| p.wait_secs)
@@ -251,8 +253,13 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         }
     }
     if let Some(branch) = branch {
-        for (name, reason) in [("GitHub PR", &branch.has_pr.unknown), ("merge", &branch.last_merge.unknown)] {
-            if let Some(reason) = reason { phrases.push(format!("{name} unknown: {reason}")); }
+        for (name, reason) in [
+            ("GitHub PR", &branch.has_pr.unknown),
+            ("merge", &branch.last_merge.unknown),
+        ] {
+            if let Some(reason) = reason {
+                phrases.push(format!("{name} unknown: {reason}"));
+            }
         }
     }
     if long_wait {
@@ -301,13 +308,11 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         Verdict::Working
     } else if pane.is_some_and(|p| {
         p.working_secs.is_some() && p.stale == Some(false) && !p.waiting && !p.prompt
-    }) && builds.is_some()
+    }) && complete
     {
         phrases.push("Working timer with changed pane output".into());
         Verdict::Working
-    } else if pane.is_some_and(|p| p.prompt && !p.waiting && p.working_secs.is_none())
-        && complete
-    {
+    } else if pane.is_some_and(|p| p.prompt && !p.waiting && p.working_secs.is_none()) && complete {
         phrases.push("current prompt; no owned running or queued request".into());
         Verdict::Idle
     } else {
