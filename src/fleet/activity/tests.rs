@@ -172,7 +172,10 @@ fn pane_fixtures_and_persistent_fingerprints_do_not_store_transcripts() {
     let wait = include_str!("../../../tests/fixtures/fleet-activity/waiting.txt");
     assert!(store::parse(prompt).prompt);
     assert_eq!(store::parse(working).working_secs, Some(2700));
-    assert!(!store::parse(working).prompt, "Working timer supersedes the always-present input footer");
+    assert!(
+        !store::parse(working).prompt,
+        "Working timer supersedes the always-present input footer"
+    );
     assert_eq!(store::parse(wait).wait_secs, Some(39600));
     let mut state = store::Store::open(&path).unwrap();
     assert_eq!(
@@ -468,4 +471,22 @@ fn stale_title_claims_are_negative_evidence_at_a_live_prompt() {
         .observe("host-a:team:title", prompt, "Working (1m 0s)", 100)
         .unwrap();
     assert_eq!(pane.working_secs, None, "title alone cannot verify working");
+}
+
+#[test]
+#[trace("FR-034-AC-28")]
+fn new_commits_do_not_hide_an_overdue_lane_report() {
+    let mut input = idle();
+    let branch = input.branch.value.as_mut().unwrap();
+    branch.ahead = 3;
+    branch.last_commit = 9999;
+    input.last_report = Observation::known(Some(6399));
+    let result = decide(input, &Policy::default(), 10_000);
+    assert_eq!(result.verdict, Verdict::Suspect);
+    assert!(
+        result
+            .phrases
+            .iter()
+            .any(|phrase| phrase == "branch ahead of main with no PR and no lane report")
+    );
 }

@@ -184,7 +184,7 @@ Linear comment time attributed by `[fleet.activity.linear_users]` (full lane add
 lane-exclusive native Linear author ID). Missing author mappings SHALL remain unknown.
 Shared author IDs SHALL be refused as ambiguous configuration. Absence SHALL be confirmed
 only by a complete native author read. Comment text SHALL NOT count as execution. A branch ahead of `origin/main` with
-no PR and neither a lane report nor a new commit for strictly more than the unreported
+no PR and no lane report for strictly more than the unreported
 threshold SHALL yield `SUSPECT` with `branch ahead of main with no PR and no lane report`.
 Unavailable git, GitHub or Linear reads SHALL retain explicit unknown reasons.
 

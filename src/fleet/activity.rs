@@ -300,7 +300,7 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         b.ahead > 0
             && b.has_pr.value == Some(false)
             && input.last_report.value.as_ref().is_some_and(|report| {
-                let reference = report.unwrap_or(b.last_commit).max(b.last_commit);
+                let reference = report.unwrap_or(b.last_commit);
                 now.saturating_sub(reference) > policy.unreported_branch_secs
             })
     });
