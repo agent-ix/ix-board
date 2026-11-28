@@ -152,7 +152,7 @@ values. Missing evidence SHALL be `UNKNOWN`, never positive proof of work.
 
 The collector SHALL read configured hosts through their configured access or enabled Herdr
 machine profiles, even when the relay lease expired. Fresh observations SHALL NOT clear a
-`stale_host_registry` defect. An ix-build `interim_mode` host SHALL remain flagged.
+`stale_host_registry` defect. A host using a configured interim build-slot limit SHALL remain flagged as `interim_mode`.
 
 The policy keys in `[fleet.activity]` SHALL default to `working_without_progress_secs=2700`,
 `long_wait_secs=3600`, `recent_build_secs=1800`, `extended_build_secs=3600`, and
@@ -173,8 +173,9 @@ are readable. An unchanged prompt is idle evidence, not a stuck execution signal
 A background wait strictly over the long-wait threshold SHALL set `long_wait`.
 
 The collector SHALL report last branch commit, last merge, PR presence, and last native
-Linear comment time attributed by a structured `[ix-lane-report]` JSON marker containing
-`lane`. Comment text SHALL NOT count as execution. A branch ahead of `origin/main` with
+Linear comment time attributed by `[fleet.activity.linear_users]` (full lane address to a
+lane-exclusive native Linear author ID). Missing author mappings and shared author IDs
+SHALL remain unknown; absence SHALL be confirmed only by a complete native author read. Comment text SHALL NOT count as execution. A branch ahead of `origin/main` with
 no PR and neither a lane report nor a new commit for strictly more than the unreported
 threshold SHALL yield `SUSPECT` with `branch ahead of main with no PR and no lane report`.
 Unavailable git, GitHub or Linear reads SHALL retain explicit unknown reasons.

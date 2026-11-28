@@ -102,10 +102,14 @@ fn duration(text: &str) -> Option<u64> {
     let mut total = 0_u64;
     let mut number = String::new();
     let mut found = false;
-    for c in text.chars() {
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
         if c.is_ascii_digit() {
             number.push(c);
-        } else if matches!(c, 'h' | 'm' | 's') && !number.is_empty() {
+        } else if matches!(c, 'h' | 'm' | 's')
+            && !number.is_empty()
+            && chars.peek().is_none_or(|next| !next.is_alphabetic())
+        {
             let n = number.parse::<u64>().ok()?;
             let multiplier = match c {
                 'h' => 3600,
@@ -135,14 +139,11 @@ pub(super) fn parse(tail: &str) -> Pane {
     let waiting = lower.contains("waiting on")
         || lower.contains("waiting for")
         || lower.contains("wait_agent");
-    let prompt = lines
-        .iter()
-        .find(|line| !line.trim().is_empty())
-        .is_some_and(|line| {
-            matches!(line.trim(), ">" | "❯" | "›")
-                || line.trim_start().starts_with("❯ ")
-                || line.trim_start().starts_with("› ")
-        });
+    let prompt = lines.iter().any(|line| {
+        matches!(line.trim(), ">" | "❯" | "›")
+            || line.trim_start().starts_with("❯ ")
+            || line.trim_start().starts_with("› ")
+    });
     Pane {
         prompt,
         working_secs,

@@ -197,7 +197,7 @@ impl FleetConfig {
     /// # Errors
     ///
     /// Refuses a relay-owned threshold, an unknown key and a malformed value.
-    #[implements("FR-041-AC-5")]
+    #[implements("FR-034-AC-29", "FR-041-AC-5")]
     pub fn from_toml(
         file: Option<&toml::Value>,
         env_prometheus: Option<String>,

@@ -279,7 +279,9 @@ fn report(input: Input) -> FleetReport {
 #[trace("FR-034-AC-27", "FR-034-AC-29")]
 fn stale_registry_and_interim_mode_survive_positive_or_idle_evidence_in_json_and_table() {
     let mut input = idle();
-    input.builds.value.as_mut().unwrap().interim_mode = true;
+    input
+        .flags
+        .push("interim_mode: configured interim build-slot limit".into());
     let report = report(input);
     assert!(!report.complete);
     assert_eq!(report.hosts[0].working, 0);
@@ -306,7 +308,8 @@ fn self_test_agreement_mismatch_missing_and_notification_failure() {
         recipient: Some("host-a:team:arch".into()),
         ..Policy::default()
     };
-    let report = report(idle());
+    let mut report = report(idle());
+    report.rows[0].activity.as_mut().unwrap().sources.flags.clear();
     let agreed = compare(
         &report,
         BTreeMap::from([("host-a:team:lane".into(), idle())]),
@@ -342,4 +345,82 @@ fn self_test_agreement_mismatch_missing_and_notification_failure() {
         .exit_code,
         2
     );
+}
+
+#[test]
+#[trace("FR-034-AC-25", "FR-034-AC-28")]
+fn ticket_regressions_dead_claim_and_three_commits_without_report() {
+    let mut input = idle();
+    input.pane = Observation::known(store::parse(include_str!(
+        "../../../tests/fixtures/fleet-activity/dead-run.txt"
+    )));
+    let dead = decide(input, &Policy::default(), 10_000);
+    assert_eq!(dead.verdict, Verdict::Suspect);
+    assert!(dead.phrases.iter().any(|p| p.contains("dead run")));
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Case {
+        branch: String,
+        ahead: u64,
+        last_commit: u64,
+        has_pr: bool,
+        last_report: Option<u64>,
+        observed_at: u64,
+        expected: Verdict,
+    }
+    let fixture: Case = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/fleet-activity/unreported-branch.json"
+    ))
+    .unwrap();
+    let mut input = idle();
+    input.branch = Observation::known(Branch {
+        name: fixture.branch,
+        last_commit: fixture.last_commit,
+        ahead: fixture.ahead,
+        has_pr: Observation::known(fixture.has_pr),
+        last_merge: Observation::known(None),
+    });
+    input.last_report = Observation::known(fixture.last_report);
+    let result = decide(input, &Policy::default(), fixture.observed_at);
+    assert_eq!(result.verdict, fixture.expected);
+    assert!(
+        result
+            .phrases
+            .iter()
+            .any(|p| p == "branch ahead of main with no PR and no lane report")
+    );
+}
+
+#[test]
+#[trace("FR-034-AC-26")]
+fn missing_sources_never_verify_execution() {
+    let mut input = idle();
+    input.builds.value.as_mut().unwrap().running = 1;
+    let mut cases = Vec::new();
+    let mut case = input.clone();
+    case.pane = Observation::unknown("unavailable");
+    cases.push(case);
+    let mut case = input.clone();
+    case.builds = Observation::unknown("unavailable");
+    cases.push(case);
+    let mut case = input.clone();
+    case.branch = Observation::unknown("unavailable");
+    cases.push(case);
+    let mut case = input.clone();
+    case.last_report = Observation::unknown("unavailable");
+    cases.push(case);
+    let mut case = input;
+    case.branch.value.as_mut().unwrap().has_pr = Observation::unknown("unavailable");
+    cases.push(case);
+    for case in cases {
+        let result = decide(case, &Policy::default(), 10_000);
+        assert_eq!(result.verdict, Verdict::Unknown, "{:?}", result.phrases);
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-28", "FR-034-AC-29")]
+fn shared_linear_users_are_refused_instead_of_attributing_another_lanes_report() {
+    let value = toml::from_str("[fleet.activity.linear_users]\n'host-a:team:lane-a'='same-user'\n'host-a:team:lane-b'='same-user'\n").unwrap();
+    assert!(FleetConfig::from_toml(Some(&value), None).is_err());
 }

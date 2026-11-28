@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<plist version="1.0"><dict>
+<key>Label</key><string>com.agentix.ix-board-cadence-self-test</string>
+<key>ProgramArguments</key><array>
+<string>@BINARY@</string>
+<string>cadence</string>
+<string>run</string>
+<string>fleet-self-test</string>
+</array>
+<key>EnvironmentVariables</key><dict>
+<key>PATH</key><string>@HOME@/.local/bin:@HOME@/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin</string>
+<key>IX_BOARD_HOST</key><string>@HOST@</string>
+</dict>
+<key>StartInterval</key><integer>3600</integer>
+<key>RunAtLoad</key><true/>
+<key>StandardOutPath</key><string>@HOME@/Library/Logs/ix-board-cadence-self-test.log</string>
+<key>StandardErrorPath</key><string>@HOME@/Library/Logs/ix-board-cadence-self-test.err.log</string>
+</dict></plist>

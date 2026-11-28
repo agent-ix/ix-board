@@ -244,7 +244,7 @@ pub fn load_manifest(path: &Path) -> Result<Manifest, CadenceError> {
 }
 
 /// Creates the local team jobs once, without replacing an existing manifest.
-#[implements("FR-049-AC-4", "FR-049-AC-8", "FR-049-AC-10")]
+#[implements("FR-034-AC-30", "FR-049-AC-4", "FR-049-AC-8", "FR-049-AC-10")]
 #[implements("FR-051-AC-5")]
 pub fn generate_default_manifest(
     path: &Path,
@@ -408,7 +408,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
     Ok(())
 }
 
-#[implements("FR-049-AC-9", "FR-049-AC-10")]
+#[implements("FR-034-AC-30", "FR-049-AC-9", "FR-049-AC-10")]
 #[implements("FR-052-AC-5")]
 fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
     match (kind, command) {

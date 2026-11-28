@@ -92,13 +92,7 @@ fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, S
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(lane))
         .map_or(lane, |(_, owner)| owner.as_str());
-    let mut out = Builds {
-        interim_mode: value
-            .get("interim_mode")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
-        ..Builds::default()
-    };
+    let mut out = Builds::default();
     let mut identities = BTreeSet::new();
     for row in rows {
         let row: AttributedRequest = serde_json::from_value(row.clone())
@@ -115,7 +109,7 @@ fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, S
                 out.running += 1
             }
             "queued" | "admitted" if trace.finished_at_ms.is_none() => out.queued += 1,
-            "succeeded" | "failed" | "cancelled" | "refused" | "supervisor_lost" => {
+            "succeeded" | "failed" | "timed_out" | "cancelled" | "refused" | "supervisor_lost" => {
                 let finished = trace
                     .finished_at_ms
                     .or(row.request.ended_at_ms)
@@ -243,38 +237,25 @@ fn branch(host: &HostRead<'_>, cwd: &str) -> Result<Branch, String> {
     })
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LaneReport {
-    lane: String,
-}
-
 #[implements("FR-034-AC-28")]
-fn reports() -> Result<BTreeMap<String, u64>, String> {
-    let client = crate::linear::LinearGraphQlSource::from_env().map_err(|e| e.to_string())?;
-    let comments = client.fetch_marker_comments("[ix-lane-report]", "lane", None)?;
-    let mut reports = BTreeMap::<String, u64>::new();
-    for comment in comments {
-        let body = comment
-            .body
-            .strip_prefix("[ix-lane-report]")
-            .ok_or("invalid lane report prefix")?
-            .trim();
-        let marker: LaneReport = serde_json::from_str(body).map_err(|e| e.to_string())?;
-        if !crate::relay_address::is_valid(&marker.lane) {
-            return Err("invalid report lane identity".into());
-        }
-        let at = comment
-            .created_at
-            .as_deref()
-            .and_then(timestamp)
-            .ok_or("missing native lane comment time")?;
-        reports
-            .entry(marker.lane.to_lowercase())
-            .and_modify(|previous| *previous = (*previous).max(at))
-            .or_insert(at);
+fn reports(policy: &Policy) -> BTreeMap<String, Observation<Option<u64>>> {
+    if policy.linear_users.is_empty() {
+        return BTreeMap::new();
     }
-    Ok(reports)
+    let client = crate::linear::LinearGraphQlSource::from_env().map_err(|e| e.to_string());
+    policy
+        .linear_users
+        .iter()
+        .map(|(lane, author)| {
+            let observed = result(
+                client
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|client| client.latest_author_comment(author)),
+            );
+            (lane.to_lowercase(), observed)
+        })
+        .collect()
 }
 
 /// Collect current observations regardless of relay registration lease age.
@@ -283,7 +264,7 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     if config.hosts.is_empty() && config.activity.hosts.is_empty() && report.rows.is_empty() {
         return BTreeMap::new();
     }
-    let comments = reports();
+    let comments = reports(&config.activity);
     collect_with(&SystemReader, config, report, &comments)
 }
 
@@ -292,7 +273,7 @@ fn collect_with(
     reader: &dyn Reader,
     config: &FleetConfig,
     report: &FleetReport,
-    comments: &Result<BTreeMap<String, u64>, String>,
+    comments: &BTreeMap<String, Observation<Option<u64>>>,
 ) -> BTreeMap<String, Input> {
     let policy = &config.activity;
     let mut inputs = BTreeMap::<String, Input>::new();
@@ -368,13 +349,12 @@ fn collect_with(
             deadline: Instant::now() + config.host_timeout,
         };
         let topology = (|| {
-            let agents = parse_agents(&read.read(&["herdr", "agent", "list", "--json"])?)
+            let agents = parse_agents(&read.read(&["herdr", "agent", "list"])?)
                 .map_err(|e| e.to_string())?;
-            let tabs = parse_tabs(&read.read(&["herdr", "tab", "list", "--json"])?)
+            let tabs =
+                parse_tabs(&read.read(&["herdr", "tab", "list"])?).map_err(|e| e.to_string())?;
+            let workspaces = parse_workspaces(&read.read(&["herdr", "workspace", "list"])?)
                 .map_err(|e| e.to_string())?;
-            let workspaces =
-                parse_workspaces(&read.read(&["herdr", "workspace", "list", "--json"])?)
-                    .map_err(|e| e.to_string())?;
             Ok::<_, String>((agents, tabs, workspaces))
         })();
         let status = read.read(&["ix-build", "status"]);
@@ -427,12 +407,9 @@ fn collect_with(
                                 }),
                         ),
                         branch: result(branch(&read, &agent.cwd)),
-                        last_report: result(
-                            comments
-                                .as_ref()
-                                .map(|rows| rows.get(&lane).copied())
-                                .map_err(Clone::clone),
-                        ),
+                        last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
+                            Observation::unknown("no lane-exclusive Linear author configured")
+                        }),
                         ..Input::default()
                     };
                     if !discovered.insert(lane.clone()) {
@@ -507,6 +484,13 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
     let mut problems = Vec::new();
     for row in &mut report.rows {
         let mut input = inputs.remove(&row.lane.to_lowercase()).unwrap_or_default();
+        if config.capacity_limits.iter().any(|(host, limits)| {
+            host.eq_ignore_ascii_case(&row.host) && limits.build_slots.is_some()
+        }) {
+            input
+                .flags
+                .push("interim_mode: configured interim build-slot limit".into());
+        }
         if row.class == ClassKind::Unreachable
             || report.defects.iter().any(|defect| {
                 defect.kind == super::super::DefectKind::StaleHostRegistry
@@ -521,15 +505,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 .push("stale_host_registry or missing host registry".into());
         }
         let activity = decide(input, &config.activity, now);
-        if activity.verdict == super::Verdict::Unknown
-            || !activity.sources.flags.is_empty()
-            || activity
-                .sources
-                .builds
-                .value
-                .as_ref()
-                .is_some_and(|b| b.interim_mode)
-        {
+        if !activity.sources.complete() || !activity.sources.flags.is_empty() {
             problems.push(format!("{}: {}", row.lane, activity.phrases.join("; ")));
         }
         row.activity = Some(activity);
@@ -579,7 +555,7 @@ mod tests {
             {"owner":"host-a:team:other", "request_id":"c", "lifecycle_state":"running", "running_at_ms":9000000},
             {"owner":"host-a:team:lane", "request_id":"d", "lifecycle_state":"failed", "finished_at_ms":8200000},
             {"owner":"host-a:team:lane", "request_id":"e", "lifecycle_state":"succeeded", "finished_at_ms":6400000},
-            {"owner":"host-a:team:lane", "request_id":"f", "lifecycle_state":"succeeded", "finished_at_ms":6399000}
+            {"owner":"host-a:team:lane", "request_id":"f", "lifecycle_state":"timed_out", "finished_at_ms":6399000}
         ]});
         let summary = builds(&requests.to_string(), "host-a:team:lane", &policy, 10000).unwrap();
         assert_eq!(
@@ -629,11 +605,11 @@ mod host_tests {
             match argv {
                 ["hostname", "-s"] => Ok("host-local".into()),
                 ["herdr", "machine", "list", "--json"] => Ok("[]".into()),
-                ["herdr", "agent", "list", "--json"] => Ok(serde_json::json!({"result":{"agents": (1..=4).map(|i| serde_json::json!({"agent":"codex","agent_status":"idle","pane_id":format!("p{i}"),"tab_id":format!("t{i}"),"workspace_id":"w","cwd":"/work/repo"})).collect::<Vec<_>>()}}).to_string()),
-                ["herdr", "tab", "list", "--json"] => Ok(serde_json::json!({"result":{"tabs": (1..=4).map(|i| serde_json::json!({"label":format!("lane-{i}"),"tab_id":format!("t{i}"),"workspace_id":"w"})).collect::<Vec<_>>()}}).to_string()),
-                ["herdr", "workspace", "list", "--json"] => Ok(r#"{"result":{"workspaces":[{"workspace_id":"w","label":"team"}]}}"#.into()),
+                ["herdr", "agent", "list"] => Ok(serde_json::json!({"result":{"agents": (1..=4).map(|i| serde_json::json!({"agent":"codex","agent_status":"idle","pane_id":format!("p{i}"),"tab_id":format!("t{i}"),"workspace_id":"w","cwd":"/work/repo"})).collect::<Vec<_>>()}}).to_string()),
+                ["herdr", "tab", "list"] => Ok(serde_json::json!({"result":{"tabs": (1..=4).map(|i| serde_json::json!({"label":format!("lane-{i}"),"tab_id":format!("t{i}"),"workspace_id":"w"})).collect::<Vec<_>>()}}).to_string()),
+                ["herdr", "workspace", "list"] => Ok(r#"{"result":{"workspaces":[{"workspace_id":"w","label":"team"}]}}"#.into()),
                 ["herdr", "agent", "read", _, "--lines", "30"] => Ok(include_str!("../../../tests/fixtures/fleet-activity/prompt.txt").into()),
-                ["ix-build", "status"] => Ok(r#"{"interim_mode":true,"requests":[]}"#.into()),
+                ["ix-build", "status"] => Ok(r#"{"requests":[]}"#.into()),
                 ["git", "-C", _, "branch", "--show-current"] => Ok("ticket-a".into()),
                 ["git", "-C", _, "log", "-1", "--format=%ct"] => Ok("1".into()),
                 ["git", "-C", _, "rev-list", "--count", "origin/main..HEAD"] => Ok("0".into()),
@@ -651,6 +627,13 @@ mod host_tests {
         let config = FleetConfig {
             hosts: vec!["host-a".into(), "host-b".into()],
             lanes: vec!["host-b:team:lane".into()],
+            capacity_limits: BTreeMap::from([(
+                "host-a".into(),
+                super::super::super::config::HostCapacityLimits {
+                    build_slots: Some(2),
+                    ..Default::default()
+                },
+            )]),
             ledger_path: Some(dir.path().join("ledger.sqlite3")),
             activity: Policy {
                 hosts: BTreeMap::from([
@@ -672,7 +655,7 @@ mod host_tests {
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
-        let inputs = collect_with(&reader, &config, &report, &Ok(BTreeMap::new()));
+        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
         assert_eq!(inputs.len(), 5);
         assert!(
             inputs["host-b:team:lane"]

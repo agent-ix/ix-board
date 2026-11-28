@@ -33,6 +33,8 @@ pub struct Policy {
     pub hosts: BTreeMap<String, String>,
     /// Explicit lane to ix-build owner mapping; absent means full lane address.
     pub owners: BTreeMap<String, String>,
+    /// Lane-exclusive native Linear author IDs. Shared accounts cannot establish attribution.
+    pub linear_users: BTreeMap<String, String>,
     /// Single configured relay recipient for verification failures.
     pub recipient: Option<String>,
 }
@@ -46,6 +48,7 @@ impl Default for Policy {
             unreported_branch_secs: 3600,
             hosts: BTreeMap::new(),
             owners: BTreeMap::new(),
+            linear_users: BTreeMap::new(),
             recipient: None,
         }
     }
@@ -64,6 +67,16 @@ impl Policy {
                 .owners
                 .keys()
                 .all(|lane| crate::relay_address::is_valid(lane))
+            && self
+                .linear_users
+                .iter()
+                .all(|(lane, user)| crate::relay_address::is_valid(lane) && !user.trim().is_empty())
+            && self
+                .linear_users
+                .values()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                == self.linear_users.len()
             && self
                 .recipient
                 .as_deref()
@@ -132,8 +145,6 @@ pub struct Builds {
     pub finished_recent: u32,
     /// Finished requests in the extended window.
     pub finished_extended: u32,
-    /// Source says interim mode.
-    pub interim_mode: bool,
 }
 
 /// Git/PR observations for the pane's actual worktree branch.
@@ -166,6 +177,13 @@ pub struct Input {
     pub last_report: Observation<Option<u64>>,
     /// Host/registry warnings that must remain visible.
     pub flags: Vec<String>,
+}
+impl Input {
+    /// Whether every required source is readable, including PR and merge lookups.
+    pub fn complete(&self) -> bool {
+        self.pane.value.is_some() && self.builds.value.is_some() && self.last_report.value.is_some()
+            && self.branch.value.as_ref().is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some())
+    }
 }
 
 /// Evidence verdict, independent of the legacy hook class.
@@ -220,10 +238,7 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         b.ahead > 0 && b.last_commit <= now && now - b.last_commit <= policy.recent_build_secs
     });
     let running = builds.is_some_and(|b| b.running > 0);
-    let complete = pane.is_some()
-        && builds.is_some()
-        && input.last_report.value.is_some()
-        && branch.is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some());
+    let complete = input.complete();
     let long_wait = pane
         .and_then(|p| p.wait_secs)
         .is_some_and(|s| s > policy.long_wait_secs);
@@ -248,11 +263,18 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
             b.finished_extended,
             policy.extended_build_secs
         ));
-        if b.interim_mode {
-            phrases.push("interim_mode".into());
-        }
     }
     if let Some(branch) = branch {
+        phrases.push(format!(
+            "branch={} ahead={} last commit={}",
+            branch.name, branch.ahead, branch.last_commit
+        ));
+        if let Some(has_pr) = branch.has_pr.value {
+            phrases.push(format!("PR present={has_pr}"));
+        }
+        if let Some(merge) = branch.last_merge.value {
+            phrases.push(format!("last merge={merge:?}"));
+        }
         for (name, reason) in [
             ("GitHub PR", &branch.has_pr.unknown),
             ("merge", &branch.last_merge.unknown),
@@ -261,6 +283,9 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
                 phrases.push(format!("{name} unknown: {reason}"));
             }
         }
+    }
+    if let Some(report) = input.last_report.value {
+        phrases.push(format!("last Linear comment={report:?}"));
     }
     if long_wait {
         phrases.push("background agent waited beyond long-wait policy".into());
@@ -299,7 +324,7 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         || old_working
         || dead_claim
         || long_wait
-        || (stale && !running)
+        || stale
         || builds.is_some_and(|b| b.queued > 0 && b.running == 0)
     {
         Verdict::Suspect
@@ -312,7 +337,9 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
     {
         phrases.push("Working timer with changed pane output".into());
         Verdict::Working
-    } else if pane.is_some_and(|p| p.prompt && !p.waiting && p.working_secs.is_none()) && complete {
+    } else if pane.is_some_and(|p| p.prompt && !p.waiting && p.working_secs.is_none())
+        && builds.is_some_and(|b| b.running == 0 && b.queued == 0)
+    {
         phrases.push("current prompt; no owned running or queued request".into());
         Verdict::Idle
     } else {

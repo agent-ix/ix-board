@@ -33,7 +33,8 @@ struct Args {
     force: bool,
 }
 
-const TEMPLATES: [(&str, &str); 4] = [
+const TEMPLATES: [(&str, &str); 5] = [
+    ("self-test", include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-self-test.plist.in")),
     (
         "retro",
         include_str!("../../deploy/launchd/com.agentix.ix-board-cadence-retro.plist.in"),
@@ -52,7 +53,7 @@ const TEMPLATES: [(&str, &str); 4] = [
     ),
 ];
 
-#[implements("FR-049-AC-12")]
+#[implements("FR-034-AC-30", "FR-049-AC-12")]
 fn main() -> io::Result<()> {
     let args = Args::parse();
     let home = std::env::var_os("HOME")
@@ -202,7 +203,7 @@ mod tests {
                 "DEV",
             )
             .unwrap();
-            assert_eq!(output.len(), 4);
+            assert_eq!(output.len(), 5);
             for (name, text) in &output {
                 assert!(text.contains("/opt/ix-board"));
                 assert!(text.contains(&format!("{escaped_home}/Library/Logs")));

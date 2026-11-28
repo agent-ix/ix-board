@@ -1394,7 +1394,7 @@ fn count_roadmap_from_cache(
     }
 }
 
-#[implements("FR-039-AC-14")]
+#[implements("FR-034-AC-29", "FR-039-AC-14")]
 fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
     use ix_board::fleet::live;
     let settings = ix_board::settings_value()?;
