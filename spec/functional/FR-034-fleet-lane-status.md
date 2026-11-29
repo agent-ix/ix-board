@@ -198,3 +198,9 @@ be hardcoded. Missing recipients SHALL be an explicit incomplete self-test resul
 Ignored producer fields SHALL appear only in structured build diagnostics, counted by record type and deduplicated field shape (array indices do not multiply counts), never in lane reasons or human activity phrases.
 
 Activity source failures SHALL create fleet.activity defects only when they prevent the emitted verdict. Unconfigured optional sources, confirmed not_a_repo directories, unknown/finished children, partial discovery and ignored producer fields SHALL remain structured row diagnostics, never defect reasons or human activity phrases. Positive owned work SHALL remain sufficient when an unrelated source fails. Current execution requires readable pane/build/worker evidence; optional GitHub and Linear reads SHALL NOT block it.
+
+The local worker probe SHALL return named `collection_timeout` partial coverage
+before its parent's hard timeout. Partial worker coverage SHALL never prove IDLE.
+All completed pane observations SHALL persist before optional branch lookups can
+consume the remaining host deadline. Remote probe commands and the wire format
+remain unchanged by the local soft-budget option.
