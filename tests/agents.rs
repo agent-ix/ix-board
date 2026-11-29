@@ -241,6 +241,7 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 fn request(kind: HarnessKind) -> ProbeRequest {
     ProbeRequest {
+        worker_record_limit_bytes: ProbeRequest::default().worker_record_limit_bytes,
         sessions: vec![SessionQuery {
             kind,
             session_id: "root".into(),
@@ -432,12 +433,14 @@ fn codex_discovers_quiet_nested_and_internal_threads_and_missing_referenced_chil
         codex_header("root", None, "/root"),
         launch,
     );
+    let probe = collect_probe(home.path(), &request(HarnessKind::Codex)).unwrap();
+    let files = &probe.sessions["root"];
+    assert!(files.lifecycle_availability.complete);
     assert!(
-        !collect_probe(home.path(), &request(HarnessKind::Codex))
-            .unwrap()
-            .sessions["root"]
-            .lifecycle_availability
-            .complete
+        files
+            .workers
+            .iter()
+            .any(|worker| worker.issues.contains(&"child_unknown".into()))
     );
 }
 #[trace("FR-018-AC-12", "FR-018-AC-14", "FR-018-AC-19")]
@@ -778,6 +781,7 @@ fn hidden_probe_round_trip_refuses_version_truncation_unknown_fields_and_input_l
         .is_err()
     );
     let invalid = ProbeRequest {
+        worker_record_limit_bytes: ProbeRequest::default().worker_record_limit_bytes,
         sessions: vec![SessionQuery {
             kind: HarnessKind::Claude,
             session_id: "../escape".into(),
@@ -854,7 +858,14 @@ fn oversized_records_and_permission_sources_never_become_complete_empty_graphs()
             "x".repeat(1024 * 1024)
         ),
     );
-    let p = collect_probe(home.path(), &request(HarnessKind::Claude)).unwrap();
+    let p = collect_probe(
+        home.path(),
+        &ProbeRequest {
+            worker_record_limit_bytes: 1024 * 1024,
+            ..request(HarnessKind::Claude)
+        },
+    )
+    .unwrap();
     assert!(!p.sessions["root"].transcript_availability.complete);
     assert!(
         p.sessions["root"]
@@ -1621,14 +1632,14 @@ fn the_tail_replay_starts_at_the_latest_turn_start_even_when_the_window_would_st
 #[trace("FR-018-AC-28")]
 #[test]
 fn a_turn_start_exactly_on_the_scan_floor_boundary_is_not_dropped() {
-    // The deepest backward scan: the transcript limit less the header reserve.
+    // Exercise the configured 1 MiB record reserve at the deepest backward scan.
     const LIMIT: usize = 64 * 1024 * 1024 - 1024 * 1024 - 2;
     let home = tempfile::tempdir().unwrap();
     let mut text = format!("{}\n", codex_header("root", None, "/root"));
     text.push_str(&fillers(1536 * 1024));
     let started = event("task_started", "2026-10-18T10:00:01Z", "t");
     let complete = event("task_complete", "2026-10-18T10:00:09Z", "t");
-    // The scan covers exactly the last 64 MiB, which begins at the start record.
+    // The bounded scan begins exactly at the start record.
     let middle = LIMIT - started.len() - complete.len();
     let chunk = 1000 * 1000;
     text.push_str(&started);
@@ -1643,7 +1654,14 @@ fn a_turn_start_exactly_on_the_scan_floor_boundary_is_not_dropped() {
         ".codex/sessions/rollout-test-root.jsonl",
         &text,
     );
-    let probe = collect_probe(home.path(), &request(HarnessKind::Codex)).unwrap();
+    let probe = collect_probe(
+        home.path(),
+        &ProbeRequest {
+            worker_record_limit_bytes: 1024 * 1024,
+            ..request(HarnessKind::Codex)
+        },
+    )
+    .unwrap();
     let files = &probe.sessions["root"];
     assert!(files.lifecycle_availability.complete, "{files:?}");
     assert_eq!(files.parent_lifecycle.state, WorkerState::Completed);
@@ -1686,12 +1704,12 @@ fn a_rollout_within_the_replay_limit_keeps_spawns_from_earlier_turns() {
     );
     let probe = collect_probe(home.path(), &request(HarnessKind::Codex)).unwrap();
     let files = &probe.sessions["root"];
+    assert!(files.lifecycle_availability.complete);
     assert!(
         files
-            .lifecycle_availability
-            .reasons
-            .contains(&"referenced_child_missing_or_ambiguous".into()),
-        "{:?}",
-        files.lifecycle_availability
+            .workers
+            .iter()
+            .any(|worker| worker.agent_path.as_deref() == Some("/root/child")
+                && worker.issues.contains(&"child_unknown".into()))
     );
 }

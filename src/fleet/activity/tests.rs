@@ -24,7 +24,32 @@ fn idle() -> Input {
         }),
         last_report: Observation::known(None),
         flags: Vec::new(),
+        ..Input::default()
     }
+}
+
+#[test]
+#[trace("FR-018-AC-20", "FR-034-AC-25", "FR-034-AC-28")]
+fn partial_worker_coverage_cannot_prove_idle_but_non_repo_is_readable() {
+    let mut input = idle();
+    input.branch = Observation {
+        value: None,
+        unknown: None,
+    };
+    input.git_not_a_repo = true;
+    assert!(input.readable());
+    assert_eq!(
+        decide(input.clone(), &Policy::default(), 10000).verdict,
+        Verdict::Idle
+    );
+    input.worker_partial.push("record_size_limit".into());
+    assert!(input.readable());
+    assert!(!input.complete());
+    assert!(!input.idle_proven());
+    assert_eq!(
+        decide(input, &Policy::default(), 10000).verdict,
+        Verdict::Unknown
+    );
 }
 
 #[test]

@@ -49,20 +49,43 @@ pub struct SessionQuery {
     pub session_id: String,
 }
 
+/// Default maximum transcript record size for busy worker hosts (16 MiB).
+pub const DEFAULT_WORKER_RECORD_LIMIT_BYTES: u64 = 16 * 1024 * 1024;
+/// Largest record budget; leaves room within the 64 MiB transcript read bound.
+pub const MAX_WORKER_RECORD_LIMIT_BYTES: u64 = 32 * 1024 * 1024;
+fn default_record_limit() -> u64 {
+    DEFAULT_WORKER_RECORD_LIMIT_BYTES
+}
+
 /// Everything one probe reads.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProbeRequest {
+    /// Maximum bytes in one transcript record, including its newline.
+    #[serde(default = "default_record_limit")]
+    pub worker_record_limit_bytes: u64,
     /// Sessions whose transcripts to locate.
     pub sessions: Vec<SessionQuery>,
     /// Working directories whose git ages to read.
     pub cwds: Vec<String>,
 }
 
+impl Default for ProbeRequest {
+    #[implements("FR-018-AC-20")]
+    fn default() -> Self {
+        Self {
+            sessions: Vec::new(),
+            cwds: Vec::new(),
+            worker_record_limit_bytes: default_record_limit(),
+        }
+    }
+}
 impl ProbeRequest {
     /// Refuses oversized or malformed requests before filesystem discovery.
+    #[implements("FR-018-AC-20")]
     pub fn validate(&self) -> Result<(), AgentsError> {
-        if self.sessions.len() > 128
+        if !(1..=MAX_WORKER_RECORD_LIMIT_BYTES).contains(&self.worker_record_limit_bytes)
+            || self.sessions.len() > 128
             || self.cwds.len() > 128
             || self.sessions.iter().any(|s| {
                 s.session_id.is_empty()

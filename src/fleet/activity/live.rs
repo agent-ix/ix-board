@@ -23,6 +23,21 @@ pub trait Reader {
     ) -> Result<crate::agents::Probe, String> {
         Err("worker probe unavailable".into())
     }
+    /// Resolve the Git worktree root; None is a confirmed non-repository directory.
+    #[implements("FR-034-AC-28")]
+    fn worktree(
+        &self,
+        target: Option<&str>,
+        cwd: &str,
+        timeout: Duration,
+    ) -> Result<Option<String>, String> {
+        self.read(
+            target,
+            &["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            timeout,
+        )
+        .map(|root| Some(root.trim().to_owned()))
+    }
     /// Execute argv locally (`None`) or on the configured SSH target, bounded by timeout.
     fn read(
         &self,
@@ -61,10 +76,57 @@ impl Reader for SystemReader {
         argv: &[&str],
         timeout: Duration,
     ) -> Result<String, String> {
-        let (program, args) = argv.split_first().ok_or("empty command")?;
+        self.execute(target, argv, timeout)
+            .map_err(|error| error.to_string())
+    }
+    #[implements("FR-034-AC-28")]
+    fn worktree(
+        &self,
+        target: Option<&str>,
+        cwd: &str,
+        timeout: Duration,
+    ) -> Result<Option<String>, String> {
+        match self.execute(
+            target,
+            &["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+            timeout,
+        ) {
+            Ok(root) if !root.trim().is_empty() => Ok(Some(root.trim().to_owned())),
+            Ok(_) => Err("empty Git worktree root".into()),
+            // Git shares exit 128 with other failures. Classify its C-locale
+            // diagnostic only at this boundary; other exit-128 errors stay errors.
+            Err(crate::agents::AgentsError::CommandFailed {
+                exit_code: Some(128),
+                stderr,
+                ..
+            }) if stderr
+                == "fatal: not a git repository (or any of the parent directories): .git"
+                || stderr.starts_with(
+                    "fatal: not a git repository (or any parent up to mount point ",
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error.to_string()),
+        }
+    }
+}
+impl SystemReader {
+    #[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28")]
+    fn execute(
+        &self,
+        target: Option<&str>,
+        argv: &[&str],
+        timeout: Duration,
+    ) -> Result<String, crate::agents::AgentsError> {
+        let (program, args) = argv
+            .split_first()
+            .ok_or_else(|| crate::agents::AgentsError::ProbeFormat("empty command".into()))?;
         let mut command = if let Some(target) = target {
             if target.starts_with('-') {
-                return Err("invalid SSH target".into());
+                return Err(crate::agents::AgentsError::ProbeFormat(
+                    "invalid SSH target".into(),
+                ));
             }
             let remote = argv
                 .iter()
@@ -81,7 +143,7 @@ impl Reader for SystemReader {
                 target,
             ]);
             command.arg(format!(
-                "exec env PATH=\"$PATH:$HOME/.local/bin:$HOME/.cargo/bin\" {remote}"
+                "exec env LC_ALL=C PATH=\"$PATH:$HOME/.local/bin:$HOME/.cargo/bin\" {remote}"
             ));
             command
         } else {
@@ -89,14 +151,30 @@ impl Reader for SystemReader {
             command.args(args);
             command
         };
+        command.env("LC_ALL", "C");
         crate::agents::run_with_output_limit(
             &mut command,
             None,
             timeout,
             self.command_output_limit_bytes,
         )
-        .map_err(|error| error.to_string())
     }
+}
+
+#[implements("FR-018-AC-20", "FR-034-AC-25")]
+fn worker_limit(reason: &str) -> bool {
+    matches!(
+        reason,
+        "record_size_limit"
+            | "header_size_limit"
+            | "transcript_size_limit"
+            | "collection_byte_limit"
+            | "collection_worker_state_limit"
+            | "worker_limit"
+            | "child_state_limit"
+            | "discovery_limit"
+            | "lifecycle_not_found_within_limit"
+    )
 }
 
 fn result<T>(value: Result<T, String>) -> Observation<T> {
@@ -219,10 +297,19 @@ fn timestamp(value: &str) -> Option<u64> {
 }
 
 #[implements("FR-034-AC-28")]
-fn branch(host: &HostRead<'_>, cwd: &str) -> Result<Branch, String> {
+fn branch(host: &HostRead<'_>, cwd: &str) -> Result<Option<Branch>, String> {
     if cwd.is_empty() {
         return Err("pane cwd unavailable".into());
     }
+    let Some(root) = host.reader.worktree(
+        host.target,
+        cwd,
+        host.deadline.saturating_duration_since(Instant::now()),
+    )?
+    else {
+        return Ok(None);
+    };
+    let cwd = root.as_str();
     let name = host
         .read(&["git", "-C", cwd, "branch", "--show-current"])?
         .trim()
@@ -287,13 +374,13 @@ fn branch(host: &HostRead<'_>, cwd: &str) -> Result<Branch, String> {
             Observation::unknown(error),
         ),
     };
-    Ok(Branch {
+    Ok(Some(Branch {
         name,
         last_commit,
         ahead,
         has_pr,
         last_merge,
-    })
+    }))
 }
 
 #[implements("FR-034-AC-28")]
@@ -523,6 +610,7 @@ fn collect_with(
             }
             Ok((agents, tabs, workspaces)) => {
                 let request = crate::agents::ProbeRequest {
+                    worker_record_limit_bytes: policy.worker_record_limit_bytes,
                     sessions: agents
                         .iter()
                         .take(128)
@@ -568,20 +656,52 @@ fn collect_with(
                                 agent
                                     .session_id()
                                     .and_then(|session| probe.sessions.get(session))
-                                    .map(|session| Observation {
-                                        value: Some(session.workers.clone()),
-                                        unknown: (!session.lifecycle_availability.complete).then(
-                                            || {
-                                                format!(
-                                                    "worker discovery incomplete: {:?}",
-                                                    session.lifecycle_availability.reasons
-                                                )
-                                            },
-                                        ),
+                                    .map(|session| {
+                                        let failures: Vec<_> = session
+                                            .lifecycle_availability
+                                            .reasons
+                                            .iter()
+                                            .filter(|reason| !worker_limit(reason))
+                                            .cloned()
+                                            .collect();
+                                        Observation {
+                                            value: Some(session.workers.clone()),
+                                            unknown: (!session.lifecycle_availability.complete
+                                                && (session
+                                                    .lifecycle_availability
+                                                    .reasons
+                                                    .is_empty()
+                                                    || !failures.is_empty()))
+                                            .then(|| {
+                                                format!("worker discovery incomplete: {failures:?}")
+                                            }),
+                                        }
                                     })
                                     .ok_or_else(|| "lane session workers unavailable".to_owned())
                             })
                             .unwrap_or_else(Observation::unknown),
+                        worker_partial: probe
+                            .as_ref()
+                            .ok()
+                            .and_then(|probe| {
+                                agent.session_id().and_then(|id| probe.sessions.get(id))
+                            })
+                            .map(|session| {
+                                session
+                                    .lifecycle_availability
+                                    .reasons
+                                    .iter()
+                                    .chain(
+                                        session
+                                            .workers
+                                            .iter()
+                                            .flat_map(|worker| worker.issues.iter()),
+                                    )
+                                    .filter(|reason| worker_limit(reason))
+                                    .cloned()
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
                         builds: result(
                             status
                                 .as_ref()
@@ -602,12 +722,23 @@ fn collect_with(
                                     })
                                 }),
                         ),
-                        branch: result(branch(&read, &agent.cwd)),
+
                         last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
                             Observation::unknown("no lane-exclusive Linear author configured")
                         }),
                         ..Input::default()
                     };
+                    match branch(&read, &agent.cwd) {
+                        Ok(Some(branch)) => input.branch = Observation::known(branch),
+                        Ok(None) => {
+                            input.git_not_a_repo = true;
+                            input.branch = Observation {
+                                value: None,
+                                unknown: None,
+                            };
+                        }
+                        Err(error) => input.branch = Observation::unknown(error),
+                    }
                     if !discovered.insert(lane.clone()) {
                         input.pane =
                             Observation::unknown("multiple live panes share lane identity");
@@ -709,7 +840,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
         if let Some(detail) = row.evidence.last() {
             activity.phrases.push(detail.item.clone());
         }
-        if !activity.sources.complete() || !activity.sources.flags.is_empty() {
+        if !activity.sources.readable() || !activity.sources.flags.is_empty() {
             problems.push(format!("{}: {}", row.lane, activity.phrases.join("; ")));
         }
         row.activity = Some(activity);
@@ -1012,6 +1143,7 @@ mod host_tests {
                 ["herdr", "workspace", "list"] => Ok(r#"{"result":{"workspaces":[{"workspace_id":"w","label":"team"}]}}"#.into()),
                 ["herdr", "agent", "read", _, "--lines", "30"] => Ok(include_str!("../../../tests/fixtures/fleet-activity/prompt.txt").into()),
                 ["ix-build", "status"] => Ok(r#"{"requests":[]}"#.into()),
+                ["git", "-C", _, "rev-parse", "--show-toplevel"] => Ok("/work/repo".into()),
                 ["git", "-C", _, "branch", "--show-current"] => Ok("ticket-a".into()),
                 ["git", "-C", _, "log", "-1", "--format=%ct"] => Ok("1".into()),
                 ["git", "-C", _, "rev-list", "--count", "origin/main..HEAD"] => Ok("0".into()),
@@ -1168,5 +1300,350 @@ mod compatibility_regression {
         assert_eq!(report.running, 1);
         assert_eq!(report.queued, 0);
         assert_eq!(report.unknown_fields, 7);
+    }
+}
+
+#[cfg(test)]
+mod worker_regression {
+    use super::*;
+    use crate::agents::{
+        HarnessKind, PaneProcess, Probe, ProbeRequest, ProbeResponse, SessionQuery,
+    };
+    use ix_trace_rs::trace;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    struct Fixture {
+        home: std::path::PathBuf,
+        cwd: String,
+        status: String,
+        seen_limits: Mutex<Vec<u64>>,
+    }
+    impl Reader for Fixture {
+        fn probe(
+            &self,
+            _: Option<&str>,
+            request: &ProbeRequest,
+            _: Duration,
+        ) -> Result<Probe, String> {
+            self.seen_limits
+                .lock()
+                .unwrap()
+                .push(request.worker_record_limit_bytes);
+            let mut probe =
+                crate::agents::collect_probe(&self.home, request).map_err(|e| e.to_string())?;
+            probe.processes.insert(
+                "p1".into(),
+                (0..200)
+                    .map(|_| PaneProcess {
+                        comm: "rustc".into(),
+                        args: String::new(),
+                    })
+                    .collect(),
+            );
+            let text = serde_json::to_string(&ProbeResponse {
+                protocol_version: crate::agents::PROBE_VERSION,
+                probe,
+            })
+            .unwrap();
+            crate::agents::parse_probe(&text).map_err(|e| e.to_string())
+        }
+        fn worktree(
+            &self,
+            target: Option<&str>,
+            cwd: &str,
+            timeout: Duration,
+        ) -> Result<Option<String>, String> {
+            assert_eq!(cwd, self.cwd);
+            system().worktree(target, cwd, timeout)
+        }
+        fn read(
+            &self,
+            _: Option<&str>,
+            argv: &[&str],
+            timeout: Duration,
+        ) -> Result<String, String> {
+            match argv {
+                ["hostname", "-s"] => Ok("host-a".into()),
+                ["herdr", "machine", "list", "--json"] => Ok("[]".into()),
+                ["herdr", "agent", "list"] => Ok(serde_json::json!({"result":{"agents":[{"agent":"codex","agent_session":{"value":"s1"},"agent_status":"idle","pane_id":"p1","tab_id":"t1","workspace_id":"w","cwd": self.cwd}]}}).to_string()),
+                ["herdr", "tab", "list"] => Ok(r#"{"result":{"tabs":[{"label":"lane","tab_id":"t1","workspace_id":"w"}]}}"#.into()),
+                ["herdr", "workspace", "list"] => Ok(r#"{"result":{"workspaces":[{"workspace_id":"w","label":"team"}]}}"#.into()),
+                ["herdr", "agent", "read", ..] => Ok(include_str!("../../../tests/fixtures/fleet-activity/prompt.txt").into()),
+                ["ix-build", "status"] => Ok(self.status.clone()),
+                ["git", ..] => system().read(None, argv, timeout),
+                ["gh", "pr", "list", ..] => Ok("[]".into()),
+                _ => Err(format!("unexpected command: {argv:?}")),
+            }
+        }
+    }
+    fn system() -> SystemReader {
+        SystemReader {
+            command_output_limit_bytes: FleetConfig::default().command_output_limit_bytes,
+        }
+    }
+    fn report() -> FleetReport {
+        FleetReport {
+            schema_version: 2,
+            complete: true,
+            run_ms: 1_800_000_000_000,
+            rows: vec![LaneRow {
+                lane: "host-a:team:lane".into(),
+                host: "host-a".into(),
+                class: ClassKind::Working,
+                activity: None,
+                reason: None,
+                state_age_secs: None,
+                last_event_ms: None,
+                evidence: Vec::new(),
+                compile_seconds: None,
+                focus: None,
+                thresholds_defaulted: false,
+                schema_version: 2,
+            }],
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        }
+    }
+    fn write_child(home: &Path, id: &str, path: &str) {
+        let header = serde_json::json!({"type":"session_meta","timestamp":"2026-10-18T10:00:00Z","payload":{"id":id,"parent_thread_id":"s1","agent_path":path,"source":{"subagent":{"thread_spawn":{"parent_thread_id":"s1","depth":1}}}}});
+        std::fs::write(home.join(format!(".codex/sessions/{id}.jsonl")), format!("{header}\n{{\"type\":\"event_msg\",\"timestamp\":\"2026-10-18T10:00:01Z\",\"payload\":{{\"type\":\"task_started\",\"turn_id\":\"t\"}}}}\n")).unwrap();
+    }
+    #[test]
+    #[trace("FR-018-AC-20", "FR-034-AC-25", "FR-034-AC-28", "FR-034-AC-29")]
+    fn busy_host_preserves_workers_partial_limits_and_child_unknown_without_source_defects() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".codex/sessions")).unwrap();
+        let root = home.path().join(".codex/sessions/root.jsonl");
+        let mut transcript =
+            include_str!("../../../tests/fixtures/fleet-activity/worker-references.jsonl")
+                .to_owned();
+        // A hand-authored tool output record exceeds the former 1 MiB record budget.
+        transcript.push_str(&format!("{}\n", serde_json::json!({"type":"response_item","payload":{"type":"message","content":"x".repeat(2 * 1024 * 1024)}})));
+        std::fs::write(&root, transcript).unwrap();
+        write_child(home.path(), "healthy", "/root/healthy");
+        write_child(home.path(), "candidate-a", "/root/ambiguous");
+        write_child(home.path(), "candidate-b", "/root/ambiguous");
+        let requests = (0..600).map(|i| serde_json::json!({"owner":"host-a:team:lane","request_id":format!("r{i}"),"lifecycle_state": if i == 0 {"running"} else {"queued"},"running_at_ms":1000})).collect::<Vec<_>>();
+        let reader = Fixture {
+            home: home.path().to_owned(),
+            cwd: home.path().to_str().unwrap().into(),
+            status: serde_json::json!({"requests":requests}).to_string(),
+            seen_limits: Mutex::new(Vec::new()),
+        };
+        let mut config = FleetConfig {
+            hosts: vec!["host-a".into()],
+            ledger_path: Some(home.path().join("ledger.sqlite3")),
+            ..Default::default()
+        };
+        let comments = BTreeMap::from([("host-a:team:lane".into(), Observation::known(None))]);
+        let inputs = collect_with(&reader, &config, &report(), &comments);
+        let input = &inputs["host-a:team:lane"];
+        assert_eq!(
+            input.builds.value.as_ref().map(|b| (b.running, b.queued)),
+            Some((1, 599))
+        );
+        assert!(input.workers.unknown.is_none(), "{:?}", input.workers);
+        assert!(input.worker_partial.is_empty());
+        assert!(input.git_not_a_repo);
+        let workers = input.workers.value.as_ref().unwrap();
+        assert_eq!(workers.len(), 4, "{workers:?}");
+        assert_eq!(
+            workers
+                .iter()
+                .filter(|w| w.issues.contains(&"child_unknown".into()))
+                .count(),
+            3
+        );
+        assert_eq!(
+            workers.iter().find(|w| w.id.0 == "healthy").unwrap().state,
+            crate::agents::WorkerState::Running
+        );
+        assert!(
+            workers
+                .iter()
+                .filter(|w| w.issues.contains(&"child_unknown".into()))
+                .all(|w| w.state == crate::agents::WorkerState::Unknown)
+        );
+        let mut accepted = report();
+        enrich(&mut accepted, &config, inputs);
+        assert!(accepted.defects.is_empty(), "{:?}", accepted.defects);
+        assert!(
+            accepted.rows[0]
+                .activity
+                .as_ref()
+                .unwrap()
+                .phrases
+                .iter()
+                .any(|p| p == "git: not_a_repo")
+        );
+        assert!(
+            accepted.rows[0]
+                .activity
+                .as_ref()
+                .unwrap()
+                .phrases
+                .iter()
+                .any(|p| p.starts_with("child_unknown:"))
+        );
+        config.activity.worker_record_limit_bytes = 1024 * 1024;
+        let inputs = collect_with(&reader, &config, &report(), &comments);
+        let input = &inputs["host-a:team:lane"];
+        assert!(input.workers.unknown.is_none());
+        assert_eq!(input.worker_partial, vec!["record_size_limit"]);
+        assert!(!input.idle_proven());
+        assert!(!input.complete());
+        let mut partial = report();
+        enrich(&mut partial, &config, inputs);
+        assert!(partial.defects.is_empty(), "{:?}", partial.defects);
+        assert!(
+            partial.rows[0]
+                .activity
+                .as_ref()
+                .unwrap()
+                .phrases
+                .iter()
+                .any(|p| p.contains("workers partial") && p.contains("record_size_limit"))
+        );
+        assert_eq!(
+            *reader.seen_limits.lock().unwrap(),
+            vec![16 * 1024 * 1024, 1024 * 1024]
+        );
+        // A limited child transcript is partial too; healthy siblings remain usable.
+        std::fs::write(
+            &root,
+            include_str!("../../../tests/fixtures/fleet-activity/worker-references.jsonl"),
+        )
+        .unwrap();
+        use std::io::Write;
+        let mut child = std::fs::OpenOptions::new()
+            .append(true)
+            .open(home.path().join(".codex/sessions/healthy.jsonl"))
+            .unwrap();
+        writeln!(child, "{}", serde_json::json!({"type":"response_item","payload":{"type":"message","content":"x".repeat(2 * 1024 * 1024)}})).unwrap();
+        drop(child);
+        let inputs = collect_with(&reader, &config, &report(), &comments);
+        let input = &inputs["host-a:team:lane"];
+        assert!(input.workers.unknown.is_none());
+        assert_eq!(input.worker_partial, vec!["record_size_limit"]);
+        assert!(
+            input
+                .workers
+                .value
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|worker| worker.id.0 == "healthy"
+                    && worker.issues.contains(&"record_size_limit".into()))
+        );
+        let mut child_partial = report();
+        enrich(&mut child_partial, &config, inputs);
+        assert!(
+            child_partial.defects.is_empty(),
+            "{:?}",
+            child_partial.defects
+        );
+        // Exercise the protocol fixture's process count as well as its worker fields.
+        let probe = reader
+            .probe(
+                None,
+                &ProbeRequest {
+                    sessions: vec![SessionQuery {
+                        kind: HarnessKind::Codex,
+                        session_id: "s1".into(),
+                    }],
+                    ..Default::default()
+                },
+                Duration::from_secs(5),
+            )
+            .unwrap();
+        assert_eq!(probe.processes["p1"].len(), 200);
+    }
+
+    #[test]
+    #[trace("FR-034-AC-28")]
+    fn git_resolves_nested_worktree_cwd_and_keeps_real_errors_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let system = system();
+        let host = HostRead {
+            reader: &system,
+            target: None,
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        assert!(
+            branch(&host, dir.path().to_str().unwrap())
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            system
+                .worktree(
+                    None,
+                    dir.path().join("missing").to_str().unwrap(),
+                    Duration::from_secs(5)
+                )
+                .is_err()
+        );
+        let broken = tempfile::tempdir().unwrap();
+        let missing_gitdir = broken.path().join("missing-gitdir");
+        std::fs::write(
+            broken.path().join(".git"),
+            format!("gitdir: {}\n", missing_gitdir.display()),
+        )
+        .unwrap();
+        assert!(
+            system
+                .worktree(
+                    None,
+                    broken.path().to_str().unwrap(),
+                    Duration::from_secs(5)
+                )
+                .is_err()
+        );
+        let git = |args: &[&str]| {
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        git(&["init", "-b", "ticket-fixture"]);
+        git(&[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "fixture",
+        ]);
+        git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&["remote", "add", "origin", "https://example.invalid/repo"]);
+        let nested = dir.path().join("nested/deeper");
+        std::fs::create_dir_all(&nested).unwrap();
+        let reader = Fixture {
+            home: dir.path().to_owned(),
+            cwd: nested.to_str().unwrap().into(),
+            status: String::new(),
+            seen_limits: Mutex::new(Vec::new()),
+        };
+        let host = HostRead {
+            reader: &reader,
+            target: None,
+            deadline: Instant::now() + Duration::from_secs(10),
+        };
+        let branch = branch(&host, &reader.cwd).unwrap().unwrap();
+        assert_eq!(branch.name, "ticket-fixture");
+        assert_eq!(branch.ahead, 0);
+        assert_eq!(branch.has_pr.value, Some(false));
     }
 }
