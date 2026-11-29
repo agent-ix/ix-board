@@ -70,6 +70,9 @@ pub struct StabilityReport {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostStability {
+    /// Producer members ignored by the monitoring projection.
+    #[serde(default)]
+    pub unknown_fields: usize,
     /// Unknown producer codes counted by their original spelling.
     #[serde(default)]
     pub unknown_code: BTreeMap<String, u64>,
@@ -320,6 +323,7 @@ use ix_build::wire::{
 };
 
 struct DecodedStatus {
+    unknown_fields: usize,
     unknown_code: BTreeMap<String, u64>,
     unknown_code_requests: BTreeSet<String>,
     status: StatusInput,
@@ -342,7 +346,9 @@ pub(crate) fn take_unknown_code(value: &mut serde_json::Value) -> Option<String>
 
 #[implements("FR-051-AC-5")]
 fn decode_status(text: &str) -> Option<DecodedStatus> {
-    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let prepared = crate::build_input::prepare_status(text).ok()?;
+    let unknown_fields = prepared.ignored_fields.len();
+    let mut value = prepared.value;
     let object = value.as_object_mut()?;
     let mut unknown_code = BTreeMap::new();
     let mut unknown_code_requests = BTreeSet::new();
@@ -405,6 +411,7 @@ fn decode_status(text: &str) -> Option<DecodedStatus> {
     // Leave unused additive metric vocabularies outside this projection's validation.
     object.remove("metrics");
     Some(DecodedStatus {
+        unknown_fields,
         unknown_code,
         unknown_code_requests,
         status: serde_json::from_value(value).ok()?,
@@ -458,8 +465,10 @@ fn observed_ms(status: &StatusInput) -> u64 {
 
 impl HostStability {
     /// Represents a failed, stale, incompatible or incomplete source explicitly.
+    #[implements("FR-051-AC-5")]
     pub fn unavailable(reason: &str) -> Self {
         Self {
+            unknown_fields: 0,
             unknown_code: BTreeMap::new(),
             invalid_requests: 0,
             invalid_events: 0,
@@ -490,19 +499,24 @@ fn from_status_at(
     let Some(decoded) = decode_status(text) else {
         return HostStability::unavailable("invalid_status");
     };
+    let unavailable = |reason| {
+        let mut report = HostStability::unavailable(reason);
+        report.unknown_fields = decoded.unknown_fields;
+        report
+    };
     let mut status = decoded.status;
     if !status.schema_version.is_some_and(|version| version > 0)
         || status.host.to_lowercase() != expected_host
     {
-        return HostStability::unavailable("incompatible_status_or_host");
+        return unavailable("incompatible_status_or_host");
     }
     if observed_ms(&status) > freshness_ms.saturating_add(5_000)
         || freshness_ms.saturating_sub(observed_ms(&status)) > 120_000
     {
-        return HostStability::unavailable("stale_status");
+        return unavailable("stale_status");
     }
     if status.pruned_events.unwrap_or(0) > 0 {
-        return HostStability::unavailable("pruned_history");
+        return unavailable("pruned_history");
     }
     // Retained requests are authoritative. Duplicate identities would inflate every metric.
     let mut ids = BTreeMap::new();
@@ -536,6 +550,7 @@ fn from_status_at(
         }
     }
     HostStability {
+        unknown_fields: decoded.unknown_fields,
         unknown_code: decoded.unknown_code,
         invalid_requests,
         invalid_events: decoded.invalid_events,
@@ -1188,6 +1203,12 @@ pub fn live(now_ms: u64) -> StabilityReport {
 pub fn render_text(report: &StabilityReport) -> String {
     let mut lines = Vec::new();
     for (host, row) in &report.hosts {
+        if row.unknown_fields > 0 {
+            lines.push(format!(
+                "stability {host} unknown_fields: {}",
+                row.unknown_fields
+            ));
+        }
         if !row.unknown_code.is_empty() {
             lines.push(format!(
                 "stability {host} unknown_code={:?}",
@@ -1468,7 +1489,7 @@ mod tests {
         let bad = from_status("secret credential command", "host-a", NOW);
         assert_eq!(
             serde_json::to_string(&bad).unwrap(),
-            r#"{"unknown_code":{},"invalid_requests":0,"invalid_events":0,"unknown_class_requests":0,"reason":"invalid_status","last_1h":null,"last_24h":null}"#
+            r#"{"unknown_fields":0,"unknown_code":{},"invalid_requests":0,"invalid_events":0,"unknown_class_requests":0,"reason":"invalid_status","last_1h":null,"last_24h":null}"#
         );
         let empty = from_status(&source.to_string(), "host-a", NOW)
             .last_1h

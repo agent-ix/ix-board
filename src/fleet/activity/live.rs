@@ -105,9 +105,11 @@ struct AttributedRequest {
     request: RequestProjection,
 }
 
+/// Parses one owner's build evidence from a producer status document.
 #[implements("FR-034-AC-25")]
-fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
+    let prepared = crate::build_input::prepare_status(text).map_err(|e| e.to_string())?;
+    let value = prepared.value;
     let rows = value
         .get("requests")
         .and_then(serde_json::Value::as_array)
@@ -117,7 +119,10 @@ fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, S
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(lane))
         .map_or(lane, |(_, owner)| owner.as_str());
-    let mut out = Builds::default();
+    let mut out = Builds {
+        unknown_fields: prepared.ignored_fields.len(),
+        ..Builds::default()
+    };
     let mut identities = BTreeSet::new();
     for row in rows {
         let mut value = row.clone();
@@ -1004,5 +1009,21 @@ mod build_code_regression {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod compatibility_regression {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-25")]
+    fn future_records_and_numeric_spellings_preserve_owner_activity() {
+        let text = r#"{"future":{"x":true},"queue_hold":{"id":1,"age":"5"},"requests":[{"owner":"lane","request_id":12,"class":"point","lifecycle_state":"running","position":"2","running_at_ms":"1000","lease_record":{"future":true}}]}"#;
+        let report = builds(text, "lane", &Policy::default(), 2).unwrap();
+        assert_eq!(report.running, 1);
+        assert_eq!(report.queued, 0);
+        assert_eq!(report.unknown_fields, 7);
     }
 }

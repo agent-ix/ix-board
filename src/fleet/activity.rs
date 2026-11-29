@@ -11,7 +11,7 @@ pub use self_test::{SelfTest, compare};
 mod tests;
 
 use ix_trace_rs::implements;
-pub use live::{collect, enrich};
+pub use live::{builds as parse_builds, collect, enrich};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -137,6 +137,9 @@ pub struct Pane {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builds {
+    /// Producer fields ignored by the monitoring projection.
+    #[serde(default)]
+    pub unknown_fields: usize,
     /// Unknown producer codes counted by original spelling for this owner.
     #[serde(default)]
     pub unknown_code: BTreeMap<String, u64>,
@@ -262,8 +265,8 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         || "owner_builds=unreadable".into(),
         |builds| {
             format!(
-                "owner_builds running={} queued={} admission_reasons={:?} unknown_code={:?}",
-                builds.running, builds.queued, builds.admission_reasons, builds.unknown_code
+                "owner_builds running={} queued={} admission_reasons={:?} unknown_code={:?} unknown_fields: {}",
+                builds.running, builds.queued, builds.admission_reasons, builds.unknown_code, builds.unknown_fields
             )
         },
     );
@@ -402,6 +405,9 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         }
     }
     if let Some(b) = builds {
+        if b.unknown_fields > 0 {
+            phrases.push(format!("ix-build unknown_fields: {}", b.unknown_fields));
+        }
         if !b.unknown_code.is_empty() {
             phrases.push(format!("ix-build unknown_code={:?}", b.unknown_code));
         }
