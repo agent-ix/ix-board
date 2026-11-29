@@ -992,3 +992,29 @@ fn working_footer_outranks_blocks_even_with_queued_input_and_unchanged_tail() {
         }
     }
 }
+
+#[test]
+#[trace("FR-034-AC-24", "FR-034-AC-31")]
+fn quoted_fenced_and_prompt_working_text_does_not_clear_blocks() {
+    for tail in [
+        "> Working (9h 07m)",
+        "› Explain Working (9h 07m)",
+        "```text\n• Working (9h 07m • esc to interrupt)\n",
+        "~~~text\n• Working (9h 07m • esc to interrupt)\n",
+    ] {
+        let pane = store::parse(tail);
+        assert_eq!(pane.working_secs, None, "{tail}");
+        for stale in [None, Some(true)] {
+            let mut input = idle();
+            input.pane = Observation::known(Pane {
+                stale,
+                ..pane.clone()
+            });
+            let mut row = report(idle()).rows.remove(0);
+            row.class = crate::fleet::ClassKind::Blocked;
+            row.reason = Some("question".into());
+            reconcile(&mut row, &input, &Policy::default(), 10_000);
+            assert_eq!(row.class, crate::fleet::ClassKind::Blocked, "{tail}");
+        }
+    }
+}

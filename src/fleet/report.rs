@@ -229,6 +229,8 @@ pub struct UnresolvedOrder {
 /// What one read of the relay receipt history found.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReceiptRead {
+    /// Named coverage limits from the retained order index.
+    pub unread_coverage_limits: Vec<String>,
     /// Retained orders with no recipient activity recorded after delivery.
     pub unread_orders: Vec<relay_core::receipts::OrderState>,
     /// Orders with a recorded `AckExpired` receipt, per lane address.
@@ -878,6 +880,15 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
         }
     };
     let orders = &read.orders;
+    for limitation in &read.unread_coverage_limits {
+        ctx.defect(
+            DefectKind::PartialHistory,
+            "relay.receipts",
+            None,
+            None,
+            limitation.clone(),
+        );
+    }
     for order in &read.unread_orders {
         let age_ms = relay.now_ms.saturating_sub(order.enqueued_at_ms).max(0);
         if age_ms >= i64::try_from(cfg.unread_order_age.as_millis()).unwrap_or(i64::MAX) {

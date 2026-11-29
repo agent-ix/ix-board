@@ -164,10 +164,27 @@ pub(super) fn parse(tail: &str) -> Pane {
             && *line != "Warning: reconnecting background stream"
     });
     let current_lower = current.unwrap_or("").to_lowercase();
-    let working_secs = current.and_then(|line| {
-        line.split_once("Working (")
-            .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
-    });
+    let mut fenced = false;
+    let mut current_fenced = false;
+    for line in tail.lines() {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        if Some(line) == current {
+            current_fenced = fenced;
+        }
+    }
+    let working_secs = current
+        .filter(|line| {
+            !current_fenced
+                && line.starts_with("• Working (")
+                && line.ends_with("esc to interrupt)")
+        })
+        .and_then(|line| {
+            line.split_once("Working (")
+                .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
+        });
     let waiting = current_lower.starts_with("waiting on")
         || current_lower.starts_with("waiting for")
         || current_lower.starts_with("wait_agent");

@@ -663,11 +663,7 @@ fn read_receipts(relay: &mut Relay, registrations: &[RegInfo]) -> Result<Receipt
         let page = relay
             .orders(&request)
             .map_err(|e| SourceError(format!("relay unread orders: {e}")))?;
-        read.unread_orders
-            .extend(page.orders.into_iter().filter(|order| {
-                order.acted_at_ms.is_none()
-                    && !matches!(order.state.as_str(), "dead_lettered" | "removed")
-            }));
+        append_unread_orders(&mut read, &page);
         match page.next_cursor {
             Some(next) => cursor = Some(next),
             None => return Ok(read),
@@ -675,6 +671,33 @@ fn read_receipts(relay: &mut Relay, registrations: &[RegInfo]) -> Result<Receipt
     }
     read.truncated = true;
     Ok(read)
+}
+
+#[implements("FR-034-AC-32")]
+fn append_unread_orders(read: &mut ReceiptRead, page: &relay_core::receipts::OrderPage) {
+    if !page.complete {
+        let reason = page.incomplete_reason.as_deref().unwrap_or("incomplete");
+        let limit = format!("unread order coverage: {reason}");
+        if !read.unread_coverage_limits.contains(&limit) {
+            read.unread_coverage_limits.push(limit);
+        }
+    }
+    read.skipped = read
+        .skipped
+        .saturating_add(u64::try_from(page.skipped).unwrap_or(u64::MAX));
+    read.unread_orders.extend(
+        page.orders
+            .iter()
+            .filter(|order| {
+                order.acted_at_ms.is_none()
+                    && !matches!(order.state.as_str(), "acted" | "evicted")
+                    && !matches!(
+                        order.receipt_state.as_deref(),
+                        Some("dead_lettered" | "removed")
+                    )
+            })
+            .cloned(),
+    );
 }
 
 /// Maps the relay's read-only expired-order list (`Relay::expired_orders`) to the report's
@@ -751,4 +774,79 @@ pub fn caller_lane(relay: &mut Relay, machine: &relay_core::MachineName) -> Opti
                     .is_some_and(|s| s.to_string() == session)
         })
         .and_then(|r| r.verified_place().map(|p| p.address(&r.machine)))
+}
+
+#[cfg(test)]
+mod unread_order_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use relay_core::receipts::{OrderPage, OrderState, OrderWindow};
+
+    #[test]
+    #[trace("FR-034-AC-32")]
+    fn unread_order_pages_preserve_coverage_and_skip_terminal_receipt_states() {
+        let order = |id: &str, receipt_state: Option<&str>| OrderState {
+            receipt_state: receipt_state.map(str::to_owned),
+            order_id: id.into(),
+            sender: "host-a:team:sender".into(),
+            recipient: "host-a:team:lane".into(),
+            receipt_target: "fixture-queue".into(),
+            expect_ticket: None,
+            ack_ms: 10_000,
+            deadline_at: 20_000,
+            enqueued_at_ms: 10_000,
+            delivered_at_ms: None,
+            acted_at_ms: None,
+            state: "open".into(),
+            expired: false,
+        };
+        for reason in [
+            "coverage_unconfirmed",
+            "unindexed_open_orders",
+            "unreadable_order_records",
+        ] {
+            let page = OrderPage {
+                orders: vec![
+                    order("dead", Some("dead_lettered")),
+                    order("removed", Some("removed")),
+                    order("queued", Some("queued")),
+                ],
+                truncated: false,
+                next_cursor: None,
+                window: OrderWindow {
+                    since: 0,
+                    until: 100_000,
+                    filter: "enqueued_at",
+                    order: "newest_first",
+                },
+                limit: 500,
+                oldest_available_at: Some(10_000),
+                complete: false,
+                incomplete_reason: Some(reason.into()),
+                skipped: 2,
+            };
+            let mut read = ReceiptRead::default();
+            append_unread_orders(&mut read, &page);
+            assert_eq!(
+                read.unread_orders
+                    .iter()
+                    .map(|order| order.order_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["queued"]
+            );
+            assert_eq!(read.skipped, 2);
+            assert_eq!(
+                read.unread_coverage_limits,
+                [format!("unread order coverage: {reason}")]
+            );
+            let empty = OrderPage {
+                orders: vec![],
+                ..page
+            };
+            let mut read = ReceiptRead::default();
+            append_unread_orders(&mut read, &empty);
+            assert!(read.unread_orders.is_empty());
+            assert_eq!(read.unread_coverage_limits.len(), 1);
+        }
+    }
 }

@@ -1517,6 +1517,7 @@ mod tests {
     fn truncated_relay_pages_require_a_matching_advancing_cursor() {
         let mut page = order_page();
         let state = relay_core::receipts::OrderState {
+            receipt_state: None,
             order_id: "order-1".to_owned(),
             sender: "test:workspace:orchestrator".to_owned(),
             recipient: "test:workspace:coder".to_owned(),

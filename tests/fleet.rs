@@ -582,11 +582,14 @@ fn the_working_window_is_the_relay_value_and_no_second_constant_exists() {
         include_str!("../src/fleet/live.rs"),
     ]
     .concat();
-    // Capacity ramp-up has its own independent duration; this inspection concerns
+    // Capacity ramp-up and unread-order age have independent durations; this concerns
     // relay-owned classification thresholds only.
     let sources = sources
         .lines()
-        .filter(|line| !line.trim_start().starts_with("capacity_rampup:"))
+        .filter(|line| {
+            !line.trim_start().starts_with("capacity_rampup:")
+                && !line.trim_start().starts_with("unread_order_age:")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     for constant in [
@@ -1728,6 +1731,7 @@ fn unread_orders_are_reported_at_the_configured_age_without_claiming_they_were_r
     let mut world = World::one_host(&["h:w:1"], vec![], &[]);
     world.cfg.unread_order_age = Duration::from_secs(60);
     world.read_extra.unread_orders.push(OrderState {
+        receipt_state: Some("queued".into()),
         order_id: "fixture-order".into(),
         sender: "h:w:sender".into(),
         recipient: "h:w:1".into(),
