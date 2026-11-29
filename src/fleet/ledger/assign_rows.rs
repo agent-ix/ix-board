@@ -934,10 +934,10 @@ fn write_action_sends(
         } else {
             continue;
         };
-        let action_id: Option<i64> = connection
+        let action: Option<(i64, i64)> = connection
             .query_row(
-                "SELECT a.id FROM action a WHERE a.target_addr=?1 AND a.emitted_at <= ?2
-                   AND a.resolved_at IS NULL AND a.emitted_at >= ?7
+                "SELECT a.id,a.emitted_at FROM action a WHERE a.target_addr=?1 AND a.emitted_at <= ?2
+                   AND a.resolved_at IS NULL
                    AND (?4=?5 OR ?4=?6)
                    AND NOT EXISTS (SELECT 1 FROM action_send s WHERE s.action_id = a.id)
                    AND NOT EXISTS (SELECT 1 FROM action_send s WHERE s.receipt_id = ?3)
@@ -948,15 +948,19 @@ fn write_action_sends(
                     receipt.original_id,
                     sender_addr,
                     settings.orchestrator,
-                    settings.minder,
-                    accepted_before
+                    settings.minder
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some(action_id) = action_id else {
+        let Some((action_id, emitted_at)) = action else {
             continue;
         };
+        // Preserve the existing matching order. An older action across an
+        // acknowledged gap makes this send ambiguous; never assign it to a later action.
+        if emitted_at < accepted_before {
+            continue;
+        }
         recorded += connection.execute(
             "INSERT INTO action_send(action_id,sent_at,sender_addr,recipient_addr,receipt_id,sender_role)
              VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(action_id,receipt_id) DO NOTHING",
@@ -1821,6 +1825,38 @@ mod tests {
             delivered_at_ms: None,
         };
 
+        connection
+            .execute("UPDATE action SET resolved_at=NULL WHERE id=1", [])
+            .unwrap();
+        let registry = RegistryView {
+            now_ms: 4,
+            lanes: Vec::new(),
+            registrations: vec![(
+                AgentName::try_from("session/706c616e6e6572/706c616e6e6572".to_owned()).unwrap(),
+                "planner:one".to_owned(),
+            )],
+        };
+        assert_eq!(
+            write_action_sends(
+                &connection,
+                &settings,
+                &registry,
+                std::slice::from_ref(&receipt),
+                2
+            )
+            .unwrap(),
+            0
+        );
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM action_send", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            count, 0,
+            "a pre-cutoff competing action must not redirect its send to the newer action"
+        );
+        connection
+            .execute("UPDATE action SET resolved_at=2 WHERE id=1", [])
+            .unwrap();
         assert_eq!(
             write_action_sends(
                 &connection,
