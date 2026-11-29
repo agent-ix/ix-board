@@ -197,6 +197,7 @@ struct AttributedRequest {
 #[implements("FR-034-AC-25")]
 pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
     let prepared = crate::build_input::prepare_status(text).map_err(|e| e.to_string())?;
+    let diagnostics = prepared.ignored_counts();
     let value = prepared.value;
     let rows = value
         .get("requests")
@@ -208,7 +209,9 @@ pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Build
         .find(|(key, _)| key.eq_ignore_ascii_case(lane))
         .map_or(lane, |(_, owner)| owner.as_str());
     let mut out = Builds {
-        unknown_fields: prepared.ignored_fields.len(),
+        diagnostics: super::BuildDiagnostics {
+            unknown_fields: diagnostics,
+        },
         ..Builds::default()
     };
     let mut identities = BTreeSet::new();
@@ -1299,7 +1302,49 @@ mod compatibility_regression {
         let report = builds(text, "lane", &Policy::default(), 2).unwrap();
         assert_eq!(report.running, 1);
         assert_eq!(report.queued, 0);
-        assert_eq!(report.unknown_fields, 7);
+        assert_eq!(report.diagnostics.unknown_fields.values().sum::<usize>(), 7);
+    }
+    #[test]
+    #[trace("FR-034-AC-25", "FR-034-AC-29")]
+    fn ignored_fields_are_deduplicated_by_record_type_and_stay_out_of_human_reasons() {
+        let row = serde_json::json!({"owner":"lane", "request_id":"one", "class":"point", "lifecycle_state":"running", "running_at_ms":1000, "future":{"extra":true}});
+        let mut rows = Vec::new();
+        for index in 0..100 {
+            let mut row = row.clone();
+            row["request_id"] = serde_json::json!(index.to_string());
+            rows.push(row);
+        }
+        let text = serde_json::json!({"future":true, "requests":rows, "events":[{"future":true},{"future":true}]}).to_string();
+        let builds = builds(&text, "lane", &Policy::default(), 2).unwrap();
+        assert_eq!(builds.running, 100);
+        assert_eq!(
+            builds.diagnostics.unknown_fields,
+            BTreeMap::from([
+                ("status".into(), 1),
+                ("request".into(), 2),
+                ("event".into(), 1)
+            ])
+        );
+        assert_eq!(builds.diagnostics.unknown_fields.values().sum::<usize>(), 4);
+        let activity = decide(
+            Input {
+                builds: Observation::known(builds),
+                ..Input::default()
+            },
+            &Policy::default(),
+            2,
+        );
+        assert!(
+            activity
+                .phrases
+                .iter()
+                .all(|phrase| !phrase.contains("unknown_fields"))
+        );
+        let json = serde_json::to_value(activity).unwrap();
+        assert_eq!(
+            json["sources"]["builds"]["value"]["diagnostics"]["unknown_fields"]["request"],
+            2
+        );
     }
 }
 

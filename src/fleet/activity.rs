@@ -143,13 +143,22 @@ pub struct Pane {
     pub unchanged_secs: Option<u64>,
 }
 
+/// Compatibility diagnostics for the producer monitoring projection.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildDiagnostics {
+    /// Distinct ignored field shapes counted per record type, without array indices.
+    #[serde(default)]
+    pub unknown_fields: BTreeMap<String, usize>,
+}
+
 /// Build requests attributed by complete owner identity.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builds {
-    /// Producer fields ignored by the monitoring projection.
+    /// Compatibility diagnostics, separate from human lane reasons.
     #[serde(default)]
-    pub unknown_fields: usize,
+    pub diagnostics: BuildDiagnostics,
     /// Unknown producer codes counted by original spelling for this owner.
     #[serde(default)]
     pub unknown_code: BTreeMap<String, u64>,
@@ -270,7 +279,7 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
             })
         })
     });
-    let clears_limit =
+    let clears_block =
         live_build || workers || progress || changed_execution || changed_wait || newer_hook;
     let update = if builds.is_some_and(|builds| builds.queued > 0 && builds.running == 0) {
         Some((ClassKind::Waiting, "build_admission_wait"))
@@ -299,8 +308,7 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         None
     };
     if let Some((class, reason)) = update
-        && (row.class != ClassKind::Blocked
-            || (row.reason.as_deref() == Some("usage_limit") && clears_limit))
+        && (row.class != ClassKind::Blocked || clears_block)
         && row.class != ClassKind::StaleOrder
     {
         row.class = class;
@@ -318,8 +326,8 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         || "owner_builds=unreadable".into(),
         |builds| {
             format!(
-                "owner_builds running={} queued={} admission_reasons={:?} unknown_code={:?} unknown_fields: {}",
-                builds.running, builds.queued, builds.admission_reasons, builds.unknown_code, builds.unknown_fields
+                "owner_builds running={} queued={} admission_reasons={:?}",
+                builds.running, builds.queued, builds.admission_reasons
             )
         },
     );
@@ -480,9 +488,6 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         }
     }
     if let Some(b) = builds {
-        if b.unknown_fields > 0 {
-            phrases.push(format!("ix-build unknown_fields: {}", b.unknown_fields));
-        }
         if !b.unknown_code.is_empty() {
             phrases.push(format!("ix-build unknown_code={:?}", b.unknown_code));
         }

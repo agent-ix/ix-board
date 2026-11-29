@@ -530,7 +530,7 @@ mod tests {
     #[test]
     #[trace("FR-051-AC-5")]
     fn build_status_falls_back_only_when_the_new_binary_is_absent_on_local_and_ssh_hosts() {
-        for host in [SystemHost::local(), SystemHost::remote("luna", "luna")] {
+        for host in [SystemHost::local(), SystemHost::remote("host-a", "host-a")] {
             let remote = host.machine.is_some();
             let mut calls = Vec::new();
             let result = host.build_status_with(|command, _| {
