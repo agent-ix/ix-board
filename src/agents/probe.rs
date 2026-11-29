@@ -220,6 +220,7 @@ impl Probe {
 }
 
 /// Runs the hidden command's bounded stdin/stdout protocol without Linear access.
+#[implements("FR-018-AC-20")]
 pub fn serve_probe(input: impl Read, home: &std::path::Path) -> Result<String, AgentsError> {
     serve_probe_with_budget(input, home, Duration::from_secs(55))
 }
@@ -228,6 +229,7 @@ pub fn serve_probe(input: impl Read, home: &std::path::Path) -> Result<String, A
 ///
 /// # Errors
 /// Refuses zero or over-55-second budgets, malformed requests and unreadable input.
+#[implements("FR-018-AC-20", "FR-034-AC-25")]
 pub fn serve_probe_with_budget(
     input: impl Read,
     home: &std::path::Path,
@@ -501,6 +503,7 @@ impl Host for SystemHost {
         )
     }
 
+    #[implements("FR-018-AC-20", "FR-034-AC-25")]
     fn probe(&self, request: &ProbeRequest) -> Result<Probe, AgentsError> {
         request.validate()?;
         let input = serde_json::to_string(&ProbeEnvelope {

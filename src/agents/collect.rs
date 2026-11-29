@@ -485,6 +485,7 @@ pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, Agent
     collect_probe_for(home, request, Duration::from_secs(55))
 }
 
+#[implements("FR-018-AC-20", "FR-034-AC-25")]
 pub(crate) fn collect_probe_for(
     home: &Path,
     request: &ProbeRequest,
@@ -923,6 +924,7 @@ fn merge_parent_facts(files: &mut SessionFiles, life: &Lifecycle) {
         }
     }
 }
+#[implements("FR-018-AC-20", "FR-034-AC-25")]
 fn collect_codex(
     headers: &BTreeMap<PathBuf, Lifecycle>,
     root: &str,
