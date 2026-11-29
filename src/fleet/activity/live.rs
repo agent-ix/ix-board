@@ -33,7 +33,10 @@ pub trait Reader {
 }
 
 /// System command reader; no shell is used locally. Remote arguments are individually quoted.
-pub struct SystemReader;
+pub struct SystemReader {
+    /// Per-stream command output retention budget.
+    pub command_output_limit_bytes: usize,
+}
 impl Reader for SystemReader {
     #[implements("FR-034-AC-25")]
     fn probe(
@@ -85,7 +88,13 @@ impl Reader for SystemReader {
             command.args(args);
             command
         };
-        crate::agents::run_command(&mut command, None, timeout).map_err(|error| error.to_string())
+        crate::agents::run_with_output_limit(
+            &mut command,
+            None,
+            timeout,
+            self.command_output_limit_bytes,
+        )
+        .map_err(|error| error.to_string())
     }
 }
 
@@ -345,7 +354,10 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
             .rows
             .retain(|row| row.host.eq_ignore_ascii_case(&host));
         std::thread::spawn(move || {
-            let inputs = collect_with(&SystemReader, &config, &report, &BTreeMap::new());
+            let reader = SystemReader {
+                command_output_limit_bytes: config.command_output_limit_bytes,
+            };
+            let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
             let _ = tx.send((host, inputs));
         });
     }
@@ -787,6 +799,136 @@ mod host_tests {
     use std::sync::Mutex;
 
     struct Fixture(Mutex<Vec<String>>);
+
+    struct StatusFile {
+        path: std::path::PathBuf,
+        limit: usize,
+        topology: Fixture,
+    }
+
+    impl Reader for StatusFile {
+        fn read(
+            &self,
+            target: Option<&str>,
+            argv: &[&str],
+            timeout: Duration,
+        ) -> Result<String, String> {
+            if argv == ["ix-build", "status"] {
+                assert_eq!(target, Some("ssh-a"));
+                // Replay the remote payload through the real bounded command reader.
+                return SystemReader {
+                    command_output_limit_bytes: self.limit,
+                }
+                .read(None, &["cat", self.path.to_str().unwrap()], timeout);
+            }
+            self.topology.read(target, argv, timeout)
+        }
+
+        fn probe(
+            &self,
+            target: Option<&str>,
+            request: &crate::agents::ProbeRequest,
+            timeout: Duration,
+        ) -> Result<crate::agents::Probe, String> {
+            self.topology.probe(target, request, timeout)
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-29", "FR-018-AC-20")]
+    fn six_hundred_requests_parse_without_build_defects_and_overflow_stays_named() {
+        let state = tempfile::tempdir().unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let requests = (0..600)
+            .map(|i| {
+                serde_json::json!({
+                    "owner": "host-a:team:lane-1",
+                    "request_id": format!("request-{i}"),
+                    "lifecycle_state": match i { 0 => "running", 1 => "queued", _ => "succeeded" },
+                    "running_at_ms": 9000000,
+                    "finished_at_ms": if i < 2 { None } else { Some(9000000) },
+                    "message": "x".repeat(32 * 1024),
+                })
+            })
+            .collect::<Vec<_>>();
+        let text = serde_json::json!({"requests": requests}).to_string();
+        assert!(
+            text.len() > crate::agents::MAX_PROTOCOL_BYTES,
+            "fixture must regress the former shared 16 MiB limit"
+        );
+        std::fs::write(file.path(), &text).unwrap();
+        let config = FleetConfig {
+            hosts: vec!["host-a".into()],
+            host_timeout: Duration::from_secs(60),
+            ledger_path: Some(state.path().join("ledger.sqlite3")),
+            activity: Policy {
+                hosts: BTreeMap::from([("host-a".into(), "ssh-a".into())]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = FleetReport {
+            schema_version: 2,
+            complete: true,
+            run_ms: 10000000,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        let reader = StatusFile {
+            path: file.path().to_owned(),
+            limit: config.command_output_limit_bytes,
+            topology: Fixture(Mutex::new(Vec::new())),
+        };
+        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        let source = &inputs["host-a:team:lane-1"].builds;
+        assert_eq!(source.unknown, None);
+        let builds = source.value.as_ref().unwrap();
+        assert_eq!(
+            (builds.running, builds.queued, builds.finished_recent),
+            (1, 1, 598)
+        );
+        let mut accepted = report.clone();
+        enrich(&mut accepted, &config, inputs);
+        assert!(
+            !accepted
+                .defects
+                .iter()
+                .any(|d| d.reason.contains("ix-build")),
+            "{:?}",
+            accepted.defects
+        );
+
+        let reader = StatusFile {
+            limit: text.len() - 1,
+            ..reader
+        };
+        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        assert!(inputs["host-a:team:lane-1"].builds.value.is_none());
+        let mut exceeded = report;
+        enrich(&mut exceeded, &config, inputs);
+        let defect = exceeded
+            .defects
+            .iter()
+            .find(|d| d.reason.contains("output_limit_exceeded"))
+            .unwrap();
+        assert_eq!(defect.kind, crate::fleet::DefectKind::UnreadableSource);
+        assert!(
+            defect
+                .reason
+                .contains(&format!("limit_bytes={}", text.len() - 1))
+        );
+        assert!(
+            defect
+                .reason
+                .contains(&format!("byte_count={}", text.len()))
+        );
+        assert!(!defect.reason.contains("unrecognized probe record"));
+        assert!(!exceeded.complete);
+    }
+
     #[test]
     #[trace("FR-034-AC-9", "FR-034-AC-27")]
     fn budget_exhausted_before_attempt_leaves_host_liveness_unknown() {

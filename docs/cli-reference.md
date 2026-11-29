@@ -630,6 +630,20 @@ Emits one row per registered lane with one class: `WORKING`, `WAITING`, `IDLE`, 
 
 Exit status: 0 when no source defect exists. Any defect (`missing_lane`, `missing_host`, `no_events`, `stale_source`, `clock_skew`, `unreadable_source`, `stale_host_registry`, `relay_activity_absent`, `lane_registry_absent`, `host_lane_list_absent` (registry source unavailable), `host_hook_events_absent`, `series_absent`, `series_naming_unverified`, `ledger_unwritable`) sets `complete` to false and exits 1 (ix-cli-kit partial). When no row could be produced it exits 4 (internal error). A refused `[fleet]` configuration exits 3. `STALE-ORDER` reads the relay's expired un-acted orders (`Relay::expired_orders`, ix-relay FR-067, FR-071), per lane address; the relay applies the order deadline and says whether a `Delivered` receipt came before expiry, so an order without one is `timed_out`. A list that cannot be read is an `unreadable_source` defect on `relay.receipts`, as is an expired order whose recipient has no registered lane address (one defect per recipient, listing the order ids), a `truncated` list (qualifying orders may be missing), rows the relay `skipped` because it could not decode them, and an expiry index the relay has not started. An expiry index the relay has not started (no `indexed_since_ms`) is the same kind of defect.
 
+`[fleet].command_output_limit_bytes` sets the maximum retained bytes per stdout
+or stderr stream for fleet activity commands, including remote build status.
+The default is 67108864 (64 MiB); overrides must be positive whole numbers.
+An oversized stream produces an `unreadable_source` defect whose reason names
+`output_limit_exceeded`, `stream`, `limit_bytes`, and the observed `byte_count`.
+Excess bytes are drained without retention. Partial JSON is never parsed.
+This bounds each command buffer; retained producer history still contributes
+to the transfer size.
+
+```toml
+[fleet]
+command_output_limit_bytes = 67108864
+```
+
 ### Fleet status JSON
 
 The top-level keys are `schema_version`, `complete`, `run_ms`, `rows`, `hosts`

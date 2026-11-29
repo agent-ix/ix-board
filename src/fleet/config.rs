@@ -21,7 +21,8 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, ten minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 600;
-const KNOWN: [&str; 25] = [
+const KNOWN: [&str; 26] = [
+    "command_output_limit_bytes",
     "activity",
     "team_keys",
     "focus_window_secs",
@@ -94,6 +95,8 @@ pub struct FleetConfig {
     pub push_interval: Duration,
     /// Longest one host may take to read.
     pub host_timeout: Duration,
+    /// Maximum retained bytes per command output stream (default 64 MiB).
+    pub command_output_limit_bytes: usize,
     /// Ledger file; unset means the user state directory.
     pub ledger_path: Option<std::path::PathBuf>,
     /// Rows older than this are pruned from the ledger.
@@ -141,6 +144,7 @@ impl Default for FleetConfig {
             max_clock_skew: Duration::from_secs(30),
             push_interval: Duration::from_secs(30),
             host_timeout: Duration::from_secs(20),
+            command_output_limit_bytes: 64 * 1024 * 1024,
             ledger_path: None,
             ledger_retention: Duration::from_secs(30 * 86_400),
             ledger_lock_wait: Duration::from_secs(10),
@@ -247,6 +251,17 @@ impl FleetConfig {
             secs(table, "max_clock_skew_secs", &mut config.max_clock_skew)?;
             secs(table, "push_interval_secs", &mut config.push_interval)?;
             secs(table, "host_timeout_secs", &mut config.host_timeout)?;
+            if let Some(value) = table.get("command_output_limit_bytes") {
+                config.command_output_limit_bytes = value
+                    .as_integer()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| {
+                        FleetError::Config(
+                            "command_output_limit_bytes must be a positive whole number".to_owned(),
+                        )
+                    })?;
+            }
             secs(table, "capacity_rampup_secs", &mut config.capacity_rampup)?;
             secs(
                 table,
@@ -411,6 +426,30 @@ impl FleetConfig {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-29")]
+    fn command_output_budget_defaults_overrides_and_refuses_invalid_values() {
+        assert_eq!(
+            FleetConfig::default().command_output_limit_bytes,
+            64 * 1024 * 1024
+        );
+        let settings: toml::Value =
+            toml::from_str("[fleet]\ncommand_output_limit_bytes = 4194304\n").unwrap();
+        assert_eq!(
+            FleetConfig::from_toml(Some(&settings), None)
+                .unwrap()
+                .command_output_limit_bytes,
+            4194304
+        );
+        for value in ["0", "-1", "1.5", "'4194304'", "true", "[]"] {
+            let settings: toml::Value =
+                toml::from_str(&format!("[fleet]\ncommand_output_limit_bytes = {value}\n",))
+                    .unwrap();
+            assert!(matches!(FleetConfig::from_toml(Some(&settings), None),
+                Err(FleetError::Config(message)) if message.contains("command_output_limit_bytes")));
+        }
+    }
 
     #[test]
     #[trace("FR-041-AC-5", "FR-041-AC-10")]
