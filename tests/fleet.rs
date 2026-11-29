@@ -501,7 +501,7 @@ fn unavailable_order_receipts_are_a_defect_not_an_empty_list() {
     assert_eq!(report.rows.len(), 1);
 }
 
-#[trace("FR-034-AC-9")]
+#[trace("FR-034-AC-9", "FR-034-AC-15")]
 #[test]
 fn quiet_stale_failed_and_old_sources_add_defects_and_keep_the_lanes() {
     let mut world = World::one_host(
@@ -534,6 +534,21 @@ fn quiet_stale_failed_and_old_sources_add_defects_and_keep_the_lanes() {
     );
     assert!(!no_events("h:w:1"), "a newest stop is quiet");
     assert!(!no_events("h:w:3"), "a lane with no event is quiet");
+    let defect = report
+        .defects
+        .iter()
+        .find(|d| d.kind == DefectKind::NoEvents && d.lane.as_deref() == Some("h:w:2"))
+        .unwrap();
+    assert!(defect.reason.contains("lane=h:w:2"));
+    assert!(defect.reason.contains(&format!(
+        "last_event_ms={}",
+        NOW - i64::try_from((NO_EVENTS + 1) * 1000).unwrap()
+    )));
+    assert!(
+        defect
+            .reason
+            .contains(&format!("hook_silence_secs={}", NO_EVENTS + 1))
+    );
     assert_eq!(class_of(&report, "old:w:1").0, ClassKind::Unknown);
     assert!(has_defect(&report, DefectKind::StaleHostRegistry));
     assert!(has_defect(&report, DefectKind::StaleSource));

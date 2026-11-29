@@ -4,6 +4,7 @@
 //! Streaming harness adapters. Only bounded lifecycle facts survive a record.
 
 use super::lifecycle::{AgentId, EvidenceSource, Lifecycle, PendingCall, WorkerRole, WorkerState};
+use ix_trace_rs::implements;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -199,11 +200,14 @@ impl Harness for Codex {
     fn evidence_source(&self) -> EvidenceSource {
         EvidenceSource::Codex
     }
+    #[implements("FR-018-AC-20", "FR-034-AC-25")]
     fn observe_record(&self, record: &Value, state: &mut Lifecycle) {
         let at = record_time(record);
         let p = &record["payload"];
         match (record["type"].as_str(), p["type"].as_str()) {
-            (Some("session_meta"), _) => header(p, state),
+            // Forked rollouts contain copied parent headers after their own
+            // header. The first header owns this file's identity and ancestry.
+            (Some("session_meta"), _) if state.identity.is_none() => header(p, state),
             (Some("event_msg"), Some("task_started" | "turn_started")) => {
                 if matches!(state.state, WorkerState::Completed | WorkerState::Stopped)
                     && state

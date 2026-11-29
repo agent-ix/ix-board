@@ -1,0 +1,30 @@
+
+• Ran ps -eo pid,etime,%cpu,comm | rg 'package-00000000|fsl-bench-probe'; jq -r '[.side, (.rounds|length)] | @tsv' /xxx/xxxxx/xxxxxxx/xxxxxxx/xxxxxxx-xxxxx-xxxx-{x,x}.xxxx
+  └ 00000000       00:37  100 package-00000000
+    A    3
+    B    3
+
+• Ran ps -eo pid,etime,%cpu,comm | rg 'package-00000000|fsl-bench-probe'; jq -r '[.side, (.rounds|length)] | @tsv' /xxx/xxxxx/xxxxxxx/xxxxxxx/xxxxxxx-xxxxx-xxxx-{x,x}.xxxx
+  └ 00000000       01:14 99.9 package-00000000
+    A    3
+    B    3
+
+• Ran ps -eo pid,etime,%cpu,comm | rg 'package-00000000|fsl-bench-probe'; jq -r '[.side, (.rounds|length)] | @tsv' /xxx/xxxxx/xxxxxxx/xxxxxxx/xxxxxxx-xxxxx-xxxx-{x,x}.xxxx
+  └ 00000000       01:50 99.9 package-00000000
+    A    3
+    B    3
+
+• Ran ps -eo pid,etime,%cpu,comm | rg 'package-00000000|fsl-bench-probe'; jq -r '[.side, (.rounds|length)] | @tsv' /xxx/xxxxx/xxxxxxx/xxxxxxx/xxxxxxx-xxxxx-xxxx-{x,x}.xxxx
+  └ 00000000       02:27 99.8 package-00000000
+    A    3
+    B    3
+
+• Waiting for background terminal (2h 49m 14s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+  └ locked-build run --owner userx@node:APP:node-codex-0 --ticket APP-1000 --class point -- cargo run --locked -j 4 -p fsl-bench --bin fsl-bench-package-report -- run-ab /xxx/…
+
+                                                                                                           ⚠ weekly limit: only 2% left · resets at 11:20 PM on 30 Nov · /status
+
+› Ask Codex to do anything
+
+  GPT-6-Luna medium · /xxx/xxxxx/xxx · Examplex APP coding worktree · Main [default]
+  ← for agents · ? for shortcuts                                                                                                                       ⚠ 4 warnings · f2 to view

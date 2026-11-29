@@ -1720,3 +1720,30 @@ fn a_rollout_within_the_replay_limit_keeps_spawns_from_earlier_turns() {
                 && worker.issues.contains(&"child_unknown".into()))
     );
 }
+
+#[trace("FR-018-AC-20", "FR-034-AC-25")]
+#[test]
+fn forked_codex_rollout_keeps_child_identity_past_copied_parent_header() {
+    let home = tempfile::tempdir().unwrap();
+    codex_file(home.path(), "root", codex_header("root", None, "/root"), "");
+    let copied = format!(
+        "{}\n{}\n{}",
+        codex_header("root", None, "/root"),
+        json!({"type":"event_msg","timestamp":"2026-10-18T10:00:01Z","payload":{"type":"task_started","turn_id":"child-turn"}}),
+        json!({"type":"event_msg","timestamp":"2026-10-18T10:00:02Z","payload":{"type":"task_complete","turn_id":"child-turn"}})
+    );
+    codex_file(
+        home.path(),
+        "child",
+        codex_header("child", Some("root"), "/root/review"),
+        &copied,
+    );
+    let probe = collect_probe(home.path(), &request(HarnessKind::Codex)).unwrap();
+    let workers = &probe.sessions["root"].workers;
+    assert_eq!(workers.len(), 1);
+    assert_eq!(workers[0].id.0, "child");
+    assert_eq!(workers[0].parent_id.as_ref().unwrap().0, "root");
+    assert_eq!(workers[0].agent_path.as_deref(), Some("/root/review"));
+    assert_eq!(workers[0].state, WorkerState::Completed);
+    assert!(workers[0].issues.is_empty(), "{:?}", workers[0]);
+}

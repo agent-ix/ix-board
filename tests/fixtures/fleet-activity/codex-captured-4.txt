@@ -1,0 +1,30 @@
+• Ran git grep -n 'struct AdmittedObservations' origin/main; git grep -n 'pub struct Observation\|struct Observation ' origin/main -- fsl-semantics/src/model; git show origin/m…
+  └                 .0
+                    .reference
+                    .cmp(&rows[next].0.reference)
+    + 212 lines (^t to expand)
+
+• I’ve traced the remaining observation costs. I’m recording the coverage split on APP-1000: the model-facts scan and repeated reads within a letters state are already cached,
+  while candidate-frame observation cloning/reconstruction remains.
+
+• Ran linear issue comment add APP-1000 --body 'Current `origin/main` (00000000) already covers part of this ticket: `StateModel::observation` uses a per-system `OnceLock` fo…
+  └ ✓ Comment added to APP-1000
+    xxxxx://xxxxxx.xxx/xxxxx-xx/xxxxx/xxx-xxxx/xxxxx-xxx-xxxxx-xxxxxxxxxxx-xxxx-xxx-xxxxxxxxx-xxx-xxx-xxxxxxxxx#xxxxxxx-xxxxxxxx
+    + Show details
+
+• On current origin/main (00000000), model facts are cached per StateModel, repeated reads of the most recently observed state reuse an Rc<Observed>, and state-graph
+  predicates are batched per expanded node.
+
+  The remaining scope is still open: field keys and ObjectClosure are rebuilt on observation, frame preconditions clone the pre observation per candidate, postconditions
+  reconstruct candidate observations, and EN-1 relation tuples rebuild pre/post observations.
+
+  I posted the findings on APP-1000 (xxxxx://xxxxxx.xxx/xxxxx-xx/xxxxx/xxx-xxxx/xxxxx-xxx-xxxxx-xxxxxxxxxxx-xxxx-xxx-xxxxxxxxx-xxx-xxx-xxxxxxxxx#xxxxxxx-xxxxxxxx). No code was
+  changed.
+
+  Worked for 3m 53s • 6:08 AM
+                                                                                                           ⚠ weekly limit: only 2% left · resets at 11:20 PM on 30 Nov · /status
+
+› Ask Codex to do anything
+
+  GPT-6-Luna medium · /xxx/xxxxx/xxx · Examplex APP worktree · Main [default]
+  ← for agents · ? for shortcuts                                                                                                                       ⚠ 3 warnings · f2 to view
