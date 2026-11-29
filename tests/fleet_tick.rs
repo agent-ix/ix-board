@@ -564,7 +564,11 @@ fn source_defects_become_fix_source_in_the_tick_they_appear_and_a_stale_host_nev
         first_ids, again_ids,
         "the id persists while the defect does"
     );
-    assert_eq!(fixes.len(), 1, "only the stale host registry is a failed source");
+    assert_eq!(
+        fixes.len(),
+        1,
+        "only the stale host registry is a failed source"
+    );
     assert!(
         fixes
             .iter()
