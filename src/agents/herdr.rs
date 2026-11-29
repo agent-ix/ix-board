@@ -130,6 +130,7 @@ struct PaneList {
 }
 
 /// Decodes the complete pane inventory, including panes without an agent.
+#[implements("FR-034-AC-17")]
 pub(crate) fn parse_panes(text: &str) -> Result<Vec<HerdrAgent>, AgentsError> {
     Ok(decode::<Envelope<PaneList>>("herdr pane list", text)?
         .result
@@ -151,6 +152,7 @@ fn decode<'a, T: Deserialize<'a>>(what: &'static str, text: &'a str) -> Result<T
 }
 
 /// Decodes `herdr agent list` output.
+#[implements("FR-034-AC-17")]
 pub fn parse_agents(text: &str) -> Result<Vec<HerdrAgent>, AgentsError> {
     let agents = decode::<Envelope<AgentList>>("herdr agent list", text)?
         .result

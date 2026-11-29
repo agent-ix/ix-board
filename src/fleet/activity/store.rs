@@ -28,6 +28,7 @@ impl Store {
         Ok(Self(db))
     }
 
+    #[implements("FR-034-AC-24", "FR-034-AC-26")]
     pub(super) fn observe_before(
         &mut self,
         lane: &str,
