@@ -152,6 +152,8 @@ pub struct RelaySnapshot {
     pub unreadable_events: usize,
     /// One reason per registration that could not become a lane address.
     pub registration_defects: Vec<String>,
+    /// Decodable historical registrations lacking verified routing evidence.
+    pub stale_registrations: Vec<String>,
     /// The activity stream is absent or empty.
     pub activity_absent: bool,
     /// The bounded relay activity read reached its event cap, so history may be incomplete.
@@ -306,6 +308,12 @@ pub enum DefectKind {
     ClockSkew,
     /// A source or probe could not be read.
     UnreadableSource,
+    /// A stored registration cannot establish a verified lane identity.
+    StaleRegistration,
+    /// An expired order names a destination absent from the verified registry.
+    DestinationGone,
+    /// Receipt history is readable but has named coverage limitations.
+    PartialHistory,
     /// A lane's host registry lease expired.
     StaleHostRegistry,
     /// The fleet ledger could not be opened or written; the rest of the report stands.
@@ -627,6 +635,7 @@ fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceE
 }
 
 /// Run-level defects for a source that is absent rather than failing.
+#[implements("FR-034-AC-17")]
 fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) {
     if relay.lane_registry_absent {
         ctx.defect(
@@ -649,6 +658,15 @@ fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) 
     for reason in &relay.registration_defects {
         ctx.defect(
             DefectKind::UnreadableSource,
+            "relay.registrations",
+            None,
+            None,
+            reason.clone(),
+        );
+    }
+    for reason in &relay.stale_registrations {
+        ctx.defect(
+            DefectKind::StaleRegistration,
             "relay.registrations",
             None,
             None,
@@ -742,7 +760,7 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
 }
 
 /// Builds the report: one row per registered lane, plus source defects.
-#[implements("FR-034-AC-9", "FR-034-AC-29")]
+#[implements("FR-034-AC-9", "FR-034-AC-29", "FR-034-AC-22")]
 pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64) -> FleetReport {
     let relay = match &sources.relay {
         Ok(relay) => relay,
@@ -897,12 +915,13 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     for (target, ids) in &unresolved {
         ctx.defect(
-            DefectKind::UnreadableSource,
+            DefectKind::DestinationGone,
             "relay.receipts",
             None,
-            None,
+            Some(*target),
             format!(
-                "AckExpired orders {} to {target} have no registered lane address",
+                "destination_gone: {} AckExpired orders {} to {target}; destination is absent from the verified registry; inspect its session lifecycle before sending new orders",
+                ids.len(),
                 ids.join(", ")
             ),
         );

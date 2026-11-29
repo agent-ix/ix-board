@@ -287,6 +287,15 @@ pub trait AssignBus {
     ///
     /// The receipts could not be read completely.
     fn receipts_since(&mut self, since_ms: i64) -> Result<Vec<ReceiptEvent>, String>;
+
+    /// Reads events and named coverage limitations without claiming partial history complete.
+    fn receipt_history(
+        &mut self,
+        since_ms: i64,
+    ) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
+        self.receipts_since(since_ms)
+            .map(|events| (events, Vec::new()))
+    }
     /// Orders for which the relay has recorded `AckExpired`, including the source deadline.
     fn expired_orders(&mut self) -> Result<relay_core::receipts::ExpiredOrders, String> {
         Ok(relay_core::receipts::ExpiredOrders::default())
@@ -380,6 +389,15 @@ impl AssignBus for Relay {
 
     #[implements("FR-039-AC-12")]
     fn receipts_since(&mut self, since_ms: i64) -> Result<Vec<ReceiptEvent>, String> {
+        let (events, gaps) = self.receipt_history(since_ms)?;
+        require_complete_receipt_history(events, gaps)
+    }
+
+    #[implements("FR-039-AC-12")]
+    fn receipt_history(
+        &mut self,
+        since_ms: i64,
+    ) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
         let now_ms = self.lane_lists().map_err(|e| e.to_string())?.now_ms;
         let (events, gaps) = super::live::collect_receipts(|after| {
             self.receipt_export(&ReceiptRequest {
@@ -392,7 +410,7 @@ impl AssignBus for Relay {
             .map_err(|e| super::SourceError(format!("relay receipts: {e}")))
         })
         .map_err(|e| e.to_string())?;
-        require_complete_receipt_history(events, gaps)
+        Ok((events, gaps))
     }
 
     #[implements("FR-039-AC-12")]

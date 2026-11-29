@@ -277,6 +277,29 @@ pub fn complete_pending(
     settings: &TickSettings,
     bus: &mut impl AssignBus,
 ) -> Result<usize, String> {
+    complete_pending_classified(config, settings, bus).map_err(|error| error.to_string())
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CompletionFailure {
+    #[error("receipt history is partial: {0}")]
+    PartialHistory(String),
+    #[error("{0}")]
+    Source(String),
+}
+
+impl From<String> for CompletionFailure {
+    fn from(reason: String) -> Self {
+        Self::Source(reason)
+    }
+}
+
+#[implements("FR-039-AC-12", "FR-035-AC-11")]
+pub(super) fn complete_pending_classified(
+    config: &FleetConfig,
+    settings: &TickSettings,
+    bus: &mut impl AssignBus,
+) -> Result<usize, CompletionFailure> {
     let registry = bus.registry()?;
     let now_ms = registry.now_ms;
     let expired_orders = bus.expired_orders()?;
@@ -317,7 +340,10 @@ pub fn complete_pending(
         .unwrap_or(now_ms);
     // Relay receipt retention is seven days; old unresolved rows become incomplete evidence.
     let receipt_floor = now_ms.saturating_sub(7 * 24 * 60 * 60 * 1_000);
-    let receipts = bus.receipts_since(since.saturating_sub(1_000).max(receipt_floor))?;
+    let (receipts, gaps) = bus.receipt_history(since.saturating_sub(1_000).max(receipt_floor))?;
+    if !gaps.is_empty() {
+        return Err(CompletionFailure::PartialHistory(gaps.join("; ")));
+    }
     let mut activity = std::collections::BTreeMap::new();
     let window_ms = i64::try_from(config.focus_window.as_millis()).unwrap_or(i64::MAX);
     let mut done = 0;
@@ -517,7 +543,7 @@ pub fn complete_pending(
         coverage_issues.push("relay expired-order index has not started".to_owned());
     }
     if !coverage_issues.is_empty() {
-        return Err(coverage_issues.join("; "));
+        return Err(coverage_issues.join("; ").into());
     }
     Ok(done)
 }
@@ -996,6 +1022,7 @@ mod tests {
         now_ms: i64,
         expired: ExpiredOrders,
         receipts: Vec<ReceiptEvent>,
+        receipt_gaps: Vec<String>,
         order_pages: Vec<OrderPage>,
         coverage_since: Option<i64>,
     }
@@ -1033,6 +1060,13 @@ mod tests {
 
         fn receipts_since(&mut self, _since_ms: i64) -> Result<Vec<ReceiptEvent>, String> {
             Ok(self.receipts.clone())
+        }
+
+        fn receipt_history(
+            &mut self,
+            _since_ms: i64,
+        ) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
+            Ok((self.receipts.clone(), self.receipt_gaps.clone()))
         }
 
         fn expired_orders(&mut self) -> Result<ExpiredOrders, String> {
@@ -1131,6 +1165,7 @@ mod tests {
                 truncated,
             },
             receipts,
+            receipt_gaps: Vec::new(),
             order_pages: Vec::new(),
             coverage_since: None,
         }
@@ -1533,6 +1568,44 @@ mod tests {
             })
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[trace("FR-039-AC-12")]
+    #[test]
+    fn readable_partial_receipt_history_is_classified_without_completing_rows() {
+        let (_directory, config, path) = test_ledger();
+        let mut bus = expired_bus(false);
+        bus.receipt_gaps = vec![
+            "recording_gap: start_ms=10, end_ms=20".to_owned(),
+            "observation_pending: pending_observations=2".to_owned(),
+        ];
+        let settings = TickSettings::default();
+        let mut report = crate::fleet::FleetReport {
+            schema_version: crate::fleet::SCHEMA_VERSION,
+            complete: true,
+            run_ms: 1_200,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        super::super::complete_assignments(&config, &settings, &mut report, &mut bus);
+        assert!(!report.complete);
+        assert_eq!(report.defects.len(), 1);
+        assert_eq!(
+            report.defects[0].kind,
+            crate::fleet::DefectKind::PartialHistory
+        );
+        assert_eq!(report.defects[0].source, "relay:order_history");
+        assert!(report.defects[0].reason.contains("pending_observations=2"));
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM order_focus_at_deadline", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(count, 0);
     }
 
     #[trace("FR-039-AC-12")]

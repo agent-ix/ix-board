@@ -1132,17 +1132,27 @@ pub fn record_status_completing(
 
 /// Completes the pending assignment rows ahead of a ledger commit. A failure is a defect of the
 /// run about to commit, never silent. `fleet status` and `fleet tick` share this step.
+#[implements("FR-039-AC-12")]
 pub fn complete_assignments(
     config: &FleetConfig,
     settings: &crate::fleet::tick::TickSettings,
     report: &mut FleetReport,
     bus: &mut impl crate::fleet::assign::AssignBus,
 ) {
-    if let Err(error) = complete_pending(config, settings, bus) {
+    if let Err(error) = assign_rows::complete_pending_classified(config, settings, bus) {
+        let partial = matches!(error, assign_rows::CompletionFailure::PartialHistory(_));
         report.add_unreadable_source(
             "relay:order_history",
             format!("assignment completion: {error}"),
         );
+        if partial {
+            for defect in &mut report.defects {
+                if defect.source == "relay:order_history" && defect.observed_ms == report.run_ms {
+                    defect.kind = crate::fleet::DefectKind::PartialHistory;
+                }
+            }
+            report.defects.sort();
+        }
     }
 }
 
