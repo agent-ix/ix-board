@@ -35,6 +35,7 @@ pub trait Reader {
 /// System command reader; no shell is used locally. Remote arguments are individually quoted.
 pub struct SystemReader;
 impl Reader for SystemReader {
+    #[implements("FR-034-AC-25")]
     fn probe(
         &self,
         target: Option<&str>,
@@ -297,7 +298,7 @@ fn reports(policy: &Policy) -> BTreeMap<String, Observation<Option<u64>>> {
 }
 
 /// Collect current observations regardless of relay registration lease age.
-#[implements("FR-034-AC-24", "FR-034-AC-27", "FR-034-AC-28")]
+#[implements("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28")]
 pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, Input> {
     if config.hosts.is_empty() && config.activity.hosts.is_empty() && report.rows.is_empty() {
         return BTreeMap::new();
@@ -373,7 +374,7 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     inputs
 }
 
-#[implements("FR-034-AC-27")]
+#[implements("FR-034-AC-25", "FR-034-AC-27")]
 fn collect_with(
     reader: &dyn Reader,
     config: &FleetConfig,
@@ -625,7 +626,7 @@ fn pane_text(text: &str) -> Result<String, String> {
 }
 
 /// Attach observations to all lanes, retaining stale registry and interim warnings.
-#[implements("FR-034-AC-27", "FR-034-AC-29")]
+#[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-29")]
 pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeMap<String, Input>) {
     let now = u64::try_from(report.run_ms / 1000).unwrap_or(0);
     let mut unregistered = BTreeSet::new();

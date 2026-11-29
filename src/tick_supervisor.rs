@@ -4,6 +4,7 @@
 //! Process boundary for the tick deadline, including blocked libraries and ledger locks.
 
 use ix_board::fleet::tick::{TICK_SCHEMA_VERSION, TickOutput, Unavailable};
+use ix_trace_rs::implements;
 use std::io::{Read, Write};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc;
@@ -19,6 +20,7 @@ fn capture(pipe: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
     rx
 }
 
+#[implements("FR-038-AC-25")]
 pub(super) fn run(timeout: Duration, json: bool) -> ExitCode {
     match supervise(timeout) {
         Ok((status, stdout, stderr))

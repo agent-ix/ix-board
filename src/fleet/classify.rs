@@ -3,6 +3,7 @@
 
 //! The FR-034 class rules, evaluated in the specified order over one lane's evidence.
 
+use ix_trace_rs::implements;
 use serde::Serialize;
 use std::time::Duration;
 
@@ -221,6 +222,7 @@ fn open_pre_tool(events: &[HookEvent]) -> Option<HookEvent> {
         .filter(|event| event.kind == HookKind::PreTool)
 }
 
+#[implements("FR-034-AC-5")]
 fn looping(events: &[HookEvent], th: &Thresholds, now_ms: i64) -> bool {
     let Some(window) = th.working_window else {
         return false;
@@ -240,6 +242,7 @@ fn looping(events: &[HookEvent], th: &Thresholds, now_ms: i64) -> bool {
 }
 
 /// Classifies one lane. The rules run in the FR-034 order and the first match wins.
+#[implements("FR-034-AC-5", "FR-034-AC-9")]
 pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classification {
     let done = |class: Class, evidence: Vec<Evidence>| Classification { class, evidence };
     let latest = input.events.last().copied();

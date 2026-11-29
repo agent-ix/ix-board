@@ -44,6 +44,7 @@ fn take<T>(
 impl TickFacts {
     /// Read each independent source concurrently, preserving completed facts at the deadline.
     /// Workers only read sources; tick ledger mutation happens afterwards on the caller.
+    #[implements("FR-038-AC-25")]
     pub fn read_bounded(
         sources: Arc<dyn TickSources + Send + Sync>,
         at_ms: i64,

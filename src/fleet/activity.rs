@@ -190,6 +190,7 @@ pub struct Input {
 
 /// Reconcile the hook class with current independently attributed lane work.
 /// Registry freshness never establishes host reachability.
+#[implements("FR-034-AC-5", "FR-034-AC-9", "FR-034-AC-25", "FR-034-AC-27")]
 pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy, now: u64) {
     use super::ClassKind;
     use crate::agents::WorkerState;
@@ -282,6 +283,7 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
 }
 impl Input {
     /// A current prompt and complete sources prove there is no unfinished owned work.
+    #[implements("FR-034-AC-25", "FR-034-AC-27")]
     fn idle_proven(&self) -> bool {
         self.pane.unknown.is_none()
             && self

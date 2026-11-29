@@ -464,6 +464,7 @@ pub fn run(file: Option<&toml::Value>, session: Option<&str>) -> Result<TickOutp
 
 /// Run a tick with a per-source budget capped at one sixth of its command deadline.
 /// The CLI process supervisor also bounds library calls and the final commit.
+#[implements("FR-038-AC-25")]
 pub fn run_with_timeout(
     file: Option<&toml::Value>,
     session: Option<&str>,

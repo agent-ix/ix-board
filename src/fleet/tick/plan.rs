@@ -238,6 +238,7 @@ impl Ctx<'_> {
         self.lane_cond(ActionKind::EscalateBlock, row, reason, detail(json!({})));
     }
 
+    #[implements("FR-038-AC-10", "FR-038-AC-25")]
     fn undetermined(&mut self) {
         let report = self.input.report;
         let unreachable: BTreeSet<String> = report
