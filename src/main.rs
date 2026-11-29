@@ -78,7 +78,11 @@ enum Command {
     },
     /// Internal read-only lifecycle probe protocol.
     #[command(name = "__agent-probe", hide = true)]
-    AgentProbe,
+    AgentProbe {
+        /// Soft collection budget below the parent process deadline.
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=55_000))]
+        budget_ms: Option<u64>,
+    },
     /// Manage the Linear API key in the operating system credential store.
     Auth {
         #[command(subcommand)]
@@ -819,12 +823,16 @@ fn main() -> std::process::ExitCode {
         command => cli.command = command,
     }
     let diagnostics = Diagnostics::resolved(cli.diagnostics_format, cli.color);
-    if matches!(&cli.command, Command::AgentProbe) {
+    if let Command::AgentProbe { budget_ms } = &cli.command {
         let result = std::env::var_os("HOME")
             .ok_or_else(|| "home_unavailable".to_owned())
             .and_then(|home| {
-                ix_board::agents::serve_probe(std::io::stdin().lock(), &PathBuf::from(home))
-                    .map_err(|e| e.to_string())
+                ix_board::agents::serve_probe_with_budget(
+                    std::io::stdin().lock(),
+                    &PathBuf::from(home),
+                    std::time::Duration::from_millis(budget_ms.unwrap_or(55_000)),
+                )
+                .map_err(|e| e.to_string())
             });
         return match result {
             Ok(text) => {
@@ -3553,7 +3561,7 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),
         Command::Auth { .. } => unreachable!("auth commands are handled before Linear dispatch"),
-        Command::AgentProbe => unreachable!("probe is handled before normal dispatch"),
+        Command::AgentProbe { .. } => unreachable!("probe is handled before normal dispatch"),
         Command::Agents { .. } => unreachable!("agents is handled before Linear dispatch"),
         Command::Hygiene { .. } | Command::Host { .. } | Command::Build { .. } => {
             unreachable!("build-host commands are handled before Linear dispatch")

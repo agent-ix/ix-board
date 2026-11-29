@@ -482,6 +482,14 @@ fn read_transcript(
 /// Collects one bounded request against an explicit home, without changing files.
 #[implements("FR-018-AC-30", "FR-018-AC-20")]
 pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, AgentsError> {
+    collect_probe_for(home, request, Duration::from_secs(55))
+}
+
+pub(crate) fn collect_probe_for(
+    home: &Path,
+    request: &ProbeRequest,
+    timeout: Duration,
+) -> Result<Probe, AgentsError> {
     request.validate()?;
     let start = epoch_now();
     let mut probe = Probe {
@@ -492,7 +500,7 @@ pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, Agent
     let mut budget = Budget {
         record_limit: request.worker_record_limit_bytes,
         remaining: MAX_READ_BYTES,
-        deadline: Instant::now() + Duration::from_secs(55),
+        deadline: Instant::now() + timeout,
     };
     let mut claude_scan = Availability::available();
     let mut codex_scan = Availability::available();
@@ -518,6 +526,10 @@ pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, Agent
     let mut retained_workers = 0usize;
     if let Some(adapter) = adapter_for("codex") {
         for path in codex {
+            if let Err(reason) = budget.check() {
+                codex_scan.missing(reason);
+                break;
+            }
             match read_header(&path, adapter, &mut budget) {
                 Ok(header) => {
                     headers.insert(path, header);
@@ -531,6 +543,12 @@ pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, Agent
     }
     for query in &request.sessions {
         let mut files = SessionFiles::default();
+        if let Err(reason) = budget.check() {
+            files.lifecycle_availability.missing(reason);
+            files.transcript_availability.missing(reason);
+            probe.sessions.insert(query.session_id.clone(), files);
+            continue;
+        }
         let Some(adapter) = adapter_for(query.kind.as_str()) else {
             files.lifecycle_availability.missing("adapter_unsupported");
             files.transcript_availability.missing("adapter_unsupported");
@@ -914,6 +932,10 @@ fn collect_codex(
 ) {
     let mut descendants = BTreeSet::from([AgentId(root.into())]);
     loop {
+        if let Err(reason) = budget.check() {
+            files.lifecycle_availability.missing(reason);
+            return;
+        }
         let before = descendants.len();
         for header in headers.values() {
             if let Some((id, Some(parent))) = &header.identity
@@ -931,6 +953,10 @@ fn collect_codex(
         }
     }
     for (path, header) in headers {
+        if let Err(reason) = budget.check() {
+            files.lifecycle_availability.missing(reason);
+            break;
+        }
         let Some((id, _)) = &header.identity else {
             continue;
         };
@@ -1193,6 +1219,29 @@ fn is_work_command_name(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[trace("FR-018-AC-20", "FR-034-AC-25")]
+    fn expired_collection_budget_returns_named_partial_sessions_instead_of_losing_the_response() {
+        let home = tempfile::tempdir().unwrap();
+        let request = ProbeRequest {
+            sessions: (0..4)
+                .map(|n| super::super::SessionQuery {
+                    kind: HarnessKind::Codex,
+                    session_id: format!("session-{n}"),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let probe = collect_probe_for(home.path(), &request, Duration::ZERO).unwrap();
+        assert_eq!(probe.sessions.len(), 4);
+        for session in probe.sessions.values() {
+            assert!(!session.lifecycle_availability.complete);
+            assert_eq!(
+                session.lifecycle_availability.reasons,
+                ["collection_timeout"]
+            );
+        }
+    }
     #[test]
     #[trace("FR-018-AC-20", "FR-018-AC-14")]
     fn empty_rollouts_do_not_poison_unrelated_sessions_but_missing_parents_remain_unknown() {

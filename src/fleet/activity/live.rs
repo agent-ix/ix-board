@@ -201,6 +201,7 @@ fn worker_limit(reason: &str) -> bool {
             | "child_state_limit"
             | "discovery_limit"
             | "lifecycle_not_found_within_limit"
+            | "collection_timeout"
     )
 }
 
@@ -751,6 +752,7 @@ fn collect_with(
                 });
                 let mut lane_panes = BTreeMap::<String, BTreeSet<String>>::new();
                 let mut discovered = BTreeSet::new();
+                let mut branches = Vec::new();
                 for agent in agents.iter().take(256) {
                     let Some(tab) = tabs.iter().find(|tab| {
                         tab.tab_id == agent.tab_id && tab.workspace_id == agent.workspace_id
@@ -849,17 +851,7 @@ fn collect_with(
                         }),
                         ..Input::default()
                     };
-                    match branch(&read, &agent.cwd) {
-                        Ok(Some(branch)) => input.branch = Observation::known(branch),
-                        Ok(None) => {
-                            input.git_not_a_repo = true;
-                            input.branch = Observation {
-                                value: None,
-                                unknown: None,
-                            };
-                        }
-                        Err(error) => input.branch = Observation::unknown(error),
-                    }
+                    branches.push((lane.clone(), agent.cwd.clone()));
                     let panes = lane_panes.entry(lane.clone()).or_default();
                     panes.insert(agent.pane_id.clone());
                     if !discovered.insert(lane.clone()) {
@@ -883,6 +875,23 @@ fn collect_with(
                         ..Input::default()
                     };
                     inputs.insert(lane.clone(), input);
+                }
+                // Optional lookups cannot spend the deadline before later
+                // lanes persist pane evidence that was already read.
+                for (lane, cwd) in branches {
+                    if let Some(input) = inputs.get_mut(&lane) {
+                        match branch(&read, &cwd) {
+                            Ok(Some(branch)) => input.branch = Observation::known(branch),
+                            Ok(None) => {
+                                input.git_not_a_repo = true;
+                                input.branch = Observation {
+                                    value: None,
+                                    unknown: None,
+                                };
+                            }
+                            Err(error) => input.branch = Observation::unknown(error),
+                        }
+                    }
                 }
             }
         }
@@ -1071,6 +1080,7 @@ mod host_tests {
     struct ConcurrentFixture {
         inner: Fixture,
         pane_started: (Mutex<bool>, std::sync::Condvar),
+        observation_path: std::path::PathBuf,
     }
     impl Reader for ConcurrentFixture {
         fn read(
@@ -1079,6 +1089,16 @@ mod host_tests {
             argv: &[&str],
             timeout: Duration,
         ) -> Result<String, String> {
+            if matches!(argv, ["git", ..]) {
+                let db = rusqlite::Connection::open(&self.observation_path).unwrap();
+                let count: i64 = db
+                    .query_row("SELECT COUNT(*) FROM pane_poll", [], |row| row.get(0))
+                    .unwrap();
+                assert_eq!(
+                    count, 4,
+                    "every pane must persist before any optional Git read"
+                );
+            }
             if matches!(argv, ["herdr", "agent", "read", ..]) {
                 *self.pane_started.0.lock().unwrap() = true;
                 self.pane_started.1.notify_all();
@@ -1101,7 +1121,11 @@ mod host_tests {
             if timed.timed_out() && !*ready {
                 return Err("pane did not start before worker wait".into());
             }
-            self.inner.probe(target, request, timeout)
+            let mut probe = self.inner.probe(target, request, timeout)?;
+            for session in probe.sessions.values_mut() {
+                session.lifecycle_availability.missing("collection_timeout");
+            }
+            Ok(probe)
         }
     }
 
@@ -1132,12 +1156,14 @@ mod host_tests {
         let reader = ConcurrentFixture {
             inner: Fixture(Mutex::new(Vec::new())),
             pane_started: (Mutex::new(false), std::sync::Condvar::new()),
+            observation_path: dir.path().join("fleet-activity.sqlite3"),
         };
         let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
         assert_eq!(inputs.len(), 4);
         for input in inputs.values() {
             assert!(input.pane.value.as_ref().unwrap().prompt);
             assert!(input.workers.unknown.is_none(), "{:?}", input.workers);
+            assert_eq!(input.worker_partial, ["collection_timeout"]);
         }
     }
 

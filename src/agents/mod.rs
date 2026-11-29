@@ -34,7 +34,10 @@ pub use lifecycle::{
     AgentAvailability, AgentId, Availability, EvidenceSource, Lifecycle, WorkerCounts,
     WorkerObservation, WorkerRole, WorkerState, count_workers,
 };
-pub use probe::{MAX_PROTOCOL_BYTES, PROBE_VERSION, ProbeEnvelope, ProbeResponse, serve_probe};
+pub use probe::{
+    MAX_PROTOCOL_BYTES, PROBE_VERSION, ProbeEnvelope, ProbeResponse, serve_probe,
+    serve_probe_with_budget,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
