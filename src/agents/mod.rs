@@ -15,6 +15,7 @@ mod herdr;
 mod lifecycle;
 mod probe;
 pub(crate) use probe::run as run_command;
+pub(crate) use probe::run_with_output_limit;
 
 pub use harness::{Harness, HarnessKind, adapter_for};
 pub use herdr::{
@@ -58,6 +59,18 @@ pub(super) const WORK_COMMANDS: [&str; 9] = [
 /// Failures reading machines or decoding what they returned.
 #[derive(Debug, ThisError)]
 pub enum AgentsError {
+    /// A command exceeded the retained byte budget on one output stream.
+    #[error(
+        "output_limit_exceeded: stream={stream} limit_bytes={limit_bytes} byte_count={byte_count}"
+    )]
+    OutputLimitExceeded {
+        /// Stream that exceeded the budget.
+        stream: &'static str,
+        /// Maximum retained bytes for this stream.
+        limit_bytes: usize,
+        /// Total bytes observed, including bytes drained without retaining them.
+        byte_count: u64,
+    },
     /// A command could not be started or its pipes failed.
     #[error("could not run {command}: {source}")]
     Spawn {

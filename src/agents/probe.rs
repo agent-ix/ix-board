@@ -336,17 +336,22 @@ impl SystemHost {
 /// Longest a single herdr or ssh call may take before it becomes an error.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+#[implements("FR-018-AC-20")]
+fn drain<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    limit: usize,
+) -> std::thread::JoinHandle<std::io::Result<(Vec<u8>, u64)>> {
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
+        let mut count = 0;
         if let Some(mut pipe) = pipe {
-            let _ = pipe
+            count = pipe
                 .by_ref()
-                .take(u64::try_from(MAX_PROTOCOL_BYTES).unwrap_or(u64::MAX) + 1)
-                .read_to_end(&mut bytes);
-            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+                .take(u64::try_from(limit).unwrap_or(u64::MAX))
+                .read_to_end(&mut bytes)? as u64;
+            count = count.saturating_add(std::io::copy(&mut pipe, &mut std::io::sink())?);
         }
-        bytes
+        Ok((bytes, count))
     })
 }
 
@@ -355,6 +360,17 @@ pub(crate) fn run(
     command: &mut Command,
     stdin: Option<&str>,
     timeout: Duration,
+) -> Result<String, AgentsError> {
+    run_with_output_limit(command, stdin, timeout, MAX_PROTOCOL_BYTES)
+}
+
+/// Runs a command with a per-stream retention bound, draining excess output.
+#[implements("FR-018-AC-20", "FR-018-AC-21")]
+pub(crate) fn run_with_output_limit(
+    command: &mut Command,
+    stdin: Option<&str>,
+    timeout: Duration,
+    output_limit: usize,
 ) -> Result<String, AgentsError> {
     let rendered = format!("{command:?}");
     let spawn_error = |source| AgentsError::Spawn {
@@ -371,7 +387,10 @@ pub(crate) fn run(
         .stderr(Stdio::piped());
     let mut child = command.spawn().map_err(spawn_error)?;
     let readers = (child.stdout.take(), child.stderr.take());
-    let (out_reader, err_reader) = (drain(readers.0), drain(readers.1));
+    let (out_reader, err_reader) = (
+        drain(readers.0, output_limit),
+        drain(readers.1, output_limit),
+    );
     if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
         // A child that exits early closes the pipe; its status reports why.
         let _ = pipe.write_all(text.as_bytes());
@@ -391,11 +410,25 @@ pub(crate) fn run(
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     };
-    let stdout = out_reader.join().unwrap_or_default();
-    let stderr = err_reader.join().unwrap_or_default();
-    if stdout.len() > MAX_PROTOCOL_BYTES || stderr.len() > MAX_PROTOCOL_BYTES {
-        return Err(AgentsError::ProbeFormat("command_output_limit".into()));
-    }
+    let output = |reader: std::thread::JoinHandle<std::io::Result<(Vec<u8>, u64)>>, stream| {
+        let (bytes, count) = reader
+            .join()
+            .map_err(|_| spawn_error(std::io::Error::other("output reader panicked")))?
+            .map_err(spawn_error)?;
+        if count > u64::try_from(output_limit).unwrap_or(u64::MAX) {
+            return Err(AgentsError::OutputLimitExceeded {
+                stream,
+                limit_bytes: output_limit,
+                byte_count: count,
+            });
+        }
+        Ok(bytes)
+    };
+    // Join both drains even when one stream exceeded its limit.
+    let stdout = output(out_reader, "stdout");
+    let stderr = output(err_reader, "stderr");
+    let stdout = stdout?;
+    let stderr = stderr?;
     if !status.success() {
         return Err(AgentsError::CommandFailed {
             command: rendered,
@@ -542,6 +575,43 @@ mod tests {
         assert_eq!(output.0.len(), MAX_PROTOCOL_BYTES);
     }
     use super::*;
+
+    #[test]
+    #[trace("FR-018-AC-20")]
+    fn command_output_limits_count_both_streams_and_accept_the_exact_boundary() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), vec![b'x'; 4096]).unwrap();
+        let timeout = Duration::from_secs(5);
+        let accepted =
+            run_with_output_limit(Command::new("cat").arg(file.path()), None, timeout, 4096)
+                .unwrap();
+        assert_eq!(accepted.len(), 4096);
+        let error =
+            run_with_output_limit(Command::new("cat").arg(file.path()), None, timeout, 4095)
+                .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                AgentsError::OutputLimitExceeded {
+                    stream: "stdout",
+                    limit_bytes: 4095,
+                    byte_count: 4096,
+                }
+            ),
+            "{error}"
+        );
+
+        let missing = file.path().with_extension("missing");
+        let error =
+            run_with_output_limit(Command::new("cat").arg(missing), None, timeout, 1).unwrap_err();
+        assert!(
+            matches!(error, AgentsError::OutputLimitExceeded {
+            stream: "stderr", limit_bytes: 1, byte_count,
+        } if byte_count > 1),
+            "{error}"
+        );
+        assert!(error.to_string().starts_with("output_limit_exceeded:"));
+    }
 
     #[test]
     #[trace("FR-018-AC-21")]
