@@ -60,6 +60,7 @@ fn series(window: u64, blocked: &[(&str, &str)]) -> HostSeries {
         probes: vec![ProbeReading {
             source: "cpu".to_owned(),
             ok: true,
+            failure: None,
         }],
         config: RelayConfig {
             working_window: Some(Duration::from_secs(window)),
@@ -1474,4 +1475,128 @@ fn receipt_coverage_reasons_split_into_failures_and_gaps() {
         ["before_instrumentation"],
         "pre-instrumentation evidence retains its coverage reason"
     );
+}
+
+#[trace("FR-034-AC-9")]
+#[test]
+fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
+    let mut query = BTreeMap::from([
+        (
+            "ix_fleet_host_busy_ratio",
+            vector(r#"{"metric":{},"value":[1,"0.1"]}"#),
+        ),
+        ("ix_fleet_lane_blocked", vector("")),
+        (
+            "ix_fleet_config",
+            vector(
+                r#"{"metric":{"name":"working_window"},"value":[1,"600"]},{"metric":{"name":"max_tool_runtime"},"value":[1,"7200"]},{"metric":{"name":"no_events_after"},"value":[1,"1800"]}"#,
+            ),
+        ),
+        (
+            "ix_fleet_lane_compile_seconds_total",
+            vector(r#"{"metric":{"lane":"h:QSL:code"},"value":[1,"0"]}"#),
+        ),
+        (
+            "time() - timestamp",
+            vector(r#"{"metric":{},"value":[1,"1"]}"#),
+        ),
+        (
+            "ix_fleet_probe_ok",
+            vector(r#"{"metric":{"source":"capacity"},"value":[1,"0"]}"#),
+        ),
+    ]);
+    query.insert("ix_fleet_probe_failure", vector(r#"{"metric":{"source":"capacity","error_class":"wrong_type","error_message":"capacity store key must be a Redis hash"},"value":[1,"1"]},{"metric":{"source":"capacity","error_class":"parse","error_message":"capacity record does not match the stored JSON schema"},"value":[1,"0"]}"#));
+    let mut world = World::one_host(
+        &["h:QSL:code"],
+        vec![raw("h:QSL:code", HookKind::Stop, 1)],
+        &[],
+    );
+    let read = PrometheusSeries {
+        query: CannedProm(query.clone()),
+    }
+    .host_series("h")
+    .unwrap();
+    assert_eq!(
+        read.probes[0].failure.as_deref(),
+        Some("ix_fleet_probe_ok is 0 (wrong_type): capacity store key must be a Redis hash")
+    );
+    world.series.hosts.insert("h".into(), Ok(read));
+    let report = world.run();
+    assert_eq!(report.rows.len(), 1);
+    assert!(!report.complete);
+    let defect = report
+        .defects
+        .iter()
+        .find(|d| d.source == "probe:capacity")
+        .unwrap();
+    assert!(defect.reason.contains("wrong_type"));
+    assert!(
+        defect
+            .reason
+            .contains("capacity store key must be a Redis hash")
+    );
+    query.insert(
+        "ix_fleet_probe_ok",
+        vector(r#"{"metric":{"source":"capacity"},"value":[1,"1"]}"#),
+    );
+    world.series.hosts.insert(
+        "h".into(),
+        Ok(PrometheusSeries {
+            query: CannedProm(query.clone()),
+        }
+        .host_series("h")
+        .unwrap()),
+    );
+    let recovered = world.run();
+    assert_eq!(recovered.rows.len(), 1);
+    assert!(recovered.complete, "{:?}", recovered.defects);
+    query.insert("ix_fleet_probe_failure", vector(""));
+    // Older watchers remain readable and their missing explanation is explicit.
+    query.insert(
+        "ix_fleet_probe_ok",
+        vector(r#"{"metric":{"source":"capacity"},"value":[1,"0"]}"#),
+    );
+    world.series.hosts.insert(
+        "h".into(),
+        Ok(PrometheusSeries {
+            query: CannedProm(query),
+        }
+        .host_series("h")
+        .unwrap()),
+    );
+    assert!(
+        world
+            .run()
+            .defects
+            .iter()
+            .any(|d| d.reason.contains("watcher supplied no error detail"))
+    );
+}
+
+#[trace("FR-034-AC-9")]
+#[test]
+fn probe_diagnostic_labels_are_bounded_and_neutralised() {
+    let class = "x".repeat(500);
+    let message = format!("\u{1b}[31m{}", "\n".repeat(1000));
+    let response = vector(&format!(
+        r#"{{"metric":{{"source":"capacity","error_class":{},"error_message":{}}},"value":[1,"1"]}}"#,
+        serde_json::to_string(&class).unwrap(),
+        serde_json::to_string(&message).unwrap()
+    ));
+    let query = CannedProm(BTreeMap::from([
+        ("ix_fleet_probe_failure", response),
+        (
+            "ix_fleet_probe_ok",
+            vector(r#"{"metric":{"source":"capacity"},"value":[1,"0"]}"#),
+        ),
+        ("ix_fleet_host_busy_ratio", vector("")),
+        ("ix_fleet_lane_blocked", vector("")),
+        ("ix_fleet_config", vector("")),
+        ("ix_fleet_lane_compile_seconds_total", vector("")),
+        ("time() - timestamp", vector("")),
+    ]));
+    let read = PrometheusSeries { query }.host_series("h").unwrap();
+    let failure = read.probes[0].failure.as_deref().unwrap();
+    assert!(!failure.contains('\u{1b}'));
+    assert!(failure.chars().count() < 256);
 }

@@ -178,6 +178,8 @@ pub struct ProbeReading {
     pub source: String,
     /// Whether it read.
     pub ok: bool,
+    /// Bounded watcher failure class and safe explanation, when supplied.
+    pub failure: Option<String>,
 }
 
 /// One host's watcher series.
@@ -563,6 +565,7 @@ impl Ctx<'_> {
     }
 }
 
+#[implements("FR-034-AC-9")]
 fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceError>) {
     match read {
         Err(error) => ctx.defect(
@@ -600,7 +603,10 @@ fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceE
                     &format!("probe:{}", probe.source),
                     Some(host),
                     None,
-                    "ix_fleet_probe_ok is 0",
+                    probe
+                        .failure
+                        .as_deref()
+                        .unwrap_or("ix_fleet_probe_ok is 0 (watcher supplied no error detail)"),
                 );
             }
             let c = series.config;

@@ -390,6 +390,8 @@ pub mod series {
     pub const LANE_BLOCKED: &str = "ix_fleet_lane_blocked_ratio";
     /// `ix.fleet.probe_ok`, gauge, unit `1`.
     pub const PROBE_OK: &str = "ix_fleet_probe_ok_ratio";
+    /// Safe one-hot failure diagnostics; optional for older watchers.
+    pub const PROBE_FAILURE: &str = "ix_fleet_probe_failure_ratio";
     /// `ix.fleet.config`, gauge, unit `s`.
     pub const CONFIG: &str = "ix_fleet_config_seconds";
     /// `ix.fleet.lane.compile_seconds`, monotonic sum, unit `s`.
@@ -451,6 +453,7 @@ fn secs(value: f64) -> Option<Duration> {
 }
 
 impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
+    #[implements("FR-034-AC-9")]
     fn host_series(&self, host: &str) -> Result<HostSeries, SourceError> {
         let host = escape(host);
         let read = |expr: String| -> Result<Vec<Sample>, SourceError> {
@@ -496,7 +499,44 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
                 series.probes.push(ProbeReading {
                     source: source.clone(),
                     ok: value >= 1.0,
+                    failure: None,
                 });
+            }
+        }
+        if series.probes.iter().any(|p| !p.ok) {
+            // Optional diagnostics never make a healthy source fail. Old watchers
+            // return an empty vector; query failures leave the original defect visible.
+            if let Ok(failures) = read(format!("{}{{host=\"{host}\"}}", series::PROBE_FAILURE)) {
+                for (labels, value) in failures {
+                    if !value.is_finite() || value < 1.0 {
+                        continue;
+                    }
+                    let (Some(source), Some(class), Some(message)) = (
+                        labels.get("source"),
+                        labels.get("error_class"),
+                        labels.get("error_message"),
+                    ) else {
+                        continue;
+                    };
+                    let safe = |text: &str, limit: usize| {
+                        relay_core::text::neutralise(&text.chars().take(limit).collect::<String>())
+                            .chars()
+                            .take(limit)
+                            .map(|c| if c.is_control() { ' ' } else { c })
+                            .collect::<String>()
+                    };
+                    for probe in series
+                        .probes
+                        .iter_mut()
+                        .filter(|p| !p.ok && p.source == *source)
+                    {
+                        probe.failure = Some(format!(
+                            "ix_fleet_probe_ok is 0 ({}): {}",
+                            safe(class, 32),
+                            safe(message, 160)
+                        ));
+                    }
+                }
             }
         }
         series.probes.sort_by(|a, b| a.source.cmp(&b.source));
