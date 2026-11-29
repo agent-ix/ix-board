@@ -77,7 +77,7 @@ impl Reader for SystemReader {
         timeout: Duration,
     ) -> Result<String, String> {
         self.execute(target, argv, timeout)
-            .map_err(|error| error.to_string())
+            .map_err(|error| source_error(target, error))
     }
     #[implements("FR-034-AC-28")]
     fn worktree(
@@ -109,6 +109,32 @@ impl Reader for SystemReader {
             }
             Err(error) => Err(error.to_string()),
         }
+    }
+}
+
+fn source_error(target: Option<&str>, error: crate::agents::AgentsError) -> String {
+    use crate::agents::AgentsError;
+    match (target, error) {
+        (
+            Some(target),
+            AgentsError::CommandFailed {
+                exit_code, stderr, ..
+            },
+        ) => format!(
+            "ssh_command_failed: target={target} exit={} stderr={}",
+            exit_code.map_or_else(|| "signal".into(), |code| code.to_string()),
+            relay_core::text::sanitise_line(&stderr)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        ),
+        (Some(target), AgentsError::Spawn { source, .. }) => {
+            format!("ssh_spawn_failed: target={target}: {source}")
+        }
+        (Some(target), AgentsError::Timeout { secs, .. }) => {
+            format!("ssh_timeout: target={target} timeout_secs={secs}")
+        }
+        (_, error) => error.to_string(),
     }
 }
 impl SystemReader {
@@ -1128,6 +1154,17 @@ mod host_tests {
         )
         .unwrap_err();
         assert!(error.contains("ix-build status JSON") && !error.contains("shell-noise"));
+        let error = source_error(
+            Some("ssh-a"),
+            crate::agents::AgentsError::CommandFailed {
+                command: "raw shell invocation with private arguments".into(),
+                status: "exit 255".into(),
+                exit_code: Some(255),
+                stderr: "connection closed\nretry".into(),
+            },
+        );
+        assert!(error.contains("ssh_command_failed: target=ssh-a exit=255"));
+        assert!(!error.contains("private arguments") && !error.contains('\n'));
     }
 
     struct StatusFile {
