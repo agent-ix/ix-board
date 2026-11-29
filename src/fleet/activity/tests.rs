@@ -6,6 +6,8 @@ use ix_trace_rs::trace;
 
 fn idle() -> Input {
     Input {
+        host_probe: Observation::known(true),
+        workers: Observation::known(Vec::new()),
         pane: Observation::known(Pane {
             prompt: true,
             stale: Some(true),
@@ -35,12 +37,12 @@ fn activity_verdict_matrix_has_handwritten_expected_values() {
     cases.push((
         "idle with owned running request",
         running,
-        Verdict::Working,
+        Verdict::Waiting,
         false,
     ));
     let mut queued = idle();
     queued.builds.value.as_mut().unwrap().queued = 1;
-    cases.push(("idle with queued request", queued, Verdict::Suspect, false));
+    cases.push(("idle with queued request", queued, Verdict::Waiting, false));
     let mut dead = idle();
     dead.pane.value.as_mut().unwrap().build_claim = true;
     cases.push((
@@ -332,7 +334,7 @@ fn self_test_agreement_mismatch_missing_and_notification_failure() {
     let truth = BTreeMap::from([("host-a:team:lane".into(), working)]);
     let mismatch = compare(&report, truth.clone(), &policy, |recipient, text| {
         assert_eq!(recipient, "host-a:team:arch");
-        assert!(text.contains("IDLE-CONFIRMED -> VERIFIED-WORKING"));
+        assert!(text.contains("IDLE-CONFIRMED -> WAITING"));
         Ok(())
     });
     assert_eq!(mismatch.exit_code, 1);
@@ -409,22 +411,22 @@ fn missing_sources_never_verify_execution() {
     let mut cases = Vec::new();
     let mut case = input.clone();
     case.pane = Observation::unknown("unavailable");
-    cases.push(case);
+    cases.push((case, Verdict::Waiting));
     let mut case = input.clone();
     case.builds = Observation::unknown("unavailable");
-    cases.push(case);
+    cases.push((case, Verdict::Unknown));
     let mut case = input.clone();
     case.branch = Observation::unknown("unavailable");
-    cases.push(case);
+    cases.push((case, Verdict::Waiting));
     let mut case = input.clone();
     case.last_report = Observation::unknown("unavailable");
-    cases.push(case);
+    cases.push((case, Verdict::Waiting));
     let mut case = input;
     case.branch.value.as_mut().unwrap().has_pr = Observation::unknown("unavailable");
-    cases.push(case);
-    for case in cases {
+    cases.push((case, Verdict::Waiting));
+    for (case, expected) in cases {
         let result = decide(case, &Policy::default(), 10_000);
-        assert_eq!(result.verdict, Verdict::Unknown, "{:?}", result.phrases);
+        assert_eq!(result.verdict, expected, "{:?}", result.phrases);
     }
 }
 
@@ -489,4 +491,165 @@ fn new_commits_do_not_hide_an_overdue_lane_report() {
             .iter()
             .any(|phrase| phrase == "branch ahead of main with no PR and no lane report")
     );
+}
+
+#[test]
+#[trace("FR-034-AC-5", "FR-034-AC-9", "FR-034-AC-25", "FR-034-AC-27")]
+fn measured_stale_build_wait_and_loop_rows_have_handwritten_classes() {
+    use crate::fleet::ClassKind;
+    let mut cases = Vec::new();
+    let mut running = idle();
+    running.builds.value.as_mut().unwrap().running = 1;
+    cases.push((
+        "old registry, current running lease",
+        running,
+        ClassKind::Unknown,
+        ClassKind::Waiting,
+    ));
+    let mut queued = idle();
+    queued.builds.value.as_mut().unwrap().queued = 3;
+    cases.push((
+        "2055 second parent silence, three queued requests",
+        queued,
+        ClassKind::Idle,
+        ClassKind::Waiting,
+    ));
+    let mut commit = idle();
+    commit.branch.value.as_mut().unwrap().ahead = 1;
+    commit.branch.value.as_mut().unwrap().last_commit = 9999;
+    cases.push((
+        "113000 second state age with new commit",
+        commit,
+        ClassKind::Unknown,
+        ClassKind::Working,
+    ));
+    let mut completed = idle();
+    completed.builds.value.as_mut().unwrap().finished_recent = 1;
+    cases.push((
+        "old registry with recent completed lease",
+        completed,
+        ClassKind::Unknown,
+        ClassKind::Working,
+    ));
+    let mut merge = idle();
+    merge.pane = Observation::known(store::parse("Waiting on merge #123\n› "));
+    cases.push((
+        "prompt waiting on named merge",
+        merge,
+        ClassKind::Loop,
+        ClassKind::Waiting,
+    ));
+    cases.push((
+        "repeated stops without progress",
+        idle(),
+        ClassKind::Loop,
+        ClassKind::Loop,
+    ));
+    let failed = Input {
+        host_probe: Observation {
+            value: Some(false),
+            unknown: Some("fresh topology command failed".into()),
+        },
+        ..Input::default()
+    };
+    cases.push((
+        "fresh probe actually failed",
+        failed,
+        ClassKind::Unknown,
+        ClassKind::Unreachable,
+    ));
+    cases.push((
+        "source unreadable, no failed live probe",
+        Input::default(),
+        ClassKind::Idle,
+        ClassKind::Unknown,
+    ));
+    for (name, input, original, expected) in cases {
+        let mut row = report(idle()).rows.remove(0);
+        row.class = original;
+        row.state_age_secs = Some(113_000);
+        reconcile(&mut row, &input, &Policy::default(), 10_000);
+        assert_eq!(row.class, expected, "{name}: {:?}", row.reason);
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-25", "FR-034-AC-27")]
+fn live_subagents_and_internal_monitors_prevent_idle() {
+    use crate::agents::{AgentId, EvidenceSource, WorkerObservation, WorkerRole, WorkerState};
+    for role in [WorkerRole::Worker, WorkerRole::Internal] {
+        let mut input = idle();
+        input.workers = Observation::known(vec![WorkerObservation {
+            id: AgentId("child-session".into()),
+            parent_id: Some(AgentId("parent-session".into())),
+            agent_path: None,
+            declared_depth: Some(1),
+            role,
+            state: WorkerState::Running,
+            last_activity_at: Some(9999),
+            state_changed_at: Some(9990),
+            timestamp_unavailable_reason: None,
+            observed_at: 10_000,
+            source: EvidenceSource::Codex,
+            provenance: Vec::new(),
+            descendants_complete: true,
+            issues: Vec::new(),
+        }]);
+        let actual = report(input.clone());
+        assert_eq!(actual.rows[0].class, crate::fleet::ClassKind::Waiting);
+        assert_eq!(
+            actual.rows[0].activity.as_ref().unwrap().verdict,
+            Verdict::Waiting
+        );
+        for at in [Some(1), None] {
+            let mut uncertain = input.clone();
+            uncertain.workers.value.as_mut().unwrap()[0].last_activity_at = at;
+            let actual = report(uncertain);
+            assert_eq!(actual.rows[0].class, crate::fleet::ClassKind::Unknown);
+            assert_eq!(
+                actual.rows[0].activity.as_ref().unwrap().verdict,
+                Verdict::Unknown
+            );
+        }
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-25", "FR-034-AC-29")]
+fn admission_held_queue_exposes_counts_hook_age_and_worker_activity() {
+    let mut input = idle();
+    let builds = input.builds.value.as_mut().unwrap();
+    builds.queued = 3;
+    builds.admission_reasons = vec!["capacity".into()];
+    let mut row = report(idle()).rows.remove(0);
+    row.state_age_secs = Some(2055);
+    reconcile(&mut row, &input, &Policy::default(), 10_000);
+    assert_eq!(row.class, crate::fleet::ClassKind::Waiting);
+    let reason = row.reason.unwrap();
+    assert!(reason.contains("build_admission_wait"));
+    assert!(reason.contains("hook_silence_secs=2055"));
+    assert!(reason.contains("running=0 queued=3"));
+    assert!(reason.contains("admission_reasons=[\"capacity\"]"));
+    assert!(reason.contains("active_workers=0"));
+}
+
+#[test]
+#[trace("FR-034-AC-25", "FR-034-AC-27")]
+fn incomplete_or_unreadable_idle_sources_never_leave_a_lane_idle() {
+    let mut missing_pane = idle();
+    missing_pane.pane = Observation::unknown("pane unreadable");
+    let mut incomplete_workers = idle();
+    incomplete_workers.workers.unknown = Some("discovery incomplete".into());
+    let mut incomplete_builds = idle();
+    incomplete_builds.builds.unknown = Some("request list incomplete".into());
+    for input in [missing_pane, incomplete_workers, incomplete_builds] {
+        let mut row = report(idle()).rows.remove(0);
+        row.class = crate::fleet::ClassKind::Idle;
+        reconcile(&mut row, &input, &Policy::default(), 10_000);
+        assert_eq!(row.class, crate::fleet::ClassKind::Unknown);
+        assert_ne!(
+            decide(input, &Policy::default(), 10_000).verdict,
+            Verdict::Idle
+        );
+    }
 }

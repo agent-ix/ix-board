@@ -8,12 +8,13 @@
 //! capacity state and the open actions of the ledger. The ledger writer
 //! ([`crate::fleet::ledger::Ledger::commit_tick`]) feeds it and stores what it returns.
 
+mod bounded;
 mod live;
 mod plan;
 mod pr;
 mod settings;
 
-pub use live::{TickInputs, caller_from, commit_completing, run};
+pub use live::{TickInputs, caller_from, commit_completing, run, run_with_timeout};
 pub use plan::{Capacity, OpenAction, PlanInput, plan};
 pub use settings::TickSettings;
 

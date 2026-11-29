@@ -372,34 +372,33 @@ fn agent_msg_events_page(
     executable: &Path,
     limit: usize,
     cursor: Option<&str>,
+    timeout: Duration,
 ) -> Result<WorkEventsPage, String> {
     let mut command = std::process::Command::new(executable);
     command.args(["work", "events", "--limit", &limit.to_string()]);
     if let Some(cursor) = cursor {
         command.args(["--after", cursor]);
     }
-    let output = command
-        .output()
+    let output = crate::agents::run_command(&mut command, None, timeout)
         .map_err(|error| format!("run agent-msg work events: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "agent-msg work events exited {}: {}",
-            output.status,
-            stderr.trim()
-        ));
-    }
-    serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("decode agent-msg work events: {error}"))
+    serde_json::from_str(&output).map_err(|error| format!("decode agent-msg work events: {error}"))
 }
 
 #[implements("FR-041-AC-25")]
-fn read_work_events(freshness_ms: i64) -> Result<(Vec<(String, String)>, i64), String> {
+fn read_work_events(
+    freshness_ms: i64,
+    timeout: Duration,
+) -> Result<(Vec<(String, String)>, i64), String> {
+    let deadline = std::time::Instant::now() + timeout;
     let executable = std::env::var_os("IX_BOARD_AGENT_MSG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("agent-msg"));
     collect_work_events(freshness_ms, |limit, cursor| {
-        agent_msg_events_page(&executable, limit, cursor)
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("agent-msg work events source timeout".into());
+        }
+        agent_msg_events_page(&executable, limit, cursor, remaining)
     })
 }
 
@@ -746,8 +745,10 @@ pub(super) fn read_live(
         .iter()
         .map(|(_, lane)| lane.to_lowercase())
         .collect::<std::collections::BTreeSet<_>>();
-    match read_work_events(i64::try_from(config.saturation_window.as_millis()).unwrap_or(i64::MAX))
-    {
+    match read_work_events(
+        i64::try_from(config.saturation_window.as_millis()).unwrap_or(i64::MAX),
+        timeout,
+    ) {
         Ok((events, available_from)) => {
             available_from_ms = Some(available_from);
             for (lane, ticket) in events {

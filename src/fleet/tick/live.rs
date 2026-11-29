@@ -459,7 +459,20 @@ fn host_now_ms() -> i64 {
 /// committed then.
 #[implements("FR-038-AC-24")]
 pub fn run(file: Option<&toml::Value>, session: Option<&str>) -> Result<TickOutput, FleetError> {
-    let config = FleetConfig::from_toml(file, std::env::var("IX_PROMETHEUS_URL").ok())?;
+    run_with_timeout(file, session, Duration::from_secs(30))
+}
+
+/// Run a tick with a per-source budget capped at one sixth of its command deadline.
+/// The CLI process supervisor also bounds library calls and the final commit.
+pub fn run_with_timeout(
+    file: Option<&toml::Value>,
+    session: Option<&str>,
+    timeout: Duration,
+) -> Result<TickOutput, FleetError> {
+    let mut config = FleetConfig::from_toml(file, std::env::var("IX_PROMETHEUS_URL").ok())?;
+    config.host_timeout = config
+        .host_timeout
+        .min((timeout / 6).max(Duration::from_millis(1)));
     let settings = TickSettings::from_toml(file)?;
     let series: Option<Arc<dyn SeriesSource>> = config.prometheus_url.as_ref().map(|url| {
         match live::PromHttp::new(url, config.host_timeout) {
@@ -488,10 +501,18 @@ pub fn run(file: Option<&toml::Value>, session: Option<&str>) -> Result<TickOutp
         return Err(FleetError::Tick(why));
     }
     live::record_session_turn_page(&config, &settings, &role_observations, &mut report);
-    let facts = TickFacts::read(
-        &live_sources(&report, config.host_timeout, &config, &settings),
+    let observations = crate::fleet::activity::collect(&config, &report);
+    crate::fleet::activity::enrich(&mut report, &config, observations);
+    let facts = TickFacts::read_bounded(
+        Arc::new(live_sources(
+            &report,
+            config.host_timeout,
+            &config,
+            &settings,
+        )),
         report.run_ms,
         config.tick_interval.as_secs(),
+        config.host_timeout,
     );
     let orders = StandingOrders::load(settings.standing_orders_path.as_deref());
     let mut bus = connect(config.host_timeout).map_err(FleetError::Tick)?;

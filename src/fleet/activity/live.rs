@@ -14,6 +14,15 @@ use std::time::{Duration, Instant};
 
 /// Bounded command seam, shared by live host reads and deterministic fixtures.
 pub trait Reader {
+    /// Collect the shared transcript/worker protocol; unsupported readers remain explicit.
+    fn probe(
+        &self,
+        _target: Option<&str>,
+        _request: &crate::agents::ProbeRequest,
+        _timeout: Duration,
+    ) -> Result<crate::agents::Probe, String> {
+        Err("worker probe unavailable".into())
+    }
     /// Execute argv locally (`None`) or on the configured SSH target, bounded by timeout.
     fn read(
         &self,
@@ -26,6 +35,21 @@ pub trait Reader {
 /// System command reader; no shell is used locally. Remote arguments are individually quoted.
 pub struct SystemReader;
 impl Reader for SystemReader {
+    fn probe(
+        &self,
+        target: Option<&str>,
+        request: &crate::agents::ProbeRequest,
+        timeout: Duration,
+    ) -> Result<crate::agents::Probe, String> {
+        use crate::agents::{Host, SystemHost};
+        let host = match target {
+            Some(target) => SystemHost::remote("probe", target),
+            None => SystemHost::local(),
+        };
+        host.with_timeout(timeout)
+            .probe(request)
+            .map_err(|error| error.to_string())
+    }
     fn read(
         &self,
         target: Option<&str>,
@@ -108,7 +132,15 @@ fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, S
             "running" if trace.finished_at_ms.is_none() && trace.running_at_ms.is_some() => {
                 out.running += 1
             }
-            "queued" | "admitted" if trace.finished_at_ms.is_none() => out.queued += 1,
+            "queued" | "admitted" if trace.finished_at_ms.is_none() => {
+                out.queued += 1;
+                out.admission_reasons.extend(
+                    trace
+                        .blocked_reasons
+                        .iter()
+                        .map(|blocked| blocked.reason.clone()),
+                );
+            }
             "succeeded" | "failed" | "timed_out" | "cancelled" | "refused" | "supervisor_lost" => {
                 let finished = trace
                     .finished_at_ms
@@ -129,6 +161,8 @@ fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, S
             _ => return Err("unknown or inconsistent request lifecycle".into()),
         }
     }
+    out.admission_reasons.sort();
+    out.admission_reasons.dedup();
     Ok(out)
 }
 
@@ -138,12 +172,16 @@ struct HostRead<'a> {
     deadline: Instant,
 }
 impl HostRead<'_> {
-    fn read(&self, argv: &[&str]) -> Result<String, String> {
+    fn attempt(&self, argv: &[&str]) -> Result<Option<String>, String> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("host evidence timeout".into());
+            return Ok(None);
         }
-        self.reader.read(self.target, argv, remaining)
+        self.reader.read(self.target, argv, remaining).map(Some)
+    }
+    fn read(&self, argv: &[&str]) -> Result<String, String> {
+        self.attempt(argv)?
+            .ok_or_else(|| "host evidence timeout before attempt".into())
     }
 }
 
@@ -264,8 +302,75 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     if config.hosts.is_empty() && config.activity.hosts.is_empty() && report.rows.is_empty() {
         return BTreeMap::new();
     }
-    let comments = reports(&config.activity);
-    collect_with(&SystemReader, config, report, &comments)
+    let hosts = config
+        .hosts
+        .iter()
+        .map(|host| host.to_lowercase())
+        .chain(config.activity.hosts.keys().map(|host| host.to_lowercase()))
+        .chain(report.rows.iter().map(|row| row.host.to_lowercase()))
+        .collect::<BTreeSet<_>>();
+    let deadline = Instant::now() + config.host_timeout;
+    let (comment_tx, comment_rx) = std::sync::mpsc::channel();
+    let policy = config.activity.clone();
+    std::thread::spawn(move || {
+        let _ = comment_tx.send(reports(&policy));
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    for host in &hosts {
+        let (mut config, mut report, tx, host) =
+            (config.clone(), report.clone(), tx.clone(), host.clone());
+        config.hosts = vec![host.clone()];
+        config.host_timeout = config.host_timeout.mul_f64(0.9);
+        config
+            .activity
+            .hosts
+            .retain(|label, _| label.eq_ignore_ascii_case(&host));
+        config.activity.linear_users.retain(|lane, _| {
+            lane.split(':')
+                .next()
+                .is_some_and(|label| label.eq_ignore_ascii_case(&host))
+        });
+        report
+            .rows
+            .retain(|row| row.host.eq_ignore_ascii_case(&host));
+        std::thread::spawn(move || {
+            let inputs = collect_with(&SystemReader, &config, &report, &BTreeMap::new());
+            let _ = tx.send((host, inputs));
+        });
+    }
+    drop(tx);
+    let mut completed = BTreeSet::new();
+    let mut inputs = BTreeMap::new();
+    while completed.len() < hosts.len() {
+        let Ok((host, observed)) =
+            rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        else {
+            break;
+        };
+        completed.insert(host);
+        inputs.extend(observed);
+    }
+    for row in &report.rows {
+        if !completed.contains(&row.host.to_lowercase()) {
+            inputs.insert(
+                row.lane.to_lowercase(),
+                Input {
+                    host_probe: Observation::unknown(
+                        "host evidence source timed out; lane liveness unknown",
+                    ),
+                    ..Input::default()
+                },
+            );
+        }
+    }
+    if let Ok(comments) = comment_rx.try_recv() {
+        for (lane, observed) in comments {
+            if let Some(input) = inputs.get_mut(&lane) {
+                input.last_report = observed;
+            }
+        }
+    }
+    inputs
 }
 
 #[implements("FR-034-AC-27")]
@@ -275,6 +380,7 @@ fn collect_with(
     report: &FleetReport,
     comments: &BTreeMap<String, Observation<Option<u64>>>,
 ) -> BTreeMap<String, Input> {
+    let deadline = Instant::now() + config.host_timeout;
     let policy = &config.activity;
     let mut inputs = BTreeMap::<String, Input>::new();
     let mut targets = policy
@@ -286,7 +392,7 @@ fn collect_with(
         .read(
             None,
             &["herdr", "machine", "list", "--json"],
-            config.host_timeout,
+            deadline.saturating_duration_since(Instant::now()),
         )
         .and_then(|text| parse_machines(&text).map_err(|e| e.to_string()));
     if let Ok(profiles) = &profiles {
@@ -297,7 +403,11 @@ fn collect_with(
         }
     }
     let local = reader
-        .read(None, &["hostname", "-s"], config.host_timeout)
+        .read(
+            None,
+            &["hostname", "-s"],
+            deadline.saturating_duration_since(Instant::now()),
+        )
         .ok()
         .map(|name| name.trim().to_lowercase());
     if let Some(local) = local {
@@ -346,11 +456,23 @@ fn collect_with(
         let read = HostRead {
             reader,
             target: (target != "local").then_some(target.as_str()),
-            deadline: Instant::now() + config.host_timeout,
+            deadline,
+        };
+        let agent_read = read.attempt(&["herdr", "agent", "list"]);
+        let host_probe = match &agent_read {
+            Ok(Some(_)) => Observation::known(true),
+            Ok(None) => {
+                Observation::unknown("source budget exhausted before host probe; liveness unknown")
+            }
+            Err(error) => Observation {
+                value: Some(false),
+                unknown: Some(error.clone()),
+            },
         };
         let topology = (|| {
-            let agents = parse_agents(&read.read(&["herdr", "agent", "list"])?)
-                .map_err(|e| e.to_string())?;
+            let agents =
+                parse_agents(&agent_read?.ok_or("source budget exhausted before host probe")?)
+                    .map_err(|e| e.to_string())?;
             let tabs =
                 parse_tabs(&read.read(&["herdr", "tab", "list"])?).map_err(|e| e.to_string())?;
             let workspaces = parse_workspaces(&read.read(&["herdr", "workspace", "list"])?)
@@ -362,6 +484,7 @@ fn collect_with(
             Err(error) => {
                 for lane in lanes {
                     let input = Input {
+                        host_probe: host_probe.clone(),
                         pane: Observation::unknown(error.clone()),
                         builds: result(
                             status
@@ -375,6 +498,29 @@ fn collect_with(
                 }
             }
             Ok((agents, tabs, workspaces)) => {
+                let request = crate::agents::ProbeRequest {
+                    sessions: agents
+                        .iter()
+                        .take(128)
+                        .filter_map(|agent| {
+                            let kind = match agent.agent.as_str() {
+                                "codex" => crate::agents::HarnessKind::Codex,
+                                "claude" => crate::agents::HarnessKind::Claude,
+                                _ => return None,
+                            };
+                            Some(crate::agents::SessionQuery {
+                                kind,
+                                session_id: agent.session_id()?.to_owned(),
+                            })
+                        })
+                        .collect(),
+                    cwds: Vec::new(),
+                };
+                let probe = reader.probe(
+                    read.target,
+                    &request,
+                    read.deadline.saturating_duration_since(Instant::now()),
+                );
                 let mut discovered = BTreeSet::new();
                 for agent in agents.iter().take(256) {
                     let Some(tab) = tabs.iter().find(|tab| {
@@ -390,6 +536,28 @@ fn collect_with(
                     };
                     let lane = format!("{}:{}:{}", host, workspace.label, tab.label).to_lowercase();
                     let mut input = Input {
+                        host_probe: host_probe.clone(),
+                        workers: probe
+                            .as_ref()
+                            .map_err(Clone::clone)
+                            .and_then(|probe| {
+                                agent
+                                    .session_id()
+                                    .and_then(|session| probe.sessions.get(session))
+                                    .map(|session| Observation {
+                                        value: Some(session.workers.clone()),
+                                        unknown: (!session.lifecycle_availability.complete).then(
+                                            || {
+                                                format!(
+                                                    "worker discovery incomplete: {:?}",
+                                                    session.lifecycle_availability.reasons
+                                                )
+                                            },
+                                        ),
+                                    })
+                                    .ok_or_else(|| "lane session workers unavailable".to_owned())
+                            })
+                            .unwrap_or_else(Observation::unknown),
                         builds: result(
                             status
                                 .as_ref()
@@ -424,6 +592,7 @@ fn collect_with(
                 }
                 for lane in lanes.difference(&discovered) {
                     let input = Input {
+                        host_probe: host_probe.clone(),
                         pane: Observation::unknown("no live pane for registered lane"),
                         builds: result(
                             status
@@ -459,16 +628,18 @@ fn pane_text(text: &str) -> Result<String, String> {
 #[implements("FR-034-AC-27", "FR-034-AC-29")]
 pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeMap<String, Input>) {
     let now = u64::try_from(report.run_ms / 1000).unwrap_or(0);
+    let mut unregistered = BTreeSet::new();
     for lane in inputs.keys() {
         if !report
             .rows
             .iter()
             .any(|row| row.lane.eq_ignore_ascii_case(lane))
         {
+            unregistered.insert(lane.clone());
             report.rows.push(LaneRow {
                 lane: lane.clone(),
                 host: lane.split(':').next().unwrap_or_default().to_owned(),
-                class: ClassKind::Unreachable,
+                class: ClassKind::Unknown,
                 reason: Some("discovered by fresh host probe; registry missing".into()),
                 state_age_secs: None,
                 last_event_ms: None,
@@ -495,7 +666,8 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 .flags
                 .push("interim_mode: configured interim build-slot limit".into());
         }
-        if row.class == ClassKind::Unreachable
+        if unregistered.contains(&row.lane.to_lowercase())
+            || row.class == ClassKind::Unreachable
             || report.defects.iter().any(|defect| {
                 defect.kind == super::super::DefectKind::StaleHostRegistry
                     && defect
@@ -508,7 +680,11 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 .flags
                 .push("stale_host_registry or missing host registry".into());
         }
-        let activity = decide(input, &config.activity, now);
+        super::reconcile(row, &input, &config.activity, now);
+        let mut activity = decide(input, &config.activity, now);
+        if let Some(detail) = row.evidence.last() {
+            activity.phrases.push(detail.item.clone());
+        }
         if !activity.sources.complete() || !activity.sources.flags.is_empty() {
             problems.push(format!("{}: {}", row.lane, activity.phrases.join("; ")));
         }
@@ -600,7 +776,75 @@ mod host_tests {
     use std::sync::Mutex;
 
     struct Fixture(Mutex<Vec<String>>);
+    #[test]
+    #[trace("FR-034-AC-9", "FR-034-AC-27")]
+    fn budget_exhausted_before_attempt_leaves_host_liveness_unknown() {
+        let config = FleetConfig {
+            hosts: vec!["host-a".into()],
+            lanes: vec!["host-a:team:lane".into()],
+            host_timeout: Duration::ZERO,
+            activity: Policy {
+                hosts: BTreeMap::from([("host-a".into(), "ssh-a".into())]),
+                ..Policy::default()
+            },
+            ..FleetConfig::default()
+        };
+        let reader = Fixture(Mutex::new(Vec::new()));
+        let report = crate::fleet::build_report(
+            &config,
+            &crate::fleet::Sources {
+                relay: Err(crate::fleet::SourceError("fixture".into())),
+                series: None,
+                receipts: &crate::fleet::live::ReadReceipts(Ok(
+                    crate::fleet::ReceiptRead::default(),
+                )),
+                weak: &crate::fleet::live::NoWeakSignals,
+            },
+            1000,
+        );
+        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        assert_eq!(inputs["host-a:team:lane"].host_probe.value, None);
+        assert!(
+            inputs["host-a:team:lane"]
+                .host_probe
+                .unknown
+                .as_ref()
+                .unwrap()
+                .contains("before host probe")
+        );
+        assert!(
+            !reader
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|call| call.contains("agent\", \"list"))
+        );
+    }
     impl Reader for Fixture {
+        fn probe(
+            &self,
+            _: Option<&str>,
+            request: &crate::agents::ProbeRequest,
+            _: Duration,
+        ) -> Result<crate::agents::Probe, String> {
+            Ok(crate::agents::Probe {
+                sessions: request
+                    .sessions
+                    .iter()
+                    .map(|session| {
+                        (
+                            session.session_id.clone(),
+                            crate::agents::SessionFiles {
+                                lifecycle_availability: crate::agents::Availability::available(),
+                                ..Default::default()
+                            },
+                        )
+                    })
+                    .collect(),
+                ..Default::default()
+            })
+        }
         fn read(&self, target: Option<&str>, argv: &[&str], _: Duration) -> Result<String, String> {
             self.0.lock().unwrap().push(format!("{target:?} {argv:?}"));
             if target == Some("ssh-b") {
@@ -609,7 +853,7 @@ mod host_tests {
             match argv {
                 ["hostname", "-s"] => Ok("host-local".into()),
                 ["herdr", "machine", "list", "--json"] => Ok("[]".into()),
-                ["herdr", "agent", "list"] => Ok(serde_json::json!({"result":{"agents": (1..=4).map(|i| serde_json::json!({"agent":"codex","agent_status":"idle","pane_id":format!("p{i}"),"tab_id":format!("t{i}"),"workspace_id":"w","cwd":"/work/repo"})).collect::<Vec<_>>()}}).to_string()),
+                ["herdr", "agent", "list"] => Ok(serde_json::json!({"result":{"agents": (1..=4).map(|i| serde_json::json!({"agent":"codex","agent_session":{"value":format!("s{i}")},"agent_status":"idle","pane_id":format!("p{i}"),"tab_id":format!("t{i}"),"workspace_id":"w","cwd":"/work/repo"})).collect::<Vec<_>>()}}).to_string()),
                 ["herdr", "tab", "list"] => Ok(serde_json::json!({"result":{"tabs": (1..=4).map(|i| serde_json::json!({"label":format!("lane-{i}"),"tab_id":format!("t{i}"),"workspace_id":"w"})).collect::<Vec<_>>()}}).to_string()),
                 ["herdr", "workspace", "list"] => Ok(r#"{"result":{"workspaces":[{"workspace_id":"w","label":"team"}]}}"#.into()),
                 ["herdr", "agent", "read", _, "--lines", "30"] => Ok(include_str!("../../../tests/fixtures/fleet-activity/prompt.txt").into()),

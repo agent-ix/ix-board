@@ -47,9 +47,10 @@ pub fn render_text(report: &FleetReport) -> String {
         if let Some(activity) = &row.activity {
             let _ = writeln!(
                 out,
-                "{}  {}  {}{}  {}  legacy={}",
+                "{}  {}  {}  activity={}{}  {}",
                 row.lane,
                 row.host,
+                class_text(row),
                 activity.verdict.label(),
                 if activity.long_wait { " long-wait" } else { "" },
                 activity
@@ -58,7 +59,6 @@ pub fn render_text(report: &FleetReport) -> String {
                     .map(|phrase| phrase.split_whitespace().collect::<Vec<_>>().join(" "))
                     .collect::<Vec<_>>()
                     .join("; "),
-                class_text(row)
             );
             continue;
         }

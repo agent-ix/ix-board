@@ -145,3 +145,29 @@ fn fleet_self_test_and_custom_cadence_job_preserve_incomplete_exit_two() {
         );
     }
 }
+
+#[test]
+#[trace("FR-038-AC-25")]
+fn tick_clock_overflow_refuses_with_json_before_reading_any_source() {
+    let out = Command::cargo_bin("ix-board")
+        .unwrap()
+        .args([
+            "--json",
+            "fleet",
+            "tick",
+            "--timeout",
+            "18446744073709551615s",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["complete"], false);
+    assert_eq!(value["tick_id"], 0);
+    assert!(
+        value["unavailable"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("supported clock range")
+    );
+}

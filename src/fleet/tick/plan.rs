@@ -276,7 +276,12 @@ impl Ctx<'_> {
             if host.is_some_and(|h| unreachable.contains(&h)) {
                 continue;
             }
-            if row.is_some_and(|r| r.class == ClassKind::Unreachable) {
+            if row.is_some_and(|r| {
+                matches!(
+                    r.class,
+                    ClassKind::Unreachable | ClassKind::Working | ClassKind::Waiting
+                )
+            }) {
                 continue;
             }
             let entry = by_lane.entry(lane.clone()).or_default();

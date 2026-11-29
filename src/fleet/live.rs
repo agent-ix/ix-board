@@ -65,6 +65,12 @@ pub fn read_session_turn_page(
     let mut connection = client
         .get_connection_with_timeout(timeout)
         .map_err(|error| SourceError(format!("relay activity connect: {error}")))?;
+    connection
+        .set_read_timeout(Some(timeout))
+        .map_err(|error| SourceError(format!("relay activity read timeout: {error}")))?;
+    connection
+        .set_write_timeout(Some(timeout))
+        .map_err(|error| SourceError(format!("relay activity write timeout: {error}")))?;
     let key = format!("{}activity", settings.prefix.value);
     let oldest: StreamRangeReply = redis::cmd("XRANGE")
         .arg(&key)
