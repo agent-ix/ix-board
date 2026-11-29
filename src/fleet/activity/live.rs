@@ -487,7 +487,7 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     inputs
 }
 
-#[implements("FR-034-AC-25", "FR-034-AC-27")]
+#[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28", "FR-034-AC-29")]
 fn collect_with(
     reader: &dyn Reader,
     config: &FleetConfig,

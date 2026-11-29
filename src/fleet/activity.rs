@@ -379,12 +379,12 @@ impl Input {
             })
     }
     /// Whether execution sources are readable with complete worker collection.
-    #[implements("FR-034-AC-25", "FR-034-AC-28")]
+    #[implements("FR-034-AC-25")]
     pub fn complete(&self) -> bool {
         self.readable() && self.worker_partial.is_empty()
     }
     /// Whether pane, build and worker sources were readable; optional reads are independent.
-    #[implements("FR-034-AC-25", "FR-034-AC-28")]
+    #[implements("FR-034-AC-25")]
     pub(super) fn readable(&self) -> bool {
         self.pane.value.is_some()
             && self.pane.unknown.is_none()
@@ -464,7 +464,7 @@ impl Activity {
 }
 
 /// Reduce independent observations with fixed, auditable precedence.
-#[implements("FR-034-AC-25", "FR-034-AC-26", "FR-034-AC-28")]
+#[implements("FR-034-AC-25", "FR-034-AC-26", "FR-034-AC-28", "FR-034-AC-29")]
 pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
     let pane = input.pane.value.as_ref();
     let builds = input.builds.value.as_ref();
