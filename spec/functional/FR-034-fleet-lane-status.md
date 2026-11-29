@@ -63,7 +63,7 @@ The command evaluates classes in this order and emits the first that matches:
    gives the reason: `dialog` (relay reasons `dialog` and `permission`), `login`,
    `usage_limit` or `question` (relay reasons `question` and `queued_question`). ix-board SHALL NOT apply its own precedence between
    hook and pane evidence; the relay resolution is the single source of truth, except
-   that current activity clears `usage_limit` as specified below.
+   that current activity clears every BLOCKED class as specified below.
 3. `STALE-ORDER`: an order to the lane has an `AckExpired` receipt, including
    `timed_out` (no `Delivered` receipt).
 4. `STUCK`: a `pre_tool` event has no matching `post_tool` for longer than `max_tool_runtime`.
@@ -74,7 +74,7 @@ The command evaluates classes in this order and emits the first that matches:
    evidence in the window, `WORKING` requires at least two agreeing weak signals
    from distinct sources among herdr title, pane text and self-report; a single
    weak signal is never sufficient.
-7. Current owned running/queued builds or active workers (including monitors) yield `WAITING`. Recent owned completions or branch commits yield `WORKING`. Current work evidence reconciles hook silence, stale leases and repeated stops. It also clears BLOCKED(usage_limit); other BLOCKED reasons and STALE-ORDER remain actionable. A latest prompt/tool hook inside the working/runtime window and newer than the durable pane change clears usage_limit to WORKING. First-poll or equal-time evidence cannot establish that ordering. A changed execution/wait pane clears it to WORKING/WAITING; a first or unchanged observation does not. A changed prompt alone is not execution evidence. Without positive activity the limit persists until the relay clears its current banner, with no independent time expiry in ix-board.
+7. Current owned running/queued builds or active workers (including monitors) yield `WAITING`. Recent owned completions or branch commits yield `WORKING`. Current work evidence reconciles hook silence, stale leases and repeated stops. It also clears every BLOCKED reason; STALE-ORDER remains actionable. A latest prompt/tool hook inside the working/runtime window and newer than the durable pane change clears a block to WORKING. First-poll or equal-time evidence cannot establish that ordering. A changed execution/wait pane clears it to WORKING/WAITING; a first or unchanged observation does not. A changed prompt alone is not execution evidence. Without positive activity the limit persists until the relay clears its current banner, with no independent time expiry in ix-board.
 8. `IDLE`: a current prompt with readable sources proving no owned builds or unfinished workers. Missing work sources yield `UNKNOWN`. A stale registry with no current evidence yields `UNKNOWN` with a source reason.
 
 When a lane's evidence is missing, stale or failed, the command SHALL class the lane
@@ -116,8 +116,8 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-3 | In the preliminary hook classifier, a lane with no hook evidence is WORKING only with two agreeing weak signals from distinct sources; each single weak signal alone yields IDLE. | Test |
 | FR-034-AC-4 | An open `pre_tool` is WORKING until `max_tool_runtime` and STUCK after it; a matching `post_tool` closes it. | Test |
 | FR-034-AC-5 | Repeated identical stops without prompt or tool progress yield LOOP; wait_loop alone and a prompt waiting on a named merge yield WAITING; progress interrupts the repetition. | Test |
-| FR-034-AC-6 | Without current activity clearing a usage limit, the mapping fixtures give relay `ix_fleet_lane_blocked` reasons `dialog` and `permission` BLOCKED(dialog), `question` and `queued_question` BLOCKED(question), `login` and `usage_limit` their reasons, and a `session_end` DEAD. | Test |
-| FR-034-AC-7 | With the relay series reporting a reason that disagrees with raw hook or pane fixtures, the class follows the relay series except for usage_limit cleared by current activity; the code holds no hook-versus-pane precedence rule. | Test |
+| FR-034-AC-6 | Without current activity clearing a block, the mapping fixtures give relay `ix_fleet_lane_blocked` reasons `dialog` and `permission` BLOCKED(dialog), `question` and `queued_question` BLOCKED(question), `login` and `usage_limit` their reasons, and a `session_end` DEAD. | Test |
+| FR-034-AC-7 | With the relay series reporting a reason that disagrees with raw hook or pane fixtures, the class follows the relay series except for blocks cleared by current activity; the code holds no hook-versus-pane precedence rule. | Test |
 | FR-034-AC-8 | An order with `AckExpired` and a `Delivered` receipt, and one with `AckExpired` and no `Delivered` receipt (`timed_out`), each yield STALE-ORDER. | Test |
 | FR-034-AC-9 | Old state ages and expired watcher leases retain source defects without asserting UNREACHABLE. Recent owned build, worker or commit evidence wins over stale registry data. Only a failed current host probe without positive work evidence yields UNREACHABLE with its source reason. | Test |
 | FR-034-AC-10 | A configured lane with no registry record and a configured host with no lanes give `missing_lane`/`missing_host` defects, `complete` false and a non-zero exit. | Test |
@@ -141,7 +141,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-28 | Branch commit, PR, merge and attributed Linear comment observations retain source availability; an ahead branch with no PR/report crosses the SUSPECT boundary only after the configured interval. | Test |
 | FR-034-AC-29 | Versioned JSON and one-line table show the same evidence verdict, evidence phrases and long-wait flag; policy defaults and overrides are validated. | Test |
 | FR-034-AC-30 | An hourly cadence self-test compares independent lane ground truth, reports mismatches only to the configured recipient, and preserves 0/1/2 outcomes including unavailable sources and notification failure. | Test |
-| FR-034-AC-31 | A usage_limit with current owner builds/queues or workers yields WAITING; recent completions, branch commits or a latest active hook newer than the observed pane change yield WORKING. Changed execution/wait tails clear the block; first/unchanged tails, changed prompts, expired hooks and absent activity retain it. Other blocked reasons and STALE-ORDER retain their classes under the same activity. | Test |
+| FR-034-AC-31 | Every BLOCKED reason (usage_limit, dialog, permission, login, question and queued_question) with current owner builds/queues or workers yields WAITING; recent completions, branch commits or a latest active hook newer than the observed pane change yield WORKING. Changed execution/wait tails clear the block; first/unchanged tails, changed prompts, expired hooks and absent activity retain it. STALE-ORDER retains its class under the same activity. | Test |
 
 ## Dependencies
 
@@ -193,3 +193,7 @@ when configured, using the relay; it SHALL return 0 for agreement, 1 for mismatc
 for incomplete collection or notification failure. Cadence SHALL accept a `fleet_self_test`
 job with a 3600-second default interval and preserve its exit code. No recipient SHALL
 be hardcoded. Missing recipients SHALL be an explicit incomplete self-test result.
+
+Ignored producer fields SHALL appear only in structured build diagnostics, counted by record type and deduplicated field shape (array indices do not multiply counts), never in lane reasons or human activity phrases.
+
+Activity source failures SHALL create fleet.activity defects only when they prevent the emitted verdict. Unconfigured optional sources, confirmed not_a_repo directories, unknown/finished children, partial discovery and ignored producer fields SHALL remain structured row diagnostics, never defect reasons or human activity phrases. Positive owned work SHALL remain sufficient when an unrelated source fails. Current execution requires readable pane/build/worker evidence; optional GitHub and Linear reads SHALL NOT block it.

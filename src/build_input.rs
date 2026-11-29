@@ -7,6 +7,7 @@
 //! lease, hold, policy and telemetry subtrees are opaque across producer releases.
 use ix_trace_rs::implements;
 use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 
 const STATUS: &[&str] = &[
     "schema_version",
@@ -98,6 +99,37 @@ pub struct PreparedStatus {
     pub value: Value,
     /// One entry per ignored member, including nested members of opaque records.
     pub ignored_fields: Vec<String>,
+}
+impl PreparedStatus {
+    /// Count distinct ignored field shapes per record type, independent of row count.
+    #[implements("FR-034-AC-25")]
+    pub fn ignored_counts(&self) -> BTreeMap<String, usize> {
+        let mut records: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for path in &self.ignored_fields {
+            let parts: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+            let record = match parts.first().copied() {
+                Some("requests") if parts.len() > 2 => "request",
+                Some("events") if parts.len() > 2 => "event",
+                _ => "status",
+            };
+            let shape = parts
+                .iter()
+                .map(|part| {
+                    if part.parse::<usize>().is_ok() {
+                        "*"
+                    } else {
+                        part
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/");
+            records.entry(record.to_owned()).or_default().insert(shape);
+        }
+        records
+            .into_iter()
+            .map(|(record, fields)| (record, fields.len()))
+            .collect()
+    }
 }
 
 fn ignored(value: &Value, path: &str, paths: &mut Vec<String>) {

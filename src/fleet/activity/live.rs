@@ -197,6 +197,7 @@ struct AttributedRequest {
 #[implements("FR-034-AC-25")]
 pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
     let prepared = crate::build_input::prepare_status(text).map_err(|e| e.to_string())?;
+    let diagnostics = prepared.ignored_counts();
     let value = prepared.value;
     let rows = value
         .get("requests")
@@ -208,7 +209,9 @@ pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Build
         .find(|(key, _)| key.eq_ignore_ascii_case(lane))
         .map_or(lane, |(_, owner)| owner.as_str());
     let mut out = Builds {
-        unknown_fields: prepared.ignored_fields.len(),
+        diagnostics: super::BuildDiagnostics {
+            unknown_fields: diagnostics,
+        },
         ..Builds::default()
     };
     let mut identities = BTreeSet::new();
@@ -484,7 +487,7 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     inputs
 }
 
-#[implements("FR-034-AC-25", "FR-034-AC-27")]
+#[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28", "FR-034-AC-29")]
 fn collect_with(
     reader: &dyn Reader,
     config: &FleetConfig,
@@ -724,7 +727,11 @@ fn collect_with(
                         ),
 
                         last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
-                            Observation::unknown("no lane-exclusive Linear author configured")
+                            if policy.linear_users.keys().any(|key| key.eq_ignore_ascii_case(&lane)) {
+                                Observation::unknown("configured Linear lookup did not return before the collection deadline")
+                            } else {
+                                Observation { value: None, unknown: None }
+                            }
                         }),
                         ..Input::default()
                     };
@@ -840,8 +847,17 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
         if let Some(detail) = row.evidence.last() {
             activity.phrases.push(detail.item.clone());
         }
-        if !activity.sources.readable() || !activity.sources.flags.is_empty() {
-            problems.push(format!("{}: {}", row.lane, activity.phrases.join("; ")));
+        let failures = activity.required_failures();
+        if !failures.is_empty() {
+            problems.push(format!(
+                "{}: {}",
+                row.lane,
+                failures
+                    .iter()
+                    .map(|(source, reason)| format!("{source}: {reason}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
         }
         row.activity = Some(activity);
     }
@@ -1278,8 +1294,9 @@ mod build_code_regression {
                 assert!(activity.sources.builds.unknown.is_none());
                 assert!(
                     activity
-                        .phrases
-                        .iter()
+                        .diagnostics
+                        .values()
+                        .flatten()
                         .any(|phrase| phrase.contains("IB_FUTURE_FAILURE"))
                 );
             }
@@ -1299,7 +1316,49 @@ mod compatibility_regression {
         let report = builds(text, "lane", &Policy::default(), 2).unwrap();
         assert_eq!(report.running, 1);
         assert_eq!(report.queued, 0);
-        assert_eq!(report.unknown_fields, 7);
+        assert_eq!(report.diagnostics.unknown_fields.values().sum::<usize>(), 7);
+    }
+    #[test]
+    #[trace("FR-034-AC-25", "FR-034-AC-29")]
+    fn ignored_fields_are_deduplicated_by_record_type_and_stay_out_of_human_reasons() {
+        let row = serde_json::json!({"owner":"lane", "request_id":"one", "class":"point", "lifecycle_state":"running", "running_at_ms":1000, "future":{"extra":true}});
+        let mut rows = Vec::new();
+        for index in 0..100 {
+            let mut row = row.clone();
+            row["request_id"] = serde_json::json!(index.to_string());
+            rows.push(row);
+        }
+        let text = serde_json::json!({"future":true, "requests":rows, "events":[{"future":true},{"future":true}]}).to_string();
+        let builds = builds(&text, "lane", &Policy::default(), 2).unwrap();
+        assert_eq!(builds.running, 100);
+        assert_eq!(
+            builds.diagnostics.unknown_fields,
+            BTreeMap::from([
+                ("status".into(), 1),
+                ("request".into(), 2),
+                ("event".into(), 1)
+            ])
+        );
+        assert_eq!(builds.diagnostics.unknown_fields.values().sum::<usize>(), 4);
+        let activity = decide(
+            Input {
+                builds: Observation::known(builds),
+                ..Input::default()
+            },
+            &Policy::default(),
+            2,
+        );
+        assert!(
+            activity
+                .phrases
+                .iter()
+                .all(|phrase| !phrase.contains("unknown_fields"))
+        );
+        let json = serde_json::to_value(activity).unwrap();
+        assert_eq!(
+            json["sources"]["builds"]["value"]["diagnostics"]["unknown_fields"]["request"],
+            2
+        );
     }
 }
 
@@ -1475,16 +1534,20 @@ mod worker_regression {
                 .activity
                 .as_ref()
                 .unwrap()
-                .phrases
+                .diagnostics
+                .get("git")
+                .unwrap()
                 .iter()
-                .any(|p| p == "git: not_a_repo")
+                .any(|p| p == "not_a_repo")
         );
         assert!(
             accepted.rows[0]
                 .activity
                 .as_ref()
                 .unwrap()
-                .phrases
+                .diagnostics
+                .get("workers")
+                .unwrap()
                 .iter()
                 .any(|p| p.starts_with("child_unknown:"))
         );
@@ -1503,9 +1566,11 @@ mod worker_regression {
                 .activity
                 .as_ref()
                 .unwrap()
-                .phrases
+                .diagnostics
+                .get("workers")
+                .unwrap()
                 .iter()
-                .any(|p| p.contains("workers partial") && p.contains("record_size_limit"))
+                .any(|p| p == "record_size_limit")
         );
         assert_eq!(
             *reader.seen_limits.lock().unwrap(),
@@ -1544,6 +1609,37 @@ mod worker_regression {
             child_partial.defects.is_empty(),
             "{:?}",
             child_partial.defects
+        );
+        config
+            .activity
+            .linear_users
+            .insert("host-a:team:lane".into(), "author-one".into());
+        let inputs = collect_with(&reader, &config, &report(), &BTreeMap::new());
+        assert!(
+            inputs["host-a:team:lane"]
+                .last_report
+                .unknown
+                .as_ref()
+                .unwrap()
+                .contains("configured Linear lookup")
+        );
+        let mut pending_comment = report();
+        enrich(&mut pending_comment, &config, inputs);
+        assert!(
+            pending_comment.defects.is_empty(),
+            "{:?}",
+            pending_comment.defects
+        );
+        let activity = pending_comment.rows[0].activity.as_ref().unwrap();
+        assert!(
+            activity.diagnostics["Linear"]
+                .iter()
+                .any(|reason| reason.contains("configured Linear lookup"))
+        );
+        assert!(
+            !activity.diagnostics["Linear"]
+                .iter()
+                .any(|reason| reason == "unconfigured_optional_source")
         );
         // Exercise the protocol fixture's process count as well as its worker fields.
         let probe = reader

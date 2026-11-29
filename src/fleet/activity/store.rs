@@ -43,7 +43,10 @@ impl Store {
         pane.wait_secs = pane.wait_secs.into_iter().chain(title.wait_secs).max();
         let normalized = tail
             .lines()
-            .filter(|line| !line.contains("Working ("))
+            .map(|line| {
+                line.split_once("Working (")
+                    .map_or_else(|| line.to_owned(), |(prefix, _)| format!("{prefix}Working"))
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let fingerprint = format!("{:x}", Sha256::digest(normalized.as_bytes()));
@@ -143,30 +146,25 @@ pub(super) fn parse(tail: &str) -> Pane {
     let lines = tail.lines().rev().take(8).collect::<Vec<_>>();
     let footer = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");
     let lower = footer.to_lowercase();
-    // A banner arriving after old execution/wait text is not resumed output.
-    // This only rejects positive activity evidence; it does not classify a block.
-    let current = footer.lines().collect::<Vec<_>>();
-    let after_banner = current
-        .iter()
-        .rposition(|line| {
-            let line = line.trim().to_lowercase();
-            line == "approaching rate limits"
-                || ((line.starts_with("■ ") || line.starts_with("⎿ ")) && line.contains("limit"))
-        })
-        .map_or(0, |index| index + 1);
-    let live = current[after_banner..].join("\n");
-    let live_lower = live.to_lowercase();
-    let execution_output = live.contains("Working (")
-        || live_lower.contains("waiting on")
-        || live_lower.contains("waiting for")
-        || live_lower.contains("wait_agent");
-    let working_secs = footer.lines().find_map(|line| {
+    // Read activity from one current line, past inert harness footer chrome.
+    // Any later question, dialog or login text stops the search.
+    let current = footer.lines().rev().map(str::trim).find(|line| {
+        !line.is_empty()
+            && !matches!(*line, "❯" | "›" | ">" | "? for shortcuts")
+            && !line.starts_with("› Ask Codex to ")
+            && !line.starts_with("› Find and fix a bug in ")
+            && !(line.contains("% left") && line.contains(" · "))
+            && *line != "Warning: reconnecting background stream"
+    });
+    let current_lower = current.unwrap_or("").to_lowercase();
+    let working_secs = current.and_then(|line| {
         line.split_once("Working (")
             .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
     });
-    let waiting = lower.contains("waiting on")
-        || lower.contains("waiting for")
-        || lower.contains("wait_agent");
+    let waiting = current_lower.starts_with("waiting on")
+        || current_lower.starts_with("waiting for")
+        || current_lower.starts_with("wait_agent");
+    let execution_output = working_secs.is_some() || waiting;
     let prompt = lines.iter().any(|line| {
         matches!(line.trim(), ">" | "❯" | "›")
             || line.trim_start().starts_with("❯ ")
@@ -180,7 +178,11 @@ pub(super) fn parse(tail: &str) -> Pane {
             || lower.contains("runs running")
             || (waiting && lower.contains("shell")),
         waiting,
-        wait_secs: if waiting { duration(&lower) } else { None },
+        wait_secs: if waiting {
+            duration(&current_lower)
+        } else {
+            None
+        },
         ..Pane::default()
     }
 }

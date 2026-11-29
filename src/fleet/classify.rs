@@ -287,11 +287,8 @@ pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classificati
             source: "prometheus".to_owned(),
         }];
         // The gauge has no notice time. Reconciliation compares the active hook
-        // with durable pane-change evidence before clearing a usage-limit block.
-        if reason == "usage_limit"
-            && active_hook
-            && let Some(event) = latest
-        {
+        // with durable pane-change evidence before clearing a block.
+        if active_hook && let Some(event) = latest {
             evidence.push(relay_event(kind_name(event.kind), event.server_ms));
         }
         return done(Class::with(ClassKind::Blocked, reason), evidence);

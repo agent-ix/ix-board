@@ -1,0 +1,8 @@
+[
+  ["usage_limit", "■ You've hit your usage limit. Upgrade or try again at 4am.\n›"],
+  ["dialog", "Would you like to run the following command?\n› 1. Yes, proceed\n  2. No"],
+  ["permission", "Do you want to proceed?\n❯ 1. Yes\n  2. No"],
+  ["login", "Not signed in. Run `codex login`\n›"],
+  ["question", "Which option should I use?\n›"],
+  ["queued_question", "Queued follow-up inputs\n  1. continue"]
+]

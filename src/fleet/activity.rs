@@ -143,13 +143,22 @@ pub struct Pane {
     pub unchanged_secs: Option<u64>,
 }
 
+/// Compatibility diagnostics for the producer monitoring projection.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildDiagnostics {
+    /// Distinct ignored field shapes counted per record type, without array indices.
+    #[serde(default)]
+    pub unknown_fields: BTreeMap<String, usize>,
+}
+
 /// Build requests attributed by complete owner identity.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builds {
-    /// Producer fields ignored by the monitoring projection.
+    /// Compatibility diagnostics, separate from human lane reasons.
     #[serde(default)]
-    pub unknown_fields: usize,
+    pub diagnostics: BuildDiagnostics,
     /// Unknown producer codes counted by original spelling for this owner.
     #[serde(default)]
     pub unknown_code: BTreeMap<String, u64>,
@@ -270,7 +279,7 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
             })
         })
     });
-    let clears_limit =
+    let clears_block =
         live_build || workers || progress || changed_execution || changed_wait || newer_hook;
     let update = if builds.is_some_and(|builds| builds.queued > 0 && builds.running == 0) {
         Some((ClassKind::Waiting, "build_admission_wait"))
@@ -299,8 +308,7 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         None
     };
     if let Some((class, reason)) = update
-        && (row.class != ClassKind::Blocked
-            || (row.reason.as_deref() == Some("usage_limit") && clears_limit))
+        && (row.class != ClassKind::Blocked || clears_block)
         && row.class != ClassKind::StaleOrder
     {
         row.class = class;
@@ -318,8 +326,8 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         || "owner_builds=unreadable".into(),
         |builds| {
             format!(
-                "owner_builds running={} queued={} admission_reasons={:?} unknown_code={:?} unknown_fields: {}",
-                builds.running, builds.queued, builds.admission_reasons, builds.unknown_code, builds.unknown_fields
+                "owner_builds running={} queued={} admission_reasons={:?}",
+                builds.running, builds.queued, builds.admission_reasons
             )
         },
     );
@@ -370,25 +378,20 @@ impl Input {
                 })
             })
     }
-    /// Whether every required source is readable, including PR and merge lookups.
-    #[implements("FR-034-AC-25", "FR-034-AC-28")]
+    /// Whether execution sources are readable with complete worker collection.
+    #[implements("FR-034-AC-25")]
     pub fn complete(&self) -> bool {
         self.readable() && self.worker_partial.is_empty()
     }
-    /// Whether sources were readable, even when worker collection was partial.
-    #[implements("FR-034-AC-25", "FR-034-AC-28")]
+    /// Whether pane, build and worker sources were readable; optional reads are independent.
+    #[implements("FR-034-AC-25")]
     pub(super) fn readable(&self) -> bool {
         self.pane.value.is_some()
+            && self.pane.unknown.is_none()
             && self.builds.value.is_some()
+            && self.builds.unknown.is_none()
             && self.workers.value.is_some()
             && self.workers.unknown.is_none()
-            && self.last_report.value.is_some()
-            && (self.git_not_a_repo
-                || self
-                    .branch
-                    .value
-                    .as_ref()
-                    .is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some()))
     }
 }
 
@@ -434,12 +437,34 @@ pub struct Activity {
     pub long_wait: bool,
     /// Human-readable evidence phrases; no pane text is retained.
     pub phrases: Vec<String>,
+    /// Nonfatal source notes and collection uncertainty, separate from human reasons.
+    #[serde(default)]
+    pub diagnostics: BTreeMap<String, Vec<String>>,
     /// Original observations, including explicit source unknowns.
     pub sources: Input,
 }
 
+impl Activity {
+    /// Failed sources that prevent establishing this lane's activity verdict.
+    #[implements("FR-034-AC-25", "FR-034-AC-29")]
+    pub(super) fn required_failures(&self) -> Vec<(&'static str, &str)> {
+        if self.verdict != Verdict::Unknown {
+            return Vec::new();
+        }
+        [
+            ("host probe", self.sources.host_probe.unknown.as_deref()),
+            ("pane", self.sources.pane.unknown.as_deref()),
+            ("ix-build", self.sources.builds.unknown.as_deref()),
+            ("workers", self.sources.workers.unknown.as_deref()),
+        ]
+        .into_iter()
+        .filter_map(|(source, reason)| reason.map(|reason| (source, reason)))
+        .collect()
+    }
+}
+
 /// Reduce independent observations with fixed, auditable precedence.
-#[implements("FR-034-AC-25", "FR-034-AC-26", "FR-034-AC-28")]
+#[implements("FR-034-AC-25", "FR-034-AC-26", "FR-034-AC-28", "FR-034-AC-29")]
 pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
     let pane = input.pane.value.as_ref();
     let builds = input.builds.value.as_ref();
@@ -453,18 +478,34 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         .and_then(|p| p.wait_secs)
         .is_some_and(|s| s > policy.long_wait_secs);
     let mut phrases = input.flags.clone();
+    let mut diagnostics: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if input.last_report.value.is_none() && input.last_report.unknown.is_none() {
+        diagnostics
+            .entry("Linear".into())
+            .or_default()
+            .push("unconfigured_optional_source".into());
+    }
     if input.git_not_a_repo {
-        phrases.push("git: not_a_repo".into());
+        diagnostics
+            .entry("git".into())
+            .or_default()
+            .push("not_a_repo".into());
     }
     if !input.worker_partial.is_empty() {
-        phrases.push(format!("workers partial: {:?}", input.worker_partial));
+        diagnostics
+            .entry("workers".into())
+            .or_default()
+            .extend(input.worker_partial.clone());
     }
     if let Some(workers) = &input.workers.value {
         for worker in workers
             .iter()
             .filter(|worker| worker.issues.iter().any(|issue| issue == "child_unknown"))
         {
-            phrases.push(format!("child_unknown: {}", worker.id.0));
+            diagnostics
+                .entry("workers".into())
+                .or_default()
+                .push(format!("child_unknown: {}", worker.id.0));
         }
     }
     for (name, reason) in [
@@ -476,15 +517,18 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         ("Linear", &input.last_report.unknown),
     ] {
         if let Some(reason) = reason {
-            phrases.push(format!("{name} unknown: {reason}"));
+            diagnostics
+                .entry(name.into())
+                .or_default()
+                .push(reason.clone());
         }
     }
     if let Some(b) = builds {
-        if b.unknown_fields > 0 {
-            phrases.push(format!("ix-build unknown_fields: {}", b.unknown_fields));
-        }
         if !b.unknown_code.is_empty() {
-            phrases.push(format!("ix-build unknown_code={:?}", b.unknown_code));
+            diagnostics
+                .entry("ix-build".into())
+                .or_default()
+                .push(format!("unknown_code={:?}", b.unknown_code));
         }
         phrases.push(format!(
             "owned requests: {} running, {} queued; finished: {} in {}s, {} in {}s",
@@ -512,7 +556,10 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
             ("merge", &branch.last_merge.unknown),
         ] {
             if let Some(reason) = reason {
-                phrases.push(format!("{name} unknown: {reason}"));
+                diagnostics
+                    .entry(name.into())
+                    .or_default()
+                    .push(reason.clone());
             }
         }
     }
@@ -592,10 +639,15 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
     } else {
         Verdict::Unknown
     };
+    for reasons in diagnostics.values_mut() {
+        reasons.sort();
+        reasons.dedup();
+    }
     Activity {
         verdict,
         long_wait,
         phrases,
+        diagnostics,
         sources: input,
     }
 }

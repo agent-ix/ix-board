@@ -258,3 +258,5 @@ instead of treating a partial or failed command as a complete zero-worker report
 - **Intent**: [US-001](../usecase/US-001-team-leader-reads.md), team-leader inspection of ready work and project context. SWM-158 corrects lifecycle evidence before it drives intervention.
 - **Consumers**: [FR-024](./FR-024-retro-snapshot.md), [FR-026](./FR-026-retro-unavailable-not-zero.md), and [FR-027](./FR-027-retro-delta.md); companion dev-team minder rules consume the versioned agents output.
 - **Verification**: the computed Quire matrix derives criterion coverage from test trace tags. Existing tests in `tests/agents.rs` must be revised for corrected AC-2/AC-3 behavior; lifecycle/protocol/consumer tests must bind the discriminating criteria above. This spec change does not claim those implementation tests pass.
+
+Empty Codex rollout files SHALL be ignored during identity discovery because they contain no lifecycle records. A requested parent with no matching nonempty transcript SHALL remain unavailable; malformed nonempty records SHALL retain their failure reason.

@@ -600,7 +600,7 @@ fn measured_stale_build_wait_and_loop_rows_have_handwritten_classes() {
 
 #[test]
 #[trace("FR-034-AC-31")]
-fn usage_limit_clears_with_owned_work_or_changed_execution_only() {
+fn every_block_clears_with_owned_work_or_changed_execution_only() {
     use crate::fleet::ClassKind;
     let mut cases = Vec::new();
     let mut running = idle();
@@ -685,20 +685,19 @@ fn usage_limit_clears_with_owned_work_or_changed_execution_only() {
         ClassKind::Blocked,
     ));
     for (name, input, expected) in cases {
-        for reason in ["usage_limit", "dialog", "login", "question"] {
+        for reason in [
+            "usage_limit",
+            "dialog",
+            "permission",
+            "login",
+            "question",
+            "queued_question",
+        ] {
             let mut row = report(idle()).rows.remove(0);
             row.class = ClassKind::Blocked;
             row.reason = Some(reason.into());
             reconcile(&mut row, &input, &Policy::default(), 10_002);
-            assert_eq!(
-                row.class,
-                if reason == "usage_limit" {
-                    expected
-                } else {
-                    ClassKind::Blocked
-                },
-                "{name} / {reason}"
-            );
+            assert_eq!(row.class, expected, "{name} / {reason}");
         }
         let mut row = report(idle()).rows.remove(0);
         row.class = ClassKind::StaleOrder;
@@ -760,6 +759,7 @@ fn admission_held_queue_exposes_counts_hook_age_and_worker_activity() {
     let mut input = idle();
     let builds = input.builds.value.as_mut().unwrap();
     builds.queued = 3;
+    builds.diagnostics.unknown_fields = BTreeMap::from([("request".into(), 99)]);
     builds.admission_reasons = vec!["capacity".into()];
     let mut row = report(idle()).rows.remove(0);
     row.state_age_secs = Some(2055);
@@ -771,6 +771,8 @@ fn admission_held_queue_exposes_counts_hook_age_and_worker_activity() {
     assert!(reason.contains("running=0 queued=3"));
     assert!(reason.contains("admission_reasons=[\"capacity\"]"));
     assert!(reason.contains("active_workers=0"));
+    assert!(!reason.contains("unknown_fields"));
+    assert!(!reason.contains("diagnostics"));
 }
 
 #[test]
@@ -791,5 +793,179 @@ fn incomplete_or_unreadable_idle_sources_never_leave_a_lane_idle() {
             decide(input, &Policy::default(), 10_000).verdict,
             Verdict::Idle
         );
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-24", "FR-034-AC-31")]
+fn each_blocked_prompt_retains_live_state_and_clears_after_resumed_execution() {
+    use crate::fleet::ClassKind;
+    let fixtures: Vec<(String, String)> = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/blocked-current/prompts.json"
+    ))
+    .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store::Store::open(&dir.path().join("pane.db")).unwrap();
+    for (reason, prompt) in fixtures {
+        let lane = format!("host-a:team:{reason}");
+        let old = "• Working (10s • esc to interrupt)\nWaiting on compilation";
+        store.observe(&lane, old, "", 9990).unwrap();
+        let current = format!("{old}\n{prompt}");
+        for at in [9998, 9999] {
+            let mut input = idle();
+            input.pane =
+                Observation::known(store.observe(&lane, &current, "Working (10s)", at).unwrap());
+            let mut row = report(idle()).rows.remove(0);
+            row.class = ClassKind::Blocked;
+            row.reason = Some(reason.clone());
+            reconcile(&mut row, &input, &Policy::default(), at);
+            assert_eq!(row.class, ClassKind::Blocked, "live {reason}");
+        }
+        let mut input = idle();
+        input.pane = Observation::known(
+            store
+                .observe(
+                    &lane,
+                    &format!("{current}\n• Working (1s • esc to interrupt)"),
+                    "",
+                    10000,
+                )
+                .unwrap(),
+        );
+        let mut row = report(idle()).rows.remove(0);
+        row.class = ClassKind::Blocked;
+        row.reason = Some(reason.clone());
+        reconcile(&mut row, &input, &Policy::default(), 10000);
+        assert_eq!(row.class, ClassKind::Working, "resumed {reason}");
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-24", "FR-034-AC-31")]
+fn current_activity_survives_harness_chrome_and_old_timers_do_not_hide_a_wait() {
+    use crate::fleet::ClassKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store::Store::open(&dir.path().join("pane.db")).unwrap();
+    for (tail, expected) in [
+        (
+            include_str!("../../../tests/fixtures/fleet-activity/working.txt"),
+            ClassKind::Working,
+        ),
+        (
+            "• Working (10s • esc to interrupt)\nWaiting on merge #123\n›",
+            ClassKind::Waiting,
+        ),
+    ] {
+        store
+            .observe(
+                "host-a:team:lane",
+                "Which option should I use?\n›",
+                "",
+                9998,
+            )
+            .unwrap();
+        let mut input = idle();
+        input.pane = Observation::known(store.observe("host-a:team:lane", tail, "", 9999).unwrap());
+        let mut row = report(idle()).rows.remove(0);
+        row.class = ClassKind::Blocked;
+        row.reason = Some("question".into());
+        reconcile(&mut row, &input, &Policy::default(), 10000);
+        assert_eq!(row.class, expected, "{tail}");
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-25", "FR-034-AC-29")]
+fn only_required_failed_sources_create_activity_defects() {
+    let mut optional = idle();
+    optional.last_report = Observation {
+        value: None,
+        unknown: None,
+    };
+    optional.git_not_a_repo = true;
+    optional.branch = Observation {
+        value: None,
+        unknown: None,
+    };
+    let mut failed_optional = idle();
+    failed_optional.branch = Observation::unknown("git unavailable");
+    failed_optional.last_report = Observation::unknown("Linear unavailable");
+    let mut working = failed_optional.clone();
+    working.pane.value.as_mut().unwrap().working_secs = Some(1);
+    working.pane.value.as_mut().unwrap().stale = Some(false);
+    working.pane.value.as_mut().unwrap().prompt = false;
+    let mut missing_pane = idle();
+    missing_pane.pane = Observation::unknown("pane timeout");
+    let mut positive_build = missing_pane.clone();
+    positive_build.builds.value.as_mut().unwrap().running = 1;
+    let mut partial = idle();
+    partial.worker_partial.push("record_size_limit".into());
+    let mut unknown_child = idle();
+    unknown_child.workers.value = Some(vec![crate::agents::WorkerObservation {
+        id: crate::agents::AgentId("child-session".into()),
+        parent_id: Some(crate::agents::AgentId("parent-session".into())),
+        agent_path: None,
+        declared_depth: None,
+        role: crate::agents::WorkerRole::Worker,
+        state: crate::agents::WorkerState::Unknown,
+        last_activity_at: None,
+        state_changed_at: None,
+        timestamp_unavailable_reason: Some("child_unknown".into()),
+        observed_at: 10000,
+        source: crate::agents::EvidenceSource::Codex,
+        provenance: Vec::new(),
+        descendants_complete: false,
+        issues: vec!["child_unknown".into()],
+    }]);
+    for (name, input, verdict, failures) in [
+        ("unconfigured and nonrepo", optional, Verdict::Idle, 0),
+        ("failed optional", failed_optional, Verdict::Idle, 0),
+        ("working without optional", working, Verdict::Working, 0),
+        ("required pane failed", missing_pane, Verdict::Unknown, 1),
+        (
+            "owned work makes failed pane unnecessary",
+            positive_build,
+            Verdict::Waiting,
+            0,
+        ),
+        ("partial worker coverage", partial, Verdict::Unknown, 0),
+        ("unknown child", unknown_child, Verdict::Unknown, 0),
+    ] {
+        let report = report(input);
+        let activity = report.rows[0].activity.as_ref().unwrap();
+        assert_eq!(activity.verdict, verdict, "{name}");
+        let defects = report
+            .defects
+            .iter()
+            .filter(|defect| defect.source == "fleet.activity")
+            .collect::<Vec<_>>();
+        assert_eq!(defects.len(), failures, "{name}: {defects:?}");
+        for phrase in activity.phrases.iter().chain(report.rows[0].reason.iter()) {
+            assert!(
+                !phrase.contains("not_a_repo")
+                    && !phrase.contains("Linear unavailable")
+                    && !phrase.contains("child_unknown")
+                    && !phrase.contains("unknown_fields"),
+                "{name}: {phrase}"
+            );
+        }
+        if name == "unconfigured and nonrepo" {
+            assert_eq!(activity.diagnostics["git"], ["not_a_repo"]);
+            assert_eq!(
+                activity.diagnostics["Linear"],
+                ["unconfigured_optional_source"]
+            );
+        }
+        if name == "unknown child" {
+            assert!(
+                activity.diagnostics["workers"]
+                    .iter()
+                    .any(|reason| reason.contains("child_unknown"))
+            );
+        }
+        if name == "required pane failed" {
+            assert!(defects[0].reason.contains("pane timeout"));
+            assert!(!defects[0].reason.contains("owner_builds"));
+        }
     }
 }
