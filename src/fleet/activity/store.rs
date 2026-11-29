@@ -241,15 +241,28 @@ pub(super) fn parse(tail: &str) -> Pane {
 
 #[implements("FR-034-AC-24", "FR-034-AC-25")]
 fn background_footer(tail: &str) -> bool {
-    let mut fenced = false;
+    let mut fence = None;
     let mut below_prompt = false;
     let mut background = false;
     for line in tail.lines().map(str::trim) {
-        if line.starts_with("```") || line.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
+        if let Some(marker @ ('`' | '~')) = line.chars().next() {
+            let length = line.chars().take_while(|c| *c == marker).count();
+            if length >= 3 {
+                match fence {
+                    None => fence = Some((marker, length)),
+                    Some((open_marker, open_length))
+                        if marker == open_marker
+                            && length >= open_length
+                            && line.chars().skip(length).all(char::is_whitespace) =>
+                    {
+                        fence = None;
+                    }
+                    Some(_) => {}
+                }
+                continue;
+            }
         }
-        if fenced {
+        if fence.is_some() {
             continue;
         }
         if matches!(line, "❯" | "›" | ">")

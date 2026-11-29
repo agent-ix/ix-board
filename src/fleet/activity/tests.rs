@@ -111,6 +111,8 @@ fn background_controls_scan_the_whole_unfenced_current_footer() {
         "  1 monitor · ↓ to manage",
         "  ◯ reviewer  waiting on 1 shell · Assigned work · since 5:21 AM",
         "  ◯ code specialist  waiting on another agent · Assigned work",
+        "~~~text\nquoted output\n~~~~\n  ◯ reviewer  waiting on 1 shell",
+        "````text\nquoted output\n`````\n  ◯ reviewer  waiting on 1 shell",
     ] {
         let tail = format!(
             "❯\n────────────────\n{controls}\n\n  ● main\n{}",
@@ -131,6 +133,11 @@ fn background_controls_scan_the_whole_unfenced_current_footer() {
         "❯\n4 shells · ↓ to manage\n❯ Explain the footer",
         "❯\n```\n4 shells · ↓ to manage\n◯ reviewer  waiting on 1 shell\n```\nDone",
         "~~~\n❯\n4 shells · ↓ to manage\n◯ reviewer  waiting on 1 shell\n~~~",
+        "~~~\n```\n❯\n4 shells · ↓ to manage\n```\n~~~",
+        "````\n```\n❯\n4 shells · ↓ to manage\n```\n````",
+        "❯\n~~~text\n```\n◯ reviewer  waiting on 1 shell\n```\n~~~",
+        "❯\n````text\n```\n◯ reviewer  waiting on 1 shell\n```\n````",
+        "❯\n~~~\n~~~not a closing fence\n4 shells · ↓ to manage\n~~~",
         "❯\nThe footer used to show 4 shells · ↓ to manage",
         "❯\nI saw ◯ reviewer  waiting on 1 shell",
         "❯\n0 shells, 0 monitors · ↓ to manage",
