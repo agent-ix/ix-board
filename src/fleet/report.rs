@@ -742,6 +742,7 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
 }
 
 /// Builds the report: one row per registered lane, plus source defects.
+#[implements("FR-034-AC-9", "FR-034-AC-29")]
 pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64) -> FleetReport {
     let relay = match &sources.relay {
         Ok(relay) => relay,
@@ -925,7 +926,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             "relay.registry",
             Some(host),
             None,
-            "the host never published a lane list; its lanes are unreachable",
+            "the host never published a lane list; registry source unavailable",
         );
     }
     if !relay.activity_absent {
@@ -1019,7 +1020,15 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             lane: lane.address.clone(),
             host,
             class: result.class.kind,
-            reason: result.class.reason,
+            reason: result.class.reason.or_else(|| {
+                Some(format!(
+                    "hook_silence_secs={}",
+                    last.map_or_else(
+                        || "unknown".to_owned(),
+                        |event| age(relay.now_ms, event.server_ms).as_secs().to_string()
+                    )
+                ))
+            }),
             state_age_secs: last.map(|e| age(relay.now_ms, e.server_ms).as_secs()),
             last_event_ms: last.map(|e| e.server_ms),
             evidence: result.evidence,

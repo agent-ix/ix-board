@@ -849,7 +849,11 @@ fn a_tick_that_cannot_evaluate_commits_no_record() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(4));
-    assert!(out.stdout.is_empty() || !String::from_utf8_lossy(&out.stdout).contains("\"actions\""));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["complete"], false);
+    assert_eq!(json["tick_id"], 0);
+    assert_eq!(json["actions"], serde_json::json!([]));
+    assert!(!json["unavailable"].as_array().unwrap().is_empty());
     if ledger.exists() {
         let ticks: i64 = Connection::open(&ledger)
             .unwrap()
@@ -1556,4 +1560,34 @@ fn the_cli_ledger_environment_beats_the_configured_path() {
         .unwrap();
     assert!(env_ledger.exists());
     assert!(!file_ledger.exists());
+}
+
+#[test]
+#[trace("FR-038-AC-25")]
+fn waiting_work_does_not_get_idle_or_stuck_actions_from_parent_hook_silence() {
+    let mut rig = Rig::new(300);
+    rig.assign(LANE, &["DEV-1"]);
+    let status = report(
+        T0,
+        vec![row(
+            LANE,
+            ClassKind::Waiting,
+            Some("owned_build_running_or_queued"),
+            None,
+        )],
+        vec![defect(DefectKind::NoEvents, Some("h"), Some(LANE), T0)],
+    );
+    let tick = rig.tick(&status);
+    assert!(
+        tick.actions
+            .iter()
+            .any(|action| action.kind == ActionKind::FixSource)
+    );
+    assert!(!tick.actions.iter().any(|action| matches!(
+        action.kind,
+        ActionKind::PushNextTicket
+            | ActionKind::RouteIdleLane
+            | ActionKind::EscalateStuck
+            | ActionKind::ActOnUndetermined
+    )));
 }

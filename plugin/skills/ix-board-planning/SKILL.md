@@ -171,3 +171,9 @@ for the full envelope and an anonymized capture.
 
 - If `ix-board` is missing, say the CLI is unavailable and give the user the install instructions in the ix-board README. Do not silently substitute raw Linear queries.
 - If Linear credentials or a source is unavailable, report the specific error and what could not be determined.
+
+## Fleet activity classes
+
+`fleet status --json` and `fleet tick --json` reconcile hook history with current owner builds, shared harness workers (including monitors) and branch progress. WAITING covers owned running/queued builds and named dependency waits. Admission-held queues use WAITING with `build_admission_wait`; reasons/evidence expose hook silence age, build counts, admission reasons and worker activity. IDLE requires a current prompt with readable empty build and worker sources. Missing work sources yield UNKNOWN. UNREACHABLE requires a current failed host probe without positive owned work; expired watcher leases remain source defects. LOOP requires repeated identical actions without progress; `wait_loop` alone means WAITING.
+
+`fleet tick --timeout 30s --json` has a total deadline and concurrent bounded fact reads. Completed facts survive a source timeout; `unavailable` names incomplete sources. Partial/deadline results exit 1. Early worker errors retain their defined code with JSON output. A deadline result has `tick_id=0`; check the ledger for a transaction committed before cancellation. See [the class table and tick reference](https://github.com/agent-ix/ix-board/blob/main/docs/cli-reference.md#ix-board-fleet-tick).

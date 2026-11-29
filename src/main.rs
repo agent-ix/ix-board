@@ -3,6 +3,8 @@
 
 //! Command-line interface for deterministic cached Linear reads.
 
+mod tick_supervisor;
+
 use clap::{Parser, Subcommand};
 use ix_board::agents::{AgentsReport, ReadyTicket, parse_duration, render_text};
 use ix_board::chain::{ChainReport, evaluate_chain, open_scope_issues, resolve_issue};
@@ -287,6 +289,12 @@ enum FleetCommand {
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     Tick {
+        /// Total wall-clock deadline, including source reads and ledger commit.
+        #[arg(long, default_value = "30s", value_parser = parse_duration)]
+        timeout: u64,
+        /// Internal process supervised by the public tick command.
+        #[arg(long, hide = true)]
+        deadline_worker: bool,
         /// Address of the session running the tick, recorded with it.
         #[arg(long)]
         session: Option<String>,
@@ -794,6 +802,17 @@ fn main() -> std::process::ExitCode {
             return std::process::ExitCode::from(code);
         }
     };
+    if let Command::Fleet {
+        command:
+            FleetCommand::Tick {
+                timeout,
+                deadline_worker: false,
+                ..
+            },
+    } = &cli.command
+    {
+        return tick_supervisor::run(std::time::Duration::from_secs(*timeout), cli.json);
+    }
     match cli.command {
         Command::LaneEvent { command } => return ix_board::lane_event::run_emit(command),
         Command::LaneEvents { command } => return ix_board::lane_event::run_collect(command),
@@ -1098,10 +1117,16 @@ fn run(command: Command) -> Result<Output, Error> {
             command: FleetCommand::Status,
         } => run_fleet_status().map(Output::Fleet),
         Command::Fleet {
-            command: FleetCommand::Tick { session },
-        } => ix_board::fleet::tick::run(ix_board::settings_value()?.as_ref(), session.as_deref())
-            .map(Output::FleetTick)
-            .map_err(Error::Fleet),
+            command: FleetCommand::Tick {
+                session, timeout, ..
+            },
+        } => ix_board::fleet::tick::run_with_timeout(
+            ix_board::settings_value()?.as_ref(),
+            session.as_deref(),
+            std::time::Duration::from_secs(timeout),
+        )
+        .map(Output::FleetTick)
+        .map_err(Error::Fleet),
         Command::Cadence { command } => run_cadence(command),
         Command::Fleet {
             command: FleetCommand::Saturation { command },

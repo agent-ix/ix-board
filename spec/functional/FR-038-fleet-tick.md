@@ -85,6 +85,8 @@ The exporter ([FR-033](./FR-033-team-flow-effort-export.md)) SHALL read the last
 the last tick is older than twice the configured tick interval, so an external alert sees a missing tick. A tick that cannot evaluate emits an error and commits
 no tick record.
 
+The public tick command SHALL default to a 30-second total wall-clock deadline, configurable with `--timeout`. Independent fact sources SHALL run concurrently with a per-source bound. Timeout results SHALL retain completed facts, name incomplete sources and emit valid JSON with a defined exit code. A total deadline SHALL cancel the worker process group. An unacknowledged result uses `tick_id=0`; the ledger may contain a transaction committed before cancellation.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -113,6 +115,7 @@ no tick record.
 | FR-038-AC-22 | A failed read of a source the tick reads itself is a source defect in its own tick (`complete` false, one `fix_source` to the orchestrator, closed when the read works again), and a source with no reader yet raises no defect. | Test |
 | FR-038-AC-23 | The tick reuses bounded status host-series reads for busy ratios; missing, invalid, duplicate or older-than-two-push-interval ratios produce a defect for that host and do not discard another host's valid ratio or status evidence. | Test |
 | FR-038-AC-24 | A positive ready-buffer deficit emits one `need_ready_tickets` action per owning planner project and writes its requested ticket count, project, `emitted_at` and eventual `resolved_at` to the action ledger row; the action is resolved only when that project's deficit clears. | Test |
+| FR-038-AC-25 | A slow source cannot hide completed facts; incomplete sources are named and generate source defects. A nonresponsive worker is cancelled at the command deadline; fleet tick --json returns valid JSON on timeout and early source failure, with exit 1 for deadline/partial results or the defined worker error code. WAITING lanes receive no idle or stuck action solely from parent hook silence. | Test |
 
 ## Dependencies
 

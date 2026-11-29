@@ -298,7 +298,7 @@ fn wait_loop_and_repeated_stops_make_a_loop_but_fewer_or_interleaved_do_not() {
     let run = |events, blocked: &[(&str, &str)]| {
         class_of(&World::one_host(&["h:w:1"], events, blocked).run(), "h:w:1").0
     };
-    assert_eq!(run(vec![], &[("h:w:1", "wait_loop")]), ClassKind::Loop);
+    assert_eq!(run(vec![], &[("h:w:1", "wait_loop")]), ClassKind::Waiting);
     assert_eq!(run(stops(3), &[]), ClassKind::Loop);
     assert_eq!(run(stops(2), &[]), ClassKind::Idle);
     let mut interleaved = stops(3);
@@ -429,7 +429,7 @@ fn quiet_stale_failed_and_old_sources_add_defects_and_keep_the_lanes() {
     );
     assert!(!no_events("h:w:1"), "a newest stop is quiet");
     assert!(!no_events("h:w:3"), "a lane with no event is quiet");
-    assert_eq!(class_of(&report, "old:w:1").0, ClassKind::Unreachable);
+    assert_eq!(class_of(&report, "old:w:1").0, ClassKind::Unknown);
     assert!(has_defect(&report, DefectKind::StaleHostRegistry));
     assert!(has_defect(&report, DefectKind::StaleSource));
     assert!(
@@ -1075,7 +1075,7 @@ fn a_registration_does_not_override_a_lapsed_host_list() {
         .hosts
         .insert("old".to_owned(), Ok(series(WINDOW, &[])));
     let report = world.run();
-    assert_eq!(class_of(&report, "old:w:1").0, ClassKind::Unreachable);
+    assert_eq!(class_of(&report, "old:w:1").0, ClassKind::Unknown);
     assert!(has_defect(&report, DefectKind::StaleHostRegistry));
 }
 
@@ -1187,7 +1187,7 @@ fn per_host_absence_is_visible_even_when_other_hosts_have_data() {
         .hosts
         .insert("g".to_owned(), Ok(series(WINDOW, &[])));
     let report = world.run();
-    assert_eq!(class_of(&report, "n:w:1").0, ClassKind::Unreachable);
+    assert_eq!(class_of(&report, "n:w:1").0, ClassKind::Unknown);
     let on = |kind, host: &str| {
         report
             .defects

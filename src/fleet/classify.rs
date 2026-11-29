@@ -3,6 +3,7 @@
 
 //! The FR-034 class rules, evaluated in the specified order over one lane's evidence.
 
+use ix_trace_rs::implements;
 use serde::Serialize;
 use std::time::Duration;
 
@@ -88,7 +89,7 @@ pub struct Thresholds {
 pub struct LaneInput {
     /// `server:workspace:tab`.
     pub addr: String,
-    /// The relay marks the lane stale: its host registry lease expired.
+    /// The relay registry is stale; this is source freshness, not a failed live probe.
     pub stale: bool,
     /// Hook events, sorted ascending.
     pub events: Vec<HookEvent>,
@@ -104,7 +105,7 @@ pub struct LaneInput {
     pub weak: Vec<WeakSource>,
 }
 
-/// One of the eight classes.
+/// Lane execution and source availability classes.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum ClassKind {
     /// Hook activity inside the window.
@@ -113,6 +114,12 @@ pub enum ClassKind {
     /// Nothing to report.
     #[serde(rename = "IDLE")]
     Idle,
+    /// Waiting on an owned build, worker, monitor or named dependency.
+    #[serde(rename = "WAITING")]
+    Waiting,
+    /// Sources cannot establish current lane activity.
+    #[serde(rename = "UNKNOWN")]
+    Unknown,
     /// Waiting on a dialog, login, usage limit or question.
     #[serde(rename = "BLOCKED")]
     Blocked,
@@ -215,6 +222,7 @@ fn open_pre_tool(events: &[HookEvent]) -> Option<HookEvent> {
         .filter(|event| event.kind == HookKind::PreTool)
 }
 
+#[implements("FR-034-AC-5")]
 fn looping(events: &[HookEvent], th: &Thresholds, now_ms: i64) -> bool {
     let Some(window) = th.working_window else {
         return false;
@@ -226,7 +234,7 @@ fn looping(events: &[HookEvent], th: &Thresholds, now_ms: i64) -> bool {
         }
         match event.kind {
             HookKind::Stop => stops += 1,
-            HookKind::PreTool => break,
+            HookKind::PreTool | HookKind::PostTool | HookKind::Prompt => break,
             _ => {}
         }
     }
@@ -234,19 +242,10 @@ fn looping(events: &[HookEvent], th: &Thresholds, now_ms: i64) -> bool {
 }
 
 /// Classifies one lane. The rules run in the FR-034 order and the first match wins.
+#[implements("FR-034-AC-5", "FR-034-AC-9")]
 pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classification {
     let done = |class: Class, evidence: Vec<Evidence>| Classification { class, evidence };
     let latest = input.events.last().copied();
-    if input.stale {
-        return done(
-            Class::new(ClassKind::Unreachable),
-            vec![Evidence {
-                item: "host registry lease expired".to_owned(),
-                ts_ms: None,
-                source: "relay.registry".to_owned(),
-            }],
-        );
-    }
     if let Some(event) = latest.filter(|event| event.kind == HookKind::SessionEnd) {
         return done(
             Class::new(ClassKind::Dead),
@@ -303,9 +302,9 @@ pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classificati
             vec![relay_event("pre_tool without post_tool", pre.server_ms)],
         );
     }
-    if input.blocked_reason.as_deref() == Some("wait_loop") {
+    if input.blocked_reason.as_deref() == Some("wait_loop") && !looping(&input.events, th, now_ms) {
         return done(
-            Class::with(ClassKind::Loop, "wait_loop"),
+            Class::with(ClassKind::Waiting, "dependency_wait"),
             vec![Evidence {
                 item: "ix_fleet_lane_blocked{reason=wait_loop}".to_owned(),
                 ts_ms: None,
@@ -318,7 +317,12 @@ pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classificati
             .events
             .iter()
             .rev()
-            .take_while(|e| e.kind != HookKind::PreTool)
+            .take_while(|e| {
+                !matches!(
+                    e.kind,
+                    HookKind::PreTool | HookKind::PostTool | HookKind::Prompt
+                )
+            })
             .filter(|e| e.kind == HookKind::Stop)
             .map(|e| relay_event("stop", e.server_ms))
             .collect();
@@ -360,6 +364,12 @@ pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classificati
     let evidence = latest
         .map(|event| vec![relay_event(kind_name(event.kind), event.server_ms)])
         .unwrap_or_default();
+    if input.stale {
+        return done(
+            Class::with(ClassKind::Unknown, "registry_source_stale"),
+            evidence,
+        );
+    }
     done(Class::new(ClassKind::Idle), evidence)
 }
 

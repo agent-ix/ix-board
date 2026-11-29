@@ -263,6 +263,11 @@ struct Machine {
 }
 
 impl SystemHost {
+    /// Bound all calls made by this host to a shared remaining collection budget.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.deadline = Instant::now() + timeout;
+        self
+    }
     /// The machine the command runs on.
     pub fn local() -> Self {
         Self {

@@ -14,10 +14,10 @@ relationships:
 
 The `ix-board fleet status [--json]` command SHALL emit exactly one row for every
 registered lane, each with one class: `WORKING`, `IDLE`, `BLOCKED(reason)`, `LOOP`,
-`STUCK`, `STALE-ORDER`, `DEAD` or `UNREACHABLE`. A lane is an agent session addressed by the relay
+`STUCK`, `STALE-ORDER`, `DEAD`, `UNREACHABLE`, `WAITING` or `UNKNOWN`. A lane is an agent session addressed by the relay
 address `server:workspace:tab`. The command SHALL compute classes from structured
 evidence and SHALL NOT use an LLM or a lane's own message as primary evidence.
-The command SHALL NOT emit `UNKNOWN` as a class.
+The command SHALL emit `UNKNOWN` when current sources cannot establish lane activity.
 
 ## Inputs
 
@@ -56,9 +56,7 @@ The command SHALL NOT emit `UNKNOWN` as a class.
 
 The command evaluates classes in this order and emits the first that matches:
 
-0. `UNREACHABLE`: the relay marks the lane `stale` because its host registry lease has
-   expired. The class is never IDLE, counts as not working for capacity, and the row
-   carries a `stale_host_registry` defect.
+0. `UNREACHABLE`: a current live host probe failed and no positive owned build, worker or recent progress explains the lane. A stale watcher lease adds a source defect; it never proves a lane or host dead.
 1. `DEAD`: the latest event is `session_end`, or the lane has no event, no herdr
    pane and a registry entry older than `dead_after`.
 2. `BLOCKED(reason)`: the relay-resolved `ix_fleet_lane_blocked{reason}` for the lane
@@ -68,15 +66,15 @@ The command evaluates classes in this order and emits the first that matches:
 3. `STALE-ORDER`: an order to the lane has an `AckExpired` receipt, including
    `timed_out` (no `Delivered` receipt).
 4. `STUCK`: a `pre_tool` event has no matching `post_tool` for longer than `max_tool_runtime`.
-5. `LOOP`: the relay series shows reason `wait_loop`, or the lane has at least `loop_stops` `stop`
-   events with no `pre_tool` event between them within the window.
+5. `LOOP`: at least `loop_stops` identical stop actions within the working window, with no intervening prompt or tool progress. Relay reason `wait_loop` alone means WAITING. A named merge/build dependency wait means WAITING.
 6. `WORKING`: a `prompt`, `pre_tool` or `post_tool` event is younger than the working
    window, or a `pre_tool` event without a matching `post_tool` is younger than
    `max_tool_runtime`. Hook evidence alone is sufficient. When a lane has no hook
    evidence in the window, `WORKING` requires at least two agreeing weak signals
    from distinct sources among herdr title, pane text and self-report; a single
    weak signal is never sufficient.
-7. `IDLE`: otherwise.
+7. Current owned running/queued builds or active workers (including monitors) yield `WAITING`. Recent owned completions or branch commits yield `WORKING`. Current work evidence reconciles hook silence, stale leases and repeated stops. BLOCKED and STALE-ORDER remain actionable.
+8. `IDLE`: a current prompt with readable sources proving no owned builds or unfinished workers. Missing work sources yield `UNKNOWN`. A stale registry with no current evidence yields `UNKNOWN` with a source reason.
 
 When a lane's evidence is missing, stale or failed, the command SHALL class the lane
 by these rules using the evidence available and SHALL add a source-defect row naming source,
@@ -86,7 +84,7 @@ fleet ledger of [FR-039](./FR-039-fleet-ledger.md)). The defect kinds are `missi
 `session_end` or `blocked`, matching the relay `ix.fleet.lane.no_events`, and that has emitted no
 event for `no_events_after`; a quiet lane never carries it),
 `relay_activity_absent` (the relay holds no activity stream), `host_lane_list_absent` (a host in the registry or
-registrations never published a lane list; its lanes are `UNREACHABLE`), `host_hook_events_absent` (a host has registered
+registrations never published a lane list; source availability is unknown), `host_hook_events_absent` (a host has registered
 lanes and no hook event from any of them), `series_naming_unverified` (Prometheus is readable but the
 always-present `ix_fleet_probe_ok` and `ix_fleet_config` series are both absent under the assumed names), `lane_registry_absent` (no host
 lane list exists), `series_absent` (a queried watcher series that must exist returned nothing on
@@ -96,8 +94,7 @@ any host), a registration with no resolvable address or that does not decode (an
 `clock_skew` (relay server time and the ix-board clock differ by more than
 `max_clock_skew`) and `unreadable_source` and `stale_host_registry`. When the relay thresholds cannot
 be read, the command SHALL class lanes with the documented relay defaults, mark each such row
-`thresholds_defaulted` and add a defect. A registration SHALL NOT override an expired host lane
-list: a lane on a host whose lease lapsed is `UNREACHABLE`. A report with any defect SHALL NOT
+`thresholds_defaulted` and add a defect. An expired host lane list SHALL remain a source defect even when current work evidence establishes activity. A report with any defect SHALL NOT
 state that all hosts or lanes are in target, and its JSON carries `complete: false`.
 
 Each row carries lane, host, class, reason, state age, last event time, the
@@ -113,15 +110,15 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-034-AC-1 | A fixture with N registered lanes across hosts yields exactly N rows, each with one of the eight defined classes (`WORKING`, `IDLE`, `BLOCKED(reason)`, `LOOP`, `STUCK`, `STALE-ORDER`, `DEAD`, `UNREACHABLE`); no evidence combination in the matrix yields UNKNOWN. | Test |
-| FR-034-AC-2 | A `pre_tool`, `post_tool` or `prompt` event inside the working window yields WORKING with no compile, PR or commit signal; one older than the window yields IDLE; no `IDLE(unconfirmed_activity)` subreason exists. | Test |
-| FR-034-AC-3 | A lane with no hook evidence is WORKING only with two agreeing weak signals from distinct sources; each single weak signal alone yields IDLE. | Test |
+| FR-034-AC-1 | A fixture with N registered lanes yields N rows with a defined class including WAITING and UNKNOWN; unavailable evidence is explicit. | Test |
+| FR-034-AC-2 | The preliminary hook classifier (before live-work reconciliation) gives: a `pre_tool`, `post_tool` or `prompt` event inside the working window yields WORKING with no compile, PR or commit signal; one older than the window yields IDLE; no `IDLE(unconfirmed_activity)` subreason exists. | Test |
+| FR-034-AC-3 | In the preliminary hook classifier, a lane with no hook evidence is WORKING only with two agreeing weak signals from distinct sources; each single weak signal alone yields IDLE. | Test |
 | FR-034-AC-4 | An open `pre_tool` is WORKING until `max_tool_runtime` and STUCK after it; a matching `post_tool` closes it. | Test |
-| FR-034-AC-5 | The relay series reason `wait_loop`, and `loop_stops` stop events with no tool event between them, each yield LOOP; fewer stops or an interleaved `pre_tool` do not. | Test |
+| FR-034-AC-5 | Repeated identical stops without prompt or tool progress yield LOOP; wait_loop alone and a prompt waiting on a named merge yield WAITING; progress interrupts the repetition. | Test |
 | FR-034-AC-6 | The mapping fixtures give relay `ix_fleet_lane_blocked` reasons `dialog` and `permission` BLOCKED(dialog), `question` and `queued_question` BLOCKED(question), `login` and `usage_limit` their reasons, and a `session_end` DEAD. | Test |
 | FR-034-AC-7 | With the relay series reporting a reason that disagrees with raw hook or pane fixtures, the class follows the relay series; the code holds no hook-versus-pane precedence rule (an inspection of the source finds none). | Test |
 | FR-034-AC-8 | An order with `AckExpired` and a `Delivered` receipt, and one with `AckExpired` and no `Delivered` receipt (`timed_out`), each yield STALE-ORDER. | Test |
-| FR-034-AC-9 | A lane whose newest event is a `prompt` or `pre_tool` older than the relay `no_events_after` is IDLE with a `no_events` defect, and a lane whose newest event is `stop`, `idle`, `session_end` or `blocked`, or that has no event, does not carry it; a lane the relay marks `stale` is `UNREACHABLE` with a `stale_host_registry` defect, never IDLE, and counts as not working in capacity figures; a failed probe, unreadable source, or a source older than twice its interval adds the matching defect while the lane is still emitted. | Test |
+| FR-034-AC-9 | Old state ages and expired watcher leases retain source defects without asserting UNREACHABLE. Recent owned build, worker or commit evidence wins over stale registry data. Only a failed current host probe without positive work evidence yields UNREACHABLE with its source reason. | Test |
 | FR-034-AC-10 | A configured lane with no registry record and a configured host with no lanes give `missing_lane`/`missing_host` defects, `complete` false and a non-zero exit. | Test |
 | FR-034-AC-11 | The working window equals the value read from the relay configuration; a fixture changing it changes classification and the code holds no second constant (an inspection of the source finds one definition). | Test |
 | FR-034-AC-16 | `max_tool_runtime` and `no_events_after` equal the relay `ix.fleet.config` values and ix-board configuration rejects local overrides of them. | Test |
@@ -131,15 +128,15 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-15 | Text and `--json` carry the same rows, defects and `complete`; two runs on identical evidence give identical JSON once run-time-dependent fields (run timestamp and state ages) are masked. | Test |
 | FR-034-AC-17 | A missing activity stream, a missing lane registry, a registration with no resolvable address or that does not decode, and a watcher series absent on every host each add a run-level defect naming the source, and the run is not complete. | Test |
 | FR-034-AC-18 | The report carries per-host lanes total, working and not working, with `UNREACHABLE` lanes counted as not working. | Test |
-| FR-034-AC-19 | With Prometheus unset or unreadable, hook evidence still classes lanes with the documented relay defaults, every such row is marked `thresholds_defaulted`, and one run-level defect names the remedy; a registration on a host whose lease lapsed is `UNREACHABLE`. | Test |
+| FR-034-AC-19 | Unreadable Prometheus retains hook evidence using marked documented defaults; a lapsed registration alone yields UNKNOWN, never UNREACHABLE. | Test |
 | FR-034-AC-20 | With Prometheus readable and both `ix_fleet_probe_ok` and `ix_fleet_config` absent on every host, one `series_naming_unverified` defect names the expected series; either present suppresses it. | Test |
-| FR-034-AC-21 | A host with registered lanes that never published a lane list gets one `host_lane_list_absent` defect and its lanes are UNREACHABLE; a host whose lanes have no hook event while others do gets one `host_hook_events_absent` defect. | Test |
+| FR-034-AC-21 | A host that never published a lane list gets host_lane_list_absent; its lane is UNKNOWN unless current work evidence establishes a class. Missing host hooks produce host_hook_events_absent. | Test |
 | FR-034-AC-22 | The relay's expired-order list is mapped per lane address; a `truncated` list, `skipped` rows and an expiry index that has not started (`indexed_since_ms` empty) are each an `unreadable_source` defect on `relay.receipts` and the rows stay; an expired order whose recipient has no registered lane address adds one `unreadable_source` defect per recipient listing the order ids and hides no row. | Test |
 | FR-034-AC-23 | The expired-order read is one read-only `Relay::expired_orders` call; a failure to read it is an `unreadable_source` defect on `relay.receipts`, never an empty list. | Test |
 | FR-034-AC-24 | Pane-tail fixtures distinguish a Working timer, prompt, build claim and background wait; persisted repeated fingerprints record stale tails and ages without retaining tail text, and first polls are unknown. | Test |
-| FR-034-AC-25 | Full-owner running requests verify an idle-pane lane; queued requests flag it; terminal/dead requests and unmatched owners cannot verify a running label; recent completions are counted in both inclusive policy windows. | Test |
-| FR-034-AC-26 | Table-driven verdict fixtures exercise VERIFIED-WORKING, SUSPECT, IDLE-CONFIRMED and UNKNOWN, exact/one-second-over policy boundaries, long waits, missing sources, stale wait tails and dead builds. | Test |
-| FR-034-AC-27 | A configured host is read despite stale relay registry; four old prompt lanes are idle-confirmed with stale_host_registry flags, interim_mode remains flagged, and healthy hosts survive a failed host. | Test |
+| FR-034-AC-25 | Full-owner running and queued requests yield WAITING despite parent hook silence; terminal requests cannot establish running work; recent completions establish recent progress. Live subagents and internal monitors prevent IDLE. Every row exposes hook silence age, owned running/queued counts, worker activity and admission reasons where available; admission-held queues are WAITING. | Test |
+| FR-034-AC-26 | Table-driven fixtures exercise WAITING, VERIFIED-WORKING, SUSPECT, IDLE-CONFIRMED and UNKNOWN with explicit missing sources and policy boundaries. | Test |
+| FR-034-AC-27 | Configured hosts are probed despite stale registry data. Four old prompt lanes with readable empty worker/build sources are IDLE, recent owner work is WAITING/WORKING, and registry/interim defects remain visible. | Test |
 | FR-034-AC-28 | Branch commit, PR, merge and attributed Linear comment observations retain source availability; an ahead branch with no PR/report crosses the SUSPECT boundary only after the configured interval. | Test |
 | FR-034-AC-29 | Versioned JSON and one-line table show the same evidence verdict, evidence phrases and long-wait flag; policy defaults and overrides are validated. | Test |
 | FR-034-AC-30 | An hourly cadence self-test compares independent lane ground truth, reports mismatches only to the configured recipient, and preserves 0/1/2 outcomes including unavailable sources and notification failure. | Test |

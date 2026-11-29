@@ -141,6 +141,9 @@ pub struct Builds {
     pub running: u32,
     /// Queued or admitted requests.
     pub queued: u32,
+    /// Admission reasons observed on currently queued requests, sorted and deduplicated.
+    #[serde(default)]
+    pub admission_reasons: Vec<String>,
     /// Finished requests in the short window.
     pub finished_recent: u32,
     /// Finished requests in the extended window.
@@ -167,6 +170,12 @@ pub struct Branch {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    /// Current host topology probe: true on success, false on an execution failure.
+    #[serde(default)]
+    pub host_probe: Observation<bool>,
+    /// Structured descendants from the shared harness probe, including internal monitors.
+    #[serde(default)]
+    pub workers: Observation<Vec<crate::agents::WorkerObservation>>,
     /// Pane tail evidence.
     pub pane: Observation<Pane>,
     /// Owner-attributed ix-build snapshot.
@@ -178,11 +187,135 @@ pub struct Input {
     /// Host/registry warnings that must remain visible.
     pub flags: Vec<String>,
 }
+
+/// Reconcile the hook class with current independently attributed lane work.
+/// Registry freshness never establishes host reachability.
+#[implements("FR-034-AC-5", "FR-034-AC-9", "FR-034-AC-25", "FR-034-AC-27")]
+pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy, now: u64) {
+    use super::ClassKind;
+    use crate::agents::WorkerState;
+    let builds = input.builds.value.as_ref();
+    let active_workers = input.workers.value.as_ref().map(|workers| {
+        workers
+            .iter()
+            .filter(|worker| {
+                worker.issues.is_empty()
+                    && worker
+                        .last_activity_at
+                        .and_then(|at| now.checked_sub(at))
+                        .is_some_and(|age| age <= policy.recent_build_secs)
+                    && matches!(worker.state, WorkerState::Running | WorkerState::Waiting)
+            })
+            .count()
+    });
+    let workers = active_workers.is_some_and(|count| count > 0);
+    let live_build = builds.is_some_and(|builds| builds.running > 0 || builds.queued > 0);
+    let progress = builds.is_some_and(|builds| builds.finished_recent > 0)
+        || input.branch.value.as_ref().is_some_and(|branch| {
+            branch.ahead > 0
+                && now
+                    .checked_sub(branch.last_commit)
+                    .is_some_and(|age| age <= policy.recent_build_secs)
+        });
+    let waiting = input.pane.value.as_ref().is_some_and(|pane| pane.waiting);
+    let update = if builds.is_some_and(|builds| builds.queued > 0 && builds.running == 0) {
+        Some((ClassKind::Waiting, "build_admission_wait"))
+    } else if live_build {
+        Some((ClassKind::Waiting, "owned_build_running_or_queued"))
+    } else if workers {
+        Some((ClassKind::Waiting, "live_worker_or_monitor"))
+    } else if progress {
+        Some((ClassKind::Working, "recent_owned_progress"))
+    } else if waiting {
+        Some((ClassKind::Waiting, "named_dependency_wait"))
+    } else if input.host_probe.value == Some(false) {
+        Some((
+            ClassKind::Unreachable,
+            "live_host_probe_failed; source unreadable",
+        ))
+    } else if input.idle_proven() && row.class != ClassKind::Loop {
+        Some((ClassKind::Idle, "prompt_no_owned_work"))
+    } else if row.class == ClassKind::Idle {
+        Some((ClassKind::Unknown, "lane_work_sources_unreadable"))
+    } else {
+        None
+    };
+    if let Some((class, reason)) = update
+        && row.class != ClassKind::Blocked
+        && row.class != ClassKind::StaleOrder
+    {
+        row.class = class;
+        row.reason = Some(reason.to_owned());
+        row.evidence.push(super::Evidence {
+            item: reason.to_owned(),
+            ts_ms: None,
+            source: "fleet.activity".into(),
+        });
+    }
+    let hooks = row
+        .state_age_secs
+        .map_or_else(|| "unknown".into(), |age| age.to_string());
+    let build_reason = builds.map_or_else(
+        || "owner_builds=unreadable".into(),
+        |builds| {
+            format!(
+                "owner_builds running={} queued={} admission_reasons={:?}",
+                builds.running, builds.queued, builds.admission_reasons
+            )
+        },
+    );
+    let worker_reason = active_workers.map_or_else(
+        || "active_workers=unreadable".into(),
+        |count| format!("active_workers={count}"),
+    );
+    let detail = format!("hook_silence_secs={hooks}; {build_reason}; {worker_reason}");
+    row.evidence.push(super::Evidence {
+        item: detail.clone(),
+        ts_ms: None,
+        source: "fleet.activity".into(),
+    });
+    if !matches!(row.class, ClassKind::Blocked | ClassKind::StaleOrder) {
+        row.reason = Some(format!(
+            "{}; {detail}",
+            row.reason.as_deref().unwrap_or("hook_classification")
+        ));
+    }
+}
 impl Input {
+    /// A current prompt and complete sources prove there is no unfinished owned work.
+    #[implements("FR-034-AC-25", "FR-034-AC-27")]
+    fn idle_proven(&self) -> bool {
+        self.pane.unknown.is_none()
+            && self
+                .pane
+                .value
+                .as_ref()
+                .is_some_and(|pane| pane.prompt && !pane.waiting && pane.working_secs.is_none())
+            && self.builds.unknown.is_none()
+            && self
+                .builds
+                .value
+                .as_ref()
+                .is_some_and(|builds| builds.running == 0 && builds.queued == 0)
+            && self.workers.unknown.is_none()
+            && self.workers.value.as_ref().is_some_and(|workers| {
+                workers.iter().all(|worker| {
+                    worker.issues.is_empty()
+                        && matches!(
+                            worker.state,
+                            crate::agents::WorkerState::Idle
+                                | crate::agents::WorkerState::Completed
+                                | crate::agents::WorkerState::Stopped
+                        )
+                })
+            })
+    }
     /// Whether every required source is readable, including PR and merge lookups.
     pub fn complete(&self) -> bool {
         self.pane.value.is_some()
             && self.builds.value.is_some()
+            && self.workers.value.is_some()
+            && self.workers.unknown.is_none()
             && self.last_report.value.is_some()
             && self
                 .branch
@@ -195,6 +328,9 @@ impl Input {
 /// Evidence verdict, independent of the legacy hook class.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Verdict {
+    /// Current owned builds or descendants explain why the lead is waiting.
+    #[serde(rename = "WAITING")]
+    Waiting,
     /// Independently verified current execution.
     #[serde(rename = "VERIFIED-WORKING")]
     Working,
@@ -212,6 +348,7 @@ impl Verdict {
     /// Stable display spelling shared by the terminal and JSON.
     pub fn label(self) -> &'static str {
         match self {
+            Self::Waiting => "WAITING",
             Self::Working => "VERIFIED-WORKING",
             Self::Suspect => "SUSPECT",
             Self::Idle => "IDLE-CONFIRMED",
@@ -250,6 +387,8 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         .is_some_and(|s| s > policy.long_wait_secs);
     let mut phrases = input.flags.clone();
     for (name, reason) in [
+        ("host probe", &input.host_probe.unknown),
+        ("workers", &input.workers.unknown),
         ("pane", &input.pane.unknown),
         ("ix-build", &input.builds.unknown),
         ("git", &input.branch.unknown),
@@ -326,7 +465,24 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
     if unreported {
         phrases.push("branch ahead of main with no PR and no lane report".into());
     }
-    let verdict = if unreported
+    let waiting = builds.is_some_and(|builds| builds.queued > 0 || builds.running > 0)
+        || input.workers.value.as_ref().is_some_and(|workers| {
+            workers.iter().any(|worker| {
+                worker.issues.is_empty()
+                    && matches!(
+                        worker.state,
+                        crate::agents::WorkerState::Running | crate::agents::WorkerState::Waiting
+                    )
+                    && worker
+                        .last_activity_at
+                        .and_then(|at| now.checked_sub(at))
+                        .is_some_and(|age| age <= policy.recent_build_secs)
+            })
+        });
+    let verdict = if waiting {
+        phrases.push("owned live build, queued request, worker or monitor".into());
+        Verdict::Waiting
+    } else if unreported
         || old_working
         || dead_claim
         || long_wait
@@ -343,9 +499,7 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
     {
         phrases.push("Working timer with changed pane output".into());
         Verdict::Working
-    } else if pane.is_some_and(|p| p.prompt && !p.waiting && p.working_secs.is_none())
-        && builds.is_some_and(|b| b.running == 0 && b.queued == 0)
-    {
+    } else if input.idle_proven() {
         phrases.push("current prompt; no owned running or queued request".into());
         Verdict::Idle
     } else {

@@ -238,6 +238,7 @@ impl Ctx<'_> {
         self.lane_cond(ActionKind::EscalateBlock, row, reason, detail(json!({})));
     }
 
+    #[implements("FR-038-AC-10", "FR-038-AC-25")]
     fn undetermined(&mut self) {
         let report = self.input.report;
         let unreachable: BTreeSet<String> = report
@@ -276,7 +277,12 @@ impl Ctx<'_> {
             if host.is_some_and(|h| unreachable.contains(&h)) {
                 continue;
             }
-            if row.is_some_and(|r| r.class == ClassKind::Unreachable) {
+            if row.is_some_and(|r| {
+                matches!(
+                    r.class,
+                    ClassKind::Unreachable | ClassKind::Working | ClassKind::Waiting
+                )
+            }) {
                 continue;
             }
             let entry = by_lane.entry(lane.clone()).or_default();
