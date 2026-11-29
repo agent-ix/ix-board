@@ -136,7 +136,7 @@ pub struct FleetConfig {
 }
 
 impl Default for FleetConfig {
-    #[implements("FR-034-AC-29")]
+    #[implements("FR-034-AC-29", "FR-034-AC-32")]
     fn default() -> Self {
         Self {
             unread_order_age: Duration::from_secs(30 * 60),
@@ -206,7 +206,7 @@ impl FleetConfig {
     /// # Errors
     ///
     /// Refuses a relay-owned threshold, an unknown key and a malformed value.
-    #[implements("FR-034-AC-29", "FR-041-AC-5")]
+    #[implements("FR-034-AC-29", "FR-034-AC-32", "FR-041-AC-5")]
     pub fn from_toml(
         file: Option<&toml::Value>,
         env_prometheus: Option<String>,
