@@ -1112,7 +1112,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "ix-board"
-version = "0.12.10"
+version = "0.12.11"
 dependencies = [
  "assert_cmd",
  "chrono",
@@ -1142,7 +1142,7 @@ dependencies = [
 [[package]]
 name = "ix-build"
 version = "0.2.0"
-source = "git+https://github.com/agent-ix/dev-tools?rev=465f310683d8bd1dc8d9df439f07f0d2fb9aa3d4#465f310683d8bd1dc8d9df439f07f0d2fb9aa3d4"
+source = "git+https://github.com/agent-ix/dev-tools?rev=40f1c4eb645be0cdcaa6843361302c8a0ae73050#40f1c4eb645be0cdcaa6843361302c8a0ae73050"
 dependencies = [
  "chrono",
  "clap",
@@ -1151,6 +1151,7 @@ dependencies = [
  "rustix",
  "semver",
  "serde",
+ "serde_ignored",
  "serde_json",
  "sha2",
  "signal-hook",
@@ -1898,8 +1899,8 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "relay-core"
-version = "0.6.4"
-source = "git+https://github.com/agent-ix/ix-relay?rev=29c3144ed55079b38e9ad821cc8cf11047462777#29c3144ed55079b38e9ad821cc8cf11047462777"
+version = "0.6.5"
+source = "git+https://github.com/agent-ix/ix-relay?rev=8f7d81de6a1deb9e53b939afff6586053f96a5e0#8f7d81de6a1deb9e53b939afff6586053f96a5e0"
 dependencies = [
  "gethostname",
  "ix-cli-kit",
@@ -1916,8 +1917,8 @@ dependencies = [
 
 [[package]]
 name = "relay-work-wire"
-version = "0.6.4"
-source = "git+https://github.com/agent-ix/ix-relay?rev=29c3144ed55079b38e9ad821cc8cf11047462777#29c3144ed55079b38e9ad821cc8cf11047462777"
+version = "0.6.5"
+source = "git+https://github.com/agent-ix/ix-relay?rev=8f7d81de6a1deb9e53b939afff6586053f96a5e0#8f7d81de6a1deb9e53b939afff6586053f96a5e0"
 dependencies = [
  "serde",
 ]
@@ -2202,6 +2203,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.6",
+]
+
+[[package]]
+name = "serde_ignored"
+version = "0.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "115dffd5f3853e06e746965a20dcbae6ee747ae30b543d91b0e089668bb07798"
+dependencies = [
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

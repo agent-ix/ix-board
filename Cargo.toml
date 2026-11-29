@@ -1,6 +1,6 @@
 [package]
 name = "ix-board"
-version = "0.12.10"
+version = "0.12.11"
 edition = "2024"
 rust-version = "1.98.1"
 description = "Deterministic, cached Linear project and ready-work reads."
@@ -22,10 +22,10 @@ name = "ix-team-exporter"
 path = "src/bin/ix-team-exporter.rs"
 
 [dependencies]
-ix-build = { git = "https://github.com/agent-ix/dev-tools", rev = "465f310683d8bd1dc8d9df439f07f0d2fb9aa3d4" }
+ix-build = { git = "https://github.com/agent-ix/dev-tools", rev = "40f1c4eb645be0cdcaa6843361302c8a0ae73050" }
 serde_yaml = { package = "yaml_serde", version = "=0.10.7" }
-relay-work-wire = { git = "https://github.com/agent-ix/ix-relay", rev = "29c3144ed55079b38e9ad821cc8cf11047462777" }
-relay-core = { git = "https://github.com/agent-ix/ix-relay", rev = "29c3144ed55079b38e9ad821cc8cf11047462777" }
+relay-work-wire = { git = "https://github.com/agent-ix/ix-relay", rev = "8f7d81de6a1deb9e53b939afff6586053f96a5e0" }
+relay-core = { git = "https://github.com/agent-ix/ix-relay", rev = "8f7d81de6a1deb9e53b939afff6586053f96a5e0" }
 redis = { version = "=1.8.3", default-features = false, features = ["streams"] }
 # Shared CLI foundation: exit taxonomy, stream discipline, canonical JSON,
 # version provenance, config precedence. Follow main; Cargo.lock records the
