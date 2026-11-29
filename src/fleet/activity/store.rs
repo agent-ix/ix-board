@@ -306,7 +306,10 @@ fn background_control(line: &str) -> bool {
             monitors,
             "monitor" | "monitors",
         ] => positive(number) || positive(monitors),
-        [number, "background", "tasks"] => positive(number),
+        [number, "background", "task" | "tasks"] => positive(number),
+        [number, "background", "task," | "tasks,", monitors, "monitor" | "monitors"] => {
+            positive(number) || positive(monitors)
+        }
         _ => false,
     }
 }

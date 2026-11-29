@@ -109,6 +109,11 @@ fn background_controls_scan_the_whole_unfenced_current_footer() {
         "  1 shell · ↓ to manage",
         "  0 shells, 1 monitor · ↓ to manage",
         "  1 monitor · ↓ to manage",
+        "  ⏵⏵ auto mode on · 5 background tasks · ↓ to manage",
+        "  ⏵⏵ auto mode on · 1 background task · ↓ to manage",
+        "  ⏵⏵ auto mode on · 5 background tasks, 1 monitor · ↓ to manage",
+        "  ⏵⏵ auto mode on · 1 background task, 2 monitors · ↓ to manage",
+        "  ⏵⏵ auto mode on · 0 background tasks, 1 monitor · ↓ to manage",
         "  ◯ reviewer  waiting on 1 shell · Assigned work · since 5:21 AM",
         "  ◯ code specialist  waiting on another agent · Assigned work",
         "~~~text\nquoted output\n~~~~\n  ◯ reviewer  waiting on 1 shell",
@@ -141,6 +146,11 @@ fn background_controls_scan_the_whole_unfenced_current_footer() {
         "❯\nThe footer used to show 4 shells · ↓ to manage",
         "❯\nI saw ◯ reviewer  waiting on 1 shell",
         "❯\n0 shells, 0 monitors · ↓ to manage",
+        "❯\n  ⏵⏵ auto mode on · 0 background tasks · ↓ to manage",
+        "❯\n  ⏵⏵ auto mode on · 0 background task · ↓ to manage",
+        "❯\n  ⏵⏵ auto mode on · 0 background tasks, 0 monitors · ↓ to manage",
+        "  ⏵⏵ auto mode on · 5 background tasks · ↓ to manage\n❯",
+        "❯\n```\n  ⏵⏵ auto mode on · 5 background tasks, 1 monitor · ↓ to manage\n```",
         "❯\n◯ reviewer  waiting on ",
     ] {
         assert!(!store::parse(tail).background_work, "{tail}");
