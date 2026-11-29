@@ -175,7 +175,7 @@ pub(super) fn parse(tail: &str) -> Pane {
         tail
     };
     // Inspect the live footer, not historical claims quoted above it.
-    let lines = tail.lines().rev().take(8).collect::<Vec<_>>();
+    let lines = tail.lines().rev().take(12).collect::<Vec<_>>();
     let footer = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");
     let lower = footer.to_lowercase();
     // Read activity from one current line, past inert harness footer chrome.
@@ -185,6 +185,8 @@ pub(super) fn parse(tail: &str) -> Pane {
             && !matches!(*line, "❯" | "›" | ">" | "? for shortcuts")
             && !line.starts_with("› Ask Codex to ")
             && !line.starts_with("› Find and fix a bug in ")
+            && !line.starts_with("← for agents · ? for shortcuts")
+            && !(line.starts_with("GPT-") && line.contains(" · "))
             && !(line.contains("% left") && line.contains(" · "))
             && *line != "Warning: reconnecting background stream"
     });
@@ -211,7 +213,29 @@ pub(super) fn parse(tail: &str) -> Pane {
                 .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
         });
     let background = background_footer(tail);
+    let terminal_line = current.and_then(|line| {
+        if line.starts_with("└ ") {
+            // Only the command immediately attached to this live status counts.
+            // A fence, prompt or intervening result ends the association.
+            footer
+                .lines()
+                .rev()
+                .map(str::trim)
+                .skip_while(|candidate| *candidate != line)
+                .skip(1)
+                .find(|candidate| !candidate.is_empty())
+        } else {
+            Some(line)
+        }
+    });
+    let codex_terminal = !current_fenced
+        && terminal_line.is_some_and(|line| {
+            line.starts_with("• Waiting for background terminal (")
+                && line.contains("esc to interrupt)")
+                && line.contains("background terminal running · /ps to view · /stop to close")
+        });
     let waiting = background
+        || codex_terminal
         || current_lower.starts_with("waiting on")
         || current_lower.starts_with("waiting for")
         || current_lower.starts_with("wait_agent");
@@ -222,7 +246,7 @@ pub(super) fn parse(tail: &str) -> Pane {
             || line.trim_start().starts_with("› ")
     });
     Pane {
-        background_work: background,
+        background_work: background || codex_terminal,
         execution_output,
         prompt: (prompt || background) && working_secs.is_none(),
         working_secs,

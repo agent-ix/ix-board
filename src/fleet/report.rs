@@ -1119,7 +1119,13 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
                 "relay.activity",
                 Some(&host),
                 Some(&lane.address),
-                "last state was not quiet and no hook event within no_events_after",
+                format!(
+                    "lane={}; last_event_ms={}; hook_silence_secs={}; no_events_after_secs={}; last state was not quiet",
+                    lane.address,
+                    last.map_or(0, |event| event.server_ms),
+                    last.map_or(0, |event| age(relay.now_ms, event.server_ms).as_secs()),
+                    th.no_events_after.map_or(0, |limit| limit.as_secs())
+                ),
             );
         }
         rows.push(LaneRow {

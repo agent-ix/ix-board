@@ -1,0 +1,30 @@
+  and inspect its origin/main implementation and README before deciding what remains.
+
+• Explored
+  └ Search RetainedState|ReachedState|walk\.states|struct Node|mc/state_graph|EN-1 in quire-verification
+    + Show details
+
+• Ran ix-board search APP-1000 --json
+  └     "name": "Stop retaining live states of expanded model-check nodes"
+      }
+    ]
+    + 4 lines (^t to expand)
+
+• Explored
+  └ Search RetainedState|ReachedState|struct Node|states:|reached_by in qsl-analyze
+    + Show details
+
+• Exited (status 2) rg --files qsl-analyze/src | rg 'explore|state_graph|model_check'; rg -n 'RetainedState|ReachedState|reached_by|struct Node' qsl-analyze/src/model_check qsl…
+  └ qsl-analyze/src/model_check/graph.rs:115:    pub fn state(&self, id: ProductStateId) -> Option<&RetainedState<S, F>> {
+    qsl-analyze/src/model_check/graph.rs:129:        self.states.push(RetainedState {
+    qsl-analyze/src/model_check/check.rs:326:struct Node<State, Transition> {
+    + 31 lines (^t to expand)
+
+• Working (43s • esc to interrupt)
+
+                                                                                                           ⚠ weekly limit: only 2% left · resets at 11:20 PM on 30 Nov · /status
+
+› Ask Codex to do anything
+
+  GPT-6-Luna medium · /xxx/xxxxx/xxx · Examplex APP coding worktree · Main [default]
+  ← for agents · ? for shortcuts                                                                                                                       ⚠ 3 warnings · f2 to view

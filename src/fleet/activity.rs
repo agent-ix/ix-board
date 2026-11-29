@@ -335,7 +335,10 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         || "active_workers=unreadable".into(),
         |count| format!("active_workers={count}"),
     );
-    let detail = format!("hook_silence_secs={hooks}; {build_reason}; {worker_reason}");
+    let blockers = input.idle_blockers();
+    let detail = format!(
+        "hook_silence_secs={hooks}; {build_reason}; {worker_reason}; idle_blockers={blockers:?}"
+    );
     row.evidence.push(super::Evidence {
         item: detail.clone(),
         ts_ms: None,
@@ -349,34 +352,60 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
     }
 }
 impl Input {
+    /// Names every source or live observation that prevents an idle proof.
+    #[implements("FR-034-AC-25", "FR-034-AC-27")]
+    fn idle_blockers(&self) -> Vec<String> {
+        let mut blockers = Vec::new();
+        for (source, missing, unknown) in [
+            ("pane", self.pane.value.is_none(), &self.pane.unknown),
+            ("builds", self.builds.value.is_none(), &self.builds.unknown),
+            (
+                "workers",
+                self.workers.value.is_none(),
+                &self.workers.unknown,
+            ),
+        ] {
+            if missing || unknown.is_some() {
+                blockers.push(format!(
+                    "{source}: {}",
+                    unknown.as_deref().unwrap_or("missing value")
+                ));
+            }
+        }
+        if let Some(pane) = &self.pane.value
+            && (!pane.prompt || pane.waiting || pane.working_secs.is_some())
+        {
+            blockers.push("pane: no idle prompt".into());
+        }
+        if let Some(builds) = &self.builds.value
+            && (builds.running > 0 || builds.queued > 0)
+        {
+            blockers.push("builds: owned work".into());
+        }
+        for reason in &self.worker_partial {
+            blockers.push(format!("worker_partial: {reason}"));
+        }
+        for worker in self.workers.value.iter().flatten() {
+            if !worker.issues.is_empty()
+                || !matches!(
+                    worker.state,
+                    crate::agents::WorkerState::Idle
+                        | crate::agents::WorkerState::Completed
+                        | crate::agents::WorkerState::Stopped
+                )
+            {
+                blockers.push(format!(
+                    "workers: {} state={:?} issues={:?}",
+                    worker.id.0, worker.state, worker.issues
+                ));
+            }
+        }
+        blockers
+    }
     /// A current prompt and complete sources prove there is no unfinished owned work.
     #[implements("FR-034-AC-25", "FR-034-AC-27")]
     fn idle_proven(&self) -> bool {
-        self.pane.unknown.is_none()
-            && self
-                .pane
-                .value
-                .as_ref()
-                .is_some_and(|pane| pane.prompt && !pane.waiting && pane.working_secs.is_none())
-            && self.builds.unknown.is_none()
-            && self
-                .builds
-                .value
-                .as_ref()
-                .is_some_and(|builds| builds.running == 0 && builds.queued == 0)
-            && self.workers.unknown.is_none()
-            && self.worker_partial.is_empty()
-            && self.workers.value.as_ref().is_some_and(|workers| {
-                workers.iter().all(|worker| {
-                    worker.issues.is_empty()
-                        && matches!(
-                            worker.state,
-                            crate::agents::WorkerState::Idle
-                                | crate::agents::WorkerState::Completed
-                                | crate::agents::WorkerState::Stopped
-                        )
-                })
-            })
+        self.idle_blockers().is_empty()
     }
     /// Whether execution sources are readable with complete worker collection.
     #[implements("FR-034-AC-25")]

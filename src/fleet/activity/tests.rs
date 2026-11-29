@@ -29,6 +29,108 @@ fn idle() -> Input {
 }
 
 #[test]
+#[trace("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-26", "FR-034-AC-27")]
+fn real_codex_captures_distinguish_working_waiting_and_idle() {
+    let captures = [
+        (
+            include_str!("../../../tests/fixtures/fleet-activity/codex-captured-1.txt"),
+            crate::fleet::ClassKind::Waiting,
+            Verdict::Waiting,
+        ),
+        (
+            include_str!("../../../tests/fixtures/fleet-activity/codex-captured-2.txt"),
+            crate::fleet::ClassKind::Waiting,
+            Verdict::Waiting,
+        ),
+        (
+            include_str!("../../../tests/fixtures/fleet-activity/codex-captured-3.txt"),
+            crate::fleet::ClassKind::Working,
+            Verdict::Working,
+        ),
+        (
+            include_str!("../../../tests/fixtures/fleet-activity/codex-captured-4.txt"),
+            crate::fleet::ClassKind::Idle,
+            Verdict::Idle,
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store::Store::open(&dir.path().join("pane.db")).unwrap();
+    for (index, (capture, class, verdict)) in captures.into_iter().enumerate() {
+        for now in [9999, 10000] {
+            let mut input = idle();
+            input.pane = Observation::known(
+                store
+                    .observe(
+                        &format!("host:team:lane-{index}"),
+                        capture,
+                        "Example title",
+                        now,
+                    )
+                    .unwrap(),
+            );
+            let pane = input.pane.value.clone().unwrap();
+            let report = report(input);
+            assert_eq!(
+                report.rows[0].class, class,
+                "capture {index}, poll {now}: {pane:?}"
+            );
+            let verdict = if class == crate::fleet::ClassKind::Working {
+                // Lane class accepts the live timer. The evidence verdict still
+                // requires independent pane progress between polls.
+                if now == 9999 {
+                    Verdict::Unknown
+                } else {
+                    Verdict::Suspect
+                }
+            } else {
+                verdict
+            };
+            assert_eq!(
+                report.rows[0].activity.as_ref().unwrap().verdict,
+                verdict,
+                "capture {index}, poll {now}"
+            );
+        }
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-25", "FR-034-AC-27")]
+fn idle_blockers_name_each_unreadable_source_in_row_evidence() {
+    for source in ["pane", "builds", "workers", "worker_partial"] {
+        let mut input = idle();
+        match source {
+            "pane" => input.pane = Observation::unknown("fixture failure"),
+            "builds" => input.builds = Observation::unknown("fixture failure"),
+            "workers" => input.workers = Observation::unknown("fixture failure"),
+            _ => input.worker_partial.push("fixture failure".into()),
+        }
+        assert!(!input.idle_proven());
+        let report = report(input);
+        assert!(
+            report.rows[0]
+                .evidence
+                .iter()
+                .any(|e| e.item.contains(&format!("{source}: fixture failure"))),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-24", "FR-034-AC-25")]
+fn codex_terminal_wait_must_own_the_current_command_row() {
+    let wait = "• Waiting for background terminal (1s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close";
+    for tail in [
+        format!("```\n{wait}\n```\n›\n└ unrelated result"),
+        format!("{wait}\n└ original command\nDone\n└ unrelated result\n›"),
+        format!("{wait}\n└ original command\nPermission required\n›"),
+    ] {
+        assert!(!store::parse(&tail).background_work, "{tail}");
+    }
+}
+
+#[test]
 #[trace("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-26")]
 fn empty_main_prompt_with_background_shell_footer_is_waiting() {
     for footer in [
@@ -1078,7 +1180,6 @@ fn only_required_failed_sources_create_activity_defects() {
             assert!(
                 !phrase.contains("not_a_repo")
                     && !phrase.contains("Linear unavailable")
-                    && !phrase.contains("child_unknown")
                     && !phrase.contains("unknown_fields"),
                 "{name}: {phrase}"
             );
