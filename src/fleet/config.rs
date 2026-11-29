@@ -21,7 +21,8 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, ten minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 600;
-const KNOWN: [&str; 26] = [
+const KNOWN: [&str; 27] = [
+    "unread_order_age_secs",
     "command_output_limit_bytes",
     "activity",
     "team_keys",
@@ -77,6 +78,8 @@ pub const RELAY_DEFAULT_NO_EVENTS_AFTER: Duration = Duration::from_secs(30 * 60)
 /// ix-board-owned fleet settings and the configured lanes and hosts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FleetConfig {
+    /// Age at which an order without recipient activity is reported.
+    pub unread_order_age: Duration,
     /// Evidence verification thresholds and configured host access.
     pub activity: super::activity::Policy,
     /// Prometheus base URL; unset makes the Prometheus source unreadable.
@@ -136,6 +139,7 @@ impl Default for FleetConfig {
     #[implements("FR-034-AC-29")]
     fn default() -> Self {
         Self {
+            unread_order_age: Duration::from_secs(30 * 60),
             activity: super::activity::Policy::default(),
             prometheus_url: None,
             lanes: Vec::new(),
@@ -249,6 +253,7 @@ impl FleetConfig {
                     })?;
             }
             secs(table, "dead_after_secs", &mut config.dead_after)?;
+            secs(table, "unread_order_age_secs", &mut config.unread_order_age)?;
             secs(table, "max_clock_skew_secs", &mut config.max_clock_skew)?;
             secs(table, "push_interval_secs", &mut config.push_interval)?;
             secs(table, "host_timeout_secs", &mut config.host_timeout)?;

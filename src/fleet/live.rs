@@ -648,13 +648,33 @@ pub fn collect_receipts(
     )))
 }
 
-#[implements("FR-034-AC-22", "FR-034-AC-23")]
+#[implements("FR-034-AC-22", "FR-034-AC-23", "FR-034-AC-32")]
 fn read_receipts(relay: &mut Relay, registrations: &[RegInfo]) -> Result<ReceiptRead, SourceError> {
     let listed = relay
         .expired_orders()
         .map_err(|e| SourceError(format!("relay expired orders: {e}")))?;
     let addrs: Vec<String> = registrations.iter().map(|reg| reg.addr.clone()).collect();
-    Ok(receipt_read_from(&listed, &addrs))
+    let mut read = receipt_read_from(&listed, &addrs);
+    let mut cursor = None;
+    for _ in 0..RECEIPT_MAX_PAGES {
+        let request =
+            relay_core::receipts::OrderListRequest::new(0, 9_999_999_999_998, 500, cursor)
+                .map_err(SourceError)?;
+        let page = relay
+            .orders(&request)
+            .map_err(|e| SourceError(format!("relay unread orders: {e}")))?;
+        read.unread_orders
+            .extend(page.orders.into_iter().filter(|order| {
+                order.acted_at_ms.is_none()
+                    && !matches!(order.state.as_str(), "dead_lettered" | "removed")
+            }));
+        match page.next_cursor {
+            Some(next) => cursor = Some(next),
+            None => return Ok(read),
+        }
+    }
+    read.truncated = true;
+    Ok(read)
 }
 
 /// Maps the relay's read-only expired-order list (`Relay::expired_orders`) to the report's

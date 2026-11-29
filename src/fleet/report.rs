@@ -229,6 +229,8 @@ pub struct UnresolvedOrder {
 /// What one read of the relay receipt history found.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReceiptRead {
+    /// Retained orders with no recipient activity recorded after delivery.
+    pub unread_orders: Vec<relay_core::receipts::OrderState>,
     /// Orders with a recorded `AckExpired` receipt, per lane address.
     pub orders: Vec<ExpiredOrder>,
     /// Expired orders whose recipient has no lane address.
@@ -314,6 +316,8 @@ pub enum DefectKind {
     DestinationGone,
     /// Receipt history is readable but has named coverage limitations.
     PartialHistory,
+    /// An order has no recipient activity after the configured age.
+    UnreadOrder,
     /// A lane's host registry lease expired.
     StaleHostRegistry,
     /// The fleet ledger could not be opened or written; the rest of the report stands.
@@ -760,7 +764,7 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
 }
 
 /// Builds the report: one row per registered lane, plus source defects.
-#[implements("FR-034-AC-9", "FR-034-AC-29", "FR-034-AC-22")]
+#[implements("FR-034-AC-9", "FR-034-AC-29", "FR-034-AC-22", "FR-034-AC-32")]
 pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64) -> FleetReport {
     let relay = match &sources.relay {
         Ok(relay) => relay,
@@ -874,6 +878,27 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
         }
     };
     let orders = &read.orders;
+    for order in &read.unread_orders {
+        let age_ms = relay.now_ms.saturating_sub(order.enqueued_at_ms).max(0);
+        if age_ms >= i64::try_from(cfg.unread_order_age.as_millis()).unwrap_or(i64::MAX) {
+            ctx.defect(
+                DefectKind::UnreadOrder,
+                "relay.receipts",
+                None,
+                Some(&order.recipient),
+                format!(
+                    "order {} unread for {}s; transport={}; recipient activity is not recorded",
+                    order.order_id,
+                    age_ms / 1000,
+                    if order.delivered_at_ms.is_some() {
+                        "delivered"
+                    } else {
+                        "queued"
+                    }
+                ),
+            );
+        }
+    }
     if read.index_not_started {
         ctx.defect(
             DefectKind::UnreadableSource,

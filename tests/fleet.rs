@@ -1720,3 +1720,45 @@ fn probe_diagnostic_labels_are_bounded_and_neutralised() {
     assert!(!failure.contains('\u{1b}'));
     assert!(failure.chars().count() < 256);
 }
+
+#[test]
+#[trace("FR-034-AC-32")]
+fn unread_orders_are_reported_at_the_configured_age_without_claiming_they_were_read() {
+    use relay_core::receipts::OrderState;
+    let mut world = World::one_host(&["h:w:1"], vec![], &[]);
+    world.cfg.unread_order_age = Duration::from_secs(60);
+    world.read_extra.unread_orders.push(OrderState {
+        order_id: "fixture-order".into(),
+        sender: "h:w:sender".into(),
+        recipient: "h:w:1".into(),
+        receipt_target: "fixture-queue".into(),
+        expect_ticket: None,
+        ack_ms: 60_000,
+        deadline_at: NOW + 60_000,
+        enqueued_at_ms: NOW - 60_000,
+        delivered_at_ms: None,
+        acted_at_ms: None,
+        state: "queued".into(),
+        expired: false,
+    });
+    let report = world.run();
+    let unread: Vec<_> = report
+        .defects
+        .iter()
+        .filter(|d| d.kind == DefectKind::UnreadOrder)
+        .collect();
+    assert_eq!(unread.len(), 1);
+    assert!(
+        unread[0]
+            .reason
+            .contains("unread for 60s; transport=queued")
+    );
+    world.cfg.unread_order_age = Duration::from_secs(61);
+    assert!(
+        !world
+            .run()
+            .defects
+            .iter()
+            .any(|d| d.kind == DefectKind::UnreadOrder)
+    );
+}
