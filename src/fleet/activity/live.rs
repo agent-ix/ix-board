@@ -726,7 +726,7 @@ fn collect_with(
                                 }),
                         ),
 
-                        last_report: comments.get(&lane).cloned().unwrap_or_else(|| Observation {
+                        last_report: comments.get(&lane).cloned().unwrap_or(Observation {
                             value: None,
                             unknown: None,
                         }),

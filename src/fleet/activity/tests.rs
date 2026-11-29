@@ -900,6 +900,23 @@ fn only_required_failed_sources_create_activity_defects() {
     positive_build.builds.value.as_mut().unwrap().running = 1;
     let mut partial = idle();
     partial.worker_partial.push("record_size_limit".into());
+    let mut unknown_child = idle();
+    unknown_child.workers.value = Some(vec![crate::agents::WorkerObservation {
+        id: crate::agents::AgentId("child-session".into()),
+        parent_id: Some(crate::agents::AgentId("parent-session".into())),
+        agent_path: None,
+        declared_depth: None,
+        role: crate::agents::WorkerRole::Worker,
+        state: crate::agents::WorkerState::Unknown,
+        last_activity_at: None,
+        state_changed_at: None,
+        timestamp_unavailable_reason: Some("child_unknown".into()),
+        observed_at: 10000,
+        source: crate::agents::EvidenceSource::Codex,
+        provenance: Vec::new(),
+        descendants_complete: false,
+        issues: vec!["child_unknown".into()],
+    }]);
     for (name, input, verdict, failures) in [
         ("unconfigured and nonrepo", optional, Verdict::Idle, 0),
         ("failed optional", failed_optional, Verdict::Idle, 0),
@@ -912,6 +929,7 @@ fn only_required_failed_sources_create_activity_defects() {
             0,
         ),
         ("partial worker coverage", partial, Verdict::Unknown, 0),
+        ("unknown child", unknown_child, Verdict::Unknown, 0),
     ] {
         let report = report(input);
         let activity = report.rows[0].activity.as_ref().unwrap();
@@ -936,6 +954,13 @@ fn only_required_failed_sources_create_activity_defects() {
             assert_eq!(
                 activity.diagnostics["Linear"],
                 ["unconfigured_optional_source"]
+            );
+        }
+        if name == "unknown child" {
+            assert!(
+                activity.diagnostics["workers"]
+                    .iter()
+                    .any(|reason| reason.contains("child_unknown"))
             );
         }
         if name == "required pane failed" {
