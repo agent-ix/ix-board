@@ -133,6 +133,7 @@ pub struct FleetConfig {
 }
 
 impl Default for FleetConfig {
+    #[implements("FR-034-AC-29")]
     fn default() -> Self {
         Self {
             activity: super::activity::Policy::default(),

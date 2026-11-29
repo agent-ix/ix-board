@@ -54,6 +54,7 @@ impl Reader for SystemReader {
             .probe(request)
             .map_err(|error| error.to_string())
     }
+    #[implements("FR-034-AC-25", "FR-034-AC-27")]
     fn read(
         &self,
         target: Option<&str>,

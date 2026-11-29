@@ -336,6 +336,7 @@ impl SystemHost {
 /// Longest a single herdr or ssh call may take before it becomes an error.
 const CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[implements("FR-018-AC-20")]
 fn drain<R: Read + Send + 'static>(
     pipe: Option<R>,
     limit: usize,
@@ -364,6 +365,7 @@ pub(crate) fn run(
 }
 
 /// Runs a command with a per-stream retention bound, draining excess output.
+#[implements("FR-018-AC-20", "FR-018-AC-21")]
 pub(crate) fn run_with_output_limit(
     command: &mut Command,
     stdin: Option<&str>,
