@@ -67,7 +67,7 @@ impl Reader for SystemReader {
         };
         host.with_timeout(timeout)
             .probe(request)
-            .map_err(|error| error.to_string())
+            .map_err(|error| source_error(target, error))
     }
     #[implements("FR-034-AC-25", "FR-034-AC-27")]
     fn read(
@@ -219,11 +219,18 @@ struct AttributedRequest {
     owner: String,
     #[serde(flatten)]
     request: RequestProjection,
+    #[serde(skip)]
+    unknown_code: Option<String>,
 }
 
 /// Parses one owner's build evidence from a producer status document.
 #[implements("FR-034-AC-25")]
 pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
+    let (rows, diagnostics) = build_rows(text)?;
+    builds_for(&rows, &diagnostics, lane, policy, now)
+}
+
+fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, usize>), String> {
     let prepared = crate::build_input::prepare_status(text).map_err(|e| {
         format!("ix-build status JSON (extra remote-shell output is not accepted): {e}")
     })?;
@@ -233,6 +240,27 @@ pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Build
         .get("requests")
         .and_then(serde_json::Value::as_array)
         .ok_or("missing requests")?;
+    let rows = rows
+        .iter()
+        .map(|row| {
+            let mut value = row.clone();
+            let unknown_code = crate::build_stability::take_unknown_code(&mut value);
+            let mut row: AttributedRequest = serde_json::from_value(value)
+                .map_err(|e| format!("invalid attributed request: {e}"))?;
+            row.unknown_code = unknown_code;
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    Ok((rows, diagnostics))
+}
+
+fn builds_for(
+    rows: &[AttributedRequest],
+    diagnostics: &BTreeMap<String, usize>,
+    lane: &str,
+    policy: &Policy,
+    now: u64,
+) -> Result<Builds, String> {
     let expected = policy
         .owners
         .iter()
@@ -240,24 +268,20 @@ pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Build
         .map_or(lane, |(_, owner)| owner.as_str());
     let mut out = Builds {
         diagnostics: super::BuildDiagnostics {
-            unknown_fields: diagnostics,
+            unknown_fields: diagnostics.clone(),
         },
         ..Builds::default()
     };
     let mut identities = BTreeSet::new();
     for row in rows {
-        let mut value = row.clone();
-        let unknown = crate::build_stability::take_unknown_code(&mut value);
-        let row: AttributedRequest = serde_json::from_value(value)
-            .map_err(|e| format!("invalid attributed request: {e}"))?;
         if !row.owner.eq_ignore_ascii_case(expected) {
             continue;
         }
         if row.request.request_id.is_empty() || !identities.insert(row.request.request_id.clone()) {
             return Err("missing or duplicate request identity".into());
         }
-        if let Some(raw) = unknown {
-            *out.unknown_code.entry(raw).or_insert(0) += 1;
+        if let Some(raw) = &row.unknown_code {
+            *out.unknown_code.entry(raw.clone()).or_insert(0) += 1;
         }
         let trace = &row.request.trace;
         match trace.lifecycle_state.as_str() {
@@ -644,17 +668,16 @@ fn collect_with(
         })();
         match topology {
             Err(error) => {
-                let status = read.read(&["ix-build", "status"]);
+                let status = read
+                    .read(&["ix-build", "status"])
+                    .and_then(|text| build_rows(&text));
                 for lane in lanes {
                     let input = Input {
                         host_probe: host_probe.clone(),
                         pane: Observation::unknown(error.clone()),
-                        builds: result(
-                            status
-                                .as_ref()
-                                .map_err(Clone::clone)
-                                .and_then(|text| builds(text, &lane, policy, now)),
-                        ),
+                        builds: result(status.as_ref().map_err(Clone::clone).and_then(
+                            |(rows, diagnostics)| builds_for(rows, diagnostics, &lane, policy, now),
+                        )),
                         ..Input::default()
                     };
                     inputs.insert(lane, input);
@@ -696,12 +719,16 @@ fn collect_with(
                 let next = std::sync::atomic::AtomicUsize::new(0);
                 let (status, probe, tails) = std::thread::scope(|scope| {
                     let core_read = &core_read;
-                    let status = scope.spawn(|| core_read.read(&["ix-build", "status"]));
+                    let status = scope.spawn(|| {
+                        core_read
+                            .read(&["ix-build", "status"])
+                            .and_then(|text| build_rows(&text))
+                    });
                     let probe = scope.spawn(|| {
                         reader.probe(
                             read.target,
                             &request,
-                            core_read.deadline.saturating_duration_since(Instant::now()),
+                            read.deadline.saturating_duration_since(Instant::now()),
                         )
                     });
                     let agents = &agents;
@@ -739,6 +766,36 @@ fn collect_with(
                         .into_iter()
                         .filter_map(|task| task.join().ok())
                         .flatten()
+                        .map(|(pane, tail)| {
+                            let observed = (|| {
+                                let agent = agents
+                                    .iter()
+                                    .find(|a| a.pane_id == pane)
+                                    .ok_or("pane agent missing")?;
+                                let tab = tabs
+                                    .iter()
+                                    .find(|tab| {
+                                        tab.tab_id == agent.tab_id
+                                            && tab.workspace_id == agent.workspace_id
+                                    })
+                                    .ok_or("pane tab missing")?;
+                                let workspace = workspaces
+                                    .iter()
+                                    .find(|w| w.workspace_id == agent.workspace_id)
+                                    .ok_or("pane workspace missing")?;
+                                let lane = format!("{}:{}:{}", host, workspace.label, tab.label)
+                                    .to_lowercase();
+                                let tail = tail?;
+                                state.as_mut().map_err(|e| e.clone())?.observe_before(
+                                    &lane,
+                                    &tail,
+                                    &agent.terminal_title_stripped,
+                                    now,
+                                    read.deadline,
+                                )
+                            })();
+                            (pane, observed)
+                        })
                         .collect::<BTreeMap<_, _>>();
                     (
                         status
@@ -825,21 +882,10 @@ fn collect_with(
                             status
                                 .as_ref()
                                 .map_err(Clone::clone)
-                                .and_then(|text| builds(text, &lane, policy, now)),
+                                .and_then(|(rows, diagnostics)| builds_for(rows, diagnostics, &lane, policy, now)),
                         ),
                         pane: result(
-                            tails.get(&agent.pane_id).cloned().unwrap_or_else(|| Err("pane not attempted".into()))
-                                .and_then(|tail| {
-                                    state.as_mut().map_err(|e| e.clone()).and_then(|state| {
-                                        state.observe_before(
-                                            &lane,
-                                            &tail,
-                                            &agent.terminal_title_stripped,
-                                            now,
-                                            read.deadline,
-                                        )
-                                    })
-                                }),
+                            tails.get(&agent.pane_id).cloned().unwrap_or_else(|| Err("pane not attempted".into())),
                         ),
 
                         last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
@@ -866,12 +912,9 @@ fn collect_with(
                     let input = Input {
                         host_probe: host_probe.clone(),
                         pane: Observation::unknown("no live pane for registered lane"),
-                        builds: result(
-                            status
-                                .as_ref()
-                                .map_err(Clone::clone)
-                                .and_then(|text| builds(text, lane, policy, now)),
-                        ),
+                        builds: result(status.as_ref().map_err(Clone::clone).and_then(
+                            |(rows, diagnostics)| builds_for(rows, diagnostics, lane, policy, now),
+                        )),
                         ..Input::default()
                     };
                     inputs.insert(lane.clone(), input);
