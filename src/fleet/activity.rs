@@ -446,6 +446,7 @@ pub struct Activity {
 
 impl Activity {
     /// Failed sources that prevent establishing this lane's activity verdict.
+    #[implements("FR-034-AC-25", "FR-034-AC-29")]
     pub(super) fn required_failures(&self) -> Vec<(&'static str, &str)> {
         if self.verdict != Verdict::Unknown {
             return Vec::new();
