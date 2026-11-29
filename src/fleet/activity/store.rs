@@ -142,6 +142,13 @@ fn duration(text: &str) -> Option<u64> {
 
 #[implements("FR-034-AC-24", "FR-034-AC-31")]
 pub(super) fn parse(tail: &str) -> Pane {
+    // Queued input is user content displayed below the live footer, not a prompt.
+    let tail = if tail.trim_end().ends_with("⇧← edit last queued message") {
+        tail.rsplit_once("\nQueued follow-up inputs")
+            .map_or(tail, |(current, _)| current)
+    } else {
+        tail
+    };
     // Inspect the live footer, not historical claims quoted above it.
     let lines = tail.lines().rev().take(8).collect::<Vec<_>>();
     let footer = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");
@@ -157,10 +164,27 @@ pub(super) fn parse(tail: &str) -> Pane {
             && *line != "Warning: reconnecting background stream"
     });
     let current_lower = current.unwrap_or("").to_lowercase();
-    let working_secs = current.and_then(|line| {
-        line.split_once("Working (")
-            .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
-    });
+    let mut fenced = false;
+    let mut current_fenced = false;
+    for line in tail.lines() {
+        let line = line.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+        }
+        if Some(line) == current {
+            current_fenced = fenced;
+        }
+    }
+    let working_secs = current
+        .filter(|line| {
+            !current_fenced
+                && line.starts_with("• Working (")
+                && line.ends_with("esc to interrupt)")
+        })
+        .and_then(|line| {
+            line.split_once("Working (")
+                .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
+        });
     let waiting = current_lower.starts_with("waiting on")
         || current_lower.starts_with("waiting for")
         || current_lower.starts_with("wait_agent");

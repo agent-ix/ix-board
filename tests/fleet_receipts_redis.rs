@@ -163,3 +163,79 @@ fn ack_expired_orders_are_read_from_a_real_relay_with_and_without_delivery() {
     want.sort_by(|a, b| a.addr.cmp(&b.addr));
     assert_eq!(orders, want);
 }
+
+#[test]
+#[trace("FR-034-AC-32")]
+fn unread_order_live_reader_excludes_dead_letters_and_plain_removals() {
+    let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+        return;
+    };
+    let prefix = format!("test:fleet-unread:{}:", std::process::id());
+    let mut relay = Relay::connect(&url, Duration::from_secs(2))
+        .unwrap()
+        .with_prefix(prefix);
+    let (dead, _) = lane(&mut relay, "fixture-dead", "dead");
+    let (removed, _) = lane(&mut relay, "fixture-removed", "removed");
+    let (queued, _) = lane(&mut relay, "fixture-queued", "queued");
+    let (after_dead, _) = lane(&mut relay, "fixture-after-dead", "after-dead");
+    let (after_removed, _) = lane(&mut relay, "fixture-after-removed", "after-removed");
+    for name in [&dead, &removed, &queued, &after_dead, &after_removed] {
+        order_to(&mut relay, name);
+    }
+    let batch = relay
+        .pop_inbox_budget(
+            &dead,
+            NonZeroUsize::new(10).unwrap(),
+            10_000,
+            Claim::new(Popper::Watcher),
+        )
+        .unwrap();
+    relay
+        .dead_letter_batch(
+            &dead,
+            batch.batch.unwrap(),
+            Popper::Watcher,
+            relay_core::receipts::DeadLetterReason::ReceiverDenied,
+        )
+        .unwrap();
+    relay
+        .pop_inbox(&removed, NonZeroUsize::new(10).unwrap())
+        .unwrap();
+    let read = expired(&mut relay);
+    assert_eq!(read.unread_orders.len(), 3);
+    assert!(
+        read.unread_coverage_limits
+            .iter()
+            .any(|reason| reason.contains("coverage_unconfirmed"))
+    );
+    let at = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    relay.expire_orders(Now::AtMs(at + 20_000)).unwrap();
+    let batch = relay
+        .pop_inbox_budget(
+            &after_dead,
+            NonZeroUsize::new(10).unwrap(),
+            10_000,
+            Claim::new(Popper::Watcher),
+        )
+        .unwrap();
+    relay
+        .dead_letter_batch(
+            &after_dead,
+            batch.batch.unwrap(),
+            Popper::Watcher,
+            relay_core::receipts::DeadLetterReason::ReceiverDenied,
+        )
+        .unwrap();
+    relay
+        .pop_inbox(&after_removed, NonZeroUsize::new(10).unwrap())
+        .unwrap();
+    let read = expired(&mut relay);
+    assert_eq!(read.unread_orders.len(), 1);
+    assert_eq!(read.unread_orders[0].receipt_target, queued.as_str());
+}

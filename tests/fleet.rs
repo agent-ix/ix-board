@@ -582,11 +582,14 @@ fn the_working_window_is_the_relay_value_and_no_second_constant_exists() {
         include_str!("../src/fleet/live.rs"),
     ]
     .concat();
-    // Capacity ramp-up has its own independent duration; this inspection concerns
+    // Capacity ramp-up and unread-order age have independent durations; this concerns
     // relay-owned classification thresholds only.
     let sources = sources
         .lines()
-        .filter(|line| !line.trim_start().starts_with("capacity_rampup:"))
+        .filter(|line| {
+            !line.trim_start().starts_with("capacity_rampup:")
+                && !line.trim_start().starts_with("unread_order_age:")
+        })
         .collect::<Vec<_>>()
         .join("\n");
     for constant in [
@@ -1719,4 +1722,61 @@ fn probe_diagnostic_labels_are_bounded_and_neutralised() {
     let failure = read.probes[0].failure.as_deref().unwrap();
     assert!(!failure.contains('\u{1b}'));
     assert!(failure.chars().count() < 256);
+}
+
+#[test]
+#[trace("FR-034-AC-32")]
+fn unread_orders_are_reported_at_the_configured_age_without_claiming_they_were_read() {
+    use relay_core::receipts::OrderState;
+    let mut world = World::one_host(&["h:w:1"], vec![], &[]);
+    world.cfg.unread_order_age = Duration::from_secs(60);
+    world.read_extra.unread_orders.push(OrderState {
+        receipt_state: Some("queued".into()),
+        order_id: "fixture-order".into(),
+        sender: "h:w:sender".into(),
+        recipient: "h:w:1".into(),
+        receipt_target: "fixture-queue".into(),
+        expect_ticket: None,
+        ack_ms: 60_000,
+        deadline_at: NOW + 60_000,
+        enqueued_at_ms: NOW - 60_000,
+        delivered_at_ms: None,
+        acted_at_ms: None,
+        state: "queued".into(),
+        expired: false,
+    });
+    let report = world.run();
+    let unread: Vec<_> = report
+        .defects
+        .iter()
+        .filter(|d| d.kind == DefectKind::UnreadOrder)
+        .collect();
+    assert_eq!(unread.len(), 1);
+    assert!(
+        unread[0]
+            .reason
+            .contains("unread for 60s; transport=queued")
+    );
+    world.cfg.unread_order_age = Duration::from_secs(61);
+    assert!(
+        !world
+            .run()
+            .defects
+            .iter()
+            .any(|d| d.kind == DefectKind::UnreadOrder)
+    );
+}
+
+#[test]
+#[trace("FR-034-AC-32")]
+fn unread_order_age_is_configurable_and_rejects_non_duration_values() {
+    assert_eq!(
+        FleetConfig::default().unread_order_age,
+        Duration::from_secs(1800)
+    );
+    let file: toml::Value = toml::from_str("[fleet]\nunread_order_age_secs = 61\n").unwrap();
+    let cfg = FleetConfig::from_toml(Some(&file), None).unwrap();
+    assert_eq!(cfg.unread_order_age, Duration::from_secs(61));
+    let bad: toml::Value = toml::from_str("[fleet]\nunread_order_age_secs = 'later'\n").unwrap();
+    assert!(FleetConfig::from_toml(Some(&bad), None).is_err());
 }

@@ -336,9 +336,22 @@ impl Ctx<'_> {
         }
     }
 
+    #[implements("FR-038-AC-9")]
     fn fix_source(&mut self) {
         let input = self.input;
         for (defect, seen) in input.report.defects.iter().zip(input.first_seen) {
+            if matches!(
+                defect.kind,
+                DefectKind::StaleRegistration
+                    | DefectKind::UnreadOrder
+                    | DefectKind::DestinationGone
+                    | DefectKind::PartialHistory
+                    | DefectKind::NoEvents
+                    | DefectKind::MissingLane
+                    | DefectKind::MissingHost
+            ) {
+                continue;
+            }
             let Some(seen) = seen else { continue };
             let subject = format!(
                 "defect:{:?}/{}/{}/{}",

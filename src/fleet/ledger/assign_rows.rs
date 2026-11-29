@@ -1200,6 +1200,7 @@ mod tests {
 
     fn order_state(id: &str, enqueued_at_ms: i64, state: &str, expired: bool) -> OrderState {
         OrderState {
+            receipt_state: None,
             order_id: id.to_owned(),
             sender: "test-server:test-workspace:test-minder".to_owned(),
             recipient: "test-server:test-workspace:test-coder".to_owned(),
