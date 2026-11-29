@@ -3,7 +3,7 @@
 
 //! Evidence verification supplements the hook classifier without treating labels as execution.
 
-mod live;
+pub(super) mod live;
 mod self_test;
 mod store;
 pub use self_test::{SelfTest, compare};

@@ -42,14 +42,19 @@ fn partial_worker_coverage_cannot_prove_idle_but_non_repo_is_readable() {
         decide(input.clone(), &Policy::default(), 10000).verdict,
         Verdict::Idle
     );
-    input.worker_partial.push("record_size_limit".into());
-    assert!(input.readable());
-    assert!(!input.complete());
-    assert!(!input.idle_proven());
-    assert_eq!(
-        decide(input, &Policy::default(), 10000).verdict,
-        Verdict::Unknown
-    );
+    for reason in ["record_size_limit", "collection_timeout"] {
+        let mut input = input.clone();
+        input.worker_partial.push(reason.into());
+        assert!(input.readable());
+        assert!(!input.complete());
+        assert!(!input.idle_proven());
+        let activity = decide(input, &Policy::default(), 10000);
+        assert_eq!(activity.verdict, Verdict::Unknown);
+        assert!(
+            activity.required_failures().is_empty(),
+            "named bounds are partial coverage, not unreadable sources"
+        );
+    }
 }
 
 #[test]

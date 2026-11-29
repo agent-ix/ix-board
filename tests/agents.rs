@@ -750,6 +750,13 @@ fn ready_queue_warnings_are_listed_and_omitted_from_json_when_empty() {
 #[test]
 fn hidden_probe_round_trip_refuses_version_truncation_unknown_fields_and_input_limits() {
     let home = tempfile::tempdir().unwrap();
+    assert!(
+        ix_board::agents::serve_probe_with_budget(&b""[..], home.path(), Duration::ZERO).is_err()
+    );
+    assert!(
+        ix_board::agents::serve_probe_with_budget(&b""[..], home.path(), Duration::from_secs(56))
+            .is_err()
+    );
     claude_root(home.path());
     let envelope = ProbeEnvelope {
         protocol_version: PROBE_VERSION,

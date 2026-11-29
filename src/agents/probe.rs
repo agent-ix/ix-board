@@ -220,7 +220,24 @@ impl Probe {
 }
 
 /// Runs the hidden command's bounded stdin/stdout protocol without Linear access.
+#[implements("FR-018-AC-20")]
 pub fn serve_probe(input: impl Read, home: &std::path::Path) -> Result<String, AgentsError> {
+    serve_probe_with_budget(input, home, Duration::from_secs(55))
+}
+
+/// Serve the same wire protocol with a soft budget below the parent's hard deadline.
+///
+/// # Errors
+/// Refuses zero or over-55-second budgets, malformed requests and unreadable input.
+#[implements("FR-018-AC-20", "FR-034-AC-25")]
+pub fn serve_probe_with_budget(
+    input: impl Read,
+    home: &std::path::Path,
+    timeout: Duration,
+) -> Result<String, AgentsError> {
+    if timeout.is_zero() || timeout > Duration::from_secs(55) {
+        return Err(AgentsError::ProbeFormat("invalid_collection_budget".into()));
+    }
     let mut bytes = Vec::new();
     input
         .take(u64::try_from(MAX_PROTOCOL_BYTES).unwrap_or(u64::MAX) + 1)
@@ -243,7 +260,7 @@ pub fn serve_probe(input: impl Read, home: &std::path::Path) -> Result<String, A
         ));
     }
     envelope.request.validate()?;
-    let probe = super::collect::collect_probe(home, &envelope.request)?;
+    let probe = super::collect::collect_probe_for(home, &envelope.request, timeout)?;
     let mut writer = BoundedOutput(Vec::new());
     serde_json::to_writer(
         &mut writer,
@@ -486,6 +503,7 @@ impl Host for SystemHost {
         )
     }
 
+    #[implements("FR-018-AC-20", "FR-034-AC-25")]
     fn probe(&self, request: &ProbeRequest) -> Result<Probe, AgentsError> {
         request.validate()?;
         let input = serde_json::to_string(&ProbeEnvelope {
@@ -505,6 +523,16 @@ impl Host for SystemHost {
                 })?;
                 command = Command::new(executable);
                 command.arg("__agent-probe");
+                // Only the current local executable is known to support this
+                // soft budget; the remote command and wire remain unchanged.
+                command.arg("--budget-ms").arg(
+                    self.deadline
+                        .saturating_duration_since(Instant::now())
+                        .mul_f64(0.8)
+                        .as_millis()
+                        .clamp(1, 55_000)
+                        .to_string(),
+                );
             }
             Some(machine) => {
                 command = Command::new("ssh");

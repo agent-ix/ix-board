@@ -127,7 +127,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-13 | A relay-to-ix-board clock difference above `max_clock_skew` raises `clock_skew` and every age is still computed from relay server time; host-local timestamps never enter an age. | Test |
 | FR-034-AC-14 | One host timing out leaves other hosts' rows unchanged and adds an `unreadable_source` defect within the per-host bound. | Test |
 | FR-034-AC-15 | Text and `--json` carry the same rows, defects and `complete`; two runs on identical evidence give identical JSON once run-time-dependent fields (run timestamp and state ages) are masked. | Test |
-| FR-034-AC-17 | A missing activity stream, a missing lane registry, a registration with no resolvable address or that does not decode, and a watcher series absent on every host each add a run-level defect naming the source, and the run is not complete. A decodable registration lacking a verified session/pane/place binding is `stale_registration`, with its last-seen time and a verification or lifecycle repair hint; undecodable registrations remain `unreadable_source`. | Test |
+| FR-034-AC-17 | A missing activity stream, a missing lane registry, an unresolved live registration or one that does not decode, and a watcher series absent on every host each add a run-level defect naming the source. A complete host topology read proving both stored pane and session absent classifies a decodable unplaced registration as informational retained history, summarized without a fleet defect. A live pane or an unreadable topology retains `stale_registration`; undecodable registrations remain `unreadable_source`. | Test |
 | FR-034-AC-18 | The report carries per-host lanes total, working and not working, with `UNREACHABLE` lanes counted as not working. | Test |
 | FR-034-AC-19 | Unreadable Prometheus retains hook evidence using marked documented defaults; a lapsed registration alone yields UNKNOWN, never UNREACHABLE. | Test |
 | FR-034-AC-20 | With Prometheus readable and both `ix_fleet_probe_ok` and `ix_fleet_config` absent on every host, one `series_naming_unverified` defect names the expected series; either present suppresses it. | Test |
@@ -198,3 +198,9 @@ be hardcoded. Missing recipients SHALL be an explicit incomplete self-test resul
 Ignored producer fields SHALL appear only in structured build diagnostics, counted by record type and deduplicated field shape (array indices do not multiply counts), never in lane reasons or human activity phrases.
 
 Activity source failures SHALL create fleet.activity defects only when they prevent the emitted verdict. Unconfigured optional sources, confirmed not_a_repo directories, unknown/finished children, partial discovery and ignored producer fields SHALL remain structured row diagnostics, never defect reasons or human activity phrases. Positive owned work SHALL remain sufficient when an unrelated source fails. Current execution requires readable pane/build/worker evidence; optional GitHub and Linear reads SHALL NOT block it.
+
+The local worker probe SHALL return named `collection_timeout` partial coverage
+before its parent's hard timeout. Partial worker coverage SHALL never prove IDLE.
+All completed pane observations SHALL persist before optional branch lookups can
+consume the remaining host deadline. Remote probe commands and the wire format
+remain unchanged by the local soft-budget option.
