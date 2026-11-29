@@ -137,6 +137,9 @@ pub struct Pane {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builds {
+    /// Unknown producer codes counted by original spelling for this owner.
+    #[serde(default)]
+    pub unknown_code: BTreeMap<String, u64>,
     /// Currently running requests.
     pub running: u32,
     /// Queued or admitted requests.

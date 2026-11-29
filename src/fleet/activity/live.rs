@@ -5,8 +5,8 @@ use super::store::Store;
 use super::{Branch, Builds, Input, Observation, Policy, decide};
 use crate::agents::{parse_agents, parse_machines, parse_tabs, parse_workspaces};
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow};
+use ix_build::wire::RequestProjection;
 use ix_trace_rs::implements;
-use locked_build::wire::RequestProjection;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
@@ -120,13 +120,18 @@ fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, S
     let mut out = Builds::default();
     let mut identities = BTreeSet::new();
     for row in rows {
-        let row: AttributedRequest = serde_json::from_value(row.clone())
+        let mut value = row.clone();
+        let unknown = crate::build_stability::take_unknown_code(&mut value);
+        let row: AttributedRequest = serde_json::from_value(value)
             .map_err(|e| format!("invalid attributed request: {e}"))?;
         if !row.owner.eq_ignore_ascii_case(expected) {
             continue;
         }
         if row.request.request_id.is_empty() || !identities.insert(row.request.request_id.clone()) {
             return Err("missing or duplicate request identity".into());
+        }
+        if let Some(raw) = unknown {
+            *out.unknown_code.entry(raw).or_insert(0) += 1;
         }
         let trace = &row.request.trace;
         match trace.lifecycle_state.as_str() {
@@ -945,5 +950,42 @@ mod host_tests {
                 .iter()
                 .any(|call| call.starts_with("Some(\"ssh-a\") [\"herdr\", \"agent\", \"read\""))
         );
+    }
+}
+
+#[cfg(test)]
+mod build_code_regression {
+    use super::*;
+    use ix_build::wire::Code;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-25")]
+    fn every_current_and_legacy_code_and_a_future_code_leave_activity_readable() {
+        for code in Code::ALL
+            .into_iter()
+            .flat_map(|code| {
+                [
+                    code.as_str().to_owned(),
+                    code.as_str().replacen("IB_", "LB_", 1),
+                ]
+            })
+            .chain(["IB_FUTURE_FAILURE".to_owned()])
+        {
+            let input = serde_json::json!({"requests":[{"owner":"host-a:team:lane","request_id":"one","class":"point","lifecycle_state":"failed","finished_at_ms":9999000,"code":code}]});
+            let report = builds(
+                &input.to_string(),
+                "host-a:team:lane",
+                &Policy::default(),
+                10000,
+            )
+            .unwrap();
+            assert_eq!(report.finished_recent, 1, "{code}");
+            assert_eq!(
+                report.unknown_code.get(&code).copied().unwrap_or(0),
+                u64::from(code == "IB_FUTURE_FAILURE"),
+                "{code}"
+            );
+        }
     }
 }

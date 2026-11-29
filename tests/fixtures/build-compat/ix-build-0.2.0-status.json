@@ -1,0 +1,4897 @@
+{
+  "memory_slice": "ixbuildfixture-store.slice",
+  "memory_slice_limit_bytes": 51539607552,
+  "memory_slice_status": "systemd unavailable: aggregate slice not enforced; see lease fallback",
+  "memory_pressure_status": "skipped: kernel memory PSI interface absent from sample",
+  "memory_reserve_per_job_effective": {
+    "arch-test": 3000000000,
+    "block": 3000000000,
+    "kani": 3000000000,
+    "must-fix": 3000000000,
+    "periodic": 3000000000,
+    "point": 3000000000
+  },
+  "memory_reserved_bytes": 8589934592,
+  "memory_budget_bytes": 51539607552,
+  "queue_hold": null,
+  "max_request_memory": 25769803776,
+  "max_queued_per_owner": 5,
+  "queued_by_owner": {
+  },
+  "metrics": {
+    "telemetry": [
+      {
+        "name": "ix_build_builds_total",
+        "help": "Terminal attempts by class and outcome.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "outcome": "ok"
+            },
+            "value": 196
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "outcome": "failed"
+            },
+            "value": 46
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "outcome": "ok"
+            },
+            "value": 111
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "outcome": "failed"
+            },
+            "value": 119
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "outcome": "failed"
+            },
+            "value": 118
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "outcome": "ok"
+            },
+            "value": 568
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "outcome": "cancelled"
+            },
+            "value": 5
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "outcome": "refused"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "outcome": "cancelled"
+            },
+            "value": 4
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "outcome": "cancelled"
+            },
+            "value": 2
+          }
+        ]
+      },
+      {
+        "name": "ix_build_identity_total",
+        "help": "Terminal attempts by repository, subcommand and ok/failed/other outcome.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "dev-tools",
+              "subcommand": "check"
+            },
+            "value": 9
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "dev-tools",
+              "subcommand": "other"
+            },
+            "value": 19
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-diagrams",
+              "subcommand": "other"
+            },
+            "value": 39
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-board",
+              "subcommand": "test"
+            },
+            "value": 24
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "dev-tools",
+              "subcommand": "other"
+            },
+            "value": 242
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-diagrams",
+              "subcommand": "test"
+            },
+            "value": 28
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-diagrams",
+              "subcommand": "other"
+            },
+            "value": 22
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-board",
+              "subcommand": "other"
+            },
+            "value": 59
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-diagrams",
+              "subcommand": "test"
+            },
+            "value": 19
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-board",
+              "subcommand": "test"
+            },
+            "value": 76
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-board",
+              "subcommand": "clippy"
+            },
+            "value": 29
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-diagrams",
+              "subcommand": "check"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-board",
+              "subcommand": "other"
+            },
+            "value": 5
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "filament-spec-language",
+              "subcommand": "other"
+            },
+            "value": 24
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-spec-language",
+              "subcommand": "other"
+            },
+            "value": 29
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "dev-tools",
+              "subcommand": "check"
+            },
+            "value": 6
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "dev-tools",
+              "subcommand": "test"
+            },
+            "value": 54
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "dev-tools",
+              "subcommand": "test"
+            },
+            "value": 137
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "dev-tools",
+              "subcommand": "clippy"
+            },
+            "value": 11
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "dev-tools",
+              "subcommand": "clippy"
+            },
+            "value": 69
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "other",
+              "repo": "dev-tools",
+              "subcommand": "test"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "dev-tools",
+              "subcommand": "build"
+            },
+            "value": 8
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "other",
+              "subcommand": "check"
+            },
+            "value": 5
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "other",
+              "subcommand": "build"
+            },
+            "value": 5
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-board",
+              "subcommand": "check"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-board",
+              "subcommand": "check"
+            },
+            "value": 9
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-board",
+              "subcommand": "clippy"
+            },
+            "value": 6
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-board",
+              "subcommand": "build"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-relay",
+              "subcommand": "other"
+            },
+            "value": 9
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-spec-language",
+              "subcommand": "test"
+            },
+            "value": 59
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-relay",
+              "subcommand": "other"
+            },
+            "value": 26
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-spec-language",
+              "subcommand": "clippy"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-relay",
+              "subcommand": "test"
+            },
+            "value": 6
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-relay",
+              "subcommand": "test"
+            },
+            "value": 20
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "other",
+              "repo": "filament-spec-language",
+              "subcommand": "other"
+            },
+            "value": 5
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-relay",
+              "subcommand": "clippy"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-relay",
+              "subcommand": "clippy"
+            },
+            "value": 7
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-relay",
+              "subcommand": "check"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-relay",
+              "subcommand": "check"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "ix-relay",
+              "subcommand": "build"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "other",
+              "repo": "ix-board",
+              "subcommand": "other"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "other",
+              "subcommand": "other"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "other",
+              "subcommand": "other"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-spec-language",
+              "subcommand": "check"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "filament-spec-language",
+              "subcommand": "test"
+            },
+            "value": 57
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-contract-ir",
+              "subcommand": "check"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "other",
+              "repo": "filament-spec-language",
+              "subcommand": "test"
+            },
+            "value": 4
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-contract-ir",
+              "subcommand": "clippy"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-contract-ir",
+              "subcommand": "test"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "filament-contract-ir",
+              "subcommand": "other"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-contract-ir",
+              "subcommand": "other"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "filament-spec-language",
+              "subcommand": "xtask"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "ok",
+              "repo": "filament-spec-language",
+              "subcommand": "xtask"
+            },
+            "value": 4
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "other",
+              "repo": "ix-diagrams",
+              "subcommand": "test"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "other",
+              "repo": "ix-board",
+              "subcommand": "test"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "ix-board",
+              "subcommand": "build"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "other",
+              "repo": "filament-spec-language",
+              "subcommand": "check"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "outcome": "failed",
+              "repo": "filament-spec-language",
+              "subcommand": "check"
+            },
+            "value": 3
+          }
+        ]
+      },
+      {
+        "name": "ix_build_failures_total",
+        "help": "Abnormal outcomes by stable diagnostic code.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "code": "LB_COMMAND_EXIT",
+              "host": "host-a"
+            },
+            "value": 21
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "code": "LB_COMMAND_EXIT",
+              "host": "host-a"
+            },
+            "value": 46
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "code": "LB_COMMAND_EXIT",
+              "host": "host-a"
+            },
+            "value": 30
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "code": "LB_CANCELLED",
+              "host": "host-a"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "code": "IB_COMMAND_EXIT",
+              "host": "host-a"
+            },
+            "value": 25
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "code": "IB_COMMAND_EXIT",
+              "host": "host-a"
+            },
+            "value": 68
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "code": "IB_REFUSED_QUEUE",
+              "host": "host-a"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "code": "IB_CANCELLED",
+              "host": "host-a"
+            },
+            "value": 4
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "code": "IB_SUPERVISION_LOST",
+              "host": "host-a"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "code": "IB_RSS_CAP",
+              "host": "host-a"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "code": "IB_COMMAND_EXIT",
+              "host": "host-a"
+            },
+            "value": 79
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "code": "IB_CANCELLED",
+              "host": "host-a"
+            },
+            "value": 4
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "code": "IB_CANCELLED",
+              "host": "host-a"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "code": "IB_RSS_CAP",
+              "host": "host-a"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "code": "IB_SUPERVISION_LOST",
+              "host": "host-a"
+            },
+            "value": 6
+          }
+        ]
+      },
+      {
+        "name": "ix_build_wait_seconds",
+        "help": "Queue duration for every terminal request, including cancellations and refusals.",
+        "kind": "histogram",
+        "samples": [
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 568
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 579
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 588
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 599
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 600
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 600
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 600
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 600
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 600
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 2250.145
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 227
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 56.11400000000002
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 179
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 184
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 190
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 196
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 199
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 199
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 199
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 199
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 199
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 2404.7070000000003
+          }
+        ]
+      },
+      {
+        "name": "ix_build_hold_seconds",
+        "help": "Admitted lease duration including command startup.",
+        "kind": "histogram",
+        "samples": [
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 27
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 348
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 562
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 592
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 597
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 597
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 597
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 597
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 597
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 12948.296
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 147
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 223
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 228
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 3084.150000000002
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 4
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 106
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 155
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 186
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 196
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 197
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 197
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 197
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 197
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 11183.356999999996
+          }
+        ]
+      },
+      {
+        "name": "ix_build_lane_unit_seconds_total",
+        "help": "Completed admitted unit-seconds by bounded lane.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "user@host-a:lane"
+            },
+            "value": 65.315
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "other"
+            },
+            "value": 20013.61899999998
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "host-a:tooling:coder-stability"
+            },
+            "value": 204.7400000000001
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "host-a:IXD:toolkit"
+            },
+            "value": 207.22900000000004
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "user@host-a:lane"
+            },
+            "value": 27.034
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "host-a:tooling:host-a"
+            },
+            "value": 400.537
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "host-a:tooling:host-a-review"
+            },
+            "value": 3.458
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "host-a:tooling:target-key"
+            },
+            "value": 120.611
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "host-a:tooling:lane-evidence"
+            },
+            "value": 373.9199999999999
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "user@host-a:lane"
+            },
+            "value": 3459.041
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "user@host-a:lane"
+            },
+            "value": 3283.0980000000004
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "host-a:tooling:roll3"
+            },
+            "value": 6.786
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "host-a:tooling:rollout4"
+            },
+            "value": 30.74
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "lane": "user@host-a:lane"
+            },
+            "value": 226.728
+          }
+        ]
+      },
+      {
+        "name": "ix_build_run_seconds",
+        "help": "Command execution duration, excluding queue and startup.",
+        "kind": "histogram",
+        "samples": [
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 165
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 355
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 560
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 590
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 595
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 595
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 595
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 595
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 595
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 12581.825
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 71
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 154
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 223
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 228
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 2952.2979999999993
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "1"
+            },
+            "value": 30
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "10"
+            },
+            "value": 108
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "60"
+            },
+            "value": 149
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "300"
+            },
+            "value": 180
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "900"
+            },
+            "value": 190
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "3600"
+            },
+            "value": 191
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "7200"
+            },
+            "value": 191
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 191
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 191
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 11040.779000000004
+          }
+        ]
+      },
+      {
+        "name": "ix_build_memory_reserved_bytes",
+        "help": "Admission reservation of completed leases.",
+        "kind": "histogram",
+        "samples": [
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "100000000"
+            },
+            "value": 0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "1000000000"
+            },
+            "value": 0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "8000000000"
+            },
+            "value": 122
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "32000000000"
+            },
+            "value": 597
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 597
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 597
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 6066507222016.0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "100000000"
+            },
+            "value": 0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "1000000000"
+            },
+            "value": 0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "8000000000"
+            },
+            "value": 41
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "32000000000"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 229
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 2334669149696.0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "100000000"
+            },
+            "value": 0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "1000000000"
+            },
+            "value": 0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "8000000000"
+            },
+            "value": 42
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "32000000000"
+            },
+            "value": 191
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 197
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 197
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 2077528703488.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_memory_peak_bytes",
+        "help": "Peak observed command memory; watchdog peaks are sampled lower bounds.",
+        "kind": "histogram",
+        "samples": [
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "100000000"
+            },
+            "value": 134
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "1000000000"
+            },
+            "value": 297
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "8000000000"
+            },
+            "value": 545
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "32000000000"
+            },
+            "value": 559
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 559
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 559
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 805618925568.0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "100000000"
+            },
+            "value": 65
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "1000000000"
+            },
+            "value": 144
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "8000000000"
+            },
+            "value": 223
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "32000000000"
+            },
+            "value": 224
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 224
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 224
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 187911569408.0
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "100000000"
+            },
+            "value": 23
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "1000000000"
+            },
+            "value": 92
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "8000000000"
+            },
+            "value": 171
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "32000000000"
+            },
+            "value": 187
+          },
+          {
+            "suffix": "_bucket",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "le": "+Inf"
+            },
+            "value": 187
+          },
+          {
+            "suffix": "_count",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 187
+          },
+          {
+            "suffix": "_sum",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 484447715328.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_repo_run_seconds_total",
+        "help": "Command seconds by repository and subcommand; no buckets.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "other",
+              "subcommand": "check"
+            },
+            "value": 7.396
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "other"
+            },
+            "value": 1248.3010000000006
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "other"
+            },
+            "value": 309.98099999999994
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "test"
+            },
+            "value": 2309.7810000000004
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "test"
+            },
+            "value": 1848.8420000000003
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "clippy"
+            },
+            "value": 390.359
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "clippy"
+            },
+            "value": 515.9969999999998
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-diagrams",
+              "subcommand": "other"
+            },
+            "value": 114.40699999999995
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "check"
+            },
+            "value": 38.629
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-diagrams",
+              "subcommand": "test"
+            },
+            "value": 168.22899999999998
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "build"
+            },
+            "value": 43.611
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-diagrams",
+              "subcommand": "check"
+            },
+            "value": 6.398
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "other",
+              "subcommand": "build"
+            },
+            "value": 102.473
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "check"
+            },
+            "value": 175.81599999999997
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "build"
+            },
+            "value": 530.7460000000001
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "other"
+            },
+            "value": 4471.870999999999
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "other"
+            },
+            "value": 405.6790000000001
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "test"
+            },
+            "value": 11002.244
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "clippy"
+            },
+            "value": 302.439
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "test"
+            },
+            "value": 572.9769999999999
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "clippy"
+            },
+            "value": 273.606
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "check"
+            },
+            "value": 79.851
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "build"
+            },
+            "value": 261.45799999999997
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "other",
+              "subcommand": "other"
+            },
+            "value": 1.29
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "check"
+            },
+            "value": 213.777
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-contract-ir",
+              "subcommand": "check"
+            },
+            "value": 45.247
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-contract-ir",
+              "subcommand": "clippy"
+            },
+            "value": 33.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-contract-ir",
+              "subcommand": "test"
+            },
+            "value": 87.827
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-contract-ir",
+              "subcommand": "other"
+            },
+            "value": 17.218
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "xtask"
+            },
+            "value": 995.452
+          }
+        ]
+      },
+      {
+        "name": "ix_build_repo_run_count_total",
+        "help": "Measured command runs by repository and subcommand; no buckets.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "other",
+              "subcommand": "check"
+            },
+            "value": 5
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "other"
+            },
+            "value": 231
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "other"
+            },
+            "value": 52
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "test"
+            },
+            "value": 163
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "test"
+            },
+            "value": 80
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "clippy"
+            },
+            "value": 74
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "clippy"
+            },
+            "value": 32
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-diagrams",
+              "subcommand": "other"
+            },
+            "value": 43
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "check"
+            },
+            "value": 10
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-diagrams",
+              "subcommand": "test"
+            },
+            "value": 29
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "dev-tools",
+              "subcommand": "build"
+            },
+            "value": 7
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-diagrams",
+              "subcommand": "check"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "other",
+              "subcommand": "build"
+            },
+            "value": 5
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "check"
+            },
+            "value": 11
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-board",
+              "subcommand": "build"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "other"
+            },
+            "value": 52
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "other"
+            },
+            "value": 34
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "test"
+            },
+            "value": 118
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "clippy"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "test"
+            },
+            "value": 25
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "clippy"
+            },
+            "value": 8
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "check"
+            },
+            "value": 4
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "ix-relay",
+              "subcommand": "build"
+            },
+            "value": 3
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "other",
+              "subcommand": "other"
+            },
+            "value": 4
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "check"
+            },
+            "value": 6
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-contract-ir",
+              "subcommand": "check"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-contract-ir",
+              "subcommand": "clippy"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-contract-ir",
+              "subcommand": "test"
+            },
+            "value": 1
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-contract-ir",
+              "subcommand": "other"
+            },
+            "value": 2
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a",
+              "repo": "filament-spec-language",
+              "subcommand": "xtask"
+            },
+            "value": 5
+          }
+        ]
+      },
+      {
+        "name": "ix_build_wasted_run_seconds_total",
+        "help": "Measured execution seconds lost to cancellation or limit kills.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "cause": "cancelled",
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 746.6360000000001
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "cause": "late_kill",
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 686.284
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "cause": "cancelled",
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 20.682
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "cause": "cancelled",
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 646.3530000000001
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "cause": "late_kill",
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 197.624
+          }
+        ]
+      },
+      {
+        "name": "ix_build_recover_events_total",
+        "help": "Durable supervisor/recovery/boot events.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 1
+          }
+        ]
+      },
+      {
+        "name": "ix_build_supervisor_restarts_total",
+        "help": "Durable supervisor/recovery/boot events.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_boot_changes_total",
+        "help": "Durable supervisor/recovery/boot events.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_telemetry_dropped_total",
+        "help": "Durable supervisor/recovery/boot events.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_active_memory_reserved_bytes",
+        "help": "Aggregate active request memory by class and lifecycle state.",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "state": "running"
+            },
+            "value": 8589934592.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_active_memory_limit_bytes",
+        "help": "Aggregate active request memory by class and lifecycle state.",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "state": "running"
+            },
+            "value": 8589934592.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_running",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 1.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_units_used",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 1.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_units_capacity",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 18.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_memory_budget_used_bytes",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 8589934592.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_memory_budget_total_bytes",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 51539607552.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_oldest_running_seconds",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 133.377
+          }
+        ]
+      },
+      {
+        "name": "ix_build_policy_hold_seconds",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 5400.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_policy_maximum_load",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 36.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_export_timestamp_seconds",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 1795919156.253
+          }
+        ]
+      },
+      {
+        "name": "ix_build_running_memory_headroom_ratio",
+        "help": "Minimum observed running lease headroom; absent when no measurement exists.",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "host-a"
+            },
+            "value": 0.10922431945800781
+          }
+        ]
+      },
+      {
+        "name": "ix_build_oldest_queued_seconds",
+        "help": "Oldest current queue age per class, including saved pre-reboot age.",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a"
+            },
+            "value": 0.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_queue_depth_by_reason",
+        "help": "Queued requests by class and last observed blocking reason; simultaneous reasons overlap.",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "host-a",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "host-a",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "host-a",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "host-a",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "host-a",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "host-a",
+              "reason": "ready"
+            },
+            "value": 0.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_info",
+        "help": "Exporter version and effective policy fingerprint (FNV-1a, not a security digest).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "commit": "342a333abe9ecd11f6eba6f71ae32215e3936c9b",
+              "dirty": "false",
+              "host": "host-a",
+              "policy_hash": "79dba9aa0ee435fa",
+              "version": "0.2.0"
+            },
+            "value": 1.0
+          }
+        ]
+      }
+    ]
+  },
+  "state_path": "/private/tmp/locked-build-501",
+  "schema_version": 1,
+  "store_id": "fixture-store",
+  "host": "host-a",
+  "observed_at_ms": 1795919156253,
+  "capacity_units": 18,
+  "used_units": 1,
+  "free_units": 17,
+  "overcommit_units": 0,
+  "sample": {
+    "memory_pressure": {
+      "full_avg60": null,
+      "some_avg10": null,
+      "swap_used_fraction": null
+    },
+    "host": "host-a",
+    "observed_at_ms": 1795919156253,
+    "memory_available_bytes": 6146113536,
+    "disk_available_bytes": 247346462720,
+    "load_one": 11.32470703125
+  },
+  "source_error": null,
+  "requests": [
+    {
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "succeeded",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795880466820,
+      "admitted_at_ms": 1795880466884,
+      "running_at_ms": 1795880467425,
+      "finished_at_ms": 1795880488535,
+      "queued_seconds": 0.064,
+      "admitted_seconds": 0.542,
+      "running_seconds": 21.109,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 32000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 12000000000,
+      "memory_needed_bytes": 12000000000,
+      "memory_free_budget_bytes": 42949672960,
+      "pid_namespace": null,
+      "request_id": "fixture-store:r1145",
+      "memory_cap_bytes": 32000000000,
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-444",
+      "state": "succeeded",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "enqueued_at_ms": 1795880466820,
+      "started_at_ms": 1795880466884,
+      "ended_at_ms": 1795880488535,
+      "wait_ms": 64,
+      "hold_ms": 21651,
+      "suspect": false,
+      "reason": null,
+      "exit_code": 0,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": null,
+        "cache_wrapper": "/home/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "command": {
+          "pid": 74224,
+          "started_seconds": 1795880467
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 74224,
+              "bytes": 54591488
+            },
+            {
+              "pid": 75035,
+              "bytes": 16269312
+            },
+            {
+              "pid": 75115,
+              "bytes": 1076985856
+            },
+            {
+              "pid": 75203,
+              "bytes": 16236544
+            },
+            {
+              "pid": 75282,
+              "bytes": 612433920
+            }
+          ],
+          "bytes": 1776517120,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 4,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 4,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-apolicy-leases-9c147a7c3b56c2d2",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "code": "IB_COMMAND_EXIT",
+      "message": "ix-build: IB_COMMAND_EXIT request=fixture-store:r1148 limit=policy.success_exit_code=0 measured=101 (command exit status) killed=pgid:78186/cargo",
+      "limit_key": "policy.success_exit_code",
+      "limit_value": 0,
+      "measured_value": 101,
+      "measured_what": "command exit status",
+      "killed": "pgid:78186/cargo",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795880523801,
+      "admitted_at_ms": 1795880524142,
+      "running_at_ms": 1795880524519,
+      "finished_at_ms": 1795880554676,
+      "queued_seconds": 0.341,
+      "admitted_seconds": 0.378,
+      "running_seconds": 30.156,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 32000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 12000000000,
+      "memory_needed_bytes": 12000000000,
+      "memory_free_budget_bytes": 42949672960,
+      "pid_namespace": null,
+      "request_id": "fixture-store:r1148",
+      "memory_cap_bytes": 32000000000,
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-440",
+      "state": "failed",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "enqueued_at_ms": 1795880523801,
+      "started_at_ms": 1795880524142,
+      "ended_at_ms": 1795880554676,
+      "wait_ms": 341,
+      "hold_ms": 30534,
+      "suspect": false,
+      "reason": "command_exit",
+      "exit_code": 101,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": null,
+        "cache_wrapper": "/home/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "command": {
+          "pid": 78188,
+          "started_seconds": 1795880524
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 78188,
+              "bytes": 24002560
+            },
+            {
+              "pid": 78189,
+              "bytes": 116817920
+            },
+            {
+              "pid": 80761,
+              "bytes": 16695296
+            },
+            {
+              "pid": 80816,
+              "bytes": 16711680
+            },
+            {
+              "pid": 80838,
+              "bytes": 1312374784
+            },
+            {
+              "pid": 80844,
+              "bytes": 1307361280
+            }
+          ],
+          "bytes": 2793963520,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 4,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 4,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-aswm-440-cache-guidance-07fb3d2c16d08790",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "code": "IB_CANCELLED",
+      "message": "ix-build: IB_CANCELLED request=fixture-store:r1332 limit=policy.run_permitted=true measured=false (cancelled by caller) killed=pgid:22939/env",
+      "limit_key": "policy.run_permitted",
+      "limit_value": true,
+      "measured_value": false,
+      "measured_what": "cancelled by caller",
+      "killed": "pgid:22939/env",
+      "lifecycle_state": "cancelled",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795897368786,
+      "admitted_at_ms": 1795897368981,
+      "running_at_ms": 1795897369463,
+      "finished_at_ms": 1795897519134,
+      "queued_seconds": 0.195,
+      "admitted_seconds": 0.482,
+      "running_seconds": 149.672,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 8000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 3000000000,
+      "memory_needed_bytes": 3000000000,
+      "memory_free_budget_bytes": 42949672960,
+      "pid_namespace": null,
+      "request_id": "fixture-store:r1332",
+      "memory_cap_bytes": 8000000000,
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-450",
+      "state": "cancelled",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "enqueued_at_ms": 1795897368786,
+      "started_at_ms": 1795897368981,
+      "ended_at_ms": 1795897519134,
+      "wait_ms": 195,
+      "hold_ms": 150154,
+      "suspect": false,
+      "reason": "cancelled",
+      "exit_code": null,
+      "signal": 15,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": null,
+        "cache_wrapper": "/home/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "command": {
+          "pid": 22954,
+          "started_seconds": 1795897369
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 22954,
+              "bytes": 111099904
+            },
+            {
+              "pid": 23933,
+              "bytes": 4308992
+            },
+            {
+              "pid": 23942,
+              "bytes": 2438086656
+            },
+            {
+              "pid": 23947,
+              "bytes": 4128768
+            },
+            {
+              "pid": 23950,
+              "bytes": 2636267520
+            }
+          ],
+          "bytes": 5193891840,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 1,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 1,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/home/user/.ix/locked-build/targets/userhost-aswm-450-ix-board-36a66487b229ccbc",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "code": "IB_SUPERVISION_LOST",
+      "message": "ix-build: IB_SUPERVISION_LOST request=fixture-store:r1366 limit=policy.supervision_required=true measured=false (worker=73982 watchdog=74035; command exit status not observed) killed=pgid:74035/cargo",
+      "limit_key": "policy.supervision_required",
+      "limit_value": true,
+      "measured_value": false,
+      "measured_what": "worker=73982 watchdog=74035; command exit status not observed",
+      "killed": "pgid:74035/cargo",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795900916134,
+      "admitted_at_ms": 1795900916750,
+      "running_at_ms": 1795900917740,
+      "finished_at_ms": 1795901090475,
+      "queued_seconds": 0.616,
+      "admitted_seconds": 0.99,
+      "running_seconds": 172.735,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 32000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 12000000000,
+      "memory_needed_bytes": 12000000000,
+      "memory_free_budget_bytes": 42949672960,
+      "pid_namespace": null,
+      "request_id": "fixture-store:r1366",
+      "memory_cap_bytes": 32000000000,
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-452",
+      "state": "failed",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "enqueued_at_ms": 1795900916134,
+      "started_at_ms": 1795900916750,
+      "ended_at_ms": 1795901090475,
+      "wait_ms": 616,
+      "hold_ms": 173725,
+      "suspect": false,
+      "reason": "supervisor_lost",
+      "exit_code": null,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": null,
+        "cache_wrapper": "/home/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "command": {
+          "pid": 74204,
+          "started_seconds": 1795900917
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 74204,
+              "bytes": 55328768
+            },
+            {
+              "pid": 74312,
+              "bytes": 16285696
+            },
+            {
+              "pid": 74338,
+              "bytes": 651198464
+            }
+          ],
+          "bytes": 722812928,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 4,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 4,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-aswm-452-dev-tools-74fac619958ae13b",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "code": "IB_RSS_CAP",
+      "message": "ix-build: IB_RSS_CAP request=fixture-store:r1423 limit=request.memory_bytes=8589934592 measured=8648704000 (rss) killed=pgid:24677/cargo",
+      "limit_key": "request.memory_bytes",
+      "limit_value": 8589934592,
+      "measured_value": 8648704000,
+      "measured_what": "rss",
+      "killed": "pgid:24677/cargo",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795903238807,
+      "admitted_at_ms": 1795903238924,
+      "running_at_ms": 1795903239451,
+      "finished_at_ms": 1795903326272,
+      "queued_seconds": 0.117,
+      "admitted_seconds": 0.527,
+      "running_seconds": 86.822,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 8589934592,
+      "granted_memory_bytes": 8589934592,
+      "requested_memory_reservation_bytes": 8589934592,
+      "granted_memory_reservation_bytes": 8589934592,
+      "memory_needed_bytes": 8589934592,
+      "memory_free_budget_bytes": 42949672960,
+      "pid_namespace": null,
+      "request_id": "fixture-store:r1423",
+      "memory_cap_bytes": 8589934592,
+      "owner": "user@host-a:lane",
+      "ticket": "QSL-3602",
+      "state": "failed",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1795903238807,
+      "started_at_ms": 1795903238924,
+      "ended_at_ms": 1795903326272,
+      "wait_ms": 117,
+      "hold_ms": 87349,
+      "suspect": false,
+      "reason": "rss_cap",
+      "exit_code": null,
+      "signal": 9,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": null,
+        "cache_wrapper": "/home/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "command": {
+          "pid": 24679,
+          "started_seconds": 1795903239
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 24679,
+              "bytes": 62062592
+            },
+            {
+              "pid": 27209,
+              "bytes": 13451264
+            },
+            {
+              "pid": 27222,
+              "bytes": 2349154304
+            },
+            {
+              "pid": 27444,
+              "bytes": 20119552
+            },
+            {
+              "pid": 27465,
+              "bytes": 3972251648
+            },
+            {
+              "pid": 27727,
+              "bytes": 28033024
+            },
+            {
+              "pid": 27749,
+              "bytes": 1368211456
+            },
+            {
+              "pid": 27894,
+              "bytes": 26132480
+            },
+            {
+              "pid": 27909,
+              "bytes": 809287680
+            }
+          ],
+          "bytes": 8648704000,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 4,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 4,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/home/user/dev/worktrees/qsl-3602-operation-contract/target",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "running",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795919022639,
+      "admitted_at_ms": 1795919022875,
+      "running_at_ms": 1795919023459,
+      "finished_at_ms": null,
+      "queued_seconds": 0.237,
+      "admitted_seconds": 0.583,
+      "running_seconds": 132.794,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 8589934592,
+      "granted_memory_bytes": 8589934592,
+      "requested_memory_reservation_bytes": 8589934592,
+      "granted_memory_reservation_bytes": 8589934592,
+      "memory_needed_bytes": 8589934592,
+      "memory_free_budget_bytes": 42949672960,
+      "pid_namespace": null,
+      "request_id": "fixture-store:r1775",
+      "memory_cap_bytes": 8589934592,
+      "owner": "user@host-a:lane",
+      "ticket": "QSL-1929",
+      "state": "running",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1795919022639,
+      "started_at_ms": 1795919022875,
+      "ended_at_ms": null,
+      "wait_ms": 237,
+      "hold_ms": 133377,
+      "suspect": false,
+      "reason": null,
+      "exit_code": null,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "systemd user scopes or aggregate memory slice unavailable; aggregate slice limit is not enforced",
+        "cache_wrapper": "/home/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "command": {
+          "pid": 38261,
+          "started_seconds": 1795919023
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 38261,
+              "bytes": 47464448
+            },
+            {
+              "pid": 38708,
+              "bytes": 18563072
+            },
+            {
+              "pid": 38745,
+              "bytes": 1692205056
+            },
+            {
+              "pid": 39168,
+              "bytes": 23199744
+            },
+            {
+              "pid": 39272,
+              "bytes": 3390029824
+            },
+            {
+              "pid": 43753,
+              "bytes": 26755072
+            },
+            {
+              "pid": 43858,
+              "bytes": 2453487616
+            }
+          ],
+          "bytes": 7651704832,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 4,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 4,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/home/user/dev/worktrees/qsl-1929/target",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    }
+  ],
+  "events": [
+    {
+      "telemetry": {
+        "repo": "dev-tools",
+        "subcommand": "test",
+        "reservation_bytes": null,
+        "limit_bytes": 32000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": null,
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "queued",
+      "queue_depth_at_enqueue": 1,
+      "position": 1,
+      "queued_at_ms": 1795880466820,
+      "admitted_at_ms": null,
+      "running_at_ms": null,
+      "finished_at_ms": null,
+      "queued_seconds": 0.0,
+      "admitted_seconds": 0.0,
+      "running_seconds": 0.0,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": null,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": null,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": null,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "fixture-store:e4453",
+      "request_id": "fixture-store:r1145",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-444",
+      "observed_at_ms": 1795880466820,
+      "state": "queued",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 18,
+      "wait_ms": 0,
+      "hold_ms": null,
+      "reason": null
+    },
+    {
+      "telemetry": {
+        "repo": "dev-tools",
+        "subcommand": "test",
+        "reservation_bytes": 12000000000,
+        "limit_bytes": 32000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": null,
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "admitted",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795880466820,
+      "admitted_at_ms": 1795880466884,
+      "running_at_ms": null,
+      "finished_at_ms": null,
+      "queued_seconds": 0.064,
+      "admitted_seconds": 0.0,
+      "running_seconds": 0.0,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": null,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 32000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 12000000000,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "fixture-store:e4454",
+      "request_id": "fixture-store:r1145",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-444",
+      "observed_at_ms": 1795880466884,
+      "state": "running",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 17,
+      "wait_ms": 64,
+      "hold_ms": 0,
+      "reason": null
+    },
+    {
+      "telemetry": {
+        "repo": "dev-tools",
+        "subcommand": "test",
+        "reservation_bytes": 12000000000,
+        "limit_bytes": 32000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": null,
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "running",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795880466820,
+      "admitted_at_ms": 1795880466884,
+      "running_at_ms": 1795880467425,
+      "finished_at_ms": null,
+      "queued_seconds": 0.064,
+      "admitted_seconds": 0.542,
+      "running_seconds": 0.0,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 32000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 12000000000,
+      "kind": "command_started",
+      "schema_version": 1,
+      "event_id": "fixture-store:e4455",
+      "request_id": "fixture-store:r1145",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-444",
+      "observed_at_ms": 1795880467425,
+      "state": "running",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 17,
+      "wait_ms": 64,
+      "hold_ms": 542,
+      "reason": null
+    },
+    {
+      "telemetry": {
+        "repo": "dev-tools",
+        "subcommand": "test",
+        "reservation_bytes": 12000000000,
+        "limit_bytes": 32000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 74224,
+              "bytes": 54591488
+            },
+            {
+              "pid": 75035,
+              "bytes": 16269312
+            },
+            {
+              "pid": 75115,
+              "bytes": 1076985856
+            },
+            {
+              "pid": 75203,
+              "bytes": 16236544
+            },
+            {
+              "pid": 75282,
+              "bytes": 612433920
+            }
+          ],
+          "bytes": 1776517120,
+          "metric": "rss"
+        },
+        "exit_code": 0,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "succeeded",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795880466820,
+      "admitted_at_ms": 1795880466884,
+      "running_at_ms": 1795880467425,
+      "finished_at_ms": 1795880488535,
+      "queued_seconds": 0.064,
+      "admitted_seconds": 0.542,
+      "running_seconds": 21.109,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 32000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 12000000000,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "fixture-store:e4459",
+      "request_id": "fixture-store:r1145",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-444",
+      "observed_at_ms": 1795880488535,
+      "state": "succeeded",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 17,
+      "wait_ms": 64,
+      "hold_ms": 21651,
+      "reason": null
+    },
+    {
+      "telemetry": {
+        "repo": "ix-board",
+        "subcommand": "clippy",
+        "reservation_bytes": 12000000000,
+        "limit_bytes": 32000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 78188,
+              "bytes": 24002560
+            },
+            {
+              "pid": 78189,
+              "bytes": 116817920
+            },
+            {
+              "pid": 80761,
+              "bytes": 16695296
+            },
+            {
+              "pid": 80816,
+              "bytes": 16711680
+            },
+            {
+              "pid": 80838,
+              "bytes": 1312374784
+            },
+            {
+              "pid": 80844,
+              "bytes": 1307361280
+            }
+          ],
+          "bytes": 2793963520,
+          "metric": "rss"
+        },
+        "exit_code": 101,
+        "signal": null
+      },
+      "correction": false,
+      "code": "IB_COMMAND_EXIT",
+      "message": "ix-build: IB_COMMAND_EXIT request=fixture-store:r1148 limit=policy.success_exit_code=0 measured=101 (command exit status) killed=pgid:78186/cargo",
+      "limit_key": "policy.success_exit_code",
+      "limit_value": 0,
+      "measured_value": 101,
+      "measured_what": "command exit status",
+      "killed": "pgid:78186/cargo",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795880523801,
+      "admitted_at_ms": 1795880524142,
+      "running_at_ms": 1795880524519,
+      "finished_at_ms": 1795880554676,
+      "queued_seconds": 0.341,
+      "admitted_seconds": 0.378,
+      "running_seconds": 30.156,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 32000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 12000000000,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "fixture-store:e4468",
+      "request_id": "fixture-store:r1148",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-440",
+      "observed_at_ms": 1795880554676,
+      "state": "failed",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 18,
+      "wait_ms": 341,
+      "hold_ms": 30534,
+      "reason": "command_exit"
+    },
+    {
+      "telemetry": {
+        "repo": "dev-tools",
+        "subcommand": "clippy",
+        "reservation_bytes": null,
+        "limit_bytes": 32000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": null,
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "queued",
+      "queue_depth_at_enqueue": 1,
+      "position": 1,
+      "queued_at_ms": 1795881001066,
+      "admitted_at_ms": null,
+      "running_at_ms": null,
+      "finished_at_ms": null,
+      "queued_seconds": 0.159,
+      "admitted_seconds": 0.0,
+      "running_seconds": 0.0,
+      "blocked_reasons": [
+        {
+          "reason": "memory_budget",
+          "value": 60000000000.0,
+          "limit": 51539607552.0,
+          "seconds": 0.0
+        }
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": null,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": null,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": null,
+      "kind": "blocked",
+      "schema_version": 1,
+      "event_id": "fixture-store:e4594",
+      "request_id": "fixture-store:r1181",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-444",
+      "observed_at_ms": 1795881001224,
+      "state": "queued",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 14,
+      "wait_ms": 159,
+      "hold_ms": null,
+      "reason": "memory_budget"
+    },
+    {
+      "telemetry": {
+        "repo": "filament-spec-language",
+        "subcommand": "other",
+        "reservation_bytes": null,
+        "limit_bytes": null,
+        "hold_limit_ms": null,
+        "memory_sample": null,
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": "IB_REFUSED_QUEUE",
+      "message": "ix-build: IB_REFUSED_QUEUE request=fixture-store:r1205 limit=policy.max_queued_per_owner=5 measured=6 (queued requests for owner; change policy.max_queued_per_owner to raise limit) killed=not-started/command",
+      "limit_key": "policy.max_queued_per_owner",
+      "limit_value": 5,
+      "measured_value": 6,
+      "measured_what": "queued requests for owner; change policy.max_queued_per_owner to raise limit",
+      "killed": "not-started/command",
+      "lifecycle_state": "refused",
+      "queue_depth_at_enqueue": 0,
+      "position": null,
+      "queued_at_ms": null,
+      "admitted_at_ms": null,
+      "running_at_ms": null,
+      "finished_at_ms": 1795881445397,
+      "queued_seconds": 0.0,
+      "admitted_seconds": 0.0,
+      "running_seconds": 0.0,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": null,
+      "granted_jobs": null,
+      "requested_memory_bytes": 8000000000,
+      "granted_memory_bytes": null,
+      "requested_memory_reservation_bytes": 3000000000,
+      "granted_memory_reservation_bytes": null,
+      "kind": "refused",
+      "schema_version": 1,
+      "event_id": "fixture-store:e4679",
+      "request_id": "fixture-store:r1205",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "QSL-3631",
+      "observed_at_ms": 1795881445397,
+      "state": "failed",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 18,
+      "wait_ms": 0,
+      "hold_ms": null,
+      "reason": "refused"
+    },
+    {
+      "telemetry": {
+        "repo": "ix-board",
+        "subcommand": "other",
+        "reservation_bytes": 3000000000,
+        "limit_bytes": 8000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 22954,
+              "bytes": 111099904
+            },
+            {
+              "pid": 23933,
+              "bytes": 4308992
+            },
+            {
+              "pid": 23942,
+              "bytes": 2438086656
+            },
+            {
+              "pid": 23947,
+              "bytes": 4128768
+            },
+            {
+              "pid": 23950,
+              "bytes": 2636267520
+            }
+          ],
+          "bytes": 5193891840,
+          "metric": "rss"
+        },
+        "exit_code": null,
+        "signal": 15
+      },
+      "correction": false,
+      "code": "IB_CANCELLED",
+      "message": "ix-build: IB_CANCELLED request=fixture-store:r1332 limit=policy.run_permitted=true measured=false (cancelled by caller) killed=pgid:22939/env",
+      "limit_key": "policy.run_permitted",
+      "limit_value": true,
+      "measured_value": false,
+      "measured_what": "cancelled by caller",
+      "killed": "pgid:22939/env",
+      "lifecycle_state": "cancelled",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795897368786,
+      "admitted_at_ms": 1795897368981,
+      "running_at_ms": 1795897369463,
+      "finished_at_ms": 1795897519134,
+      "queued_seconds": 0.195,
+      "admitted_seconds": 0.482,
+      "running_seconds": 149.672,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 8000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 3000000000,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "fixture-store:e5226",
+      "request_id": "fixture-store:r1332",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-450",
+      "observed_at_ms": 1795897519134,
+      "state": "cancelled",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 17,
+      "wait_ms": 195,
+      "hold_ms": 150154,
+      "reason": "cancelled"
+    },
+    {
+      "telemetry": {
+        "repo": "dev-tools",
+        "subcommand": "test",
+        "reservation_bytes": 12000000000,
+        "limit_bytes": 32000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 74204,
+              "bytes": 55328768
+            },
+            {
+              "pid": 74312,
+              "bytes": 16285696
+            },
+            {
+              "pid": 74338,
+              "bytes": 651198464
+            }
+          ],
+          "bytes": 722812928,
+          "metric": "rss"
+        },
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": "IB_SUPERVISION_LOST",
+      "message": "ix-build: IB_SUPERVISION_LOST request=fixture-store:r1366 limit=policy.supervision_required=true measured=false (worker=73982 watchdog=74035; command exit status not observed) killed=pgid:74035/cargo",
+      "limit_key": "policy.supervision_required",
+      "limit_value": true,
+      "measured_value": false,
+      "measured_what": "worker=73982 watchdog=74035; command exit status not observed",
+      "killed": "pgid:74035/cargo",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795900916134,
+      "admitted_at_ms": 1795900916750,
+      "running_at_ms": 1795900917740,
+      "finished_at_ms": 1795901090475,
+      "queued_seconds": 0.616,
+      "admitted_seconds": 0.99,
+      "running_seconds": 172.735,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 32000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 12000000000,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "fixture-store:e5336",
+      "request_id": "fixture-store:r1366",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "SWM-452",
+      "observed_at_ms": 1795901090475,
+      "state": "failed",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 18,
+      "wait_ms": 616,
+      "hold_ms": 173725,
+      "reason": "supervisor_lost"
+    },
+    {
+      "telemetry": {
+        "repo": "",
+        "subcommand": "",
+        "reservation_bytes": null,
+        "limit_bytes": null,
+        "hold_limit_ms": null,
+        "memory_sample": null,
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "",
+      "queue_depth_at_enqueue": 0,
+      "position": null,
+      "queued_at_ms": null,
+      "admitted_at_ms": null,
+      "running_at_ms": null,
+      "finished_at_ms": null,
+      "queued_seconds": 0.0,
+      "admitted_seconds": 0.0,
+      "running_seconds": 0.0,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": null,
+      "granted_jobs": null,
+      "requested_memory_bytes": null,
+      "granted_memory_bytes": null,
+      "requested_memory_reservation_bytes": null,
+      "granted_memory_reservation_bytes": null,
+      "kind": "recovered",
+      "schema_version": 1,
+      "event_id": "fixture-store:e5337",
+      "request_id": "fixture-store:system",
+      "host": "host-a",
+      "owner": "",
+      "ticket": "",
+      "observed_at_ms": 1795901090475,
+      "state": "queued",
+      "units": 0,
+      "priority": 0,
+      "class": "periodic",
+      "capacity_units": 18,
+      "free_units": 18,
+      "wait_ms": 0,
+      "hold_ms": null,
+      "reason": null
+    },
+    {
+      "telemetry": {
+        "repo": "filament-spec-language",
+        "subcommand": "test",
+        "reservation_bytes": 8589934592,
+        "limit_bytes": 8589934592,
+        "hold_limit_ms": 5400000,
+        "memory_sample": {
+          "contributors": [
+            {
+              "pid": 24679,
+              "bytes": 62062592
+            },
+            {
+              "pid": 27209,
+              "bytes": 13451264
+            },
+            {
+              "pid": 27222,
+              "bytes": 2349154304
+            },
+            {
+              "pid": 27444,
+              "bytes": 20119552
+            },
+            {
+              "pid": 27465,
+              "bytes": 3972251648
+            },
+            {
+              "pid": 27727,
+              "bytes": 28033024
+            },
+            {
+              "pid": 27749,
+              "bytes": 1368211456
+            },
+            {
+              "pid": 27894,
+              "bytes": 26132480
+            },
+            {
+              "pid": 27909,
+              "bytes": 809287680
+            }
+          ],
+          "bytes": 8648704000,
+          "metric": "rss"
+        },
+        "exit_code": null,
+        "signal": 9
+      },
+      "correction": false,
+      "code": "IB_RSS_CAP",
+      "message": "ix-build: IB_RSS_CAP request=fixture-store:r1423 limit=request.memory_bytes=8589934592 measured=8648704000 (rss) killed=pgid:24677/cargo",
+      "limit_key": "request.memory_bytes",
+      "limit_value": 8589934592,
+      "measured_value": 8648704000,
+      "measured_what": "rss",
+      "killed": "pgid:24677/cargo",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1795903238807,
+      "admitted_at_ms": 1795903238924,
+      "running_at_ms": 1795903239451,
+      "finished_at_ms": 1795903326272,
+      "queued_seconds": 0.117,
+      "admitted_seconds": 0.527,
+      "running_seconds": 86.822,
+      "blocked_reasons": [
+
+      ],
+      "requested_jobs": 4,
+      "granted_jobs": 4,
+      "requested_memory_bytes": 8589934592,
+      "granted_memory_bytes": 8589934592,
+      "requested_memory_reservation_bytes": 8589934592,
+      "granted_memory_reservation_bytes": 8589934592,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "fixture-store:e5565",
+      "request_id": "fixture-store:r1423",
+      "host": "host-a",
+      "owner": "user@host-a:lane",
+      "ticket": "QSL-3602",
+      "observed_at_ms": 1795903326272,
+      "state": "failed",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "capacity_units": 18,
+      "free_units": 18,
+      "wait_ms": 117,
+      "hold_ms": 87349,
+      "reason": "rss_cap"
+    }
+  ],
+  "pruned_events": 4452,
+  "next_event_sequence": 7065
+}

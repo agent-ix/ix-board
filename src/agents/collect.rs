@@ -23,8 +23,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 const MAX_RECORD: u64 = 1024 * 1024;
 /// Maximum bytes replayed per transcript, enforced before parsing.
 const MAX_TRANSCRIPT: u64 = 64 * 1024 * 1024;
-/// Aggregate file-byte budget for a collection, including retries.
-const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
+/// Aggregate file-byte budget for up to 128 lanes (64 MiB each), including retries.
+/// Streaming replay keeps this I/O bound independent of resident memory.
+const MAX_READ_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// Identity prepass is part of, and bounded separately within, the total budget.
 const MAX_IDENTITY_READ_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum discovered entries, pending directory paths and retained headers.
@@ -1154,7 +1155,7 @@ mod tests {
         assert!(is_work_command_name("cargo"));
         assert!(is_work_command_name("rustc"));
         assert!(!is_work_command_name("bash"));
-        assert!(!is_work_command_name("locked-build.sh"));
+        assert!(!is_work_command_name("ix-build.sh"));
     }
     #[trace("FR-018-AC-28")]
     #[test]
@@ -1467,5 +1468,63 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst)
         );
         assert!(budget.remaining < 1024);
+    }
+}
+
+#[cfg(test)]
+mod fleet_size_regression {
+    use super::*;
+    use crate::agents::SessionQuery;
+    use ix_trace_rs::trace;
+    use std::io::Write;
+
+    #[test]
+    #[trace("FR-018-AC-20")]
+    fn sixty_lane_collection_replays_more_than_the_old_shared_byte_limit() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let mut sessions = Vec::new();
+        // Hand-written lifecycle records plus blank padding: 300 MiB total,
+        // exceeding the previous 256 MiB aggregate without oversized records.
+        let padding = vec![b' '; 512 * 1024 - 1];
+        for lane in 0..60 {
+            let id = format!("lane-{lane}");
+            let mut file = File::create(dir.join(format!("{id}.jsonl"))).unwrap();
+            writeln!(
+                file,
+                "{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{id}\"}}}}"
+            )
+            .unwrap();
+            for _ in 0..10 {
+                file.write_all(&padding).unwrap();
+                file.write_all(b"\n").unwrap();
+            }
+            sessions.push(SessionQuery {
+                kind: HarnessKind::Codex,
+                session_id: id,
+            });
+        }
+        let probe = collect_probe(
+            home.path(),
+            &ProbeRequest {
+                sessions,
+                cwds: vec![],
+            },
+        )
+        .unwrap();
+        assert_eq!(probe.sessions.len(), 60);
+        for (id, files) in probe.sessions {
+            assert!(
+                files.lifecycle_availability.complete,
+                "{id}: {:?}",
+                files.lifecycle_availability
+            );
+            assert!(
+                files.transcript_availability.complete,
+                "{id}: {:?}",
+                files.transcript_availability
+            );
+        }
     }
 }

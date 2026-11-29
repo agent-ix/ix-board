@@ -1,8 +1,8 @@
 # Host check and monitoring command map
 
 Run `ix-board host check` on each host. It takes no flags, uses that host's
-non-login process environment, and returns 0 only when authentication, locked-
-build telemetry, admission policy, and process inspection all pass. It emits
+non-login process environment, and returns 0 only when authentication, ix-build
+telemetry, admission policy, and process inspection all pass. It emits
 safe status labels and metrics only.
 
 The stability section shows 1h/24h build outcomes and queue pressure.
@@ -31,7 +31,7 @@ The job runs wherever `ix-board cadence run host-check` runs. Install the same
 cadence manifest and scheduler on each machine. Configure `IX_BOARD_HOST` when
 the local Herdr server identity is not discoverable, and configure
 `IX_PROMETHEUS_URL` (or `[fleet].prometheus_url`) plus
-`[hygiene.hosts.<host>]` policy for locked-build capacity.
+`[hygiene.hosts.<host>]` policy for ix-build capacity.
 
 ## `_lead-bin` script disposition
 
@@ -51,3 +51,43 @@ the local Herdr server identity is not discoverable, and configure
 
 `status-qsl.sh` is a thin wrapper with no independent host or lane analysis and
 is marked for deletion after the `agents QSL` view is adopted.
+
+## Check ix-build rollout compatibility
+
+Run these commands from the ix-board checkout before rolling out an ix-build
+upgrade. `status` already emits JSON; it has no `--json` option.
+
+```sh
+ix-build status > /tmp/ix-build-status.json
+ix-build error-codes > /tmp/ix-build-codes.json
+IX_BOARD_BUILD_STATUS=/tmp/ix-build-status.json \
+IX_BOARD_BUILD_CODES=/tmp/ix-build-codes.json \
+ix-build run --class point -- cargo test -j 4 --test build_compat \
+  installed_ix_build_status_and_codes_are_compatible -- --ignored --test-threads=4
+```
+
+The gate decodes every request, event and metric through the shared ix-build
+wire types. It rejects unknown failure codes, malformed projected fields, and
+JSON field paths or value types absent from the recorded envelope. Review new
+producer fields and refresh the recorded sample before accepting a changed
+envelope. For record validation only, the gate clears the captured pruning
+counter in a copy. Production reports still classify pruned history as
+unavailable. Ordinary
+reads keep future failure codes available as `unknown_code` counts with their
+raw spellings.
+
+The committed sample records ix-build 0.2.0, commit
+`342a333abe9ecd11f6eba6f71ae32215e3936c9b`, captured on 2026-11-29 UTC.
+Host, owner and home-path values are anonymized. One request and event per
+code/state combination retain the observed field shapes. This checkout pins the
+shared wire reader to dev-tools v0.3.10. The regular fixture gate is:
+
+```sh
+ix-build run --class point -- cargo test -j 4 --test build_compat -- --test-threads=4
+```
+
+Worker collection permits 8 GiB of aggregate file reads across a batch of up to
+128 sessions. This covers one 64 MiB transcript per lane; the former 256 MiB
+budget could run out after four large transcripts. Record, transcript, worker,
+output and 55-second collection limits still produce explicit incomplete
+results when reached. Reads stream one bounded transcript at a time.
