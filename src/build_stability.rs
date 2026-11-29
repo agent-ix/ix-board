@@ -1183,11 +1183,17 @@ pub fn live(now_ms: u64) -> StabilityReport {
     collect_at(&hosts, now_ms, freshness_ms)
 }
 
-/// Renders rolling host stability and queue evidence without raw producer strings.
+/// Renders rolling stability and queue evidence, including raw unknown code spellings.
 #[implements("FR-051-AC-1", "FR-051-AC-3")]
 pub fn render_text(report: &StabilityReport) -> String {
     let mut lines = Vec::new();
     for (host, row) in &report.hosts {
+        if !row.unknown_code.is_empty() {
+            lines.push(format!(
+                "stability {host} unknown_code={:?}",
+                row.unknown_code
+            ));
+        }
         if row.invalid_requests > 0 || row.invalid_events > 0 || row.unknown_class_requests > 0 {
             lines.push(format!(
                 "stability {host} invalid_requests={} invalid_events={} unknown_class_requests={}",
@@ -2016,6 +2022,11 @@ mod unknown_code_regression {
         assert_eq!(report.invalid_events, 0);
         assert_eq!(report.unknown_code["IB_NEW_MEMORY_CAP"], 1);
         assert_eq!(report.unknown_code["LB_FUTURE_EVENT"], 1);
+        let text = render_text(&StabilityReport {
+            hosts: BTreeMap::from([("host-a".into(), report.clone())]),
+        });
+        assert!(text.contains("unknown_code="));
+        assert!(text.contains("IB_NEW_MEMORY_CAP"));
         let hour = report.last_1h.unwrap();
         assert_eq!(hour.completed, 2);
         assert!(hour.terminations_by_code.is_empty());

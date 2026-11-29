@@ -986,6 +986,23 @@ mod build_code_regression {
                 u64::from(code == "IB_FUTURE_FAILURE"),
                 "{code}"
             );
+            if code == "IB_FUTURE_FAILURE" {
+                let activity = decide(
+                    Input {
+                        builds: Observation::known(report),
+                        ..Input::default()
+                    },
+                    &Policy::default(),
+                    10000,
+                );
+                assert!(activity.sources.builds.unknown.is_none());
+                assert!(
+                    activity
+                        .phrases
+                        .iter()
+                        .any(|phrase| phrase.contains("IB_FUTURE_FAILURE"))
+                );
+            }
         }
     }
 }

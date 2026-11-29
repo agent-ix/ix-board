@@ -81,6 +81,16 @@ fn compatibility(status: &str, codes: &str) -> Result<(), String> {
     // this condition in a validation copy so it cannot bypass record validation.
     let mut validation = candidate;
     validation["pruned_events"] = Value::from(0);
+    // System ledger events have been typed above, but are not build attempts:
+    // they have no enqueue/lifecycle timestamps to validate as requests.
+    validation["events"]
+        .as_array_mut()
+        .ok_or("missing events")?
+        .retain(|event| {
+            !event["request_id"]
+                .as_str()
+                .is_some_and(|id| id.ends_with(":system"))
+        });
     let report = ix_board::build_stability::from_status(
         &validation.to_string(),
         &decoded.host.to_lowercase(),
@@ -93,7 +103,10 @@ fn compatibility(status: &str, codes: &str) -> Result<(), String> {
         || report.invalid_events != 0
         || !report.unknown_code.is_empty()
     {
-        return Err(format!("unparsed stability evidence: {report:?}"));
+        return Err(format!(
+            "unparsed stability evidence: reason={:?} invalid_requests={} invalid_events={} unknown_code={:?}",
+            report.reason, report.invalid_requests, report.invalid_events, report.unknown_code
+        ));
     }
     Ok(())
 }
