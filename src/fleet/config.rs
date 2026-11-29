@@ -146,7 +146,7 @@ pub struct FleetConfig {
 }
 
 impl Default for FleetConfig {
-    #[implements("FR-034-AC-22", "FR-034-AC-29", "FR-034-AC-32")]
+    #[implements("FR-034-AC-22", "FR-034-AC-29", "FR-034-AC-32", "FR-039-AC-12")]
     fn default() -> Self {
         Self {
             acknowledged_receipt_history_before_ms: None,
@@ -219,7 +219,13 @@ impl FleetConfig {
     /// # Errors
     ///
     /// Refuses a relay-owned threshold, an unknown key and a malformed value.
-    #[implements("FR-034-AC-22", "FR-034-AC-29", "FR-034-AC-32", "FR-041-AC-5")]
+    #[implements(
+        "FR-034-AC-22",
+        "FR-034-AC-29",
+        "FR-034-AC-32",
+        "FR-041-AC-5",
+        "FR-039-AC-12"
+    )]
     pub fn from_toml(
         file: Option<&toml::Value>,
         env_prometheus: Option<String>,

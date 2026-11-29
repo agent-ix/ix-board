@@ -809,7 +809,13 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
 }
 
 /// Builds the report: one row per registered lane, plus source defects.
-#[implements("FR-034-AC-9", "FR-034-AC-29", "FR-034-AC-22", "FR-034-AC-32")]
+#[implements(
+    "FR-034-AC-9",
+    "FR-034-AC-29",
+    "FR-034-AC-22",
+    "FR-034-AC-32",
+    "FR-034-AC-20"
+)]
 pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64) -> FleetReport {
     let relay = match &sources.relay {
         Ok(relay) => relay,

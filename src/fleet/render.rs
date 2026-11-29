@@ -40,7 +40,7 @@ fn defect_text(defect: &Defect) -> String {
 }
 
 /// Renders the report as text: one line per lane, one per defect, then `complete`.
-#[implements("FR-034-AC-29")]
+#[implements("FR-034-AC-20", "FR-034-AC-29")]
 pub fn render_text(report: &FleetReport) -> String {
     let mut out = String::new();
     for row in &report.rows {
