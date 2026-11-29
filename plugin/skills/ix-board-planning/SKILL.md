@@ -92,7 +92,17 @@ Reconcile is read-only. It groups merged PRs with open tickets, completed ticket
 
    ```bash
    ix-board next --team <TEAM>
+   ix-board next --team <TEAM> --json
    ```
+
+   `next --help` lists `--json`; there is no lane filter. Fresh JSON stdout is an
+   ordered array, with `project`, `identifier`, `title`, `next_step` and `reason`
+   on each item. `next_step` is `specify` or `coding`. Preserve array order and
+   read warnings from stderr. Stale-cache fallback returns an object with the
+   array in `result` and freshness fields including `stale`, `age_seconds`
+   and `failure_reason`; preserve them before using that queue.
+   See the [ready-queue example](../../../docs/cli-reference.md#ready-queue-json)
+   for a captured output shape and credential failures.
 
    Report any warning diagnostic from `next`, and any `warnings` from `project-chunk`: each names a reference to an unavailable record that can keep work out of the queue.
 
@@ -130,6 +140,34 @@ Reconcile is read-only. It groups merged PRs with open tickets, completed ticket
 - ix-board project mutations are limited to project status and priority. Run them only when the user explicitly asks for that change; use no other Linear write path for planning.
 
 ## Troubleshooting
+
+### Fleet lane summaries
+
+Run `ix-board fleet status --json`. Lane records are in `.rows[]`.
+There is no top-level `.lanes`; `.hosts[].lanes` is a numeric count.
+An empty selection of `.lanes` does not establish that the fleet is empty.
+
+Print lane, class, reason and age in seconds with:
+
+```bash
+ix-board fleet status --json | jq -r '.rows[] | [.lane, .class, (.reason // "-"), (.state_age_secs // "unknown")] | @tsv'
+```
+
+Observed output shape, with labels anonymized:
+
+```text
+host-a:project:code	IDLE	-	1960
+host-a:project:build	LOOP	wait_loop	1
+host-a:project:review	WORKING	-	5
+```
+
+`state_age_secs` is the age of the newest relay event; null means unknown.
+It is not time spent in the displayed class. Keep `complete` and `defects`
+alongside the summary: the observed run returned 50 rows, `complete:false`
+and exit 1. A working jq pipeline can hide that command status; capture the
+report and its status before filtering when deciding whether evidence is complete.
+See [fleet JSON fields and exit codes](../../../docs/cli-reference.md#fleet-status-json)
+for the full envelope and an anonymized capture.
 
 - If `ix-board` is missing, say the CLI is unavailable and give the user the install instructions in the ix-board README. Do not silently substitute raw Linear queries.
 - If Linear credentials or a source is unavailable, report the specific error and what could not be determined.

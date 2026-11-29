@@ -122,6 +122,44 @@ Options:
   -h, --help                         Print help
 ```
 
+### Ready queue JSON
+
+`ix-board next --team <TEAM> --json` emits a fresh ordered queue as a
+bare array. Each item has string fields `project`, `identifier`, `title`,
+`reason`, and `next_step` (`specify` or `coding`). Warnings go to stderr.
+`next --help` lists `--json` and `--team`; it has no per-lane filter.
+
+The following is a trimmed capture from `ix-board next --team SWM --json`
+using ix-board 0.12.2. Project and issue labels are anonymized:
+
+```json
+[
+  {
+    "identifier": "TEAM-483",
+    "next_step": "specify",
+    "project": "Feedback",
+    "reason": "project Feedback is Started; all recursive blockers are Completed; state Backlog maps to Specify; ordered by project priority 3, project order -45461, ticket priority 2, ticket order -244562",
+    "title": "fleet status returns no lanes and unreadable probes"
+  }
+]
+```
+
+Stale-cache fallback wraps the array in `result` and adds `stale`,
+`age_seconds`, `last_successful_sync`, `last_full_reconciliation`,
+`rate_limit_until` and `failure_reason`. Preserve those freshness fields when
+consuming `result`; a fallback queue does not establish current readiness.
+This fallback form is defined by the CLI contract; the capture above was fresh.
+
+The authenticated run exited 0. Without credentials the same invocation
+exited 4, with empty stdout and this stderr:
+
+```text
+Linear API key is missing; run `ix-board auth login` or set LINEAR_API_KEY
+```
+
+Authenticate in the environment running the command. An empty stdout after
+failure is unavailable evidence; an empty JSON array is an empty ready queue.
+
 ## ix-board project-chunk
 
 ```text
@@ -591,6 +629,71 @@ Usage: ix-board fleet status [OPTIONS]
 Emits one row per registered lane with one class: `WORKING`, `IDLE`, `BLOCKED(reason)`, `LOOP`, `STUCK`, `STALE-ORDER`, `DEAD` or `UNREACHABLE` (FR-034). Relay data (registry, activity, receipts) is read from Redis through relay-core using the standard ix-relay settings; watcher series are read from the Prometheus HTTP API at `IX_PROMETHEUS_URL` or `[fleet] prometheus_url`. The working window, `max_tool_runtime` and `no_events_after` come from the relay `ix.fleet.config` series and cannot be set locally. Without a Prometheus URL, or when it cannot be read, hook evidence still classes the lanes with the documented relay defaults (working window 10m, `max_tool_runtime` 2h, `no_events_after` 30m); those rows carry `thresholds_defaulted` and one defect names the remedy. The output also lists lanes total, working and not working (UNREACHABLE counts as not working) per host. Weak signals from herdr are not wired yet (SWM-264). `no_events` fires only for a lane whose newest event is not `stop`, `idle`, `session_end` or `blocked`. A defect `observed_ms` is the run time; `first_seen_ms` is the relay time of the run that first saw it, read from the fleet ledger (see below), and is absent when the ledger could not be written or the defect was first seen in a run whose relay could not be read. The hosts covered by `fleet saturation` and `fleet tick` are the hosts that have lanes in the relay registry plus any `[fleet] hosts`; `hosts` is an optional extra and may stay unset. `[fleet]` also accepts `lanes`, `hosts`, `loop_stops`, `dead_after_secs`, `max_clock_skew_secs`, `push_interval_secs`, `host_timeout_secs` and the ledger keys listed under `ix-board fleet ledger query`.
 
 Exit status: 0 when no source defect exists. Any defect (`missing_lane`, `missing_host`, `no_events`, `stale_source`, `clock_skew`, `unreadable_source`, `stale_host_registry`, `relay_activity_absent`, `lane_registry_absent`, `host_lane_list_absent` (the host's lanes are UNREACHABLE), `host_hook_events_absent`, `series_absent`, `series_naming_unverified`, `ledger_unwritable`) sets `complete` to false and exits 1 (ix-cli-kit partial). When no row could be produced it exits 4 (internal error). A refused `[fleet]` configuration exits 3. `STALE-ORDER` reads the relay's expired un-acted orders (`Relay::expired_orders`, ix-relay FR-067, FR-071), per lane address; the relay applies the order deadline and says whether a `Delivered` receipt came before expiry, so an order without one is `timed_out`. A list that cannot be read is an `unreadable_source` defect on `relay.receipts`, as is an expired order whose recipient has no registered lane address (one defect per recipient, listing the order ids), a `truncated` list (qualifying orders may be missing), rows the relay `skipped` because it could not decode them, and an expiry index the relay has not started. An expiry index the relay has not started (no `indexed_since_ms`) is the same kind of defect.
+
+### Fleet status JSON
+
+The top-level keys are `schema_version`, `complete`, `run_ms`, `rows`, `hosts`
+and `defects`. Lane records are `.rows[]`; there is no top-level `lanes` key.
+`.hosts[].lanes` counts lanes on that host.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | integer | Report format version |
+| `complete` | boolean | All required sources available |
+| `run_ms` | integer | Relay-clock Unix milliseconds |
+| `rows` | array | Lane records |
+| `hosts` | array | Host, lanes, working and not_working counts |
+| `defects` | array | Source failures with reasons and scope |
+
+Each lane row contains `lane`, `host`, `class`, nullable `reason`, nullable
+`state_age_secs`, nullable `last_event_ms`, `evidence`, nullable
+`compile_seconds`, nullable `focus`, `thresholds_defaulted` and
+`schema_version`. `state_age_secs` measures age of the newest relay event.
+Evidence items have `source`, `item` and nullable
+`ts_ms`. Defects carry `kind`, `source`, `reason`, nullable `host` and `lane`,
+`observed_ms` and optional `first_seen_ms`. Newer reports also carry lane
+`activity`; see [fleet activity evidence](#fleet-activity-evidence-and-hourly-self-test).
+
+`ix-board fleet status --json` on ix-board 0.12.2 returned 50 rows, exit 1,
+and this shape. Arrays are trimmed; labels are anonymized:
+
+```json
+{
+  "schema_version": 1,
+  "complete": false,
+  "run_ms": 1795910325676,
+  "rows": [{
+    "lane": "host-a:project:code", "host": "host-a", "class": "IDLE",
+    "reason": null, "state_age_secs": 1960, "last_event_ms": 1795908365673,
+    "evidence": [{"source": "relay.activity", "item": "post_tool", "ts_ms": 1795908365673}],
+    "compile_seconds": 190.0, "focus": null,
+    "thresholds_defaulted": false, "schema_version": 1
+  }],
+  "hosts": [{"host": "host-a", "lanes": 19, "working": 11, "not_working": 8}],
+  "defects": [{
+    "host": "host-a", "lane": "host-a:project:code", "kind": "no_events",
+    "source": "relay.activity",
+    "reason": "last state was not quiet and no hook event within no_events_after",
+    "observed_ms": 1795910325676, "first_seen_ms": 1795910325676
+  }]
+}
+```
+
+Print lane, class, reason and state age in seconds:
+
+```bash
+ix-board fleet status --json | jq -r '.rows[] | [.lane, .class, (.reason // "-"), (.state_age_secs // "unknown")] | @tsv'
+```
+
+The capture produced `host-a:project:code`, `IDLE`, `-`, `1960` as tab-separated
+columns. Preserve the command's exit status before filtering: jq success alone
+does not establish a complete report. Exit 1 was observed with usable rows and
+source defects. An isolated run with an unreachable relay returned 4,
+`complete:false`, `rows:[]` and `unreadable_source` defects. An isolated
+configuration with a string `dead_after_secs` returned 3 and stderr
+`invalid fleet configuration: dead_after_secs must be a positive whole number`.
+The contract defines 0 for no defects; the live run had defects, so 0 was not
+observed. Inspect `complete` and `defects` even when rows exist.
 
 ## ix-board fleet tick
 
