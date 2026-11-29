@@ -528,11 +528,16 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
     }
     if let Some(workers) = &input.workers.value {
         for worker in workers.iter().filter(|worker| !worker.issues.is_empty()) {
+            let prefix = if worker.issues.iter().any(|issue| issue == "child_unknown") {
+                "child_unknown: "
+            } else {
+                ""
+            };
             diagnostics
                 .entry("workers".into())
                 .or_default()
                 .push(format!(
-                    "{}: state={:?} issues={:?}",
+                    "{prefix}{}: state={:?} issues={:?}",
                     worker.id.0, worker.state, worker.issues
                 ));
         }
