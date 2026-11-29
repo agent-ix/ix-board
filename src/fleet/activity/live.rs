@@ -726,8 +726,9 @@ fn collect_with(
                                 }),
                         ),
 
-                        last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
-                            Observation::unknown("no lane-exclusive Linear author configured")
+                        last_report: comments.get(&lane).cloned().unwrap_or_else(|| Observation {
+                            value: None,
+                            unknown: None,
                         }),
                         ..Input::default()
                     };
@@ -843,8 +844,17 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
         if let Some(detail) = row.evidence.last() {
             activity.phrases.push(detail.item.clone());
         }
-        if !activity.sources.readable() || !activity.sources.flags.is_empty() {
-            problems.push(format!("{}: {}", row.lane, activity.phrases.join("; ")));
+        let failures = activity.required_failures();
+        if !failures.is_empty() {
+            problems.push(format!(
+                "{}: {}",
+                row.lane,
+                failures
+                    .iter()
+                    .map(|(source, reason)| format!("{source}: {reason}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ));
         }
         row.activity = Some(activity);
     }
@@ -1281,8 +1291,9 @@ mod build_code_regression {
                 assert!(activity.sources.builds.unknown.is_none());
                 assert!(
                     activity
-                        .phrases
-                        .iter()
+                        .diagnostics
+                        .values()
+                        .flatten()
                         .any(|phrase| phrase.contains("IB_FUTURE_FAILURE"))
                 );
             }
@@ -1520,16 +1531,20 @@ mod worker_regression {
                 .activity
                 .as_ref()
                 .unwrap()
-                .phrases
+                .diagnostics
+                .get("git")
+                .unwrap()
                 .iter()
-                .any(|p| p == "git: not_a_repo")
+                .any(|p| p == "not_a_repo")
         );
         assert!(
             accepted.rows[0]
                 .activity
                 .as_ref()
                 .unwrap()
-                .phrases
+                .diagnostics
+                .get("workers")
+                .unwrap()
                 .iter()
                 .any(|p| p.starts_with("child_unknown:"))
         );
@@ -1548,9 +1563,11 @@ mod worker_regression {
                 .activity
                 .as_ref()
                 .unwrap()
-                .phrases
+                .diagnostics
+                .get("workers")
+                .unwrap()
                 .iter()
-                .any(|p| p.contains("workers partial") && p.contains("record_size_limit"))
+                .any(|p| p == "record_size_limit")
         );
         assert_eq!(
             *reader.seen_limits.lock().unwrap(),

@@ -196,6 +196,9 @@ fn first_record(path: &Path, budget: &mut Budget) -> Result<Value, &'static str>
         if cap < budget.record_limit + 1 && bytes.last() != Some(&b'\n') && before.0 > cap {
             return Err("collection_byte_limit");
         }
+        if bytes.is_empty() {
+            return Err("header_empty");
+        }
         let value = serde_json::from_slice(&bytes).map_err(|_| "header_malformed")?;
         Ok(Some(value))
     })
@@ -519,6 +522,9 @@ pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, Agent
                 Ok(header) => {
                     headers.insert(path, header);
                 }
+                // An empty rollout has no identity or lifecycle records. Referenced
+                // children and requested parents still require a matching transcript.
+                Err("header_empty") => {}
                 Err(reason) => codex_scan.missing(reason),
             }
         }
@@ -1187,6 +1193,52 @@ fn is_work_command_name(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[trace("FR-018-AC-20", "FR-018-AC-14")]
+    fn empty_rollouts_do_not_poison_unrelated_sessions_but_missing_parents_remain_unknown() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".codex/sessions");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("empty.jsonl"), "").unwrap();
+        fs::write(
+            dir.join("root.jsonl"),
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"root\"}}\n",
+        )
+        .unwrap();
+        let request = ProbeRequest {
+            sessions: ["root", "empty"]
+                .into_iter()
+                .map(|id| super::super::SessionQuery {
+                    kind: HarnessKind::Codex,
+                    session_id: id.into(),
+                })
+                .collect(),
+            ..ProbeRequest::default()
+        };
+        let probe = collect_probe(home.path(), &request).unwrap();
+        assert!(
+            probe.sessions["root"].lifecycle_availability.complete,
+            "{:?}",
+            probe.sessions["root"].lifecycle_availability
+        );
+        assert!(
+            probe.sessions["empty"]
+                .lifecycle_availability
+                .reasons
+                .iter()
+                .any(|reason| reason == "parent_transcript_missing_or_ambiguous")
+        );
+        fs::write(dir.join("malformed.jsonl"), "not json\n").unwrap();
+        let probe = collect_probe(home.path(), &request).unwrap();
+        assert!(
+            probe.sessions["root"]
+                .lifecycle_availability
+                .reasons
+                .iter()
+                .any(|reason| reason == "header_malformed")
+        );
+    }
+
     #[test]
     #[trace("FR-018-AC-20", "FR-018-AC-28")]
     fn configured_record_boundary_agrees_for_headers_full_and_tail_replay() {

@@ -873,3 +873,74 @@ fn current_activity_survives_harness_chrome_and_old_timers_do_not_hide_a_wait() 
         assert_eq!(row.class, expected, "{tail}");
     }
 }
+
+#[test]
+#[trace("FR-034-AC-25", "FR-034-AC-29")]
+fn only_required_failed_sources_create_activity_defects() {
+    let mut optional = idle();
+    optional.last_report = Observation {
+        value: None,
+        unknown: None,
+    };
+    optional.git_not_a_repo = true;
+    optional.branch = Observation {
+        value: None,
+        unknown: None,
+    };
+    let mut failed_optional = idle();
+    failed_optional.branch = Observation::unknown("git unavailable");
+    failed_optional.last_report = Observation::unknown("Linear unavailable");
+    let mut working = failed_optional.clone();
+    working.pane.value.as_mut().unwrap().working_secs = Some(1);
+    working.pane.value.as_mut().unwrap().stale = Some(false);
+    working.pane.value.as_mut().unwrap().prompt = false;
+    let mut missing_pane = idle();
+    missing_pane.pane = Observation::unknown("pane timeout");
+    let mut positive_build = missing_pane.clone();
+    positive_build.builds.value.as_mut().unwrap().running = 1;
+    let mut partial = idle();
+    partial.worker_partial.push("record_size_limit".into());
+    for (name, input, verdict, failures) in [
+        ("unconfigured and nonrepo", optional, Verdict::Idle, 0),
+        ("failed optional", failed_optional, Verdict::Idle, 0),
+        ("working without optional", working, Verdict::Working, 0),
+        ("required pane failed", missing_pane, Verdict::Unknown, 1),
+        (
+            "owned work makes failed pane unnecessary",
+            positive_build,
+            Verdict::Waiting,
+            0,
+        ),
+        ("partial worker coverage", partial, Verdict::Unknown, 0),
+    ] {
+        let report = report(input);
+        let activity = report.rows[0].activity.as_ref().unwrap();
+        assert_eq!(activity.verdict, verdict, "{name}");
+        let defects = report
+            .defects
+            .iter()
+            .filter(|defect| defect.source == "fleet.activity")
+            .collect::<Vec<_>>();
+        assert_eq!(defects.len(), failures, "{name}: {defects:?}");
+        for phrase in activity.phrases.iter().chain(report.rows[0].reason.iter()) {
+            assert!(
+                !phrase.contains("not_a_repo")
+                    && !phrase.contains("Linear unavailable")
+                    && !phrase.contains("child_unknown")
+                    && !phrase.contains("unknown_fields"),
+                "{name}: {phrase}"
+            );
+        }
+        if name == "unconfigured and nonrepo" {
+            assert_eq!(activity.diagnostics["git"], ["not_a_repo"]);
+            assert_eq!(
+                activity.diagnostics["Linear"],
+                ["unconfigured_optional_source"]
+            );
+        }
+        if name == "required pane failed" {
+            assert!(defects[0].reason.contains("pane timeout"));
+            assert!(!defects[0].reason.contains("owner_builds"));
+        }
+    }
+}
