@@ -647,185 +647,204 @@ fn collect_with(
             target: (target != "local").then_some(target.as_str()),
             deadline,
         };
-        let agent_read = read.attempt(&["herdr", "agent", "list"]);
-        let host_probe = match &agent_read {
-            Ok(Some(_)) => Observation::known(true),
-            Ok(None) => {
-                Observation::unknown("source budget exhausted before host probe; liveness unknown")
-            }
-            Err(error) => Observation {
-                value: Some(false),
-                unknown: Some(error.clone()),
-            },
+        let status_read = HostRead {
+            reader,
+            target: read.target,
+            deadline: Instant::now()
+                + read
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .mul_f64(0.6),
         };
-        let topology = (|| {
-            let agents =
-                parse_agents(&agent_read?.ok_or("source budget exhausted before host probe")?)
-                    .map_err(|e| e.to_string())?;
-            let tabs =
-                parse_tabs(&read.read(&["herdr", "tab", "list"])?).map_err(|e| e.to_string())?;
-            let workspaces = parse_workspaces(&read.read(&["herdr", "workspace", "list"])?)
-                .map_err(|e| e.to_string())?;
-            Ok::<_, String>((agents, tabs, workspaces))
-        })();
-        match topology {
-            Err(error) => {
-                let status = read
+        std::thread::scope(|host_scope| {
+            // Build evidence does not depend on Herdr topology and must start
+            // even when the agent-list read spends the whole host deadline.
+            let status_task = host_scope.spawn(|| {
+                status_read
                     .read(&["ix-build", "status"])
-                    .and_then(|text| build_rows(&text));
-                for lane in lanes {
-                    let input = Input {
-                        host_probe: host_probe.clone(),
-                        pane: Observation::unknown(error.clone()),
-                        builds: result(status.as_ref().map_err(Clone::clone).and_then(
-                            |(rows, diagnostics)| builds_for(rows, diagnostics, &lane, policy, now),
-                        )),
-                        ..Input::default()
-                    };
-                    inputs.insert(lane, input);
+                    .and_then(|text| build_rows(&text))
+            });
+            let agent_read = read.attempt(&["herdr", "agent", "list"]);
+            let host_probe = match &agent_read {
+                Ok(Some(_)) => Observation::known(true),
+                Ok(None) => Observation::unknown(
+                    "source budget exhausted before host probe; liveness unknown",
+                ),
+                Err(error) => Observation {
+                    value: Some(false),
+                    unknown: Some(error.clone()),
+                },
+            };
+            let topology = (|| {
+                let agents =
+                    parse_agents(&agent_read?.ok_or("source budget exhausted before host probe")?)
+                        .map_err(|e| e.to_string())?;
+                let tabs = parse_tabs(&read.read(&["herdr", "tab", "list"])?)
+                    .map_err(|e| e.to_string())?;
+                let workspaces = parse_workspaces(&read.read(&["herdr", "workspace", "list"])?)
+                    .map_err(|e| e.to_string())?;
+                Ok::<_, String>((agents, tabs, workspaces))
+            })();
+            match topology {
+                Err(error) => {
+                    let status = status_task
+                        .join()
+                        .unwrap_or_else(|_| Err("build reader panicked".into()));
+                    for lane in lanes {
+                        let input = Input {
+                            host_probe: host_probe.clone(),
+                            pane: Observation::unknown(error.clone()),
+                            workers: Observation::unknown(format!(
+                                "worker session topology unavailable: {error}"
+                            )),
+                            builds: result(status.as_ref().map_err(Clone::clone).and_then(
+                                |(rows, diagnostics)| {
+                                    builds_for(rows, diagnostics, &lane, policy, now)
+                                },
+                            )),
+                            ..Input::default()
+                        };
+                        inputs.insert(lane, input);
+                    }
                 }
-            }
-            Ok((agents, tabs, workspaces)) => {
-                let request = crate::agents::ProbeRequest {
-                    worker_record_limit_bytes: policy.worker_record_limit_bytes,
-                    sessions: agents
-                        .iter()
-                        .take(128)
-                        .filter_map(|agent| {
-                            let kind = match agent.agent.as_str() {
-                                "codex" => crate::agents::HarnessKind::Codex,
-                                "claude" => crate::agents::HarnessKind::Claude,
-                                _ => return None,
-                            };
-                            Some(crate::agents::SessionQuery {
-                                kind,
-                                session_id: agent.session_id()?.to_owned(),
+                Ok((agents, tabs, workspaces)) => {
+                    let request = crate::agents::ProbeRequest {
+                        worker_record_limit_bytes: policy.worker_record_limit_bytes,
+                        sessions: agents
+                            .iter()
+                            .take(128)
+                            .filter_map(|agent| {
+                                let kind = match agent.agent.as_str() {
+                                    "codex" => crate::agents::HarnessKind::Codex,
+                                    "claude" => crate::agents::HarnessKind::Claude,
+                                    _ => return None,
+                                };
+                                Some(crate::agents::SessionQuery {
+                                    kind,
+                                    session_id: agent.session_id()?.to_owned(),
+                                })
                             })
-                        })
-                        .collect(),
-                    cwds: Vec::new(),
-                };
-                // Every essential source starts before waiting for another one.
-                // In particular a busy transcript probe must not consume the
-                // whole budget before the first pane is attempted.
-                // Leave time for bounded persistence and optional branch reads.
-                let core_read = HostRead {
-                    reader,
-                    target: read.target,
-                    deadline: Instant::now()
-                        + read
-                            .deadline
-                            .saturating_duration_since(Instant::now())
-                            .mul_f64(0.6),
-                };
-                let next = std::sync::atomic::AtomicUsize::new(0);
-                let (status, probe, tails) = std::thread::scope(|scope| {
-                    let core_read = &core_read;
-                    let status = scope.spawn(|| {
-                        core_read
-                            .read(&["ix-build", "status"])
-                            .and_then(|text| build_rows(&text))
-                    });
-                    let probe = scope.spawn(|| {
-                        reader.probe(
-                            read.target,
-                            &request,
-                            read.deadline.saturating_duration_since(Instant::now()),
+                            .collect(),
+                        cwds: Vec::new(),
+                    };
+                    // Every essential source starts before waiting for another one.
+                    // In particular a busy transcript probe must not consume the
+                    // whole budget before the first pane is attempted.
+                    // Leave time for bounded persistence and optional branch reads.
+                    let core_read = HostRead {
+                        reader,
+                        target: read.target,
+                        deadline: Instant::now()
+                            + read
+                                .deadline
+                                .saturating_duration_since(Instant::now())
+                                .mul_f64(0.6),
+                    };
+                    let next = std::sync::atomic::AtomicUsize::new(0);
+                    let (status, probe, tails) = std::thread::scope(|scope| {
+                        let core_read = &core_read;
+                        let probe = scope.spawn(|| {
+                            reader.probe(
+                                read.target,
+                                &request,
+                                read.deadline.saturating_duration_since(Instant::now()),
+                            )
+                        });
+                        let agents = &agents;
+                        let next = &next;
+                        // Four pane sessions plus status/probe remain below normal
+                        // SSH multiplexing limits. No per-pane thread explosion.
+                        let tasks = (0..4)
+                            .map(|_| {
+                                scope.spawn(move || {
+                                    let mut tails = BTreeMap::new();
+                                    loop {
+                                        let index =
+                                            next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                        let Some(agent) = agents.get(index).filter(|_| index < 256)
+                                        else {
+                                            break;
+                                        };
+                                        let tail = core_read
+                                            .read(&[
+                                                "herdr",
+                                                "agent",
+                                                "read",
+                                                &agent.pane_id,
+                                                "--lines",
+                                                "30",
+                                            ])
+                                            .and_then(|text| pane_text(&text));
+                                        tails.insert(agent.pane_id.clone(), tail);
+                                    }
+                                    tails
+                                })
+                            })
+                            .collect::<Vec<_>>();
+                        let tails = tasks
+                            .into_iter()
+                            .filter_map(|task| task.join().ok())
+                            .flatten()
+                            .map(|(pane, tail)| {
+                                let observed = (|| {
+                                    let agent = agents
+                                        .iter()
+                                        .find(|a| a.pane_id == pane)
+                                        .ok_or("pane agent missing")?;
+                                    let tab = tabs
+                                        .iter()
+                                        .find(|tab| {
+                                            tab.tab_id == agent.tab_id
+                                                && tab.workspace_id == agent.workspace_id
+                                        })
+                                        .ok_or("pane tab missing")?;
+                                    let workspace = workspaces
+                                        .iter()
+                                        .find(|w| w.workspace_id == agent.workspace_id)
+                                        .ok_or("pane workspace missing")?;
+                                    let lane =
+                                        format!("{}:{}:{}", host, workspace.label, tab.label)
+                                            .to_lowercase();
+                                    let tail = tail?;
+                                    state.as_mut().map_err(|e| e.clone())?.observe_before(
+                                        &lane,
+                                        &tail,
+                                        &agent.terminal_title_stripped,
+                                        now,
+                                        read.deadline,
+                                    )
+                                })();
+                                (pane, observed)
+                            })
+                            .collect::<BTreeMap<_, _>>();
+                        (
+                            status_task
+                                .join()
+                                .unwrap_or_else(|_| Err("build reader panicked".into())),
+                            probe
+                                .join()
+                                .unwrap_or_else(|_| Err("worker reader panicked".into())),
+                            tails,
                         )
                     });
-                    let agents = &agents;
-                    let next = &next;
-                    // Four pane sessions plus status/probe remain below normal
-                    // SSH multiplexing limits. No per-pane thread explosion.
-                    let tasks = (0..4)
-                        .map(|_| {
-                            scope.spawn(move || {
-                                let mut tails = BTreeMap::new();
-                                loop {
-                                    let index =
-                                        next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    let Some(agent) = agents.get(index).filter(|_| index < 256)
-                                    else {
-                                        break;
-                                    };
-                                    let tail = core_read
-                                        .read(&[
-                                            "herdr",
-                                            "agent",
-                                            "read",
-                                            &agent.pane_id,
-                                            "--lines",
-                                            "30",
-                                        ])
-                                        .and_then(|text| pane_text(&text));
-                                    tails.insert(agent.pane_id.clone(), tail);
-                                }
-                                tails
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                    let tails = tasks
-                        .into_iter()
-                        .filter_map(|task| task.join().ok())
-                        .flatten()
-                        .map(|(pane, tail)| {
-                            let observed = (|| {
-                                let agent = agents
-                                    .iter()
-                                    .find(|a| a.pane_id == pane)
-                                    .ok_or("pane agent missing")?;
-                                let tab = tabs
-                                    .iter()
-                                    .find(|tab| {
-                                        tab.tab_id == agent.tab_id
-                                            && tab.workspace_id == agent.workspace_id
-                                    })
-                                    .ok_or("pane tab missing")?;
-                                let workspace = workspaces
-                                    .iter()
-                                    .find(|w| w.workspace_id == agent.workspace_id)
-                                    .ok_or("pane workspace missing")?;
-                                let lane = format!("{}:{}:{}", host, workspace.label, tab.label)
-                                    .to_lowercase();
-                                let tail = tail?;
-                                state.as_mut().map_err(|e| e.clone())?.observe_before(
-                                    &lane,
-                                    &tail,
-                                    &agent.terminal_title_stripped,
-                                    now,
-                                    read.deadline,
-                                )
-                            })();
-                            (pane, observed)
-                        })
-                        .collect::<BTreeMap<_, _>>();
-                    (
-                        status
-                            .join()
-                            .unwrap_or_else(|_| Err("build reader panicked".into())),
-                        probe
-                            .join()
-                            .unwrap_or_else(|_| Err("worker reader panicked".into())),
-                        tails,
-                    )
-                });
-                let mut lane_panes = BTreeMap::<String, BTreeSet<String>>::new();
-                let mut discovered = BTreeSet::new();
-                let mut branches = Vec::new();
-                for agent in agents.iter().take(256) {
-                    let Some(tab) = tabs.iter().find(|tab| {
-                        tab.tab_id == agent.tab_id && tab.workspace_id == agent.workspace_id
-                    }) else {
-                        continue;
-                    };
-                    let Some(workspace) = workspaces
-                        .iter()
-                        .find(|workspace| workspace.workspace_id == agent.workspace_id)
-                    else {
-                        continue;
-                    };
-                    let lane = format!("{}:{}:{}", host, workspace.label, tab.label).to_lowercase();
-                    let mut input = Input {
+                    let mut lane_panes = BTreeMap::<String, BTreeSet<String>>::new();
+                    let mut discovered = BTreeSet::new();
+                    let mut branches = Vec::new();
+                    for agent in agents.iter().take(256) {
+                        let Some(tab) = tabs.iter().find(|tab| {
+                            tab.tab_id == agent.tab_id && tab.workspace_id == agent.workspace_id
+                        }) else {
+                            continue;
+                        };
+                        let Some(workspace) = workspaces
+                            .iter()
+                            .find(|workspace| workspace.workspace_id == agent.workspace_id)
+                        else {
+                            continue;
+                        };
+                        let lane =
+                            format!("{}:{}:{}", host, workspace.label, tab.label).to_lowercase();
+                        let mut input = Input {
                         host_probe: host_probe.clone(),
                         workers: probe
                             .as_ref()
@@ -899,47 +918,50 @@ fn collect_with(
                         }),
                         ..Input::default()
                     };
-                    branches.push((lane.clone(), agent.cwd.clone()));
-                    let panes = lane_panes.entry(lane.clone()).or_default();
-                    panes.insert(agent.pane_id.clone());
-                    if !discovered.insert(lane.clone()) {
-                        input.pane = Observation::unknown(format!(
-                            "multiple live panes share lane identity {lane}: {}",
-                            panes.iter().cloned().collect::<Vec<_>>().join(", ")
-                        ));
+                        branches.push((lane.clone(), agent.cwd.clone()));
+                        let panes = lane_panes.entry(lane.clone()).or_default();
+                        panes.insert(agent.pane_id.clone());
+                        if !discovered.insert(lane.clone()) {
+                            input.pane = Observation::unknown(format!(
+                                "multiple live panes share lane identity {lane}: {}",
+                                panes.iter().cloned().collect::<Vec<_>>().join(", ")
+                            ));
+                        }
+                        inputs.insert(lane, input);
                     }
-                    inputs.insert(lane, input);
-                }
-                for lane in lanes.difference(&discovered) {
-                    let input = Input {
-                        host_probe: host_probe.clone(),
-                        pane: Observation::unknown("no live pane for registered lane"),
-                        builds: result(status.as_ref().map_err(Clone::clone).and_then(
-                            |(rows, diagnostics)| builds_for(rows, diagnostics, lane, policy, now),
-                        )),
-                        ..Input::default()
-                    };
-                    inputs.insert(lane.clone(), input);
-                }
-                // Optional lookups cannot spend the deadline before later
-                // lanes persist pane evidence that was already read.
-                for (lane, cwd) in branches {
-                    if let Some(input) = inputs.get_mut(&lane) {
-                        match branch(&read, &cwd) {
-                            Ok(Some(branch)) => input.branch = Observation::known(branch),
-                            Ok(None) => {
-                                input.git_not_a_repo = true;
-                                input.branch = Observation {
-                                    value: None,
-                                    unknown: None,
-                                };
+                    for lane in lanes.difference(&discovered) {
+                        let input = Input {
+                            host_probe: host_probe.clone(),
+                            pane: Observation::unknown("no live pane for registered lane"),
+                            builds: result(status.as_ref().map_err(Clone::clone).and_then(
+                                |(rows, diagnostics)| {
+                                    builds_for(rows, diagnostics, lane, policy, now)
+                                },
+                            )),
+                            ..Input::default()
+                        };
+                        inputs.insert(lane.clone(), input);
+                    }
+                    // Optional lookups cannot spend the deadline before later
+                    // lanes persist pane evidence that was already read.
+                    for (lane, cwd) in branches {
+                        if let Some(input) = inputs.get_mut(&lane) {
+                            match branch(&read, &cwd) {
+                                Ok(Some(branch)) => input.branch = Observation::known(branch),
+                                Ok(None) => {
+                                    input.git_not_a_repo = true;
+                                    input.branch = Observation {
+                                        value: None,
+                                        unknown: None,
+                                    };
+                                }
+                                Err(error) => input.branch = Observation::unknown(error),
                             }
-                            Err(error) => input.branch = Observation::unknown(error),
                         }
                     }
                 }
             }
-        }
+        });
     }
     inputs
 }
@@ -1125,6 +1147,7 @@ mod host_tests {
     struct ConcurrentFixture {
         inner: Fixture,
         pane_started: (Mutex<bool>, std::sync::Condvar),
+        status_started: (Mutex<bool>, std::sync::Condvar),
         observation_path: std::path::PathBuf,
     }
     impl Reader for ConcurrentFixture {
@@ -1134,6 +1157,23 @@ mod host_tests {
             argv: &[&str],
             timeout: Duration,
         ) -> Result<String, String> {
+            if argv == ["ix-build", "status"] {
+                *self.status_started.0.lock().unwrap() = true;
+                self.status_started.1.notify_all();
+            }
+            if argv == ["herdr", "agent", "list"] {
+                let (started, _) = self
+                    .status_started
+                    .1
+                    .wait_timeout_while(self.status_started.0.lock().unwrap(), timeout, |started| {
+                        !*started
+                    })
+                    .unwrap();
+                assert!(
+                    *started,
+                    "independent build source must start before waiting for topology"
+                );
+            }
             if matches!(argv, ["git", ..]) {
                 let db = rusqlite::Connection::open(&self.observation_path).unwrap();
                 let count: i64 = db
@@ -1201,6 +1241,7 @@ mod host_tests {
         let reader = ConcurrentFixture {
             inner: Fixture(Mutex::new(Vec::new())),
             pane_started: (Mutex::new(false), std::sync::Condvar::new()),
+            status_started: (Mutex::new(false), std::sync::Condvar::new()),
             observation_path: dir.path().join("fleet-activity.sqlite3"),
         };
         let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
