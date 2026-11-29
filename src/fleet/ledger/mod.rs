@@ -1139,6 +1139,11 @@ pub fn complete_assignments(
     report: &mut FleetReport,
     bus: &mut impl crate::fleet::assign::AssignBus,
 ) {
+    if let Some(boundary) = config.acknowledged_receipt_history_before_ms {
+        eprintln!(
+            "relay:order_history: operator acknowledged missing receipts before {boundary}; older assignment outcomes remain unresolved, not complete"
+        );
+    }
     if let Err(error) = assign_rows::complete_pending_classified(config, settings, bus) {
         let partial = matches!(error, assign_rows::CompletionFailure::PartialHistory(_));
         report.add_unreadable_source(

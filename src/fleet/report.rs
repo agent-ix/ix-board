@@ -211,6 +211,29 @@ pub struct HostSeries {
     pub absent: Vec<String>,
 }
 
+impl HostSeries {
+    /// Explains conditional blocked-series absence using the always-published watcher series.
+    #[implements("FR-034-AC-20")]
+    pub(crate) fn blocked_telemetry(&self, config: &FleetConfig) -> String {
+        let watcher =
+            if self.probes.is_empty() || self.absent.iter().any(|name| name == series::CONFIG) {
+                "unavailable"
+            } else if self
+                .sample_age
+                .is_some_and(|age| age <= config.push_interval.saturating_mul(2))
+            {
+                "recent"
+            } else {
+                "stale_or_undated"
+            };
+        format!(
+            "{}: blocked_lanes={}; watcher={watcher}; absence is conclusive only with recent watcher telemetry",
+            series::LANE_BLOCKED,
+            self.blocked.len()
+        )
+    }
+}
+
 /// An order whose `AckExpired` receipt the relay recorded (FR-067, FR-071). The relay applies the
 /// order deadline; ix-board recomputes none.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1079,7 +1102,20 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
                 .next(),
             weak: sources.weak.signals(&lane.address),
         };
-        let result = classify(&input, &th, relay.now_ms);
+        let mut result = classify(&input, &th, relay.now_ms);
+        result.evidence.push(Evidence {
+            item: series.map_or_else(
+                || {
+                    format!(
+                        "{}: blocked_lanes=unknown; watcher=unavailable",
+                        super::live::series::LANE_BLOCKED
+                    )
+                },
+                |series| series.blocked_telemetry(cfg),
+            ),
+            ts_ms: None,
+            source: "prometheus.blocked".into(),
+        });
         let last = input.events.last().copied();
         if lapsed {
             ctx.defect(

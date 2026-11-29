@@ -1867,3 +1867,61 @@ fn unread_order_age_is_configurable_and_rejects_non_duration_values() {
     let bad: toml::Value = toml::from_str("[fleet]\nunread_order_age_secs = 'later'\n").unwrap();
     assert!(FleetConfig::from_toml(Some(&bad), None).is_err());
 }
+
+#[test]
+#[trace("FR-034-AC-20", "FR-034-AC-29")]
+fn empty_blocked_series_distinguishes_recent_missing_and_stale_watcher_telemetry() {
+    for (age, probes, expected) in [
+        (Some(Duration::from_secs(1)), true, "watcher=recent"),
+        (
+            Some(Duration::from_secs(61)),
+            true,
+            "watcher=stale_or_undated",
+        ),
+        (Some(Duration::from_secs(1)), false, "watcher=unavailable"),
+        (None, true, "watcher=stale_or_undated"),
+    ] {
+        let mut world = World::one_host(&["h:w:1"], vec![], &[]);
+        let mut reading = series(600, &[]);
+        reading.sample_age = age;
+        if !probes {
+            reading.probes.clear();
+        }
+        world.series.hosts.insert("h".into(), Ok(reading));
+        let report = world.run();
+        let item = report.rows[0]
+            .evidence
+            .iter()
+            .find(|item| item.source == "prometheus.blocked")
+            .unwrap();
+        assert!(item.item.contains(expected), "{}", item.item);
+        assert!(
+            item.item
+                .contains("ix_fleet_lane_blocked_ratio: blocked_lanes=0")
+        );
+        assert!(ix_board::fleet::render_text(&report).contains(expected));
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-29", "FR-039-AC-12")]
+fn receipt_history_acknowledgement_requires_positive_millisecond_boundary() {
+    let file: toml::Value =
+        toml::from_str("[fleet]\nacknowledged_receipt_history_before_ms=1234").unwrap();
+    assert_eq!(
+        FleetConfig::from_toml(Some(&file), None)
+            .unwrap()
+            .acknowledged_receipt_history_before_ms,
+        Some(1234)
+    );
+    for value in ["0", "-1", "true", "'1234'"] {
+        let file = toml::from_str(&format!(
+            "[fleet]\nacknowledged_receipt_history_before_ms={value}"
+        ))
+        .unwrap();
+        assert!(
+            FleetConfig::from_toml(Some(&file), None).is_err(),
+            "{value}"
+        );
+    }
+}

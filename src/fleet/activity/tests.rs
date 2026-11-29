@@ -1153,6 +1153,15 @@ fn only_required_failed_sources_create_activity_defects() {
         descendants_complete: false,
         issues: vec!["child_unknown".into()],
     }]);
+    let mut finished_child = unknown_child.clone();
+    let worker = &mut finished_child.workers.value.as_mut().unwrap()[0];
+    worker.state = crate::agents::WorkerState::Completed;
+    worker.descendants_complete = true;
+    worker.issues = vec!["execution_without_active_assignment".into()];
+    let mut stopped_child = finished_child.clone();
+    stopped_child.workers.value.as_mut().unwrap()[0].state = crate::agents::WorkerState::Stopped;
+    let mut incomplete_descendants = finished_child.clone();
+    incomplete_descendants.workers.value.as_mut().unwrap()[0].descendants_complete = false;
     for (name, input, verdict, failures) in [
         ("unconfigured and nonrepo", optional, Verdict::Idle, 0),
         ("failed optional", failed_optional, Verdict::Idle, 0),
@@ -1166,6 +1175,24 @@ fn only_required_failed_sources_create_activity_defects() {
         ),
         ("partial worker coverage", partial, Verdict::Unknown, 0),
         ("unknown child", unknown_child, Verdict::Unknown, 0),
+        (
+            "finished child with historical warning",
+            finished_child,
+            Verdict::Idle,
+            0,
+        ),
+        (
+            "stopped child with historical warning",
+            stopped_child,
+            Verdict::Idle,
+            0,
+        ),
+        (
+            "finished child with incomplete descendants",
+            incomplete_descendants,
+            Verdict::Unknown,
+            0,
+        ),
     ] {
         let report = report(input);
         let activity = report.rows[0].activity.as_ref().unwrap();
@@ -1176,6 +1203,11 @@ fn only_required_failed_sources_create_activity_defects() {
             .filter(|defect| defect.source == "fleet.activity")
             .collect::<Vec<_>>();
         assert_eq!(defects.len(), failures, "{name}: {defects:?}");
+        for defect in &defects {
+            assert_eq!(defect.lane.as_deref(), Some(report.rows[0].lane.as_str()));
+            assert_eq!(defect.host.as_deref(), Some(report.rows[0].host.as_str()));
+            assert!(defect.reason.contains("pane timeout"));
+        }
         for phrase in activity.phrases.iter().chain(report.rows[0].reason.iter()) {
             assert!(
                 !phrase.contains("not_a_repo")

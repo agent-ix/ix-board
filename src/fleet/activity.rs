@@ -386,13 +386,13 @@ impl Input {
             blockers.push(format!("worker_partial: {reason}"));
         }
         for worker in self.workers.value.iter().flatten() {
-            if !worker.issues.is_empty()
-                || !matches!(
-                    worker.state,
-                    crate::agents::WorkerState::Idle
-                        | crate::agents::WorkerState::Completed
-                        | crate::agents::WorkerState::Stopped
-                )
+            if !matches!(
+                worker.state,
+                crate::agents::WorkerState::Idle
+                    | crate::agents::WorkerState::Completed
+                    | crate::agents::WorkerState::Stopped
+            ) || !worker.descendants_complete
+                || (worker.state == crate::agents::WorkerState::Idle && !worker.issues.is_empty())
             {
                 blockers.push(format!(
                     "workers: {} state={:?} issues={:?}",
@@ -527,14 +527,14 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
             .extend(input.worker_partial.clone());
     }
     if let Some(workers) = &input.workers.value {
-        for worker in workers
-            .iter()
-            .filter(|worker| worker.issues.iter().any(|issue| issue == "child_unknown"))
-        {
+        for worker in workers.iter().filter(|worker| !worker.issues.is_empty()) {
             diagnostics
                 .entry("workers".into())
                 .or_default()
-                .push(format!("child_unknown: {}", worker.id.0));
+                .push(format!(
+                    "{}: state={:?} issues={:?}",
+                    worker.id.0, worker.state, worker.issues
+                ));
         }
     }
     for (name, reason) in [

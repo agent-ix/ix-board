@@ -871,7 +871,16 @@ fn read_receipts(relay: &mut Relay, registrations: &[RegInfo]) -> Result<Receipt
 fn append_unread_orders(read: &mut ReceiptRead, page: &relay_core::receipts::OrderPage) {
     if !page.complete {
         let reason = page.incomplete_reason.as_deref().unwrap_or("incomplete");
-        let limit = format!("unread order coverage: {reason}");
+        let repair = match reason {
+            "index_not_started" => {
+                "; no all-orders index exists: restore or initialize the relay order index; confirming a boundary alone does not create it"
+            }
+            "coverage_unconfirmed" => {
+                "; audit retained orders, then confirm their complete-coverage boundary with agent-msg orders coverage"
+            }
+            _ => "",
+        };
+        let limit = format!("unread order coverage: {reason}{repair}");
         if !read.unread_coverage_limits.contains(&limit) {
             read.unread_coverage_limits.push(limit);
         }
@@ -1032,7 +1041,13 @@ mod unread_order_tests {
             assert_eq!(read.skipped, 2);
             assert_eq!(
                 read.unread_coverage_limits,
-                [format!("unread order coverage: {reason}")]
+                [if reason == "coverage_unconfirmed" {
+                    format!(
+                        "unread order coverage: {reason}; audit retained orders, then confirm their complete-coverage boundary with agent-msg orders coverage"
+                    )
+                } else {
+                    format!("unread order coverage: {reason}")
+                }]
             );
             let empty = OrderPage {
                 orders: vec![],

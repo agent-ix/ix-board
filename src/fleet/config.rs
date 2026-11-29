@@ -21,7 +21,8 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, ten minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 600;
-const KNOWN: [&str; 29] = [
+const KNOWN: [&str; 30] = [
+    "acknowledged_receipt_history_before_ms",
     "acknowledged_gone_orders",
     "destination_gone_retention_secs",
     "unread_order_age_secs",
@@ -80,6 +81,9 @@ pub const RELAY_DEFAULT_NO_EVENTS_AFTER: Duration = Duration::from_secs(30 * 60)
 /// ix-board-owned fleet settings and the configured lanes and hosts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FleetConfig {
+    /// Explicitly accepted missing history before this exclusive relay-time boundary.
+    /// Older assignment outcomes remain unresolved; newer gaps still fail collection.
+    pub acknowledged_receipt_history_before_ms: Option<i64>,
     /// Operator acknowledgments: original order identity to absent recipient address.
     pub acknowledged_gone_orders: BTreeMap<String, String>,
     /// Reporting window for explicitly acknowledged absent-destination orders.
@@ -145,6 +149,7 @@ impl Default for FleetConfig {
     #[implements("FR-034-AC-22", "FR-034-AC-29", "FR-034-AC-32")]
     fn default() -> Self {
         Self {
+            acknowledged_receipt_history_before_ms: None,
             unread_order_age: Duration::from_secs(30 * 60),
             destination_gone_retention: Duration::from_secs(86_400),
             acknowledged_gone_orders: BTreeMap::new(),
@@ -250,6 +255,11 @@ impl FleetConfig {
             config.lanes = strings(table, "lanes")?;
             config.hosts = strings(table, "hosts")?;
             config.team_keys = strings(table, "team_keys")?;
+            if let Some(value) = table.get("acknowledged_receipt_history_before_ms") {
+                config.acknowledged_receipt_history_before_ms = Some(value.as_integer()
+                    .filter(|value| *value > 0)
+                    .ok_or_else(|| FleetError::Config("acknowledged_receipt_history_before_ms must be a positive relay timestamp in milliseconds".into()))?);
+            }
             if let Some(value) = table.get("acknowledged_gone_orders") {
                 let entries = value.as_table().ok_or_else(|| {
                     FleetError::Config(

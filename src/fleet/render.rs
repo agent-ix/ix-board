@@ -84,10 +84,20 @@ pub fn render_text(report: &FleetReport) -> String {
         );
     }
     for host in &report.hosts {
+        let blocked = report
+            .rows
+            .iter()
+            .find(|row| row.host == host.host)
+            .and_then(|row| {
+                row.evidence
+                    .iter()
+                    .find(|item| item.source == "prometheus.blocked")
+            })
+            .map_or("", |item| item.item.as_str());
         let _ = writeln!(
             out,
-            "host {}: lanes={} working={} not_working={}",
-            host.host, host.lanes, host.working, host.not_working
+            "host {}: lanes={} working={} not_working={} {}",
+            host.host, host.lanes, host.working, host.not_working, blocked
         );
     }
     for defect in &report.defects {
