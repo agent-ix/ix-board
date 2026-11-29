@@ -14,6 +14,7 @@ use ix_trace_rs::trace;
 #[trace("FR-018-AC-5", "FR-018-AC-21")]
 fn remote_probe_bootstraps_user_bins_preserves_path_and_refuses_skew() {
     let request = ProbeRequest {
+        worker_record_limit_bytes: ProbeRequest::default().worker_record_limit_bytes,
         sessions: vec![],
         cwds: vec!["/work with 'quotes' and $(touch injected)".into()],
     };

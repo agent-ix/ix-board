@@ -453,6 +453,46 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-034-AC-29", "FR-018-AC-20")]
+    fn worker_record_budget_defaults_overrides_and_refuses_invalid_values() {
+        assert_eq!(
+            FleetConfig::default().activity.worker_record_limit_bytes,
+            16 * 1024 * 1024
+        );
+        let settings: toml::Value =
+            toml::from_str("[fleet.activity]\nworker_record_limit_bytes = 2097152\n").unwrap();
+        assert_eq!(
+            FleetConfig::from_toml(Some(&settings), None)
+                .unwrap()
+                .activity
+                .worker_record_limit_bytes,
+            2097152
+        );
+        for value in ["0", "-1", "33554433", "1.5", "'2097152'", "true", "[]"] {
+            let settings: toml::Value = toml::from_str(&format!(
+                "[fleet.activity]\nworker_record_limit_bytes = {value}\n"
+            ))
+            .unwrap();
+            assert!(
+                matches!(FleetConfig::from_toml(Some(&settings), None), Err(FleetError::Config(message)) if message.contains("activity"))
+            );
+        }
+        let request: crate::agents::ProbeRequest =
+            serde_json::from_str(r#"{"sessions":[],"cwds":[]}"#).unwrap();
+        assert_eq!(request.worker_record_limit_bytes, 16 * 1024 * 1024);
+        for limit in [0, 33554433, u64::MAX] {
+            assert!(
+                crate::agents::ProbeRequest {
+                    worker_record_limit_bytes: limit,
+                    ..Default::default()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
     #[trace("FR-041-AC-5", "FR-041-AC-10")]
     fn temperature_selector_is_configured_per_host_and_rejects_bad_values() {
         let settings: toml::Value = toml::from_str(

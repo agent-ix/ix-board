@@ -23,8 +23,8 @@ pub use herdr::{
     parse_tabs, parse_workspaces,
 };
 pub use probe::{
-    GitTimes, Host, PaneProcess, Probe, ProbeRequest, SessionFiles, SessionQuery, SystemHost,
-    parse_probe,
+    DEFAULT_WORKER_RECORD_LIMIT_BYTES, GitTimes, Host, MAX_WORKER_RECORD_LIMIT_BYTES, PaneProcess,
+    Probe, ProbeRequest, SessionFiles, SessionQuery, SystemHost, parse_probe,
 };
 
 pub use collect::collect_probe;
@@ -708,6 +708,7 @@ fn gather_host(
         })
         .collect();
     let request = ProbeRequest {
+        worker_record_limit_bytes: crate::agents::ProbeRequest::default().worker_record_limit_bytes,
         sessions: agents
             .iter()
             .filter_map(|agent| {

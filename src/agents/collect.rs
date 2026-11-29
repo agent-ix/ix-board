@@ -6,7 +6,7 @@
 use super::AgentsError;
 use super::harness::{Harness, HarnessKind, adapter_for};
 use super::lifecycle::{
-    AgentId, Availability, Lifecycle, WorkerObservation, WorkerRole, WorkerState,
+    AgentId, Availability, EvidenceSource, Lifecycle, WorkerObservation, WorkerRole, WorkerState,
 };
 use super::probe::{GitTimes, PaneProcess, Probe, ProbeRequest, SessionFiles, run};
 use ix_trace_rs::implements;
@@ -19,8 +19,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Maximum bytes in a record/header; oversized records are unsupported.
-const MAX_RECORD: u64 = 1024 * 1024;
 /// Maximum bytes replayed per transcript, enforced before parsing.
 const MAX_TRANSCRIPT: u64 = 64 * 1024 * 1024;
 /// Aggregate file-byte budget for up to 128 lanes (64 MiB each), including retries.
@@ -35,6 +33,7 @@ const MAX_WORKERS: usize = 1024;
 
 struct Budget {
     remaining: u64,
+    record_limit: u64,
     deadline: Instant,
 }
 impl Budget {
@@ -175,7 +174,7 @@ fn first_record(path: &Path, budget: &mut Budget) -> Result<Value, &'static str>
     retry_sample(|| {
         let before = stamp(path)?;
         budget.check()?;
-        let cap = (MAX_RECORD + 1).min(budget.remaining);
+        let cap = (budget.record_limit + 1).min(budget.remaining);
         if cap == 0 {
             return Err("collection_byte_limit");
         }
@@ -190,10 +189,10 @@ fn first_record(path: &Path, budget: &mut Budget) -> Result<Value, &'static str>
             return Ok(None);
         }
         result.map_err(|_| "header_unreadable")?;
-        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_RECORD {
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > budget.record_limit {
             return Err("header_size_limit");
         }
-        if cap < MAX_RECORD + 1 && bytes.last() != Some(&b'\n') && before.0 > cap {
+        if cap < budget.record_limit + 1 && bytes.last() != Some(&b'\n') && before.0 > cap {
             return Err("collection_byte_limit");
         }
         let value = serde_json::from_slice(&bytes).map_err(|_| "header_malformed")?;
@@ -230,10 +229,6 @@ fn claude_identity(path: &Path, budget: &mut Budget) -> Result<Lifecycle, &'stat
 }
 /// Bytes read per backward step when looking for the latest turn start.
 const TAIL_WINDOW: u64 = 1024 * 1024;
-/// Deepest backward scan. With one look-behind byte and a header read of at most
-/// `MAX_RECORD` bytes, the whole tail read stays within `MAX_TRANSCRIPT`.
-const TAIL_SCAN_LIMIT: u64 = MAX_TRANSCRIPT - MAX_RECORD - 2;
-
 fn starts_turn(line: &[u8]) -> bool {
     let mentions = |needle: &[u8]| line.windows(needle.len()).any(|w| w == needle);
     if !(mentions(b"task_started") || mentions(b"turn_started")) {
@@ -262,7 +257,7 @@ struct TailRegion {
 ///
 /// The bytes read are kept, so the forward replay needs no second read and each
 /// byte is charged once. When the whole file is covered without a turn start the
-/// region is the whole file. Fails when `TAIL_SCAN_LIMIT` bytes are scanned
+/// region is the whole file. Fails when the tail scan budget is exhausted
 /// without finding one.
 fn read_tail_region(
     path: &Path,
@@ -271,10 +266,10 @@ fn read_tail_region(
 ) -> Result<TailRegion, &'static str> {
     use std::io::Seek;
     let mut file = File::open(path).map_err(|_| "transcript_unreadable")?;
-    let floor = extent.saturating_sub(TAIL_SCAN_LIMIT);
+    let floor = extent.saturating_sub(MAX_TRANSCRIPT - budget.record_limit - 2);
     let mut pos = extent;
     // Chunks hold [start, pos) for each step, latest first. Each is sized exactly, so they
-    // total at most `TAIL_SCAN_LIMIT` bytes; the replay frees them as it goes.
+    // total at most the tail scan budget; the replay frees them as it goes.
     let mut chunks: Vec<Vec<u8>> = Vec::new();
     // Head of the line that begins at `pos`, kept until its start is read.
     let mut carry: Vec<u8> = Vec::new();
@@ -308,7 +303,7 @@ fn read_tail_region(
             first_newline(skip).map(|at| at + 1)
         };
         let Some(line_begin) = line_begin else {
-            if u64::try_from(buf.len()).unwrap_or(u64::MAX) > MAX_RECORD {
+            if u64::try_from(buf.len()).unwrap_or(u64::MAX) > budget.record_limit {
                 return Err("record_size_limit");
             }
             if last {
@@ -320,14 +315,14 @@ fn read_tail_region(
         };
         let mut offset = line_begin;
         let mut latest = None;
-        for line in buf[line_begin..].split(|b| *b == b'\n') {
-            if u64::try_from(line.len()).unwrap_or(u64::MAX) > MAX_RECORD {
+        for line in buf[line_begin..].split_inclusive(|b| *b == b'\n') {
+            if u64::try_from(line.len()).unwrap_or(u64::MAX) > budget.record_limit {
                 return Err("record_size_limit");
             }
             if starts_turn(line) {
                 latest = Some(offset);
             }
-            offset += line.len() + 1;
+            offset += line.len();
         }
         let found = match latest {
             Some(at) => Some(from + at as u64),
@@ -353,7 +348,7 @@ fn read_tail_region(
 /// Replays the region's records chunk by chunk, freeing each chunk once replayed.
 ///
 /// Memory stays at the scanned region: nothing is concatenated, and a record that
-/// spans chunks is joined in `pending`, which holds at most `MAX_RECORD` bytes.
+/// spans chunks is joined in `pending`, which holds at most the configured record limit bytes.
 fn replay_region(
     mut region: TailRegion,
     adapter: &dyn Harness,
@@ -375,7 +370,7 @@ fn replay_region(
         let mut data = &chunk[skip..];
         skip = 0;
         while let Some(end) = data.iter().position(|b| *b == b'\n') {
-            if u64::try_from(pending.len() + end).unwrap_or(u64::MAX) > MAX_RECORD {
+            if u64::try_from(pending.len() + end + 1).unwrap_or(u64::MAX) > budget.record_limit {
                 return Err("record_size_limit");
             }
             if pending.is_empty() {
@@ -388,7 +383,7 @@ fn replay_region(
             data = &data[end + 1..];
         }
         pending.extend_from_slice(data);
-        if u64::try_from(pending.len()).unwrap_or(u64::MAX) > MAX_RECORD {
+        if u64::try_from(pending.len()).unwrap_or(u64::MAX) > budget.record_limit {
             return Err("record_size_limit");
         }
     }
@@ -451,13 +446,13 @@ fn read_transcript(
                 let mut bytes = Vec::new();
                 let n = reader
                     .by_ref()
-                    .take(MAX_RECORD + 1)
+                    .take(budget.record_limit + 1)
                     .read_until(b'\n', &mut bytes)
                     .map_err(|_| "transcript_unreadable")?;
                 if n == 0 {
                     break;
                 }
-                if u64::try_from(n).unwrap_or(u64::MAX) > MAX_RECORD {
+                if u64::try_from(n).unwrap_or(u64::MAX) > budget.record_limit {
                     return Err("record_size_limit");
                 }
                 if bytes.iter().all(u8::is_ascii_whitespace) {
@@ -487,6 +482,7 @@ pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, Agent
         ..Probe::default()
     };
     let mut budget = Budget {
+        record_limit: request.worker_record_limit_bytes,
         remaining: MAX_READ_BYTES,
         deadline: Instant::now() + Duration::from_secs(55),
     };
@@ -587,7 +583,7 @@ pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, Agent
                     &mut budget,
                 ),
             }
-            reconcile(&mut files, start);
+            reconcile(&mut files, start, adapter.evidence_source());
         }
         let remaining = MAX_WORKERS.saturating_sub(retained_workers);
         if files.workers.len() > remaining {
@@ -737,6 +733,7 @@ fn collect_claude(
         .collect();
     let reserved = budget.remaining.min(MAX_IDENTITY_READ_BYTES);
     let mut identity_budget = Budget {
+        record_limit: budget.record_limit,
         remaining: reserved,
         deadline: budget.deadline,
     };
@@ -954,7 +951,7 @@ fn collect_codex(
         files.workers.push(worker);
     }
 }
-fn reconcile(files: &mut SessionFiles, start: u64) {
+fn reconcile(files: &mut SessionFiles, start: u64, source: EvidenceSource) {
     let parents: BTreeMap<_, _> = files
         .workers
         .iter()
@@ -966,13 +963,49 @@ fn reconcile(files: &mut SessionFiles, start: u64) {
             .iter()
             .filter(|w| w.id.0 == *expected || w.agent_path.as_deref() == Some(expected))
             .count();
-        if matches != 1 {
-            files
-                .lifecycle_availability
-                .missing("referenced_child_missing_or_ambiguous");
+        if matches == 0 {
+            if files.workers.len() >= MAX_WORKERS {
+                files.lifecycle_availability.missing("worker_limit");
+                break;
+            }
+            files.workers.push(WorkerObservation {
+                id: AgentId(expected.clone()),
+                parent_id: files
+                    .parent_lifecycle
+                    .identity
+                    .as_ref()
+                    .map(|(id, _)| id.clone())
+                    .or_else(|| files.parent_lifecycle.root_session_id.clone()),
+                agent_path: Some(expected.clone()),
+                declared_depth: None,
+                role: WorkerRole::Unknown,
+                state: WorkerState::Unknown,
+                last_activity_at: None,
+                state_changed_at: None,
+                timestamp_unavailable_reason: Some("child_unknown".into()),
+                observed_at: start,
+                source,
+                provenance: vec!["parent_child_reference".into()],
+                descendants_complete: false,
+                issues: vec!["child_unknown".into(), "referenced_child_missing".into()],
+            });
+        } else if matches > 1 {
+            for worker in files
+                .workers
+                .iter_mut()
+                .filter(|w| w.id.0 == *expected || w.agent_path.as_deref() == Some(expected))
+            {
+                worker.state = WorkerState::Unknown;
+                worker
+                    .issues
+                    .extend(["child_unknown".into(), "referenced_child_ambiguous".into()]);
+            }
         }
     }
     for worker in &mut files.workers {
+        if worker.issues.iter().any(|issue| issue == "child_unknown") {
+            continue;
+        }
         let key = if files
             .parent_lifecycle
             .child_states
@@ -1147,6 +1180,51 @@ fn is_work_command_name(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[trace("FR-018-AC-20", "FR-018-AC-28")]
+    fn configured_record_boundary_agrees_for_headers_full_and_tail_replay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("root.jsonl");
+        let header =
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"root\",\"source\":\"cli\"}}\n";
+        let record = format!(
+            "{}\n",
+            serde_json::json!({"type":"event_msg","timestamp":"2026-10-18T10:00:01Z","payload":{"type":"task_complete","pad":"x".repeat(2 * 1024 * 1024)}})
+        );
+        fs::write(&path, format!("{header}{record}")).unwrap();
+        let adapter = adapter_for("codex").unwrap();
+        let budget = |record_limit| Budget {
+            record_limit,
+            remaining: MAX_READ_BYTES,
+            deadline: Instant::now() + Duration::from_secs(30),
+        };
+        let boundary = u64::try_from(record.len()).unwrap();
+        assert_eq!(
+            read_transcript(&path, adapter, &mut budget(boundary))
+                .unwrap()
+                .state,
+            WorkerState::Completed
+        );
+        assert_eq!(
+            read_transcript_tail(&path, adapter, &mut budget(boundary))
+                .unwrap()
+                .state,
+            WorkerState::Completed
+        );
+        assert_eq!(
+            read_transcript(&path, adapter, &mut budget(boundary - 1)).unwrap_err(),
+            "record_size_limit"
+        );
+        assert_eq!(
+            read_transcript_tail(&path, adapter, &mut budget(boundary - 1)).unwrap_err(),
+            "record_size_limit"
+        );
+        assert!(first_record(&path, &mut budget(u64::try_from(header.len()).unwrap())).is_ok());
+        assert_eq!(
+            first_record(&path, &mut budget(u64::try_from(header.len() - 1).unwrap())).unwrap_err(),
+            "header_size_limit"
+        );
+    }
     use ix_trace_rs::trace;
 
     #[test]
@@ -1190,6 +1268,7 @@ mod tests {
         text.push_str(&event("task_complete", "2026-10-18T10:00:09Z"));
         fs::write(&path, &text).unwrap();
         let mut budget = Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
             remaining: MAX_READ_BYTES,
             deadline: Instant::now() + Duration::from_secs(120),
         };
@@ -1234,6 +1313,7 @@ mod tests {
             fs::write(root.path().join(name), "{}").unwrap();
         }
         let budget = Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
             remaining: MAX_READ_BYTES,
             deadline: Instant::now() + Duration::from_secs(5),
         };
@@ -1289,6 +1369,7 @@ mod tests {
                 limit,
             };
             let mut budget = Budget {
+                record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
                 remaining: MAX_READ_BYTES,
                 deadline: Instant::now() + Duration::from_secs(5),
             };
@@ -1329,6 +1410,7 @@ mod tests {
         }
         let limit = 100 * 1024;
         let mut budget = Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
             remaining: limit,
             deadline: Instant::now() + Duration::from_secs(5),
         };
@@ -1392,6 +1474,7 @@ mod tests {
         )
         .unwrap();
         let mut budget = Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
             remaining: 8,
             deadline: Instant::now() + Duration::from_secs(5),
         };
@@ -1455,6 +1538,7 @@ mod tests {
             observed_unpaid_record: std::sync::atomic::AtomicBool::new(false),
         };
         let mut budget = Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
             remaining: 1024,
             deadline: Instant::now() + Duration::from_secs(5),
         };
@@ -1508,6 +1592,8 @@ mod fleet_size_regression {
         let probe = collect_probe(
             home.path(),
             &ProbeRequest {
+                worker_record_limit_bytes: crate::agents::ProbeRequest::default()
+                    .worker_record_limit_bytes,
                 sessions,
                 cwds: vec![],
             },

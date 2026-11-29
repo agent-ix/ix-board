@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Policy {
+    /// Maximum transcript record bytes for worker discovery (16 MiB by default).
+    pub worker_record_limit_bytes: u64,
     /// Maximum working timer without independently observed progress.
     pub working_without_progress_secs: u64,
     /// Background wait warning threshold (strictly greater).
@@ -41,6 +43,7 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Self {
+            worker_record_limit_bytes: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
             working_without_progress_secs: 2700,
             long_wait_secs: 3600,
             recent_build_secs: 1800,
@@ -55,7 +58,8 @@ impl Default for Policy {
 }
 impl Policy {
     pub(super) fn valid(&self) -> bool {
-        self.working_without_progress_secs > 0
+        (1..=crate::agents::MAX_WORKER_RECORD_LIMIT_BYTES).contains(&self.worker_record_limit_bytes)
+            && self.working_without_progress_secs > 0
             && self.long_wait_secs > 0
             && self.recent_build_secs > 0
             && self.extended_build_secs >= self.recent_build_secs
@@ -176,6 +180,12 @@ pub struct Branch {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    /// Named partial worker coverage, retained independently of source failures.
+    #[serde(default)]
+    pub worker_partial: Vec<String>,
+    /// The pane cwd was confirmed to be outside a Git worktree.
+    #[serde(default)]
+    pub git_not_a_repo: bool,
     /// Current host topology probe: true on success, false on an execution failure.
     #[serde(default)]
     pub host_probe: Observation<bool>,
@@ -304,6 +314,7 @@ impl Input {
                 .as_ref()
                 .is_some_and(|builds| builds.running == 0 && builds.queued == 0)
             && self.workers.unknown.is_none()
+            && self.worker_partial.is_empty()
             && self.workers.value.as_ref().is_some_and(|workers| {
                 workers.iter().all(|worker| {
                     worker.issues.is_empty()
@@ -318,16 +329,21 @@ impl Input {
     }
     /// Whether every required source is readable, including PR and merge lookups.
     pub fn complete(&self) -> bool {
+        self.readable() && self.worker_partial.is_empty()
+    }
+    /// Whether sources were readable, even when worker collection was partial.
+    pub(super) fn readable(&self) -> bool {
         self.pane.value.is_some()
             && self.builds.value.is_some()
             && self.workers.value.is_some()
             && self.workers.unknown.is_none()
             && self.last_report.value.is_some()
-            && self
-                .branch
-                .value
-                .as_ref()
-                .is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some())
+            && (self.git_not_a_repo
+                || self
+                    .branch
+                    .value
+                    .as_ref()
+                    .is_some_and(|b| b.has_pr.value.is_some() && b.last_merge.value.is_some()))
     }
 }
 
@@ -392,6 +408,20 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         .and_then(|p| p.wait_secs)
         .is_some_and(|s| s > policy.long_wait_secs);
     let mut phrases = input.flags.clone();
+    if input.git_not_a_repo {
+        phrases.push("git: not_a_repo".into());
+    }
+    if !input.worker_partial.is_empty() {
+        phrases.push(format!("workers partial: {:?}", input.worker_partial));
+    }
+    if let Some(workers) = &input.workers.value {
+        for worker in workers
+            .iter()
+            .filter(|worker| worker.issues.iter().any(|issue| issue == "child_unknown"))
+        {
+            phrases.push(format!("child_unknown: {}", worker.id.0));
+        }
+    }
     for (name, reason) in [
         ("host probe", &input.host_probe.unknown),
         ("workers", &input.workers.unknown),

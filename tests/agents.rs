@@ -241,6 +241,7 @@ fn write(root: &Path, path: &str, text: &str) {
 }
 fn request(kind: HarnessKind) -> ProbeRequest {
     ProbeRequest {
+        worker_record_limit_bytes: ProbeRequest::default().worker_record_limit_bytes,
         sessions: vec![SessionQuery {
             kind,
             session_id: "root".into(),
@@ -432,12 +433,14 @@ fn codex_discovers_quiet_nested_and_internal_threads_and_missing_referenced_chil
         codex_header("root", None, "/root"),
         launch,
     );
+    let probe = collect_probe(home.path(), &request(HarnessKind::Codex)).unwrap();
+    let files = &probe.sessions["root"];
+    assert!(files.lifecycle_availability.complete);
     assert!(
-        !collect_probe(home.path(), &request(HarnessKind::Codex))
-            .unwrap()
-            .sessions["root"]
-            .lifecycle_availability
-            .complete
+        files
+            .workers
+            .iter()
+            .any(|worker| worker.issues.contains(&"child_unknown".into()))
     );
 }
 #[trace("FR-018-AC-12", "FR-018-AC-14", "FR-018-AC-19")]
@@ -778,6 +781,7 @@ fn hidden_probe_round_trip_refuses_version_truncation_unknown_fields_and_input_l
         .is_err()
     );
     let invalid = ProbeRequest {
+        worker_record_limit_bytes: ProbeRequest::default().worker_record_limit_bytes,
         sessions: vec![SessionQuery {
             kind: HarnessKind::Claude,
             session_id: "../escape".into(),
@@ -1686,12 +1690,12 @@ fn a_rollout_within_the_replay_limit_keeps_spawns_from_earlier_turns() {
     );
     let probe = collect_probe(home.path(), &request(HarnessKind::Codex)).unwrap();
     let files = &probe.sessions["root"];
+    assert!(files.lifecycle_availability.complete);
     assert!(
         files
-            .lifecycle_availability
-            .reasons
-            .contains(&"referenced_child_missing_or_ambiguous".into()),
-        "{:?}",
-        files.lifecycle_availability
+            .workers
+            .iter()
+            .any(|worker| worker.agent_path.as_deref() == Some("/root/child")
+                && worker.issues.contains(&"child_unknown".into()))
     );
 }

@@ -644,6 +644,26 @@ to the transfer size.
 command_output_limit_bytes = 67108864
 ```
 
+Worker discovery accepts records up to 16777216 bytes (16 MiB) by default.
+Set `[fleet.activity].worker_record_limit_bytes` to a whole number from 1 through
+33554432 (32 MiB). The bound includes the record's newline and applies to headers,
+full transcript replay, and tail replay on the probed host.
+
+```toml
+[fleet.activity]
+worker_record_limit_bytes = 16777216
+```
+
+A discovery limit retains collected workers and names the partial coverage in
+`worker_partial` and the activity phrases. Partial coverage cannot confirm idle.
+A missing or ambiguous referenced child carries `child_unknown` on that child;
+other children remain readable. A directory outside a Git worktree reports
+`git_not_a_repo = true` and the informational phrase `git: not_a_repo`.
+Git probes resolve the worktree root upward from the pane cwd. These conditions
+produce no `unreadable_source` defect; other Git failures retain source errors.
+Updated remote probes must support the request's `worker_record_limit_bytes` field;
+older probes refuse the unknown field explicitly.
+
 ### Fleet status JSON
 
 The top-level keys are `schema_version`, `complete`, `run_ms`, `rows`, `hosts`
