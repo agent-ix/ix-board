@@ -1112,7 +1112,7 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "ix-board"
-version = "0.12.11"
+version = "0.12.12"
 dependencies = [
  "assert_cmd",
  "chrono",
@@ -1899,8 +1899,8 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "relay-core"
-version = "0.6.5"
-source = "git+https://github.com/agent-ix/ix-relay?rev=8f7d81de6a1deb9e53b939afff6586053f96a5e0#8f7d81de6a1deb9e53b939afff6586053f96a5e0"
+version = "0.6.6"
+source = "git+https://github.com/agent-ix/ix-relay?rev=654ae68f28b0a799f02888893f64f46d98b626ae#654ae68f28b0a799f02888893f64f46d98b626ae"
 dependencies = [
  "gethostname",
  "ix-cli-kit",
@@ -1911,14 +1911,15 @@ dependencies = [
  "relay-work-wire",
  "serde",
  "serde_json",
+ "sha2",
  "thiserror",
  "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]
 name = "relay-work-wire"
-version = "0.6.5"
-source = "git+https://github.com/agent-ix/ix-relay?rev=8f7d81de6a1deb9e53b939afff6586053f96a5e0#8f7d81de6a1deb9e53b939afff6586053f96a5e0"
+version = "0.6.6"
+source = "git+https://github.com/agent-ix/ix-relay?rev=654ae68f28b0a799f02888893f64f46d98b626ae#654ae68f28b0a799f02888893f64f46d98b626ae"
 dependencies = [
  "serde",
 ]
