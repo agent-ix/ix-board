@@ -1163,7 +1163,7 @@ dependencies = [
 [[package]]
 name = "ix-cli-kit"
 version = "0.1.0"
-source = "git+https://github.com/agent-ix/ix-cli-kit?branch=main#122327973e992944aa484f878dbbf13b82d1f587"
+source = "git+https://github.com/agent-ix/ix-cli-kit?branch=main#68aedc685f289f64a2cbe7573d0b17b1aafd84ca"
 dependencies = [
  "keyring",
  "serde",

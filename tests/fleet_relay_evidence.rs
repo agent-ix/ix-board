@@ -10,7 +10,7 @@ use relay_core::Relay;
 use std::time::Duration;
 
 #[test]
-#[trace("FR-034-AC-17", "FR-034-AC-23")]
+#[trace("FR-034-AC-17")]
 fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
     let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
         return;
