@@ -1766,3 +1766,17 @@ fn unread_orders_are_reported_at_the_configured_age_without_claiming_they_were_r
             .any(|d| d.kind == DefectKind::UnreadOrder)
     );
 }
+
+#[test]
+#[trace("FR-034-AC-32")]
+fn unread_order_age_is_configurable_and_rejects_non_duration_values() {
+    assert_eq!(
+        FleetConfig::default().unread_order_age,
+        Duration::from_secs(1800)
+    );
+    let file: toml::Value = toml::from_str("[fleet]\nunread_order_age_secs = 61\n").unwrap();
+    let cfg = FleetConfig::from_toml(Some(&file), None).unwrap();
+    assert_eq!(cfg.unread_order_age, Duration::from_secs(61));
+    let bad: toml::Value = toml::from_str("[fleet]\nunread_order_age_secs = 'later'\n").unwrap();
+    assert!(FleetConfig::from_toml(Some(&bad), None).is_err());
+}
