@@ -178,3 +178,18 @@ for the full envelope and an anonymized capture.
 `fleet status --json` and `fleet tick --json` reconcile hook history with current owner builds, shared harness workers (including monitors) and branch progress. WAITING covers owned running/queued builds and named dependency waits. Admission-held queues use WAITING with `build_admission_wait`; reasons/evidence expose hook silence age, build counts, admission reasons and worker activity. IDLE requires a current prompt with readable empty build and worker sources. Missing work sources yield UNKNOWN. UNREACHABLE requires a current failed host probe without positive owned work; expired watcher leases remain source defects. LOOP requires repeated identical actions without progress; `wait_loop` alone means WAITING.
 
 `fleet tick --timeout 30s --json` has a total deadline and concurrent bounded fact reads. Completed facts survive a source timeout; `unavailable` names incomplete sources. Partial/deadline results exit 1. Early worker errors retain their defined code with JSON output. A deadline result has `tick_id=0`; check the ledger for a transaction committed before cancellation. See [the class table and tick reference](https://github.com/agent-ix/ix-board/blob/main/docs/cli-reference.md#ix-board-fleet-tick).
+
+## ix-build rollout compatibility gate
+
+Before installing a candidate ix-build release, capture its real `status` and
+`error-codes` output against scratch state and a scratch policy. Capture both
+normal status and a scratch queue hold, plus representative retained requests
+when available. Run `tests/build_compat.rs`'s ignored
+`installed_ix_build_status_and_codes_are_compatible` test for each capture with
+`IX_BOARD_BUILD_STATUS` and `IX_BOARD_BUILD_CODES` set, through
+`ix-build run --class point -- cargo test -j 4 --test build_compat
+installed_ix_build_status_and_codes_are_compatible -- --ignored --nocapture --test-threads=4`.
+See `docs/host-check.md` for the exact capture commands. A passing gate parses
+and validates fields ix-board consumes, and prints `unknown_fields: N` plus
+ignored paths for additive producer fields. Unknown fields or numeric/string
+variants alone never block rollout; malformed consumed evidence does.

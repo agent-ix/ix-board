@@ -54,33 +54,44 @@ is marked for deletion after the `agents QSL` view is adopted.
 
 ## Check ix-build rollout compatibility
 
-Run these commands from the ix-board checkout before rolling out an ix-build
-upgrade. `status` already emits JSON; it has no `--json` option.
+Run the gate against the **candidate binary's real output before any host install**.
+Capture from a scratch state/configuration so the check cannot change live leases
+or holds. `status` already emits JSON; it has no `--json` option.
 
 ```sh
-ix-build status > /tmp/ix-build-status.json
-ix-build error-codes > /tmp/ix-build-codes.json
+CANDIDATE=/absolute/path/to/candidate/ix-build
+"$CANDIDATE" --state /tmp/candidate-ix-build-state \
+  --config /tmp/candidate-ix-build-policy.json status > /tmp/ix-build-status.json
+"$CANDIDATE" error-codes > /tmp/ix-build-codes.json
 IX_BOARD_BUILD_STATUS=/tmp/ix-build-status.json \
 IX_BOARD_BUILD_CODES=/tmp/ix-build-codes.json \
 ix-build run --class point -- cargo test -j 4 --test build_compat \
-  installed_ix_build_status_and_codes_are_compatible -- --ignored --test-threads=4
+  installed_ix_build_status_and_codes_are_compatible -- --ignored --nocapture --test-threads=4
 ```
 
-The gate decodes every request, event and metric through the shared ix-build
-wire types. It rejects unknown failure codes, malformed projected fields, and
-JSON field paths or value types absent from the recorded envelope. Review new
-producer fields and refresh the recorded sample before accepting a changed
-envelope. For record validation only, the gate clears the captured pruning
-counter in a copy. Production reports still classify pruned history as
-unavailable. Ordinary
-reads keep future failure codes available as `unknown_code` counts with their
-raw spellings.
+Supply a valid scratch policy with a writable `target_root` and `disk_path`.
+Also capture a queue hold using the same scratch paths and `queue pause`, then
+run the gate with `IX_BOARD_BUILD_STATUS` pointing to that second capture.
+Use representative retained requests/events when available, in addition to
+scratch output; an empty queue cannot exercise request field compatibility.
 
-The committed sample records ix-build 0.2.0, commit
-`342a333abe9ecd11f6eba6f71ae32215e3936c9b`, captured on 2026-11-29 UTC.
-Host, owner and home-path values are anonymized. The sample retains each
-code/state combination and every observed field/type shape. This checkout pins the
-shared wire reader to dev-tools v0.3.10. The regular fixture gate is:
+Both production readers share the compatibility adapter and producer-owned
+projections. The gate must parse consumed fields and validate identities,
+lifecycles and timestamps. Numeric strings are accepted for numeric projection
+fields and numeric request/event ids become strings. Unused lease, hold, policy
+and telemetry records are opaque; their fields and future fields are reported
+as `unknown_fields: N` plus ignored paths, never rejected. Unknown failure codes
+remain diagnostic. Missing or malformed consumed evidence still fails the gate.
+For semantic validation only, it clears pruning in a copy and excludes system
+ledger events. Production reports retain pruning as an availability condition.
+
+The original anonymized ix-build 0.2.0 sample (commit
+`342a333abe9ecd11f6eba6f71ae32215e3936c9b`) remains. The additional status and
+queue-hold captures come from the released dev-tools v0.3.11 binary (commit
+`5858bd6708ee427d48a7c4ee4bd2b6b15841b79f`, embedded ix-build version 0.2.0,
+dirty=false), captured on 2026-11-29 UTC against scratch state. The shared
+wire dependency remains dev-tools v0.3.10; no dependency revision changed.
+Run recorded regressions with:
 
 ```sh
 ix-build run --class point -- cargo test -j 4 --test build_compat -- --test-threads=4

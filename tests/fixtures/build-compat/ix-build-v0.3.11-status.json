@@ -1,0 +1,756 @@
+{
+  "memory_slice": "ixbuild00000000000000000000000000000000.slice",
+  "memory_slice_limit_bytes": 51539607552,
+  "memory_slice_status": "unavailable on this platform: RSS watchdog fallback",
+  "memory_pressure_status": "skipped: kernel memory PSI interface absent from sample",
+  "memory_pressure_warnings": [],
+  "memory_reserve_per_job_effective": {
+    "arch-test": 3000000000,
+    "block": 3000000000,
+    "kani": 3000000000,
+    "must-fix": 3000000000,
+    "periodic": 3000000000,
+    "point": 3000000000
+  },
+  "memory_reserved_bytes": 0,
+  "memory_budget_bytes": 51539607552,
+  "queue_hold": null,
+  "queue_hold_age_ms": null,
+  "queue_hold_waiting_for": [],
+  "policy_file": {
+    "path": "/private/tmp/ixboard-tolerant-capture/policy.json",
+    "link_target": null,
+    "sha256": "f60ca7aed2872565cfddacd634f5d66b09e1f6d16cbc5c09aa6c5694b56fb8ea",
+    "modified_ms": 1795921176387
+  },
+  "runtime_policy_file": null,
+  "max_request_memory": 25769803776,
+  "max_queued_per_owner": 1,
+  "queued_by_owner": {},
+  "metrics": {
+    "telemetry": [
+      {
+        "name": "ix_build_supervisor_restarts_total",
+        "help": "Durable supervisor/recovery/boot events.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_recover_events_total",
+        "help": "Durable supervisor/recovery/boot events.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_boot_changes_total",
+        "help": "Durable supervisor/recovery/boot events.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_telemetry_dropped_total",
+        "help": "Durable supervisor/recovery/boot events.",
+        "kind": "counter",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_running",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 0.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_units_used",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 0.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_units_capacity",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 1.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_memory_budget_used_bytes",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 0.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_memory_budget_total_bytes",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 51539607552.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_oldest_running_seconds",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 0.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_policy_hold_seconds",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 5400.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_policy_maximum_load",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 8.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_export_timestamp_seconds",
+        "help": "Current host capacity or effective policy (zero means unset for optional values).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "host": "localhost"
+            },
+            "value": 1795921176.392
+          }
+        ]
+      },
+      {
+        "name": "ix_build_oldest_queued_seconds",
+        "help": "Oldest current queue age per class, including saved pre-reboot age.",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost"
+            },
+            "value": 0.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_queue_depth_by_reason",
+        "help": "Queued requests by class and last observed blocking reason; simultaneous reasons overlap.",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "must-fix",
+              "host": "localhost",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "point",
+              "host": "localhost",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "block",
+              "host": "localhost",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "periodic",
+              "host": "localhost",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "arch-test",
+              "host": "localhost",
+              "reason": "ready"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost",
+              "reason": "memory_budget"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost",
+              "reason": "fifo_or_priority_reservation"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost",
+              "reason": "units"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost",
+              "reason": "load"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost",
+              "reason": "disk"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost",
+              "reason": "memory_reserve"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost",
+              "reason": "telemetry_unavailable"
+            },
+            "value": 0.0
+          },
+          {
+            "suffix": "",
+            "labels": {
+              "class": "kani",
+              "host": "localhost",
+              "reason": "ready"
+            },
+            "value": 0.0
+          }
+        ]
+      },
+      {
+        "name": "ix_build_info",
+        "help": "Exporter version and effective policy fingerprint (FNV-1a, not a security digest).",
+        "kind": "gauge",
+        "samples": [
+          {
+            "suffix": "",
+            "labels": {
+              "commit": "5858bd6708ee427d48a7c4ee4bd2b6b15841b79f",
+              "dirty": "false",
+              "host": "localhost",
+              "policy_hash": "848f2142fa0b145a",
+              "version": "0.2.0"
+            },
+            "value": 1.0
+          }
+        ]
+      }
+    ]
+  },
+  "state_path": "/private/tmp/ixboard-tolerant-capture/state",
+  "schema_version": 1,
+  "store_id": "00000000000000000000000000000000",
+  "host": "localhost",
+  "observed_at_ms": 1795921176392,
+  "capacity_units": 1,
+  "used_units": 0,
+  "free_units": 1,
+  "overcommit_units": 0,
+  "sample": {
+    "memory_pressure": {
+      "full_avg60": null,
+      "some_avg10": null,
+      "swap_used_fraction": null,
+      "swap_io_rate": null,
+      "swap_io_window_pending": false
+    },
+    "host": "localhost",
+    "observed_at_ms": 1795921176392,
+    "memory_available_bytes": 7269515264,
+    "disk_available_bytes": 329042374656,
+    "load_one": 4.271484375
+  },
+  "source_error": null,
+  "requests": [],
+  "events": [],
+  "pruned_events": 0,
+  "next_event_sequence": 1
+}
