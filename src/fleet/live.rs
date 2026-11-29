@@ -185,12 +185,14 @@ pub fn read_relay_on(
     (snapshot, ReadReceipts(receipts))
 }
 
+#[implements("FR-034-AC-17")]
 fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
     let fail = |what: &str, e: relay_core::Error| SourceError(format!("relay {what}: {e}"));
     let lists = relay.lane_lists().map_err(|e| fail("lane lists", e))?;
     let agents = relay.agents().map_err(|e| fail("registrations", e))?;
     let mut registrations = Vec::new();
     let mut registration_defects = Vec::new();
+    let mut stale_registrations = Vec::new();
     for reg in &agents.registrations {
         match reg.full_address() {
             Some(addr) => registrations.push(RegInfo {
@@ -199,9 +201,10 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
                 last_seen_ms: reg.last_seen_ms,
                 has_pane: reg.herdr_pane.is_some(),
             }),
-            None => registration_defects.push(format!(
-                "registration {}: no resolvable server:workspace:tab address (no verified place)",
-                reg.name
+            None => stale_registrations.push(format!(
+                "stale_registration {}: no verified session/pane/place binding (place={}, pane={}, session={}); last_seen_ms={}, age_ms={}; verify the genuine session through SessionStart or let the watcher apply its documented pruning policy; labels alone cannot restore routing",
+                reg.name, reg.place.is_some(), reg.herdr_pane.is_some(), reg.session_id.is_some(),
+                reg.last_seen_ms, lists.now_ms.saturating_sub(reg.last_seen_ms).max(0)
             )),
         }
     }
@@ -219,6 +222,7 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
         lane_registry_absent,
         registrations,
         registration_defects,
+        stale_registrations,
         ..RelaySnapshot::default()
     };
     let activity_len = relay
@@ -595,11 +599,12 @@ pub fn collect_receipts(
 ) -> Result<(Vec<ReceiptEvent>, Vec<String>), SourceError> {
     let mut events = Vec::new();
     let mut gaps: Vec<String> = Vec::new();
+    let mut seen_reasons = Vec::new();
     let mut after = None;
     for _ in 0..RECEIPT_MAX_PAGES {
         let page = fetch(after.take())?;
         for reason in &page.reasons {
-            let name = match reason {
+            let detail = match reason {
                 ReceiptCoverageReason::SourceUnavailable
                 | ReceiptCoverageReason::CursorEvicted
                 | ReceiptCoverageReason::CursorUnavailable => {
@@ -607,13 +612,26 @@ pub fn collect_receipts(
                         "relay receipts incomplete: {reason:?}"
                     )));
                 }
-                ReceiptCoverageReason::BeforeInstrumentation => "before_instrumentation",
-                ReceiptCoverageReason::RecordingGap => "recording_gap",
-                ReceiptCoverageReason::ObservationPending => "observation_pending",
-                ReceiptCoverageReason::Retention => "retention",
+                ReceiptCoverageReason::Retention => format!(
+                    "retention: requested_since_ms={}, retention_boundary_ms={}; request the retained interval or recover archived receipts",
+                    page.requested_since_ms, page.retention_boundary_ms
+                ),
+                ReceiptCoverageReason::RecordingGap => format!(
+                    "recording_gap: start_ms={:?}, end_ms={:?}; inspect interrupted receipt writes; do not mark missing observations complete",
+                    page.recording_gap_start_ms, page.recording_gap_end_ms
+                ),
+                ReceiptCoverageReason::ObservationPending => format!(
+                    "observation_pending: pending_observations={}; inspect unsettled delivery attempts and watcher recovery",
+                    page.pending_observations
+                ),
+                ReceiptCoverageReason::BeforeInstrumentation => format!(
+                    "before_instrumentation: requested_since_ms={}, instrumentation_start_ms={:?}; request an instrumented interval",
+                    page.requested_since_ms, page.instrumentation_start_ms
+                ),
             };
-            if !gaps.iter().any(|g| g == name) {
-                gaps.push(name.to_owned());
+            if !seen_reasons.contains(reason) {
+                gaps.push(detail);
+                seen_reasons.push(*reason);
             }
         }
         if !page.complete && page.reasons.is_empty() && !gaps.iter().any(|g| g == "incomplete") {
@@ -630,6 +648,7 @@ pub fn collect_receipts(
     )))
 }
 
+#[implements("FR-034-AC-22", "FR-034-AC-23")]
 fn read_receipts(relay: &mut Relay, registrations: &[RegInfo]) -> Result<ReceiptRead, SourceError> {
     let listed = relay
         .expired_orders()
@@ -643,6 +662,7 @@ fn read_receipts(relay: &mut Relay, registrations: &[RegInfo]) -> Result<Receipt
 /// before expiry, so `truncated`, `skipped` and an index that has not started are carried to the
 /// report as defects. A recipient that is not a registered lane address is unresolved.
 #[must_use]
+#[implements("FR-034-AC-22")]
 pub fn receipt_read_from(listed: &ExpiredOrders, lanes: &[String]) -> ReceiptRead {
     let mut read = ReceiptRead {
         truncated: listed.truncated,

@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Stored relay evidence is classified without rewriting historical registrations.
+
+use ix_board::fleet::live::read_relay_on;
+use ix_trace_rs::trace;
+use redis::Commands;
+use relay_core::Relay;
+use std::time::Duration;
+
+#[test]
+#[trace("FR-034-AC-17")]
+fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
+    let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
+        return;
+    };
+    let prefix = format!("test:{}:fleet-relay-evidence:", std::process::id());
+    let mut raw = redis::Client::open(url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let key = format!("{prefix}agents");
+    let fixture = r#"{"name":"historical","machine":"test-server","kind":"codex","session_id":"closed-session","herdr_pane":"w1:p1","place":null,"last_seen_ms":1}"#;
+    let _: () = raw.hset(&key, "historical", fixture).unwrap();
+    let _: () = raw.hset(&key, "corrupt", "{broken-json").unwrap();
+    let before: std::collections::BTreeMap<String, String> = raw.hgetall(&key).unwrap();
+    let mut relay = Relay::connect(&url, Duration::from_secs(2))
+        .unwrap()
+        .with_prefix(prefix);
+    let (snapshot, _) = read_relay_on(&mut relay, Duration::from_secs(2));
+    let snapshot = snapshot.unwrap();
+    assert!(snapshot.registrations.is_empty());
+    assert_eq!(snapshot.stale_registrations.len(), 1);
+    assert!(snapshot.stale_registrations[0].contains("historical"));
+    assert!(snapshot.stale_registrations[0].contains("place=false, pane=true, session=true"));
+    assert_eq!(snapshot.registration_defects.len(), 1);
+    assert!(snapshot.registration_defects[0].contains("corrupt: record did not decode"));
+    let after: std::collections::BTreeMap<String, String> = raw.hgetall(&key).unwrap();
+    assert_eq!(after, before);
+    let _: () = raw.del(key).unwrap();
+}

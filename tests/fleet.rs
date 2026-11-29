@@ -1036,10 +1036,10 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
     let mut world = World::one_host(&["h:w:1"], vec![], &[]);
     world.relay.activity_absent = true;
     world.relay.lane_registry_absent = true;
-    world.relay.registration_defects = vec![
-        "registration lead-a: no resolvable address".to_owned(),
-        "registration lead-b: record did not decode".to_owned(),
-    ];
+    world.relay.registration_defects =
+        vec!["registration lead-b: record did not decode".to_owned()];
+    world.relay.stale_registrations =
+        vec!["registration lead-a: no verified session/pane/place binding".to_owned()];
     let report = world.run();
     assert!(has_defect(&report, DefectKind::RelayActivityAbsent));
     assert!(has_defect(&report, DefectKind::LaneRegistryAbsent));
@@ -1050,6 +1050,22 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
         .collect();
     assert_eq!(registrations.len(), 2);
     assert!(registrations.iter().any(|d| d.reason.contains("lead-a")));
+    assert_eq!(
+        registrations
+            .iter()
+            .find(|d| d.reason.contains("lead-a"))
+            .unwrap()
+            .kind,
+        DefectKind::StaleRegistration
+    );
+    assert_eq!(
+        registrations
+            .iter()
+            .find(|d| d.reason.contains("lead-b"))
+            .unwrap()
+            .kind,
+        DefectKind::UnreadableSource
+    );
     assert!(!report.complete);
     assert_eq!(report.coverage(), Coverage::Partial);
 
@@ -1374,7 +1390,8 @@ fn an_expired_order_to_an_unregistered_recipient_is_a_defect_row() {
         .iter()
         .find(|d| d.source == "relay.receipts")
         .expect("receipts defect");
-    assert_eq!(defect.kind, DefectKind::UnreadableSource);
+    assert_eq!(defect.kind, DefectKind::DestinationGone);
+    assert_eq!(defect.lane.as_deref(), Some("s:gone:9"));
     assert!(defect.reason.contains('d') && defect.reason.contains("s:gone:9"));
 }
 
@@ -1403,6 +1420,8 @@ fn unresolved_expired_orders_are_one_defect_per_target_listing_the_order_ids() {
         .find(|d| d.reason.contains("s:gone:9"))
         .unwrap();
     assert!(gone.reason.contains("o1") && gone.reason.contains("o2"));
+    assert_eq!(gone.kind, DefectKind::DestinationGone);
+    assert!(gone.reason.contains("2 AckExpired orders"));
 }
 
 #[trace("FR-034-AC-22")]
@@ -1480,6 +1499,9 @@ fn page(
         covered_until_ms: None,
         instrumentation_start_ms: None,
         retention_boundary_ms: 0,
+        recording_gap_start_ms: Some(10),
+        recording_gap_end_ms: Some(20),
+        pending_observations: 3,
         complete: reasons.is_empty(),
         reasons,
         events: events
@@ -1555,22 +1577,15 @@ fn receipt_coverage_reasons_split_into_failures_and_gaps() {
         ))
     })
     .unwrap();
-    assert_eq!(
-        gaps,
-        [
-            "before_instrumentation",
-            "recording_gap",
-            "observation_pending",
-            "retention"
-        ]
-    );
+    assert_eq!(gaps.len(), 4);
+    assert!(gaps[0].starts_with("before_instrumentation: requested_since_ms=0"));
+    assert!(gaps[1].contains("recording_gap: start_ms=Some(10), end_ms=Some(20)"));
+    assert!(gaps[2].contains("observation_pending: pending_observations=3"));
+    assert!(gaps[3].contains("retention: requested_since_ms=0, retention_boundary_ms=0"));
     let (_, none) =
         live::collect_receipts(|_| Ok(page(vec![], vec![BeforeInstrumentation], None))).unwrap();
-    assert_eq!(
-        none,
-        ["before_instrumentation"],
-        "pre-instrumentation evidence retains its coverage reason"
-    );
+    assert_eq!(none.len(), 1);
+    assert!(none[0].starts_with("before_instrumentation:"));
 }
 
 #[trace("FR-034-AC-9")]

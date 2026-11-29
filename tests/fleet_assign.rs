@@ -411,7 +411,10 @@ fn confirmed_assignment_stores_the_list_carries_the_text_and_joins_by_order_id()
     let body = acts.join().unwrap();
 
     assert_eq!(report.result, AssignResult::Confirmed);
-    assert!(report.confirmed() && report.defects.is_empty());
+    assert!(
+        report.confirmed() && report.defects.is_empty(),
+        "{report:#?}"
+    );
     // AC-1: the relay holds the ordered list.
     let list = relay.assignment(&target.addr).unwrap().unwrap();
     assert_eq!(
