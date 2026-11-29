@@ -66,6 +66,98 @@ fn empty_main_prompt_with_background_shell_footer_is_waiting() {
 }
 
 #[test]
+#[trace("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-26")]
+fn captured_background_footers_remain_waiting_through_fleet_report() {
+    let captures = [
+        include_str!("../../../tests/fixtures/fleet-activity/background-captured-1.txt"),
+        include_str!("../../../tests/fixtures/fleet-activity/background-captured-2.txt"),
+        include_str!("../../../tests/fixtures/fleet-activity/background-captured-3.txt"),
+        include_str!("../../../tests/fixtures/fleet-activity/background-captured-4.txt"),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store::Store::open(&dir.path().join("pane.db")).unwrap();
+    for (index, capture) in captures.into_iter().enumerate() {
+        let lane = format!("host-a:team:lane-{index}");
+        for now in [9999, 10000] {
+            let mut input = idle();
+            let pane = store.observe(&lane, capture, "", now).unwrap();
+            assert!(pane.background_work, "capture {index}, poll {now}");
+            assert!(pane.prompt, "capture {index} retains the empty prompt");
+            input.pane = Observation::known(pane);
+            assert!(!input.idle_proven(), "capture {index}, poll {now}");
+            let report = report(input);
+            assert_eq!(report.rows[0].class, crate::fleet::ClassKind::Waiting);
+            assert_eq!(
+                report.rows[0].activity.as_ref().unwrap().verdict,
+                Verdict::Waiting
+            );
+            let json = serde_json::to_value(&report).unwrap();
+            assert_eq!(json["rows"][0]["activity"]["verdict"], "WAITING");
+            let table = crate::fleet::render_text(&report);
+            assert!(table.contains("WAITING"), "{table}");
+            assert!(!table.contains("IDLE"), "{table}");
+        }
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-26")]
+fn background_controls_scan_the_whole_unfenced_current_footer() {
+    for controls in [
+        "  ⏵⏵ auto mode on · 29 shells, 1 monitor · ↓ to manage",
+        "  ⏵⏵ auto mode on · 2 shells · ↓ to manage",
+        "  1 shell · ↓ to manage",
+        "  0 shells, 1 monitor · ↓ to manage",
+        "  1 monitor · ↓ to manage",
+        "  ⏵⏵ auto mode on · 5 background tasks · ↓ to manage",
+        "  ⏵⏵ auto mode on · 1 background task · ↓ to manage",
+        "  ⏵⏵ auto mode on · 5 background tasks, 1 monitor · ↓ to manage",
+        "  ⏵⏵ auto mode on · 1 background task, 2 monitors · ↓ to manage",
+        "  ⏵⏵ auto mode on · 0 background tasks, 1 monitor · ↓ to manage",
+        "  ◯ reviewer  waiting on 1 shell · Assigned work · since 5:21 AM",
+        "  ◯ code specialist  waiting on another agent · Assigned work",
+        "~~~text\nquoted output\n~~~~\n  ◯ reviewer  waiting on 1 shell",
+        "````text\nquoted output\n`````\n  ◯ reviewer  waiting on 1 shell",
+    ] {
+        let tail = format!(
+            "❯\n────────────────\n{controls}\n\n  ● main\n{}",
+            "  ⎿  Allowed by auto mode\n".repeat(10)
+        );
+        let mut input = idle();
+        input.pane = Observation::known(store::parse(&tail));
+        assert_eq!(
+            decide(input, &Policy::default(), 10000).verdict,
+            Verdict::Waiting,
+            "{controls}"
+        );
+    }
+    for tail in [
+        "4 shells · ↓ to manage\n❯\n  ● main",
+        "◯ reviewer  waiting on 1 shell\n❯\n  ● main",
+        "❯\n4 shells · ↓ to manage\n❯\n  ● main",
+        "❯\n4 shells · ↓ to manage\n❯ Explain the footer",
+        "❯\n```\n4 shells · ↓ to manage\n◯ reviewer  waiting on 1 shell\n```\nDone",
+        "~~~\n❯\n4 shells · ↓ to manage\n◯ reviewer  waiting on 1 shell\n~~~",
+        "~~~\n```\n❯\n4 shells · ↓ to manage\n```\n~~~",
+        "````\n```\n❯\n4 shells · ↓ to manage\n```\n````",
+        "❯\n~~~text\n```\n◯ reviewer  waiting on 1 shell\n```\n~~~",
+        "❯\n````text\n```\n◯ reviewer  waiting on 1 shell\n```\n````",
+        "❯\n~~~\n~~~not a closing fence\n4 shells · ↓ to manage\n~~~",
+        "❯\nThe footer used to show 4 shells · ↓ to manage",
+        "❯\nI saw ◯ reviewer  waiting on 1 shell",
+        "❯\n0 shells, 0 monitors · ↓ to manage",
+        "❯\n  ⏵⏵ auto mode on · 0 background tasks · ↓ to manage",
+        "❯\n  ⏵⏵ auto mode on · 0 background task · ↓ to manage",
+        "❯\n  ⏵⏵ auto mode on · 0 background tasks, 0 monitors · ↓ to manage",
+        "  ⏵⏵ auto mode on · 5 background tasks · ↓ to manage\n❯",
+        "❯\n```\n  ⏵⏵ auto mode on · 5 background tasks, 1 monitor · ↓ to manage\n```",
+        "❯\n◯ reviewer  waiting on ",
+    ] {
+        assert!(!store::parse(tail).background_work, "{tail}");
+    }
+}
+
+#[test]
 #[trace("FR-018-AC-20", "FR-034-AC-25", "FR-034-AC-28")]
 fn partial_worker_coverage_cannot_prove_idle_but_non_repo_is_readable() {
     let mut input = idle();
