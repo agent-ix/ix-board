@@ -465,6 +465,7 @@ fn observed_ms(status: &StatusInput) -> u64 {
 
 impl HostStability {
     /// Represents a failed, stale, incompatible or incomplete source explicitly.
+    #[implements("FR-051-AC-5")]
     pub fn unavailable(reason: &str) -> Self {
         Self {
             unknown_fields: 0,

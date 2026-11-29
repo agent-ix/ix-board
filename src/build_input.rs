@@ -5,6 +5,7 @@
 //!
 //! This is the consumer's selection of fields, not a second wire model. Unused
 //! lease, hold, policy and telemetry subtrees are opaque across producer releases.
+use ix_trace_rs::implements;
 use serde_json::Value;
 
 const STATUS: &[&str] = &[
@@ -142,6 +143,7 @@ fn select(value: &mut Value, fields: &[&str], extra: &[&str], path: &str, paths:
 
 /// Ignore additive producer fields and normalize numeric spellings before shared decoding.
 /// Malformed consumed values remain unchanged so the typed reader rejects them.
+#[implements("FR-051-AC-5", "FR-034-AC-25")]
 pub fn prepare_status(text: &str) -> Result<PreparedStatus, serde_json::Error> {
     let mut value: Value = serde_json::from_str(text)?;
     let mut ignored_fields = Vec::new();
