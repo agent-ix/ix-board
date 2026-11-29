@@ -726,9 +726,12 @@ fn collect_with(
                                 }),
                         ),
 
-                        last_report: comments.get(&lane).cloned().unwrap_or(Observation {
-                            value: None,
-                            unknown: None,
+                        last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
+                            if policy.linear_users.keys().any(|key| key.eq_ignore_ascii_case(&lane)) {
+                                Observation::unknown("configured Linear lookup did not return before the collection deadline")
+                            } else {
+                                Observation { value: None, unknown: None }
+                            }
                         }),
                         ..Input::default()
                     };
@@ -1606,6 +1609,37 @@ mod worker_regression {
             child_partial.defects.is_empty(),
             "{:?}",
             child_partial.defects
+        );
+        config
+            .activity
+            .linear_users
+            .insert("host-a:team:lane".into(), "author-one".into());
+        let inputs = collect_with(&reader, &config, &report(), &BTreeMap::new());
+        assert!(
+            inputs["host-a:team:lane"]
+                .last_report
+                .unknown
+                .as_ref()
+                .unwrap()
+                .contains("configured Linear lookup")
+        );
+        let mut pending_comment = report();
+        enrich(&mut pending_comment, &config, inputs);
+        assert!(
+            pending_comment.defects.is_empty(),
+            "{:?}",
+            pending_comment.defects
+        );
+        let activity = pending_comment.rows[0].activity.as_ref().unwrap();
+        assert!(
+            activity.diagnostics["Linear"]
+                .iter()
+                .any(|reason| reason.contains("configured Linear lookup"))
+        );
+        assert!(
+            !activity.diagnostics["Linear"]
+                .iter()
+                .any(|reason| reason == "unconfigured_optional_source")
         );
         // Exercise the protocol fixture's process count as well as its worker fields.
         let probe = reader
