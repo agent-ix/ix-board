@@ -10,7 +10,7 @@ use relay_core::Relay;
 use std::time::Duration;
 
 #[test]
-#[trace("FR-034-AC-17")]
+#[trace("FR-034-AC-17", "FR-034-AC-19")]
 fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
     let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {
         return;
@@ -25,10 +25,13 @@ fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
     let _: () = raw.hset(&key, "historical", fixture).unwrap();
     let _: () = raw.hset(&key, "corrupt", "{broken-json").unwrap();
     let before: std::collections::BTreeMap<String, String> = raw.hgetall(&key).unwrap();
+    // A wrong-type optional heartbeat must not discard registry or receipt reads.
+    let heartbeat_key = format!("{prefix}health:watcher:test-server");
+    let _: () = raw.lpush(&heartbeat_key, "wrong-type").unwrap();
     let mut relay = Relay::connect(&url, Duration::from_secs(2))
         .unwrap()
         .with_prefix(prefix);
-    let (snapshot, _) = read_relay_on(&mut relay, Duration::from_secs(2));
+    let (snapshot, receipts) = read_relay_on(&mut relay, Duration::from_secs(2));
     let snapshot = snapshot.unwrap();
     assert!(snapshot.registrations.is_empty());
     assert_eq!(snapshot.stale_registrations.len(), 1);
@@ -36,7 +39,19 @@ fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
     assert!(snapshot.stale_registrations[0].contains("place=false, pane=true, session=true"));
     assert_eq!(snapshot.registration_defects.len(), 1);
     assert!(snapshot.registration_defects[0].contains("corrupt: record did not decode"));
+    assert!(
+        snapshot
+            .metrics_health_error
+            .as_ref()
+            .unwrap()
+            .contains("watcher metrics health")
+    );
+    assert!(
+        receipts.0.is_ok(),
+        "optional metrics health must not skip receipts"
+    );
     let after: std::collections::BTreeMap<String, String> = raw.hgetall(&key).unwrap();
     assert_eq!(after, before);
     let _: () = raw.del(key).unwrap();
+    let _: () = raw.del(heartbeat_key).unwrap();
 }

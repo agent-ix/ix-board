@@ -923,7 +923,7 @@ fn collect_with(
                         panes.insert(agent.pane_id.clone());
                         if !discovered.insert(lane.clone()) {
                             input.pane = Observation::unknown(format!(
-                                "multiple live panes share lane identity {lane}: {}",
+                                "multiple live panes share lane identity {lane}: {}; close one duplicate pane or move it to a distinct tab",
                                 panes.iter().cloned().collect::<Vec<_>>().join(", ")
                             ));
                         }

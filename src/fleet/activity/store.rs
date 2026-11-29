@@ -165,7 +165,7 @@ fn duration(text: &str) -> Option<u64> {
     found.then_some(total)
 }
 
-#[implements("FR-034-AC-24", "FR-034-AC-31")]
+#[implements("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-31")]
 pub(super) fn parse(tail: &str) -> Pane {
     // Queued input is user content displayed below the live footer, not a prompt.
     let tail = if tail.trim_end().ends_with("⇧← edit last queued message") {
@@ -210,7 +210,22 @@ pub(super) fn parse(tail: &str) -> Pane {
             line.split_once("Working (")
                 .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
         });
-    let waiting = current_lower.starts_with("waiting on")
+    // Claude keeps its background job controls below an empty main prompt.
+    // Only recognize the harness footer's controls, not prose claiming work.
+    let background = !current_fenced
+        && current.is_some_and(|line| {
+            let line = line.to_lowercase();
+            let shell_count = line
+                .split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<u32>().ok());
+            (shell_count.is_some_and(|n| n > 0)
+                && (line.contains(" shells ·") || line.contains(" shell ·"))
+                && line.contains("to manage"))
+                || (line.starts_with("general-purpose waiting on ") && line.contains("shell"))
+        });
+    let waiting = background
+        || current_lower.starts_with("waiting on")
         || current_lower.starts_with("waiting for")
         || current_lower.starts_with("wait_agent");
     let execution_output = working_secs.is_some() || waiting;
@@ -220,6 +235,7 @@ pub(super) fn parse(tail: &str) -> Pane {
             || line.trim_start().starts_with("› ")
     });
     Pane {
+        background_work: background,
         execution_output,
         prompt: prompt && working_secs.is_none(),
         working_secs,

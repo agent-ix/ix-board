@@ -144,6 +144,25 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-31 | Every BLOCKED reason (usage_limit, dialog, permission, login, question and queued_question) with current owner builds/queues or workers yields WAITING; recent completions, branch commits or a latest active hook newer than the observed pane change yield WORKING. Changed execution/wait tails clear the block; a current Codex working footer also clears every blocked reason on first or unchanged polls, including above the queued-input editor; changed prompts, expired hooks and absent activity retain the block. STALE-ORDER retains its class under the same activity. | Test |
 | FR-034-AC-32 | An order with no recorded recipient activity at or beyond `[fleet] unread_order_age_secs` (default 1800 seconds) yields an `unread_order` report entry naming its identity, recipient, age and queued/delivered transport state. Before that age it adds no entry; an acted or terminal dead-lettered/removed order adds none. | Test |
 
+Background job footers are current work evidence even when the main prompt is empty
+and Herdr reports `done`: `general-purpose waiting on 1 shell ...` and positive
+`N shells · ↓ to manage` controls yield WAITING (AC-24/25/26). Missing background
+coverage cannot prove IDLE. Titles and historical prose alone do not prove work.
+
+For AC-22, an absent destination's expired order remains actionable until its
+operator acknowledges the exact original ID and recipient in `[fleet.acknowledged_gone_orders]`.
+After acknowledgment, it stops producing a destination_gone
+defect once its relay-recorded expiry is at least `[fleet].destination_gone_retention_secs`
+old (default 86400). Automatic escalation filing is not acknowledgment. Other IDs
+or destinations remain actionable. This is reporting retention, not deletion or proof that mail was read.
+
+For AC-19, a fresh watcher heartbeat reporting metrics publication failure supplies
+one host defect naming its transport/OS diagnostic and the macOS Local Network
+permission repair when applicable. Its dependent missing thresholds/busy-ratio
+series do not multiply that cause. Unrelated hosts and defects remain visible.
+An ambiguous lane names its live pane IDs and directs the operator to close one
+duplicate or place it in a distinct tab (AC-25/27).
+
 ## Dependencies
 
 - ix-relay PR #52 (d6e79fb: fleet-wide lane registry from leased per-host lists, `ix.fleet.config`): hook events with the kinds and fields above, `Delivered`/`Acted`/`AckExpired` receipts, the resolved `ix_fleet_lane_blocked{reason}` including `wait_loop`, per-lane compiler seconds, `ix_fleet_probe_ok`, and `ix_fleet_lane_state` without `unknown`. A divergence changes this requirement.

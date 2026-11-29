@@ -177,15 +177,18 @@ pub fn read_relay_on(
     relay: &mut Relay,
     timeout: Duration,
 ) -> (Result<RelaySnapshot, SourceError>, ReadReceipts) {
-    let snapshot = read_snapshot(relay, timeout);
+    let mut snapshot = read_snapshot(relay, timeout);
     let receipts = match &snapshot {
         Ok(s) => read_receipts(relay, &s.registrations),
         Err(error) => Err(error.clone()),
     };
+    if let Ok(snapshot) = &mut snapshot {
+        read_metrics_health(relay, snapshot);
+    }
     (snapshot, ReadReceipts(receipts))
 }
 
-#[implements("FR-034-AC-17")]
+#[implements("FR-034-AC-17", "FR-034-AC-19")]
 fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
     let fail = |what: &str, e: relay_core::Error| SourceError(format!("relay {what}: {e}"));
     let lists = relay.lane_lists().map_err(|e| fail("lane lists", e))?;
@@ -275,6 +278,37 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
         }
     }
     Ok(snapshot)
+}
+
+#[implements("FR-034-AC-19")]
+fn read_metrics_health(relay: &mut Relay, snapshot: &mut RelaySnapshot) {
+    match relay.heartbeats(&[]) {
+        Err(error) => {
+            snapshot.metrics_health_error = Some(format!("watcher metrics health: {error}"))
+        }
+        Ok(heartbeats) => {
+            if heartbeats.truncated.is_some() || heartbeats.unreadable > 0 {
+                snapshot.metrics_health_error = Some(
+                    "watcher metrics health: truncated or undecodable heartbeat coverage".into(),
+                );
+            }
+            for heartbeat in heartbeats.found {
+                if let relay_core::health::HeartbeatRead::Live(hb) = heartbeat.read
+                    && (0..=i64::try_from(hb.sweep_secs.saturating_mul(3).saturating_mul(1000))
+                        .unwrap_or(i64::MAX))
+                        .contains(&snapshot.now_ms.saturating_sub(hb.last_tick_ms))
+                    && let Some(relay_core::health::OtlpStatus::Failing {
+                        reason, diagnostic, ..
+                    }) = hb.otlp
+                {
+                    snapshot.metrics_failures.insert(heartbeat.machine.as_str().to_owned(), format!(
+                        "watcher metrics publication failed: {reason}; {}; dependent thresholds and host_busy_ratio are unavailable; on macOS, when the shell connects, enable relay-watcher in System Settings > Privacy & Security > Local Network",
+                        relay_core::text::sanitise_line(diagnostic.as_deref().unwrap_or("OS diagnostic unavailable"))
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// Only complete, successful host topology reads can prove a stored pane gone.
@@ -884,6 +918,7 @@ pub fn receipt_read_from(listed: &ExpiredOrders, lanes: &[String]) -> ReceiptRea
                 delivered: order.delivered_before_expiry,
             }),
             None => read.unresolved.push(UnresolvedOrder {
+                expired_at_ms: order.expired_at_ms,
                 order_id: order.original_id.clone(),
                 target: order.recipient.clone(),
             }),

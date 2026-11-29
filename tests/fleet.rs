@@ -1389,6 +1389,7 @@ fn an_expired_order_to_an_unregistered_recipient_is_a_defect_row() {
     assert_eq!(
         read.unresolved,
         vec![UnresolvedOrder {
+            expired_at_ms: 3,
             order_id: "d".to_owned(),
             target: "s:gone:9".to_owned()
         }]
@@ -1434,6 +1435,77 @@ fn unresolved_expired_orders_are_one_defect_per_target_listing_the_order_ids() {
     assert!(gone.reason.contains("o1") && gone.reason.contains("o2"));
     assert_eq!(gone.kind, DefectKind::DestinationGone);
     assert!(gone.reason.contains("2 AckExpired orders"));
+}
+
+#[test]
+#[trace("FR-034-AC-22")]
+fn departed_destination_expires_only_after_acknowledgment_and_reporting_window() {
+    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
+    let mut expired = state("old-order", "s:gone:9", false);
+    expired.expired_at_ms = NOW - 86_400_000;
+    for (acknowledged, age, expected) in [
+        (false, 86_400_000, 1),
+        (true, 86_399_999, 1),
+        (true, 86_400_000, 0),
+    ] {
+        expired.escalation = OrderEscalationState::Filed;
+        world.cfg.acknowledged_gone_orders.clear();
+        if acknowledged {
+            world
+                .cfg
+                .acknowledged_gone_orders
+                .insert(expired.original_id.clone(), expired.recipient.clone());
+        }
+        expired.expired_at_ms = NOW - age;
+        world.read_extra = live::receipt_read_from(&listed(vec![expired.clone()]), &[]);
+        assert_eq!(
+            on_count(&world.run(), DefectKind::DestinationGone),
+            expected
+        );
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-19")]
+fn watcher_publisher_failure_is_one_cause_instead_of_dependent_metric_defects() {
+    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
+    world.relay.metrics_failures.insert(
+        "h".into(),
+        "connect_failed: Permission denied; macOS Local Network permission for relay-watcher"
+            .into(),
+    );
+    world
+        .series
+        .hosts
+        .insert("h".into(), Ok(HostSeries::default()));
+    let report = world.run();
+    let failures: Vec<_> = report
+        .defects
+        .iter()
+        .filter(|d| d.source == "relay.metrics" || d.source.starts_with("prometheus"))
+        .collect();
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].reason.contains("Local Network permission"));
+    assert!(report.rows[0].thresholds_defaulted);
+    let mut with_probe = HostSeries::default();
+    with_probe.probes.push(ProbeReading {
+        source: "cpu".into(),
+        ok: false,
+        failure: Some("cpu read failed".into()),
+    });
+    world.series.hosts.insert("h".into(), Ok(with_probe));
+    assert!(world.run().defects.iter().any(|d| d.source == "probe:cpu"));
+    world
+        .series
+        .hosts
+        .insert("h".into(), Err(SourceError("HTTP 500".into())));
+    assert!(
+        world
+            .run()
+            .defects
+            .iter()
+            .any(|d| d.source == "prometheus" && d.reason == "HTTP 500")
+    );
 }
 
 #[trace("FR-034-AC-22")]
