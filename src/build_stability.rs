@@ -1184,7 +1184,7 @@ pub fn live(now_ms: u64) -> StabilityReport {
 }
 
 /// Renders rolling stability and queue evidence, including raw unknown code spellings.
-#[implements("FR-051-AC-1", "FR-051-AC-3")]
+#[implements("FR-051-AC-1", "FR-051-AC-3", "FR-051-AC-5")]
 pub fn render_text(report: &StabilityReport) -> String {
     let mut lines = Vec::new();
     for (host, row) in &report.hosts {
