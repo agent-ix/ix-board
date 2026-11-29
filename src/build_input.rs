@@ -102,6 +102,7 @@ pub struct PreparedStatus {
 }
 impl PreparedStatus {
     /// Count distinct ignored field shapes per record type, independent of row count.
+    #[implements("FR-034-AC-25")]
     pub fn ignored_counts(&self) -> BTreeMap<String, usize> {
         let mut records: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for path in &self.ignored_fields {
