@@ -1579,7 +1579,8 @@ fn waiting_work_does_not_get_idle_or_stuck_actions_from_parent_hook_silence() {
     );
     let tick = rig.tick(&status);
     assert!(
-        tick.actions
+        !tick
+            .actions
             .iter()
             .any(|action| action.kind == ActionKind::FixSource)
     );
@@ -1590,4 +1591,20 @@ fn waiting_work_does_not_get_idle_or_stuck_actions_from_parent_hook_silence() {
             | ActionKind::EscalateStuck
             | ActionKind::ActOnUndetermined
     )));
+}
+
+#[test]
+#[trace("FR-038-AC-9")]
+fn classified_states_do_not_emit_fix_source_but_failed_sources_do() {
+    let mut rig = Rig::new(300);
+    let defects = vec![
+        defect(DefectKind::StaleRegistration, None, None, T0),
+        defect(DefectKind::DestinationGone, None, None, T0),
+        defect(DefectKind::PartialHistory, None, None, T0),
+        defect(DefectKind::UnreadOrder, None, None, T0),
+        defect(DefectKind::UnreadableSource, None, None, T0),
+        defect(DefectKind::StaleHostRegistry, Some("host-a"), None, T0),
+    ];
+    let out = rig.tick(&report(T0, vec![], defects));
+    assert_eq!(of(&out, ActionKind::FixSource).len(), 2);
 }
