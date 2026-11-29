@@ -277,20 +277,24 @@ pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classificati
                     .max_tool_runtime
                     .is_some_and(|limit| age(now_ms, event.server_ms) <= limit)))
     });
-    if let Some(reason) = input.blocked_reason.as_deref().and_then(blocked_class)
-        && !(reason == "usage_limit" && active_hook)
-    {
-        return done(
-            Class::with(ClassKind::Blocked, reason),
-            vec![Evidence {
-                item: format!(
-                    "ix_fleet_lane_blocked{{reason={}}}",
-                    input.blocked_reason.as_deref().unwrap_or("")
-                ),
-                ts_ms: None,
-                source: "prometheus".to_owned(),
-            }],
-        );
+    if let Some(reason) = input.blocked_reason.as_deref().and_then(blocked_class) {
+        let mut evidence = vec![Evidence {
+            item: format!(
+                "ix_fleet_lane_blocked{{reason={}}}",
+                input.blocked_reason.as_deref().unwrap_or("")
+            ),
+            ts_ms: None,
+            source: "prometheus".to_owned(),
+        }];
+        // The gauge has no notice time. Reconciliation compares the active hook
+        // with durable pane-change evidence before clearing a usage-limit block.
+        if reason == "usage_limit"
+            && active_hook
+            && let Some(event) = latest
+        {
+            evidence.push(relay_event(kind_name(event.kind), event.server_ms));
+        }
+        return done(Class::with(ClassKind::Blocked, reason), evidence);
     }
     if let Some(delivered) = input.expired_order {
         let reason = if delivered {

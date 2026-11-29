@@ -351,11 +351,52 @@ fn usage_limit_is_cleared_only_by_a_current_active_hook() {
             vec![raw("h:w:1", kind, age)],
             &[("h:w:1", "usage_limit")],
         );
+        let preliminary = world.run();
         assert_eq!(
-            class_of(&world.run(), "h:w:1").0,
-            expected,
-            "{kind:?} at {age}"
+            class_of(&preliminary, "h:w:1").0,
+            if kind == HookKind::SessionEnd {
+                ClassKind::Dead
+            } else {
+                ClassKind::Blocked
+            }
         );
+        for (pane_age, result) in [
+            (age + 1, expected),
+            (
+                0,
+                if kind == HookKind::SessionEnd {
+                    ClassKind::Dead
+                } else {
+                    ClassKind::Blocked
+                },
+            ),
+        ] {
+            let mut report = preliminary.clone();
+            activity::enrich(
+                &mut report,
+                &FleetConfig::default(),
+                BTreeMap::from([(
+                    "h:w:1".into(),
+                    activity::Input {
+                        pane: activity::Observation {
+                            value: Some(activity::Pane {
+                                prompt: true,
+                                stale: Some(true),
+                                unchanged_secs: Some(pane_age),
+                                ..activity::Pane::default()
+                            }),
+                            unknown: None,
+                        },
+                        ..activity::Input::default()
+                    },
+                )]),
+            );
+            assert_eq!(
+                class_of(&report, "h:w:1").0,
+                result,
+                "{kind:?} at {age}, pane age {pane_age}"
+            );
+        }
     }
     for reason in [
         "dialog",

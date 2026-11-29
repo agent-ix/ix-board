@@ -627,6 +627,30 @@ fn usage_limit_clears_with_owned_work_or_changed_execution_only() {
     ));
     wait.pane.value.as_mut().unwrap().stale = Some(true);
     cases.push(("unchanged dependency text", wait, ClassKind::Blocked));
+    for (old_output, title) in [
+        ("Waiting on merge #123", "waiting on 4 shells"),
+        ("• Working (10s • esc to interrupt)", "Working (10s)"),
+    ] {
+        store
+            .observe("host-a:team:banner", old_output, title, 9998)
+            .unwrap();
+        let mut notice = idle();
+        notice.pane = Observation::known(
+            store
+                .observe(
+                    "host-a:team:banner",
+                    &format!("{old_output}\n{banner}"),
+                    title,
+                    9999,
+                )
+                .unwrap(),
+        );
+        cases.push((
+            "new banner after old wait/execution",
+            notice,
+            ClassKind::Blocked,
+        ));
+    }
     let mut prompt = idle();
     prompt.pane.value.as_mut().unwrap().stale = Some(false);
     cases.push(("changed prompt alone", prompt, ClassKind::Blocked));

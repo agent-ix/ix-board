@@ -137,12 +137,29 @@ fn duration(text: &str) -> Option<u64> {
     found.then_some(total)
 }
 
-#[implements("FR-034-AC-24")]
+#[implements("FR-034-AC-24", "FR-034-AC-31")]
 pub(super) fn parse(tail: &str) -> Pane {
     // Inspect the live footer, not historical claims quoted above it.
     let lines = tail.lines().rev().take(8).collect::<Vec<_>>();
     let footer = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");
     let lower = footer.to_lowercase();
+    // A banner arriving after old execution/wait text is not resumed output.
+    // This only rejects positive activity evidence; it does not classify a block.
+    let current = footer.lines().collect::<Vec<_>>();
+    let after_banner = current
+        .iter()
+        .rposition(|line| {
+            let line = line.trim().to_lowercase();
+            line == "approaching rate limits"
+                || ((line.starts_with("■ ") || line.starts_with("⎿ ")) && line.contains("limit"))
+        })
+        .map_or(0, |index| index + 1);
+    let live = current[after_banner..].join("\n");
+    let live_lower = live.to_lowercase();
+    let execution_output = live.contains("Working (")
+        || live_lower.contains("waiting on")
+        || live_lower.contains("waiting for")
+        || live_lower.contains("wait_agent");
     let working_secs = footer.lines().find_map(|line| {
         line.split_once("Working (")
             .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
@@ -156,6 +173,7 @@ pub(super) fn parse(tail: &str) -> Pane {
             || line.trim_start().starts_with("› ")
     });
     Pane {
+        execution_output,
         prompt: prompt && working_secs.is_none(),
         working_secs,
         build_claim: lower.contains("still running")
