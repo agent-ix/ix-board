@@ -22,10 +22,28 @@ impl Store {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let db = Connection::open(path).map_err(|e| e.to_string())?;
-        db.busy_timeout(std::time::Duration::from_secs(5))
+        db.busy_timeout(std::time::Duration::from_secs(1))
             .map_err(|e| e.to_string())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS pane_poll (lane TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, observed INTEGER NOT NULL, changed INTEGER NOT NULL, waiting INTEGER, stale INTEGER);") .map_err(|e| e.to_string())?;
         Ok(Self(db))
+    }
+
+    pub(super) fn observe_before(
+        &mut self,
+        lane: &str,
+        tail: &str,
+        title: &str,
+        now: u64,
+        deadline: std::time::Instant,
+    ) -> Result<Pane, String> {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("pane persistence deadline exhausted".into());
+        }
+        self.0
+            .busy_timeout(remaining.min(std::time::Duration::from_millis(500)))
+            .map_err(|e| e.to_string())?;
+        self.observe(lane, tail, title, now)
     }
 
     #[implements("FR-034-AC-24", "FR-034-AC-26")]
@@ -146,47 +164,6 @@ fn duration(text: &str) -> Option<u64> {
     found.then_some(total)
 }
 
-#[cfg(test)]
-mod lock_tests {
-    use super::*;
-    use ix_trace_rs::trace;
-
-    #[test]
-    #[trace("FR-034-AC-24", "FR-034-AC-26")]
-    fn simultaneous_host_observations_wait_for_writer_instead_of_failing_lock_upgrade() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("activity.sqlite3");
-        let _db = Store::open(&path).unwrap();
-        let ready = std::sync::Barrier::new(4);
-        std::thread::scope(|scope| {
-            let tasks = (0..4)
-                .map(|host| {
-                    let path = &path;
-                    let ready = &ready;
-                    scope.spawn(move || {
-                        let mut store = Store::open(path).unwrap();
-                        ready.wait();
-                        for now in 1..=10 {
-                            let pane = store
-                                .observe(&format!("host-{host}:team:lane"), "> ready", "", now)
-                                .unwrap();
-                            assert_eq!(pane.stale, (now > 1).then_some(true));
-                        }
-                    })
-                })
-                .collect::<Vec<_>>();
-            for task in tasks {
-                task.join().unwrap();
-            }
-        });
-        let count: i64 = _db
-            .0
-            .query_row("SELECT COUNT(*) FROM pane_poll", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(count, 4);
-    }
-}
-
 #[implements("FR-034-AC-24", "FR-034-AC-31")]
 pub(super) fn parse(tail: &str) -> Pane {
     // Queued input is user content displayed below the live footer, not a prompt.
@@ -255,5 +232,67 @@ pub(super) fn parse(tail: &str) -> Pane {
             None
         },
         ..Pane::default()
+    }
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-24", "FR-034-AC-26")]
+    fn simultaneous_host_observations_wait_for_writer_instead_of_failing_lock_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.sqlite3");
+        let db = Store::open(&path).unwrap();
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let tasks = (0..4)
+                .map(|host| {
+                    let path = &path;
+                    let ready = &ready;
+                    scope.spawn(move || {
+                        let mut store = Store::open(path).unwrap();
+                        ready.wait();
+                        for now in 1..=10 {
+                            let pane = store
+                                .observe(&format!("host-{host}:team:lane"), "> ready", "", now)
+                                .unwrap();
+                            assert_eq!(pane.stale, (now > 1).then_some(true));
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            for task in tasks {
+                task.join().unwrap();
+            }
+        });
+        let count: i64 =
+            db.0.query_row("SELECT COUNT(*) FROM pane_poll", [], |row| row.get(0))
+                .unwrap();
+        assert_eq!(count, 4);
+    }
+
+    #[test]
+    #[trace("FR-034-AC-24")]
+    fn expired_persistence_deadline_does_not_write_a_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(&dir.path().join("activity.sqlite3")).unwrap();
+        assert!(
+            db.observe_before(
+                "host-a:team:lane",
+                "> ready",
+                "",
+                1,
+                std::time::Instant::now()
+            )
+            .unwrap_err()
+            .contains("deadline")
+        );
+        let count: i64 =
+            db.0.query_row("SELECT COUNT(*) FROM pane_poll", [], |row| row.get(0))
+                .unwrap();
+        assert_eq!(count, 0);
     }
 }

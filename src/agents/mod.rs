@@ -12,6 +12,7 @@
 mod collect;
 mod harness;
 mod herdr;
+pub(crate) use herdr::parse_panes;
 mod lifecycle;
 mod probe;
 pub(crate) use probe::run as run_command;

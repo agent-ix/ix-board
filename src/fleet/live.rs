@@ -332,8 +332,13 @@ fn closed_registration_history_with(
                         .read(target, &["herdr", "agent", "list"], timeout)
                         .ok()?;
                     let agents = crate::agents::parse_agents(&text).ok()?;
-                    let panes = agents
+                    let pane_text = reader
+                        .read(target, &["herdr", "pane", "list"], timeout)
+                        .ok()?;
+                    let pane_inventory = crate::agents::parse_panes(&pane_text).ok()?;
+                    let panes = pane_inventory
                         .iter()
+                        .chain(agents.iter())
                         .map(|a| a.pane_id.as_str())
                         .collect::<std::collections::BTreeSet<_>>();
                     Some(
@@ -368,10 +373,17 @@ mod registration_history_tests {
     use super::*;
     use ix_trace_rs::trace;
 
-    struct Topology(Result<String, String>);
+    struct Topology {
+        agents: Result<String, String>,
+        panes: Result<String, String>,
+    }
     impl super::super::activity::live::Reader for Topology {
-        fn read(&self, _: Option<&str>, _: &[&str], _: Duration) -> Result<String, String> {
-            self.0.clone()
+        fn read(&self, _: Option<&str>, argv: &[&str], _: Duration) -> Result<String, String> {
+            if argv == ["herdr", "pane", "list"] {
+                self.panes.clone()
+            } else {
+                self.agents.clone()
+            }
         }
     }
 
@@ -384,7 +396,10 @@ mod registration_history_tests {
             closed_registration_history_with(
                 std::slice::from_ref(&reg),
                 Duration::from_secs(1),
-                &Topology(text),
+                &Topology {
+                    agents: text,
+                    panes: Ok(r#"{"result":{"panes":[]}}"#.into()),
+                },
                 &[],
                 Some(&local),
             )
@@ -395,6 +410,22 @@ mod registration_history_tests {
             Ok(r#"{"result":{"agents":[{"agent":"codex","agent_status":"idle","pane_id":"w2:p2","agent_session":{"value":"closed-session"}}]}}"#.into())] {
             assert!(classify(text).is_empty());
         }
+        let non_agent = Topology {
+            agents: Ok(r#"{"result":{"agents":[]}}"#.into()),
+            panes: Ok(
+                r#"{"result":{"panes":[{"agent_status":"unknown","pane_id":"w1:p1"}]}}"#.into(),
+            ),
+        };
+        assert!(
+            closed_registration_history_with(
+                std::slice::from_ref(&reg),
+                Duration::from_secs(1),
+                &non_agent,
+                &[],
+                Some(&local)
+            )
+            .is_empty()
+        );
     }
 }
 

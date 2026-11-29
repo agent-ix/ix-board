@@ -42,6 +42,7 @@ impl HerdrState {
 #[derive(Clone, Debug, Deserialize)]
 pub struct HerdrAgent {
     /// Harness kind reported by herdr, for example `claude` or `codex`.
+    #[serde(default)]
     pub agent: String,
     #[serde(default)]
     agent_session: Option<AgentSession>,
@@ -124,6 +125,18 @@ struct AgentList {
 }
 
 #[derive(Deserialize)]
+struct PaneList {
+    panes: Vec<HerdrAgent>,
+}
+
+/// Decodes the complete pane inventory, including panes without an agent.
+pub(crate) fn parse_panes(text: &str) -> Result<Vec<HerdrAgent>, AgentsError> {
+    Ok(decode::<Envelope<PaneList>>("herdr pane list", text)?
+        .result
+        .panes)
+}
+
+#[derive(Deserialize)]
 struct WorkspaceList {
     workspaces: Vec<HerdrWorkspace>,
 }
@@ -139,9 +152,15 @@ fn decode<'a, T: Deserialize<'a>>(what: &'static str, text: &'a str) -> Result<T
 
 /// Decodes `herdr agent list` output.
 pub fn parse_agents(text: &str) -> Result<Vec<HerdrAgent>, AgentsError> {
-    Ok(decode::<Envelope<AgentList>>("herdr agent list", text)?
+    let agents = decode::<Envelope<AgentList>>("herdr agent list", text)?
         .result
-        .agents)
+        .agents;
+    if agents.iter().any(|agent| agent.agent.is_empty()) {
+        return Err(AgentsError::ProbeFormat(
+            "herdr agent list entry missing harness kind".into(),
+        ));
+    }
+    Ok(agents)
 }
 
 /// Decodes `herdr workspace list` output.

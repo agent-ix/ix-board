@@ -655,45 +655,62 @@ fn collect_with(
                 // Every essential source starts before waiting for another one.
                 // In particular a busy transcript probe must not consume the
                 // whole budget before the first pane is attempted.
+                // Leave time for bounded persistence and optional branch reads.
+                let core_read = HostRead {
+                    reader,
+                    target: read.target,
+                    deadline: Instant::now()
+                        + read
+                            .deadline
+                            .saturating_duration_since(Instant::now())
+                            .mul_f64(0.6),
+                };
+                let next = std::sync::atomic::AtomicUsize::new(0);
                 let (status, probe, tails) = std::thread::scope(|scope| {
-                    let status = scope.spawn(|| read.read(&["ix-build", "status"]));
+                    let core_read = &core_read;
+                    let status = scope.spawn(|| core_read.read(&["ix-build", "status"]));
                     let probe = scope.spawn(|| {
                         reader.probe(
                             read.target,
                             &request,
-                            read.deadline.saturating_duration_since(Instant::now()),
+                            core_read.deadline.saturating_duration_since(Instant::now()),
                         )
                     });
-                    let tails = agents
-                        .iter()
-                        .take(256)
-                        .map(|agent| {
-                            let read = &read;
-                            (
-                                agent.pane_id.clone(),
-                                scope.spawn(move || {
-                                    read.read(&[
-                                        "herdr",
-                                        "agent",
-                                        "read",
-                                        &agent.pane_id,
-                                        "--lines",
-                                        "30",
-                                    ])
-                                    .and_then(|text| pane_text(&text))
-                                }),
-                            )
+                    let agents = &agents;
+                    let next = &next;
+                    // Four pane sessions plus status/probe remain below normal
+                    // SSH multiplexing limits. No per-pane thread explosion.
+                    let tasks = (0..4)
+                        .map(|_| {
+                            scope.spawn(move || {
+                                let mut tails = BTreeMap::new();
+                                loop {
+                                    let index =
+                                        next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                    let Some(agent) = agents.get(index).filter(|_| index < 256)
+                                    else {
+                                        break;
+                                    };
+                                    let tail = core_read
+                                        .read(&[
+                                            "herdr",
+                                            "agent",
+                                            "read",
+                                            &agent.pane_id,
+                                            "--lines",
+                                            "30",
+                                        ])
+                                        .and_then(|text| pane_text(&text));
+                                    tails.insert(agent.pane_id.clone(), tail);
+                                }
+                                tails
+                            })
                         })
                         .collect::<Vec<_>>();
-                    let tails = tails
+                    let tails = tasks
                         .into_iter()
-                        .map(|(pane, task)| {
-                            (
-                                pane,
-                                task.join()
-                                    .unwrap_or_else(|_| Err("pane reader panicked".into())),
-                            )
-                        })
+                        .filter_map(|task| task.join().ok())
+                        .flatten()
                         .collect::<BTreeMap<_, _>>();
                     (
                         status
@@ -785,11 +802,12 @@ fn collect_with(
                             tails.get(&agent.pane_id).cloned().unwrap_or_else(|| Err("pane not attempted".into()))
                                 .and_then(|tail| {
                                     state.as_mut().map_err(|e| e.clone()).and_then(|state| {
-                                        state.observe(
+                                        state.observe_before(
                                             &lane,
                                             &tail,
                                             &agent.terminal_title_stripped,
                                             now,
+                                            read.deadline,
                                         )
                                     })
                                 }),
