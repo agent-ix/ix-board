@@ -319,12 +319,7 @@ fn relay_blocked_reasons_map_to_blocked_classes_and_session_end_is_dead() {
         ("usage_limit", "usage_limit"),
     ];
     for (relay, class) in cases {
-        let report = World::one_host(
-            &["h:w:1"],
-            vec![raw("h:w:1", HookKind::Prompt, 5)],
-            &[("h:w:1", relay)],
-        )
-        .run();
+        let report = World::one_host(&["h:w:1"], vec![], &[("h:w:1", relay)]).run();
         assert_eq!(
             class_of(&report, "h:w:1"),
             (ClassKind::Blocked, Some(class.to_owned())),
@@ -333,6 +328,66 @@ fn relay_blocked_reasons_map_to_blocked_classes_and_session_end_is_dead() {
     }
     let dead = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::SessionEnd, 5)], &[]).run();
     assert_eq!(class_of(&dead, "h:w:1").0, ClassKind::Dead);
+}
+
+#[trace("FR-034-AC-31")]
+#[test]
+fn usage_limit_is_cleared_only_by_a_current_active_hook() {
+    for (kind, age, expected) in [
+        (HookKind::Prompt, 5, ClassKind::Working),
+        (HookKind::PreTool, 5, ClassKind::Working),
+        (HookKind::PostTool, 5, ClassKind::Working),
+        (HookKind::PreTool, TOOL, ClassKind::Working),
+        (HookKind::PreTool, TOOL + 1, ClassKind::Blocked),
+        (HookKind::Prompt, WINDOW, ClassKind::Working),
+        (HookKind::PostTool, WINDOW + 1, ClassKind::Blocked),
+        (HookKind::Idle, 5, ClassKind::Blocked),
+        (HookKind::Stop, 5, ClassKind::Blocked),
+        (HookKind::Blocked, 5, ClassKind::Blocked),
+        (HookKind::SessionEnd, 5, ClassKind::Dead),
+    ] {
+        let world = World::one_host(
+            &["h:w:1"],
+            vec![raw("h:w:1", kind, age)],
+            &[("h:w:1", "usage_limit")],
+        );
+        assert_eq!(
+            class_of(&world.run(), "h:w:1").0,
+            expected,
+            "{kind:?} at {age}"
+        );
+    }
+    for reason in [
+        "dialog",
+        "permission",
+        "login",
+        "question",
+        "queued_question",
+    ] {
+        let world = World::one_host(
+            &["h:w:1"],
+            vec![raw("h:w:1", HookKind::PreTool, 1)],
+            &[("h:w:1", reason)],
+        );
+        assert_eq!(
+            class_of(&world.run(), "h:w:1").0,
+            ClassKind::Blocked,
+            "{reason}"
+        );
+    }
+    let world = World::one_host(
+        &["h:w:1"],
+        vec![
+            raw("h:w:1", HookKind::PostTool, 5),
+            raw("h:w:1", HookKind::Idle, 1),
+        ],
+        &[("h:w:1", "usage_limit")],
+    );
+    assert_eq!(
+        class_of(&world.run(), "h:w:1").0,
+        ClassKind::Blocked,
+        "a later quiet event ends activity"
+    );
 }
 
 #[trace("FR-034-AC-7")]
