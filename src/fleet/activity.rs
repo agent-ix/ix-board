@@ -123,6 +123,9 @@ impl<T> Default for Observation<T> {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pane {
+    /// Live harness background-job controls, independent of the main prompt.
+    #[serde(default)]
+    pub background_work: bool,
     /// The live tail, after any limit banner, shows execution or a named wait.
     /// Titles cannot supply this positive evidence.
     #[serde(default)]
@@ -596,7 +599,8 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
     if unreported {
         phrases.push("branch ahead of main with no PR and no lane report".into());
     }
-    let waiting = builds.is_some_and(|builds| builds.queued > 0 || builds.running > 0)
+    let waiting = pane.is_some_and(|pane| pane.background_work)
+        || builds.is_some_and(|builds| builds.queued > 0 || builds.running > 0)
         || input.workers.value.as_ref().is_some_and(|workers| {
             workers.iter().any(|worker| {
                 worker.issues.is_empty()

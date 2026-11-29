@@ -138,6 +138,10 @@ mod tests {
 /// Everything read from the relay in one pass.
 #[derive(Clone, Debug, Default)]
 pub struct RelaySnapshot {
+    /// Fresh watcher-reported metrics publication failures, by host.
+    pub metrics_failures: BTreeMap<String, String>,
+    /// An unavailable optional watcher-health read does not discard registry evidence.
+    pub metrics_health_error: Option<String>,
     /// Relay server time, Unix milliseconds.
     pub now_ms: i64,
     /// Leased per-host lane lists.
@@ -220,6 +224,8 @@ pub struct ExpiredOrder {
 /// An `AckExpired` receipt whose recipient queue has no registered lane address.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnresolvedOrder {
+    /// Relay-recorded expiry time.
+    pub expired_at_ms: i64,
     /// The order's original message identity.
     pub order_id: String,
     /// The recipient queue identity the receipt names.
@@ -611,18 +617,7 @@ fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceE
             if let Err((kind, reason)) = usable_busy_ratio(series, ctx.cfg) {
                 ctx.defect(kind, "prometheus.host_busy", Some(host), None, reason);
             }
-            for probe in series.probes.iter().filter(|p| !p.ok) {
-                ctx.defect(
-                    DefectKind::UnreadableSource,
-                    &format!("probe:{}", probe.source),
-                    Some(host),
-                    None,
-                    probe
-                        .failure
-                        .as_deref()
-                        .unwrap_or("ix_fleet_probe_ok is 0 (watcher supplied no error detail)"),
-                );
-            }
+            probe_defects(ctx, host, series);
             let c = series.config;
             if c.working_window.is_none()
                 || c.max_tool_runtime.is_none()
@@ -640,9 +635,34 @@ fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceE
     }
 }
 
+#[implements("FR-034-AC-9", "FR-034-AC-19")]
+fn probe_defects(ctx: &mut Ctx<'_>, host: &str, series: &HostSeries) {
+    for probe in series.probes.iter().filter(|probe| !probe.ok) {
+        ctx.defect(
+            DefectKind::UnreadableSource,
+            &format!("probe:{}", probe.source),
+            Some(host),
+            None,
+            probe
+                .failure
+                .as_deref()
+                .unwrap_or("ix_fleet_probe_ok is 0 (watcher supplied no error detail)"),
+        );
+    }
+}
+
 /// Run-level defects for a source that is absent rather than failing.
 #[implements("FR-034-AC-17")]
 fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) {
+    if let Some(reason) = &relay.metrics_health_error {
+        ctx.defect(
+            DefectKind::UnreadableSource,
+            "relay.metrics_health",
+            None,
+            None,
+            reason.clone(),
+        );
+    }
     if relay.lane_registry_absent {
         ctx.defect(
             DefectKind::LaneRegistryAbsent,
@@ -849,7 +869,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     let mut hosts = lane_hosts.clone();
     hosts.extend(cfg.hosts.iter().map(|h| h.to_lowercase()));
-    let reads = match &sources.series {
+    let mut reads = match &sources.series {
         Some(series) => read_hosts(series, &hosts, cfg.host_timeout),
         None => {
             ctx.defect(
@@ -863,9 +883,32 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
         }
     };
     for (host, read) in &reads {
-        host_defects(&mut ctx, host, read);
+        if let Some(reason) = relay.metrics_failures.get(host) {
+            ctx.defect(
+                DefectKind::UnreadableSource,
+                "relay.metrics",
+                Some(host),
+                None,
+                reason.clone(),
+            );
+            match read {
+                Ok(series) => probe_defects(&mut ctx, host, series),
+                Err(_) => host_defects(&mut ctx, host, read),
+            }
+        } else {
+            host_defects(&mut ctx, host, read);
+        }
     }
+    // A known publisher failure explains its missing/stale dependent series.
+    // Keep defaults and row evidence while avoiding additional derivative defects.
+    let failed_reads: HostReads = reads
+        .iter()
+        .filter(|(host, _)| relay.metrics_failures.contains_key(*host))
+        .map(|(host, read)| (host.clone(), read.clone()))
+        .collect();
+    reads.retain(|host, _| !relay.metrics_failures.contains_key(host));
     absence_defects(&mut ctx, relay, &reads);
+    reads.extend(failed_reads);
     let read = match sources.receipts.expired_orders() {
         Ok(read) => read,
         Err(error) => {
@@ -944,6 +987,15 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     let mut unresolved: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for order in &read.unresolved {
+        if cfg
+            .acknowledged_gone_orders
+            .get(&order.order_id)
+            .is_some_and(|recipient| recipient.eq_ignore_ascii_case(&order.target))
+            && relay.now_ms.saturating_sub(order.expired_at_ms)
+                >= i64::try_from(cfg.destination_gone_retention.as_millis()).unwrap_or(i64::MAX)
+        {
+            continue;
+        }
         unresolved
             .entry(order.target.as_str())
             .or_default()

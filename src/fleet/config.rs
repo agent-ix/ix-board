@@ -21,7 +21,9 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, ten minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 600;
-const KNOWN: [&str; 27] = [
+const KNOWN: [&str; 29] = [
+    "acknowledged_gone_orders",
+    "destination_gone_retention_secs",
     "unread_order_age_secs",
     "command_output_limit_bytes",
     "activity",
@@ -78,6 +80,10 @@ pub const RELAY_DEFAULT_NO_EVENTS_AFTER: Duration = Duration::from_secs(30 * 60)
 /// ix-board-owned fleet settings and the configured lanes and hosts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FleetConfig {
+    /// Operator acknowledgments: original order identity to absent recipient address.
+    pub acknowledged_gone_orders: BTreeMap<String, String>,
+    /// Reporting window for explicitly acknowledged absent-destination orders.
+    pub destination_gone_retention: Duration,
     /// Age at which an order without recipient activity is reported.
     pub unread_order_age: Duration,
     /// Evidence verification thresholds and configured host access.
@@ -136,10 +142,12 @@ pub struct FleetConfig {
 }
 
 impl Default for FleetConfig {
-    #[implements("FR-034-AC-29", "FR-034-AC-32")]
+    #[implements("FR-034-AC-22", "FR-034-AC-29", "FR-034-AC-32")]
     fn default() -> Self {
         Self {
             unread_order_age: Duration::from_secs(30 * 60),
+            destination_gone_retention: Duration::from_secs(86_400),
+            acknowledged_gone_orders: BTreeMap::new(),
             activity: super::activity::Policy::default(),
             prometheus_url: None,
             lanes: Vec::new(),
@@ -206,7 +214,7 @@ impl FleetConfig {
     /// # Errors
     ///
     /// Refuses a relay-owned threshold, an unknown key and a malformed value.
-    #[implements("FR-034-AC-29", "FR-034-AC-32", "FR-041-AC-5")]
+    #[implements("FR-034-AC-22", "FR-034-AC-29", "FR-034-AC-32", "FR-041-AC-5")]
     pub fn from_toml(
         file: Option<&toml::Value>,
         env_prometheus: Option<String>,
@@ -242,6 +250,31 @@ impl FleetConfig {
             config.lanes = strings(table, "lanes")?;
             config.hosts = strings(table, "hosts")?;
             config.team_keys = strings(table, "team_keys")?;
+            if let Some(value) = table.get("acknowledged_gone_orders") {
+                let entries = value.as_table().ok_or_else(|| {
+                    FleetError::Config(
+                        "acknowledged_gone_orders must map order IDs to recipient addresses".into(),
+                    )
+                })?;
+                for (id, recipient) in entries {
+                    let recipient = recipient
+                        .as_str()
+                        .filter(|address| crate::relay_address::is_valid(address))
+                        .ok_or_else(|| {
+                            FleetError::Config(
+                                "acknowledged_gone_orders requires full recipient addresses".into(),
+                            )
+                        })?;
+                    if id.trim().is_empty() {
+                        return Err(FleetError::Config(
+                            "acknowledged_gone_orders requires nonempty order IDs".into(),
+                        ));
+                    }
+                    config
+                        .acknowledged_gone_orders
+                        .insert(id.clone(), recipient.to_owned());
+                }
+            }
             secs(table, "focus_window_secs", &mut config.focus_window)?;
             if let Some(value) = table.get("loop_stops") {
                 config.loop_stops = value
@@ -254,6 +287,11 @@ impl FleetConfig {
             }
             secs(table, "dead_after_secs", &mut config.dead_after)?;
             secs(table, "unread_order_age_secs", &mut config.unread_order_age)?;
+            secs(
+                table,
+                "destination_gone_retention_secs",
+                &mut config.destination_gone_retention,
+            )?;
             secs(table, "max_clock_skew_secs", &mut config.max_clock_skew)?;
             secs(table, "push_interval_secs", &mut config.push_interval)?;
             secs(table, "host_timeout_secs", &mut config.host_timeout)?;

@@ -29,6 +29,43 @@ fn idle() -> Input {
 }
 
 #[test]
+#[trace("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-26")]
+fn empty_main_prompt_with_background_shell_footer_is_waiting() {
+    for footer in [
+        "general-purpose waiting on 1 shell ...",
+        "4 shells · ↓ to manage",
+        "1 shell · ↓ to manage",
+    ] {
+        let mut input = idle();
+        input.pane = Observation::known(super::store::parse(&format!("❯\n{footer}")));
+        assert!(!input.idle_proven(), "{footer}");
+        assert_eq!(
+            decide(input, &Policy::default(), 10000).verdict,
+            Verdict::Waiting,
+            "{footer}"
+        );
+    }
+    let mut input = idle();
+    input.workers = Observation::unknown("background work unavailable");
+    assert_eq!(
+        decide(input, &Policy::default(), 10000).verdict,
+        Verdict::Unknown
+    );
+    for footer in [
+        "0 shells · ↓ to manage",
+        "I started 4 shells yesterday",
+        "All agents completed",
+        "general-purpose is no longer running a shell",
+        "```\n4 shells · ↓ to manage\n```\nDone",
+    ] {
+        assert!(
+            !super::store::parse(&format!("{footer}\n❯")).waiting,
+            "{footer}"
+        );
+    }
+}
+
+#[test]
 #[trace("FR-018-AC-20", "FR-034-AC-25", "FR-034-AC-28")]
 fn partial_worker_coverage_cannot_prove_idle_but_non_repo_is_readable() {
     let mut input = idle();
