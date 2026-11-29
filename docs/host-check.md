@@ -78,8 +78,8 @@ raw spellings.
 
 The committed sample records ix-build 0.2.0, commit
 `342a333abe9ecd11f6eba6f71ae32215e3936c9b`, captured on 2026-11-29 UTC.
-Host, owner and home-path values are anonymized. One request and event per
-code/state combination retain the observed field shapes. This checkout pins the
+Host, owner and home-path values are anonymized. The sample retains each
+code/state combination and every observed field/type shape. This checkout pins the
 shared wire reader to dev-tools v0.3.10. The regular fixture gate is:
 
 ```sh
