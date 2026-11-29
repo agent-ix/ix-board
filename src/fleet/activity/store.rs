@@ -210,20 +210,7 @@ pub(super) fn parse(tail: &str) -> Pane {
             line.split_once("Working (")
                 .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
         });
-    // Claude keeps its background job controls below an empty main prompt.
-    // Only recognize the harness footer's controls, not prose claiming work.
-    let background = !current_fenced
-        && current.is_some_and(|line| {
-            let line = line.to_lowercase();
-            let shell_count = line
-                .split_whitespace()
-                .next()
-                .and_then(|n| n.parse::<u32>().ok());
-            (shell_count.is_some_and(|n| n > 0)
-                && (line.contains(" shells ·") || line.contains(" shell ·"))
-                && line.contains("to manage"))
-                || (line.starts_with("general-purpose waiting on ") && line.contains("shell"))
-        });
+    let background = background_footer(tail);
     let waiting = background
         || current_lower.starts_with("waiting on")
         || current_lower.starts_with("waiting for")
@@ -237,7 +224,7 @@ pub(super) fn parse(tail: &str) -> Pane {
     Pane {
         background_work: background,
         execution_output,
-        prompt: prompt && working_secs.is_none(),
+        prompt: (prompt || background) && working_secs.is_none(),
         working_secs,
         build_claim: lower.contains("still running")
             || lower.contains("runs running")
@@ -249,6 +236,65 @@ pub(super) fn parse(tail: &str) -> Pane {
             None
         },
         ..Pane::default()
+    }
+}
+
+#[implements("FR-034-AC-24", "FR-034-AC-25")]
+fn background_footer(tail: &str) -> bool {
+    let mut fenced = false;
+    let mut below_prompt = false;
+    let mut background = false;
+    for line in tail.lines().map(str::trim) {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced {
+            continue;
+        }
+        if matches!(line, "❯" | "›" | ">")
+            || line.starts_with("❯ ")
+            || line.starts_with("› ")
+            || line.starts_with("> ")
+        {
+            // A later prompt ends the previous footer, including its controls.
+            below_prompt = matches!(line, "❯" | "›" | ">");
+            background = false;
+            continue;
+        }
+        if below_prompt {
+            background |= background_control(line);
+        }
+    }
+    background
+}
+
+#[implements("FR-034-AC-24", "FR-034-AC-25")]
+fn background_control(line: &str) -> bool {
+    if let Some(row) = line.strip_prefix("◯ ") {
+        return row
+            .split_once("  waiting on ")
+            .is_some_and(|(agent, work)| !agent.trim().is_empty() && !work.trim().is_empty());
+    }
+    if line.starts_with("general-purpose waiting on ") && line.contains("shell") {
+        return true;
+    }
+    let Some(controls) = line.strip_suffix(" · ↓ to manage") else {
+        return false;
+    };
+    let count = controls.rsplit(" · ").next().unwrap_or(controls);
+    let words = count.split_whitespace().collect::<Vec<_>>();
+    let positive = |number: &str| number.parse::<u32>().is_ok_and(|n| n > 0);
+    match words.as_slice() {
+        [number, "shell" | "shells" | "monitor" | "monitors"] => positive(number),
+        [
+            number,
+            "shell," | "shells,",
+            monitors,
+            "monitor" | "monitors",
+        ] => positive(number) || positive(monitors),
+        [number, "background", "tasks"] => positive(number),
+        _ => false,
     }
 }
 

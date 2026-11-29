@@ -1,0 +1,30 @@
+  for its report.
+
+✻ Waiting for 1 background agent to finish
+
+● Agent "Complete assigned work" is waiting on its own background work · 51m 14s
+
+● The gate is still waiting on its builds. I'm waiting for its report.
+
+✻ Cooked for 5s · done 5:25 AM
+
+● Agent "Complete assigned work" is waiting on its own background work · 57m 22s
+
+● Agent "Complete assigned work" is waiting on its own background work · 1h 2m 47s
+
+› Message from @host-a-team-lane: [ix-relay] from host-a:team:lane: lead-green done: #0000 merged; facade-contract-consumer workspace check red is fi… (ctrl+o to expand)
+
+● Lead-green has merged the fix for the facade-contract-consumer red (#0000). The gate already treats that crate as a known main red, so I'm not interrupting it. I'm waiting for
+  its report.
+
+✻ Worked for 1s · done 5:38 AM · 28 shells, 1 monitor still running
+
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on · 30 background tasks · ↓ to manage
+
+  ● main
+  ◯ general-purpose  waiting on 16 shells · Complete assigned work · since Saturday 2:03 PM
+  ◯ general-purpose  waiting on 12 shells · Complete assigned work · since 12:35 AM
+  ◯ general-purpose  Running locked build verification                                                                                             1h 10m 55s · ↓ 122.3k tokens
