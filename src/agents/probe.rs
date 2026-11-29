@@ -71,6 +71,7 @@ pub struct ProbeRequest {
 }
 
 impl Default for ProbeRequest {
+    #[implements("FR-018-AC-20")]
     fn default() -> Self {
         Self {
             sessions: Vec::new(),
@@ -81,6 +82,7 @@ impl Default for ProbeRequest {
 }
 impl ProbeRequest {
     /// Refuses oversized or malformed requests before filesystem discovery.
+    #[implements("FR-018-AC-20")]
     pub fn validate(&self) -> Result<(), AgentsError> {
         if !(1..=MAX_WORKER_RECORD_LIMIT_BYTES).contains(&self.worker_record_limit_bytes)
             || self.sessions.len() > 128

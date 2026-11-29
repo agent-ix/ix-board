@@ -24,6 +24,7 @@ pub trait Reader {
         Err("worker probe unavailable".into())
     }
     /// Resolve the Git worktree root; None is a confirmed non-repository directory.
+    #[implements("FR-034-AC-28")]
     fn worktree(
         &self,
         target: Option<&str>,
@@ -78,6 +79,7 @@ impl Reader for SystemReader {
         self.execute(target, argv, timeout)
             .map_err(|error| error.to_string())
     }
+    #[implements("FR-034-AC-28")]
     fn worktree(
         &self,
         target: Option<&str>,
@@ -110,6 +112,7 @@ impl Reader for SystemReader {
     }
 }
 impl SystemReader {
+    #[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28")]
     fn execute(
         &self,
         target: Option<&str>,
@@ -158,6 +161,7 @@ impl SystemReader {
     }
 }
 
+#[implements("FR-018-AC-20", "FR-034-AC-25")]
 fn worker_limit(reason: &str) -> bool {
     matches!(
         reason,

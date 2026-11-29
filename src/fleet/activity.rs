@@ -41,6 +41,7 @@ pub struct Policy {
     pub recipient: Option<String>,
 }
 impl Default for Policy {
+    #[implements("FR-034-AC-29")]
     fn default() -> Self {
         Self {
             worker_record_limit_bytes: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
@@ -57,6 +58,7 @@ impl Default for Policy {
     }
 }
 impl Policy {
+    #[implements("FR-034-AC-29")]
     pub(super) fn valid(&self) -> bool {
         (1..=crate::agents::MAX_WORKER_RECORD_LIMIT_BYTES).contains(&self.worker_record_limit_bytes)
             && self.working_without_progress_secs > 0
@@ -328,10 +330,12 @@ impl Input {
             })
     }
     /// Whether every required source is readable, including PR and merge lookups.
+    #[implements("FR-034-AC-25", "FR-034-AC-28")]
     pub fn complete(&self) -> bool {
         self.readable() && self.worker_partial.is_empty()
     }
     /// Whether sources were readable, even when worker collection was partial.
+    #[implements("FR-034-AC-25", "FR-034-AC-28")]
     pub(super) fn readable(&self) -> bool {
         self.pane.value.is_some()
             && self.builds.value.is_some()

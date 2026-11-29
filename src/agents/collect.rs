@@ -170,6 +170,7 @@ fn walk_limited(
     files.sort();
     files
 }
+#[implements("FR-018-AC-20")]
 fn first_record(path: &Path, budget: &mut Budget) -> Result<Value, &'static str> {
     retry_sample(|| {
         let before = stamp(path)?;
@@ -259,6 +260,7 @@ struct TailRegion {
 /// byte is charged once. When the whole file is covered without a turn start the
 /// region is the whole file. Fails when the tail scan budget is exhausted
 /// without finding one.
+#[implements("FR-018-AC-20")]
 fn read_tail_region(
     path: &Path,
     extent: u64,
@@ -349,6 +351,7 @@ fn read_tail_region(
 ///
 /// Memory stays at the scanned region: nothing is concatenated, and a record that
 /// spans chunks is joined in `pending`, which holds at most the configured record limit bytes.
+#[implements("FR-018-AC-20")]
 fn replay_region(
     mut region: TailRegion,
     adapter: &dyn Harness,
@@ -396,6 +399,7 @@ fn replay_region(
 ///
 /// The replay starts at the latest turn start and is seeded from the
 /// `session_meta` header so identity and ancestry survive.
+#[implements("FR-018-AC-20")]
 fn read_transcript_tail(
     path: &Path,
     adapter: &dyn Harness,
@@ -420,6 +424,7 @@ fn read_transcript_tail(
         result.map(Some)
     })
 }
+#[implements("FR-018-AC-20")]
 fn read_transcript(
     path: &Path,
     adapter: &dyn Harness,
@@ -697,6 +702,7 @@ fn observation(id: AgentId, life: &Lifecycle, adapter: &dyn Harness) -> WorkerOb
         issues: life.issues.clone(),
     }
 }
+#[implements("FR-018-AC-20")]
 fn collect_claude(
     parent: &Path,
     root: &str,
@@ -951,6 +957,7 @@ fn collect_codex(
         files.workers.push(worker);
     }
 }
+#[implements("FR-018-AC-20", "FR-034-AC-25")]
 fn reconcile(files: &mut SessionFiles, start: u64, source: EvidenceSource) {
     let parents: BTreeMap<_, _> = files
         .workers
