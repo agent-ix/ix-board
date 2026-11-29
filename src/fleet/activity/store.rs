@@ -142,6 +142,13 @@ fn duration(text: &str) -> Option<u64> {
 
 #[implements("FR-034-AC-24", "FR-034-AC-31")]
 pub(super) fn parse(tail: &str) -> Pane {
+    // Queued input is user content displayed below the live footer, not a prompt.
+    let tail = if tail.trim_end().ends_with("⇧← edit last queued message") {
+        tail.rsplit_once("\nQueued follow-up inputs")
+            .map_or(tail, |(current, _)| current)
+    } else {
+        tail
+    };
     // Inspect the live footer, not historical claims quoted above it.
     let lines = tail.lines().rev().take(8).collect::<Vec<_>>();
     let footer = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");

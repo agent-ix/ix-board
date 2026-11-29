@@ -969,3 +969,26 @@ fn only_required_failed_sources_create_activity_defects() {
         }
     }
 }
+
+#[test]
+#[trace("FR-034-AC-24", "FR-034-AC-31")]
+fn working_footer_outranks_blocks_even_with_queued_input_and_unchanged_tail() {
+    use crate::fleet::ClassKind;
+    let tail = include_str!("../../../tests/fixtures/blocked-current/codex-working-queued.txt");
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store::Store::open(&dir.path().join("pane.db")).unwrap();
+    for at in [9999, 10000] {
+        let pane = store.observe("host-a:team:lane", tail, "", at).unwrap();
+        assert_eq!(pane.working_secs, Some(32820));
+        assert!(!pane.prompt);
+        for reason in ["question", "dialog", "login", "usage_limit"] {
+            let mut input = idle();
+            input.pane = Observation::known(pane.clone());
+            let mut row = report(idle()).rows.remove(0);
+            row.class = ClassKind::Blocked;
+            row.reason = Some(reason.into());
+            reconcile(&mut row, &input, &Policy::default(), at);
+            assert_eq!(row.class, ClassKind::Working, "{reason} at {at}");
+        }
+    }
+}

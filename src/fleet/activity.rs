@@ -256,10 +256,7 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         });
     let waiting = input.pane.value.as_ref().is_some_and(|pane| pane.waiting);
     let changed_execution = input.pane.value.as_ref().is_some_and(|pane| {
-        pane.stale == Some(false)
-            && pane.execution_output
-            && pane.working_secs.is_some()
-            && !pane.prompt
+        pane.execution_output && pane.working_secs.is_some() && !pane.prompt && !pane.waiting
     });
     let changed_wait = input
         .pane
