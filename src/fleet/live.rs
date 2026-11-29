@@ -190,6 +190,13 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
     let fail = |what: &str, e: relay_core::Error| SourceError(format!("relay {what}: {e}"));
     let lists = relay.lane_lists().map_err(|e| fail("lane lists", e))?;
     let agents = relay.agents().map_err(|e| fail("registrations", e))?;
+    let closed = closed_registration_history(&agents.registrations, timeout);
+    if !closed.is_empty() {
+        eprintln!(
+            "relay.registrations: {} closed-pane registration(s) retained as informational history; watcher idle retention applies",
+            closed.len()
+        );
+    }
     let mut registrations = Vec::new();
     let mut registration_defects = Vec::new();
     let mut stale_registrations = Vec::new();
@@ -201,6 +208,7 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
                 last_seen_ms: reg.last_seen_ms,
                 has_pane: reg.herdr_pane.is_some(),
             }),
+            None if closed.contains(reg.name.as_str()) => {},
             None => stale_registrations.push(format!(
                 "stale_registration {}: no verified session/pane/place binding (place={}, pane={}, session={}); last_seen_ms={}, age_ms={}; verify the genuine session through SessionStart or let the watcher apply its documented pruning policy; labels alone cannot restore routing",
                 reg.name, reg.place.is_some(), reg.herdr_pane.is_some(), reg.session_id.is_some(),
@@ -267,6 +275,125 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
         }
     }
     Ok(snapshot)
+}
+
+/// Only complete, successful host topology reads can prove a stored pane gone.
+fn closed_registration_history(
+    registrations: &[relay_core::Registration],
+    timeout: Duration,
+) -> std::collections::BTreeSet<String> {
+    use super::activity::live::{Reader, SystemReader};
+    let reader = SystemReader {
+        command_output_limit_bytes: crate::agents::MAX_PROTOCOL_BYTES,
+    };
+    let profiles = reader
+        .read(None, &["herdr", "machine", "list", "--json"], timeout)
+        .ok()
+        .and_then(|text| crate::agents::parse_machines(&text).ok())
+        .unwrap_or_default();
+    let local = relay_core::machine_name().ok();
+    closed_registration_history_with(registrations, timeout, &reader, &profiles, local.as_ref())
+}
+
+fn closed_registration_history_with(
+    registrations: &[relay_core::Registration],
+    timeout: Duration,
+    reader: &dyn super::activity::live::Reader,
+    profiles: &[crate::agents::HerdrMachine],
+    local: Option<&relay_core::MachineName>,
+) -> std::collections::BTreeSet<String> {
+    let hosts = registrations
+        .iter()
+        .filter(|r| r.full_address().is_none())
+        .map(|r| r.machine.to_string())
+        .collect::<std::collections::BTreeSet<_>>();
+    std::thread::scope(|scope| {
+        let tasks = hosts
+            .iter()
+            .map(|host| {
+                let reader = &reader;
+                let profiles = &profiles;
+                let local = &local;
+                scope.spawn(move || {
+                    let target = if local.as_ref().is_some_and(|m| m.as_str() == host) {
+                        None
+                    } else {
+                        Some(
+                            profiles
+                                .iter()
+                                .find(|p| p.enabled && p.label.eq_ignore_ascii_case(host))?
+                                .target
+                                .as_str(),
+                        )
+                    };
+                    let text = reader
+                        .read(target, &["herdr", "agent", "list"], timeout)
+                        .ok()?;
+                    let agents = crate::agents::parse_agents(&text).ok()?;
+                    let panes = agents
+                        .iter()
+                        .map(|a| a.pane_id.as_str())
+                        .collect::<std::collections::BTreeSet<_>>();
+                    Some(
+                        registrations
+                            .iter()
+                            .filter(|r| {
+                                r.machine.as_str() == host
+                                    && r.full_address().is_none()
+                                    && r.herdr_pane
+                                        .as_ref()
+                                        .is_some_and(|p| !panes.contains(p.as_str()))
+                                    && !r.session_id.as_ref().is_some_and(|s| {
+                                        agents.iter().any(|a| a.session_id() == Some(s.as_str()))
+                                    })
+                            })
+                            .map(|r| r.name.to_string())
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        tasks
+            .into_iter()
+            .filter_map(|t| t.join().ok().flatten())
+            .flatten()
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod registration_history_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    struct Topology(Result<String, String>);
+    impl super::super::activity::live::Reader for Topology {
+        fn read(&self, _: Option<&str>, _: &[&str], _: Duration) -> Result<String, String> {
+            self.0.clone()
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-17")]
+    fn only_complete_absence_of_pane_and_session_classifies_history() {
+        let reg: relay_core::Registration = serde_json::from_str(r#"{"name":"historical","machine":"host-a","kind":"codex","session_id":"closed-session","herdr_pane":"w1:p1","place":null,"last_seen_ms":1}"#).unwrap();
+        let local = "host-a".parse().unwrap();
+        let classify = |text| {
+            closed_registration_history_with(
+                std::slice::from_ref(&reg),
+                Duration::from_secs(1),
+                &Topology(text),
+                &[],
+                Some(&local),
+            )
+        };
+        assert!(classify(Ok(r#"{"result":{"agents":[]}}"#.into())).contains("historical"));
+        for text in [Err("unavailable".into()), Ok("{broken".into()),
+            Ok(r#"{"result":{"agents":[{"agent":"codex","agent_status":"idle","pane_id":"w1:p1"}]}}"#.into()),
+            Ok(r#"{"result":{"agents":[{"agent":"codex","agent_status":"idle","pane_id":"w2:p2","agent_session":{"value":"closed-session"}}]}}"#.into())] {
+            assert!(classify(text).is_empty());
+        }
+    }
 }
 
 /// Runs one PromQL instant query and returns the response body.

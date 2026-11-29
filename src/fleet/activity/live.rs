@@ -13,7 +13,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 /// Bounded command seam, shared by live host reads and deterministic fixtures.
-pub trait Reader {
+pub trait Reader: Sync {
     /// Collect the shared transcript/worker protocol; unsupported readers remain explicit.
     fn probe(
         &self,
@@ -196,7 +196,9 @@ struct AttributedRequest {
 /// Parses one owner's build evidence from a producer status document.
 #[implements("FR-034-AC-25")]
 pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
-    let prepared = crate::build_input::prepare_status(text).map_err(|e| e.to_string())?;
+    let prepared = crate::build_input::prepare_status(text).map_err(|e| {
+        format!("ix-build status JSON (extra remote-shell output is not accepted): {e}")
+    })?;
     let diagnostics = prepared.ignored_counts();
     let value = prepared.value;
     let rows = value
@@ -279,11 +281,26 @@ impl HostRead<'_> {
         if remaining.is_zero() {
             return Ok(None);
         }
-        self.reader.read(self.target, argv, remaining).map(Some)
+        self.reader
+            .read(self.target, argv, remaining)
+            .map(Some)
+            .map_err(|error| {
+                format!(
+                    "host {}: {} failed with {:.3}s remaining: {error}",
+                    self.target.unwrap_or("local"),
+                    argv.join(" "),
+                    remaining.as_secs_f64()
+                )
+            })
     }
     fn read(&self, argv: &[&str]) -> Result<String, String> {
-        self.attempt(argv)?
-            .ok_or_else(|| "host evidence timeout before attempt".into())
+        self.attempt(argv)?.ok_or_else(|| {
+            format!(
+                "host {}: 0s remaining before {}",
+                self.target.unwrap_or("local"),
+                argv.join(" ")
+            )
+        })
     }
 }
 
@@ -469,9 +486,11 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
             inputs.insert(
                 row.lane.to_lowercase(),
                 Input {
-                    host_probe: Observation::unknown(
-                        "host evidence source timed out; lane liveness unknown",
-                    ),
+                    host_probe: Observation::unknown(format!(
+                        "host {} evidence exceeded {}s; lane liveness unknown",
+                        row.host,
+                        config.host_timeout.as_secs_f64()
+                    )),
                     ..Input::default()
                 },
             );
@@ -593,9 +612,9 @@ fn collect_with(
                 .map_err(|e| e.to_string())?;
             Ok::<_, String>((agents, tabs, workspaces))
         })();
-        let status = read.read(&["ix-build", "status"]);
         match topology {
             Err(error) => {
+                let status = read.read(&["ix-build", "status"]);
                 for lane in lanes {
                     let input = Input {
                         host_probe: host_probe.clone(),
@@ -631,11 +650,60 @@ fn collect_with(
                         .collect(),
                     cwds: Vec::new(),
                 };
-                let probe = reader.probe(
-                    read.target,
-                    &request,
-                    read.deadline.saturating_duration_since(Instant::now()),
-                );
+                // Every essential source starts before waiting for another one.
+                // In particular a busy transcript probe must not consume the
+                // whole budget before the first pane is attempted.
+                let (status, probe, tails) = std::thread::scope(|scope| {
+                    let status = scope.spawn(|| read.read(&["ix-build", "status"]));
+                    let probe = scope.spawn(|| {
+                        reader.probe(
+                            read.target,
+                            &request,
+                            read.deadline.saturating_duration_since(Instant::now()),
+                        )
+                    });
+                    let tails = agents
+                        .iter()
+                        .take(256)
+                        .map(|agent| {
+                            let read = &read;
+                            (
+                                agent.pane_id.clone(),
+                                scope.spawn(move || {
+                                    read.read(&[
+                                        "herdr",
+                                        "agent",
+                                        "read",
+                                        &agent.pane_id,
+                                        "--lines",
+                                        "30",
+                                    ])
+                                    .and_then(|text| pane_text(&text))
+                                }),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let tails = tails
+                        .into_iter()
+                        .map(|(pane, task)| {
+                            (
+                                pane,
+                                task.join()
+                                    .unwrap_or_else(|_| Err("pane reader panicked".into())),
+                            )
+                        })
+                        .collect::<BTreeMap<_, _>>();
+                    (
+                        status
+                            .join()
+                            .unwrap_or_else(|_| Err("build reader panicked".into())),
+                        probe
+                            .join()
+                            .unwrap_or_else(|_| Err("worker reader panicked".into())),
+                        tails,
+                    )
+                });
+                let mut lane_panes = BTreeMap::<String, BTreeSet<String>>::new();
                 let mut discovered = BTreeSet::new();
                 for agent in agents.iter().take(256) {
                     let Some(tab) = tabs.iter().find(|tab| {
@@ -712,8 +780,7 @@ fn collect_with(
                                 .and_then(|text| builds(text, &lane, policy, now)),
                         ),
                         pane: result(
-                            read.read(&["herdr", "agent", "read", &agent.pane_id, "--lines", "30"])
-                                .and_then(|text| pane_text(&text))
+                            tails.get(&agent.pane_id).cloned().unwrap_or_else(|| Err("pane not attempted".into()))
                                 .and_then(|tail| {
                                     state.as_mut().map_err(|e| e.clone()).and_then(|state| {
                                         state.observe(
@@ -746,9 +813,13 @@ fn collect_with(
                         }
                         Err(error) => input.branch = Observation::unknown(error),
                     }
+                    let panes = lane_panes.entry(lane.clone()).or_default();
+                    panes.insert(agent.pane_id.clone());
                     if !discovered.insert(lane.clone()) {
-                        input.pane =
-                            Observation::unknown("multiple live panes share lane identity");
+                        input.pane = Observation::unknown(format!(
+                            "multiple live panes share lane identity {lane}: {}",
+                            panes.iter().cloned().collect::<Vec<_>>().join(", ")
+                        ));
                     }
                     inputs.insert(lane, input);
                 }
@@ -777,7 +848,8 @@ fn pane_text(text: &str) -> Result<String, String> {
     if !text.trim_start().starts_with('{') {
         return Ok(text.to_owned());
     }
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|e| format!("Herdr pane JSON (extra remote-shell output is not accepted): {e}"))?;
     value
         .pointer("/result/text")
         .or_else(|| value.pointer("/result/content"))
@@ -947,6 +1019,95 @@ mod host_tests {
     use std::sync::Mutex;
 
     struct Fixture(Mutex<Vec<String>>);
+
+    struct ConcurrentFixture {
+        inner: Fixture,
+        pane_started: (Mutex<bool>, std::sync::Condvar),
+    }
+    impl Reader for ConcurrentFixture {
+        fn read(
+            &self,
+            target: Option<&str>,
+            argv: &[&str],
+            timeout: Duration,
+        ) -> Result<String, String> {
+            if matches!(argv, ["herdr", "agent", "read", ..]) {
+                *self.pane_started.0.lock().unwrap() = true;
+                self.pane_started.1.notify_all();
+            }
+            self.inner.read(target, argv, timeout)
+        }
+        fn probe(
+            &self,
+            target: Option<&str>,
+            request: &crate::agents::ProbeRequest,
+            timeout: Duration,
+        ) -> Result<crate::agents::Probe, String> {
+            let (ready, timed) = self
+                .pane_started
+                .1
+                .wait_timeout_while(self.pane_started.0.lock().unwrap(), timeout, |ready| {
+                    !*ready
+                })
+                .unwrap();
+            if timed.timed_out() && !*ready {
+                return Err("pane did not start before worker wait".into());
+            }
+            self.inner.probe(target, request, timeout)
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-25", "FR-034-AC-27")]
+    fn pane_reads_start_while_worker_probe_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = FleetConfig {
+            hosts: vec!["host-a".into()],
+            host_timeout: Duration::from_secs(2),
+            ledger_path: Some(dir.path().join("ledger.sqlite3")),
+            activity: Policy {
+                hosts: BTreeMap::from([("host-a".into(), "ssh-a".into())]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let report = FleetReport {
+            schema_version: 2,
+            complete: true,
+            run_ms: 100000,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        let reader = ConcurrentFixture {
+            inner: Fixture(Mutex::new(Vec::new())),
+            pane_started: (Mutex::new(false), std::sync::Condvar::new()),
+        };
+        let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
+        assert_eq!(inputs.len(), 4);
+        for input in inputs.values() {
+            assert!(input.pane.value.as_ref().unwrap().prompt);
+            assert!(input.workers.unknown.is_none(), "{:?}", input.workers);
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-25")]
+    fn extra_remote_output_is_named_without_echoing_payload() {
+        let error = pane_text("{\"result\":{\"text\":\"ready\"}}\nshell-noise").unwrap_err();
+        assert!(error.contains("Herdr pane JSON") && error.contains("extra remote-shell output"));
+        assert!(!error.contains("shell-noise"));
+        let error = builds(
+            "{\"requests\":[]}\nshell-noise",
+            "host-a:team:lane",
+            &Policy::default(),
+            0,
+        )
+        .unwrap_err();
+        assert!(error.contains("ix-build status JSON") && !error.contains("shell-noise"));
+    }
 
     struct StatusFile {
         path: std::path::PathBuf,

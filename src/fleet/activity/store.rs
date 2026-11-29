@@ -21,7 +21,7 @@ impl Store {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let db = Connection::open(path).map_err(|e| e.to_string())?;
-        db.busy_timeout(std::time::Duration::from_secs(1))
+        db.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| e.to_string())?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS pane_poll (lane TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, observed INTEGER NOT NULL, changed INTEGER NOT NULL, waiting INTEGER, stale INTEGER);") .map_err(|e| e.to_string())?;
         Ok(Self(db))
@@ -51,7 +51,12 @@ impl Store {
             .join("\n");
         let fingerprint = format!("{:x}", Sha256::digest(normalized.as_bytes()));
         let now = i64::try_from(now).map_err(|e| e.to_string())?;
-        let tx = self.0.transaction().map_err(|e| e.to_string())?;
+        // Acquire the writer reservation before SELECT. Deferred transactions on
+        // concurrent host readers cannot wait when upgrading their read locks.
+        let tx = self
+            .0
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
         let previous: Option<Previous> = tx
             .query_row(
                 "SELECT fingerprint,observed,changed,waiting,stale FROM pane_poll WHERE lane=?1",
@@ -138,6 +143,47 @@ fn duration(text: &str) -> Option<u64> {
         }
     }
     found.then_some(total)
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-24", "FR-034-AC-26")]
+    fn simultaneous_host_observations_wait_for_writer_instead_of_failing_lock_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("activity.sqlite3");
+        let _db = Store::open(&path).unwrap();
+        let ready = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            let tasks = (0..4)
+                .map(|host| {
+                    let path = &path;
+                    let ready = &ready;
+                    scope.spawn(move || {
+                        let mut store = Store::open(path).unwrap();
+                        ready.wait();
+                        for now in 1..=10 {
+                            let pane = store
+                                .observe(&format!("host-{host}:team:lane"), "> ready", "", now)
+                                .unwrap();
+                            assert_eq!(pane.stale, (now > 1).then_some(true));
+                        }
+                    })
+                })
+                .collect::<Vec<_>>();
+            for task in tasks {
+                task.join().unwrap();
+            }
+        });
+        let count: i64 = _db
+            .0
+            .query_row("SELECT COUNT(*) FROM pane_poll", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 4);
+    }
 }
 
 #[implements("FR-034-AC-24", "FR-034-AC-31")]
