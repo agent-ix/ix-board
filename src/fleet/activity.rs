@@ -137,6 +137,9 @@ pub struct Pane {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builds {
+    /// Unknown producer codes counted by original spelling for this owner.
+    #[serde(default)]
+    pub unknown_code: BTreeMap<String, u64>,
     /// Currently running requests.
     pub running: u32,
     /// Queued or admitted requests.
@@ -259,8 +262,8 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         || "owner_builds=unreadable".into(),
         |builds| {
             format!(
-                "owner_builds running={} queued={} admission_reasons={:?}",
-                builds.running, builds.queued, builds.admission_reasons
+                "owner_builds running={} queued={} admission_reasons={:?} unknown_code={:?}",
+                builds.running, builds.queued, builds.admission_reasons, builds.unknown_code
             )
         },
     );
@@ -399,6 +402,9 @@ pub fn decide(input: Input, policy: &Policy, now: u64) -> Activity {
         }
     }
     if let Some(b) = builds {
+        if !b.unknown_code.is_empty() {
+            phrases.push(format!("ix-build unknown_code={:?}", b.unknown_code));
+        }
         phrases.push(format!(
             "owned requests: {} running, {} queued; finished: {} in {}s, {} in {}s",
             b.running,
