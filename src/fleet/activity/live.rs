@@ -67,7 +67,7 @@ impl Reader for SystemReader {
         };
         host.with_timeout(timeout)
             .probe(request)
-            .map_err(|error| source_error(target, error))
+            .map_err(|error| format!("worker_probe: {}", source_error(target, error)))
     }
     #[implements("FR-034-AC-25", "FR-034-AC-27")]
     fn read(
@@ -76,8 +76,17 @@ impl Reader for SystemReader {
         argv: &[&str],
         timeout: Duration,
     ) -> Result<String, String> {
-        self.execute(target, argv, timeout)
-            .map_err(|error| source_error(target, error))
+        self.execute(target, argv, timeout).map_err(|error| {
+            let command = match argv {
+                ["herdr", "agent", "read", ..] => "herdr agent read",
+                ["herdr", "agent", "list"] => "herdr agent list",
+                ["herdr", "tab", "list"] => "herdr tab list",
+                ["herdr", "workspace", "list"] => "herdr workspace list",
+                ["ix-build", "status"] => "ix-build status",
+                _ => argv.first().copied().unwrap_or("empty"),
+            };
+            format!("command={command}: {}", source_error(target, error))
+        })
     }
     #[implements("FR-034-AC-28")]
     fn worktree(
@@ -874,7 +883,7 @@ fn collect_with(
                                             }),
                                         }
                                     })
-                                    .ok_or_else(|| "lane session workers unavailable".to_owned())
+                                    .ok_or_else(|| format!("lane session workers unavailable: session={:?}; requested_sessions={}; returned_sessions={}", agent.session_id(), request.sessions.len(), probe.sessions.len()))
                             })
                             .unwrap_or_else(Observation::unknown),
                         worker_partial: probe
@@ -1045,21 +1054,35 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
         }
         let failures = activity.required_failures();
         if !failures.is_empty() {
-            problems.push(format!(
-                "{}: {}",
-                row.lane,
-                failures
-                    .iter()
-                    .map(|(source, reason)| format!("{source}: {reason}"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
+            problems.push((
+                row.host.clone(),
+                row.lane.clone(),
+                format!(
+                    "{}: {}",
+                    row.lane,
+                    failures
+                        .iter()
+                        .map(|(source, reason)| format!("{source}: {reason}"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
             ));
         }
         row.activity = Some(activity);
     }
-    for problem in problems {
-        report.add_unreadable_source("fleet.activity", problem);
+    for (host, lane, problem) in problems {
+        report.defects.push(super::super::Defect {
+            kind: super::super::DefectKind::UnreadableSource,
+            source: "fleet.activity".into(),
+            host: Some(host),
+            lane: Some(lane),
+            reason: problem,
+            observed_ms: report.run_ms,
+            first_seen_ms: None,
+        });
+        report.complete = false;
     }
+    report.defects.sort();
     report.rows.sort_by(|a, b| a.lane.cmp(&b.lane));
     // The evidence verdict is authoritative for the status capacity summary.
     let mut hosts = BTreeMap::<String, super::super::HostSummary>::new();

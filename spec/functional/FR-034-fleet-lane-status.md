@@ -223,3 +223,16 @@ before its parent's hard timeout. Partial worker coverage SHALL never prove IDLE
 All completed pane observations SHALL persist before optional branch lookups can
 consume the remaining host deadline. Remote probe commands and the wire format
 remain unchanged by the local soft-budget option.
+
+For AC-25/27, activity defects carry their host and full lane address in structured
+fields as well as a source-specific cause. Missing session-worker evidence names
+the requested session and requested/returned session counts. Terminal Completed
+or Stopped workers' historical issues do not block IDLE when the remaining
+sources and descendant collection are complete; unknown workers still do.
+
+For AC-20/29, each lane's evidence and each text host summary name
+`ix_fleet_lane_blocked_ratio`, the conditional blocked-lane count, and whether
+always-published watcher telemetry is recent, stale/undated, or unavailable.
+An empty conditional series establishes zero blocked lanes only with recent
+watcher telemetry. An uninitialized unread-order index remains incomplete and
+its diagnostic explains that confirming coverage alone cannot create the index.

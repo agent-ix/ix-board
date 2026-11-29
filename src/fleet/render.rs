@@ -40,7 +40,7 @@ fn defect_text(defect: &Defect) -> String {
 }
 
 /// Renders the report as text: one line per lane, one per defect, then `complete`.
-#[implements("FR-034-AC-29")]
+#[implements("FR-034-AC-20", "FR-034-AC-29")]
 pub fn render_text(report: &FleetReport) -> String {
     let mut out = String::new();
     for row in &report.rows {
@@ -84,10 +84,20 @@ pub fn render_text(report: &FleetReport) -> String {
         );
     }
     for host in &report.hosts {
+        let blocked = report
+            .rows
+            .iter()
+            .find(|row| row.host == host.host)
+            .and_then(|row| {
+                row.evidence
+                    .iter()
+                    .find(|item| item.source == "prometheus.blocked")
+            })
+            .map_or("", |item| item.item.as_str());
         let _ = writeln!(
             out,
-            "host {}: lanes={} working={} not_working={}",
-            host.host, host.lanes, host.working, host.not_working
+            "host {}: lanes={} working={} not_working={} {}",
+            host.host, host.lanes, host.working, host.not_working, blocked
         );
     }
     for defect in &report.defects {

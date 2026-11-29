@@ -302,7 +302,16 @@ pub(super) fn complete_pending_classified(
 ) -> Result<usize, CompletionFailure> {
     let registry = bus.registry()?;
     let now_ms = registry.now_ms;
-    let expired_orders = bus.expired_orders()?;
+    let accepted_before = config.acknowledged_receipt_history_before_ms.unwrap_or(0);
+    if accepted_before > now_ms {
+        return Err("acknowledged receipt history boundary is in the future"
+            .to_owned()
+            .into());
+    }
+    let mut expired_orders = bus.expired_orders()?;
+    expired_orders
+        .orders
+        .retain(|order| order.enqueued_at_ms >= accepted_before);
     let order_snapshot = read_order_snapshot(bus, now_ms);
     let path = resolve_path(config).map_err(|e| e.to_string())?;
     if !path.exists() {
@@ -312,7 +321,8 @@ pub(super) fn complete_pending_classified(
     ledger
         .record_order_snapshot(now_ms, &order_snapshot)
         .map_err(|e| e.to_string())?;
-    let open = open_rows(&ledger, now_ms).map_err(|e| e.to_string())?;
+    let mut open = open_rows(&ledger, now_ms).map_err(|e| e.to_string())?;
+    open.retain(|row| row.sent_at >= accepted_before);
     let oldest_unsent_action = oldest_unsent_action(&ledger).map_err(|e| e.to_string())?;
     let oldest_order_followup = oldest_order_followup(&ledger).map_err(|e| e.to_string())?;
     drop(ledger);
@@ -339,7 +349,9 @@ pub(super) fn complete_pending_classified(
         .min()
         .unwrap_or(now_ms);
     // Relay receipt retention is seven days; old unresolved rows become incomplete evidence.
-    let receipt_floor = now_ms.saturating_sub(7 * 24 * 60 * 60 * 1_000);
+    let receipt_floor = now_ms
+        .saturating_sub(7 * 24 * 60 * 60 * 1_000)
+        .max(accepted_before);
     let (receipts, gaps) = bus.receipt_history(since.saturating_sub(1_000).max(receipt_floor))?;
     if !gaps.is_empty() {
         return Err(CompletionFailure::PartialHistory(gaps.join("; ")));
@@ -434,8 +446,14 @@ pub(super) fn complete_pending_classified(
         }
     }
     let ledger = Ledger::open(&path, config).map_err(|e| e.to_string())?;
-    write_action_sends(&ledger.connection, settings, &registry, &receipts)
-        .map_err(|e| e.to_string())?;
+    write_action_sends(
+        &ledger.connection,
+        settings,
+        &registry,
+        &receipts,
+        accepted_before,
+    )
+    .map_err(|e| e.to_string())?;
     for row in external_rows {
         record_order_focus(
             &ledger.connection,
@@ -531,8 +549,14 @@ pub(super) fn complete_pending_classified(
         .map_err(|e| e.to_string())?;
         done += 1;
     }
-    update_order_followups(&ledger.connection, settings, &registry, &receipts)
-        .map_err(|e| e.to_string())?;
+    update_order_followups(
+        &ledger.connection,
+        settings,
+        &registry,
+        &receipts,
+        accepted_before,
+    )
+    .map_err(|e| e.to_string())?;
     if expired_orders.skipped > 0 || expired_orders.truncated {
         coverage_issues.push(format!(
             "relay expired-order coverage is incomplete (skipped {}, truncated {})",
@@ -824,6 +848,7 @@ fn update_order_followups(
     settings: &TickSettings,
     registry: &super::super::assign::RegistryView,
     receipts: &[relay_core::receipts::ReceiptEvent],
+    accepted_before: i64,
 ) -> Result<usize, LedgerError> {
     let mut statement = connection.prepare(
         "SELECT order_id,sender_addr,lane,deadline_at FROM order_focus_at_deadline
@@ -843,6 +868,9 @@ fn update_order_followups(
 
     let mut updated = 0;
     for (order_id, sender, lane, deadline_at) in pending {
+        if deadline_at < accepted_before {
+            continue;
+        }
         let lead = settings.leads.get(&lane.to_ascii_lowercase());
         let followup_at = receipts
             .iter()
@@ -877,6 +905,7 @@ fn write_action_sends(
     settings: &TickSettings,
     registry: &super::super::assign::RegistryView,
     receipts: &[relay_core::receipts::ReceiptEvent],
+    accepted_before: i64,
 ) -> Result<usize, LedgerError> {
     let mut recorded = 0;
     for receipt in receipts
@@ -905,9 +934,9 @@ fn write_action_sends(
         } else {
             continue;
         };
-        let action_id: Option<i64> = connection
+        let action: Option<(i64, i64)> = connection
             .query_row(
-                "SELECT a.id FROM action a WHERE a.target_addr=?1 AND a.emitted_at <= ?2
+                "SELECT a.id,a.emitted_at FROM action a WHERE a.target_addr=?1 AND a.emitted_at <= ?2
                    AND a.resolved_at IS NULL
                    AND (?4=?5 OR ?4=?6)
                    AND NOT EXISTS (SELECT 1 FROM action_send s WHERE s.action_id = a.id)
@@ -921,12 +950,17 @@ fn write_action_sends(
                     settings.orchestrator,
                     settings.minder
                 ],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let Some(action_id) = action_id else {
+        let Some((action_id, emitted_at)) = action else {
             continue;
         };
+        // Preserve the existing matching order. An older action across an
+        // acknowledged gap makes this send ambiguous; never assign it to a later action.
+        if emitted_at < accepted_before {
+            continue;
+        }
         recorded += connection.execute(
             "INSERT INTO action_send(action_id,sent_at,sender_addr,recipient_addr,receipt_id,sender_role)
              VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(action_id,receipt_id) DO NOTHING",
@@ -1025,6 +1059,7 @@ mod tests {
         receipt_gaps: Vec<String>,
         order_pages: Vec<OrderPage>,
         coverage_since: Option<i64>,
+        requested_receipt_since: Vec<i64>,
     }
 
     impl AssignBus for ExpiredBus {
@@ -1064,8 +1099,9 @@ mod tests {
 
         fn receipt_history(
             &mut self,
-            _since_ms: i64,
+            since_ms: i64,
         ) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
+            self.requested_receipt_since.push(since_ms);
             Ok((self.receipts.clone(), self.receipt_gaps.clone()))
         }
 
@@ -1168,7 +1204,41 @@ mod tests {
             receipt_gaps: Vec::new(),
             order_pages: Vec::new(),
             coverage_since: None,
+            requested_receipt_since: Vec::new(),
         }
+    }
+
+    #[test]
+    #[trace("FR-039-AC-12")]
+    fn acknowledged_history_leaves_old_assignments_unresolved_and_new_gaps_actionable() {
+        let (_directory, mut config, path) = test_ledger();
+        config.acknowledged_receipt_history_before_ms = Some(100);
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection.execute("INSERT INTO assignment_history(lane,ticket,assigned_at,order_id,expect_ticket,sent_at,deadline_at,result) VALUES ('test-server:test-workspace:test-coder','SWM-42',50,'old','SWM-42',50,100,'pending')", []).unwrap();
+        let mut bus = expired_bus(false);
+        let settings = TickSettings::default();
+        assert_eq!(complete_pending(&config, &settings, &mut bus).unwrap(), 1);
+        assert_eq!(bus.requested_receipt_since, [100]);
+        let result: (String, Option<String>) = connection
+            .query_row(
+                "SELECT result,focus_at_deadline FROM assignment_history WHERE order_id='old'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(result, ("pending".into(), None));
+        bus.receipt_gaps = vec!["recording_gap: new missing receipts".into()];
+        assert!(
+            complete_pending(&config, &settings, &mut bus)
+                .unwrap_err()
+                .contains("new missing receipts")
+        );
+        config.acknowledged_receipt_history_before_ms = Some(1_201);
+        assert!(
+            complete_pending(&config, &settings, &mut bus)
+                .unwrap_err()
+                .contains("future")
+        );
     }
 
     fn order_page(
@@ -1755,6 +1825,38 @@ mod tests {
             delivered_at_ms: None,
         };
 
+        connection
+            .execute("UPDATE action SET resolved_at=NULL WHERE id=1", [])
+            .unwrap();
+        let registry = RegistryView {
+            now_ms: 4,
+            lanes: Vec::new(),
+            registrations: vec![(
+                AgentName::try_from("session/706c616e6e6572/706c616e6e6572".to_owned()).unwrap(),
+                "planner:one".to_owned(),
+            )],
+        };
+        assert_eq!(
+            write_action_sends(
+                &connection,
+                &settings,
+                &registry,
+                std::slice::from_ref(&receipt),
+                2
+            )
+            .unwrap(),
+            0
+        );
+        let count: i64 = connection
+            .query_row("SELECT COUNT(*) FROM action_send", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            count, 0,
+            "a pre-cutoff competing action must not redirect its send to the newer action"
+        );
+        connection
+            .execute("UPDATE action SET resolved_at=2 WHERE id=1", [])
+            .unwrap();
         assert_eq!(
             write_action_sends(
                 &connection,
@@ -1769,6 +1871,7 @@ mod tests {
                     )],
                 },
                 std::slice::from_ref(&receipt),
+                0,
             )
             .unwrap(),
             1
@@ -1787,6 +1890,7 @@ mod tests {
                     )],
                 },
                 std::slice::from_ref(&receipt),
+                0,
             )
             .unwrap(),
             0

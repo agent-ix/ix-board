@@ -281,6 +281,16 @@ in [FR-041](./FR-041-fleet-saturation.md); `answer_dialog_latency_max` and
 
 ## Dependencies
 
+For AC-12, `[fleet].acknowledged_receipt_history_before_ms` is an optional positive
+relay timestamp accepting missing receipt history strictly before that boundary.
+Future boundaries are refused. Completion requests start no earlier than this
+boundary; older assignment outcomes and deadline focus remain unresolved in the
+ledger. Earlier actions and followups are not retrospectively attributed across
+the gap. The CLI reports the acknowledgment on stderr. Missing receipts at or
+after the boundary still fail completion. This setting neither deletes receipts
+nor repairs or acknowledges an absent all-orders index. Without the setting,
+all existing history checks apply.
+
 - [FR-033](./FR-033-team-flow-effort-export.md) journal pattern; [FR-034](./FR-034-fleet-lane-status.md) classifications and relay-server-time rule.
 - ix-relay receipts and orders ([FR-067](https://github.com/agent-ix/ix-relay), [FR-071](https://github.com/agent-ix/ix-relay)) feed `action_send` and `order_focus_at_deadline`; ix-relay FR-068 hook `prompt` events feed `session_turn`.
 - Tables written under [FR-041](./FR-041-fleet-saturation.md) (`capacity_*`, `host_output_sample`) and [FR-044](./FR-044-fleet-cycle-and-dialog-answer-log.md) (`cycle_event`, `dialog_answer`) are owned by those requirements, which depend on this one; the views over them are defined there. [FR-036](./FR-036-fleet-plan-coverage.md) and [FR-037](./FR-037-fleet-focus-and-drift.md) write `plan_coverage_*` and `drift_finding` through this ledger.
