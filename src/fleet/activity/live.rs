@@ -230,6 +230,7 @@ pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Build
     builds_for(&rows, &diagnostics, lane, policy, now)
 }
 
+#[implements("FR-034-AC-25")]
 fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, usize>), String> {
     let prepared = crate::build_input::prepare_status(text).map_err(|e| {
         format!("ix-build status JSON (extra remote-shell output is not accepted): {e}")
@@ -254,6 +255,7 @@ fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, us
     Ok((rows, diagnostics))
 }
 
+#[implements("FR-034-AC-25")]
 fn builds_for(
     rows: &[AttributedRequest],
     diagnostics: &BTreeMap<String, usize>,
