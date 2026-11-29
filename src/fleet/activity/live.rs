@@ -276,6 +276,7 @@ struct HostRead<'a> {
     deadline: Instant,
 }
 impl HostRead<'_> {
+    #[implements("FR-034-AC-25", "FR-034-AC-27")]
     fn attempt(&self, argv: &[&str]) -> Result<Option<String>, String> {
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -293,6 +294,7 @@ impl HostRead<'_> {
                 )
             })
     }
+    #[implements("FR-034-AC-25", "FR-034-AC-27")]
     fn read(&self, argv: &[&str]) -> Result<String, String> {
         self.attempt(argv)?.ok_or_else(|| {
             format!(
@@ -843,6 +845,7 @@ fn collect_with(
     inputs
 }
 
+#[implements("FR-034-AC-24", "FR-034-AC-25")]
 fn pane_text(text: &str) -> Result<String, String> {
     // Herdr agent read is plain text on older releases and an envelope on newer releases.
     if !text.trim_start().starts_with('{') {

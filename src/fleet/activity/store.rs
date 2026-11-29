@@ -16,6 +16,7 @@ struct Previous {
     stale: Option<bool>,
 }
 impl Store {
+    #[implements("FR-034-AC-24")]
     pub(super) fn open(path: &Path) -> Result<Self, String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;

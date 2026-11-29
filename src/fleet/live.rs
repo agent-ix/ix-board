@@ -278,6 +278,7 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
 }
 
 /// Only complete, successful host topology reads can prove a stored pane gone.
+#[implements("FR-034-AC-17")]
 fn closed_registration_history(
     registrations: &[relay_core::Registration],
     timeout: Duration,
@@ -295,6 +296,7 @@ fn closed_registration_history(
     closed_registration_history_with(registrations, timeout, &reader, &profiles, local.as_ref())
 }
 
+#[implements("FR-034-AC-17")]
 fn closed_registration_history_with(
     registrations: &[relay_core::Registration],
     timeout: Duration,
