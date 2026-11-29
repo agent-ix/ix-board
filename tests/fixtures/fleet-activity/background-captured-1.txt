@@ -1,16 +1,16 @@
 
 ✻ Cooked for 4s · done 3:31 AM
 
-❯ host-a:team:lane, relaying arch: dev-tools 0.3.20 is installing on host-a. Builds running during the install may report IB_SUPERVISION_LOST or killed although cargo succeeded
-  (TASK-0000). Check cargo's own output before treating one as failed.
-  ⎿  Resuming agent a000000
+❯ xxxxx:xxx:xxxxxx, relaying arch: dev-tools 0.3.20 is installing on xxxxx. Builds running during the install may report IB_SUPERVISION_LOST or killed although cargo succeeded
+  (xxx-000). Check cargo's own output before treating one as failed.
+  ⎿  Resuming agent x000xx0
   ⎿  Allowed by auto mode
 
 ● I passed the notice about false IB_SUPERVISION_LOST results to the coder, so it checks cargo's own output before rerunning anything. The coder hasn't reported yet.
 
 ✻ Waiting for 1 background agent to finish
 
-● Agent "Complete assigned work" is waiting on its own background work · 2h 4m 31s
+● Agent "xxx xxxx xx 0000 xxxxxxxx, xxxxx xxxx" is waiting on its own background work · 2h 4m 31s
 
   Ran 1 shell command
 
@@ -19,7 +19,7 @@
 
 ✻ Churned for 13s · done 4:59 AM
 
-● Agent "Complete assigned work" is waiting on its own background work · 2h 27m 3s
+● Agent "xxx xxxx xx 0000 xxxxxxxx, xxxxx xxxx" is waiting on its own background work · 2h 27m 3s
 
 ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯
@@ -27,4 +27,4 @@
   ⏵⏵ auto mode on · 2 shells · ↓ to manage
 
   ● main
-  ◯ general-purpose  waiting on 1 shell · Complete assigned work · since 5:21 AM
+  ◯ general-purpose  waiting on 1 shell · xxx xxxx xx 0000 xxxxxxxx, xxxxx xxxx · since 5:21 AM

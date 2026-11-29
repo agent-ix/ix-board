@@ -1,12 +1,12 @@
-  ⎿  Resuming agent a000000
+  ⎿  Resuming agent xx000x0
   ⎿  Allowed by auto mode
 
-● The tooling lead confirmed that #0000's r4030 is a real failure (cargo exit 101), not an artefact of the tool install. I've told its coder to read the output, then either fix
+● The tooling lead confirmed that #0000's x0000 is a real failure (cargo exit 101), not an artefact of the tool install. I've told its coder to read the output, then either fix
   it or name the ticket if it also fails on main.
 
 ✻ Waiting for 1 background agent to finish
 
-● Agent "Complete assigned work" is waiting on its own background work · 2h 40m 45s
+● Agent "xxxx xxxxx 0 xxxxxx 0 xxx xxxxxx" is waiting on its own background work · 2h 40m 45s
 
 ● Waiting on the #0000 coder's follow-up to the real failure.
 
@@ -26,5 +26,5 @@
   ⏵⏵ auto mode on · 3 shells · ↓ to manage
 
   ● main
-  ◯ general-purpose  waiting on 1 shell · Complete assigned work · since 4:34 AM
-  ◯ general-purpose  waiting on 1 shell · Complete assigned work · since 3:28 AM
+  ◯ general-purpose  waiting on 1 shell · xxxx xxxxx 0 xxxxxx 0 xxxxxx · since 4:34 AM
+  ◯ general-purpose  waiting on 1 shell · xxxx xxxxx 0 xxxxxx 0 xxx xxxxxx · since 3:28 AM
