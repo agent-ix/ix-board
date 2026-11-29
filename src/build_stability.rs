@@ -329,6 +329,7 @@ struct DecodedStatus {
 
 /// Removes only an unknown string code before shared projection decoding.
 /// Other invalid types still fail validation; callers retain the raw spelling.
+#[implements("FR-051-AC-5", "FR-034-AC-25")]
 pub(crate) fn take_unknown_code(value: &mut serde_json::Value) -> Option<String> {
     let code = value.get("code")?.as_str()?;
     if serde_json::from_value::<Code>(serde_json::Value::String(code.to_owned())).is_ok() {

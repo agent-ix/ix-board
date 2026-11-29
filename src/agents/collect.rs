@@ -477,7 +477,7 @@ fn read_transcript(
 }
 
 /// Collects one bounded request against an explicit home, without changing files.
-#[implements("FR-018-AC-30")]
+#[implements("FR-018-AC-30", "FR-018-AC-20")]
 pub fn collect_probe(home: &Path, request: &ProbeRequest) -> Result<Probe, AgentsError> {
     request.validate()?;
     let start = epoch_now();
