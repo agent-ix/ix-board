@@ -565,6 +565,7 @@ impl Ctx<'_> {
     }
 }
 
+#[implements("FR-034-AC-9")]
 fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceError>) {
     match read {
         Err(error) => ctx.defect(

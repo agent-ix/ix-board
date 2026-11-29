@@ -453,6 +453,7 @@ fn secs(value: f64) -> Option<Duration> {
 }
 
 impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
+    #[implements("FR-034-AC-9")]
     fn host_series(&self, host: &str) -> Result<HostSeries, SourceError> {
         let host = escape(host);
         let read = |expr: String| -> Result<Vec<Sample>, SourceError> {
