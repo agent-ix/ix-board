@@ -117,6 +117,10 @@ impl<T> Default for Observation<T> {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pane {
+    /// The live tail, after any limit banner, shows execution or a named wait.
+    /// Titles cannot supply this positive evidence.
+    #[serde(default)]
+    pub execution_output: bool,
     /// Explicit ready-for-input prompt.
     pub prompt: bool,
     /// Working timer duration, when present.
@@ -196,7 +200,13 @@ pub struct Input {
 
 /// Reconcile the hook class with current independently attributed lane work.
 /// Registry freshness never establishes host reachability.
-#[implements("FR-034-AC-5", "FR-034-AC-9", "FR-034-AC-25", "FR-034-AC-27")]
+#[implements(
+    "FR-034-AC-5",
+    "FR-034-AC-9",
+    "FR-034-AC-25",
+    "FR-034-AC-27",
+    "FR-034-AC-31"
+)]
 pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy, now: u64) {
     use super::ClassKind;
     use crate::agents::WorkerState;
@@ -224,6 +234,32 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
                     .is_some_and(|age| age <= policy.recent_build_secs)
         });
     let waiting = input.pane.value.as_ref().is_some_and(|pane| pane.waiting);
+    let changed_execution = input.pane.value.as_ref().is_some_and(|pane| {
+        pane.stale == Some(false)
+            && pane.execution_output
+            && pane.working_secs.is_some()
+            && !pane.prompt
+    });
+    let changed_wait = input
+        .pane
+        .value
+        .as_ref()
+        .is_some_and(|pane| pane.stale == Some(false) && pane.execution_output && pane.waiting);
+    let newer_hook = input.pane.value.as_ref().is_some_and(|pane| {
+        pane.unchanged_secs.is_some_and(|unchanged| {
+            row.evidence.iter().any(|evidence| {
+                evidence.source == "relay.activity"
+                    && matches!(evidence.item.as_str(), "prompt" | "pre_tool" | "post_tool")
+                    && evidence
+                        .ts_ms
+                        .and_then(|at| u64::try_from(at / 1000).ok())
+                        .and_then(|at| now.checked_sub(at))
+                        .is_some_and(|age| age < unchanged)
+            })
+        })
+    });
+    let clears_limit =
+        live_build || workers || progress || changed_execution || changed_wait || newer_hook;
     let update = if builds.is_some_and(|builds| builds.queued > 0 && builds.running == 0) {
         Some((ClassKind::Waiting, "build_admission_wait"))
     } else if live_build {
@@ -232,6 +268,10 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         Some((ClassKind::Waiting, "live_worker_or_monitor"))
     } else if progress {
         Some((ClassKind::Working, "recent_owned_progress"))
+    } else if changed_execution {
+        Some((ClassKind::Working, "pane_execution_progress"))
+    } else if newer_hook {
+        Some((ClassKind::Working, "hook_after_pane_notice"))
     } else if waiting {
         Some((ClassKind::Waiting, "named_dependency_wait"))
     } else if input.host_probe.value == Some(false) {
@@ -247,7 +287,8 @@ pub(super) fn reconcile(row: &mut super::LaneRow, input: &Input, policy: &Policy
         None
     };
     if let Some((class, reason)) = update
-        && row.class != ClassKind::Blocked
+        && (row.class != ClassKind::Blocked
+            || (row.reason.as_deref() == Some("usage_limit") && clears_limit))
         && row.class != ClassKind::StaleOrder
     {
         row.class = class;

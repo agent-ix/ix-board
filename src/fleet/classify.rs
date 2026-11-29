@@ -242,7 +242,7 @@ fn looping(events: &[HookEvent], th: &Thresholds, now_ms: i64) -> bool {
 }
 
 /// Classifies one lane. The rules run in the FR-034 order and the first match wins.
-#[implements("FR-034-AC-5", "FR-034-AC-9")]
+#[implements("FR-034-AC-5", "FR-034-AC-9", "FR-034-AC-31")]
 pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classification {
     let done = |class: Class, evidence: Vec<Evidence>| Classification { class, evidence };
     let latest = input.events.last().copied();
@@ -265,18 +265,36 @@ pub fn classify(input: &LaneInput, th: &Thresholds, now_ms: i64) -> Classificati
             }],
         );
     }
+    let active_hook = latest.is_some_and(|event| {
+        matches!(
+            event.kind,
+            HookKind::Prompt | HookKind::PreTool | HookKind::PostTool
+        ) && (th
+            .working_window
+            .is_some_and(|window| age(now_ms, event.server_ms) <= window)
+            || (event.kind == HookKind::PreTool
+                && th
+                    .max_tool_runtime
+                    .is_some_and(|limit| age(now_ms, event.server_ms) <= limit)))
+    });
     if let Some(reason) = input.blocked_reason.as_deref().and_then(blocked_class) {
-        return done(
-            Class::with(ClassKind::Blocked, reason),
-            vec![Evidence {
-                item: format!(
-                    "ix_fleet_lane_blocked{{reason={}}}",
-                    input.blocked_reason.as_deref().unwrap_or("")
-                ),
-                ts_ms: None,
-                source: "prometheus".to_owned(),
-            }],
-        );
+        let mut evidence = vec![Evidence {
+            item: format!(
+                "ix_fleet_lane_blocked{{reason={}}}",
+                input.blocked_reason.as_deref().unwrap_or("")
+            ),
+            ts_ms: None,
+            source: "prometheus".to_owned(),
+        }];
+        // The gauge has no notice time. Reconciliation compares the active hook
+        // with durable pane-change evidence before clearing a usage-limit block.
+        if reason == "usage_limit"
+            && active_hook
+            && let Some(event) = latest
+        {
+            evidence.push(relay_event(kind_name(event.kind), event.server_ms));
+        }
+        return done(Class::with(ClassKind::Blocked, reason), evidence);
     }
     if let Some(delivered) = input.expired_order {
         let reason = if delivered {

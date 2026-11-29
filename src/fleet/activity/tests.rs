@@ -574,7 +574,117 @@ fn measured_stale_build_wait_and_loop_rows_have_handwritten_classes() {
 }
 
 #[test]
-#[trace("FR-034-AC-25", "FR-034-AC-27")]
+#[trace("FR-034-AC-31")]
+fn usage_limit_clears_with_owned_work_or_changed_execution_only() {
+    use crate::fleet::ClassKind;
+    let mut cases = Vec::new();
+    let mut running = idle();
+    running.builds.value.as_mut().unwrap().running = 1;
+    cases.push(("running owner build", running, ClassKind::Waiting));
+    let mut queued = idle();
+    queued.builds.value.as_mut().unwrap().queued = 1;
+    cases.push(("queued owner build", queued, ClassKind::Waiting));
+    let mut commit = idle();
+    commit.branch.value.as_mut().unwrap().ahead = 1;
+    commit.branch.value.as_mut().unwrap().last_commit = 9999;
+    cases.push(("recent branch commit", commit, ClassKind::Working));
+    let mut completed = idle();
+    completed.builds.value.as_mut().unwrap().finished_recent = 1;
+    cases.push(("recent build completion", completed, ClassKind::Working));
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = store::Store::open(&dir.path().join("pane.db")).unwrap();
+    let banner = "■ You've hit your usage limit. Upgrade or try again at 4am.\n›";
+    let first = store.observe("host-a:team:lane", banner, "", 9998).unwrap();
+    let mut first_input = idle();
+    first_input.pane = Observation::known(first);
+    cases.push(("first notice poll", first_input, ClassKind::Blocked));
+    let mut repeated = idle();
+    repeated.pane =
+        Observation::known(store.observe("host-a:team:lane", banner, "", 9999).unwrap());
+    cases.push(("unchanged notice", repeated, ClassKind::Blocked));
+    let mut changed = idle();
+    changed.pane = Observation::known(
+        store
+            .observe(
+                "host-a:team:lane",
+                "• Working (1s • esc to interrupt)",
+                "",
+                10_000,
+            )
+            .unwrap(),
+    );
+    cases.push(("new execution output", changed, ClassKind::Working));
+    let mut wait = idle();
+    wait.pane = Observation::known(
+        store
+            .observe("host-a:team:lane", "Waiting on merge #123\n›", "", 10_001)
+            .unwrap(),
+    );
+    cases.push((
+        "new named dependency wait",
+        wait.clone(),
+        ClassKind::Waiting,
+    ));
+    wait.pane.value.as_mut().unwrap().stale = Some(true);
+    cases.push(("unchanged dependency text", wait, ClassKind::Blocked));
+    for (old_output, title) in [
+        ("Waiting on merge #123", "waiting on 4 shells"),
+        ("• Working (10s • esc to interrupt)", "Working (10s)"),
+    ] {
+        store
+            .observe("host-a:team:banner", old_output, title, 9998)
+            .unwrap();
+        let mut notice = idle();
+        notice.pane = Observation::known(
+            store
+                .observe(
+                    "host-a:team:banner",
+                    &format!("{old_output}\n{banner}"),
+                    title,
+                    9999,
+                )
+                .unwrap(),
+        );
+        cases.push((
+            "new banner after old wait/execution",
+            notice,
+            ClassKind::Blocked,
+        ));
+    }
+    let mut prompt = idle();
+    prompt.pane.value.as_mut().unwrap().stale = Some(false);
+    cases.push(("changed prompt alone", prompt, ClassKind::Blocked));
+    cases.push((
+        "no available evidence",
+        Input::default(),
+        ClassKind::Blocked,
+    ));
+    for (name, input, expected) in cases {
+        for reason in ["usage_limit", "dialog", "login", "question"] {
+            let mut row = report(idle()).rows.remove(0);
+            row.class = ClassKind::Blocked;
+            row.reason = Some(reason.into());
+            reconcile(&mut row, &input, &Policy::default(), 10_002);
+            assert_eq!(
+                row.class,
+                if reason == "usage_limit" {
+                    expected
+                } else {
+                    ClassKind::Blocked
+                },
+                "{name} / {reason}"
+            );
+        }
+        let mut row = report(idle()).rows.remove(0);
+        row.class = ClassKind::StaleOrder;
+        row.reason = Some("ack_expired".into());
+        reconcile(&mut row, &input, &Policy::default(), 10_002);
+        assert_eq!(row.class, ClassKind::StaleOrder, "{name}");
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-31")]
 fn live_subagents_and_internal_monitors_prevent_idle() {
     use crate::agents::{AgentId, EvidenceSource, WorkerObservation, WorkerRole, WorkerState};
     for role in [WorkerRole::Worker, WorkerRole::Internal] {
@@ -597,6 +707,11 @@ fn live_subagents_and_internal_monitors_prevent_idle() {
         }]);
         let actual = report(input.clone());
         assert_eq!(actual.rows[0].class, crate::fleet::ClassKind::Waiting);
+        let mut blocked = actual.rows[0].clone();
+        blocked.class = crate::fleet::ClassKind::Blocked;
+        blocked.reason = Some("usage_limit".into());
+        reconcile(&mut blocked, &input, &Policy::default(), 10_000);
+        assert_eq!(blocked.class, crate::fleet::ClassKind::Waiting);
         assert_eq!(
             actual.rows[0].activity.as_ref().unwrap().verdict,
             Verdict::Waiting
