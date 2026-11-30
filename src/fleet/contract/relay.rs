@@ -12,7 +12,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use super::{Rule, Violation};
-use crate::fleet::{RawEvent, parse_event};
+use crate::fleet::{HookEvent, HookKind, RawEvent};
 
 /// Decodes one stored activity event.
 ///
@@ -20,12 +20,70 @@ use crate::fleet::{RawEvent, parse_event};
 /// `relay_record_decode` naming the event's position.
 #[implements("FR-053-AC-10")]
 pub fn event(json: &str, position: usize) -> Result<RawEvent, Violation> {
-    parse_event(json).ok_or_else(|| {
+    let decode = || {
         Violation::new(
             Rule::RelayRecordDecode,
             &format!("activity event {position} does not decode"),
         )
+    };
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|_| decode())?;
+    let kind = value
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .and_then(HookKind::parse)
+        .ok_or_else(decode)?;
+    let addr = value
+        .get("addr")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(decode)?;
+    let server_ms = value
+        .get("server_ms")
+        .and_then(serde_json::Value::as_i64)
+        .ok_or_else(decode)?;
+    Ok(RawEvent {
+        addr: addr.to_owned(),
+        transcript_id: value
+            .get("session")
+            .and_then(serde_json::Value::as_str)
+            .filter(|session| !session.trim().is_empty())
+            .map(str::to_owned),
+        session_role: (kind == HookKind::SessionStart)
+            .then(|| value.get("role").and_then(serde_json::Value::as_str))
+            .flatten()
+            .filter(|role| !role.trim().is_empty())
+            .map(str::to_owned),
+        event: HookEvent { server_ms, kind },
     })
+}
+
+/// Decodes the focus fields carried alongside a relay activity event.
+///
+/// A valid event without either focus field is not a focus observation.
+#[implements("FR-053-AC-1", "FR-053-AC-10")]
+pub fn focus_event(
+    json: &str,
+    position: usize,
+) -> Result<Option<(String, crate::fleet::focus::FocusEvent)>, Violation> {
+    let raw = event(json, position)?;
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|_| {
+        Violation::new(
+            Rule::RelayRecordDecode,
+            &format!("activity event {position} does not decode"),
+        )
+    })?;
+    let cwd = value.get("cwd").and_then(serde_json::Value::as_str);
+    let branch = value.get("branch").and_then(serde_json::Value::as_str);
+    if cwd.is_none() && branch.is_none() {
+        return Ok(None);
+    }
+    Ok(Some((
+        raw.addr,
+        crate::fleet::focus::FocusEvent {
+            server_ms: raw.event.server_ms,
+            cwd: cwd.unwrap_or_default().to_owned(),
+            branch: branch.unwrap_or_default().to_owned(),
+        },
+    )))
 }
 
 /// Contract summary of one relay read.

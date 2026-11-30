@@ -439,28 +439,27 @@ impl AssignBus for Relay {
             .map_err(|e| e.to_string())
     }
 
+    #[implements("FR-039-AC-12", "FR-053-AC-1")]
     fn lane_events(&mut self, lane: &str) -> Result<Vec<FocusEvent>, String> {
         let stream = self
             .activity_events(ACTIVITY_MAX_EVENTS)
             .map_err(|e| e.to_string())?;
-        Ok(stream
+        stream
             .iter()
-            .filter_map(|line| {
-                let value: serde_json::Value = serde_json::from_str(line).ok()?;
-                value
-                    .get("addr")?
-                    .as_str()?
-                    .eq_ignore_ascii_case(lane)
-                    .then_some(())?;
-                Some(FocusEvent {
-                    server_ms: value.get("server_ms")?.as_i64()?,
-                    cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
-                    branch: value["branch"].as_str().unwrap_or_default().to_owned(),
-                })
+            .enumerate()
+            .map(|(index, line)| {
+                let Some((addr, event)) = super::contract::relay::focus_event(line, index)
+                    .map_err(|error| error.to_string())?
+                else {
+                    return Ok(None);
+                };
+                Ok(addr.eq_ignore_ascii_case(lane).then_some(event))
             })
-            .collect())
+            .collect::<Result<Vec<_>, String>>()
+            .map(|events| events.into_iter().flatten().collect())
     }
 
+    #[implements("FR-053-AC-1", "FR-053-AC-10")]
     fn lane_events_for(
         &mut self,
         lanes: &[String],
@@ -473,11 +472,15 @@ impl AssignBus for Relay {
             .iter()
             .map(|lane| (lane.clone(), Vec::new()))
             .collect::<BTreeMap<_, _>>();
-        for line in self
+        for (index, line) in self
             .activity_events(ACTIVITY_MAX_EVENTS)
             .map_err(|error| error.to_string())?
+            .into_iter()
+            .enumerate()
         {
-            let Some((lane, event)) = parse_focus_event(&line) else {
+            let Some((lane, event)) = parse_focus_event(&line, index)
+                .map_err(|error| error.to_string())?
+            else {
                 continue;
             };
             if let Some(rows) = events.get_mut(&lane.to_lowercase()) {
@@ -488,16 +491,12 @@ impl AssignBus for Relay {
     }
 }
 
-fn parse_focus_event(line: &str) -> Option<(String, FocusEvent)> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    Some((
-        value.get("addr")?.as_str()?.to_owned(),
-        FocusEvent {
-            server_ms: value.get("server_ms")?.as_i64()?,
-            cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
-            branch: value["branch"].as_str().unwrap_or_default().to_owned(),
-        },
-    ))
+#[implements("FR-053-AC-1", "FR-053-AC-10")]
+fn parse_focus_event(
+    line: &str,
+    position: usize,
+) -> Result<Option<(String, FocusEvent)>, crate::fleet::contract::Violation> {
+    super::contract::relay::focus_event(line, position)
 }
 
 /// One `fleet assign` request.

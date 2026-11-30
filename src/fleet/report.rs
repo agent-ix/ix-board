@@ -49,27 +49,9 @@ pub struct RawEvent {
 }
 
 /// Parses a stored relay activity event (`addr`, `server_ms`, `kind`); `None` when unreadable.
-#[implements("FR-039-AC-14")]
+#[implements("FR-039-AC-14", "FR-053-AC-1", "FR-053-AC-10")]
 pub fn parse_event(json: &str) -> Option<RawEvent> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let kind = HookKind::parse(value.get("kind")?.as_str()?)?;
-    Some(RawEvent {
-        addr: value.get("addr")?.as_str()?.to_owned(),
-        transcript_id: value
-            .get("session")
-            .and_then(serde_json::Value::as_str)
-            .filter(|session| !session.trim().is_empty())
-            .map(str::to_owned),
-        session_role: (kind == HookKind::SessionStart)
-            .then(|| value.get("role").and_then(serde_json::Value::as_str))
-            .flatten()
-            .filter(|role| !role.trim().is_empty())
-            .map(str::to_owned),
-        event: HookEvent {
-            server_ms: value.get("server_ms")?.as_i64()?,
-            kind,
-        },
-    })
+    super::contract::relay::event(json, 0).ok()
 }
 
 #[cfg(test)]

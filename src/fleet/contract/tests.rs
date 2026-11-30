@@ -474,6 +474,20 @@ fn undecodable_relay_records_are_one_violation_each() {
 }
 
 #[test]
+#[trace("FR-053-AC-1", "FR-053-AC-10")]
+fn relay_focus_records_use_the_checked_adapter() {
+    let json = "{\"addr\":\"host-a:team:lane\",\"server_ms\":7,\"kind\":\"pre_tool\",\"cwd\":\"/tmp/work\",\"branch\":\"SWM-638\"}";
+    let (addr, focus) = relay::focus_event(json, 0).unwrap().unwrap();
+    assert_eq!(addr, "host-a:team:lane");
+    assert_eq!(focus.server_ms, 7);
+    assert_eq!(focus.cwd, "/tmp/work");
+    assert_eq!(focus.branch, "SWM-638");
+
+    let violation = relay::focus_event("{\"addr\":1}", 3).unwrap_err();
+    assert_eq!(violation.rule, Rule::RelayRecordDecode);
+}
+
+#[test]
 #[trace("FR-053-AC-7", "FR-053-AC-8")]
 fn samples_are_bounded_and_redacted_and_versions_are_listed() {
     let violation = Violation::new(
