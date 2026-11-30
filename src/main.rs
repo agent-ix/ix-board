@@ -1491,9 +1491,7 @@ fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
-    let mut report = ix_board::fleet::build_report(&config, &sources, local_now_ms);
-    let observations = ix_board::fleet::activity::collect(&config, &report);
-    ix_board::fleet::activity::enrich(&mut report, &config, observations);
+    let mut report = ix_board::fleet::status_report(&config, &sources, local_now_ms);
     let tick_settings = match ix_board::fleet::tick::TickSettings::from_toml(settings.as_ref()) {
         Ok(settings) => settings,
         Err(error) => {

@@ -74,6 +74,34 @@ fn series(window: u64, blocked: &[(&str, &str)]) -> HostSeries {
     }
 }
 
+#[trace("FR-034-AC-17")]
+#[test]
+fn final_status_entry_point_enriches_before_reporting_completeness() {
+    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
+    let fake_series = FakeSeries {
+        hosts: BTreeMap::new(),
+        slow: None,
+    };
+    let sources = Sources {
+        relay: Ok(RelaySnapshot {
+            now_ms: NOW,
+            ..RelaySnapshot::default()
+        }),
+        series: Some(Arc::new(fake_series)),
+        receipts: &receipts,
+    };
+    let config = FleetConfig {
+        prometheus_url: Some("http://prometheus.test".into()),
+        ..FleetConfig::default()
+    };
+
+    let relay_only = build_report(&config, &sources, NOW);
+    assert!(!relay_only.complete);
+
+    let final_report = status_report(&config, &sources, NOW);
+    assert!(final_report.complete, "{:?}", final_report.defects);
+}
+
 #[derive(Clone)]
 struct FakeSeries {
     hosts: BTreeMap<String, Result<HostSeries, SourceError>>,

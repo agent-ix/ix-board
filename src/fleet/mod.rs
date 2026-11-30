@@ -23,6 +23,8 @@ pub mod saturation;
 pub mod state;
 pub mod tick;
 
+use ix_trace_rs::implements;
+
 pub use classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds};
 pub use config::{
     FleetConfig, RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER,
@@ -35,6 +37,17 @@ pub use report::{
     SCHEMA_VERSION, SeriesSource, Sources, UnresolvedOrder, build_report, covered_hosts,
     parse_event,
 };
+
+/// Builds a fleet report and completes the host-evidence classification pass.
+///
+/// Consumers that need a final lane class or completeness verdict should use this entry point.
+#[implements("FR-034-AC-17")]
+pub fn status_report(config: &FleetConfig, sources: &Sources<'_>, now_ms: i64) -> FleetReport {
+    let mut report = build_report(config, sources, now_ms);
+    let observations = activity::collect(config, &report);
+    activity::enrich(&mut report, config, observations);
+    report
+}
 
 use thiserror::Error as ThisError;
 

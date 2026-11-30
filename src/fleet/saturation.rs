@@ -1060,6 +1060,7 @@ pub fn read_live(
         series,
         receipts: &receipts,
     };
+    // Saturation intentionally reads only relay DEAD/UNREACHABLE and stale-host evidence.
     let report = build_report(config, &sources, now_ms());
     if report.relay_unavailable || report.coverage() == Coverage::Failed {
         return Err(crate::fleet::FleetError::Tick(
