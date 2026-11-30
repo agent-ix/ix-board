@@ -227,7 +227,12 @@ pub fn run(
     Ok(ContractsReport::new(targets.into_keys().collect(), sources))
 }
 
-fn version_of(reader: &dyn Reader, target: Option<&str>, program: &str, t: Duration) -> Option<String> {
+fn version_of(
+    reader: &dyn Reader,
+    target: Option<&str>,
+    program: &str,
+    t: Duration,
+) -> Option<String> {
     reader
         .read(target, &[program, "--version"], t)
         .ok()
@@ -295,9 +300,11 @@ pub fn check_host(
             "tab list",
             (|text: &str| herdr::tabs(text).map(drop)) as fn(&str) -> Result<(), Violation>,
         ),
-        (["herdr", "workspace", "list"], "workspace list", |text: &str| {
-            herdr::workspaces(text).map(drop)
-        }),
+        (
+            ["herdr", "workspace", "list"],
+            "workspace list",
+            |text: &str| herdr::workspaces(text).map(drop),
+        ),
     ] {
         match reader.read(target, &argv, timeout) {
             Ok(text) => {
@@ -312,8 +319,16 @@ pub fn check_host(
 
     for agent in agents.unwrap_or_default().iter().take(MAX_AGENTS) {
         let (kind, version, sessions) = match agent.agent.as_str() {
-            "codex" => (HarnessKind::Codex, codex_version.as_deref(), ".codex/sessions"),
-            "claude" => (HarnessKind::Claude, claude_version.as_deref(), ".claude/projects"),
+            "codex" => (
+                HarnessKind::Codex,
+                codex_version.as_deref(),
+                ".codex/sessions",
+            ),
+            "claude" => (
+                HarnessKind::Claude,
+                claude_version.as_deref(),
+                ".claude/projects",
+            ),
             _ => continue,
         };
         let pane_id = agent.pane_id.as_str();
@@ -368,7 +383,9 @@ fn session_file(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
     {
-        report.notices.push(format!("session id {session:?} is not a file name"));
+        report
+            .notices
+            .push(format!("session id {session:?} is not a file name"));
         return;
     }
     // Remote commands start in the home directory; the local host needs it spelled out.
@@ -388,7 +405,16 @@ fn session_file(
     };
     let path = match reader.read(
         target,
-        &["find", &root, "-maxdepth", depth, "-name", &pattern, "-type", "f"],
+        &[
+            "find",
+            &root,
+            "-maxdepth",
+            depth,
+            "-name",
+            &pattern,
+            "-type",
+            "f",
+        ],
         timeout,
     ) {
         Ok(found) => match found.lines().map(str::trim).find(|line| !line.is_empty()) {
@@ -445,7 +471,12 @@ pub fn render_text(report: &ContractsReport) -> String {
             if source.versions.is_empty() {
                 "-".to_owned()
             } else {
-                source.versions.iter().cloned().collect::<Vec<_>>().join(",")
+                source
+                    .versions
+                    .iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(",")
             },
             source.samples,
             source.violations.len(),
@@ -474,7 +505,11 @@ pub fn render_text(report: &ContractsReport) -> String {
     }
     out.push_str(&format!(
         "result: {} (violations={violations} failures={failures})\n",
-        if report.exit_code == 0 { "clean" } else { "not clean" }
+        if report.exit_code == 0 {
+            "clean"
+        } else {
+            "not clean"
+        }
     ));
     out
 }

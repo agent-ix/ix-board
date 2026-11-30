@@ -100,7 +100,11 @@ pub struct RelaySummary {
 
 /// Checks activity events and registration skips.
 #[implements("FR-053-AC-10")]
-pub fn check(events: &[String], registrations: usize, skipped: &[(String, String)]) -> RelaySummary {
+pub fn check(
+    events: &[String],
+    registrations: usize,
+    skipped: &[(String, String)],
+) -> RelaySummary {
     let mut summary = RelaySummary {
         events: events.len(),
         registrations,
@@ -131,7 +135,9 @@ pub fn read(timeout: Duration) -> Result<RelaySummary, String> {
     let mut relay = relay_core::Relay::connect(&settings.url.value, timeout)
         .map_err(|e| format!("relay connect: {e}"))?
         .with_prefix(settings.prefix.value.clone());
-    let agents = relay.agents().map_err(|e| format!("relay registrations: {e}"))?;
+    let agents = relay
+        .agents()
+        .map_err(|e| format!("relay registrations: {e}"))?;
     let events = relay
         .activity_events(relay_core::ACTIVITY_MAX_EVENTS)
         .map_err(|e| format!("relay activity stream: {e}"))?;

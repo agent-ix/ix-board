@@ -65,7 +65,8 @@ impl BuildOwner {
             return false;
         };
         host.eq_ignore_ascii_case(&self.host)
-            && (self.label.eq_ignore_ascii_case(tab) || self.final_segment().eq_ignore_ascii_case(tab))
+            && (self.label.eq_ignore_ascii_case(tab)
+                || self.final_segment().eq_ignore_ascii_case(tab))
     }
 }
 

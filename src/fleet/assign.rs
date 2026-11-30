@@ -478,8 +478,8 @@ impl AssignBus for Relay {
             .into_iter()
             .enumerate()
         {
-            let Some((lane, event)) = parse_focus_event(&line, index)
-                .map_err(|error| error.to_string())?
+            let Some((lane, event)) =
+                parse_focus_event(&line, index).map_err(|error| error.to_string())?
             else {
                 continue;
             };

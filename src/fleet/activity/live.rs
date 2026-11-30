@@ -3,8 +3,8 @@
 
 use super::store::Store;
 use super::{Branch, Builds, Input, Observation, Policy, decide};
-use crate::fleet::contract::ixbuild::AttributedRequest;
 use crate::fleet::contract::herdr;
+use crate::fleet::contract::ixbuild::AttributedRequest;
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow};
 use ix_trace_rs::implements;
 use serde::Deserialize;
@@ -662,10 +662,9 @@ fn collect_with(
                 },
             };
             let topology = (|| {
-                let agents = herdr::agents(
-                    &agent_read?.ok_or("source budget exhausted before host probe")?,
-                )
-                .map_err(|e| e.to_string())?;
+                let agents =
+                    herdr::agents(&agent_read?.ok_or("source budget exhausted before host probe")?)
+                        .map_err(|e| e.to_string())?;
                 let tabs = herdr::tabs(&read.read(&["herdr", "tab", "list"])?)
                     .map_err(|e| e.to_string())?;
                 let workspaces = herdr::workspaces(&read.read(&["herdr", "workspace", "list"])?)

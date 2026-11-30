@@ -10,9 +10,9 @@
 pub mod activity;
 pub mod assign;
 pub mod capacity;
-pub mod contract;
 mod classify;
 mod config;
+pub mod contract;
 pub mod focus;
 pub mod ledger;
 pub mod live;

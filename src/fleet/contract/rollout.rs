@@ -109,12 +109,9 @@ pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
         let record: Value = serde_json::from_str(line).map_err(|e| {
             Violation::new(Rule::RolloutRecordDecode, &format!("line {index}: {e}"))
         })?;
-        let kind = record
-            .get("type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                Violation::new(Rule::RolloutRecordDecode, &format!("line {index}: no type"))
-            })?;
+        let kind = record.get("type").and_then(Value::as_str).ok_or_else(|| {
+            Violation::new(Rule::RolloutRecordDecode, &format!("line {index}: no type"))
+        })?;
         facts.records += 1;
         if window == Window::Head && facts.records == 1 && kind != "session_meta" {
             return Err(Violation::new(
@@ -154,14 +151,19 @@ pub fn check(text: &str, window: Window) -> Result<RolloutFacts, Violation> {
                 Some("task_complete" | "turn_complete" | "turn_aborted" | "task_cancelled"),
             ) => {
                 let known = match &turn_id {
-                    Some(id) => opened.contains(id) || current.as_ref().is_some_and(|t| &t.turn_id == id),
+                    Some(id) => {
+                        opened.contains(id) || current.as_ref().is_some_and(|t| &t.turn_id == id)
+                    }
                     None => current.is_some(),
                 };
                 let before_first_open = window == Window::Tail && opened.is_empty();
                 if !known && !before_first_open {
                     return Err(Violation::new(
                         Rule::RolloutTurnCloseWithoutOpen,
-                        &format!("line {index}: close of turn {}", turn_id.unwrap_or_default()),
+                        &format!(
+                            "line {index}: close of turn {}",
+                            turn_id.unwrap_or_default()
+                        ),
                     ));
                 }
                 if let Some(id) = &turn_id {

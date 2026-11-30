@@ -87,15 +87,12 @@ pub fn check(text: &str, window: Window) -> Result<TranscriptFacts, Violation> {
         let record: Value = serde_json::from_str(line).map_err(|e| {
             Violation::new(Rule::TranscriptRecordDecode, &format!("line {index}: {e}"))
         })?;
-        let kind = record
-            .get("type")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                Violation::new(
-                    Rule::TranscriptRecordDecode,
-                    &format!("line {index}: no type"),
-                )
-            })?;
+        let kind = record.get("type").and_then(Value::as_str).ok_or_else(|| {
+            Violation::new(
+                Rule::TranscriptRecordDecode,
+                &format!("line {index}: no type"),
+            )
+        })?;
         facts.records += 1;
         let at = record
             .get("timestamp")

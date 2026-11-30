@@ -80,8 +80,9 @@ const EARLIER_CLAUDE: [&str; 4] = [
 
 fn pane(text: &str, harness: HarnessKind) -> pane::PaneFacts {
     match pane::output(text) {
-        PaneOutput::Text(text) => pane::facts(text, harness)
-            .unwrap_or_else(|violation| panic!("{violation}\n{text}")),
+        PaneOutput::Text(text) => {
+            pane::facts(text, harness).unwrap_or_else(|violation| panic!("{violation}\n{text}"))
+        }
         PaneOutput::Error(error) => panic!("unexpected herdr error {error:?}"),
     }
 }
@@ -92,7 +93,10 @@ fn every_captured_pane_classifies_its_whole_status_region() {
     for (name, text) in CODEX_PANES {
         let facts = pane(text, HarnessKind::Codex);
         assert!(
-            facts.region.iter().any(|line| line.kind == LineKind::Prompt),
+            facts
+                .region
+                .iter()
+                .any(|line| line.kind == LineKind::Prompt),
             "{name}: {:?}",
             facts.region
         );
@@ -132,7 +136,11 @@ fn codex_status_is_read_through_tip_lines_with_singular_and_plural_terminals() {
         let (_, text) = CODEX_PANES.iter().find(|(n, _)| *n == name).unwrap();
         let status = pane(text, HarnessKind::Codex).codex_status.unwrap();
         assert_eq!(
-            (status.kind, status.elapsed_secs, status.background_terminals),
+            (
+                status.kind,
+                status.elapsed_secs,
+                status.background_terminals
+            ),
             (kind, secs, terminals),
             "{name}"
         );
@@ -185,7 +193,12 @@ fn claude_spinner_footer_and_background_rows_are_reported() {
     assert!(!spinner.active);
     assert_eq!(spinner.still_running, Some(1));
     assert_eq!(shells.background_tasks, Some(3));
-    assert!(shells.region.iter().any(|line| line.kind == LineKind::Notice));
+    assert!(
+        shells
+            .region
+            .iter()
+            .any(|line| line.kind == LineKind::Notice)
+    );
     let many = pane(EARLIER_CLAUDE[3], HarnessKind::Claude);
     assert_eq!(many.background_tasks, Some(30));
     assert_eq!(many.claude_spinner.unwrap().still_running, Some(29));
@@ -270,9 +283,11 @@ fn herdr_lists_parse_and_mutations_are_named() {
     ] {
         assert!(!herdr::agents(text).unwrap().is_empty());
     }
-    assert!(!herdr::tabs(fixture!("contracts/herdr_list/0.9.1/tab-list.json"))
-        .unwrap()
-        .is_empty());
+    assert!(
+        !herdr::tabs(fixture!("contracts/herdr_list/0.9.1/tab-list.json"))
+            .unwrap()
+            .is_empty()
+    );
     assert!(
         !herdr::workspaces(fixture!("contracts/herdr_list/0.9.1/workspace-list.json"))
             .unwrap()
@@ -284,12 +299,16 @@ fn herdr_lists_parse_and_mutations_are_named() {
             .len(),
         3
     );
-    let status = herdr::agents(fixture!("contracts/mutated/herdr_list-unknown-agent-status.json"))
-        .unwrap_err();
+    let status = herdr::agents(fixture!(
+        "contracts/mutated/herdr_list-unknown-agent-status.json"
+    ))
+    .unwrap_err();
     assert_eq!(status.rule, Rule::HerdrAgentStatusUnknown);
     assert!(status.sample.contains("sleeping"));
-    let missing =
-        herdr::agents(fixture!("contracts/mutated/herdr_list-missing-pane-id.json")).unwrap_err();
+    let missing = herdr::agents(fixture!(
+        "contracts/mutated/herdr_list-missing-pane-id.json"
+    ))
+    .unwrap_err();
     assert_eq!(missing.rule, Rule::HerdrListDecode);
     assert!(missing.sample.contains("pane_id"));
 }
@@ -299,7 +318,11 @@ fn herdr_lists_parse_and_mutations_are_named() {
 fn build_owners_parse_match_lanes_and_bad_shapes_are_violations() {
     let owner = ixbuild::BuildOwner::parse("user@host-a:qsl-gate").unwrap();
     assert_eq!(
-        (owner.user.as_str(), owner.host.as_str(), owner.label.as_str()),
+        (
+            owner.user.as_str(),
+            owner.host.as_str(),
+            owner.label.as_str()
+        ),
         ("user", "host-a", "qsl-gate")
     );
     assert!(owner.matches_lane("host-a:QSL:qsl-gate"));
@@ -370,7 +393,12 @@ fn rollouts_report_open_turns_calls_and_versions() {
     ] {
         let head = rollout::check(head, Window::Head).unwrap();
         assert_eq!(head.cli_version.as_deref(), Some("0.172.0"));
-        assert!(rollout::check(tail, Window::Tail).unwrap().open_turn.is_some());
+        assert!(
+            rollout::check(tail, Window::Tail)
+                .unwrap()
+                .open_turn
+                .is_some()
+        );
     }
     let counted = rollout::check(
         "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}\n{\"type\":\"future_record\"}",
@@ -404,7 +432,8 @@ fn rollout_and_transcript_mutations_are_named() {
     )
     .unwrap_err();
     assert_eq!(close.rule, Rule::RolloutTurnCloseWithoutOpen);
-    let tail_close = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"early\"}}";
+    let tail_close =
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"early\"}}";
     assert!(rollout::check(tail_close, Window::Tail).is_ok());
     let garbled = rollout::check("not json", Window::Tail).unwrap_err();
     assert_eq!(garbled.rule, Rule::RolloutRecordDecode);
@@ -492,11 +521,18 @@ fn relay_focus_records_use_the_checked_adapter() {
 fn samples_are_bounded_and_redacted_and_versions_are_listed() {
     let violation = Violation::new(
         Rule::PaneGrammarViolation,
-        &format!("cd /Users/someone/dev && ls /home/other/x {}", "y".repeat(400)),
+        &format!(
+            "cd /Users/someone/dev && ls /home/other/x {}",
+            "y".repeat(400)
+        ),
     );
     assert!(violation.sample.starts_with("cd ~/dev && ls ~/x "));
     assert!(violation.sample.chars().count() <= SAMPLE_CHARS + 1);
-    assert!(violation.to_string().contains("rule=pane_grammar_violation"));
+    assert!(
+        violation
+            .to_string()
+            .contains("rule=pane_grammar_violation")
+    );
     assert_eq!(version_number("herdr 0.9.1").as_deref(), Some("0.9.1"));
     assert_eq!(
         version_number("codex-cli 0.171.0").as_deref(),

@@ -3,9 +3,9 @@
 
 use std::time::Duration;
 
+use ix_board::fleet::FleetConfig;
 use ix_board::fleet::Reader;
 use ix_board::fleet::contract::check;
-use ix_board::fleet::FleetConfig;
 use ix_trace_rs::trace;
 
 struct FixtureReader {
@@ -26,13 +26,9 @@ impl Reader for FixtureReader {
             ["codex", "--version"] => "codex-cli 0.171.0".to_owned(),
             ["claude", "--version"] => "2.1.332 (Claude Code)".to_owned(),
             ["ix-build", "--version"] => "ix-build 0.2.0".to_owned(),
-            ["herdr", "agent", "list"] => {
-                r#"{"result":{"agents":[]}}"#.to_owned()
-            }
+            ["herdr", "agent", "list"] => r#"{"result":{"agents":[]}}"#.to_owned(),
             ["herdr", "tab", "list"] => r#"{"result":{"tabs":[]}}"#.to_owned(),
-            ["herdr", "workspace", "list"] => {
-                r#"{"result":{"workspaces":[]}}"#.to_owned()
-            }
+            ["herdr", "workspace", "list"] => r#"{"result":{"workspaces":[]}}"#.to_owned(),
             ["ix-build", "status"] => {
                 let status = include_str!("fixtures/contracts/ix_build/0.2.0/status-host-a.json");
                 if self.bad_owner {
@@ -62,20 +58,35 @@ fn config() -> FleetConfig {
 #[test]
 #[trace("FR-053-AC-9")]
 fn clean_fixture_host_has_no_contract_violations() {
-    let report = check::run(&FixtureReader { bad_owner: false }, &config(), Some("host-a"), None)
-        .unwrap();
+    let report = check::run(
+        &FixtureReader { bad_owner: false },
+        &config(),
+        Some("host-a"),
+        None,
+    )
+    .unwrap();
 
     assert_eq!(report.exit_code, 0);
     assert_eq!(report.hosts, ["host-a"]);
-    assert!(report.sources.iter().all(|source| source.violations.is_empty()));
+    assert!(
+        report
+            .sources
+            .iter()
+            .all(|source| source.violations.is_empty())
+    );
     assert!(check::render_text(&report).contains("host-a ix_build"));
 }
 
 #[test]
 #[trace("FR-053-AC-9")]
 fn injected_owner_violation_is_reported_with_host_source_and_rule() {
-    let report = check::run(&FixtureReader { bad_owner: true }, &config(), Some("host-a"), None)
-        .unwrap();
+    let report = check::run(
+        &FixtureReader { bad_owner: true },
+        &config(),
+        Some("host-a"),
+        None,
+    )
+    .unwrap();
     let text = check::render_text(&report);
 
     assert_eq!(report.exit_code, 1);
