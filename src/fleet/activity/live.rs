@@ -324,14 +324,20 @@ fn builds_for(
 
 #[implements("FR-053-AC-4")]
 fn malformed_owner_matches_lane(raw: &str, lane: &str) -> bool {
+    let lane_host = lane.split(':').next().unwrap_or_default();
+    let lane_tab = lane.rsplit(':').next().unwrap_or_default();
+    if !raw.contains('@') {
+        let mut parts = raw.split(':');
+        let host = parts.next().unwrap_or_default();
+        return host.eq_ignore_ascii_case(lane_host)
+            && parts.any(|part| part.eq_ignore_ascii_case(lane_tab));
+    }
     let Some((_, address)) = raw.split_once('@') else {
         return false;
     };
     let Some((host, label)) = address.split_once(':') else {
         return false;
     };
-    let lane_host = lane.split(':').next().unwrap_or_default();
-    let lane_tab = lane.rsplit(':').next().unwrap_or_default();
     host.eq_ignore_ascii_case(lane_host)
         && label
             .rsplit(':')
@@ -1314,6 +1320,10 @@ mod tests {
             malformed,
             "host-b:workspace:lane-a"
         ));
+        assert!(malformed_owner_matches_lane(
+            "host-a:workspace:lane-a:extra",
+            "host-a:workspace:lane-a"
+        ));
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/fleet-state/ixbuild/running-qsl.json");
         let text = std::fs::read_to_string(fixture)
@@ -1340,6 +1350,78 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    #[trace("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4")]
+    fn lane_address_owner_attributes_build_only_to_the_exact_lane() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fleet-state/ixbuild/running-qsl.json");
+        let text = std::fs::read_to_string(fixture)
+            .unwrap()
+            .replace("peter@draco:qsl-gate", "terra:QSL:ir-1568");
+        let status = crate::fleet::contract::ixbuild::status(&text).unwrap();
+        let matched = builds_for(
+            &status.rows,
+            &status.ignored,
+            "terra:QSL:ir-1568",
+            &Policy::default(),
+            1_796_053_096,
+        )
+        .unwrap();
+        assert_eq!(matched.running, 1);
+        let other_lane = builds_for(
+            &status.rows,
+            &status.ignored,
+            "terra:OTHER:ir-1568",
+            &Policy::default(),
+            1_796_053_096,
+        )
+        .unwrap();
+        assert_eq!(other_lane.running, 0);
+
+        let relay = crate::fleet::classify::LaneInput {
+            addr: "terra:QSL:ir-1568".into(),
+            stale: false,
+            events: Vec::new(),
+            registered_age: None,
+            has_pane: Some(true),
+            blocked_reason: None,
+            blocked_observed_at: None,
+            expired_order: None,
+        };
+        let activity = Input {
+            host_probe: Observation::known(true),
+            herdr_working: Observation::known(false),
+            pane: Observation::known(super::super::Pane::default()),
+            builds: Observation::known(matched),
+            workers: Observation::known(Vec::new()),
+            unattributed_builds: Observation::known(Vec::new()),
+            turn: Observation::known(crate::fleet::evidence::TurnFacts {
+                session_id: Fact::known("session".into(), 2_000),
+                turn_open: Fact::known(true, 2_000),
+                turn_started_at: Fact::known(Some(1_900), 2_000),
+                turn_ended_at: Fact::known(None, 2_000),
+                last_record_at: Fact::known(Some(1_999), 2_000),
+                open_tool_calls: Fact::known(Vec::new(), 2_000),
+                live_children: Fact::known(Vec::new(), 2_000),
+            }),
+            ..Input::default()
+        };
+        let evidence = crate::fleet::state::LaneEvidence::from_sources(&relay, &activity, 2_000);
+        let thresholds = crate::fleet::Thresholds {
+            working_window: Some(Duration::from_secs(600)),
+            max_tool_runtime: Some(Duration::from_secs(7_200)),
+            no_events_after: Some(Duration::from_secs(1_800)),
+            loop_stops: 3,
+            dead_after: Duration::from_secs(900),
+            stuck_after: Duration::from_secs(1_800),
+            max_clock_skew: Duration::from_secs(30),
+            contradiction_window: Some(Duration::from_secs(120)),
+        };
+        let state = crate::fleet::state::lane_state(&evidence, &thresholds, 2_000_000);
+        assert_eq!(state.class, ClassKind::Waiting);
+        assert_eq!(state.reason.as_deref(), Some("build"));
     }
 
     fn state_report(class: ClassKind, reason: Option<&str>) -> FleetReport {
@@ -1446,6 +1528,7 @@ mod tests {
             loop_stops: 3,
             dead_after: Duration::from_secs(900),
             stuck_after: Duration::from_secs(1800),
+            max_clock_skew: Duration::from_secs(30),
             contradiction_window: Some(Duration::from_secs(120)),
         };
         let now_secs: u64 = 1_796_053_096;

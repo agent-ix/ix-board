@@ -205,11 +205,17 @@ pub fn owner_matches_lane(owner: &BuildOwner, lane: &str) -> bool {
 /// Whether an ix-build owner matches one of the lane's explicit owner aliases.
 #[implements("FR-034-AC-39")]
 pub fn owner_matches_configured(owner: &BuildOwner, configured: &[BuildOwner]) -> bool {
-    configured.iter().any(|candidate| {
-        owner.user.eq_ignore_ascii_case(&candidate.user)
-            && owner.host.eq_ignore_ascii_case(&candidate.host)
-            && owner.label.eq_ignore_ascii_case(&candidate.label)
-    })
+    configured.iter().any(
+        |candidate| match (&owner.lane_address, &candidate.lane_address) {
+            (Some(owner), Some(candidate)) => owner.eq_ignore_ascii_case(candidate),
+            (None, None) => {
+                owner.user.eq_ignore_ascii_case(&candidate.user)
+                    && owner.host.eq_ignore_ascii_case(&candidate.host)
+                    && owner.label.eq_ignore_ascii_case(&candidate.label)
+            }
+            _ => false,
+        },
+    )
 }
 
 #[cfg(test)]

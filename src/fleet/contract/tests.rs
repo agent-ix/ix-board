@@ -334,11 +334,20 @@ fn build_owners_parse_match_lanes_and_bad_shapes_are_violations() {
     let nested = ixbuild::BuildOwner::parse("user@node:APP:node-codex-0").unwrap();
     assert!(nested.matches_lane("node:APP:node-codex-0"));
     assert!(!nested.matches_lane("other:APP:node-codex-0"));
+    let lane_owner = ixbuild::BuildOwner::parse("terra:QSL:ir-1568").unwrap();
+    assert_eq!(
+        lane_owner.lane_address.as_deref(),
+        Some("terra:QSL:ir-1568")
+    );
+    assert!(lane_owner.matches_lane("TERRA:qsl:IR-1568"));
+    assert!(!lane_owner.matches_lane("terra:other:ir-1568"));
+    assert!(!lane_owner.matches_lane("terra:QSL:other"));
     let repo = ixbuild::BuildOwner::parse("user@host-a:filament-spec-language").unwrap();
     assert!(!repo.matches_lane("host-a:QSL:qsl-gate"));
     for bad in [
         "qsl-gate",
-        "host-a:team:lane",
+        "a:b",
+        "a:b:c:d",
         "user@host-a",
         "@host-a:lane",
         "user@:lane",
@@ -354,6 +363,15 @@ fn build_owners_parse_match_lanes_and_bad_shapes_are_violations() {
     assert!(summary.owner_violations.is_empty());
     assert_eq!(summary.requests, summary.owners.values().sum::<usize>());
     assert!(summary.owners.contains_key("user@host-a:qsl-gate"));
+    let lane_address_fixture = ixbuild::check(fixture!(
+        "contracts/ix_build/0.2.0/status-lane-address-owner.json"
+    ))
+    .unwrap();
+    assert!(lane_address_fixture.owner_violations.is_empty());
+    assert_eq!(
+        lane_address_fixture.owners.get("terra:QSL:ir-1568"),
+        Some(&1)
+    );
     let bad = ixbuild::check(fixture!("contracts/mutated/ix_build-bad-owner.json")).unwrap();
     assert_eq!(bad.owner_violations.len(), 1);
     assert_eq!(bad.owner_violations[0].sample, "qsl-gate");

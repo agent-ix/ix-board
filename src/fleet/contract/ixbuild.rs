@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `ix-build status` JSON and the build owner grammar `user@host:label`.
+//! `ix-build status` JSON and the build owner grammar.
 
 use std::collections::BTreeMap;
 
@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Rule, Violation};
 
-/// A parsed ix-build owner `user@host:label`.
+/// A parsed ix-build owner, either `user@host:label` or a lane address.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildOwner {
@@ -21,16 +21,38 @@ pub struct BuildOwner {
     pub host: String,
     /// Lane label; one or more `:`-separated segments.
     pub label: String,
+    /// Exact `host:workspace:tab` owner form, when the producer uses a lane address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane_address: Option<String>,
 }
 
 impl BuildOwner {
-    /// Parses `user@host:label`.
+    /// Parses `user@host:label` or an exact three-part `host:workspace:tab` lane address.
     ///
     /// # Errors
     /// `ixbuild_owner_shape` with the raw owner as its sample.
     #[implements("FR-053-AC-4", "FR-034-AC-39")]
     pub fn parse(raw: &str) -> Result<Self, Violation> {
         let shape = || Violation::new(Rule::IxbuildOwnerShape, raw);
+        if !raw.contains('@') {
+            let parts = raw.split(':').collect::<Vec<_>>();
+            if parts.len() != 3
+                || parts.iter().any(|part| {
+                    part.is_empty()
+                        || part
+                            .chars()
+                            .any(|c| c.is_whitespace() || c == '@' || c == ':')
+                })
+            {
+                return Err(shape());
+            }
+            return Ok(Self {
+                user: String::new(),
+                host: parts[0].to_owned(),
+                label: format!("{}:{}", parts[1], parts[2]),
+                lane_address: Some(raw.to_owned()),
+            });
+        }
         let (user, rest) = raw.split_once('@').ok_or_else(shape)?;
         let (host, label) = rest.split_once(':').ok_or_else(shape)?;
         let plain = |part: &str| {
@@ -48,6 +70,7 @@ impl BuildOwner {
             user: user.to_owned(),
             host: host.to_owned(),
             label: label.to_owned(),
+            lane_address: None,
         })
     }
 
@@ -60,6 +83,9 @@ impl BuildOwner {
     /// its final segment equals the tab, ignoring ASCII case.
     #[implements("FR-034-AC-39")]
     pub fn matches_lane(&self, lane: &str) -> bool {
+        if let Some(address) = &self.lane_address {
+            return address.eq_ignore_ascii_case(lane);
+        }
         let mut parts = lane.split(':');
         let (Some(host), Some(tab)) = (parts.next(), lane.rsplit(':').next()) else {
             return false;

@@ -20,6 +20,7 @@ fn thresholds() -> Thresholds {
         loop_stops: 3,
         dead_after: Duration::from_secs(900),
         stuck_after: Duration::from_secs(1800),
+        max_clock_skew: Duration::from_secs(30),
         contradiction_window: Some(Duration::from_secs(120)),
     }
 }
@@ -47,6 +48,15 @@ fn turn(
         },
         100,
     )
+}
+
+fn closed_turn(ended_at: u64, last_record: u64, calls: Option<Vec<OpenCall>>) -> Fact<TurnFacts> {
+    let mut facts = turn(Some(false), Some(last_record), calls)
+        .value()
+        .unwrap()
+        .clone();
+    facts.turn_ended_at = Fact::known(Some(ended_at), 100);
+    Fact::known(facts, 100)
 }
 
 fn evidence() -> LaneEvidence {
@@ -425,6 +435,130 @@ fn a_silent_open_turn_becomes_stuck_at_the_threshold() {
         input.turn = turn(Some(true), Some(record_at), Some(Vec::new()));
         assert_eq!(lane_state(&input, &thresholds(), NOW).class, expected);
     }
+}
+
+#[test]
+#[trace("FR-034-AC-13", "FR-034-AC-33", "FR-034-AC-36")]
+fn bounded_future_record_skew_has_zero_age_and_large_skew_is_unknown() {
+    let mut small_skew = evidence();
+    small_skew.turn = turn(Some(true), Some(2_005), Some(Vec::new()));
+    assert_eq!(
+        lane_state(&small_skew, &thresholds(), NOW).class,
+        ClassKind::Working
+    );
+
+    let mut large_skew = evidence();
+    large_skew.turn = turn(Some(true), Some(2_600), Some(Vec::new()));
+    let state = lane_state(&large_skew, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Unknown);
+    assert_eq!(state.reason.as_deref(), Some("clock_skew"));
+    assert_ne!(state.class, ClassKind::Stuck);
+    assert_ne!(state.class, ClassKind::Idle);
+}
+
+#[test]
+#[trace("FR-034-AC-33", "FR-034-AC-34", "FR-034-AC-36")]
+fn unknown_open_tool_calls_do_not_hide_recent_work_or_a_live_child() {
+    let mut recent = evidence();
+    recent.turn = turn(Some(true), Some(1_971), None);
+    assert_eq!(
+        lane_state(&recent, &thresholds(), NOW).class,
+        ClassKind::Working
+    );
+
+    let mut child_wait = recent.clone();
+    child_wait.children = Fact::known(vec![child()], 100);
+    let state = lane_state(&child_wait, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Waiting);
+    assert_eq!(state.reason.as_deref(), Some("child"));
+
+    let mut silent = recent;
+    silent.turn = turn(Some(true), Some(1), None);
+    let state = lane_state(&silent, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Unknown);
+    assert_eq!(state.reason.as_deref(), Some("open_tool_calls"));
+}
+
+#[test]
+#[trace("FR-034-AC-37")]
+fn only_post_close_activity_hooks_contradict_idle() {
+    let mut stopped = evidence();
+    stopped.turn = closed_turn(1_990, 1_990, Some(Vec::new()));
+    stopped.hooks = Fact::known(
+        vec![HookEvent {
+            server_ms: NOW,
+            kind: HookKind::Stop,
+        }],
+        100,
+    );
+    assert_eq!(
+        lane_state(&stopped, &thresholds(), NOW).class,
+        ClassKind::Idle
+    );
+
+    let mut newer_post_tool = evidence();
+    newer_post_tool.turn = closed_turn(1_970, 1_970, Some(Vec::new()));
+    newer_post_tool.hooks = Fact::known(
+        vec![HookEvent {
+            server_ms: NOW,
+            kind: HookKind::PostTool,
+        }],
+        100,
+    );
+    let state = lane_state(&newer_post_tool, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Unknown);
+    assert_eq!(state.reason.as_deref(), Some("contradiction"));
+
+    let mut older_post_tool = evidence();
+    older_post_tool.turn = closed_turn(1_990, 1_990, Some(Vec::new()));
+    older_post_tool.hooks = Fact::known(
+        vec![HookEvent {
+            server_ms: 1_980_000,
+            kind: HookKind::PostTool,
+        }],
+        100,
+    );
+    assert_eq!(
+        lane_state(&older_post_tool, &thresholds(), NOW).class,
+        ClassKind::Idle
+    );
+}
+
+#[test]
+#[trace("FR-034-AC-5", "FR-034-AC-35", "FR-034-AC-37")]
+fn wait_loop_is_turn_sensitive_and_yields_to_specific_work() {
+    let mut old_gauge = evidence();
+    old_gauge.turn = closed_turn(1_900, 1_900, Some(Vec::new()));
+    old_gauge.blocked_reason = Fact::known(Some("wait_loop".into()), 1_800);
+    assert_eq!(
+        lane_state(&old_gauge, &thresholds(), NOW).class,
+        ClassKind::Idle
+    );
+
+    let mut new_gauge = old_gauge.clone();
+    new_gauge.blocked_reason = Fact::known(Some("wait_loop".into()), 1_950);
+    let state = lane_state(&new_gauge, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Unknown);
+    assert_eq!(state.reason.as_deref(), Some("contradiction"));
+
+    let mut build_wait = new_gauge.clone();
+    build_wait.builds = Fact::known(
+        Builds {
+            queued: 1,
+            ..Builds::default()
+        },
+        100,
+    );
+    let state = lane_state(&build_wait, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Waiting);
+    assert_eq!(state.reason.as_deref(), Some("build"));
+
+    let mut open_wait = evidence();
+    open_wait.turn = turn(Some(true), Some(1_999), Some(Vec::new()));
+    open_wait.blocked_reason = Fact::known(Some("wait_loop".into()), 1_999);
+    let state = lane_state(&open_wait, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Waiting);
+    assert_eq!(state.reason.as_deref(), Some("dependency_wait"));
 }
 
 #[test]

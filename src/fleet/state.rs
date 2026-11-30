@@ -162,15 +162,19 @@ impl LaneEvidence {
                 let matching = owners
                     .iter()
                     .filter(|owner| {
-                        owner.host.eq_ignore_ascii_case(host)
-                            && (owner.final_segment().eq_ignore_ascii_case(tab)
-                                || owner.label.eq_ignore_ascii_case(tab)
-                                || branch.is_some_and(|branch| {
-                                    branch.split('/').any(|part| {
-                                        owner.label.eq_ignore_ascii_case(part)
-                                            || owner.final_segment().eq_ignore_ascii_case(part)
-                                    })
-                                }))
+                        if owner.lane_address.is_some() {
+                            owner.matches_lane(&relay.addr)
+                        } else {
+                            owner.host.eq_ignore_ascii_case(host)
+                                && (owner.final_segment().eq_ignore_ascii_case(tab)
+                                    || owner.label.eq_ignore_ascii_case(tab)
+                                    || branch.is_some_and(|branch| {
+                                        branch.split('/').any(|part| {
+                                            owner.label.eq_ignore_ascii_case(part)
+                                                || owner.final_segment().eq_ignore_ascii_case(part)
+                                        })
+                                    }))
+                        }
                     })
                     .map(|owner| format!("{}@{}:{}", owner.user, owner.host, owner.label))
                     .collect();
@@ -323,9 +327,18 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         .and_then(|turn| turn.last_record_at.value())
         .copied()
         .flatten();
+    let now_secs = u64::try_from(now_ms.max(0) / 1000).unwrap_or_default();
+    let max_clock_skew_secs = t.max_clock_skew.as_secs();
+    let record_clock_skew = record_at
+        .is_some_and(|at| at > now_secs && at.saturating_sub(now_secs) > max_clock_skew_secs);
     let record_age = record_at.and_then(|at| {
-        let now = u64::try_from(now_ms.max(0) / 1000).ok()?;
-        (at <= now).then_some(now - at)
+        if at <= now_secs {
+            Some(now_secs - at)
+        } else if at.saturating_sub(now_secs) <= max_clock_skew_secs {
+            Some(0)
+        } else {
+            None
+        }
     });
     let record_within_working_window = record_age.is_some_and(|record_age| {
         t.working_window
@@ -351,8 +364,10 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     let stale_order = e.expired_order.value().is_some_and(Option::is_some);
     let pane_gone = e.has_pane.value() == Some(&false);
     let session_ended = newest.is_some_and(|event| event.kind == HookKind::SessionEnd);
+    let block = e.blocked_reason.value().and_then(Option::as_deref);
 
     if e.host_probe.value() == Some(&false)
+        && !record_clock_skew
         && !record_within_stuck_window
         && !hook_fresh
         && !build_live
@@ -373,8 +388,15 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         if let Some(event) = newest.filter(|event| event.kind == HookKind::SessionEnd) {
             evidence.push(hook_evidence(event));
         }
+    } else if record_clock_skew {
+        class = ClassKind::Unknown;
+        reason = Some("clock_skew".into());
+        evidence.push(fact_evidence(
+            "session_record",
+            "future_timestamp_exceeds_max_clock_skew",
+            record_at,
+        ));
     } else {
-        let block = e.blocked_reason.value().and_then(Option::as_deref);
         let block_fresh = block.is_some_and(|raw| super::classify::blocked_class(raw).is_some())
             && block.is_some_and(|_| {
                 let block_at = fact_observed_at(&e.blocked_reason).unwrap_or(0);
@@ -399,14 +421,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 "blocked",
                 raw,
                 fact_observed_at(&e.blocked_reason).or_else(|| fact_observed_at(&e.pane_dialog)),
-            ));
-        } else if block == Some("wait_loop") {
-            class = ClassKind::Waiting;
-            reason = Some("dependency_wait".into());
-            evidence.push(fact_evidence(
-                "prometheus",
-                "wait_loop",
-                fact_observed_at(&e.blocked_reason),
             ));
         } else if let Some(turn_open) = turn_open {
             if let Some(call) = open_calls.and_then(|calls| calls.first()) {
@@ -436,6 +450,14 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
             } else if e.pane_background.value() == Some(&true) {
                 class = ClassKind::Waiting;
                 reason = Some("background".into());
+            } else if turn_open && block == Some("wait_loop") {
+                class = ClassKind::Waiting;
+                reason = Some("dependency_wait".into());
+                evidence.push(fact_evidence(
+                    "prometheus",
+                    "wait_loop",
+                    fact_observed_at(&e.blocked_reason),
+                ));
             } else if !turn_open {
                 if e.builds.value().is_some()
                     && children.is_some()
@@ -481,6 +503,23 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     .and_then(|calls| calls.first())
                     .map_or("unknown", |call| call.name.as_str())
             ));
+        } else if build_live {
+            class = ClassKind::Waiting;
+            reason = Some("build".into());
+        } else if live_child {
+            class = ClassKind::Waiting;
+            reason = Some("child".into());
+        } else if e.pane_background.value() == Some(&true) {
+            class = ClassKind::Waiting;
+            reason = Some("background".into());
+        } else if block == Some("wait_loop") {
+            class = ClassKind::Waiting;
+            reason = Some("dependency_wait".into());
+            evidence.push(fact_evidence(
+                "prometheus",
+                "wait_loop",
+                fact_observed_at(&e.blocked_reason),
+            ));
         } else if hook_fresh {
             class = ClassKind::Working;
             reason = Some("recent_relay_hook".into());
@@ -494,12 +533,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     })
                     .map(|event| hook_evidence(*event)),
             );
-        } else if build_live {
-            class = ClassKind::Waiting;
-            reason = Some("build".into());
-        } else if live_child {
-            class = ClassKind::Waiting;
-            reason = Some("child".into());
         } else {
             class = ClassKind::Unknown;
             reason = Some(unknown_source(&[
@@ -560,10 +593,35 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 }
             }));
         }
-        if let Some(event) = newest.filter(|event| {
-            contradiction_window.is_some_and(|window| recent(event.server_ms, window))
+        let turn_ended_at = e
+            .turn
+            .value()
+            .and_then(|turn| turn.turn_ended_at.value())
+            .copied()
+            .flatten();
+        if let Some(event) = hooks.and_then(|events| {
+            events.iter().rev().find(|event| {
+                matches!(
+                    event.kind,
+                    HookKind::Prompt | HookKind::PreTool | HookKind::PostTool
+                ) && contradiction_window.is_some_and(|window| recent(event.server_ms, window))
+                    && turn_ended_at
+                        .is_none_or(|ended| i128::from(event.server_ms) > i128::from(ended) * 1000)
+            })
         }) {
-            contradictions.push(hook_evidence(event));
+            contradictions.push(hook_evidence(*event));
+        }
+        if block == Some("wait_loop")
+            && turn_open == Some(false)
+            && turn_ended_at.is_some_and(|ended| {
+                fact_observed_at(&e.blocked_reason).is_some_and(|blocked_at| blocked_at > ended)
+            })
+        {
+            contradictions.push(fact_evidence(
+                "prometheus",
+                "wait_loop",
+                fact_observed_at(&e.blocked_reason),
+            ));
         }
         if !contradictions.is_empty() {
             evidence.push(fact_evidence(

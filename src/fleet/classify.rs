@@ -69,6 +69,8 @@ pub struct Thresholds {
     pub dead_after: Duration,
     /// ix-board turn-silence threshold.
     pub stuck_after: Duration,
+    /// Largest tolerated future skew for a host transcript timestamp.
+    pub max_clock_skew: Duration,
     /// Window for corroboration that contradicts IDLE or STUCK.
     pub contradiction_window: Option<Duration>,
 }

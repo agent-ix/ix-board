@@ -938,6 +938,7 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
             loop_stops: cfg.loop_stops,
             dead_after: cfg.dead_after,
             stuck_after: Duration::from_secs(cfg.activity.working_without_progress_secs),
+            max_clock_skew: cfg.max_clock_skew,
             contradiction_window: Some(DEFAULT_CONTRADICTION_WINDOW),
         },
         defaulted,
