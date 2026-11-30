@@ -370,6 +370,7 @@ fn codex(lines: &[&str]) -> Result<PaneFacts, Violation> {
                 ));
             }
         },
+        (None, Some(option)) => dialog(lines, option, &mut region, &mut facts)?,
     };
     codex_upper(lines, upper_end, &queued, &mut region, &mut facts)?;
     Ok(finish(lines, region, facts))
@@ -563,10 +564,7 @@ fn dialog(
             return Err(violation(line));
         }
     }
-    Err(Violation::new(
-        Rule::PaneAnchorMissing,
-        lines[last_option],
-    ))
+    Err(Violation::new(Rule::PaneAnchorMissing, lines[last_option]))
 }
 
 fn is_rule(line: &str) -> bool {
@@ -580,12 +578,16 @@ fn is_rule(line: &str) -> bool {
 fn claude(lines: &[&str]) -> Result<PaneFacts, Violation> {
     let mut facts = PaneFacts::default();
     let mut region = Vec::new();
-    let last_option = (0..lines.len()).rev().find(|index| is_option(lines[*index]));
+    let last_option = (0..lines.len())
+        .rev()
+        .find(|index| is_option(lines[*index]));
     let lower = (0..lines.len()).rev().find(|index| is_rule(lines[*index]));
     let upper = lower.and_then(|lower| (0..lower).rev().find(|index| is_rule(lines[*index])));
-    let boxed = upper
-        .zip(lower)
-        .filter(|(upper, _)| lines.get(upper + 1).is_some_and(|line| line.starts_with('❯')));
+    let boxed = upper.zip(lower).filter(|(upper, _)| {
+        lines
+            .get(upper + 1)
+            .is_some_and(|line| line.starts_with('❯'))
+    });
     let upper_end = match (boxed, last_option) {
         (Some((upper, lower)), option) if option.is_none_or(|option| option < upper) => {
             push(&mut region, upper, LineKind::Rule);
@@ -603,6 +605,16 @@ fn claude(lines: &[&str]) -> Result<PaneFacts, Violation> {
                 Rule::PaneAnchorMissing,
                 lines.last().copied().unwrap_or(""),
             ));
+        }
+        (Some((upper, lower)), None) => {
+            push(&mut region, upper, LineKind::Rule);
+            push(&mut region, upper + 1, LineKind::Prompt);
+            for index in upper + 2..lower {
+                push(&mut region, index, LineKind::PromptInput);
+            }
+            push(&mut region, lower, LineKind::Rule);
+            claude_lower(lines, lower, &mut region, &mut facts)?;
+            upper
         }
     };
     // Above the prompt box: blanks, notices and at most one spinner line.
