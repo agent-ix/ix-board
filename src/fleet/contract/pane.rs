@@ -407,8 +407,7 @@ fn codex_lower(
             .filter(|index| lines[*index].contains(" · "))
     });
     let mut draft = true;
-    for index in prompt + 1..lines.len() {
-        let line = lines[index];
+    for (index, line) in lines.iter().enumerate().skip(prompt + 1) {
         if Some(index) == hint {
             push(region, index, LineKind::ComposerHint);
         } else if Some(index) == model {
@@ -492,11 +491,11 @@ fn codex_upper(
 
 fn queued_block(lines: &[&str], start: usize, hint: usize, region: &mut Vec<(usize, LineKind)>) {
     push(region, start, LineKind::QueuedHeader);
-    for index in start + 1..hint {
+    for (index, line) in lines.iter().enumerate().take(hint).skip(start + 1) {
         push(
             region,
             index,
-            if lines[index].trim().is_empty() {
+            if line.trim().is_empty() {
                 LineKind::Blank
             } else {
                 LineKind::QueuedInput
@@ -649,8 +648,7 @@ fn claude_lower(
     region: &mut Vec<(usize, LineKind)>,
     facts: &mut PaneFacts,
 ) -> Result<(), Violation> {
-    for index in lower + 1..lines.len() {
-        let line = lines[index];
+    for (index, line) in lines.iter().enumerate().skip(lower + 1) {
         let trimmed = line.trim_start();
         if line.trim().is_empty() {
             push(region, index, LineKind::Blank);
@@ -721,15 +719,14 @@ fn claude_spinner(line: &str) -> Option<ClaudeSpinner> {
             if time.is_empty() {
                 return None;
             }
-        } else if let Some(items) = part.strip_suffix(" still running") {
+        } else {
+            let items = part.strip_suffix(" still running")?;
             let mut count = 0u32;
             for item in items.split(", ") {
                 let (number, _) = item.split_once(' ')?;
                 count = count.checked_add(number.parse().ok()?)?;
             }
             still_running = Some(count);
-        } else {
-            return None;
         }
     }
     Some(ClaudeSpinner {
