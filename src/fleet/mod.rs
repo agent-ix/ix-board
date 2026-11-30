@@ -3,7 +3,7 @@
 
 //! `fleet status`: one class per registered agent lane from fused structured evidence (FR-034).
 //!
-//! The classifier is pure over [`LaneInput`]. The report builder reads the relay snapshot, the
+//! The state machine is pure over typed lane evidence. The report builder reads the relay snapshot, the
 //! per-host Prometheus series and the order receipts through the traits below, so every source
 //! can be faked. Time is the relay server clock: no host-local timestamp enters an age.
 
@@ -20,12 +20,10 @@ pub mod live;
 mod render;
 mod report;
 pub mod saturation;
+pub mod state;
 pub mod tick;
 
-pub use classify::{
-    Class, ClassKind, Classification, Evidence, HookEvent, HookKind, LaneInput, Thresholds,
-    WeakSource, classify,
-};
+pub use classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds};
 pub use config::{
     FleetConfig, RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER,
     RELAY_DEFAULT_WORKING_WINDOW,
@@ -34,8 +32,8 @@ pub use render::render_text;
 pub use report::{
     Coverage, Defect, DefectKind, ExpiredOrder, FleetReport, HostSeries, HostSummary, LaneRow,
     OrderReceipts, ProbeReading, RawEvent, ReceiptRead, RegInfo, RelayConfig, RelaySnapshot,
-    SCHEMA_VERSION, SeriesSource, Sources, UnresolvedOrder, WeakSignals, build_report,
-    covered_hosts, parse_event,
+    SCHEMA_VERSION, SeriesSource, Sources, UnresolvedOrder, build_report, covered_hosts,
+    parse_event,
 };
 
 use thiserror::Error as ThisError;

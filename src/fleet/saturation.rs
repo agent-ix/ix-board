@@ -1059,7 +1059,6 @@ pub fn read_live(
         relay: relay_snapshot,
         series,
         receipts: &receipts,
-        weak: &live::NoWeakSignals,
     };
     let report = build_report(config, &sources, now_ms());
     if report.relay_unavailable || report.coverage() == Coverage::Failed {
@@ -2217,9 +2216,12 @@ mod tests {
                 activity: None,
                 lane: "host-a:ws:ready".to_owned(),
                 session_id: None,
+                state_evidence: None,
                 host: "host-a".to_owned(),
                 class: crate::fleet::classify::ClassKind::Working,
                 reason: None,
+                stale_order: false,
+                contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,
                 evidence: Vec::new(),

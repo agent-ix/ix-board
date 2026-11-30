@@ -3,9 +3,7 @@
 
 //! Source traits, the report model and the builder that joins the sources on the lane address.
 
-use super::classify::{
-    ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds, WeakSource, age, classify,
-};
+use super::classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds, age};
 use super::config::{
     RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER, RELAY_DEFAULT_WORKING_WINDOW,
 };
@@ -19,7 +17,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Version of the JSON evidence schema.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// One relay registration, reduced to what classification reads.
 #[derive(Clone, Debug)]
@@ -279,12 +277,6 @@ pub trait OrderReceipts {
     fn expired_orders(&self) -> Result<ReceiptRead, SourceError>;
 }
 
-/// Weak signals (herdr title, pane text, self-report) that a lane is working.
-pub trait WeakSignals {
-    /// The distinct sources that say `addr` is working.
-    fn signals(&self, addr: &str) -> Vec<WeakSource>;
-}
-
 /// Every source a report reads.
 pub struct Sources<'a> {
     /// The relay read, or why it failed.
@@ -293,8 +285,6 @@ pub struct Sources<'a> {
     pub series: Option<Arc<dyn SeriesSource>>,
     /// Order receipts.
     pub receipts: &'a dyn OrderReceipts,
-    /// Weak signals.
-    pub weak: &'a dyn WeakSignals,
 }
 
 /// Why a row or source is incomplete.
@@ -370,12 +360,19 @@ pub struct LaneRow {
     /// Relay registration session id for probe binding; excluded from the status wire format.
     #[serde(skip)]
     pub session_id: Option<String>,
+    /// Relay-side classification inputs retained only until the host evidence is joined.
+    #[serde(skip)]
+    pub state_evidence: Option<super::state::LaneContext>,
     /// Host.
     pub host: String,
     /// Class.
     pub class: ClassKind,
     /// Class reason, for example `dialog` in `BLOCKED(dialog)`.
     pub reason: Option<String>,
+    /// An expired order is a flag and never replaces the lane class.
+    pub stale_order: bool,
+    /// Contradictions that downgraded IDLE or STUCK.
+    pub contradictions: Vec<Evidence>,
     /// Age of the newest event, seconds on the relay clock.
     pub state_age_secs: Option<u64>,
     /// Relay server time of the newest event.
@@ -790,6 +787,8 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
             ),
             loop_stops: cfg.loop_stops,
             dead_after: cfg.dead_after,
+            stuck_after: Duration::from_secs(cfg.activity.working_without_progress_secs),
+            contradiction_window: Some(Duration::from_secs(120)),
         },
         defaulted,
     )
@@ -1093,10 +1092,14 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
                 .filter(|o| o.addr.to_lowercase() == key)
                 .map(|o| o.delivered)
                 .next(),
-            weak: sources.weak.signals(&lane.address),
         };
-        let mut result = classify(&input, &th, relay.now_ms);
-        result.evidence.push(Evidence {
+        let lane_facts = super::state::LaneEvidence::from_relay(
+            &input,
+            u64::try_from(relay.now_ms.max(0) / 1000).unwrap_or(0),
+        );
+        let state = super::state::lane_state(&lane_facts, &th, relay.now_ms);
+        let mut evidence = state.evidence.clone();
+        evidence.push(Evidence {
             item: series.map_or_else(
                 || {
                     format!(
@@ -1165,20 +1168,18 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
                 .iter()
                 .find(|registration| registration.addr.eq_ignore_ascii_case(&lane.address))
                 .and_then(|registration| registration.session_id.clone()),
-            host,
-            class: result.class.kind,
-            reason: result.class.reason.or_else(|| {
-                Some(format!(
-                    "hook_silence_secs={}",
-                    last.map_or_else(
-                        || "unknown".to_owned(),
-                        |event| age(relay.now_ms, event.server_ms).as_secs().to_string()
-                    )
-                ))
+            state_evidence: Some(super::state::LaneContext {
+                relay: input.clone(),
+                thresholds: th,
             }),
+            host,
+            class: state.class,
+            reason: state.reason,
+            stale_order: state.stale_order,
+            contradictions: state.contradictions,
             state_age_secs: last.map(|e| age(relay.now_ms, e.server_ms).as_secs()),
             last_event_ms: last.map(|e| e.server_ms),
-            evidence: result.evidence,
+            evidence,
             compile_seconds: series.and_then(|s| s.compile_seconds.get(&key).copied()),
             focus: None,
             thresholds_defaulted: defaulted,

@@ -5,11 +5,10 @@
 //! receipt reader and the weak-signal seam.
 
 use super::SourceError;
-use super::classify::WeakSource;
 use super::ledger::{Ledger, resolve_path};
 use super::report::{
     ExpiredOrder, HostSeries, OrderReceipts, ProbeReading, ReceiptRead, RegInfo, RelayConfig,
-    RelaySnapshot, SeriesSource, UnresolvedOrder, WeakSignals, parse_event,
+    RelaySnapshot, SeriesSource, UnresolvedOrder, parse_event,
 };
 use super::tick::TickSettings;
 use super::{FleetConfig, FleetReport};
@@ -943,16 +942,6 @@ pub struct ReadReceipts(pub Result<ReceiptRead, SourceError>);
 impl OrderReceipts for ReadReceipts {
     fn expired_orders(&self) -> Result<ReceiptRead, SourceError> {
         self.0.clone()
-    }
-}
-
-/// The seam for herdr weak signals (title, pane text). The live command wires none yet, so only
-/// hook evidence makes WORKING; live weak signals are SWM-264.
-pub struct NoWeakSignals;
-
-impl WeakSignals for NoWeakSignals {
-    fn signals(&self, _addr: &str) -> Vec<WeakSource> {
-        Vec::new()
     }
 }
 

@@ -12,7 +12,7 @@ use ix_board::fleet::assign::{
 };
 use ix_board::fleet::focus::FocusEvent;
 use ix_board::fleet::ledger::{AssignSink, complete_pending, record_status_completing};
-use ix_board::fleet::live::{NoWeakSignals, ReadReceipts};
+use ix_board::fleet::live::ReadReceipts;
 use ix_board::fleet::{FleetReport, ReceiptRead, RelaySnapshot, Sources, build_report};
 use ix_board::{Issue, IssueBatch, IssueId, ProjectId, TeamKey, WorkflowStateType};
 use ix_trace_rs::trace;
@@ -1313,7 +1313,6 @@ fn status_report() -> FleetReport {
         relay: Ok(RelaySnapshot::default()),
         series: None,
         receipts: &receipts,
-        weak: &NoWeakSignals,
     };
     build_report(&FleetConfig::default(), &sources, 1)
 }

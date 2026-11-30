@@ -842,7 +842,6 @@ impl AgentSource for LiveAgents {
             relay,
             series,
             receipts: &receipts,
-            weak: &crate::fleet::live::NoWeakSignals,
         };
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

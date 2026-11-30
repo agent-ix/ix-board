@@ -47,11 +47,11 @@ pub fn render_text(report: &FleetReport) -> String {
         if let Some(activity) = &row.activity {
             let _ = writeln!(
                 out,
-                "{}  {}  {}  activity={}{}  {}",
+                "{}  {}  {}{}{}  {}",
                 row.lane,
                 row.host,
                 class_text(row),
-                activity.verdict.label(),
+                if row.stale_order { " stale_order" } else { "" },
                 if activity.long_wait { " long-wait" } else { "" },
                 activity
                     .phrases

@@ -34,6 +34,7 @@ impl Store {
         lane: &str,
         tail: &str,
         title: &str,
+        harness: crate::agents::HarnessKind,
         now: u64,
         deadline: std::time::Instant,
     ) -> Result<Pane, String> {
@@ -44,7 +45,7 @@ impl Store {
         self.0
             .busy_timeout(remaining.min(std::time::Duration::from_millis(500)))
             .map_err(|e| e.to_string())?;
-        self.observe(lane, tail, title, now)
+        self.observe(lane, tail, title, harness, now)
     }
 
     #[implements("FR-034-AC-24", "FR-034-AC-26")]
@@ -53,12 +54,15 @@ impl Store {
         lane: &str,
         tail: &str,
         title: &str,
+        harness: crate::agents::HarnessKind,
         now: u64,
     ) -> Result<Pane, String> {
         let mut pane = parse(tail);
+        pane.dialog = crate::fleet::contract::pane::facts(tail, harness)
+            .ok()
+            .and_then(|facts| facts.dialog);
         let title = parse(title);
         // Titles may warn about a stale claimed run or wait, but never verify execution.
-        pane.build_claim |= title.build_claim;
         pane.waiting |= title.waiting;
         pane.wait_secs = pane.wait_secs.into_iter().chain(title.wait_secs).max();
         let normalized = tail
@@ -177,7 +181,6 @@ pub(super) fn parse(tail: &str) -> Pane {
     // Inspect the live footer, not historical claims quoted above it.
     let lines = tail.lines().rev().take(12).collect::<Vec<_>>();
     let footer = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");
-    let lower = footer.to_lowercase();
     // Read activity from one current line, past inert harness footer chrome.
     // Any later question, dialog or login text stops the search.
     let current = footer.lines().rev().map(str::trim).find(|line| {
@@ -250,9 +253,6 @@ pub(super) fn parse(tail: &str) -> Pane {
         execution_output,
         prompt: (prompt || background) && working_secs.is_none(),
         working_secs,
-        build_claim: lower.contains("still running")
-            || lower.contains("runs running")
-            || (waiting && lower.contains("shell")),
         waiting,
         wait_secs: if waiting {
             duration(&current_lower)
@@ -348,6 +348,26 @@ mod lock_tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-034-AC-24", "FR-053-AC-3")]
+    fn contract_dialog_is_preserved_as_pane_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(&dir.path().join("activity.sqlite3")).unwrap();
+        let pane = db
+            .observe(
+                "host:team:lane",
+                "Would you like to run the following command?\n› 1. Yes, proceed\n  2. No",
+                "",
+                crate::agents::HarnessKind::Codex,
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            pane.dialog.as_deref(),
+            Some("Would you like to run the following command?")
+        );
+    }
+
+    #[test]
     #[trace("FR-034-AC-24", "FR-034-AC-26")]
     fn simultaneous_host_observations_wait_for_writer_instead_of_failing_lock_upgrade() {
         let dir = tempfile::tempdir().unwrap();
@@ -364,7 +384,13 @@ mod lock_tests {
                         ready.wait();
                         for now in 1..=10 {
                             let pane = store
-                                .observe(&format!("host-{host}:team:lane"), "> ready", "", now)
+                                .observe(
+                                    &format!("host-{host}:team:lane"),
+                                    "> ready",
+                                    "",
+                                    crate::agents::HarnessKind::Other,
+                                    now,
+                                )
                                 .unwrap();
                             assert_eq!(pane.stale, (now > 1).then_some(true));
                         }
@@ -391,6 +417,7 @@ mod lock_tests {
                 "host-a:team:lane",
                 "> ready",
                 "",
+                crate::agents::HarnessKind::Other,
                 1,
                 std::time::Instant::now()
             )

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::store::Store;
-use super::{Branch, Builds, Input, Observation, Policy, decide};
+use super::{Activity, Branch, Builds, Input, Observation, Policy};
 use crate::fleet::contract::herdr;
 use crate::fleet::contract::ixbuild::AttributedRequest;
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow};
@@ -810,6 +810,11 @@ fn collect_with(
                                         &lane,
                                         &tail,
                                         &agent.terminal_title_stripped,
+                                        match agent.agent.as_str() {
+                                            "codex" => crate::agents::HarnessKind::Codex,
+                                            "claude" => crate::agents::HarnessKind::Claude,
+                                            _ => crate::agents::HarnessKind::Other,
+                                        },
                                         now,
                                         read.deadline,
                                     )
@@ -851,6 +856,7 @@ fn collect_with(
                             .and_then(|row| row.session_id.as_deref());
                         let mut input = Input {
                         host_probe: host_probe.clone(),
+                        herdr_working: Observation::known(agent.agent_status.eq_ignore_ascii_case("working")),
                         turn: probe
                             .as_ref()
                             .map_err(Clone::clone)
@@ -1005,9 +1011,12 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
             report.rows.push(LaneRow {
                 lane: lane.clone(),
                 session_id: None,
+                state_evidence: None,
                 host: lane.split(':').next().unwrap_or_default().to_owned(),
                 class: ClassKind::Unknown,
                 reason: Some("discovered by fresh host probe; registry missing".into()),
+                stale_order: false,
+                contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,
                 evidence: Vec::new(),
@@ -1047,12 +1056,25 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 .flags
                 .push("stale_host_registry or missing host registry".into());
         }
-        super::reconcile(row, &input, &config.activity, now);
-        let mut activity = decide(input, &config.activity, now);
+        if let Some(context) = &row.state_evidence {
+            let facts =
+                super::super::state::LaneEvidence::from_sources(&context.relay, &input, now);
+            let lane_state = super::super::state::lane_state(
+                &facts,
+                &context.thresholds,
+                i64::try_from(now.saturating_mul(1000)).unwrap_or(i64::MAX),
+            );
+            row.class = lane_state.class;
+            row.reason = lane_state.reason;
+            row.stale_order = lane_state.stale_order;
+            row.contradictions = lane_state.contradictions;
+            row.evidence = lane_state.evidence;
+        }
+        let mut activity = Activity::from_sources(input, &config.activity);
         if let Some(detail) = row.evidence.last() {
             activity.phrases.push(detail.item.clone());
         }
-        let failures = activity.required_failures();
+        let failures = activity.required_failures(row.class);
         if !failures.is_empty() {
             problems.push((
                 row.host.clone(),
@@ -1096,11 +1118,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 not_working: 0,
             });
         host.lanes += 1;
-        if row
-            .activity
-            .as_ref()
-            .is_some_and(|a| a.verdict == super::Verdict::Working)
-        {
+        if row.class == ClassKind::Working {
             host.working += 1;
         } else {
             host.not_working += 1;
@@ -1256,7 +1274,7 @@ mod host_tests {
             ..Default::default()
         };
         let report = FleetReport {
-            schema_version: 2,
+            schema_version: 3,
             complete: true,
             run_ms: 100000,
             rows: Vec::new(),
@@ -1380,7 +1398,7 @@ mod host_tests {
             ..Default::default()
         };
         let report = FleetReport {
-            schema_version: 2,
+            schema_version: 3,
             complete: true,
             run_ms: 10000000,
             rows: Vec::new(),
@@ -1463,7 +1481,6 @@ mod host_tests {
                 receipts: &crate::fleet::live::ReadReceipts(Ok(
                     crate::fleet::ReceiptRead::default(),
                 )),
-                weak: &crate::fleet::live::NoWeakSignals,
             },
             1000,
         );
@@ -1560,7 +1577,7 @@ mod host_tests {
         };
         let reader = Fixture(Mutex::new(Vec::new()));
         let mut report = FleetReport {
-            schema_version: 2,
+            schema_version: 3,
             complete: false,
             run_ms: 14 * 3600 * 1000,
             rows: Vec::new(),
@@ -1594,7 +1611,7 @@ mod host_tests {
             report
                 .rows
                 .iter()
-                .filter(|r| r.activity.as_ref().unwrap().verdict == super::super::Verdict::Idle)
+                .filter(|r| r.host == "host-a" && r.class != ClassKind::Idle)
                 .count(),
             4
         );
@@ -1647,13 +1664,12 @@ mod build_code_regression {
                 "{code}"
             );
             if code == "IB_FUTURE_FAILURE" {
-                let activity = decide(
+                let activity = Activity::from_sources(
                     Input {
                         builds: Observation::known(report),
                         ..Input::default()
                     },
                     &Policy::default(),
-                    10000,
                 );
                 assert!(activity.sources.builds.unknown.is_none());
                 assert!(
@@ -1676,8 +1692,8 @@ mod compatibility_regression {
     #[test]
     #[trace("FR-034-AC-25")]
     fn future_records_and_numeric_spellings_preserve_owner_activity() {
-        let text = r#"{"future":{"x":true},"queue_hold":{"id":1,"age":"5"},"requests":[{"owner":"lane","request_id":12,"class":"point","lifecycle_state":"running","position":"2","running_at_ms":"1000","lease_record":{"future":true}}]}"#;
-        let report = builds(text, "lane", &Policy::default(), 2).unwrap();
+        let text = r#"{"future":{"x":true},"queue_hold":{"id":1,"age":"5"},"requests":[{"owner":"user@host:lane","request_id":12,"class":"point","lifecycle_state":"running","position":"2","running_at_ms":"1000","lease_record":{"future":true}}]}"#;
+        let report = builds(text, "host:team:lane", &Policy::default(), 2).unwrap();
         assert_eq!(report.running, 1);
         assert_eq!(report.queued, 0);
         assert_eq!(report.diagnostics.unknown_fields.values().sum::<usize>(), 7);
@@ -1685,7 +1701,7 @@ mod compatibility_regression {
     #[test]
     #[trace("FR-034-AC-25", "FR-034-AC-29")]
     fn ignored_fields_are_deduplicated_by_record_type_and_stay_out_of_human_reasons() {
-        let row = serde_json::json!({"owner":"lane", "request_id":"one", "class":"point", "lifecycle_state":"running", "running_at_ms":1000, "future":{"extra":true}});
+        let row = serde_json::json!({"owner":"user@host:lane", "request_id":"one", "class":"point", "lifecycle_state":"running", "running_at_ms":1000, "future":{"extra":true}});
         let mut rows = Vec::new();
         for index in 0..100 {
             let mut row = row.clone();
@@ -1693,7 +1709,7 @@ mod compatibility_regression {
             rows.push(row);
         }
         let text = serde_json::json!({"future":true, "requests":rows, "events":[{"future":true},{"future":true}]}).to_string();
-        let builds = builds(&text, "lane", &Policy::default(), 2).unwrap();
+        let builds = builds(&text, "host:team:lane", &Policy::default(), 2).unwrap();
         assert_eq!(builds.running, 100);
         assert_eq!(
             builds.diagnostics.unknown_fields,
@@ -1704,13 +1720,12 @@ mod compatibility_regression {
             ])
         );
         assert_eq!(builds.diagnostics.unknown_fields.values().sum::<usize>(), 4);
-        let activity = decide(
+        let activity = Activity::from_sources(
             Input {
                 builds: Observation::known(builds),
                 ..Input::default()
             },
             &Policy::default(),
-            2,
         );
         assert!(
             activity
@@ -1807,23 +1822,26 @@ mod worker_regression {
     }
     fn report() -> FleetReport {
         FleetReport {
-            schema_version: 2,
+            schema_version: 3,
             complete: true,
             run_ms: 1_800_000_000_000,
             rows: vec![LaneRow {
                 lane: "host-a:team:lane".into(),
                 session_id: None,
+                state_evidence: None,
                 host: "host-a".into(),
                 class: ClassKind::Working,
                 activity: None,
                 reason: None,
+                stale_order: false,
+                contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,
                 evidence: Vec::new(),
                 compile_seconds: None,
                 focus: None,
                 thresholds_defaulted: false,
-                schema_version: 2,
+                schema_version: 3,
             }],
             hosts: Vec::new(),
             defects: Vec::new(),
@@ -1921,7 +1939,6 @@ mod worker_regression {
         let input = &inputs["host-a:team:lane"];
         assert!(input.workers.unknown.is_none());
         assert_eq!(input.worker_partial, vec!["record_size_limit"]);
-        assert!(!input.idle_proven());
         assert!(!input.complete());
         let mut partial = report();
         enrich(&mut partial, &config, inputs);

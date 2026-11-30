@@ -1488,7 +1488,6 @@ fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
         relay,
         series,
         receipts: &receipts,
-        weak: &live::NoWeakSignals,
     };
     let local_now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

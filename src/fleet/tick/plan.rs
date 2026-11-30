@@ -574,6 +574,15 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
     };
     let mut out = Plan::default();
     for row in &input.report.rows {
+        if row.stale_order {
+            let reason = row
+                .evidence
+                .iter()
+                .find(|item| item.source == "relay.receipts")
+                .map(|item| item.item.as_str())
+                .unwrap_or("stale_order");
+            ctx.lane_cond(ActionKind::ResendOrder, row, reason, json!({}));
+        }
         match row.class {
             ClassKind::Idle => {
                 let ticket = input
@@ -614,12 +623,6 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
                 };
                 ctx.lane_cond(ActionKind::EscalateStuck, row, reason, json!({}));
             }
-            ClassKind::StaleOrder => ctx.lane_cond(
-                ActionKind::ResendOrder,
-                row,
-                row.reason.as_deref().unwrap_or("stale_order"),
-                json!({}),
-            ),
             _ => {}
         }
     }
