@@ -1,0 +1,7 @@
+{"type":"user","timestamp":"2026-11-30T15:10:20Z","sessionId":"fake-session","version":"2.1.332","message":{"content":[{"type":"text"}]}}
+{"type":"system","subtype":"turn_duration","timestamp":"2026-11-30T15:10:21Z","sessionId":"fake-session","version":"2.1.332"}
+{"type":"user","timestamp":"2026-11-30T15:10:22Z","sessionId":"fake-session","version":"2.1.332","message":{"content":[{"type":"text","text":"<command-name>"}]}}
+{"type":"user","timestamp":"2026-11-30T15:10:23Z","sessionId":"fake-session","version":"2.1.332","message":{"content":[{"type":"text","text":"<command-message>"}]}}
+{"type":"user","timestamp":"2026-11-30T15:10:24Z","sessionId":"fake-session","version":"2.1.332","message":{"content":[{"type":"text","text":"<local-command-stdout>"}]}}
+{"type":"user","timestamp":"2026-11-30T15:10:25Z","sessionId":"fake-session","version":"2.1.332","message":{"content":[{"type":"text","text":"<local-command-stderr>"}]}}
+{"type":"user","timestamp":"2026-11-30T15:10:26Z","sessionId":"fake-session","version":"2.1.332","message":{"content":[{"type":"text","text":"<local-command-caveat>"}]}}

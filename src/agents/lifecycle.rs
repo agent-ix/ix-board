@@ -304,6 +304,9 @@ pub struct Lifecycle {
     /// Start time of the current or latest lead execution.
     #[serde(default)]
     pub execution_started_at: Option<u64>,
+    /// Claude meta or relay record awaiting an assistant response before opening a turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_execution_started_at: Option<u64>,
     /// Calls waiting for a correlated result; arguments/prompts are never retained.
     pub calls: BTreeMap<String, PendingCall>,
 }

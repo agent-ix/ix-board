@@ -512,19 +512,77 @@ fn meta_and_relay_records_open_turns_without_restarting_an_open_turn() {
 
     let at_relay_message_text = records[..10].join("\n");
     let at_relay_message = transcript::check(&at_relay_message_text, Window::Head).unwrap();
-    assert_eq!(
-        at_relay_message.open_turn,
-        Some(Some(unix_seconds("2026-11-30T15:03:02Z").unwrap()))
-    );
+    assert_eq!(at_relay_message.open_turn, None);
     let at_relay_message_tail = transcript::check(&at_relay_message_text, Window::Tail).unwrap();
-    assert_eq!(
-        at_relay_message_tail.open_turn,
-        Some(Some(unix_seconds("2026-11-30T15:03:02Z").unwrap()))
-    );
+    assert_eq!(at_relay_message_tail.open_turn, None);
 
     let completed = transcript::check(fixture, Window::Head).unwrap();
     assert_eq!(completed.version.as_deref(), Some("2.1.332"));
     assert_eq!(completed.open_turn, None);
+}
+
+#[test]
+#[trace("FR-053-AC-6")]
+fn claude_pending_and_local_command_records_do_not_leave_an_open_turn() {
+    let pending_close =
+        fixture!("contracts/claude_transcript/2.1.332/pending-meta-close.head.jsonl");
+    let facts = transcript::check(pending_close, Window::Head).unwrap();
+    assert_eq!(facts.open_turn, None);
+    assert_eq!(
+        facts.last_turn_closed_at,
+        unix_seconds("2026-11-30T15:10:10Z")
+    );
+
+    let orphan_rename =
+        fixture!("contracts/claude_transcript/2.1.332/orphan-rename-meta.head.jsonl");
+    assert_eq!(
+        transcript::check(orphan_rename, Window::Head)
+            .unwrap()
+            .open_turn,
+        None
+    );
+
+    let orphan_local_command =
+        fixture!("contracts/claude_transcript/2.1.332/orphan-local-command.head.jsonl");
+    assert_eq!(
+        transcript::check(orphan_local_command, Window::Head)
+            .unwrap()
+            .open_turn,
+        None
+    );
+
+    let scheduler_design =
+        fixture!("contracts/claude_transcript/2.1.332/meta-and-relay-turns.head.jsonl");
+    assert!(transcript::check(scheduler_design, Window::Head).is_ok());
+}
+
+#[test]
+#[trace("FR-053-AC-6", "FR-034-AC-33")]
+fn claude_pending_meta_opens_at_its_timestamp_when_assistant_confirms_it() {
+    let fixture = fixture!("contracts/claude_transcript/2.1.332/meta-assistant-turn.head.jsonl");
+    let records = fixture.lines().collect::<Vec<_>>();
+    let between_meta_and_assistant = transcript::check(records[0], Window::Head).unwrap();
+    assert_eq!(between_meta_and_assistant.open_turn, None);
+
+    let after_assistant = transcript::check(&records[..2].join("\n"), Window::Head).unwrap();
+    assert_eq!(
+        after_assistant.open_turn,
+        Some(Some(unix_seconds("2026-11-30T15:11:08Z").unwrap()))
+    );
+
+    let closed = transcript::check(fixture, Window::Head).unwrap();
+    assert_eq!(closed.open_turn, None);
+}
+
+#[test]
+#[trace("FR-053-AC-6")]
+fn claude_typed_prompt_opens_before_an_assistant_record() {
+    let prompt = fixture!("contracts/claude_transcript/2.1.332/typed-prompt-open.head.jsonl");
+    let facts = transcript::check(prompt, Window::Head).unwrap();
+    assert_eq!(
+        facts.open_turn,
+        Some(Some(unix_seconds("2026-11-30T15:12:08Z").unwrap()))
+    );
 }
 
 #[test]

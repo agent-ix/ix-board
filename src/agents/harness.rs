@@ -164,13 +164,15 @@ impl Harness for Claude {
 
         match record["type"].as_str() {
             Some("user") if crate::fleet::contract::transcript::is_interrupt(record) => {
+                state.pending_execution_started_at = None;
                 state.transition(WorkerState::Stopped, at);
                 activity(state, at);
             }
             Some("user") => {
-                if crate::fleet::contract::transcript::opens_turn(record)
+                if crate::fleet::contract::transcript::is_typed_prompt(record)
                     && !claude_turn_is_open(state)
                 {
+                    state.pending_execution_started_at = None;
                     if claude_assignment(record) {
                         state.assignment_starts = state.assignment_starts.saturating_add(1);
                     }
@@ -178,6 +180,11 @@ impl Harness for Claude {
                     state.transition(WorkerState::Running, at);
                     activity(state, at);
                     clear_assistant(state);
+                } else if !claude_turn_is_open(state)
+                    && state.pending_execution_started_at.is_none()
+                    && crate::fleet::contract::transcript::is_pending_opener(record)
+                {
+                    state.pending_execution_started_at = at;
                 }
                 // Structured launch receipts are authoritative; arbitrary tool text is not.
                 let receipt = &record["toolUseResult"];
@@ -198,11 +205,10 @@ impl Harness for Claude {
                 }
             }
             Some("assistant") => {
-                if crate::fleet::contract::transcript::opens_turn(record)
-                    && !claude_turn_is_open(state)
-                {
-                    state.execution_started_at = at;
-                    state.transition(WorkerState::Running, at);
+                if !claude_turn_is_open(state) {
+                    let started_at = state.pending_execution_started_at.take().or(at);
+                    state.execution_started_at = started_at;
+                    state.transition(WorkerState::Running, started_at);
                 }
                 activity(state, at);
                 assistant(
@@ -247,6 +253,7 @@ impl Harness for Claude {
             Some("system") if record["subtype"] == "turn_duration" => {
                 // A lead turn ended, but this does not complete a worker assignment.
                 activity(state, at);
+                state.pending_execution_started_at = None;
                 state.execution_ended_at = at;
             }
             _ => {}
