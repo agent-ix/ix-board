@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use ix_board::fleet::FleetConfig;
-use ix_board::fleet::Reader;
+use ix_board::fleet::activity::Reader;
 use ix_board::fleet::contract::check;
 use ix_trace_rs::trace;
 
