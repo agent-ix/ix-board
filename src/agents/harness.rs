@@ -114,6 +114,7 @@ impl Harness for Claude {
     fn evidence_source(&self) -> EvidenceSource {
         EvidenceSource::Claude
     }
+    #[implements("FR-018-AC-20", "FR-034-AC-33", "FR-034-AC-35")]
     fn observe_record(&self, record: &Value, state: &mut Lifecycle) {
         let at = record_time(record);
         if let Some(id) = bounded_string(&record["agentId"]) {
@@ -149,6 +150,7 @@ impl Harness for Claude {
                     && !text.contains("<task-notification")
                 {
                     state.assignment_starts = state.assignment_starts.saturating_add(1);
+                    state.execution_started_at = at;
                     state.transition(WorkerState::Running, at);
                     activity(state, at);
                     clear_assistant(state);
@@ -200,7 +202,7 @@ impl Harness for Codex {
     fn evidence_source(&self) -> EvidenceSource {
         EvidenceSource::Codex
     }
-    #[implements("FR-018-AC-20", "FR-034-AC-25")]
+    #[implements("FR-018-AC-20", "FR-034-AC-25", "FR-034-AC-33", "FR-034-AC-35")]
     fn observe_record(&self, record: &Value, state: &mut Lifecycle) {
         let at = record_time(record);
         let p = &record["payload"];
@@ -221,6 +223,7 @@ impl Harness for Codex {
                 }
                 clear_assistant(state);
                 activity(state, at);
+                state.execution_started_at = at;
                 let generation = bounded_string(&p["turn_id"]);
                 if generation != state.generation {
                     state.calls.clear();
@@ -405,6 +408,7 @@ fn call(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
             name: name.into(),
             target,
             generation: state.generation.clone(),
+            at,
         },
     );
 }

@@ -222,7 +222,7 @@ fn result<T>(value: Result<T, String>) -> Observation<T> {
 }
 
 /// Parses one owner's build evidence from a producer status document.
-#[implements("FR-034-AC-25")]
+#[implements("FR-034-AC-25", "FR-034-AC-39")]
 pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
     let (rows, diagnostics) = build_rows(text)?;
     builds_for(&rows, &diagnostics, lane, policy, now)
@@ -235,7 +235,7 @@ fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, us
     Ok((status.rows, status.ignored))
 }
 
-#[implements("FR-034-AC-25")]
+#[implements("FR-034-AC-25", "FR-034-AC-39")]
 fn builds_for(
     rows: &[AttributedRequest],
     diagnostics: &BTreeMap<String, usize>,
@@ -243,11 +243,18 @@ fn builds_for(
     policy: &Policy,
     now: u64,
 ) -> Result<Builds, String> {
-    let expected = policy
+    let configured = policy
         .owners
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(lane))
-        .map_or(lane, |(_, owner)| owner.as_str());
+        .map(|(_, owners)| {
+            owners
+                .iter()
+                .map(|owner| crate::fleet::contract::ixbuild::BuildOwner::parse(owner))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())
+        })
+        .transpose()?;
     let mut out = Builds {
         diagnostics: super::BuildDiagnostics {
             unknown_fields: diagnostics.clone(),
@@ -256,7 +263,13 @@ fn builds_for(
     };
     let mut identities = BTreeSet::new();
     for row in rows {
-        if !row.owner.eq_ignore_ascii_case(expected) {
+        let owner = crate::fleet::contract::ixbuild::BuildOwner::parse(&row.owner)
+            .map_err(|error| error.to_string())?;
+        let matches = configured.as_ref().map_or_else(
+            || crate::fleet::evidence::owner_matches_lane(&owner, lane),
+            |owners| crate::fleet::evidence::owner_matches_configured(&owner, owners),
+        );
+        if !matches {
             continue;
         }
         if row.request.request_id.is_empty() || !identities.insert(row.request.request_id.clone()) {
@@ -1085,16 +1098,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    #[trace("FR-034-AC-25", "FR-034-AC-26")]
+    #[trace("FR-034-AC-25", "FR-034-AC-26", "FR-034-AC-39")]
     fn request_owner_matching_windows_and_dead_runs() {
         let policy = Policy::default();
         let requests = json!({"requests": [
-            {"owner":"HOST-A:team:lane", "request_id":"a", "lifecycle_state":"running", "running_at_ms":9000000},
-            {"owner":"host-a:team:lane", "request_id":"b", "lifecycle_state":"queued"},
-            {"owner":"host-a:team:other", "request_id":"c", "lifecycle_state":"running", "running_at_ms":9000000},
-            {"owner":"host-a:team:lane", "request_id":"d", "lifecycle_state":"failed", "finished_at_ms":8200000},
-            {"owner":"host-a:team:lane", "request_id":"e", "lifecycle_state":"succeeded", "finished_at_ms":6400000},
-            {"owner":"host-a:team:lane", "request_id":"f", "lifecycle_state":"timed_out", "finished_at_ms":6399000}
+            {"owner":"user@HOST-A:lane", "request_id":"a", "lifecycle_state":"running", "running_at_ms":9000000},
+            {"owner":"user@host-a:lane", "request_id":"b", "lifecycle_state":"queued"},
+            {"owner":"user@host-a:other", "request_id":"c", "lifecycle_state":"running", "running_at_ms":9000000},
+            {"owner":"user@host-a:lane", "request_id":"d", "lifecycle_state":"failed", "finished_at_ms":8200000},
+            {"owner":"user@host-a:lane", "request_id":"e", "lifecycle_state":"succeeded", "finished_at_ms":6400000},
+            {"owner":"user@host-a:lane", "request_id":"f", "lifecycle_state":"timed_out", "finished_at_ms":6399000}
         ]});
         let summary = builds(&requests.to_string(), "host-a:team:lane", &policy, 10000).unwrap();
         assert_eq!(
@@ -1113,11 +1126,15 @@ mod tests {
             0
         );
         assert!(builds("{}", "host-a:team:lane", &policy, 10000).is_err());
-        assert!(builds(r#"{"requests":[{"owner":"host-a:team:lane","request_id":"x","lifecycle_state":"mystery"}]}"#, "host-a:team:lane", &policy, 10000).is_err());
+        assert!(builds(r#"{"requests":[{"owner":"user@host-a:lane","request_id":"x","lifecycle_state":"mystery"}]}"#, "host-a:team:lane", &policy, 10000).is_err());
         let mut mapped = policy;
-        mapped
-            .owners
-            .insert("host-a:team:lane".into(), "runner@host-a:ticket-a".into());
+        mapped.owners.insert(
+            "host-a:team:lane".into(),
+            vec![
+                "runner@host-a:ticket-a".into(),
+                "second@host-a:ticket-b".into(),
+            ],
+        );
         let requests = r#"{"requests":[{"owner":"runner@host-a:ticket-a","request_id":"x","lifecycle_state":"running","running_at_ms":1000}]}"#;
         assert_eq!(
             builds(requests, "host-a:team:lane", &mapped, 10000)
@@ -1319,7 +1336,7 @@ mod host_tests {
         let requests = (0..600)
             .map(|i| {
                 serde_json::json!({
-                    "owner": "host-a:team:lane-1",
+                    "owner": "user@host-a:lane-1",
                     "request_id": format!("request-{i}"),
                     "lifecycle_state": match i { 0 => "running", 1 => "queued", _ => "succeeded" },
                     "running_at_ms": 9000000,
@@ -1597,7 +1614,7 @@ mod build_code_regression {
             })
             .chain(["IB_FUTURE_FAILURE".to_owned()])
         {
-            let input = serde_json::json!({"requests":[{"owner":"host-a:team:lane","request_id":"one","class":"point","lifecycle_state":"failed","finished_at_ms":9999000,"code":code}]});
+            let input = serde_json::json!({"requests":[{"owner":"user@host-a:lane","request_id":"one","class":"point","lifecycle_state":"failed","finished_at_ms":9999000,"code":code}]});
             let report = builds(
                 &input.to_string(),
                 "host-a:team:lane",
@@ -1814,7 +1831,7 @@ mod worker_regression {
         write_child(home.path(), "healthy", "/root/healthy");
         write_child(home.path(), "candidate-a", "/root/ambiguous");
         write_child(home.path(), "candidate-b", "/root/ambiguous");
-        let requests = (0..600).map(|i| serde_json::json!({"owner":"host-a:team:lane","request_id":format!("r{i}"),"lifecycle_state": if i == 0 {"running"} else {"queued"},"running_at_ms":1000})).collect::<Vec<_>>();
+        let requests = (0..600).map(|i| serde_json::json!({"owner":"user@host-a:lane","request_id":format!("r{i}"),"lifecycle_state": if i == 0 {"running"} else {"queued"},"running_at_ms":1000})).collect::<Vec<_>>();
         let reader = Fixture {
             home: home.path().to_owned(),
             cwd: home.path().to_str().unwrap().into(),

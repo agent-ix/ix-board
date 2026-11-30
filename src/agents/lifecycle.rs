@@ -301,6 +301,9 @@ pub struct Lifecycle {
     pub assistant_at: Option<u64>,
     /// Latest explicit end of lead execution, distinct from a worker's assignment.
     pub execution_ended_at: Option<u64>,
+    /// Start time of the current or latest lead execution.
+    #[serde(default)]
+    pub execution_started_at: Option<u64>,
     /// Calls waiting for a correlated result; arguments/prompts are never retained.
     pub calls: BTreeMap<String, PendingCall>,
 }
@@ -315,6 +318,9 @@ pub struct PendingCall {
     pub target: Option<String>,
     /// Assignment generation that issued the call.
     pub generation: Option<String>,
+    /// Call timestamp, when the transcript supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
 }
 
 impl Lifecycle {

@@ -33,8 +33,8 @@ pub struct Policy {
     pub unreported_branch_secs: u64,
     /// Host label to SSH target; `local` executes directly. Herdr profiles fill absent entries.
     pub hosts: BTreeMap<String, String>,
-    /// Explicit lane to ix-build owner mapping; absent means full lane address.
-    pub owners: BTreeMap<String, String>,
+    /// Explicit lane to one or more ix-build owner aliases; absent uses the lane address.
+    pub owners: BTreeMap<String, Vec<String>>,
     /// Lane-exclusive native Linear author IDs. Shared accounts cannot establish attribution.
     pub linear_users: BTreeMap<String, String>,
     /// Single configured relay recipient for verification failures.
@@ -58,7 +58,7 @@ impl Default for Policy {
     }
 }
 impl Policy {
-    #[implements("FR-034-AC-29")]
+    #[implements("FR-034-AC-29", "FR-034-AC-39")]
     pub(super) fn valid(&self) -> bool {
         (1..=crate::agents::MAX_WORKER_RECORD_LIMIT_BYTES).contains(&self.worker_record_limit_bytes)
             && self.working_without_progress_secs > 0
@@ -69,10 +69,13 @@ impl Policy {
             && self.hosts.iter().all(|(label, target)| {
                 !label.is_empty() && !target.is_empty() && !target.starts_with('-')
             })
-            && self
-                .owners
-                .keys()
-                .all(|lane| crate::relay_address::is_valid(lane))
+            && self.owners.iter().all(|(lane, owners)| {
+                crate::relay_address::is_valid(lane)
+                    && !owners.is_empty()
+                    && owners.iter().all(|owner| {
+                        crate::fleet::contract::ixbuild::BuildOwner::parse(owner).is_ok()
+                    })
+            })
             && self
                 .linear_users
                 .iter()

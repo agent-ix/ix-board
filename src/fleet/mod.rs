@@ -13,6 +13,7 @@ pub mod capacity;
 mod classify;
 mod config;
 pub mod contract;
+pub mod evidence;
 pub mod focus;
 pub mod ledger;
 pub mod live;
