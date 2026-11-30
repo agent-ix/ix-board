@@ -1,26 +1,29 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Compare reported activity to an independent second collection at the same observation time.
+//! Compare a reported lane class with a second collection using the same pure state machine.
 
-use super::{Input, Policy, Verdict, decide};
+use super::{Input, Policy};
 use crate::fleet::FleetReport;
+use crate::fleet::classify::ClassKind;
+use crate::fleet::state::{LaneEvidence, lane_state};
 use ix_trace_rs::implements;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// One lane whose independently observed verdict disagrees with the published report.
+/// One lane whose independently observed class disagrees with the published report.
 #[derive(Clone, Debug, Serialize)]
 pub struct Mismatch {
     /// Complete lane address.
     pub lane: String,
-    /// Previously reported evidence verdict.
-    pub reported: Verdict,
-    /// Independently recollected verdict.
-    pub observed: Verdict,
-    /// Ground-truth evidence phrases.
+    /// Previously reported class.
+    pub reported: ClassKind,
+    /// Independently recollected class.
+    pub observed: ClassKind,
+    /// Evidence and contradictions from the second state-machine run.
     pub evidence: Vec<String>,
 }
+
 /// Hourly self-test result: 0 agreement, 1 mismatches, 2 incomplete or notification failed.
 #[derive(Clone, Debug, Serialize)]
 pub struct SelfTest {
@@ -40,7 +43,7 @@ pub struct SelfTest {
 pub fn compare(
     report: &FleetReport,
     mut ground_truth: BTreeMap<String, Input>,
-    policy: &Policy,
+    _policy: &Policy,
     notify: impl FnOnce(&str, &str) -> Result<(), String>,
 ) -> SelfTest {
     let mut result = SelfTest {
@@ -49,7 +52,6 @@ pub fn compare(
         mismatches: Vec::new(),
         unknown: Vec::new(),
     };
-    let now = u64::try_from(report.run_ms / 1000).unwrap_or(0);
     if report.rows.is_empty() {
         result.unknown.push("no lanes to verify".into());
     }
@@ -60,27 +62,38 @@ pub fn compare(
                 .push(format!("{}: report has no activity evidence", row.lane));
             continue;
         };
+        let Some(context) = row.state_evidence.as_ref() else {
+            result
+                .unknown
+                .push(format!("{}: report has no relay state facts", row.lane));
+            continue;
+        };
         let Some(input) = ground_truth.remove(&row.lane.to_lowercase()) else {
             result
                 .unknown
                 .push(format!("{}: no ground-truth observation", row.lane));
             continue;
         };
-        let observed = decide(input, policy, now);
-        if !observed.sources.complete() || !reported.sources.flags.is_empty() {
+        let evidence = LaneEvidence::from_sources(
+            &context.relay,
+            &input,
+            u64::try_from(report.run_ms.max(0) / 1000).unwrap_or(0),
+        );
+        let observed = lane_state(&evidence, &context.thresholds, report.run_ms);
+        if !input.complete() || !reported.sources.flags.is_empty() {
             result
                 .unknown
                 .push(format!("{}: incomplete evidence or flagged host", row.lane));
         }
-        if observed.verdict == Verdict::Unknown || reported.verdict == Verdict::Unknown {
+        if observed.class == ClassKind::Unknown {
             result
                 .unknown
-                .push(format!("{}: unknown verdict", row.lane));
+                .push(format!("{}: unknown lane class", row.lane));
         }
         for (name, unavailable) in [
-            ("pane", observed.sources.pane.unknown.is_some()),
-            ("build", observed.sources.builds.unknown.is_some()),
-            ("git", observed.sources.branch.unknown.is_some()),
+            ("pane", input.pane.unknown.is_some()),
+            ("build", input.builds.unknown.is_some()),
+            ("turn", input.turn.unknown.is_some()),
         ] {
             if unavailable {
                 result
@@ -88,12 +101,18 @@ pub fn compare(
                     .push(format!("{}: {name} ground truth unknown", row.lane));
             }
         }
-        if reported.verdict != observed.verdict {
+        if row.class != observed.class {
+            let evidence = observed
+                .evidence
+                .iter()
+                .chain(&observed.contradictions)
+                .map(|item| format!("{}:{}", item.source, item.item))
+                .collect();
             result.mismatches.push(Mismatch {
                 lane: row.lane.clone(),
-                reported: reported.verdict,
-                observed: observed.verdict,
-                evidence: observed.phrases,
+                reported: row.class,
+                observed: observed.class,
+                evidence,
             });
         }
     }
@@ -108,38 +127,18 @@ pub fn compare(
     if !result.unknown.is_empty() {
         result.exit_code = 2;
     }
-    match policy.recipient.as_deref() {
-        None => {
-            result
-                .unknown
-                .push("self-test recipient is not configured".into());
+    if result.exit_code != 0 {
+        let body = result
+            .mismatches
+            .iter()
+            .map(|item| format!("{}: {:?} → {:?}", item.lane, item.reported, item.observed))
+            .chain(result.unknown.iter().cloned())
+            .collect::<Vec<_>>()
+            .join("; ");
+        if let Err(error) = notify("Fleet activity self-test", &body) {
             result.exit_code = 2;
+            result.unknown.push(format!("notification failed: {error}"));
         }
-        Some(recipient) if result.exit_code != 0 => {
-            let differences = result
-                .mismatches
-                .iter()
-                .map(|m| {
-                    format!(
-                        "{}: {} -> {} ({})",
-                        m.lane,
-                        m.reported.label(),
-                        m.observed.label(),
-                        m.evidence.join("; ")
-                    )
-                })
-                .collect::<Vec<_>>();
-            let text = format!(
-                "fleet self-test: {}; unknown: {}",
-                differences.join(" | "),
-                result.unknown.join("; ")
-            );
-            if let Err(error) = notify(recipient, &text) {
-                result.unknown.push(format!("notification failed: {error}"));
-                result.exit_code = 2;
-            }
-        }
-        Some(_) => {}
     }
     result
 }

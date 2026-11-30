@@ -1,0 +1,3 @@
+{"type":"session_meta","timestamp":"2026-11-30T01:09:13.083Z","payload":{"id":"fixture-session-qsl-gate","cli_version":"0.171.0"}}
+{"type":"event_msg","timestamp":"2026-11-30T01:09:13.083Z","payload":{"type":"task_started","turn_id":"fixture-turn-qsl-gate"}}
+{"type":"event_msg","timestamp":"2026-11-30T15:38:02.561Z","payload":{"type":"token_count"}}

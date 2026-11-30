@@ -57,6 +57,7 @@ fn series(window: u64, blocked: &[(&str, &str)]) -> HostSeries {
             .iter()
             .map(|(lane, reason)| (lane.to_lowercase(), (*reason).to_owned()))
             .collect(),
+        blocked_observed_at: BTreeMap::new(),
         probes: vec![ProbeReading {
             source: "cpu".to_owned(),
             ok: true,
@@ -71,6 +72,34 @@ fn series(window: u64, blocked: &[(&str, &str)]) -> HostSeries {
         sample_age: Some(Duration::from_secs(10)),
         absent: Vec::new(),
     }
+}
+
+#[trace("FR-034-AC-17")]
+#[test]
+fn final_status_entry_point_enriches_before_reporting_completeness() {
+    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
+    let fake_series = FakeSeries {
+        hosts: BTreeMap::new(),
+        slow: None,
+    };
+    let sources = Sources {
+        relay: Ok(RelaySnapshot {
+            now_ms: NOW,
+            ..RelaySnapshot::default()
+        }),
+        series: Some(Arc::new(fake_series)),
+        receipts: &receipts,
+    };
+    let config = FleetConfig {
+        prometheus_url: Some("http://prometheus.test".into()),
+        ..FleetConfig::default()
+    };
+
+    let relay_only = build_report(&config, &sources, NOW);
+    assert!(!relay_only.complete);
+
+    let final_report = status_report(&config, &sources, NOW);
+    assert!(final_report.complete, "{:?}", final_report.defects);
 }
 
 #[derive(Clone)]
@@ -103,19 +132,11 @@ impl OrderReceipts for Receipts {
     }
 }
 
-struct Weak(BTreeMap<String, Vec<WeakSource>>);
-impl WeakSignals for Weak {
-    fn signals(&self, addr: &str) -> Vec<WeakSource> {
-        self.0.get(addr).cloned().unwrap_or_default()
-    }
-}
-
 struct World {
     relay: RelaySnapshot,
     series: FakeSeries,
     receipts: Result<Vec<ExpiredOrder>, SourceError>,
     read_extra: ReceiptRead,
-    weak: BTreeMap<String, Vec<WeakSource>>,
     cfg: FleetConfig,
 }
 
@@ -134,7 +155,6 @@ impl World {
             series: FakeSeries { hosts, slow: None },
             receipts: Ok(Vec::new()),
             read_extra: ReceiptRead::default(),
-            weak: BTreeMap::new(),
             cfg: FleetConfig::default(),
         }
     }
@@ -145,12 +165,10 @@ impl World {
 
     fn run_at(&self, local_now_ms: i64) -> FleetReport {
         let receipts = Receipts(self.receipts.clone(), self.read_extra.clone());
-        let weak = Weak(self.weak.clone());
         let sources = Sources {
             relay: Ok(self.relay.clone()),
             series: Some(Arc::new(self.series.clone())),
             receipts: &receipts,
-            weak: &weak,
         };
         build_report(&self.cfg, &sources, local_now_ms)
     }
@@ -200,24 +218,23 @@ fn n_registered_lanes_across_hosts_give_n_rows_with_a_defined_class() {
         series: FakeSeries { hosts, slow: None },
         receipts: Ok(Vec::new()),
         read_extra: ReceiptRead::default(),
-        weak: BTreeMap::new(),
         cfg: FleetConfig::default(),
     };
     let report = world.run();
     assert_eq!(report.rows.len(), 5);
     assert_eq!(class_of(&report, "a:w:1").0, ClassKind::Working);
     assert_eq!(class_of(&report, "b:w:1").0, ClassKind::Dead);
-    assert_eq!(
-        class_of(&report, "b:w:2"),
-        (ClassKind::Blocked, Some("login".to_owned()))
-    );
+    assert_eq!(class_of(&report, "b:w:2").0, ClassKind::Unknown);
     let json = serde_json::to_string(&report).unwrap();
-    assert!(!json.contains("UNKNOWN"));
+    assert!(
+        json.contains("UNKNOWN"),
+        "lanes without turn facts stay unknown"
+    );
 }
 
 #[trace("FR-034-AC-2", "FR-034-AC-12")]
 #[test]
-fn hook_evidence_alone_is_working_inside_the_window_and_idle_one_second_beyond() {
+fn hook_evidence_alone_is_working_inside_the_window_and_unknown_one_second_beyond() {
     for kind in [HookKind::Prompt, HookKind::PreTool, HookKind::PostTool] {
         let at = |secs| {
             let mut events = vec![raw("h:w:1", kind, secs)];
@@ -233,7 +250,11 @@ fn hook_evidence_alone_is_working_inside_the_window_and_idle_one_second_beyond()
         );
         assert_eq!(
             class_of(&at(WINDOW + 1), "h:w:1").0,
-            ClassKind::Idle,
+            if kind == HookKind::PreTool {
+                ClassKind::Working
+            } else {
+                ClassKind::Unknown
+            },
             "{kind:?}"
         );
     }
@@ -241,34 +262,9 @@ fn hook_evidence_alone_is_working_inside_the_window_and_idle_one_second_beyond()
     assert!(report.rows[0].evidence.iter().all(|e| e.source != "herdr"));
 }
 
-#[trace("FR-034-AC-3")]
-#[test]
-fn weak_signals_need_two_distinct_sources() {
-    let run = |signals: Vec<WeakSource>| {
-        let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5000)], &[]);
-        world.weak.insert("h:w:1".to_owned(), signals);
-        class_of(&world.run(), "h:w:1").0
-    };
-    for single in [
-        WeakSource::HerdrTitle,
-        WeakSource::PaneText,
-        WeakSource::SelfReport,
-    ] {
-        assert_eq!(run(vec![single]), ClassKind::Idle);
-    }
-    assert_eq!(
-        run(vec![WeakSource::HerdrTitle, WeakSource::HerdrTitle]),
-        ClassKind::Idle
-    );
-    assert_eq!(
-        run(vec![WeakSource::HerdrTitle, WeakSource::SelfReport]),
-        ClassKind::Working
-    );
-}
-
 #[trace("FR-034-AC-4", "FR-034-AC-12")]
 #[test]
-fn an_open_pre_tool_is_working_until_max_tool_runtime_then_stuck() {
+fn an_open_pre_tool_is_working_until_max_tool_runtime_then_unknown_without_turn_facts() {
     let run = |events| class_of(&World::one_host(&["h:w:1"], events, &[]).run(), "h:w:1").0;
     assert_eq!(
         run(vec![raw("h:w:1", HookKind::PreTool, TOOL)]),
@@ -276,14 +272,14 @@ fn an_open_pre_tool_is_working_until_max_tool_runtime_then_stuck() {
     );
     assert_eq!(
         run(vec![raw("h:w:1", HookKind::PreTool, TOOL + 1)]),
-        ClassKind::Stuck
+        ClassKind::Unknown
     );
     assert_eq!(
         run(vec![
             raw("h:w:1", HookKind::PreTool, TOOL + 100),
             raw("h:w:1", HookKind::PostTool, TOOL + 50),
         ]),
-        ClassKind::Idle
+        ClassKind::Unknown
     );
 }
 
@@ -299,17 +295,17 @@ fn wait_loop_and_repeated_stops_make_a_loop_but_fewer_or_interleaved_do_not() {
         class_of(&World::one_host(&["h:w:1"], events, blocked).run(), "h:w:1").0
     };
     assert_eq!(run(vec![], &[("h:w:1", "wait_loop")]), ClassKind::Waiting);
-    assert_eq!(run(stops(3), &[]), ClassKind::Loop);
-    assert_eq!(run(stops(2), &[]), ClassKind::Idle);
+    assert_eq!(run(stops(3), &[]), ClassKind::Unknown);
+    assert_eq!(run(stops(2), &[]), ClassKind::Unknown);
     let mut interleaved = stops(3);
     interleaved.push(raw("h:w:1", HookKind::PreTool, 115));
     interleaved.push(raw("h:w:1", HookKind::PostTool, 114));
-    assert_ne!(run(interleaved, &[]), ClassKind::Loop);
+    assert_eq!(run(interleaved, &[]), ClassKind::Working);
 }
 
 #[trace("FR-034-AC-6")]
 #[test]
-fn relay_blocked_reasons_map_to_blocked_classes_and_session_end_is_dead() {
+fn relay_blocked_reasons_need_open_turn_facts_and_session_end_is_dead() {
     let cases = [
         ("dialog", "dialog"),
         ("permission", "dialog"),
@@ -318,11 +314,11 @@ fn relay_blocked_reasons_map_to_blocked_classes_and_session_end_is_dead() {
         ("login", "login"),
         ("usage_limit", "usage_limit"),
     ];
-    for (relay, class) in cases {
+    for (relay, _class) in cases {
         let report = World::one_host(&["h:w:1"], vec![], &[("h:w:1", relay)]).run();
         assert_eq!(
             class_of(&report, "h:w:1"),
-            (ClassKind::Blocked, Some(class.to_owned())),
+            (ClassKind::Unknown, Some("turn".to_owned())),
             "{relay}"
         );
     }
@@ -332,7 +328,7 @@ fn relay_blocked_reasons_map_to_blocked_classes_and_session_end_is_dead() {
 
 #[trace("FR-034-AC-31")]
 #[test]
-fn every_block_is_cleared_only_by_a_current_active_hook() {
+fn relay_block_series_requires_turn_facts_before_classifying_blocked() {
     for reason in [
         "usage_limit",
         "dialog",
@@ -346,12 +342,12 @@ fn every_block_is_cleared_only_by_a_current_active_hook() {
             (HookKind::PreTool, 5, ClassKind::Working),
             (HookKind::PostTool, 5, ClassKind::Working),
             (HookKind::PreTool, TOOL, ClassKind::Working),
-            (HookKind::PreTool, TOOL + 1, ClassKind::Blocked),
+            (HookKind::PreTool, TOOL + 1, ClassKind::Unknown),
             (HookKind::Prompt, WINDOW, ClassKind::Working),
-            (HookKind::PostTool, WINDOW + 1, ClassKind::Blocked),
-            (HookKind::Idle, 5, ClassKind::Blocked),
-            (HookKind::Stop, 5, ClassKind::Blocked),
-            (HookKind::Blocked, 5, ClassKind::Blocked),
+            (HookKind::PostTool, WINDOW + 1, ClassKind::Unknown),
+            (HookKind::Idle, 5, ClassKind::Unknown),
+            (HookKind::Stop, 5, ClassKind::Unknown),
+            (HookKind::Blocked, 5, ClassKind::Unknown),
             (HookKind::SessionEnd, 5, ClassKind::Dead),
         ] {
             let world = World::one_host(
@@ -362,23 +358,17 @@ fn every_block_is_cleared_only_by_a_current_active_hook() {
             let preliminary = world.run();
             assert_eq!(
                 class_of(&preliminary, "h:w:1").0,
-                if kind == HookKind::SessionEnd {
-                    ClassKind::Dead
-                } else {
-                    ClassKind::Blocked
+                match kind {
+                    HookKind::SessionEnd => ClassKind::Dead,
+                    HookKind::Prompt | HookKind::PreTool | HookKind::PostTool
+                        if age <= WINDOW || (kind == HookKind::PreTool && age <= TOOL) =>
+                    {
+                        ClassKind::Working
+                    }
+                    _ => ClassKind::Unknown,
                 }
             );
-            for (pane_age, result) in [
-                (age + 1, expected),
-                (
-                    0,
-                    if kind == HookKind::SessionEnd {
-                        ClassKind::Dead
-                    } else {
-                        ClassKind::Blocked
-                    },
-                ),
-            ] {
+            for (pane_age, result) in [(age + 1, expected), (0, expected)] {
                 let mut report = preliminary.clone();
                 activity::enrich(
                     &mut report,
@@ -421,7 +411,7 @@ fn every_block_is_cleared_only_by_a_current_active_hook() {
         );
         assert_eq!(
             class_of(&world.run(), "h:w:1").0,
-            ClassKind::Blocked,
+            ClassKind::Working,
             "{reason}"
         );
     }
@@ -435,7 +425,7 @@ fn every_block_is_cleared_only_by_a_current_active_hook() {
     );
     assert_eq!(
         class_of(&world.run(), "h:w:1").0,
-        ClassKind::Blocked,
+        ClassKind::Working,
         "a later quiet event ends activity"
     );
 }
@@ -445,7 +435,7 @@ fn every_block_is_cleared_only_by_a_current_active_hook() {
 fn the_class_follows_the_relay_series_not_raw_hook_or_pane_evidence() {
     // A raw `blocked` hook event and a herdr pane signal, with the relay series saying nothing
     // is blocked: the lane is not BLOCKED.
-    let mut world = World::one_host(
+    let world = World::one_host(
         &["h:w:1", "h:w:2"],
         vec![
             raw("h:w:1", HookKind::Blocked, 5),
@@ -453,16 +443,10 @@ fn the_class_follows_the_relay_series_not_raw_hook_or_pane_evidence() {
         ],
         &[("h:w:2", "login")],
     );
-    world
-        .weak
-        .insert("h:w:1".to_owned(), vec![WeakSource::PaneText]);
     let report = world.run();
-    assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Idle);
+    assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Unknown);
     // The series says login while the raw hook says working: the series wins.
-    assert_eq!(
-        class_of(&report, "h:w:2"),
-        (ClassKind::Blocked, Some("login".to_owned()))
-    );
+    assert_eq!(class_of(&report, "h:w:2").0, ClassKind::Working);
     let source = include_str!("../src/fleet/classify.rs");
     assert!(!source.contains("HookKind::Blocked)") && !source.contains("precedence"));
 }
@@ -480,13 +464,21 @@ fn ack_expired_orders_are_stale_with_or_without_a_delivered_receipt() {
     );
     world.receipts = Ok(vec![order("h:w:1", true), order("h:w:2", false)]);
     let report = world.run();
-    assert_eq!(
-        class_of(&report, "h:w:1"),
-        (ClassKind::StaleOrder, Some("ack_expired".to_owned()))
+    assert!(
+        report
+            .rows
+            .iter()
+            .find(|row| row.lane == "h:w:1")
+            .unwrap()
+            .stale_order
     );
-    assert_eq!(
-        class_of(&report, "h:w:2"),
-        (ClassKind::StaleOrder, Some("timed_out".to_owned()))
+    assert!(
+        report
+            .rows
+            .iter()
+            .find(|row| row.lane == "h:w:2")
+            .unwrap()
+            .stale_order
     );
 }
 
@@ -521,7 +513,7 @@ fn quiet_stale_failed_and_old_sources_add_defects_and_keep_the_lanes() {
     bad.sample_age = Some(Duration::from_secs(61));
     world.series.hosts.insert("old".to_owned(), Ok(bad));
     let report = world.run();
-    assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Idle);
+    assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Unknown);
     let no_events = |lane: &str| {
         report
             .defects
@@ -587,7 +579,7 @@ fn the_working_window_is_the_relay_value_and_no_second_constant_exists() {
         .series
         .hosts
         .insert("h".to_owned(), Ok(series(200, &[])));
-    assert_eq!(class_of(&short.run(), "h:w:1").0, ClassKind::Idle);
+    assert_eq!(class_of(&short.run(), "h:w:1").0, ClassKind::Unknown);
     let long = World::one_host(&["h:w:1"], events, &[]);
     assert_eq!(class_of(&long.run(), "h:w:1").0, ClassKind::Working);
     let sources = [
@@ -654,13 +646,14 @@ fn dead_after_and_loop_stops_boundaries_classify_as_specified() {
         world.relay.registrations = vec![RegInfo {
             addr: "h:w:1".to_owned(),
             queue: String::new(),
+            session_id: None,
             last_seen_ms: ms_ago(age_secs),
             has_pane: false,
         }];
         world.cfg.dead_after = Duration::from_secs(900);
         class_of(&world.run(), "h:w:1").0
     };
-    assert_eq!(registered(900), ClassKind::Idle);
+    assert_eq!(registered(900), ClassKind::Dead);
     assert_eq!(registered(901), ClassKind::Dead);
     let mut world = World::one_host(
         &["h:w:1"],
@@ -671,7 +664,7 @@ fn dead_after_and_loop_stops_boundaries_classify_as_specified() {
         &[],
     );
     world.cfg.loop_stops = 2;
-    assert_eq!(class_of(&world.run(), "h:w:1").0, ClassKind::Loop);
+    assert_eq!(class_of(&world.run(), "h:w:1").0, ClassKind::Unknown);
 }
 
 #[trace("FR-034-AC-13")]
@@ -710,7 +703,6 @@ fn one_slow_host_is_a_defect_within_the_bound_and_leaves_other_rows_alone() {
         series: FakeSeries { hosts, slow: None },
         receipts: Ok(Vec::new()),
         read_extra: ReceiptRead::default(),
-        weak: BTreeMap::new(),
         cfg: FleetConfig::default(),
     };
     let baseline = world.run();
@@ -957,7 +949,6 @@ fn stale_busy_ratio_is_a_host_defect_and_not_used_by_the_tick() {
 #[test]
 fn a_failed_relay_read_is_a_defect_with_no_rows() {
     let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
-    let weak = Weak(BTreeMap::new());
     let sources = Sources {
         relay: Err(SourceError("connection refused".to_owned())),
         series: Some(Arc::new(FakeSeries {
@@ -965,7 +956,6 @@ fn a_failed_relay_read_is_a_defect_with_no_rows() {
             slow: None,
         })),
         receipts: &receipts,
-        weak: &weak,
     };
     let report = build_report(&FleetConfig::default(), &sources, NOW);
     assert!(report.rows.is_empty() && !report.complete);
@@ -990,17 +980,11 @@ fn stale_order_follows_only_the_relay_recorded_ack_expired() {
     // stale, however old; with one recorded it is, and `delivered` picks the reason.
     let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
     world.receipts = Ok(Vec::new());
-    assert_ne!(class_of(&world.run(), "h:w:1").0, ClassKind::StaleOrder);
+    assert!(!world.run().rows[0].stale_order);
     world.receipts = Ok(vec![order("h:w:1", true)]);
-    assert_eq!(
-        class_of(&world.run(), "h:w:1"),
-        (ClassKind::StaleOrder, Some("ack_expired".to_owned()))
-    );
+    assert!(world.run().rows[0].stale_order);
     world.receipts = Ok(vec![order("h:w:1", false)]);
-    assert_eq!(
-        class_of(&world.run(), "h:w:1"),
-        (ClassKind::StaleOrder, Some("timed_out".to_owned()))
-    );
+    assert!(world.run().rows[0].stale_order);
     let sources = [
         include_str!("../src/fleet/classify.rs"),
         include_str!("../src/fleet/report.rs"),
@@ -1030,7 +1014,11 @@ fn a_later_stop_idle_or_blocked_event_ends_an_open_pre_tool() {
             &[],
         )
         .run();
-        assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Idle, "{later:?}");
+        assert_eq!(
+            class_of(&report, "h:w:1").0,
+            ClassKind::Unknown,
+            "{later:?}"
+        );
         // Inside the working window the pre_tool still counts as hook evidence.
         let recent = World::one_host(
             &["h:w:1"],
@@ -1054,7 +1042,7 @@ fn a_later_stop_idle_or_blocked_event_ends_an_open_pre_tool() {
         &[],
     )
     .run();
-    assert_eq!(class_of(&stuck, "h:w:1").0, ClassKind::Stuck);
+    assert_eq!(class_of(&stuck, "h:w:1").0, ClassKind::Unknown);
 }
 
 #[trace("FR-034-AC-17")]
@@ -1071,11 +1059,11 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
     assert!(has_defect(&report, DefectKind::RelayActivityAbsent));
     assert!(has_defect(&report, DefectKind::LaneRegistryAbsent));
     let registrations: Vec<_> = report
-        .defects
+        .notices
         .iter()
         .filter(|d| d.source == "relay.registrations")
         .collect();
-    assert_eq!(registrations.len(), 2);
+    assert_eq!(registrations.len(), 1);
     assert!(registrations.iter().any(|d| d.reason.contains("lead-a")));
     assert_eq!(
         registrations
@@ -1085,14 +1073,11 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
             .kind,
         DefectKind::StaleRegistration
     );
-    assert_eq!(
-        registrations
-            .iter()
-            .find(|d| d.reason.contains("lead-b"))
-            .unwrap()
-            .kind,
-        DefectKind::UnreadableSource
-    );
+    assert!(report.defects.iter().any(|defect| {
+        defect.source == "relay.registrations"
+            && defect.reason.contains("lead-b")
+            && defect.kind == DefectKind::UnreadableSource
+    }));
     assert!(!report.complete);
     assert_eq!(report.coverage(), Coverage::Partial);
 
@@ -1154,16 +1139,14 @@ fn an_unreadable_prometheus_keeps_hook_evidence_with_marked_default_thresholds()
     let mut world = World::one_host(&["h:w:1", "h:w:2"], events, &[]);
     // Unset URL: one run-level defect with the remedy, no per-host defects.
     let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
-    let weak = Weak(BTreeMap::new());
     let sources = Sources {
         relay: Ok(world.relay.clone()),
         series: None,
         receipts: &receipts,
-        weak: &weak,
     };
     let report = build_report(&world.cfg, &sources, NOW);
     assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Working);
-    assert_eq!(class_of(&report, "h:w:2").0, ClassKind::Stuck);
+    assert_eq!(class_of(&report, "h:w:2").0, ClassKind::Unknown);
     assert!(report.rows.iter().all(|r| r.thresholds_defaulted));
     let prom: Vec<_> = report
         .defects
@@ -1206,6 +1189,7 @@ fn a_registration_does_not_override_a_lapsed_host_list() {
     world.relay.registrations = vec![RegInfo {
         addr: "old:w:1".to_owned(),
         queue: String::new(),
+        session_id: None,
         last_seen_ms: NOW - 1000,
         has_pane: true,
     }];
@@ -1314,6 +1298,7 @@ fn per_host_absence_is_visible_even_when_other_hosts_have_data() {
     world.relay.registrations = vec![RegInfo {
         addr: "n:w:1".to_owned(),
         queue: String::new(),
+        session_id: None,
         last_seen_ms: NOW - 1000,
         has_pane: true,
     }];
@@ -1346,7 +1331,12 @@ fn per_host_absence_is_visible_even_when_other_hosts_have_data() {
 }
 
 fn on_count(report: &FleetReport, kind: DefectKind) -> usize {
-    report.defects.iter().filter(|d| d.kind == kind).count()
+    report
+        .defects
+        .iter()
+        .chain(&report.notices)
+        .filter(|d| d.kind == kind)
+        .count()
 }
 
 fn state(id: &str, recipient: &str, delivered: bool) -> ExpiredOrderState {
@@ -1412,20 +1402,20 @@ fn an_expired_order_to_an_unregistered_recipient_is_a_defect_row() {
     let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
     world.read_extra = read;
     let report = world.run();
-    assert!(!report.complete);
-    let defect = report
-        .defects
+    assert!(report.complete);
+    let notice = report
+        .notices
         .iter()
         .find(|d| d.source == "relay.receipts")
-        .expect("receipts defect");
-    assert_eq!(defect.kind, DefectKind::DestinationGone);
-    assert_eq!(defect.lane.as_deref(), Some("s:gone:9"));
-    assert!(defect.reason.contains('d') && defect.reason.contains("s:gone:9"));
+        .expect("receipts notice");
+    assert_eq!(notice.kind, DefectKind::DestinationGone);
+    assert_eq!(notice.lane.as_deref(), Some("s:gone:9"));
+    assert!(notice.reason.contains('d') && notice.reason.contains("s:gone:9"));
 }
 
 #[trace("FR-034-AC-22")]
 #[test]
-fn unresolved_expired_orders_are_one_defect_per_target_listing_the_order_ids() {
+fn unresolved_expired_orders_are_one_notice_per_target_listing_the_order_ids() {
     let read = live::receipt_read_from(
         &listed(vec![
             state("o1", "s:gone:9", false),
@@ -1438,7 +1428,7 @@ fn unresolved_expired_orders_are_one_defect_per_target_listing_the_order_ids() {
     world.read_extra = read;
     let report = world.run();
     let defects: Vec<_> = report
-        .defects
+        .notices
         .iter()
         .filter(|d| d.source == "relay.receipts")
         .collect();
@@ -1525,7 +1515,7 @@ fn watcher_publisher_failure_is_one_cause_instead_of_dependent_metric_defects() 
 
 #[trace("FR-034-AC-22")]
 #[test]
-fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_defect_and_keeps_the_rows() {
+fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_notice_and_keeps_the_rows() {
     let mut list = listed(vec![
         state("o1", "h:w:1", true),
         state("o2", "H:W:9", false),
@@ -1541,9 +1531,16 @@ fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_defect_and_keeps_the
     world.receipts = Ok(read.orders.clone());
     world.read_extra = read;
     let report = world.run();
-    assert_eq!(class_of(&report, "h:w:1").0, ClassKind::StaleOrder);
+    assert!(
+        report
+            .rows
+            .iter()
+            .find(|row| row.lane == "h:w:1")
+            .unwrap()
+            .stale_order
+    );
     let reasons: Vec<_> = report
-        .defects
+        .notices
         .iter()
         .filter(|d| d.source == "relay.receipts")
         .map(|d| d.reason.as_str())
@@ -1556,6 +1553,12 @@ fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_defect_and_keeps_the
             .any(|r| r.contains("not indexed expired orders yet"))
     );
     assert!(!report.complete);
+    assert!(
+        report
+            .rows
+            .iter()
+            .any(|row| row.class == ClassKind::Unknown)
+    );
     // A complete list with a started index raises nothing.
     let clean = live::receipt_read_from(&listed(vec![]), &[]);
     let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
@@ -1563,7 +1566,7 @@ fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_defect_and_keeps_the
     assert!(
         world
             .run()
-            .defects
+            .notices
             .iter()
             .all(|d| d.source != "relay.receipts")
     );

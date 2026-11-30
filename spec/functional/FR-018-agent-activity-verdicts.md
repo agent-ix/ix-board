@@ -189,9 +189,12 @@ remain explicit availability results.
 
 ### Evidence completeness (SWM-210)
 
-A herdr state of `done` SHALL be treated as an ended-execution observation: with no
-prompt, question, active worker or attributed process it classifies as `IDLE`
-(or `RECENT` inside `--idle-after`) and never as `UNKNOWN`. The Codex adapter SHALL
+In the `ix-board agents` report, a herdr state of `done` SHALL be treated as an ended-execution
+observation only when the session's own lifecycle does not show an open turn: then, with no
+prompt, question, active worker or attributed process it classifies as `IDLE` (or `RECENT` inside
+`--idle-after`) and never as `UNKNOWN`. When the session file shows an open turn, the turn state
+decides and the `done` state is recorded as a contradicting observation. Fleet lane classes
+([FR-034](./FR-034-fleet-lane-status.md)) never use a herdr state as idle evidence. The Codex adapter SHALL
 read each rollout by bounded tail: it reads the last bounded window of the file
 and extends backward in bounded steps up to the enumeration limit until the latest
 lifecycle record is found, so a rollout larger than the byte limit yields its latest
@@ -248,7 +251,7 @@ instead of treating a partial or failed command as a complete zero-worker report
 | FR-018-AC-24 | Retro working-share counts only WORKING, becomes unavailable for unresolved relevant rows/population, and changes query provenance so comparison with the previous definition reports definition change rather than a numeric delta. | Test |
 | FR-018-AC-25 | Minder fixtures observe WAITING/RECENT without nudging, accept null corrected counts/alias, and preserve failed/partial command status, errors and coverage. | Test |
 | FR-018-AC-26 | macOS and Linux smoke runs demonstrate the shared Rust probe and supported lifecycle collection; inaccessible remote/platform sources are recorded as unavailable with reasons rather than claimed successful. | Demonstration |
-| FR-018-AC-27 | A herdr `done` pane with no prompt, question, worker or attributed process is IDLE (RECENT within idle-after) and not UNKNOWN; with a pending prompt or question PROMPT/ASKING still take precedence. | Test |
+| FR-018-AC-27 | A herdr `done` pane whose session shows no open turn, with no prompt, question, worker or attributed process, is IDLE (RECENT within idle-after) and not UNKNOWN; with a pending prompt or question PROMPT/ASKING still take precedence; a herdr `done` pane whose session shows an open turn is not IDLE and records the contradiction. | Test |
 | FR-018-AC-28 | A Codex rollout larger than the byte limit yields the latest lifecycle state from its tail; when no lifecycle record is found within the limit the evidence is unavailable with a reason and the row is partial. | Test |
 | FR-018-AC-29 | With one machine timing out and others healthy, the healthy machines' rows are returned unchanged within the per-machine timeout, `missing_hosts` lists the failed machine with reason and elapsed time, and the exit status is non-zero. | Test |
 | FR-018-AC-30 | An ix-build owner matching the current Herdr machine/workspace/tab labels is reported as active process evidence independently of process-name collection; only known work-command executables enter process evidence, `ix-build.sh` text alone and a pane id used as a tab label do not establish a lease, and missing metrics are explicit. | Test |

@@ -439,28 +439,19 @@ impl AssignBus for Relay {
             .map_err(|e| e.to_string())
     }
 
+    #[implements("FR-039-AC-12", "FR-053-AC-1")]
     fn lane_events(&mut self, lane: &str) -> Result<Vec<FocusEvent>, String> {
         let stream = self
             .activity_events(ACTIVITY_MAX_EVENTS)
             .map_err(|e| e.to_string())?;
-        Ok(stream
-            .iter()
-            .filter_map(|line| {
-                let value: serde_json::Value = serde_json::from_str(line).ok()?;
-                value
-                    .get("addr")?
-                    .as_str()?
-                    .eq_ignore_ascii_case(lane)
-                    .then_some(())?;
-                Some(FocusEvent {
-                    server_ms: value.get("server_ms")?.as_i64()?,
-                    cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
-                    branch: value["branch"].as_str().unwrap_or_default().to_owned(),
-                })
-            })
-            .collect())
+        let (events, violations) = parse_lane_events(&stream, lane);
+        for violation in violations {
+            eprintln!("fleet activity violation: {violation}");
+        }
+        Ok(events)
     }
 
+    #[implements("FR-053-AC-1", "FR-053-AC-10")]
     fn lane_events_for(
         &mut self,
         lanes: &[String],
@@ -473,31 +464,40 @@ impl AssignBus for Relay {
             .iter()
             .map(|lane| (lane.clone(), Vec::new()))
             .collect::<BTreeMap<_, _>>();
-        for line in self
+        let stream = self
             .activity_events(ACTIVITY_MAX_EVENTS)
-            .map_err(|error| error.to_string())?
-        {
-            let Some((lane, event)) = parse_focus_event(&line) else {
-                continue;
-            };
-            if let Some(rows) = events.get_mut(&lane.to_lowercase()) {
-                rows.push(event);
+            .map_err(|error| error.to_string())?;
+        for lane in lanes {
+            let (rows, violations) = parse_lane_events(&stream, lane);
+            events.insert(lane.to_lowercase(), rows);
+            for violation in violations {
+                eprintln!("fleet activity violation: {violation}");
             }
         }
         Ok(events)
     }
 }
 
-fn parse_focus_event(line: &str) -> Option<(String, FocusEvent)> {
-    let value: serde_json::Value = serde_json::from_str(line).ok()?;
-    Some((
-        value.get("addr")?.as_str()?.to_owned(),
-        FocusEvent {
-            server_ms: value.get("server_ms")?.as_i64()?,
-            cwd: value["cwd"].as_str().unwrap_or_default().to_owned(),
-            branch: value["branch"].as_str().unwrap_or_default().to_owned(),
-        },
-    ))
+#[implements("FR-053-AC-1", "FR-053-AC-10")]
+fn parse_focus_event(
+    line: &str,
+    position: usize,
+) -> Result<Option<(String, FocusEvent)>, crate::fleet::contract::Violation> {
+    super::contract::relay::focus_event(line, position)
+}
+
+#[implements("FR-053-AC-10")]
+fn parse_lane_events(lines: &[String], lane: &str) -> (Vec<FocusEvent>, Vec<String>) {
+    let mut events = Vec::new();
+    let mut violations = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        match parse_focus_event(line, index) {
+            Ok(Some((addr, event))) if addr.eq_ignore_ascii_case(lane) => events.push(event),
+            Ok(_) => {}
+            Err(error) => violations.push(format!("record={index} rule={:?}", error.rule)),
+        }
+    }
+    (events, violations)
 }
 
 /// One `fleet assign` request.
@@ -1006,6 +1006,19 @@ mod receipt_coverage_tests {
     use super::*;
     use ix_trace_rs::trace;
     use relay_core::receipts::ReceiptOutcome;
+
+    #[trace("FR-053-AC-10")]
+    #[test]
+    fn malformed_activity_record_is_reported_without_dropping_decodable_events() {
+        let lines = vec![
+            "{\"addr\":1}".to_owned(),
+            "{\"addr\":\"host-a:team:lane\",\"server_ms\":7,\"kind\":\"pre_tool\",\"cwd\":\"/tmp/work\",\"branch\":\"SWM-638\"}".to_owned(),
+        ];
+        let (events, violations) = parse_lane_events(&lines, "host-a:team:lane");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].server_ms, 7);
+        assert_eq!(violations, ["record=0 rule=RelayRecordDecode"]);
+    }
 
     #[trace("FR-039-AC-12")]
     #[test]

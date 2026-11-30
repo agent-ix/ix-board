@@ -5,11 +5,10 @@
 //! receipt reader and the weak-signal seam.
 
 use super::SourceError;
-use super::classify::WeakSource;
 use super::ledger::{Ledger, resolve_path};
 use super::report::{
     ExpiredOrder, HostSeries, OrderReceipts, ProbeReading, ReceiptRead, RegInfo, RelayConfig,
-    RelaySnapshot, SeriesSource, UnresolvedOrder, WeakSignals, parse_event,
+    RelaySnapshot, SeriesSource, UnresolvedOrder, parse_event,
 };
 use super::tick::TickSettings;
 use super::{FleetConfig, FleetReport};
@@ -208,6 +207,7 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
             Some(addr) => registrations.push(RegInfo {
                 addr: addr.to_string(),
                 queue: reg.name.as_str().to_owned(),
+                session_id: reg.session_id.as_ref().map(ToString::to_string),
                 last_seen_ms: reg.last_seen_ms,
                 has_pane: reg.herdr_pane.is_some(),
             }),
@@ -312,7 +312,7 @@ fn read_metrics_health(relay: &mut Relay, snapshot: &mut RelaySnapshot) {
 }
 
 /// Only complete, successful host topology reads can prove a stored pane gone.
-#[implements("FR-034-AC-17")]
+#[implements("FR-034-AC-17", "FR-053-AC-1")]
 fn closed_registration_history(
     registrations: &[relay_core::Registration],
     timeout: Duration,
@@ -324,13 +324,13 @@ fn closed_registration_history(
     let profiles = reader
         .read(None, &["herdr", "machine", "list", "--json"], timeout)
         .ok()
-        .and_then(|text| crate::agents::parse_machines(&text).ok())
+        .and_then(|text| crate::fleet::contract::herdr::machines(&text).ok())
         .unwrap_or_default();
     let local = relay_core::machine_name().ok();
     closed_registration_history_with(registrations, timeout, &reader, &profiles, local.as_ref())
 }
 
-#[implements("FR-034-AC-17")]
+#[implements("FR-034-AC-17", "FR-053-AC-1")]
 fn closed_registration_history_with(
     registrations: &[relay_core::Registration],
     timeout: Duration,
@@ -365,11 +365,11 @@ fn closed_registration_history_with(
                     let text = reader
                         .read(target, &["herdr", "agent", "list"], timeout)
                         .ok()?;
-                    let agents = crate::agents::parse_agents(&text).ok()?;
+                    let agents = crate::fleet::contract::herdr::agents(&text).ok()?;
                     let pane_text = reader
                         .read(target, &["herdr", "pane", "list"], timeout)
                         .ok()?;
-                    let pane_inventory = crate::agents::parse_panes(&pane_text).ok()?;
+                    let pane_inventory = crate::fleet::contract::herdr::panes(&pane_text).ok()?;
                     let panes = pane_inventory
                         .iter()
                         .chain(agents.iter())
@@ -657,7 +657,7 @@ fn secs(value: f64) -> Option<Duration> {
 }
 
 impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
-    #[implements("FR-034-AC-9")]
+    #[implements("FR-034-AC-6", "FR-034-AC-9")]
     fn host_series(&self, host: &str) -> Result<HostSeries, SourceError> {
         let host = escape(host);
         let read = |expr: String| -> Result<Vec<Sample>, SourceError> {
@@ -692,6 +692,16 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
                 && let (Some(lane), Some(reason)) = (labels.get("lane"), labels.get("reason"))
             {
                 series.blocked.insert(lane.to_lowercase(), reason.clone());
+            }
+        }
+        for (labels, value) in read(format!(
+            "timestamp({}{{host=\"{host}\"}})",
+            series::LANE_BLOCKED
+        ))? {
+            if let (Some(lane), Some(sample_time)) = (labels.get("lane"), secs(value)) {
+                series
+                    .blocked_observed_at
+                    .insert(lane.to_lowercase(), sample_time.as_secs());
             }
         }
         let probes = read(format!("{}{{host=\"{host}\"}}", series::PROBE_OK))?;
@@ -942,16 +952,6 @@ pub struct ReadReceipts(pub Result<ReceiptRead, SourceError>);
 impl OrderReceipts for ReadReceipts {
     fn expired_orders(&self) -> Result<ReceiptRead, SourceError> {
         self.0.clone()
-    }
-}
-
-/// The seam for herdr weak signals (title, pane text). The live command wires none yet, so only
-/// hook evidence makes WORKING; live weak signals are SWM-264.
-pub struct NoWeakSignals;
-
-impl WeakSignals for NoWeakSignals {
-    fn signals(&self, _addr: &str) -> Vec<WeakSource> {
-        Vec::new()
     }
 }
 

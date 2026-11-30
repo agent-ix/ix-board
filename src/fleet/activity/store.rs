@@ -33,7 +33,7 @@ impl Store {
         &mut self,
         lane: &str,
         tail: &str,
-        title: &str,
+        harness: crate::agents::HarnessKind,
         now: u64,
         deadline: std::time::Instant,
     ) -> Result<Pane, String> {
@@ -44,7 +44,7 @@ impl Store {
         self.0
             .busy_timeout(remaining.min(std::time::Duration::from_millis(500)))
             .map_err(|e| e.to_string())?;
-        self.observe(lane, tail, title, now)
+        self.observe(lane, tail, harness, now)
     }
 
     #[implements("FR-034-AC-24", "FR-034-AC-26")]
@@ -52,15 +52,10 @@ impl Store {
         &mut self,
         lane: &str,
         tail: &str,
-        title: &str,
+        harness: crate::agents::HarnessKind,
         now: u64,
     ) -> Result<Pane, String> {
-        let mut pane = parse(tail);
-        let title = parse(title);
-        // Titles may warn about a stale claimed run or wait, but never verify execution.
-        pane.build_claim |= title.build_claim;
-        pane.waiting |= title.waiting;
-        pane.wait_secs = pane.wait_secs.into_iter().chain(title.wait_secs).max();
+        let mut pane = parse(tail, harness)?;
         let normalized = tail
             .lines()
             .map(|line| {
@@ -137,215 +132,102 @@ impl Store {
     }
 }
 
-fn duration(text: &str) -> Option<u64> {
-    let mut total = 0_u64;
-    let mut number = String::new();
-    let mut found = false;
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c.is_ascii_digit() {
-            number.push(c);
-        } else if matches!(c, 'h' | 'm' | 's')
-            && !number.is_empty()
-            && chars.peek().is_none_or(|next| !next.is_alphabetic())
-        {
-            let n = number.parse::<u64>().ok()?;
-            let multiplier = match c {
-                'h' => 3600,
-                'm' => 60,
-                _ => 1,
-            };
-            total = total.checked_add(n.checked_mul(multiplier)?)?;
-            number.clear();
-            found = true;
-        } else if !c.is_whitespace() {
-            number.clear();
-        }
-    }
-    found.then_some(total)
-}
-
 #[implements("FR-034-AC-24", "FR-034-AC-25", "FR-034-AC-31")]
-pub(super) fn parse(tail: &str) -> Pane {
-    // Queued input is user content displayed below the live footer, not a prompt.
-    let tail = if tail.trim_end().ends_with("⇧← edit last queued message") {
-        tail.rsplit_once("\nQueued follow-up inputs")
-            .map_or(tail, |(current, _)| current)
-    } else {
-        tail
+pub(super) fn parse(tail: &str, harness: crate::agents::HarnessKind) -> Result<Pane, String> {
+    use crate::fleet::contract::pane::{CodexStatusKind, LineKind, PaneOutput};
+    let text = match crate::fleet::contract::pane::output(tail) {
+        PaneOutput::Text(text) => text,
+        PaneOutput::Error(error) => return Err(format!("herdr_read_error code={}", error.code)),
     };
-    // Inspect the live footer, not historical claims quoted above it.
-    let lines = tail.lines().rev().take(12).collect::<Vec<_>>();
-    let footer = lines.iter().rev().copied().collect::<Vec<_>>().join("\n");
-    let lower = footer.to_lowercase();
-    // Read activity from one current line, past inert harness footer chrome.
-    // Any later question, dialog or login text stops the search.
-    let current = footer.lines().rev().map(str::trim).find(|line| {
-        !line.is_empty()
-            && !matches!(*line, "❯" | "›" | ">" | "? for shortcuts")
-            && !line.starts_with("› Ask Codex to ")
-            && !line.starts_with("› Find and fix a bug in ")
-            && !line.starts_with("← for agents · ? for shortcuts")
-            && !(line.starts_with("GPT-") && line.contains(" · "))
-            && !(line.contains("% left") && line.contains(" · "))
-            && *line != "Warning: reconnecting background stream"
-    });
-    let current_lower = current.unwrap_or("").to_lowercase();
-    let mut fenced = false;
-    let mut current_fenced = false;
-    for line in tail.lines() {
-        let line = line.trim();
-        if line.starts_with("```") || line.starts_with("~~~") {
-            fenced = !fenced;
-        }
-        if Some(line) == current {
-            current_fenced = fenced;
-        }
-    }
-    let working_secs = current
-        .filter(|line| {
-            !current_fenced
-                && line.starts_with("• Working (")
-                && line.ends_with("esc to interrupt)")
-        })
-        .and_then(|line| {
-            line.split_once("Working (")
-                .and_then(|(_, timer)| duration(timer.split(')').next().unwrap_or(timer)))
-        });
-    let background = background_footer(tail);
-    let terminal_line = current.and_then(|line| {
-        if line.starts_with("└ ") {
-            // Only the command immediately attached to this live status counts.
-            // A fence, prompt or intervening result ends the association.
-            footer
-                .lines()
-                .rev()
-                .map(str::trim)
-                .skip_while(|candidate| *candidate != line)
-                .skip(1)
-                .find(|candidate| !candidate.is_empty())
-        } else {
-            Some(line)
-        }
-    });
-    let codex_terminal = !current_fenced
-        && terminal_line.is_some_and(|line| {
-            line.starts_with("• Waiting for background terminal (")
-                && line.contains("esc to interrupt)")
-                && line.contains("background terminal running · /ps to view · /stop to close")
-        });
-    let waiting = background
-        || codex_terminal
-        || current_lower.starts_with("waiting on")
-        || current_lower.starts_with("waiting for")
-        || current_lower.starts_with("wait_agent");
-    let execution_output = working_secs.is_some() || waiting;
-    let prompt = lines.iter().any(|line| {
-        matches!(line.trim(), ">" | "❯" | "›")
-            || line.trim_start().starts_with("❯ ")
-            || line.trim_start().starts_with("› ")
-    });
-    Pane {
-        background_work: background || codex_terminal,
-        execution_output,
-        prompt: (prompt || background) && working_secs.is_none(),
+    let facts = crate::fleet::contract::pane::facts(text, harness).map_err(|violation| {
+        format!(
+            "contract_violation source={} rule={} sample={:?}",
+            violation.source, violation.rule, violation.sample
+        )
+    })?;
+    let codex = facts.codex_status.as_ref();
+    let claude = facts.claude_spinner.as_ref();
+    let waiting_terminal =
+        codex.is_some_and(|status| status.kind == CodexStatusKind::WaitingTerminal);
+    let background_work = waiting_terminal
+        || facts.background_tasks.is_some_and(|count| count > 0)
+        || facts.background_rows > 0
+        || claude.is_some_and(|spinner| spinner.still_running.is_some_and(|count| count > 0));
+    let waiting = waiting_terminal
+        || background_work
+        || claude.is_some_and(|spinner| spinner.text.starts_with("Waiting for "));
+    let working_secs = codex
+        .map(|status| status.elapsed_secs)
+        .or_else(|| claude.filter(|spinner| spinner.active).map(|_| 0));
+    Ok(Pane {
+        background_work,
+        execution_output: codex.is_some() || claude.is_some_and(|spinner| spinner.active),
+        prompt: facts
+            .region
+            .iter()
+            .any(|line| line.kind == LineKind::Prompt),
         working_secs,
-        build_claim: lower.contains("still running")
-            || lower.contains("runs running")
-            || (waiting && lower.contains("shell")),
         waiting,
-        wait_secs: if waiting {
-            duration(&current_lower)
-        } else {
-            None
-        },
+        dialog: facts.dialog,
+        wait_secs: waiting_terminal
+            .then(|| codex.map(|status| status.elapsed_secs))
+            .flatten(),
         ..Pane::default()
-    }
-}
-
-#[implements("FR-034-AC-24", "FR-034-AC-25")]
-fn background_footer(tail: &str) -> bool {
-    let mut fence = None;
-    let mut below_prompt = false;
-    let mut background = false;
-    for line in tail.lines().map(str::trim) {
-        if let Some(marker @ ('`' | '~')) = line.chars().next() {
-            let length = line.chars().take_while(|c| *c == marker).count();
-            if length >= 3 {
-                match fence {
-                    None => fence = Some((marker, length)),
-                    Some((open_marker, open_length))
-                        if marker == open_marker
-                            && length >= open_length
-                            && line.chars().skip(length).all(char::is_whitespace) =>
-                    {
-                        fence = None;
-                    }
-                    Some(_) => {}
-                }
-                continue;
-            }
-        }
-        if fence.is_some() {
-            continue;
-        }
-        if matches!(line, "❯" | "›" | ">")
-            || line.starts_with("❯ ")
-            || line.starts_with("› ")
-            || line.starts_with("> ")
-        {
-            // A later prompt ends the previous footer, including its controls.
-            below_prompt = matches!(line, "❯" | "›" | ">");
-            background = false;
-            continue;
-        }
-        if below_prompt {
-            background |= background_control(line);
-        }
-    }
-    background
-}
-
-#[implements("FR-034-AC-24", "FR-034-AC-25")]
-fn background_control(line: &str) -> bool {
-    if let Some(row) = line.strip_prefix("◯ ") {
-        return row
-            .split_once("  waiting on ")
-            .is_some_and(|(agent, work)| !agent.trim().is_empty() && !work.trim().is_empty());
-    }
-    if line.starts_with("general-purpose waiting on ") && line.contains("shell") {
-        return true;
-    }
-    let Some(controls) = line.strip_suffix(" · ↓ to manage") else {
-        return false;
-    };
-    let count = controls.rsplit(" · ").next().unwrap_or(controls);
-    let words = count.split_whitespace().collect::<Vec<_>>();
-    let positive = |number: &str| number.parse::<u32>().is_ok_and(|n| n > 0);
-    match words.as_slice() {
-        [number, "shell" | "shells" | "monitor" | "monitors"] => positive(number),
-        [
-            number,
-            "shell," | "shells,",
-            monitors,
-            "monitor" | "monitors",
-        ] => positive(number) || positive(monitors),
-        [number, "background", "task" | "tasks"] => positive(number),
-        [
-            number,
-            "background",
-            "task," | "tasks,",
-            monitors,
-            "monitor" | "monitors",
-        ] => positive(number) || positive(monitors),
-        _ => false,
-    }
+    })
 }
 
 #[cfg(test)]
 mod lock_tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-24", "FR-053-AC-3")]
+    fn contract_dialog_is_preserved_as_pane_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(&dir.path().join("activity.sqlite3")).unwrap();
+        let pane = db
+            .observe(
+                "host:team:lane",
+                "Would you like to run the following command?\n› 1. Yes, proceed\n  2. No",
+                crate::agents::HarnessKind::Codex,
+                1,
+            )
+            .unwrap();
+        assert_eq!(
+            pane.dialog.as_deref(),
+            Some("Would you like to run the following command?")
+        );
+    }
+
+    #[test]
+    #[trace("FR-034-AC-24", "FR-053-AC-3")]
+    fn status_survives_tip_line_and_json_looking_plain_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Store::open(&dir.path().join("activity.sqlite3")).unwrap();
+        let waiting = db
+            .observe(
+                "host:team:lane",
+                "• Waiting for background terminal (14h 17m 0s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close\n└ Tip: a harmless footer tip\n›\nGPT-5 · /tmp\n? for shortcuts",
+                crate::agents::HarnessKind::Codex,
+                1,
+            )
+            .unwrap();
+        assert!(waiting.waiting);
+        assert!(waiting.background_work);
+        assert_eq!(waiting.wait_secs, Some(51_420));
+
+        let json_text = db
+            .observe(
+                "host:team:player",
+                "{\"ordinary\":\"plain terminal text\"}\n›\nGPT-5 · /tmp\n? for shortcuts",
+                crate::agents::HarnessKind::Codex,
+                2,
+            )
+            .unwrap();
+        assert!(json_text.prompt);
+        assert_eq!(json_text.dialog, None);
+    }
 
     #[test]
     #[trace("FR-034-AC-24", "FR-034-AC-26")]
@@ -364,7 +246,12 @@ mod lock_tests {
                         ready.wait();
                         for now in 1..=10 {
                             let pane = store
-                                .observe(&format!("host-{host}:team:lane"), "> ready", "", now)
+                                .observe(
+                                    &format!("host-{host}:team:lane"),
+                                    "›",
+                                    crate::agents::HarnessKind::Codex,
+                                    now,
+                                )
                                 .unwrap();
                             assert_eq!(pane.stale, (now > 1).then_some(true));
                         }
@@ -389,8 +276,8 @@ mod lock_tests {
         assert!(
             db.observe_before(
                 "host-a:team:lane",
-                "> ready",
-                "",
+                "›",
+                crate::agents::HarnessKind::Codex,
                 1,
                 std::time::Instant::now()
             )

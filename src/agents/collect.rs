@@ -257,6 +257,44 @@ struct TailRegion {
     skip: usize,
 }
 
+impl TailRegion {
+    #[implements("FR-053-AC-6")]
+    fn text(&self) -> Result<String, &'static str> {
+        let mut bytes = Vec::new();
+        for (index, chunk) in self.chunks.iter().rev().enumerate() {
+            let start = if index == 0 { self.skip } else { 0 };
+            bytes.extend_from_slice(chunk.get(start..).ok_or("transcript_unreadable")?);
+        }
+        String::from_utf8(bytes).map_err(|_| "malformed_transcript_record")
+    }
+}
+
+#[implements("FR-053-AC-6")]
+fn contract_violation(
+    adapter: &dyn Harness,
+    text: &str,
+    window: crate::fleet::contract::rollout::Window,
+) -> Option<crate::fleet::contract::Rule> {
+    match adapter.kind() {
+        HarnessKind::Codex => crate::fleet::contract::rollout::check(text, window)
+            .err()
+            .map(|violation| violation.rule),
+        _ => crate::fleet::contract::transcript::check(text, window)
+            .err()
+            .map(|violation| violation.rule),
+    }
+}
+
+#[implements("FR-053-AC-6")]
+fn retain_contract_violation(lifecycle: &mut Lifecycle, rule: crate::fleet::contract::Rule) {
+    if !lifecycle.issues.iter().any(|issue| issue == rule.as_str()) {
+        if lifecycle.issues.len() >= 32 {
+            lifecycle.issues.truncate(31);
+        }
+        lifecycle.issue(rule.as_str());
+    }
+}
+
 /// Scans backward once over each byte for the latest turn start.
 ///
 /// The bytes read are kept, so the forward replay needs no second read and each
@@ -402,7 +440,7 @@ fn replay_region(
 ///
 /// The replay starts at the latest turn start and is seeded from the
 /// `session_meta` header so identity and ancestry survive.
-#[implements("FR-018-AC-20")]
+#[implements("FR-018-AC-20", "FR-053-AC-6")]
 fn read_transcript_tail(
     path: &Path,
     adapter: &dyn Harness,
@@ -419,6 +457,13 @@ fn read_transcript_tail(
                     adapter.observe_record(&header, &mut seed);
                 }
             }
+            if let Some(rule) = contract_violation(
+                adapter,
+                &region.text()?,
+                crate::fleet::contract::rollout::Window::Tail,
+            ) {
+                retain_contract_violation(&mut seed, rule);
+            }
             replay_region(region, adapter, seed, budget)
         })();
         if before != stamp(path)? {
@@ -427,7 +472,7 @@ fn read_transcript_tail(
         result.map(Some)
     })
 }
-#[implements("FR-018-AC-20")]
+#[implements("FR-018-AC-20", "FR-053-AC-6")]
 fn read_transcript(
     path: &Path,
     adapter: &dyn Harness,
@@ -449,6 +494,7 @@ fn read_transcript(
         let mut reader = BufReader::new(file.take(before.0));
         let result = (|| {
             let mut life = Lifecycle::default();
+            let mut contract_text = Vec::new();
             loop {
                 budget.check()?;
                 let mut bytes = Vec::new();
@@ -466,9 +512,19 @@ fn read_transcript(
                 if bytes.iter().all(u8::is_ascii_whitespace) {
                     continue;
                 }
+                contract_text.extend_from_slice(&bytes);
                 let value =
                     serde_json::from_slice(&bytes).map_err(|_| "malformed_transcript_record")?;
                 adapter.observe_record(&value, &mut life);
+            }
+            let text =
+                String::from_utf8(contract_text).map_err(|_| "malformed_transcript_record")?;
+            if let Some(rule) = contract_violation(
+                adapter,
+                &text,
+                crate::fleet::contract::rollout::Window::Head,
+            ) {
+                retain_contract_violation(&mut life, rule);
             }
             Ok(life)
         })();
@@ -1221,6 +1277,127 @@ fn is_work_command_name(command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ix_trace_rs::trace;
+    #[test]
+    #[trace("FR-053-AC-1", "FR-053-AC-6")]
+    fn rollout_contract_violation_is_attached_to_the_probed_session() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("rollout.jsonl");
+        fs::write(
+            &path,
+            "{\"type\":\"session_meta\",\"payload\":{\"id\":\"session\"}}\n{\"type\":\"event_msg\",\"timestamp\":\"1970-01-01T00:00:02Z\",\"payload\":{\"type\":\"turn_complete\",\"turn_id\":\"orphan\"}}\n",
+        )
+        .unwrap();
+        let mut budget = Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
+            remaining: MAX_READ_BYTES,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let lifecycle = read_transcript(&path, adapter_for("codex").unwrap(), &mut budget)
+            .expect("read rollout");
+        assert!(
+            lifecycle.issues.contains(
+                &crate::fleet::contract::Rule::RolloutTurnCloseWithoutOpen
+                    .as_str()
+                    .into()
+            )
+        );
+
+        let mut probe = Probe {
+            finished_at: 3,
+            ..Probe::default()
+        };
+        probe.sessions.insert(
+            "session".into(),
+            SessionFiles {
+                parent_lifecycle: lifecycle,
+                transcript_availability: Availability::available(),
+                ..SessionFiles::default()
+            },
+        );
+        let turn = crate::fleet::evidence::TurnFacts::from_probe(&probe, Some("session"), None);
+        assert!(matches!(
+            turn.turn_open,
+            crate::fleet::contract::Fact::Unknown { .. }
+        ));
+    }
+
+    #[test]
+    #[trace("FR-034-AC-33", "FR-034-AC-34")]
+    fn parent_lifecycle_tracks_turn_start_and_open_tool_call_timestamps() {
+        let codex = adapter_for("codex").unwrap();
+        let mut codex_lifecycle = Lifecycle::default();
+        codex.observe_record(
+            &serde_json::json!({
+                "type": "event_msg",
+                "timestamp": "1970-01-01T00:00:10Z",
+                "payload": { "type": "task_started", "turn_id": "turn-1" }
+            }),
+            &mut codex_lifecycle,
+        );
+        codex.observe_record(
+            &serde_json::json!({
+                "type": "response_item",
+                "timestamp": "1970-01-01T00:00:12Z",
+                "payload": {
+                    "type": "function_call",
+                    "call_id": "call-1",
+                    "name": "exec_command"
+                }
+            }),
+            &mut codex_lifecycle,
+        );
+        assert_eq!(codex_lifecycle.execution_started_at, Some(10));
+        assert_eq!(codex_lifecycle.calls["call-1"].at, Some(12));
+
+        codex.observe_record(
+            &serde_json::json!({
+                "type": "response_item",
+                "timestamp": "1970-01-01T00:00:14Z",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "call-1",
+                    "output": "done"
+                }
+            }),
+            &mut codex_lifecycle,
+        );
+        assert!(codex_lifecycle.calls.is_empty());
+
+        let claude = adapter_for("claude").unwrap();
+        let mut claude_lifecycle = Lifecycle::default();
+        claude.observe_record(
+            &serde_json::json!({
+                "type": "user",
+                "timestamp": "1970-01-01T00:00:20Z",
+                "sessionId": "session-1",
+                "message": { "content": "go" }
+            }),
+            &mut claude_lifecycle,
+        );
+        claude.observe_record(
+            &serde_json::json!({
+                "type": "assistant",
+                "timestamp": "1970-01-01T00:00:22Z",
+                "sessionId": "session-1",
+                "message": { "content": [{ "type": "tool_use", "id": "tool-1", "name": "Bash" }] }
+            }),
+            &mut claude_lifecycle,
+        );
+        assert_eq!(claude_lifecycle.execution_started_at, Some(20));
+        assert_eq!(claude_lifecycle.calls["tool-1"].at, Some(22));
+        claude.observe_record(
+            &serde_json::json!({
+                "type": "user",
+                "timestamp": "1970-01-01T00:00:24Z",
+                "sessionId": "session-1",
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "tool-1" }] }
+            }),
+            &mut claude_lifecycle,
+        );
+        assert!(claude_lifecycle.calls.is_empty());
+    }
+
     #[test]
     #[trace("FR-018-AC-20", "FR-034-AC-25")]
     fn expired_collection_budget_returns_named_partial_sessions_instead_of_losing_the_response() {
@@ -1335,8 +1512,6 @@ mod tests {
             "header_size_limit"
         );
     }
-    use ix_trace_rs::trace;
-
     #[test]
     #[trace("FR-018-AC-30")]
     fn process_collection_accepts_known_work_commands_but_not_wrapper_names() {

@@ -3,11 +3,10 @@
 
 //! Source traits, the report model and the builder that joins the sources on the lane address.
 
-use super::classify::{
-    ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds, WeakSource, age, classify,
-};
+use super::classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds, age};
 use super::config::{
-    RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER, RELAY_DEFAULT_WORKING_WINDOW,
+    DEFAULT_CONTRADICTION_WINDOW, RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER,
+    RELAY_DEFAULT_WORKING_WINDOW,
 };
 use super::live::series;
 use super::{FleetConfig, SourceError};
@@ -19,7 +18,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Version of the JSON evidence schema.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// One relay registration, reduced to what classification reads.
 #[derive(Clone, Debug)]
@@ -28,6 +27,8 @@ pub struct RegInfo {
     pub addr: String,
     /// The relay queue identity of the session.
     pub queue: String,
+    /// Verified harness session id, when the relay registration includes one.
+    pub session_id: Option<String>,
     /// Relay-clock milliseconds the registration was last seen.
     pub last_seen_ms: i64,
     /// Whether a herdr pane hosts it.
@@ -49,27 +50,9 @@ pub struct RawEvent {
 }
 
 /// Parses a stored relay activity event (`addr`, `server_ms`, `kind`); `None` when unreadable.
-#[implements("FR-039-AC-14")]
+#[implements("FR-039-AC-14", "FR-053-AC-1", "FR-053-AC-10")]
 pub fn parse_event(json: &str) -> Option<RawEvent> {
-    let value: serde_json::Value = serde_json::from_str(json).ok()?;
-    let kind = HookKind::parse(value.get("kind")?.as_str()?)?;
-    Some(RawEvent {
-        addr: value.get("addr")?.as_str()?.to_owned(),
-        transcript_id: value
-            .get("session")
-            .and_then(serde_json::Value::as_str)
-            .filter(|session| !session.trim().is_empty())
-            .map(str::to_owned),
-        session_role: (kind == HookKind::SessionStart)
-            .then(|| value.get("role").and_then(serde_json::Value::as_str))
-            .flatten()
-            .filter(|role| !role.trim().is_empty())
-            .map(str::to_owned),
-        event: HookEvent {
-            server_ms: value.get("server_ms")?.as_i64()?,
-            kind,
-        },
-    })
+    super::contract::relay::event(json, 0).ok()
 }
 
 #[cfg(test)]
@@ -95,6 +78,115 @@ mod tests {
             covered_hosts(&report, &extra),
             ["host-a", "host-c", "host-d"]
         );
+    }
+
+    fn lane_row(class: ClassKind, reason: Option<&str>) -> LaneRow {
+        LaneRow {
+            activity: None,
+            lane: "host-a:team:lane".to_owned(),
+            session_id: None,
+            state_evidence: None,
+            host: "host-a".to_owned(),
+            class,
+            reason: reason.map(str::to_owned),
+            stale_order: false,
+            contradictions: Vec::new(),
+            state_age_secs: Some(10),
+            last_event_ms: Some(990),
+            evidence: Vec::new(),
+            compile_seconds: None,
+            focus: None,
+            thresholds_defaulted: false,
+            schema_version: SCHEMA_VERSION,
+        }
+    }
+
+    fn defect(kind: DefectKind, source: &str, lane: Option<&str>, reason: &str) -> Defect {
+        Defect {
+            kind,
+            source: source.to_owned(),
+            host: Some("host-a".to_owned()),
+            lane: lane.map(str::to_owned),
+            reason: reason.to_owned(),
+            observed_ms: 1_000,
+            first_seen_ms: None,
+        }
+    }
+
+    #[trace("FR-034-AC-37")]
+    #[test]
+    fn contradiction_window_uses_the_named_default_threshold() {
+        let (resolved, _) = thresholds(None, &FleetConfig::default());
+        assert_eq!(
+            resolved.contradiction_window,
+            Some(DEFAULT_CONTRADICTION_WINDOW)
+        );
+        assert_eq!(DEFAULT_CONTRADICTION_WINDOW, Duration::from_secs(120));
+    }
+
+    #[trace("FR-034-AC-17", "FR-034-AC-38")]
+    #[test]
+    fn informational_history_is_a_notice_and_does_not_fail_a_determined_report() {
+        let mut report = finish(
+            1_000,
+            vec![lane_row(ClassKind::Idle, Some("turn_closed_no_owned_work"))],
+            vec![defect(
+                DefectKind::PartialHistory,
+                "relay.receipts",
+                None,
+                "history expired before the retention boundary",
+            )],
+        );
+        crate::fleet::activity::refresh_state_defects(&mut report);
+
+        assert!(report.complete);
+        assert_eq!(report.coverage(), Coverage::Complete);
+        assert!(report.defects.is_empty());
+        assert_eq!(report.notices.len(), 1);
+        assert_eq!(report.notices[0].kind, DefectKind::PartialHistory);
+    }
+
+    #[trace("FR-034-AC-17", "FR-034-AC-38", "FR-034-AC-41")]
+    #[test]
+    fn unreadable_primary_source_keeps_the_run_incomplete() {
+        let mut report = finish(
+            1_000,
+            vec![lane_row(ClassKind::Unknown, Some("turn"))],
+            vec![defect(
+                DefectKind::UnreadableSource,
+                "ixbuild",
+                Some("host-a:team:lane"),
+                "contract_violation source=ixbuild rule=ixbuild_owner_shape",
+            )],
+        );
+        crate::fleet::activity::refresh_state_defects(&mut report);
+
+        assert!(!report.complete);
+        assert_eq!(report.coverage(), Coverage::Partial);
+        assert!(report.defects.iter().any(|item| {
+            item.kind == DefectKind::UnreadableSource
+                && item.source == "ixbuild"
+                && item.reason.contains("ixbuild_owner_shape")
+        }));
+    }
+
+    #[trace("FR-034-AC-17", "FR-034-AC-38")]
+    #[test]
+    fn contradiction_is_a_lane_defect_and_keeps_the_run_incomplete() {
+        let mut row = lane_row(ClassKind::Unknown, Some("contradiction"));
+        row.contradictions.push(Evidence {
+            item: "turn says closed but pane shows current execution".to_owned(),
+            ts_ms: Some(990),
+            source: "pane".to_owned(),
+        });
+        let mut report = finish(1_000, vec![row], Vec::new());
+        crate::fleet::activity::refresh_state_defects(&mut report);
+
+        assert!(!report.complete);
+        assert_eq!(report.coverage(), Coverage::Partial);
+        assert_eq!(report.defects.len(), 1);
+        assert_eq!(report.defects[0].kind, DefectKind::Contradiction);
+        assert_eq!(report.defects[0].lane.as_deref(), Some("host-a:team:lane"));
     }
 
     #[trace("FR-039-AC-14")]
@@ -199,6 +291,8 @@ pub struct HostSeries {
     pub busy_sample_age: Option<Duration>,
     /// Lane (lower case) to relay-resolved blocked reason.
     pub blocked: BTreeMap<String, String>,
+    /// Lane (lower case) to the blocked gauge's own sample time.
+    pub blocked_observed_at: BTreeMap<String, u64>,
     /// Probe readings.
     pub probes: Vec<ProbeReading>,
     /// Relay thresholds.
@@ -295,12 +389,6 @@ pub trait OrderReceipts {
     fn expired_orders(&self) -> Result<ReceiptRead, SourceError>;
 }
 
-/// Weak signals (herdr title, pane text, self-report) that a lane is working.
-pub trait WeakSignals {
-    /// The distinct sources that say `addr` is working.
-    fn signals(&self, addr: &str) -> Vec<WeakSource>;
-}
-
 /// Every source a report reads.
 pub struct Sources<'a> {
     /// The relay read, or why it failed.
@@ -309,8 +397,6 @@ pub struct Sources<'a> {
     pub series: Option<Arc<dyn SeriesSource>>,
     /// Order receipts.
     pub receipts: &'a dyn OrderReceipts,
-    /// Weak signals.
-    pub weak: &'a dyn WeakSignals,
 }
 
 /// Why a row or source is incomplete.
@@ -353,6 +439,12 @@ pub enum DefectKind {
     StaleHostRegistry,
     /// The fleet ledger could not be opened or written; the rest of the report stands.
     LedgerUnwritable,
+    /// A lane's primary evidence cannot establish a class.
+    UnknownLane,
+    /// Conflicting evidence prevents a trusted lane class.
+    Contradiction,
+    /// A lane is known to have only closed-pane history.
+    ClosedPaneHistory,
 }
 
 /// A source-defect row.
@@ -383,12 +475,22 @@ pub struct LaneRow {
     pub activity: Option<super::activity::Activity>,
     /// Lane address.
     pub lane: String,
+    /// Relay registration session id for probe binding; excluded from the status wire format.
+    #[serde(skip)]
+    pub session_id: Option<String>,
+    /// Relay-side classification inputs retained only until the host evidence is joined.
+    #[serde(skip)]
+    pub state_evidence: Option<super::state::LaneContext>,
     /// Host.
     pub host: String,
     /// Class.
     pub class: ClassKind,
     /// Class reason, for example `dialog` in `BLOCKED(dialog)`.
     pub reason: Option<String>,
+    /// An expired order is a flag and never replaces the lane class.
+    pub stale_order: bool,
+    /// Contradictions that downgraded IDLE or STUCK.
+    pub contradictions: Vec<Evidence>,
     /// Age of the newest event, seconds on the relay clock.
     pub state_age_secs: Option<u64>,
     /// Relay server time of the newest event.
@@ -435,7 +537,7 @@ pub enum Coverage {
 pub struct FleetReport {
     /// Evidence schema version.
     pub schema_version: u32,
-    /// `false` when any defect exists.
+    /// `true` when every lane has a determined class and no required source failed.
     pub complete: bool,
     /// Relay server time of the run, Unix milliseconds.
     pub run_ms: i64,
@@ -445,6 +547,8 @@ pub struct FleetReport {
     pub hosts: Vec<HostSummary>,
     /// Source defects.
     pub defects: Vec<Defect>,
+    /// Classified permanent or informational conditions that do not make lane state untrustworthy.
+    pub notices: Vec<Defect>,
     /// Usable per-host busy ratios retained from the same bounded read as the status report.
     #[serde(skip)]
     pub host_busy: BTreeMap<String, f64>,
@@ -455,6 +559,28 @@ pub struct FleetReport {
 }
 
 impl FleetReport {
+    /// Records an informational condition without changing coverage or the exit status.
+    #[implements("FR-034-AC-17")]
+    pub fn add_notice(
+        &mut self,
+        kind: DefectKind,
+        source: &str,
+        host: Option<String>,
+        lane: Option<String>,
+        reason: String,
+    ) {
+        self.notices.push(Defect {
+            kind,
+            source: source.to_owned(),
+            host,
+            lane,
+            reason,
+            observed_ms: self.run_ms,
+            first_seen_ms: None,
+        });
+        self.notices.sort();
+    }
+
     /// Records a source defect without misclassifying it as a ledger write failure.
     pub fn add_unreadable_source(&mut self, source: &str, reason: String) {
         self.defects.push(Defect {
@@ -486,8 +612,15 @@ impl FleetReport {
     }
 
     /// The coverage that sets the exit status.
+    #[implements("FR-034-AC-17")]
     pub fn coverage(&self) -> Coverage {
-        if self.defects.is_empty() {
+        if self.complete
+            && self.defects.is_empty()
+            && self
+                .rows
+                .iter()
+                .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable))
+        {
             Coverage::Complete
         } else if self.rows.is_empty() {
             Coverage::Failed
@@ -783,6 +916,7 @@ fn lease_lapsed(relay: &RelaySnapshot, addr: &str) -> bool {
 
 /// Resolves each threshold: the relay value, else the documented relay default. The flag is
 /// `true` when any default was used.
+#[implements("FR-034-AC-9", "FR-034-AC-37")]
 fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bool) {
     let relay = series.map(|s| s.config).unwrap_or_default();
     let defaulted = relay.working_window.is_none()
@@ -803,6 +937,8 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
             ),
             loop_stops: cfg.loop_stops,
             dead_after: cfg.dead_after,
+            stuck_after: Duration::from_secs(cfg.activity.working_without_progress_secs),
+            contradiction_window: Some(DEFAULT_CONTRADICTION_WINDOW),
         },
         defaulted,
     )
@@ -984,7 +1120,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     if read.index_not_started {
         ctx.defect(
-            DefectKind::UnreadableSource,
+            DefectKind::PartialHistory,
             "relay.receipts",
             None,
             None,
@@ -994,7 +1130,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     if read.truncated {
         ctx.defect(
-            DefectKind::UnreadableSource,
+            DefectKind::PartialHistory,
             "relay.receipts",
             None,
             None,
@@ -1004,7 +1140,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     if read.skipped > 0 {
         ctx.defect(
-            DefectKind::UnreadableSource,
+            DefectKind::PartialHistory,
             "relay.receipts",
             None,
             None,
@@ -1101,15 +1237,20 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             registered_age: registration.map(|r| age(relay.now_ms, r.last_seen_ms)),
             has_pane: registration.map(|r| r.has_pane),
             blocked_reason: blocked.clone(),
+            blocked_observed_at: series.and_then(|s| s.blocked_observed_at.get(&key).copied()),
             expired_order: orders
                 .iter()
                 .filter(|o| o.addr.to_lowercase() == key)
                 .map(|o| o.delivered)
                 .next(),
-            weak: sources.weak.signals(&lane.address),
         };
-        let mut result = classify(&input, &th, relay.now_ms);
-        result.evidence.push(Evidence {
+        let lane_facts = super::state::LaneEvidence::from_relay(
+            &input,
+            u64::try_from(relay.now_ms.max(0) / 1000).unwrap_or(0),
+        );
+        let state = super::state::lane_state(&lane_facts, &th, relay.now_ms);
+        let mut evidence = state.evidence.clone();
+        evidence.push(Evidence {
             item: series.map_or_else(
                 || {
                     format!(
@@ -1173,20 +1314,23 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
         rows.push(LaneRow {
             activity: None,
             lane: lane.address.clone(),
-            host,
-            class: result.class.kind,
-            reason: result.class.reason.or_else(|| {
-                Some(format!(
-                    "hook_silence_secs={}",
-                    last.map_or_else(
-                        || "unknown".to_owned(),
-                        |event| age(relay.now_ms, event.server_ms).as_secs().to_string()
-                    )
-                ))
+            session_id: relay
+                .registrations
+                .iter()
+                .find(|registration| registration.addr.eq_ignore_ascii_case(&lane.address))
+                .and_then(|registration| registration.session_id.clone()),
+            state_evidence: Some(super::state::LaneContext {
+                relay: input.clone(),
+                thresholds: th,
             }),
+            host,
+            class: state.class,
+            reason: state.reason,
+            stale_order: state.stale_order,
+            contradictions: state.contradictions,
             state_age_secs: last.map(|e| age(relay.now_ms, e.server_ms).as_secs()),
             last_event_ms: last.map(|e| e.server_ms),
-            evidence: result.evidence,
+            evidence,
             compile_seconds: series.and_then(|s| s.compile_seconds.get(&key).copied()),
             focus: None,
             thresholds_defaulted: defaulted,
@@ -1223,16 +1367,33 @@ fn summarize(rows: &[LaneRow]) -> Vec<HostSummary> {
     by_host.into_values().collect()
 }
 
+#[implements("FR-034-AC-17")]
 fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> FleetReport {
     rows.sort_by(|a, b| a.lane.cmp(&b.lane));
+    let mut notices = Vec::new();
+    defects.retain(|defect| {
+        let informational = matches!(
+            defect.kind,
+            DefectKind::StaleRegistration
+                | DefectKind::DestinationGone
+                | DefectKind::PartialHistory
+        );
+        if informational {
+            notices.push(defect.clone());
+        }
+        !informational
+    });
     defects.sort();
+    notices.sort();
     FleetReport {
         schema_version: SCHEMA_VERSION,
-        complete: defects.is_empty(),
+        // Classification defects are derived once the host evidence enriches these rows.
+        complete: false,
         run_ms,
         hosts: summarize(&rows),
         rows,
         defects,
+        notices,
         host_busy: BTreeMap::new(),
         relay_unavailable: false,
     }

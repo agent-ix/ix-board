@@ -29,9 +29,13 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>, relay: Option<&str>) 
     LaneRow {
         activity: None,
         lane: lane.to_owned(),
+        session_id: None,
+        state_evidence: None,
         host: lane.split(':').next().unwrap().to_owned(),
         class,
         reason: reason.map(str::to_owned),
+        stale_order: false,
+        contradictions: Vec::new(),
         state_age_secs: None,
         last_event_ms: None,
         evidence: relay
@@ -75,6 +79,7 @@ fn report(now: i64, rows: Vec<LaneRow>, defects: Vec<Defect>) -> FleetReport {
             })
             .collect(),
         defects,
+        notices: Vec::new(),
         host_busy: BTreeMap::new(),
         relay_unavailable: false,
     }
@@ -198,7 +203,8 @@ fn each_action_kind_is_emitted_by_its_condition_and_not_by_its_negation() {
     assert_eq!(push.detail["assignment_list"]["source"], "ix-relay FR-072");
     assert_eq!(push.target.role, "lane");
     // resend_order only for STALE-ORDER.
-    let stale = row(LANE, ClassKind::StaleOrder, Some("ack_expired"), None);
+    let mut stale = row(LANE, ClassKind::Idle, None, None);
+    stale.stale_order = true;
     let out = rig.tick(&report(T0 + 2000, vec![stale], vec![]));
     assert_eq!(
         one(&out, ActionKind::ResendOrder).target.addr.as_deref(),
@@ -1031,7 +1037,11 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
     rig.focus.clear();
     rig.tick(&report(
         T0 + 12_000,
-        vec![row(LANE, ClassKind::StaleOrder, Some("ack_expired"), None)],
+        vec![{
+            let mut stale = row(LANE, ClassKind::Idle, None, None);
+            stale.stale_order = true;
+            stale
+        }],
         vec![],
     ));
     rig.tick(&report(T0 + 13_000, vec![working(LANE)], vec![]));

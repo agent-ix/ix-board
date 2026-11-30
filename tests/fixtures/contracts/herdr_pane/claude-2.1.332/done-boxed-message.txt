@@ -1,0 +1,11 @@
+  The planner has the refusal text and will pass it on.                                           │
+                                                                                                  │
+  One decision covers both lanes. Until it arrives, nobody starts the ticket, so earlier estimates│
+  do not hold.                                                                                    │
+                                                                                                  │
+✻ Brewed for 7s · done 7:24 AM                                                                    │
+                                                                                                  │
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── merge-release-and-triage ─
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents

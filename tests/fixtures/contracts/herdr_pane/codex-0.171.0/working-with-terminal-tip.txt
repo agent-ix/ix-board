@@ -1,0 +1,30 @@
+• No source diff has appeared yet in either ticket worktree. QSL-1834’s coder is still inspecting how the shared state-key search and each route settle results; QSL-1837 is
+  still aligning its implementation with FR-101’s existing packed-layout seam. I’m keeping the PR open until the coverage finding is resolved.
+
+• Waiting for agents
+
+• Finished waiting
+  └ No agents completed yet
+
+• Ran git -C /Users/user/dev/worktrees/QSL-1834/filament-spec-language status --short --branch && git -C /Users/user/dev/worktrees/QSL-1837/filament-spec-language status --sh…
+  └ **Class: Block.** QSL-1837 changes one shared state representation across the model-check routes measured for this ticket. Implement one reversible packed layout, not per-e…
+
+    **Chosen structure.** Add the FR-101 `PackedLayout` and immutable packed value alongside `ModelSystem` in `fsl-eval::simulation::model`; build the layout once from the admi…
+    + 8 lines (⌃t to expand)
+
+• Ran git -C /Users/user/dev/worktrees/QSL-1834/filament-spec-language diff -- spec/functional/FR-126-check-a-temporal-clause-over-every-behaviour-of-a-model.md spec/functiona…
+  └  `min(1, N(N - 1) / 2^(b + 1) + Adv^prf_HMAC-SHA-256(q,t))`, where `q <= N`
+     is the number of distinct adaptive key queries and `t` is the run's work bound.
+     It never settles `proved` or `Certified`. A missing seed or invalid width/seed
+    + 184 lines (⌃t to expand)
+
+• Waiting for agents
+
+• Working (2h 19m 34s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+  └ Tip: When goals are enabled, use /goal to set or inspect the objective for a long-running task.
+
+
+› Ask Codex to do anything
+
+  GPT-6-Luna high · ~/dev · Continue QSL-1911 worktree · Main [default]
+  ← for agents · ? for shortcuts

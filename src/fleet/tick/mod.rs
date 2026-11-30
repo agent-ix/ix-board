@@ -45,8 +45,10 @@ pub enum ActionKind {
     AddLane,
     /// Route a stale pull request to the lead of its lane.
     EscalateStalePr,
-    /// Treat a lane with lane-scoped defective evidence as idle.
+    /// Legacy kind retained for historical ledger rows; new plans never emit it.
     ActOnUndetermined,
+    /// Route an UNKNOWN lane to the minder for pane-first evidence inspection.
+    InvestigateLane,
     /// One rung of the in-fleet escalation ladder.
     LadderRung,
     /// Route a lane that drains past the cap to its lead.
@@ -63,6 +65,7 @@ pub enum ActionKind {
 
 impl ActionKind {
     /// The name stored in the ledger and printed in JSON.
+    #[implements("FR-038-AC-10")]
     pub const fn name(self) -> &'static str {
         match self {
             Self::PushNextTicket => "push_next_ticket",
@@ -73,6 +76,7 @@ impl ActionKind {
             Self::AddLane => "add_lane",
             Self::EscalateStalePr => "escalate_stale_pr",
             Self::ActOnUndetermined => "act_on_undetermined",
+            Self::InvestigateLane => "investigate_lane",
             Self::LadderRung => "ladder_rung",
             Self::EscalateDrain => "escalate_drain",
             Self::FixSource => "fix_source",
@@ -83,7 +87,7 @@ impl ActionKind {
     }
 
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::PushNextTicket,
         Self::AnswerDialog,
         Self::EscalateBlock,
@@ -92,6 +96,7 @@ impl ActionKind {
         Self::AddLane,
         Self::EscalateStalePr,
         Self::ActOnUndetermined,
+        Self::InvestigateLane,
         Self::LadderRung,
         Self::EscalateDrain,
         Self::FixSource,
@@ -101,11 +106,13 @@ impl ActionKind {
     ];
 
     /// The kind named in the ledger.
+    #[implements("FR-038-AC-10")]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
     /// Whether a condition of this kind runs the in-fleet ladder.
+    #[implements("FR-038-AC-10")]
     pub const fn has_ladder(self) -> bool {
         !matches!(
             self,

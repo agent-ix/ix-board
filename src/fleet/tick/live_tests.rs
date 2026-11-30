@@ -3,7 +3,7 @@
 
 use super::super::LanePrRead;
 use super::*;
-use crate::fleet::live::{NoWeakSignals, PromQuery, PrometheusSeries, ReadReceipts};
+use crate::fleet::live::{PromQuery, PrometheusSeries, ReadReceipts};
 use crate::fleet::report::{RegInfo, Sources};
 use crate::fleet::tick::plan::{Capacity, PlanInput, plan};
 use crate::fleet::{RelaySnapshot, SourceError};
@@ -70,7 +70,6 @@ fn live_ready_buffer_requires_configured_projects() {
 fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
     let prometheus: Arc<dyn SeriesSource> = Arc::new(PrometheusSeries { query: CannedProm });
     let receipts = ReadReceipts(Ok(crate::fleet::ReceiptRead::default()));
-    let weak = NoWeakSignals;
     let config = FleetConfig {
         push_interval: Duration::from_secs(30),
         ..FleetConfig::default()
@@ -97,6 +96,7 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
                     .map(|addr| RegInfo {
                         addr: addr.to_owned(),
                         queue: addr.to_owned(),
+                        session_id: None,
                         last_seen_ms: 1_000,
                         has_pane: true,
                     })
@@ -105,7 +105,6 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
             }),
             series: Some(prometheus),
             receipts: &receipts,
-            weak: &weak,
         },
         1_000,
     );

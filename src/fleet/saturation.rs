@@ -1059,8 +1059,8 @@ pub fn read_live(
         relay: relay_snapshot,
         series,
         receipts: &receipts,
-        weak: &live::NoWeakSignals,
     };
+    // Saturation intentionally reads only relay DEAD/UNREACHABLE and stale-host evidence.
     let report = build_report(config, &sources, now_ms());
     if report.relay_unavailable || report.coverage() == Coverage::Failed {
         return Err(crate::fleet::FleetError::Tick(
@@ -2216,9 +2216,13 @@ mod tests {
             rows: vec![crate::fleet::report::LaneRow {
                 activity: None,
                 lane: "host-a:ws:ready".to_owned(),
+                session_id: None,
+                state_evidence: None,
                 host: "host-a".to_owned(),
                 class: crate::fleet::classify::ClassKind::Working,
                 reason: None,
+                stale_order: false,
+                contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,
                 evidence: Vec::new(),
@@ -2229,6 +2233,7 @@ mod tests {
             }],
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };

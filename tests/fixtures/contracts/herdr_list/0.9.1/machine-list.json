@@ -1,0 +1,23 @@
+[
+  {
+    "label": "host-d",
+    "target": "host-d.example",
+    "session": "default",
+    "enabled": true,
+    "selected": false
+  },
+  {
+    "label": "host-b",
+    "target": "host-b.example",
+    "session": "default",
+    "enabled": true,
+    "selected": false
+  },
+  {
+    "label": "host-c",
+    "target": "host-c",
+    "session": "default",
+    "enabled": true,
+    "selected": false
+  }
+]

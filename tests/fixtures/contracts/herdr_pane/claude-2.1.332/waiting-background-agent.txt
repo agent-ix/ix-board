@@ -1,0 +1,14 @@
+  The root cause is posted on the umbrella ticket.
+
+  Started so far:
+  - Captures: real panes, session files and build output were saved while their turns were open.
+
+✻ Waiting for 1 background agent to finish
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── fix-lane-status ─
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents · ↓ to manage
+
+  ⏺ main
+  ◯ general-purpose  Inspecting captured herdr pane dumps                                                                                              1m 18s · ↓ 128.7k tokens

@@ -1,0 +1,5 @@
+{"headRefOid":"redacted","mergeable":"UNKNOWN"}
+› Ask Codex to do anything
+
+GPT-6 · ~/dev · fixture prompt
+← for agents · ? for shortcuts

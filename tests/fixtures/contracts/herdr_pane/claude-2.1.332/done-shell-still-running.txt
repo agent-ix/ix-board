@@ -1,0 +1,10 @@
+⏺ Check-in
+  - Lanes: all working or waiting; none idle or stuck.
+  - Disk: finished build output cleared.
+
+✻ Cooked for 3m 25s · done 7:36 AM · 1 shell still running
+                                                                                                                                       ✘ Auto-update failed · Run claude doctor
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── plan-landing-waves ─
+❯
+─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ auto mode on · 3 background tasks · ← 2 agents · ↓ to manage

@@ -1,0 +1,6 @@
+• Waiting for background terminal (14h 17m 0s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close
+└ Tip: Start a fresh idea with /new; the previous session stays in history.
+› Ask Codex to do anything
+
+GPT-6 · ~/dev · fixture prompt
+← for agents · ? for shortcuts

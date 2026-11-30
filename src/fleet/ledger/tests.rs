@@ -13,9 +13,13 @@ fn row(lane: &str, class: ClassKind) -> LaneRow {
     LaneRow {
         activity: None,
         lane: lane.to_owned(),
+        session_id: None,
+        state_evidence: None,
         host: "mac".to_owned(),
         class,
         reason: None,
+        stale_order: false,
+        contradictions: Vec::new(),
         state_age_secs: None,
         last_event_ms: None,
         evidence: Vec::new(),
@@ -45,6 +49,7 @@ fn report(at_min: i64, lanes: &[(&str, ClassKind)]) -> FleetReport {
                 .count(),
         }],
         defects: Vec::new(),
+        notices: Vec::new(),
         host_busy: BTreeMap::new(),
         relay_unavailable: false,
     }

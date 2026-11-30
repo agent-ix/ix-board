@@ -817,7 +817,7 @@ impl AgentSource for LiveAgents {
         })?
     }
 
-    #[implements("FR-024-AC-25")]
+    #[implements("FR-024-AC-25", "FR-034-AC-17")]
     fn wait_activity(&self, teams: &[String]) -> Result<Vec<WaitActivity>, String> {
         let settings = crate::settings_value().map_err(|error| error.to_string())?;
         let config = crate::fleet::FleetConfig::from_toml(
@@ -842,14 +842,13 @@ impl AgentSource for LiveAgents {
             relay,
             series,
             receipts: &receipts,
-            weak: &crate::fleet::live::NoWeakSignals,
         };
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| {
                 i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
             });
-        let report = crate::fleet::build_report(&config, &sources, now_ms);
+        let report = crate::fleet::status_report(&config, &sources, now_ms);
         if !report.complete {
             return Err(format!(
                 "fleet report is incomplete: {}",

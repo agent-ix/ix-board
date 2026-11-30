@@ -114,6 +114,7 @@ impl Harness for Claude {
     fn evidence_source(&self) -> EvidenceSource {
         EvidenceSource::Claude
     }
+    #[implements("FR-018-AC-20", "FR-034-AC-33", "FR-034-AC-35")]
     fn observe_record(&self, record: &Value, state: &mut Lifecycle) {
         let at = record_time(record);
         if let Some(id) = bounded_string(&record["agentId"]) {
@@ -149,6 +150,7 @@ impl Harness for Claude {
                     && !text.contains("<task-notification")
                 {
                     state.assignment_starts = state.assignment_starts.saturating_add(1);
+                    state.execution_started_at = at;
                     state.transition(WorkerState::Running, at);
                     activity(state, at);
                     clear_assistant(state);
@@ -161,6 +163,16 @@ impl Harness for Claude {
                     && let Some(id) = receipt["agentId"].as_str()
                 {
                     insert_child(state, id);
+                }
+                for block in record["message"]["content"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|block| block["type"] == "tool_result")
+                {
+                    if let Some(id) = block["tool_use_id"].as_str() {
+                        state.calls.remove(id);
+                    }
                 }
             }
             Some("assistant") => {
@@ -177,6 +189,27 @@ impl Harness for Claude {
                 {
                     if block["type"] == "tool_use" {
                         clear_assistant(state);
+                        if let (Some(id), Some(name)) =
+                            (block["id"].as_str(), block["name"].as_str())
+                        {
+                            if state.calls.len() >= 1024 {
+                                state.issue("pending_call_limit");
+                            } else {
+                                state.calls.insert(
+                                    id.to_owned(),
+                                    PendingCall {
+                                        name: name.to_owned(),
+                                        target: block["input"]["target"]
+                                            .as_str()
+                                            .map(str::to_owned),
+                                        generation: state.generation.clone(),
+                                        at,
+                                    },
+                                );
+                            }
+                        } else {
+                            state.issue("call_identity_missing");
+                        }
                         if block["name"] == "TaskOutput" {
                             state.transition(WorkerState::Waiting, at);
                         }
@@ -200,7 +233,7 @@ impl Harness for Codex {
     fn evidence_source(&self) -> EvidenceSource {
         EvidenceSource::Codex
     }
-    #[implements("FR-018-AC-20", "FR-034-AC-25")]
+    #[implements("FR-018-AC-20", "FR-034-AC-25", "FR-034-AC-33", "FR-034-AC-35")]
     fn observe_record(&self, record: &Value, state: &mut Lifecycle) {
         let at = record_time(record);
         let p = &record["payload"];
@@ -221,6 +254,7 @@ impl Harness for Codex {
                 }
                 clear_assistant(state);
                 activity(state, at);
+                state.execution_started_at = at;
                 let generation = bounded_string(&p["turn_id"]);
                 if generation != state.generation {
                     state.calls.clear();
@@ -270,8 +304,12 @@ impl Harness for Codex {
                 activity(state, at);
                 assistant(state, text_blocks(&p["content"], "output_text"), at);
             }
-            (Some("response_item"), Some("function_call")) => call(p, state, at),
-            (Some("response_item"), Some("function_call_output")) => result(p, state, at),
+            (Some("response_item"), Some("function_call" | "custom_tool_call")) => {
+                call(p, state, at)
+            }
+            (Some("response_item"), Some("function_call_output" | "custom_tool_call_output")) => {
+                result(p, state, at)
+            }
             (Some("event_msg"), Some("item_completed")) => {
                 let item = &p["item"];
                 if item["type"] == "SubAgentActivity"
@@ -381,12 +419,6 @@ fn call(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
     } else if !state.state.is_active() || !pending_wait(state) {
         execution_transition(state, WorkerState::Running, at, p["turn_id"].as_str());
     }
-    if !matches!(
-        name,
-        "list_agents" | "spawn_agent" | "followup_task" | "wait_agent" | "wait"
-    ) {
-        return;
-    }
     let Some(id) = bounded_string(&p["call_id"]) else {
         state.issue("call_identity_missing");
         return;
@@ -405,6 +437,7 @@ fn call(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
             name: name.into(),
             target,
             generation: state.generation.clone(),
+            at,
         },
     );
 }
@@ -419,6 +452,12 @@ fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
         } else if !pending_wait(state) {
             execution_transition(state, WorkerState::Running, at, call.generation.as_deref());
         }
+        return;
+    }
+    if !matches!(
+        call.name.as_str(),
+        "spawn_agent" | "list_agents" | "followup_task"
+    ) {
         return;
     }
     if call.name == "followup_task" {

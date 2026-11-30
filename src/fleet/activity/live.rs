@@ -2,10 +2,10 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::store::Store;
-use super::{Branch, Builds, Input, Observation, Policy, decide};
-use crate::agents::{parse_agents, parse_machines, parse_tabs, parse_workspaces};
+use super::{Activity, Branch, Builds, Input, Observation, Policy};
+use crate::fleet::contract::herdr;
+use crate::fleet::contract::ixbuild::AttributedRequest;
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow};
-use ix_build::wire::RequestProjection;
 use ix_trace_rs::implements;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -221,50 +221,21 @@ fn result<T>(value: Result<T, String>) -> Observation<T> {
     }
 }
 
-// ix-build owns the additive request projection. Owner is the source's identity field,
-// deliberately joined to that shared projection rather than duplicating its lifecycle fields.
-#[derive(Deserialize)]
-struct AttributedRequest {
-    owner: String,
-    #[serde(flatten)]
-    request: RequestProjection,
-    #[serde(skip)]
-    unknown_code: Option<String>,
-}
-
 /// Parses one owner's build evidence from a producer status document.
-#[implements("FR-034-AC-25")]
+#[implements("FR-034-AC-25", "FR-034-AC-39")]
 pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
     let (rows, diagnostics) = build_rows(text)?;
     builds_for(&rows, &diagnostics, lane, policy, now)
 }
 
-#[implements("FR-034-AC-25")]
+/// Decodes `ix-build status` through its source adapter; a violation names its rule.
+#[implements("FR-034-AC-25", "FR-053-AC-1")]
 fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, usize>), String> {
-    let prepared = crate::build_input::prepare_status(text).map_err(|e| {
-        format!("ix-build status JSON (extra remote-shell output is not accepted): {e}")
-    })?;
-    let diagnostics = prepared.ignored_counts();
-    let value = prepared.value;
-    let rows = value
-        .get("requests")
-        .and_then(serde_json::Value::as_array)
-        .ok_or("missing requests")?;
-    let rows = rows
-        .iter()
-        .map(|row| {
-            let mut value = row.clone();
-            let unknown_code = crate::build_stability::take_unknown_code(&mut value);
-            let mut row: AttributedRequest = serde_json::from_value(value)
-                .map_err(|e| format!("invalid attributed request: {e}"))?;
-            row.unknown_code = unknown_code;
-            Ok(row)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok((rows, diagnostics))
+    let status = crate::fleet::contract::ixbuild::status(text).map_err(|e| e.to_string())?;
+    Ok((status.rows, status.ignored))
 }
 
-#[implements("FR-034-AC-25")]
+#[implements("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4")]
 fn builds_for(
     rows: &[AttributedRequest],
     diagnostics: &BTreeMap<String, usize>,
@@ -272,11 +243,18 @@ fn builds_for(
     policy: &Policy,
     now: u64,
 ) -> Result<Builds, String> {
-    let expected = policy
+    let configured = policy
         .owners
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(lane))
-        .map_or(lane, |(_, owner)| owner.as_str());
+        .map(|(_, owners)| {
+            owners
+                .iter()
+                .map(|owner| crate::fleet::contract::ixbuild::BuildOwner::parse(owner))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())
+        })
+        .transpose()?;
     let mut out = Builds {
         diagnostics: super::BuildDiagnostics {
             unknown_fields: diagnostics.clone(),
@@ -285,7 +263,18 @@ fn builds_for(
     };
     let mut identities = BTreeSet::new();
     for row in rows {
-        if !row.owner.eq_ignore_ascii_case(expected) {
+        let owner = match crate::fleet::contract::ixbuild::BuildOwner::parse(&row.owner) {
+            Ok(owner) => owner,
+            Err(error) if malformed_owner_matches_lane(&row.owner, lane) => {
+                return Err(format!("{:?}", error.rule));
+            }
+            Err(_) => continue,
+        };
+        let matches = configured.as_ref().map_or_else(
+            || crate::fleet::evidence::owner_matches_lane(&owner, lane),
+            |owners| crate::fleet::evidence::owner_matches_configured(&owner, owners),
+        );
+        if !matches {
             continue;
         }
         if row.request.request_id.is_empty() || !identities.insert(row.request.request_id.clone()) {
@@ -331,6 +320,74 @@ fn builds_for(
     out.admission_reasons.sort();
     out.admission_reasons.dedup();
     Ok(out)
+}
+
+#[implements("FR-053-AC-4")]
+fn malformed_owner_matches_lane(raw: &str, lane: &str) -> bool {
+    let Some((_, address)) = raw.split_once('@') else {
+        return false;
+    };
+    let Some((host, label)) = address.split_once(':') else {
+        return false;
+    };
+    let lane_host = lane.split(':').next().unwrap_or_default();
+    let lane_tab = lane.rsplit(':').next().unwrap_or_default();
+    host.eq_ignore_ascii_case(lane_host)
+        && label
+            .rsplit(':')
+            .next()
+            .is_some_and(|tab| tab.eq_ignore_ascii_case(lane_tab))
+}
+
+/// Retains active same-host owners that do not resolve to a discovered lane or configured alias.
+#[implements("FR-034-AC-37", "FR-034-AC-39", "FR-053-AC-4")]
+fn unattributed_build_owners(
+    rows: &[AttributedRequest],
+    host: &str,
+    lanes: &BTreeSet<String>,
+    policy: &Policy,
+) -> Result<Vec<crate::fleet::contract::ixbuild::BuildOwner>, String> {
+    let mut owners = BTreeSet::new();
+    for row in rows {
+        let trace = &row.request.trace;
+        if trace.finished_at_ms.is_some()
+            || !matches!(
+                trace.lifecycle_state.as_str(),
+                "running" | "queued" | "admitted"
+            )
+        {
+            continue;
+        }
+        let Ok(owner) = crate::fleet::contract::ixbuild::BuildOwner::parse(&row.owner) else {
+            continue;
+        };
+        if !owner.host.eq_ignore_ascii_case(host) {
+            continue;
+        }
+        let assigned = lanes.iter().any(|lane| {
+            owner.matches_lane(lane)
+                || policy
+                    .owners
+                    .iter()
+                    .find(|(configured_lane, _)| configured_lane.eq_ignore_ascii_case(lane))
+                    .is_some_and(|(_, configured)| {
+                        configured.iter().any(|alias| {
+                            crate::fleet::contract::ixbuild::BuildOwner::parse(alias).is_ok_and(
+                                |candidate| {
+                                    crate::fleet::evidence::owner_matches_configured(
+                                        &owner,
+                                        std::slice::from_ref(&candidate),
+                                    )
+                                },
+                            )
+                        })
+                    })
+        });
+        if !assigned {
+            owners.insert(owner);
+        }
+    }
+    Ok(owners.into_iter().collect())
 }
 
 struct HostRead<'a> {
@@ -571,7 +628,14 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     inputs
 }
 
-#[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28", "FR-034-AC-29")]
+#[implements(
+    "FR-034-AC-25",
+    "FR-034-AC-27",
+    "FR-034-AC-28",
+    "FR-034-AC-29",
+    "FR-034-AC-40",
+    "FR-053-AC-1"
+)]
 fn collect_with(
     reader: &dyn Reader,
     config: &FleetConfig,
@@ -592,7 +656,7 @@ fn collect_with(
             &["herdr", "machine", "list", "--json"],
             deadline.saturating_duration_since(Instant::now()),
         )
-        .and_then(|text| parse_machines(&text).map_err(|e| e.to_string()));
+        .and_then(|text| herdr::machines(&text).map_err(|e| e.to_string()));
     if let Ok(profiles) = &profiles {
         for profile in profiles.iter().filter(|p| p.enabled) {
             targets
@@ -686,11 +750,11 @@ fn collect_with(
             };
             let topology = (|| {
                 let agents =
-                    parse_agents(&agent_read?.ok_or("source budget exhausted before host probe")?)
+                    herdr::agents(&agent_read?.ok_or("source budget exhausted before host probe")?)
                         .map_err(|e| e.to_string())?;
-                let tabs = parse_tabs(&read.read(&["herdr", "tab", "list"])?)
+                let tabs = herdr::tabs(&read.read(&["herdr", "tab", "list"])?)
                     .map_err(|e| e.to_string())?;
-                let workspaces = parse_workspaces(&read.read(&["herdr", "workspace", "list"])?)
+                let workspaces = herdr::workspaces(&read.read(&["herdr", "workspace", "list"])?)
                     .map_err(|e| e.to_string())?;
                 Ok::<_, String>((agents, tabs, workspaces))
             })();
@@ -711,12 +775,31 @@ fn collect_with(
                                     builds_for(rows, diagnostics, &lane, policy, now)
                                 },
                             )),
+                            unattributed_builds: Observation::unknown(
+                                "host_lane_topology_unavailable",
+                            ),
                             ..Input::default()
                         };
                         inputs.insert(lane, input);
                     }
                 }
                 Ok((agents, tabs, workspaces)) => {
+                    let mut host_lanes = lanes.clone();
+                    for agent in &agents {
+                        if let (Some(tab), Some(workspace)) = (
+                            tabs.iter().find(|tab| {
+                                tab.tab_id == agent.tab_id && tab.workspace_id == agent.workspace_id
+                            }),
+                            workspaces
+                                .iter()
+                                .find(|workspace| workspace.workspace_id == agent.workspace_id),
+                        ) {
+                            host_lanes.insert(
+                                format!("{}:{}:{}", host, workspace.label, tab.label)
+                                    .to_lowercase(),
+                            );
+                        }
+                    }
                     let request = crate::agents::ProbeRequest {
                         worker_record_limit_bytes: policy.worker_record_limit_bytes,
                         sessions: agents
@@ -818,7 +901,11 @@ fn collect_with(
                                     state.as_mut().map_err(|e| e.clone())?.observe_before(
                                         &lane,
                                         &tail,
-                                        &agent.terminal_title_stripped,
+                                        match agent.agent.as_str() {
+                                            "codex" => crate::agents::HarnessKind::Codex,
+                                            "claude" => crate::agents::HarnessKind::Claude,
+                                            _ => crate::agents::HarnessKind::Other,
+                                        },
                                         now,
                                         read.deadline,
                                     )
@@ -836,6 +923,10 @@ fn collect_with(
                             tails,
                         )
                     });
+                    let unattributed_builds =
+                        result(status.as_ref().map_err(Clone::clone).and_then(|(rows, _)| {
+                            unattributed_build_owners(rows, &host, &host_lanes, policy)
+                        }));
                     let mut lane_panes = BTreeMap::<String, BTreeSet<String>>::new();
                     let mut discovered = BTreeSet::new();
                     let mut branches = Vec::new();
@@ -853,8 +944,26 @@ fn collect_with(
                         };
                         let lane =
                             format!("{}:{}:{}", host, workspace.label, tab.label).to_lowercase();
+                        let relay_session_id = report
+                            .rows
+                            .iter()
+                            .find(|row| row.lane.eq_ignore_ascii_case(&lane))
+                            .and_then(|row| row.session_id.as_deref());
                         let mut input = Input {
+                        unattributed_builds: unattributed_builds.clone(),
                         host_probe: host_probe.clone(),
+                        herdr_working: Observation::known(agent.agent_status.eq_ignore_ascii_case("working")),
+                        turn: probe
+                            .as_ref()
+                            .map_err(Clone::clone)
+                            .map(|probe| {
+                                Observation::known(crate::fleet::evidence::TurnFacts::from_probe(
+                                    probe,
+                                    agent.session_id(),
+                                    relay_session_id,
+                                ))
+                            })
+                            .unwrap_or_else(Observation::unknown),
                         workers: probe
                             .as_ref()
                             .map_err(Clone::clone)
@@ -941,6 +1050,7 @@ fn collect_with(
                     for lane in lanes.difference(&discovered) {
                         let input = Input {
                             host_probe: host_probe.clone(),
+                            unattributed_builds: unattributed_builds.clone(),
                             pane: Observation::unknown("no live pane for registered lane"),
                             builds: result(status.as_ref().map_err(Clone::clone).and_then(
                                 |(rows, diagnostics)| {
@@ -974,21 +1084,13 @@ fn collect_with(
     }
     inputs
 }
-
-#[implements("FR-034-AC-24", "FR-034-AC-25")]
+#[implements("FR-034-AC-24", "FR-053-AC-1", "FR-053-AC-3")]
 fn pane_text(text: &str) -> Result<String, String> {
-    // Herdr agent read is plain text on older releases and an envelope on newer releases.
-    if !text.trim_start().starts_with('{') {
-        return Ok(text.to_owned());
+    use crate::fleet::contract::pane::{PaneOutput, output};
+    match output(text) {
+        PaneOutput::Text(text) => Ok(text.to_owned()),
+        PaneOutput::Error(error) => Err(format!("herdr_read_error code={}", error.code)),
     }
-    let value: serde_json::Value = serde_json::from_str(text)
-        .map_err(|e| format!("Herdr pane JSON (extra remote-shell output is not accepted): {e}"))?;
-    value
-        .pointer("/result/text")
-        .or_else(|| value.pointer("/result/content"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| "unrecognized Herdr pane envelope".into())
 }
 
 /// Attach observations to all lanes, retaining stale registry and interim warnings.
@@ -1005,9 +1107,13 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
             unregistered.insert(lane.clone());
             report.rows.push(LaneRow {
                 lane: lane.clone(),
+                session_id: None,
+                state_evidence: None,
                 host: lane.split(':').next().unwrap_or_default().to_owned(),
                 class: ClassKind::Unknown,
                 reason: Some("discovered by fresh host probe; registry missing".into()),
+                stale_order: false,
+                contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,
                 evidence: Vec::new(),
@@ -1047,12 +1153,25 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 .flags
                 .push("stale_host_registry or missing host registry".into());
         }
-        super::reconcile(row, &input, &config.activity, now);
-        let mut activity = decide(input, &config.activity, now);
+        if let Some(context) = &row.state_evidence {
+            let facts =
+                super::super::state::LaneEvidence::from_sources(&context.relay, &input, now);
+            let lane_state = super::super::state::lane_state(
+                &facts,
+                &context.thresholds,
+                i64::try_from(now.saturating_mul(1000)).unwrap_or(i64::MAX),
+            );
+            row.class = lane_state.class;
+            row.reason = lane_state.reason;
+            row.stale_order = lane_state.stale_order;
+            row.contradictions = lane_state.contradictions;
+            row.evidence = lane_state.evidence;
+        }
+        let mut activity = Activity::from_sources(input, &config.activity);
         if let Some(detail) = row.evidence.last() {
             activity.phrases.push(detail.item.clone());
         }
-        let failures = activity.required_failures();
+        let failures = activity.required_failures(row.class);
         if !failures.is_empty() {
             problems.push((
                 row.host.clone(),
@@ -1084,6 +1203,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
     }
     report.defects.sort();
     report.rows.sort_by(|a, b| a.lane.cmp(&b.lane));
+    refresh_state_defects(report);
     // The evidence verdict is authoritative for the status capacity summary.
     let mut hosts = BTreeMap::<String, super::super::HostSummary>::new();
     for row in &report.rows {
@@ -1096,11 +1216,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 not_working: 0,
             });
         host.lanes += 1;
-        if row
-            .activity
-            .as_ref()
-            .is_some_and(|a| a.verdict == super::Verdict::Working)
-        {
+        if row.class == ClassKind::Working {
             host.working += 1;
         } else {
             host.not_working += 1;
@@ -1109,23 +1225,371 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
     report.hosts = hosts.into_values().collect();
 }
 
+/// Rebuild lane-state defects only after host evidence has produced the final classes.
+#[implements("FR-034-AC-17")]
+pub(crate) fn refresh_state_defects(report: &mut FleetReport) {
+    report.defects.retain(|defect| {
+        !matches!(
+            (defect.kind, defect.source.as_str()),
+            (super::super::DefectKind::UnknownLane, "lane_state")
+                | (super::super::DefectKind::Contradiction, "lane_state")
+                | (super::super::DefectKind::UnreadableSource, "host_probe")
+        )
+    });
+    report.notices.retain(|defect| {
+        !(defect.kind == super::super::DefectKind::ClosedPaneHistory
+            && defect.source == "turn_state")
+    });
+    for row in &report.rows {
+        let (kind, source) = match row.class {
+            ClassKind::Unknown => (
+                if row.reason.as_deref() == Some("contradiction") || !row.contradictions.is_empty()
+                {
+                    super::super::DefectKind::Contradiction
+                } else {
+                    super::super::DefectKind::UnknownLane
+                },
+                "lane_state",
+            ),
+            ClassKind::Unreachable => (super::super::DefectKind::UnreadableSource, "host_probe"),
+            ClassKind::Dead => {
+                report.notices.push(super::super::Defect {
+                    kind: super::super::DefectKind::ClosedPaneHistory,
+                    source: "turn_state".into(),
+                    host: Some(row.host.clone()),
+                    lane: Some(row.lane.clone()),
+                    reason: "closed-pane history is classified as DEAD".into(),
+                    observed_ms: report.run_ms,
+                    first_seen_ms: None,
+                });
+                continue;
+            }
+            _ => continue,
+        };
+        report.defects.push(super::super::Defect {
+            kind,
+            source: source.into(),
+            host: Some(row.host.clone()),
+            lane: Some(row.lane.clone()),
+            reason: format!(
+                "rule={} age_secs={}",
+                row.reason.as_deref().unwrap_or("unknown"),
+                row.state_age_secs
+                    .map_or_else(|| "unknown".into(), |age| age.to_string())
+            ),
+            observed_ms: report.run_ms,
+            first_seen_ms: None,
+        });
+    }
+    report.defects.sort();
+    report.notices.sort();
+    report.complete = report.defects.is_empty()
+        && report
+            .rows
+            .iter()
+            .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fleet::contract::Fact;
     use ix_trace_rs::trace;
+    use serde::Deserialize;
     use serde_json::json;
 
     #[test]
-    #[trace("FR-034-AC-25", "FR-034-AC-26")]
+    #[trace("FR-053-AC-4")]
+    fn malformed_build_owner_is_scoped_to_the_lane_named_by_its_label() {
+        let malformed = "build er@host-a:workspace:lane-a";
+        assert!(malformed_owner_matches_lane(
+            malformed,
+            "host-a:workspace:lane-a"
+        ));
+        assert!(!malformed_owner_matches_lane(
+            malformed,
+            "host-a:workspace:lane-b"
+        ));
+        assert!(!malformed_owner_matches_lane(
+            malformed,
+            "host-b:workspace:lane-a"
+        ));
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fleet-state/ixbuild/running-qsl.json");
+        let text = std::fs::read_to_string(fixture)
+            .unwrap()
+            .replace("peter@draco:qsl-gate", "build er@draco:qsl-gate");
+        let status = crate::fleet::contract::ixbuild::status(&text).unwrap();
+        assert!(
+            builds_for(
+                &status.rows,
+                &status.ignored,
+                "draco:workspace:qsl-gate",
+                &Policy::default(),
+                1_796_053_096,
+            )
+            .is_err()
+        );
+        assert!(
+            builds_for(
+                &status.rows,
+                &status.ignored,
+                "draco:workspace:another-lane",
+                &Policy::default(),
+                1_796_053_096,
+            )
+            .is_ok()
+        );
+    }
+
+    fn state_report(class: ClassKind, reason: Option<&str>) -> FleetReport {
+        FleetReport {
+            schema_version: crate::fleet::SCHEMA_VERSION,
+            complete: false,
+            run_ms: 1_000,
+            hosts: Vec::new(),
+            rows: vec![LaneRow {
+                lane: "host:team:lane".into(),
+                session_id: None,
+                state_evidence: None,
+                host: "host".into(),
+                class,
+                reason: reason.map(str::to_owned),
+                stale_order: false,
+                contradictions: Vec::new(),
+                state_age_secs: Some(1),
+                last_event_ms: None,
+                evidence: Vec::new(),
+                compile_seconds: None,
+                focus: None,
+                thresholds_defaulted: false,
+                schema_version: crate::fleet::SCHEMA_VERSION,
+                activity: None,
+            }],
+            defects: vec![crate::fleet::Defect {
+                kind: crate::fleet::DefectKind::UnknownLane,
+                source: "lane_state".into(),
+                host: Some("host".into()),
+                lane: Some("host:team:lane".into()),
+                reason: "relay-only unknown".into(),
+                observed_ms: 1_000,
+                first_seen_ms: None,
+            }],
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-17", "FR-034-AC-38")]
+    fn final_enriched_idle_and_contradiction_drive_defects_and_completeness() {
+        let mut idle = state_report(ClassKind::Idle, Some("turn_closed_no_owned_work"));
+        enrich(&mut idle, &FleetConfig::default(), BTreeMap::new());
+        assert!(idle.complete);
+        assert!(idle.defects.is_empty());
+
+        let mut contradiction = state_report(ClassKind::Unknown, Some("contradiction"));
+        contradiction.rows[0]
+            .contradictions
+            .push(crate::fleet::Evidence {
+                item: "fresh pane timer".into(),
+                ts_ms: Some(1_000),
+                source: "herdr.pane".into(),
+            });
+        enrich(&mut contradiction, &FleetConfig::default(), BTreeMap::new());
+        assert!(!contradiction.complete);
+        assert!(contradiction.defects.iter().any(|defect| {
+            defect.kind == crate::fleet::DefectKind::Contradiction
+                && defect.lane.as_deref() == Some("host:team:lane")
+        }));
+    }
+
+    #[derive(Deserialize)]
+    struct ReplayCase {
+        name: String,
+        lane: String,
+        harness: String,
+        rollout: String,
+        pane: String,
+        ixbuild: String,
+        relay: String,
+        blocked_reason: Option<String>,
+        herdr_working: bool,
+        turn_bound: bool,
+        live_children: usize,
+        class: String,
+        reason: String,
+    }
+
+    #[test]
+    #[trace(
+        "FR-034-AC-1",
+        "FR-034-AC-2",
+        "FR-034-AC-3",
+        "FR-034-AC-4",
+        "FR-034-AC-5",
+        "FR-034-AC-6",
+        "FR-034-AC-9",
+        "FR-034-AC-35"
+    )]
+    fn captured_lane_regressions_replay_through_contracts_evidence_and_state() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fleet-state");
+        let cases: Vec<ReplayCase> =
+            serde_json::from_str(&std::fs::read_to_string(root.join("cases.json")).unwrap())
+                .unwrap();
+        let thresholds = crate::fleet::Thresholds {
+            working_window: Some(Duration::from_secs(600)),
+            max_tool_runtime: Some(Duration::from_secs(7200)),
+            no_events_after: Some(Duration::from_secs(1800)),
+            loop_stops: 3,
+            dead_after: Duration::from_secs(900),
+            stuck_after: Duration::from_secs(1800),
+            contradiction_window: Some(Duration::from_secs(120)),
+        };
+        let now_secs: u64 = 1_796_053_096;
+        let now_ms = now_secs * 1_000;
+
+        for case in cases {
+            let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+            let rollout = crate::fleet::contract::rollout::check(
+                &read(&case.rollout),
+                crate::fleet::contract::rollout::Window::Head,
+            )
+            .unwrap_or_else(|error| panic!("{} rollout: {error:?}", case.name));
+            let pane_text = read(&case.pane);
+            let harness = match case.harness.as_str() {
+                "codex" => crate::agents::HarnessKind::Codex,
+                "claude" => crate::agents::HarnessKind::Claude,
+                other => panic!("{} has unsupported harness {other}", case.name),
+            };
+            let pane = crate::fleet::activity::store::parse(&pane_text, harness)
+                .unwrap_or_else(|error| panic!("{} pane: {error}", case.name));
+            let status = crate::fleet::contract::ixbuild::status(&read(&case.ixbuild))
+                .unwrap_or_else(|error| panic!("{} ix-build: {error:?}", case.name));
+            let builds = builds_for(
+                &status.rows,
+                &status.ignored,
+                &case.lane,
+                &Policy::default(),
+                now_ms,
+            )
+            .unwrap_or_else(|error| panic!("{} build attribution: {error}", case.name));
+            let children = (0..case.live_children)
+                .map(|index| {
+                    replay_child(index, rollout.session_id.as_deref().unwrap_or("fixture"))
+                })
+                .collect::<Vec<_>>();
+            let turn = if case.turn_bound {
+                Fact::known(
+                    crate::fleet::evidence::TurnFacts {
+                        session_id: Fact::known(
+                            rollout.session_id.clone().unwrap_or_default(),
+                            now_secs,
+                        ),
+                        turn_open: Fact::known(rollout.open_turn.is_some(), now_secs),
+                        turn_started_at: Fact::known(
+                            rollout.open_turn.as_ref().and_then(|turn| turn.started_at),
+                            now_secs,
+                        ),
+                        turn_ended_at: Fact::known(rollout.last_turn_closed_at, now_secs),
+                        last_record_at: Fact::known(rollout.last_record_at, now_secs),
+                        open_tool_calls: Fact::known(
+                            rollout.open_calls.into_values().collect(),
+                            now_secs,
+                        ),
+                        live_children: Fact::known(children.clone(), now_secs),
+                    },
+                    now_secs,
+                )
+            } else {
+                Fact::unavailable("session_unbound")
+            };
+            let events = read(&case.relay)
+                .lines()
+                .enumerate()
+                .map(|(position, line)| {
+                    crate::fleet::contract::relay::event(line, position)
+                        .unwrap_or_else(|error| panic!("{} relay: {error:?}", case.name))
+                        .event
+                })
+                .collect();
+            let relay = crate::fleet::LaneInput {
+                addr: case.lane.clone(),
+                stale: false,
+                events,
+                registered_age: None,
+                has_pane: Some(true),
+                blocked_reason: case.blocked_reason,
+                blocked_observed_at: Some(now_secs),
+                expired_order: None,
+            };
+            let activity = crate::fleet::activity::Input {
+                host_probe: crate::fleet::activity::Observation::known(true),
+                herdr_working: crate::fleet::activity::Observation::known(case.herdr_working),
+                turn: turn.value().cloned().map_or_else(
+                    || crate::fleet::activity::Observation::unknown("session_unbound"),
+                    crate::fleet::activity::Observation::known,
+                ),
+                workers: crate::fleet::activity::Observation::known(children),
+                builds: crate::fleet::activity::Observation::known(builds),
+                pane: crate::fleet::activity::Observation::known(pane),
+                ..crate::fleet::activity::Input::default()
+            };
+            let facts =
+                crate::fleet::state::LaneEvidence::from_sources(&relay, &activity, now_secs);
+            let actual = crate::fleet::state::lane_state(
+                &facts,
+                &thresholds,
+                i64::try_from(now_ms).unwrap(),
+            );
+            assert_eq!(
+                serde_json::to_value(actual.class).unwrap(),
+                serde_json::Value::String(case.class),
+                "{}: {actual:?}",
+                case.name
+            );
+            assert_eq!(
+                actual.reason.as_deref(),
+                Some(case.reason.as_str()),
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    fn replay_child(index: usize, parent: &str) -> crate::agents::WorkerObservation {
+        use crate::agents::{AgentId, EvidenceSource, WorkerRole, WorkerState};
+        crate::agents::WorkerObservation {
+            id: AgentId(format!("fixture-child-{index}")),
+            parent_id: Some(AgentId(parent.to_owned())),
+            agent_path: None,
+            declared_depth: Some(1),
+            role: WorkerRole::Worker,
+            state: WorkerState::Running,
+            last_activity_at: Some(999),
+            state_changed_at: Some(999),
+            timestamp_unavailable_reason: None,
+            observed_at: 1000,
+            source: EvidenceSource::Codex,
+            provenance: Vec::new(),
+            descendants_complete: true,
+            issues: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-25", "FR-034-AC-26", "FR-034-AC-39")]
     fn request_owner_matching_windows_and_dead_runs() {
         let policy = Policy::default();
         let requests = json!({"requests": [
-            {"owner":"HOST-A:team:lane", "request_id":"a", "lifecycle_state":"running", "running_at_ms":9000000},
-            {"owner":"host-a:team:lane", "request_id":"b", "lifecycle_state":"queued"},
-            {"owner":"host-a:team:other", "request_id":"c", "lifecycle_state":"running", "running_at_ms":9000000},
-            {"owner":"host-a:team:lane", "request_id":"d", "lifecycle_state":"failed", "finished_at_ms":8200000},
-            {"owner":"host-a:team:lane", "request_id":"e", "lifecycle_state":"succeeded", "finished_at_ms":6400000},
-            {"owner":"host-a:team:lane", "request_id":"f", "lifecycle_state":"timed_out", "finished_at_ms":6399000}
+            {"owner":"user@HOST-A:lane", "request_id":"a", "lifecycle_state":"running", "running_at_ms":9000000},
+            {"owner":"user@host-a:lane", "request_id":"b", "lifecycle_state":"queued"},
+            {"owner":"user@host-a:other", "request_id":"c", "lifecycle_state":"running", "running_at_ms":9000000},
+            {"owner":"user@host-a:lane", "request_id":"d", "lifecycle_state":"failed", "finished_at_ms":8200000},
+            {"owner":"user@host-a:lane", "request_id":"e", "lifecycle_state":"succeeded", "finished_at_ms":6400000},
+            {"owner":"user@host-a:lane", "request_id":"f", "lifecycle_state":"timed_out", "finished_at_ms":6399000}
         ]});
         let summary = builds(&requests.to_string(), "host-a:team:lane", &policy, 10000).unwrap();
         assert_eq!(
@@ -1144,17 +1608,51 @@ mod tests {
             0
         );
         assert!(builds("{}", "host-a:team:lane", &policy, 10000).is_err());
-        assert!(builds(r#"{"requests":[{"owner":"host-a:team:lane","request_id":"x","lifecycle_state":"mystery"}]}"#, "host-a:team:lane", &policy, 10000).is_err());
+        assert!(builds(r#"{"requests":[{"owner":"user@host-a:lane","request_id":"x","lifecycle_state":"mystery"}]}"#, "host-a:team:lane", &policy, 10000).is_err());
         let mut mapped = policy;
-        mapped
-            .owners
-            .insert("host-a:team:lane".into(), "runner@host-a:ticket-a".into());
+        mapped.owners.insert(
+            "host-a:team:lane".into(),
+            vec![
+                "runner@host-a:ticket-a".into(),
+                "second@host-a:ticket-b".into(),
+            ],
+        );
         let requests = r#"{"requests":[{"owner":"runner@host-a:ticket-a","request_id":"x","lifecycle_state":"running","running_at_ms":1000}]}"#;
         assert_eq!(
             builds(requests, "host-a:team:lane", &mapped, 10000)
                 .unwrap()
                 .running,
             1
+        );
+    }
+
+    #[test]
+    #[trace("FR-034-AC-37", "FR-034-AC-39")]
+    fn active_builds_without_a_lane_owner_are_retained_by_host() {
+        let requests = json!({"requests": [
+            {"owner":"user@host-a:lane", "request_id":"lane", "lifecycle_state":"running", "running_at_ms":9000},
+            {"owner":"user@host-a:SWM-605", "request_id":"ticket", "lifecycle_state":"running", "running_at_ms":9000},
+            {"owner":"user@host-a:repository", "request_id":"repo", "lifecycle_state":"queued"},
+            {"owner":"runner@host-a:ticket-alias", "request_id":"alias", "lifecycle_state":"running", "running_at_ms":9000},
+            {"owner":"user@host-b:SWM-605", "request_id":"other-host", "lifecycle_state":"running", "running_at_ms":9000},
+            {"owner":"user@host-a:old-ticket", "request_id":"finished", "lifecycle_state":"succeeded", "finished_at_ms":9000}
+        ]});
+        let (rows, _) = build_rows(&requests.to_string()).unwrap();
+        let lanes = BTreeSet::from(["host-a:team:lane".to_owned()]);
+        let mut policy = Policy::default();
+        policy.owners.insert(
+            "host-a:team:lane".into(),
+            vec!["runner@host-a:ticket-alias".into()],
+        );
+
+        let owners = unattributed_build_owners(&rows, "HOST-A", &lanes, &policy).unwrap();
+
+        assert_eq!(
+            owners
+                .iter()
+                .map(|owner| owner.label.as_str())
+                .collect::<Vec<_>>(),
+            ["SWM-605", "repository"]
         );
     }
 }
@@ -1252,12 +1750,13 @@ mod host_tests {
             ..Default::default()
         };
         let report = FleetReport {
-            schema_version: 2,
+            schema_version: 3,
             complete: true,
             run_ms: 100000,
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -1277,11 +1776,16 @@ mod host_tests {
     }
 
     #[test]
-    #[trace("FR-034-AC-25")]
+    #[trace("FR-034-AC-25", "FR-053-AC-3")]
     fn extra_remote_output_is_named_without_echoing_payload() {
-        let error = pane_text("{\"result\":{\"text\":\"ready\"}}\nshell-noise").unwrap_err();
-        assert!(error.contains("Herdr pane JSON") && error.contains("extra remote-shell output"));
-        assert!(!error.contains("shell-noise"));
+        // Pane text that begins with `{` is plain text; only Herdr's whole error object is an error.
+        let text = "{\"result\":{\"text\":\"ready\"}}\nshell-noise";
+        assert_eq!(pane_text(text).unwrap(), text);
+        let error = pane_text(
+            "{\"error\":{\"code\":\"agent_not_idle\",\"message\":\"busy\"},\"id\":\"cli:agent:read\"}\n",
+        )
+        .unwrap_err();
+        assert_eq!(error, "herdr_read_error code=agent_not_idle");
         let error = builds(
             "{\"requests\":[]}\nshell-noise",
             "host-a:team:lane",
@@ -1345,7 +1849,7 @@ mod host_tests {
         let requests = (0..600)
             .map(|i| {
                 serde_json::json!({
-                    "owner": "host-a:team:lane-1",
+                    "owner": "user@host-a:lane-1",
                     "request_id": format!("request-{i}"),
                     "lifecycle_state": match i { 0 => "running", 1 => "queued", _ => "succeeded" },
                     "running_at_ms": 9000000,
@@ -1371,12 +1875,13 @@ mod host_tests {
             ..Default::default()
         };
         let report = FleetReport {
-            schema_version: 2,
+            schema_version: 3,
             complete: true,
             run_ms: 10000000,
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -1454,7 +1959,6 @@ mod host_tests {
                 receipts: &crate::fleet::live::ReadReceipts(Ok(
                     crate::fleet::ReceiptRead::default(),
                 )),
-                weak: &crate::fleet::live::NoWeakSignals,
             },
             1000,
         );
@@ -1551,12 +2055,13 @@ mod host_tests {
         };
         let reader = Fixture(Mutex::new(Vec::new()));
         let mut report = FleetReport {
-            schema_version: 2,
+            schema_version: 3,
             complete: false,
             run_ms: 14 * 3600 * 1000,
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -1585,7 +2090,7 @@ mod host_tests {
             report
                 .rows
                 .iter()
-                .filter(|r| r.activity.as_ref().unwrap().verdict == super::super::Verdict::Idle)
+                .filter(|r| r.host == "host-a" && r.class != ClassKind::Idle)
                 .count(),
             4
         );
@@ -1623,7 +2128,7 @@ mod build_code_regression {
             })
             .chain(["IB_FUTURE_FAILURE".to_owned()])
         {
-            let input = serde_json::json!({"requests":[{"owner":"host-a:team:lane","request_id":"one","class":"point","lifecycle_state":"failed","finished_at_ms":9999000,"code":code}]});
+            let input = serde_json::json!({"requests":[{"owner":"user@host-a:lane","request_id":"one","class":"point","lifecycle_state":"failed","finished_at_ms":9999000,"code":code}]});
             let report = builds(
                 &input.to_string(),
                 "host-a:team:lane",
@@ -1638,13 +2143,12 @@ mod build_code_regression {
                 "{code}"
             );
             if code == "IB_FUTURE_FAILURE" {
-                let activity = decide(
+                let activity = Activity::from_sources(
                     Input {
                         builds: Observation::known(report),
                         ..Input::default()
                     },
                     &Policy::default(),
-                    10000,
                 );
                 assert!(activity.sources.builds.unknown.is_none());
                 assert!(
@@ -1667,8 +2171,8 @@ mod compatibility_regression {
     #[test]
     #[trace("FR-034-AC-25")]
     fn future_records_and_numeric_spellings_preserve_owner_activity() {
-        let text = r#"{"future":{"x":true},"queue_hold":{"id":1,"age":"5"},"requests":[{"owner":"lane","request_id":12,"class":"point","lifecycle_state":"running","position":"2","running_at_ms":"1000","lease_record":{"future":true}}]}"#;
-        let report = builds(text, "lane", &Policy::default(), 2).unwrap();
+        let text = r#"{"future":{"x":true},"queue_hold":{"id":1,"age":"5"},"requests":[{"owner":"user@host:lane","request_id":12,"class":"point","lifecycle_state":"running","position":"2","running_at_ms":"1000","lease_record":{"future":true}}]}"#;
+        let report = builds(text, "host:team:lane", &Policy::default(), 2).unwrap();
         assert_eq!(report.running, 1);
         assert_eq!(report.queued, 0);
         assert_eq!(report.diagnostics.unknown_fields.values().sum::<usize>(), 7);
@@ -1676,7 +2180,7 @@ mod compatibility_regression {
     #[test]
     #[trace("FR-034-AC-25", "FR-034-AC-29")]
     fn ignored_fields_are_deduplicated_by_record_type_and_stay_out_of_human_reasons() {
-        let row = serde_json::json!({"owner":"lane", "request_id":"one", "class":"point", "lifecycle_state":"running", "running_at_ms":1000, "future":{"extra":true}});
+        let row = serde_json::json!({"owner":"user@host:lane", "request_id":"one", "class":"point", "lifecycle_state":"running", "running_at_ms":1000, "future":{"extra":true}});
         let mut rows = Vec::new();
         for index in 0..100 {
             let mut row = row.clone();
@@ -1684,7 +2188,7 @@ mod compatibility_regression {
             rows.push(row);
         }
         let text = serde_json::json!({"future":true, "requests":rows, "events":[{"future":true},{"future":true}]}).to_string();
-        let builds = builds(&text, "lane", &Policy::default(), 2).unwrap();
+        let builds = builds(&text, "host:team:lane", &Policy::default(), 2).unwrap();
         assert_eq!(builds.running, 100);
         assert_eq!(
             builds.diagnostics.unknown_fields,
@@ -1695,13 +2199,12 @@ mod compatibility_regression {
             ])
         );
         assert_eq!(builds.diagnostics.unknown_fields.values().sum::<usize>(), 4);
-        let activity = decide(
+        let activity = Activity::from_sources(
             Input {
                 builds: Observation::known(builds),
                 ..Input::default()
             },
             &Policy::default(),
-            2,
         );
         assert!(
             activity
@@ -1798,25 +2301,30 @@ mod worker_regression {
     }
     fn report() -> FleetReport {
         FleetReport {
-            schema_version: 2,
+            schema_version: 3,
             complete: true,
             run_ms: 1_800_000_000_000,
             rows: vec![LaneRow {
                 lane: "host-a:team:lane".into(),
+                session_id: None,
+                state_evidence: None,
                 host: "host-a".into(),
                 class: ClassKind::Working,
                 activity: None,
                 reason: None,
+                stale_order: false,
+                contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,
                 evidence: Vec::new(),
                 compile_seconds: None,
                 focus: None,
                 thresholds_defaulted: false,
-                schema_version: 2,
+                schema_version: 3,
             }],
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         }
@@ -1840,7 +2348,7 @@ mod worker_regression {
         write_child(home.path(), "healthy", "/root/healthy");
         write_child(home.path(), "candidate-a", "/root/ambiguous");
         write_child(home.path(), "candidate-b", "/root/ambiguous");
-        let requests = (0..600).map(|i| serde_json::json!({"owner":"host-a:team:lane","request_id":format!("r{i}"),"lifecycle_state": if i == 0 {"running"} else {"queued"},"running_at_ms":1000})).collect::<Vec<_>>();
+        let requests = (0..600).map(|i| serde_json::json!({"owner":"user@host-a:lane","request_id":format!("r{i}"),"lifecycle_state": if i == 0 {"running"} else {"queued"},"running_at_ms":1000})).collect::<Vec<_>>();
         let reader = Fixture {
             home: home.path().to_owned(),
             cwd: home.path().to_str().unwrap().into(),
@@ -1911,7 +2419,6 @@ mod worker_regression {
         let input = &inputs["host-a:team:lane"];
         assert!(input.workers.unknown.is_none());
         assert_eq!(input.worker_partial, vec!["record_size_limit"]);
-        assert!(!input.idle_proven());
         assert!(!input.complete());
         let mut partial = report();
         enrich(&mut partial, &config, inputs);

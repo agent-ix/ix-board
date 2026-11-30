@@ -252,9 +252,13 @@ mod tests {
                 .map(|(lane, class)| LaneRow {
                     activity: None,
                     lane: (*lane).to_owned(),
+                    session_id: None,
+                    state_evidence: None,
                     host: "mac".to_owned(),
                     class: *class,
                     reason: None,
+                    stale_order: false,
+                    contradictions: Vec::new(),
                     state_age_secs: None,
                     last_event_ms: None,
                     evidence: Vec::new(),
@@ -277,6 +281,7 @@ mod tests {
                     .count(),
             }],
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         }

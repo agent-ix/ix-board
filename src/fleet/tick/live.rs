@@ -491,7 +491,6 @@ pub fn run_with_timeout(
         relay,
         series: series.clone(),
         receipts: &receipts,
-        weak: &live::NoWeakSignals,
     };
     let mut report = build_report(&config, &sources, host_now_ms());
     if report.relay_unavailable || report.coverage() == Coverage::Failed {

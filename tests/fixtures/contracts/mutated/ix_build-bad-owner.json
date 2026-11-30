@@ -1,0 +1,1380 @@
+{
+  "memory_admission": "lease_accounted",
+  "memory_budget_enforced": true,
+  "memory_budget_status": "enforced: active admission reservations plus candidate must fit the budget",
+  "memory_configured_budget_bytes": 51539607552,
+  "memory_cap_overcommit_percent": 100,
+  "memory_expected_peak_percent": 50,
+  "memory_cap_sum_limit_bytes": 51539607552,
+  "memory_hard_cap_sum_bytes": 32000000000,
+  "memory_current_usage_bytes": 3812835328,
+  "memory_sampled_usage_bytes": 3812835328,
+  "memory_unsampled_running": 0,
+  "memory_slice": "ixbuild834ea333d855fd874d1e8cb8e620e948.slice",
+  "memory_slice_limit_bytes": 51539607552,
+  "memory_slice_status": "aggregate slice not enforced for every running lease; see lease records",
+  "memory_pressure_status": "skipped: kernel memory PSI interface absent from sample",
+  "memory_available_bytes": 25020530688,
+  "memory_pressure_warnings": [],
+  "memory_reserve_per_job_effective": {
+    "arch-test": 3000000000,
+    "block": 3000000000,
+    "kani": 10134487040,
+    "must-fix": 3000000000,
+    "periodic": 3000000000,
+    "point": 3000000000
+  },
+  "memory_reserved_bytes": 12000000000,
+  "memory_budget_bytes": 51539607552,
+  "queue_hold": null,
+  "queue_hold_age_ms": null,
+  "queue_hold_waiting_for": [],
+  "policy_file": {
+    "path": "/Users/user/.ix/locked-build/policy.json",
+    "link_target": null,
+    "sha256": "1ce5bb859e9a9779c3a77708e7525b58b8641d42d0a94921d3b34ae92542cc91",
+    "modified_ms": 1795976758212
+  },
+  "runtime_policy_file": {
+    "path": "/private/tmp/locked-build-501/policy.json",
+    "link_target": "/Users/user/.ix/locked-build/policy.json",
+    "sha256": "1ce5bb859e9a9779c3a77708e7525b58b8641d42d0a94921d3b34ae92542cc91",
+    "modified_ms": 1795976758212
+  },
+  "max_request_memory": 25769803776,
+  "max_queued_per_owner": 5,
+  "queued_by_owner": {
+    "user@host-a:qsl-1836": 1
+  },
+  "running_by_owner": {
+    "user@Host-A:filament-spec-language": 1,
+    "user@host-a:qsl-gate": 1
+  },
+  "oldest_queued_seconds_by_owner": {
+    "user@host-a:qsl-1836": 0.579
+  },
+  "metrics": {},
+  "state_path": "/private/tmp/locked-build-501",
+  "schema_version": 1,
+  "store_id": "834ea333d855fd874d1e8cb8e620e948",
+  "host": "host-a",
+  "observed_at_ms": 1796053096187,
+  "capacity_units": 18,
+  "used_units": 2,
+  "free_units": 16,
+  "overcommit_units": 0,
+  "sample": {
+    "memory_pressure": {
+      "full_avg60": null,
+      "some_avg10": null,
+      "swap_used_fraction": null,
+      "swap_io_rate": null,
+      "swap_io_window_pending": false
+    },
+    "host": "host-a",
+    "observed_at_ms": 1796053096187,
+    "memory_available_bytes": 25020530688,
+    "disk_available_bytes": 245450345050,
+    "load_one": 6.541015625
+  },
+  "source_error": null,
+  "requests": [
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [
+        {
+          "reason": "memory_budget",
+          "value": 51843186690.0,
+          "limit": 51539607552.0,
+          "seconds": 5.042000000000001
+        }
+      ],
+      "supervision_warning": null,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "succeeded",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796048780283,
+      "admitted_at_ms": 1796048786869,
+      "running_at_ms": 1796048788582,
+      "finished_at_ms": 1796049449002,
+      "queued_seconds": 6.586,
+      "admitted_seconds": 1.713,
+      "running_seconds": 660.42,
+      "blocked_reasons": [],
+      "requested_jobs": 4,
+      "granted_jobs": 3,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 24000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 10340679681,
+      "memory_needed_bytes": 10340679681,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1000",
+      "memory_cap_bytes": 24000000000,
+      "owner": "user@host-a:tag-prob",
+      "ticket": "QSL-3825",
+      "state": "succeeded",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "enqueued_at_ms": 1796048780283,
+      "started_at_ms": 1796048786869,
+      "ended_at_ms": 1796049449002,
+      "wait_ms": 6586,
+      "hold_ms": 662133,
+      "suspect": false,
+      "reason": null,
+      "exit_code": 0,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 30813,
+          "started_seconds": 1796048788
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 30813,
+              "bytes": 215564288
+            },
+            {
+              "metric": "rss",
+              "pid": 39065,
+              "bytes": 16678912
+            },
+            {
+              "metric": "rss",
+              "pid": 39084,
+              "bytes": 2132017152
+            },
+            {
+              "metric": "rss",
+              "pid": 39365,
+              "bytes": 28835840
+            },
+            {
+              "metric": "rss",
+              "pid": 39403,
+              "bytes": 5014634496
+            },
+            {
+              "metric": "rss",
+              "pid": 40029,
+              "bytes": 28704768
+            },
+            {
+              "metric": "rss",
+              "pid": 40055,
+              "bytes": 3244769280
+            }
+          ],
+          "bytes": 10681204736,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 30813,
+              "bytes": 145981440
+            },
+            {
+              "metric": "rss",
+              "pid": 60958,
+              "bytes": 32768
+            }
+          ],
+          "bytes": 146014208,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 3,
+        "cargo_build_jobs_clamped": true,
+        "rust_test_threads": 3,
+        "rust_test_threads_clamped": true,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-atag-prob-851d97aba0743d80-565c47c337b73684",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "succeeded",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796049752819,
+      "admitted_at_ms": 1796049753933,
+      "running_at_ms": 1796049755608,
+      "finished_at_ms": 1796049841556,
+      "queued_seconds": 1.114,
+      "admitted_seconds": 1.675,
+      "running_seconds": 85.948,
+      "blocked_reasons": [],
+      "requested_jobs": null,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 8000000000,
+      "granted_memory_bytes": 8000000000,
+      "requested_memory_reservation_bytes": 3000000000,
+      "granted_memory_reservation_bytes": 3000000000,
+      "memory_needed_bytes": 3000000000,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1021",
+      "memory_cap_bytes": 8000000000,
+      "owner": "qsl-gate",
+      "ticket": "QSL-3836",
+      "state": "succeeded",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1796049752819,
+      "started_at_ms": 1796049753933,
+      "ended_at_ms": 1796049841556,
+      "wait_ms": 1114,
+      "hold_ms": 87623,
+      "suspect": false,
+      "reason": null,
+      "exit_code": 0,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 76406,
+          "started_seconds": 1796049755
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 76406,
+              "bytes": 150077440
+            }
+          ],
+          "bytes": 150077440,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 76406,
+              "bytes": 150077440
+            }
+          ],
+          "bytes": 150077440,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 1,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 1,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userHost-Afilament-spec-language-ad35ec6944be4f9b-0654ce516ae0f2ef",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "succeeded",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796049850460,
+      "admitted_at_ms": 1796049851601,
+      "running_at_ms": 1796049853201,
+      "finished_at_ms": 1796049936772,
+      "queued_seconds": 1.141,
+      "admitted_seconds": 1.6,
+      "running_seconds": 83.571,
+      "blocked_reasons": [],
+      "requested_jobs": null,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 8000000000,
+      "granted_memory_bytes": 8000000000,
+      "requested_memory_reservation_bytes": 3000000000,
+      "granted_memory_reservation_bytes": 3000000000,
+      "memory_needed_bytes": 3000000000,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1023",
+      "memory_cap_bytes": 8000000000,
+      "owner": "user@Host-A:filament-spec-language",
+      "ticket": "QSL-3836",
+      "state": "succeeded",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1796049850460,
+      "started_at_ms": 1796049851601,
+      "ended_at_ms": 1796049936772,
+      "wait_ms": 1141,
+      "hold_ms": 85171,
+      "suspect": false,
+      "reason": null,
+      "exit_code": 0,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 81014,
+          "started_seconds": 1796049853
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 81014,
+              "bytes": 152666112
+            }
+          ],
+          "bytes": 152666112,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 81014,
+              "bytes": 152666112
+            }
+          ],
+          "bytes": 152666112,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 1,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 1,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userHost-Afilament-spec-language-ad35ec6944be4f9b-0654ce516ae0f2ef",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": "IB_COMMAND_EXIT",
+      "message": "ix-build: IB_COMMAND_EXIT request=834ea333d855fd874d1e8cb8e620e948:r1045 limit=policy.success_exit_code=0 measured=101 (command exit status) killed=pgid:44431/env",
+      "limit_key": "policy.success_exit_code",
+      "limit_value": 0,
+      "measured_value": 101,
+      "measured_what": "command exit status",
+      "killed": "pgid:44431/env",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796051130838,
+      "admitted_at_ms": 1796051131552,
+      "running_at_ms": 1796051132538,
+      "finished_at_ms": 1796051504008,
+      "queued_seconds": 0.714,
+      "admitted_seconds": 0.987,
+      "running_seconds": 371.469,
+      "blocked_reasons": [],
+      "requested_jobs": 2,
+      "granted_jobs": 2,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 16000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 6000000000,
+      "memory_needed_bytes": 6000000000,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1045",
+      "memory_cap_bytes": 16000000000,
+      "owner": "user@host-a:qsl-gate",
+      "ticket": "QSL-3542",
+      "state": "failed",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1796051130838,
+      "started_at_ms": 1796051131552,
+      "ended_at_ms": 1796051504008,
+      "wait_ms": 714,
+      "hold_ms": 372456,
+      "suspect": false,
+      "reason": "command_exit",
+      "exit_code": 101,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 44454,
+          "started_seconds": 1796051132
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 44454,
+              "bytes": 34586624
+            },
+            {
+              "metric": "rss",
+              "pid": 53628,
+              "bytes": 29982720
+            },
+            {
+              "metric": "rss",
+              "pid": 53647,
+              "bytes": 2227273728
+            },
+            {
+              "metric": "rss",
+              "pid": 53972,
+              "bytes": 29261824
+            },
+            {
+              "metric": "rss",
+              "pid": 54003,
+              "bytes": 3159621632
+            }
+          ],
+          "bytes": 5480726528,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 44454,
+              "bytes": 10682368
+            },
+            {
+              "metric": "rss",
+              "pid": 58769,
+              "bytes": 118177792
+            },
+            {
+              "metric": "rss",
+              "pid": 58772,
+              "bytes": 4112777216
+            }
+          ],
+          "bytes": 4241637376,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 2,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 3,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-aqsl-gate-042c012fc2d629b0-a56690c60a605b0e",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "running",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796051522079,
+      "admitted_at_ms": 1796051522463,
+      "running_at_ms": 1796051523091,
+      "finished_at_ms": null,
+      "queued_seconds": 0.384,
+      "admitted_seconds": 0.628,
+      "running_seconds": 1573.096,
+      "blocked_reasons": [],
+      "requested_jobs": 4,
+      "granted_jobs": 3,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 24000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 9000000000,
+      "memory_needed_bytes": 9000000000,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1057",
+      "memory_cap_bytes": 24000000000,
+      "owner": "user@host-a:qsl-gate",
+      "ticket": "QSL-3542",
+      "state": "running",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1796051522079,
+      "started_at_ms": 1796051522463,
+      "ended_at_ms": null,
+      "wait_ms": 384,
+      "hold_ms": 1573724,
+      "suspect": false,
+      "reason": null,
+      "exit_code": null,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 59368,
+          "started_seconds": 1796051523
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 59368,
+              "bytes": 5849088
+            },
+            {
+              "metric": "rss",
+              "pid": 59386,
+              "bytes": 71073792
+            },
+            {
+              "metric": "rss",
+              "pid": 59737,
+              "bytes": 27525120
+            },
+            {
+              "metric": "rss",
+              "pid": 59756,
+              "bytes": 2087174144
+            },
+            {
+              "metric": "rss",
+              "pid": 69242,
+              "bytes": 29261824
+            },
+            {
+              "metric": "rss",
+              "pid": 69361,
+              "bytes": 3295444992
+            }
+          ],
+          "bytes": 5516328960,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 59368,
+              "bytes": 5701632
+            },
+            {
+              "metric": "rss",
+              "pid": 77636,
+              "bytes": 26755072
+            },
+            {
+              "metric": "rss",
+              "pid": 77657,
+              "bytes": 93569024
+            }
+          ],
+          "bytes": 126025728,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 3,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 3,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-aqsl-gate-042c012fc2d629b0-a56690c60a605b0e",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "running",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796051620006,
+      "admitted_at_ms": 1796051622278,
+      "running_at_ms": 1796051625076,
+      "finished_at_ms": null,
+      "queued_seconds": 2.271,
+      "admitted_seconds": 2.798,
+      "running_seconds": 1471.111,
+      "blocked_reasons": [],
+      "requested_jobs": 1,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 8000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 3000000000,
+      "memory_needed_bytes": 3000000000,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1061",
+      "memory_cap_bytes": 8000000000,
+      "owner": "user@Host-A:filament-spec-language",
+      "ticket": "QSL-1837",
+      "state": "running",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1796051620006,
+      "started_at_ms": 1796051622278,
+      "ended_at_ms": null,
+      "wait_ms": 2271,
+      "hold_ms": 1473909,
+      "suspect": false,
+      "reason": null,
+      "exit_code": null,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 64274,
+          "started_seconds": 1796051625
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 24027,
+              "bytes": 29081600
+            },
+            {
+              "metric": "rss",
+              "pid": 24112,
+              "bytes": 3712761856
+            },
+            {
+              "metric": "rss",
+              "pid": 64274,
+              "bytes": 39796736
+            }
+          ],
+          "bytes": 3781640192,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 24027,
+              "bytes": 29081600
+            },
+            {
+              "metric": "rss",
+              "pid": 24112,
+              "bytes": 3617931264
+            },
+            {
+              "metric": "rss",
+              "pid": 64274,
+              "bytes": 39796736
+            }
+          ],
+          "bytes": 3686809600,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 1,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 3,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userHost-Afilament-spec-language-ad35ec6944be4f9b-433fefc78ae72451",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": 1199.421,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "queued",
+      "queue_depth_at_enqueue": 1,
+      "position": 1,
+      "queued_at_ms": 1796053095608,
+      "admitted_at_ms": null,
+      "running_at_ms": null,
+      "finished_at_ms": null,
+      "queued_seconds": 0.579,
+      "admitted_seconds": 0.0,
+      "running_seconds": 0.0,
+      "blocked_reasons": [],
+      "requested_jobs": null,
+      "granted_jobs": null,
+      "requested_memory_bytes": 8000000000,
+      "granted_memory_bytes": null,
+      "requested_memory_reservation_bytes": 3000000000,
+      "granted_memory_reservation_bytes": null,
+      "memory_needed_bytes": 3000000000,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1118",
+      "memory_cap_bytes": 8000000000,
+      "owner": "user@host-a:qsl-1836",
+      "ticket": "QSL-1836",
+      "state": "queued",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "enqueued_at_ms": 1796053095608,
+      "started_at_ms": null,
+      "ended_at_ms": null,
+      "wait_ms": 579,
+      "hold_ms": null,
+      "suspect": false,
+      "reason": null,
+      "exit_code": null,
+      "signal": null,
+      "lease_record": null
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "succeeded",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796045621056,
+      "admitted_at_ms": 1796045621438,
+      "running_at_ms": 1796045622043,
+      "finished_at_ms": 1796045729842,
+      "queued_seconds": 0.382,
+      "admitted_seconds": 0.604,
+      "running_seconds": 107.8,
+      "blocked_reasons": [],
+      "requested_jobs": 4,
+      "granted_jobs": 3,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 24000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 29060972544,
+      "memory_needed_bytes": 29060972544,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r960",
+      "memory_cap_bytes": 24000000000,
+      "owner": "user@host-a:qsl-gate",
+      "ticket": "QSL-3542",
+      "state": "succeeded",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1796045621056,
+      "started_at_ms": 1796045621438,
+      "ended_at_ms": 1796045729842,
+      "wait_ms": 382,
+      "hold_ms": 108404,
+      "suspect": false,
+      "reason": null,
+      "exit_code": 0,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 8150,
+          "started_seconds": 1796045622
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 8150,
+              "bytes": 140804096
+            },
+            {
+              "metric": "rss",
+              "pid": 10955,
+              "bytes": 29261824
+            },
+            {
+              "metric": "rss",
+              "pid": 11122,
+              "bytes": 3671310336
+            },
+            {
+              "metric": "rss",
+              "pid": 12057,
+              "bytes": 29048832
+            },
+            {
+              "metric": "rss",
+              "pid": 12095,
+              "bytes": 920879104
+            },
+            {
+              "metric": "rss",
+              "pid": 12638,
+              "bytes": 29458432
+            },
+            {
+              "metric": "rss",
+              "pid": 15955,
+              "bytes": 857784320
+            }
+          ],
+          "bytes": 5678546944,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 8150,
+              "bytes": 136445952
+            }
+          ],
+          "bytes": 136445952,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 3,
+        "cargo_build_jobs_clamped": true,
+        "rust_test_threads": 3,
+        "rust_test_threads_clamped": true,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-aqsl-gate-042c012fc2d629b0-a56690c60a605b0e",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": "IB_COMMAND_EXIT",
+      "message": "ix-build: IB_COMMAND_EXIT request=834ea333d855fd874d1e8cb8e620e948:r962 limit=policy.success_exit_code=0 measured=2 (command exit status) killed=pgid:18351/env",
+      "limit_key": "policy.success_exit_code",
+      "limit_value": 0,
+      "measured_value": 2,
+      "measured_what": "command exit status",
+      "killed": "pgid:18351/env",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796045861429,
+      "admitted_at_ms": 1796045861870,
+      "running_at_ms": 1796045862465,
+      "finished_at_ms": 1796050806636,
+      "queued_seconds": 0.441,
+      "admitted_seconds": 0.594,
+      "running_seconds": 4944.115,
+      "blocked_reasons": [],
+      "requested_jobs": null,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 21474836480,
+      "granted_memory_bytes": 21474836480,
+      "requested_memory_reservation_bytes": 21474836480,
+      "granted_memory_reservation_bytes": 21474836480,
+      "memory_needed_bytes": 21474836480,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r962",
+      "memory_cap_bytes": 21474836480,
+      "owner": "user@host-a:qsl-gate",
+      "ticket": "QSL-3542",
+      "state": "failed",
+      "units": 1,
+      "priority": 1,
+      "class": "block",
+      "enqueued_at_ms": 1796045861429,
+      "started_at_ms": 1796045861870,
+      "ended_at_ms": 1796050806636,
+      "wait_ms": 441,
+      "hold_ms": 4944709,
+      "suspect": false,
+      "reason": "command_exit",
+      "exit_code": 2,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 18368,
+          "started_seconds": 1796045862
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 18368,
+              "bytes": 1523712
+            },
+            {
+              "metric": "rss",
+              "pid": 43098,
+              "bytes": 2392064
+            },
+            {
+              "metric": "rss",
+              "pid": 59902,
+              "bytes": 117424128
+            },
+            {
+              "metric": "rss",
+              "pid": 59911,
+              "bytes": 16269262848
+            }
+          ],
+          "bytes": 16390602752,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 18368,
+              "bytes": 1654784
+            },
+            {
+              "metric": "rss",
+              "pid": 30661,
+              "bytes": 85147648
+            },
+            {
+              "metric": "rss",
+              "pid": 30883,
+              "bytes": 2916352
+            },
+            {
+              "metric": "rss",
+              "pid": 31358,
+              "bytes": 32768
+            }
+          ],
+          "bytes": 89751552,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 1,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 1,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-aqsl-gate-042c012fc2d629b0-a56690c60a605b0e",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    },
+    {
+      "queue_hold": null,
+      "starvation_reservation_in_seconds": null,
+      "current_blocked_reasons": [],
+      "historical_blocked_reasons": [],
+      "supervision_warning": null,
+      "code": "IB_COMMAND_EXIT",
+      "message": "ix-build: IB_COMMAND_EXIT request=834ea333d855fd874d1e8cb8e620e948:r999 limit=policy.success_exit_code=0 measured=1 (command exit status) killed=pgid:25247/cargo",
+      "limit_key": "policy.success_exit_code",
+      "limit_value": 0,
+      "measured_value": 1,
+      "measured_what": "command exit status",
+      "killed": "pgid:25247/cargo",
+      "lifecycle_state": "failed",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796048745089,
+      "admitted_at_ms": 1796048746776,
+      "running_at_ms": 1796048748730,
+      "finished_at_ms": 1796048760925,
+      "queued_seconds": 1.687,
+      "admitted_seconds": 1.954,
+      "running_seconds": 12.195,
+      "blocked_reasons": [],
+      "requested_jobs": 1,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 32000000000,
+      "granted_memory_bytes": 8000000000,
+      "requested_memory_reservation_bytes": 12000000000,
+      "granted_memory_reservation_bytes": 3446893227,
+      "memory_needed_bytes": 3446893227,
+      "memory_free_budget_bytes": 39539607552,
+      "pid_namespace": null,
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r999",
+      "memory_cap_bytes": 8000000000,
+      "owner": "user@host-a:tag-prob",
+      "ticket": "QSL-3825",
+      "state": "failed",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "enqueued_at_ms": 1796048745089,
+      "started_at_ms": 1796048746776,
+      "ended_at_ms": 1796048760925,
+      "wait_ms": 1687,
+      "hold_ms": 14149,
+      "suspect": false,
+      "reason": "command_exit",
+      "exit_code": 1,
+      "signal": null,
+      "lease_record": {
+        "memory_slice": null,
+        "memory_slice_limit_bytes": null,
+        "memory_fallback_reason": "aggregate slice limit is not enforced; systemd cgroup scope is unavailable on this platform; command-tree RSS fallback available",
+        "cache_wrapper": "/Users/user/.local/bin/kache",
+        "cache_wrapper_status": "enabled",
+        "memory_scope": null,
+        "oom_kill_count": 0,
+        "scope_oom_killed": false,
+        "oom_scope": null,
+        "oom_scope_limit_bytes": null,
+        "command": {
+          "pid": 25525,
+          "started_seconds": 1796048748
+        },
+        "memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 25525,
+              "bytes": 3162112
+            },
+            {
+              "metric": "rss",
+              "pid": 25538,
+              "bytes": 363708416
+            }
+          ],
+          "bytes": 366870528,
+          "metric": "rss"
+        },
+        "latest_memory_sample": {
+          "contributors": [
+            {
+              "metric": "rss",
+              "pid": 25525,
+              "bytes": 3162112
+            },
+            {
+              "metric": "rss",
+              "pid": 25538,
+              "bytes": 363708416
+            }
+          ],
+          "bytes": 366870528,
+          "metric": "rss"
+        },
+        "cargo_build_jobs": 1,
+        "cargo_build_jobs_clamped": false,
+        "rust_test_threads": 3,
+        "rust_test_threads_clamped": false,
+        "cargo_incremental": null,
+        "cargo_incremental_overwrote_caller": false,
+        "cargo_target_dir": "/private/tmp/locked-build-501/targets/userhost-atag-prob-851d97aba0743d80-565c47c337b73684",
+        "cargo_target_dir_overwrote_caller": false,
+        "memory_enforcement": "rss_watchdog"
+      }
+    }
+  ],
+  "events": [
+    {
+      "telemetry": {
+        "repo": "filament-spec-language",
+        "subcommand": "other",
+        "reservation_bytes": 3000000000,
+        "limit_bytes": 8000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": null,
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "running",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796053090019,
+      "admitted_at_ms": 1796053091719,
+      "running_at_ms": 1796053093639,
+      "finished_at_ms": null,
+      "queued_seconds": 1.7,
+      "admitted_seconds": 1.92,
+      "running_seconds": 0.0,
+      "blocked_reasons": [],
+      "requested_jobs": null,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 8000000000,
+      "granted_memory_bytes": 8000000000,
+      "requested_memory_reservation_bytes": 3000000000,
+      "granted_memory_reservation_bytes": 3000000000,
+      "kind": "command_started",
+      "schema_version": 1,
+      "event_id": "834ea333d855fd874d1e8cb8e620e948:e4618",
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1117",
+      "host": "host-a",
+      "owner": "user@host-a:qsl-1836",
+      "ticket": "QSL-1836",
+      "observed_at_ms": 1796053093639,
+      "state": "running",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 15,
+      "wait_ms": 1700,
+      "hold_ms": 1920,
+      "reason": null
+    },
+    {
+      "telemetry": {
+        "repo": "filament-spec-language",
+        "subcommand": "other",
+        "reservation_bytes": 3000000000,
+        "limit_bytes": 8000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": null,
+        "exit_code": 0,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "succeeded",
+      "queue_depth_at_enqueue": 1,
+      "position": null,
+      "queued_at_ms": 1796053090019,
+      "admitted_at_ms": 1796053091719,
+      "running_at_ms": 1796053093639,
+      "finished_at_ms": 1796053094891,
+      "queued_seconds": 1.7,
+      "admitted_seconds": 1.92,
+      "running_seconds": 1.252,
+      "blocked_reasons": [],
+      "requested_jobs": null,
+      "granted_jobs": 1,
+      "requested_memory_bytes": 8000000000,
+      "granted_memory_bytes": 8000000000,
+      "requested_memory_reservation_bytes": 3000000000,
+      "granted_memory_reservation_bytes": 3000000000,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "834ea333d855fd874d1e8cb8e620e948:e4619",
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1117",
+      "host": "host-a",
+      "owner": "user@host-a:qsl-1836",
+      "ticket": "QSL-1836",
+      "observed_at_ms": 1796053094891,
+      "state": "succeeded",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 16,
+      "wait_ms": 1700,
+      "hold_ms": 3172,
+      "reason": null
+    },
+    {
+      "telemetry": {
+        "repo": "filament-spec-language",
+        "subcommand": "other",
+        "reservation_bytes": null,
+        "limit_bytes": 8000000000,
+        "hold_limit_ms": 5400000,
+        "memory_sample": null,
+        "exit_code": null,
+        "signal": null
+      },
+      "correction": false,
+      "code": null,
+      "message": null,
+      "limit_key": null,
+      "limit_value": null,
+      "measured_value": null,
+      "measured_what": null,
+      "killed": null,
+      "lifecycle_state": "queued",
+      "queue_depth_at_enqueue": 1,
+      "position": 1,
+      "queued_at_ms": 1796053095608,
+      "admitted_at_ms": null,
+      "running_at_ms": null,
+      "finished_at_ms": null,
+      "queued_seconds": 0.0,
+      "admitted_seconds": 0.0,
+      "running_seconds": 0.0,
+      "blocked_reasons": [],
+      "requested_jobs": null,
+      "granted_jobs": null,
+      "requested_memory_bytes": 8000000000,
+      "granted_memory_bytes": null,
+      "requested_memory_reservation_bytes": 3000000000,
+      "granted_memory_reservation_bytes": null,
+      "kind": "transition",
+      "schema_version": 1,
+      "event_id": "834ea333d855fd874d1e8cb8e620e948:e4620",
+      "request_id": "834ea333d855fd874d1e8cb8e620e948:r1118",
+      "host": "host-a",
+      "owner": "user@host-a:qsl-1836",
+      "ticket": "QSL-1836",
+      "observed_at_ms": 1796053095608,
+      "state": "queued",
+      "units": 1,
+      "priority": 2,
+      "class": "point",
+      "capacity_units": 18,
+      "free_units": 16,
+      "wait_ms": 0,
+      "hold_ms": null,
+      "reason": null
+    }
+  ],
+  "pruned_events": 3495,
+  "next_event_sequence": 4621
+}

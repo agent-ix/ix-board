@@ -280,6 +280,11 @@ enum FleetCommand {
     SelfTest,
     /// Classify every registered agent lane from relay, Prometheus and order evidence.
     Status,
+    /// Check every outside source the fleet reads against its contract, per host.
+    Contracts {
+        #[command(subcommand)]
+        command: ContractsCommand,
+    },
     /// Send a lane its ordered tickets as a relay order, store the list, and wait for the outcome.
     Assign {
         /// Lane address server:workspace:tab.
@@ -349,6 +354,16 @@ enum CadenceCommand {
         /// Override the configured cadence manifest.
         #[arg(long)]
         manifest: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ContractsCommand {
+    /// Capture each source on each host and run its adapter; exit 0 clean, 1 on violations.
+    Check {
+        /// Check only this host label.
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -707,6 +722,7 @@ enum Output {
     Agents(AgentsReport),
     Fleet(ix_board::fleet::FleetReport),
     FleetSelfTest(ix_board::fleet::activity::SelfTest),
+    FleetContracts(ix_board::fleet::contract::check::ContractsReport),
     FleetLedger(ix_board::fleet::ledger::LedgerRows),
     FleetDefectRoute {
         defect_id: i64,
@@ -870,6 +886,9 @@ fn main() -> std::process::ExitCode {
                     match &output {
                         Output::Hygiene(report) => std::process::ExitCode::from(report.exit_code()),
                         Output::HostCheck(report) => std::process::ExitCode::from(report.exit_code),
+                        Output::FleetContracts(report) => {
+                            std::process::ExitCode::from(report.exit_code)
+                        }
                         _ => std::process::ExitCode::from(output_outcome(&output)),
                     }
                 }
@@ -931,18 +950,15 @@ fn encode_output_json(output: &Output) -> Result<String, String> {
     }
 }
 
-#[implements("FR-049-AC-1")]
+#[implements("FR-049-AC-1", "FR-034-AC-17")]
 fn output_outcome(output: &Output) -> Outcome {
     match output {
         Output::Cached { result, .. } => output_outcome(result),
         Output::Issues(batch) if batch.issues.is_empty() && !batch.missing.is_empty() => {
             Outcome::Invalid
         }
-        Output::Fleet(report) => match report.coverage() {
-            ix_board::fleet::Coverage::Complete => Outcome::Ok,
-            ix_board::fleet::Coverage::Partial => Outcome::Partial,
-            ix_board::fleet::Coverage::Failed => Outcome::Internal,
-        },
+        Output::Fleet(report) if report.complete => Outcome::Ok,
+        Output::Fleet(_) => Outcome::Partial,
         Output::FleetAssign(report) if report.confirmed() => Outcome::Ok,
         Output::FleetAssign(report) if report.operational_failure() => Outcome::Internal,
         Output::FleetAssign(_) => Outcome::Partial,
@@ -1124,6 +1140,12 @@ fn run(command: Command) -> Result<Output, Error> {
         Command::Fleet {
             command: FleetCommand::Status,
         } => run_fleet_status().map(Output::Fleet),
+        Command::Fleet {
+            command:
+                FleetCommand::Contracts {
+                    command: ContractsCommand::Check { host },
+                },
+        } => run_fleet_contracts(host.as_deref()).map(Output::FleetContracts),
         Command::Fleet {
             command: FleetCommand::Tick {
                 session, timeout, ..
@@ -1463,16 +1485,13 @@ fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
         relay,
         series,
         receipts: &receipts,
-        weak: &live::NoWeakSignals,
     };
     let local_now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
-    let mut report = ix_board::fleet::build_report(&config, &sources, local_now_ms);
-    let observations = ix_board::fleet::activity::collect(&config, &report);
-    ix_board::fleet::activity::enrich(&mut report, &config, observations);
+    let mut report = ix_board::fleet::status_report(&config, &sources, local_now_ms);
     let tick_settings = match ix_board::fleet::tick::TickSettings::from_toml(settings.as_ref()) {
         Ok(settings) => settings,
         Err(error) => {
@@ -4366,6 +4385,7 @@ fn render_human(output: &Output) -> String {
         Output::Drift(report) => render_drift_text(report),
         Output::Agents(report) => render_text(report),
         Output::Fleet(report) => ix_board::fleet::render_text(report),
+        Output::FleetContracts(report) => ix_board::fleet::contract::check::render_text(report),
         Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
@@ -5516,10 +5536,64 @@ mod tests {
         render_reconcile, render_roadmap,
     };
     use clap::Parser;
+    use ix_board::fleet::{Defect, DefectKind, FleetReport};
     use ix_board::program_review::ScopeCheckReport;
     use ix_board::{FocusStatus, IssueBatch, IssueId, IssueReference};
     use ix_cli_kit::exit::Outcome;
     use ix_trace_rs::trace;
+
+    #[trace("FR-034-AC-17")]
+    #[test]
+    fn fleet_exit_status_fails_only_for_untrustworthy_lane_evidence() {
+        let base = FleetReport {
+            schema_version: 3,
+            complete: true,
+            run_ms: 1_000,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            notices: vec![Defect {
+                kind: DefectKind::DestinationGone,
+                source: "relay.receipts".into(),
+                host: None,
+                lane: Some("host-a:team:gone".into()),
+                reason: "destination absent from verified registry".into(),
+                observed_ms: 1_000,
+                first_seen_ms: None,
+            }],
+            host_busy: Default::default(),
+            relay_unavailable: false,
+        };
+        assert_eq!(output_outcome(&Output::Fleet(base.clone())).code(), 0);
+
+        let mut unreadable = base.clone();
+        unreadable.complete = false;
+        unreadable.notices.clear();
+        unreadable.defects.push(Defect {
+            kind: DefectKind::UnreadableSource,
+            source: "rollout".into(),
+            host: Some("host-a".into()),
+            lane: Some("host-a:team:lane".into()),
+            reason: "source timed out".into(),
+            observed_ms: 1_000,
+            first_seen_ms: None,
+        });
+        assert_eq!(output_outcome(&Output::Fleet(unreadable)).code(), 1);
+
+        let mut contradiction = base;
+        contradiction.complete = false;
+        contradiction.notices.clear();
+        contradiction.defects.push(Defect {
+            kind: DefectKind::Contradiction,
+            source: "pane".into(),
+            host: Some("host-a".into()),
+            lane: Some("host-a:team:lane".into()),
+            reason: "rule=contradiction age_secs=unknown".into(),
+            observed_ms: 1_000,
+            first_seen_ms: None,
+        });
+        assert_eq!(output_outcome(&Output::Fleet(contradiction)).code(), 1);
+    }
 
     #[test]
     #[trace("FR-050-AC-1")]
@@ -6679,7 +6753,31 @@ mod fleet_assign_output {
     }
 }
 
-#[implements("FR-034-AC-30")]
+#[implements("FR-034-AC-30", "FR-053-AC-9")]
+fn run_fleet_contracts(
+    host: Option<&str>,
+) -> Result<ix_board::fleet::contract::check::ContractsReport, Error> {
+    use ix_board::fleet::contract::{check, relay};
+    let settings = ix_board::settings_value()?;
+    let config = ix_board::fleet::FleetConfig::from_toml(settings.as_ref(), None)?;
+    let reader = ix_board::fleet::activity::SystemReader {
+        command_output_limit_bytes: config.command_output_limit_bytes,
+    };
+    let timeout = config.host_timeout;
+    let read_relay = move || relay::read(timeout);
+    match check::run(&reader, &config, host, Some(&read_relay)) {
+        Ok(report) => Ok(report),
+        Err(unknown) => {
+            eprintln!("error: {unknown}");
+            Ok(check::ContractsReport {
+                hosts: Vec::new(),
+                sources: Vec::new(),
+                exit_code: 2,
+            })
+        }
+    }
+}
+
 fn run_fleet_self_test() -> Result<ix_board::fleet::activity::SelfTest, Error> {
     let report = run_fleet_status()?;
     let settings = ix_board::settings_value()?;

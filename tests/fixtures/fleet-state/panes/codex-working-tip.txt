@@ -1,0 +1,6 @@
+• Working (6h 23m 0s • esc to interrupt)
+└ Tip: Use /statusline to configure which items appear on the status line.
+› Ask Codex to do anything
+
+GPT-6 · ~/dev · fixture prompt
+← for agents · ? for shortcuts
