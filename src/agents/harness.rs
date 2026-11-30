@@ -74,6 +74,30 @@ pub(super) fn record_time(record: &Value) -> Option<u64> {
 fn activity(state: &mut Lifecycle, at: Option<u64>) {
     state.last_activity_at = state.last_activity_at.into_iter().chain(at).max();
 }
+
+#[implements("FR-018-AC-20", "FR-034-AC-33", "FR-053-AC-6")]
+fn claude_turn_is_open(state: &Lifecycle) -> bool {
+    state.execution_started_at.is_some() && state.execution_ended_at.is_none()
+}
+
+#[implements("FR-018-AC-20")]
+fn claude_assignment(record: &Value) -> bool {
+    if record["isMeta"] == true || record["isCompactSummary"] == true {
+        return false;
+    }
+    let contains_assignment_text = |text: &str| {
+        !text.starts_with("[Request interrupted by user")
+            && !text.contains("<agent-message")
+            && !text.contains("<task-notification")
+    };
+    match &record["message"]["content"] {
+        Value::String(text) => contains_assignment_text(text),
+        Value::Array(blocks) => blocks.iter().any(|block| {
+            block["type"] == "text" && block["text"].as_str().is_some_and(contains_assignment_text)
+        }),
+        _ => false,
+    }
+}
 fn text_blocks(value: &Value, kind: &str) -> String {
     if let Some(text) = value.as_str() {
         return text.chars().take(4096).collect();
@@ -114,7 +138,7 @@ impl Harness for Claude {
     fn evidence_source(&self) -> EvidenceSource {
         EvidenceSource::Claude
     }
-    #[implements("FR-018-AC-20", "FR-034-AC-33", "FR-034-AC-35")]
+    #[implements("FR-018-AC-20", "FR-034-AC-33", "FR-034-AC-35", "FR-053-AC-6")]
     fn observe_record(&self, record: &Value, state: &mut Lifecycle) {
         let at = record_time(record);
         if let Some(id) = bounded_string(&record["agentId"]) {
@@ -139,24 +163,22 @@ impl Harness for Claude {
         }
 
         match record["type"].as_str() {
-            Some("user") if record["message"]["content"].is_string() => {
-                let text = record["message"]["content"].as_str().unwrap_or_default();
-                if text.starts_with("[Request interrupted by user") {
-                    state.transition(WorkerState::Stopped, at);
-                    activity(state, at);
-                } else if record["isMeta"] != true
-                    && record["isCompactSummary"] != true
-                    && !text.contains("<agent-message")
-                    && !text.contains("<task-notification")
+            Some("user") if crate::fleet::contract::transcript::is_interrupt(record) => {
+                state.transition(WorkerState::Stopped, at);
+                activity(state, at);
+            }
+            Some("user") => {
+                if crate::fleet::contract::transcript::opens_turn(record)
+                    && !claude_turn_is_open(state)
                 {
-                    state.assignment_starts = state.assignment_starts.saturating_add(1);
+                    if claude_assignment(record) {
+                        state.assignment_starts = state.assignment_starts.saturating_add(1);
+                    }
                     state.execution_started_at = at;
                     state.transition(WorkerState::Running, at);
                     activity(state, at);
                     clear_assistant(state);
                 }
-            }
-            Some("user") => {
                 // Structured launch receipts are authoritative; arbitrary tool text is not.
                 let receipt = &record["toolUseResult"];
                 if receipt["status"] == "async_launched"
@@ -176,6 +198,12 @@ impl Harness for Claude {
                 }
             }
             Some("assistant") => {
+                if crate::fleet::contract::transcript::opens_turn(record)
+                    && !claude_turn_is_open(state)
+                {
+                    state.execution_started_at = at;
+                    state.transition(WorkerState::Running, at);
+                }
                 activity(state, at);
                 assistant(
                     state,

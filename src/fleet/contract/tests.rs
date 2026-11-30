@@ -446,11 +446,20 @@ fn rollout_and_transcript_mutations_are_named() {
     .unwrap_err();
     assert_eq!(anonymous.rule, Rule::TranscriptIdentityMissing);
     let orphan = transcript::check(
-        "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"2026-11-30T15:00:00Z\"}",
+        "{\"type\":\"session_meta\",\"sessionId\":\"fake-session\"}\n{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"2026-11-30T15:00:00Z\"}",
         Window::Head,
     )
     .unwrap_err();
     assert_eq!(orphan.rule, Rule::TranscriptTurnCloseWithoutOpen);
+    let consecutive_tail_closes = transcript::check(
+        "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"2026-11-30T15:00:00Z\"}\n{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"2026-11-30T15:00:01Z\"}",
+        Window::Tail,
+    )
+    .unwrap_err();
+    assert_eq!(
+        consecutive_tail_closes.rule,
+        Rule::TranscriptTurnCloseWithoutOpen
+    );
 }
 
 #[test]
@@ -481,6 +490,55 @@ fn claude_transcripts_report_turns_and_versions() {
     let done = transcript::check(&done, Window::Head).unwrap();
     assert_eq!(done.open_turn, None);
     assert!(done.open_calls.is_empty());
+}
+
+#[test]
+#[trace("FR-053-AC-6", "FR-034-AC-33")]
+fn meta_and_relay_records_open_turns_without_restarting_an_open_turn() {
+    let fixture = fixture!("contracts/claude_transcript/2.1.332/meta-and-relay-turns.head.jsonl");
+    let records = fixture.lines().collect::<Vec<_>>();
+    let in_turn = records[..2].join("\n");
+    let in_turn = transcript::check(&in_turn, Window::Head).unwrap();
+    assert_eq!(
+        in_turn.open_turn,
+        Some(Some(unix_seconds("2026-11-30T15:00:08Z").unwrap()))
+    );
+    let with_assistant = records[..7].join("\n");
+    let with_assistant = transcript::check(&with_assistant, Window::Head).unwrap();
+    assert_eq!(
+        with_assistant.open_turn,
+        Some(Some(unix_seconds("2026-11-30T15:01:15Z").unwrap()))
+    );
+
+    let at_relay_message_text = records[..10].join("\n");
+    let at_relay_message = transcript::check(&at_relay_message_text, Window::Head).unwrap();
+    assert_eq!(
+        at_relay_message.open_turn,
+        Some(Some(unix_seconds("2026-11-30T15:03:02Z").unwrap()))
+    );
+    let at_relay_message_tail = transcript::check(&at_relay_message_text, Window::Tail).unwrap();
+    assert_eq!(
+        at_relay_message_tail.open_turn,
+        Some(Some(unix_seconds("2026-11-30T15:03:02Z").unwrap()))
+    );
+
+    let completed = transcript::check(fixture, Window::Head).unwrap();
+    assert_eq!(completed.version.as_deref(), Some("2.1.332"));
+    assert_eq!(completed.open_turn, None);
+}
+
+#[test]
+#[trace("FR-053-AC-6")]
+fn assistant_infers_a_turn_in_head_and_tail_but_tool_result_only_does_not() {
+    let assistant = "{\"type\":\"assistant\",\"sessionId\":\"fake-session\",\"timestamp\":\"2026-11-30T15:03:02Z\",\"message\":{\"content\":[{\"type\":\"text\"}]}}";
+    let timestamp = Some(unix_seconds("2026-11-30T15:03:02Z").unwrap());
+    for window in [Window::Head, Window::Tail] {
+        let facts = transcript::check(assistant, window).unwrap();
+        assert_eq!(facts.open_turn, Some(timestamp));
+    }
+    let tool_result = "{\"type\":\"user\",\"sessionId\":\"fake-session\",\"timestamp\":\"2026-11-30T15:03:02Z\",\"message\":{\"content\":[{\"type\":\"tool_result\"}]}}";
+    let facts = transcript::check(tool_result, Window::Head).unwrap();
+    assert_eq!(facts.open_turn, None);
 }
 
 #[test]

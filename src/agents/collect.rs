@@ -1278,6 +1278,72 @@ fn is_work_command_name(command: &str) -> bool {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-053-AC-6", "FR-034-AC-33")]
+    fn claude_meta_message_produces_an_open_turn_fact_before_turn_duration() {
+        let fixture = include_str!(
+            "../../tests/fixtures/contracts/claude_transcript/2.1.332/meta-and-relay-turns.head.jsonl"
+        );
+        let prefix = fixture.lines().take(10).collect::<Vec<_>>().join("\n");
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("fake-session.jsonl");
+        fs::write(&path, prefix).unwrap();
+        let mut budget = Budget {
+            record_limit: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
+            remaining: MAX_READ_BYTES,
+            deadline: Instant::now() + Duration::from_secs(5),
+        };
+        let lifecycle = read_transcript(&path, adapter_for("claude").unwrap(), &mut budget)
+            .expect("read redacted Claude transcript prefix");
+        let mut probe = Probe {
+            finished_at: 1_796_050_982,
+            ..Probe::default()
+        };
+        probe.sessions.insert(
+            "fake-session".into(),
+            SessionFiles {
+                parent_lifecycle: lifecycle,
+                transcript_availability: Availability::available(),
+                ..SessionFiles::default()
+            },
+        );
+
+        let facts =
+            crate::fleet::evidence::TurnFacts::from_probe(&probe, Some("fake-session"), None);
+        assert_eq!(facts.turn_open.value(), Some(&true));
+    }
+
+    #[test]
+    #[trace("FR-053-AC-6", "FR-034-AC-33")]
+    fn claude_assistant_record_infers_a_turn_when_none_is_open() {
+        let adapter = adapter_for("claude").unwrap();
+        let assistant = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "1970-01-01T00:00:42Z",
+            "sessionId": "fake-session",
+            "message": { "content": [{ "type": "text" }] }
+        });
+        let mut lifecycle = Lifecycle::default();
+        adapter.observe_record(&assistant, &mut lifecycle);
+
+        assert_eq!(lifecycle.execution_started_at, Some(42));
+        let mut probe = Probe {
+            finished_at: 43,
+            ..Probe::default()
+        };
+        probe.sessions.insert(
+            "fake-session".into(),
+            SessionFiles {
+                parent_lifecycle: lifecycle,
+                transcript_availability: Availability::available(),
+                ..SessionFiles::default()
+            },
+        );
+        let facts =
+            crate::fleet::evidence::TurnFacts::from_probe(&probe, Some("fake-session"), None);
+        assert_eq!(facts.turn_open.value(), Some(&true));
+    }
     #[test]
     #[trace("FR-053-AC-1", "FR-053-AC-6")]
     fn rollout_contract_violation_is_attached_to_the_probed_session() {
