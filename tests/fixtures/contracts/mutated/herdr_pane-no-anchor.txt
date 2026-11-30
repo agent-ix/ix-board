@@ -21,6 +21,3 @@
   ↳ Recap: The Grafana dashboard is live with one bar per daily compiler-time-saved total for the past week, a prominent total for today, and matching host usage/cap colors,
            including green for Host-A. Checks and independent review passed. Visual inspection was unavailable; fixed 24-hour buckets can shift an hour across daylight-saving
            changes.
-
-
-
