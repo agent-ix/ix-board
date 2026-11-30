@@ -103,6 +103,9 @@ pub fn render_text(report: &FleetReport) -> String {
     for defect in &report.defects {
         let _ = writeln!(out, "defect: {}", defect_text(defect));
     }
+    for notice in &report.notices {
+        let _ = writeln!(out, "notice: {}", defect_text(notice));
+    }
     let _ = write!(out, "complete: {}", report.complete);
     out
 }

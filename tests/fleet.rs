@@ -1030,11 +1030,11 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
     assert!(has_defect(&report, DefectKind::RelayActivityAbsent));
     assert!(has_defect(&report, DefectKind::LaneRegistryAbsent));
     let registrations: Vec<_> = report
-        .defects
+        .notices
         .iter()
         .filter(|d| d.source == "relay.registrations")
         .collect();
-    assert_eq!(registrations.len(), 2);
+    assert_eq!(registrations.len(), 1);
     assert!(registrations.iter().any(|d| d.reason.contains("lead-a")));
     assert_eq!(
         registrations
@@ -1044,14 +1044,11 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
             .kind,
         DefectKind::StaleRegistration
     );
-    assert_eq!(
-        registrations
-            .iter()
-            .find(|d| d.reason.contains("lead-b"))
-            .unwrap()
-            .kind,
-        DefectKind::UnreadableSource
-    );
+    assert!(report.defects.iter().any(|defect| {
+        defect.source == "relay.registrations"
+            && defect.reason.contains("lead-b")
+            && defect.kind == DefectKind::UnreadableSource
+    }));
     assert!(!report.complete);
     assert_eq!(report.coverage(), Coverage::Partial);
 
@@ -1305,7 +1302,12 @@ fn per_host_absence_is_visible_even_when_other_hosts_have_data() {
 }
 
 fn on_count(report: &FleetReport, kind: DefectKind) -> usize {
-    report.defects.iter().filter(|d| d.kind == kind).count()
+    report
+        .defects
+        .iter()
+        .chain(&report.notices)
+        .filter(|d| d.kind == kind)
+        .count()
 }
 
 fn state(id: &str, recipient: &str, delivered: bool) -> ExpiredOrderState {
@@ -1371,20 +1373,20 @@ fn an_expired_order_to_an_unregistered_recipient_is_a_defect_row() {
     let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
     world.read_extra = read;
     let report = world.run();
-    assert!(!report.complete);
-    let defect = report
-        .defects
+    assert!(report.complete);
+    let notice = report
+        .notices
         .iter()
         .find(|d| d.source == "relay.receipts")
-        .expect("receipts defect");
-    assert_eq!(defect.kind, DefectKind::DestinationGone);
-    assert_eq!(defect.lane.as_deref(), Some("s:gone:9"));
-    assert!(defect.reason.contains('d') && defect.reason.contains("s:gone:9"));
+        .expect("receipts notice");
+    assert_eq!(notice.kind, DefectKind::DestinationGone);
+    assert_eq!(notice.lane.as_deref(), Some("s:gone:9"));
+    assert!(notice.reason.contains('d') && notice.reason.contains("s:gone:9"));
 }
 
 #[trace("FR-034-AC-22")]
 #[test]
-fn unresolved_expired_orders_are_one_defect_per_target_listing_the_order_ids() {
+fn unresolved_expired_orders_are_one_notice_per_target_listing_the_order_ids() {
     let read = live::receipt_read_from(
         &listed(vec![
             state("o1", "s:gone:9", false),
@@ -1397,7 +1399,7 @@ fn unresolved_expired_orders_are_one_defect_per_target_listing_the_order_ids() {
     world.read_extra = read;
     let report = world.run();
     let defects: Vec<_> = report
-        .defects
+        .notices
         .iter()
         .filter(|d| d.source == "relay.receipts")
         .collect();
@@ -1484,7 +1486,7 @@ fn watcher_publisher_failure_is_one_cause_instead_of_dependent_metric_defects() 
 
 #[trace("FR-034-AC-22")]
 #[test]
-fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_defect_and_keeps_the_rows() {
+fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_notice_and_keeps_the_rows() {
     let mut list = listed(vec![
         state("o1", "h:w:1", true),
         state("o2", "H:W:9", false),
@@ -1509,7 +1511,7 @@ fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_defect_and_keeps_the
             .stale_order
     );
     let reasons: Vec<_> = report
-        .defects
+        .notices
         .iter()
         .filter(|d| d.source == "relay.receipts")
         .map(|d| d.reason.as_str())
@@ -1522,6 +1524,12 @@ fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_defect_and_keeps_the
             .any(|r| r.contains("not indexed expired orders yet"))
     );
     assert!(!report.complete);
+    assert!(
+        report
+            .rows
+            .iter()
+            .any(|row| row.class == ClassKind::Unknown)
+    );
     // A complete list with a started index raises nothing.
     let clean = live::receipt_read_from(&listed(vec![]), &[]);
     let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
@@ -1529,7 +1537,7 @@ fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_defect_and_keeps_the
     assert!(
         world
             .run()
-            .defects
+            .notices
             .iter()
             .all(|d| d.source != "relay.receipts")
     );

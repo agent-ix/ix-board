@@ -334,6 +334,16 @@ fn apply_v10(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
     for statement in schema::V10 {
         tx.execute_batch(statement)?;
     }
+    tx.pragma_update(None, "user_version", 10)?;
+    apply_v11(tx)?;
+    Ok(())
+}
+
+#[implements("FR-038-AC-10", "FR-039-AC-15")]
+fn apply_v11(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
+    for statement in schema::V11 {
+        tx.execute_batch(statement)?;
+    }
     tx.pragma_update(None, "user_version", schema::VERSION)?;
     Ok(())
 }
@@ -768,7 +778,12 @@ impl Ledger {
                 apply_v10(&tx)?;
                 tx.commit()?;
             }
-            10 => {}
+            10 => {
+                let tx = connection.transaction()?;
+                apply_v11(&tx)?;
+                tx.commit()?;
+            }
+            11 => {}
             found => {
                 return Err(LedgerError::UnsupportedVersion {
                     path: path.to_owned(),
@@ -1130,9 +1145,10 @@ pub fn record_status_completing(
     record_status(config, report);
 }
 
-/// Completes the pending assignment rows ahead of a ledger commit. A failure is a defect of the
-/// run about to commit, never silent. `fleet status` and `fleet tick` share this step.
-#[implements("FR-039-AC-12")]
+/// Completes pending assignment rows ahead of a ledger commit. A source failure is a defect;
+/// bounded receipt-history limitations are retained as notices. `fleet status` and `fleet tick`
+/// share this step.
+#[implements("FR-039-AC-12", "FR-034-AC-17")]
 pub fn complete_assignments(
     config: &FleetConfig,
     settings: &crate::fleet::tick::TickSettings,
@@ -1156,7 +1172,26 @@ pub fn complete_assignments(
                     defect.kind = crate::fleet::DefectKind::PartialHistory;
                 }
             }
+            let mut moved = Vec::new();
+            report.defects.retain(|defect| {
+                if defect.kind == crate::fleet::DefectKind::PartialHistory {
+                    moved.push(defect.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            report.notices.extend(moved);
             report.defects.sort();
+            report.notices.sort();
+            report.complete = report.defects.is_empty()
+                && report.rows.iter().all(|row| {
+                    !matches!(
+                        row.class,
+                        crate::fleet::classify::ClassKind::Unknown
+                            | crate::fleet::classify::ClassKind::Unreachable
+                    )
+                });
         }
     }
 }

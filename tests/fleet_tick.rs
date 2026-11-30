@@ -79,6 +79,7 @@ fn report(now: i64, rows: Vec<LaneRow>, defects: Vec<Defect>) -> FleetReport {
             })
             .collect(),
         defects,
+        notices: Vec::new(),
         host_busy: BTreeMap::new(),
         relay_unavailable: false,
     }

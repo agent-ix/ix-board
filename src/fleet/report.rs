@@ -79,6 +79,102 @@ mod tests {
         );
     }
 
+    fn lane_row(class: ClassKind, reason: Option<&str>) -> LaneRow {
+        LaneRow {
+            activity: None,
+            lane: "host-a:team:lane".to_owned(),
+            session_id: None,
+            state_evidence: None,
+            host: "host-a".to_owned(),
+            class,
+            reason: reason.map(str::to_owned),
+            stale_order: false,
+            contradictions: Vec::new(),
+            state_age_secs: Some(10),
+            last_event_ms: Some(990),
+            evidence: Vec::new(),
+            compile_seconds: None,
+            focus: None,
+            thresholds_defaulted: false,
+            schema_version: SCHEMA_VERSION,
+        }
+    }
+
+    fn defect(kind: DefectKind, source: &str, lane: Option<&str>, reason: &str) -> Defect {
+        Defect {
+            kind,
+            source: source.to_owned(),
+            host: Some("host-a".to_owned()),
+            lane: lane.map(str::to_owned),
+            reason: reason.to_owned(),
+            observed_ms: 1_000,
+            first_seen_ms: None,
+        }
+    }
+
+    #[trace("FR-034-AC-17")]
+    #[test]
+    fn informational_history_is_a_notice_and_does_not_fail_a_determined_report() {
+        let report = finish(
+            1_000,
+            vec![lane_row(ClassKind::Idle, Some("turn_closed_no_owned_work"))],
+            vec![defect(
+                DefectKind::PartialHistory,
+                "relay.receipts",
+                None,
+                "history expired before the retention boundary",
+            )],
+        );
+
+        assert!(report.complete);
+        assert_eq!(report.coverage(), Coverage::Complete);
+        assert!(report.defects.is_empty());
+        assert_eq!(report.notices.len(), 1);
+        assert_eq!(report.notices[0].kind, DefectKind::PartialHistory);
+    }
+
+    #[trace("FR-034-AC-17")]
+    #[test]
+    fn unreadable_primary_source_keeps_the_run_incomplete() {
+        let report = finish(
+            1_000,
+            vec![lane_row(ClassKind::Unknown, Some("turn"))],
+            vec![defect(
+                DefectKind::UnreadableSource,
+                "rollout",
+                Some("host-a:team:lane"),
+                "source timed out",
+            )],
+        );
+
+        assert!(!report.complete);
+        assert_eq!(report.coverage(), Coverage::Partial);
+        assert!(
+            report
+                .defects
+                .iter()
+                .any(|item| item.kind == DefectKind::UnreadableSource)
+        );
+    }
+
+    #[trace("FR-034-AC-17")]
+    #[test]
+    fn contradiction_is_a_lane_defect_and_keeps_the_run_incomplete() {
+        let mut row = lane_row(ClassKind::Unknown, Some("contradiction"));
+        row.contradictions.push(Evidence {
+            item: "turn says closed but pane shows current execution".to_owned(),
+            ts_ms: Some(990),
+            source: "pane".to_owned(),
+        });
+        let report = finish(1_000, vec![row], Vec::new());
+
+        assert!(!report.complete);
+        assert_eq!(report.coverage(), Coverage::Partial);
+        assert_eq!(report.defects.len(), 1);
+        assert_eq!(report.defects[0].kind, DefectKind::Contradiction);
+        assert_eq!(report.defects[0].lane.as_deref(), Some("host-a:team:lane"));
+    }
+
     #[trace("FR-039-AC-14")]
     #[test]
     fn parse_event_copies_only_the_authoritative_session_field_as_transcript_id() {
@@ -327,6 +423,12 @@ pub enum DefectKind {
     StaleHostRegistry,
     /// The fleet ledger could not be opened or written; the rest of the report stands.
     LedgerUnwritable,
+    /// A lane's primary evidence cannot establish a class.
+    UnknownLane,
+    /// Conflicting evidence prevents a trusted lane class.
+    Contradiction,
+    /// A lane is known to have only closed-pane history.
+    ClosedPaneHistory,
 }
 
 /// A source-defect row.
@@ -419,7 +521,7 @@ pub enum Coverage {
 pub struct FleetReport {
     /// Evidence schema version.
     pub schema_version: u32,
-    /// `false` when any defect exists.
+    /// `true` when every lane has a determined class and no required source failed.
     pub complete: bool,
     /// Relay server time of the run, Unix milliseconds.
     pub run_ms: i64,
@@ -429,6 +531,8 @@ pub struct FleetReport {
     pub hosts: Vec<HostSummary>,
     /// Source defects.
     pub defects: Vec<Defect>,
+    /// Classified permanent or informational conditions that do not make lane state untrustworthy.
+    pub notices: Vec<Defect>,
     /// Usable per-host busy ratios retained from the same bounded read as the status report.
     #[serde(skip)]
     pub host_busy: BTreeMap<String, f64>,
@@ -439,6 +543,28 @@ pub struct FleetReport {
 }
 
 impl FleetReport {
+    /// Records an informational condition without changing coverage or the exit status.
+    #[implements("FR-034-AC-17")]
+    pub fn add_notice(
+        &mut self,
+        kind: DefectKind,
+        source: &str,
+        host: Option<String>,
+        lane: Option<String>,
+        reason: String,
+    ) {
+        self.notices.push(Defect {
+            kind,
+            source: source.to_owned(),
+            host,
+            lane,
+            reason,
+            observed_ms: self.run_ms,
+            first_seen_ms: None,
+        });
+        self.notices.sort();
+    }
+
     /// Records a source defect without misclassifying it as a ledger write failure.
     pub fn add_unreadable_source(&mut self, source: &str, reason: String) {
         self.defects.push(Defect {
@@ -470,8 +596,15 @@ impl FleetReport {
     }
 
     /// The coverage that sets the exit status.
+    #[implements("FR-034-AC-17")]
     pub fn coverage(&self) -> Coverage {
-        if self.defects.is_empty() {
+        if self.complete
+            && self.defects.is_empty()
+            && self
+                .rows
+                .iter()
+                .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable))
+        {
             Coverage::Complete
         } else if self.rows.is_empty() {
             Coverage::Failed
@@ -970,7 +1103,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     if read.index_not_started {
         ctx.defect(
-            DefectKind::UnreadableSource,
+            DefectKind::PartialHistory,
             "relay.receipts",
             None,
             None,
@@ -980,7 +1113,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     if read.truncated {
         ctx.defect(
-            DefectKind::UnreadableSource,
+            DefectKind::PartialHistory,
             "relay.receipts",
             None,
             None,
@@ -990,7 +1123,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     }
     if read.skipped > 0 {
         ctx.defect(
-            DefectKind::UnreadableSource,
+            DefectKind::PartialHistory,
             "relay.receipts",
             None,
             None,
@@ -1216,16 +1349,85 @@ fn summarize(rows: &[LaneRow]) -> Vec<HostSummary> {
     by_host.into_values().collect()
 }
 
+#[implements("FR-034-AC-17")]
 fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> FleetReport {
     rows.sort_by(|a, b| a.lane.cmp(&b.lane));
+    let mut notices = Vec::new();
+    defects.retain(|defect| {
+        let informational = matches!(
+            defect.kind,
+            DefectKind::StaleRegistration
+                | DefectKind::DestinationGone
+                | DefectKind::PartialHistory
+        );
+        if informational {
+            notices.push(defect.clone());
+        }
+        !informational
+    });
+    for row in &rows {
+        if row.class == ClassKind::Unknown {
+            defects.push(Defect {
+                kind: if row.reason.as_deref() == Some("contradiction")
+                    || !row.contradictions.is_empty()
+                {
+                    DefectKind::Contradiction
+                } else {
+                    DefectKind::UnknownLane
+                },
+                source: "lane_state".to_owned(),
+                host: Some(row.host.clone()),
+                lane: Some(row.lane.clone()),
+                reason: format!(
+                    "rule={} age_secs={}",
+                    row.reason.as_deref().unwrap_or("unknown"),
+                    row.state_age_secs
+                        .map_or_else(|| "unknown".to_owned(), |age| age.to_string())
+                ),
+                observed_ms: run_ms,
+                first_seen_ms: None,
+            });
+        } else if row.class == ClassKind::Unreachable {
+            defects.push(Defect {
+                kind: DefectKind::UnreadableSource,
+                source: "host_probe".to_owned(),
+                host: Some(row.host.clone()),
+                lane: Some(row.lane.clone()),
+                reason: format!(
+                    "rule={} age_secs={}",
+                    row.reason.as_deref().unwrap_or("host_unreachable"),
+                    row.state_age_secs
+                        .map_or_else(|| "unknown".to_owned(), |age| age.to_string())
+                ),
+                observed_ms: run_ms,
+                first_seen_ms: None,
+            });
+        } else if row.class == ClassKind::Dead {
+            notices.push(Defect {
+                kind: DefectKind::ClosedPaneHistory,
+                source: "turn_state".to_owned(),
+                host: Some(row.host.clone()),
+                lane: Some(row.lane.clone()),
+                reason: "closed-pane history is classified as DEAD".to_owned(),
+                observed_ms: run_ms,
+                first_seen_ms: None,
+            });
+        }
+    }
     defects.sort();
+    notices.sort();
+    let complete = defects.is_empty()
+        && rows
+            .iter()
+            .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable));
     FleetReport {
         schema_version: SCHEMA_VERSION,
-        complete: defects.is_empty(),
+        complete,
         run_ms,
         hosts: summarize(&rows),
         rows,
         defects,
+        notices,
         host_busy: BTreeMap::new(),
         relay_unavailable: false,
     }

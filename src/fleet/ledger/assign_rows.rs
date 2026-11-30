@@ -1658,18 +1658,24 @@ mod tests {
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
         super::super::complete_assignments(&config, &settings, &mut report, &mut bus);
-        assert!(!report.complete);
-        assert_eq!(report.defects.len(), 1);
+        assert!(
+            report.complete,
+            "defects={:?} notices={:?}",
+            report.defects, report.notices
+        );
+        assert!(report.defects.is_empty());
+        assert_eq!(report.notices.len(), 1);
         assert_eq!(
-            report.defects[0].kind,
+            report.notices[0].kind,
             crate::fleet::DefectKind::PartialHistory
         );
-        assert_eq!(report.defects[0].source, "relay:order_history");
-        assert!(report.defects[0].reason.contains("pending_observations=2"));
+        assert_eq!(report.notices[0].source, "relay:order_history");
+        assert!(report.notices[0].reason.contains("pending_observations=2"));
         let connection = rusqlite::Connection::open(path).unwrap();
         let count: i64 = connection
             .query_row("SELECT COUNT(*) FROM order_focus_at_deadline", [], |row| {

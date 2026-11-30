@@ -281,6 +281,7 @@ mod tests {
                     .count(),
             }],
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         }

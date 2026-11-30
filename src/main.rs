@@ -950,18 +950,15 @@ fn encode_output_json(output: &Output) -> Result<String, String> {
     }
 }
 
-#[implements("FR-049-AC-1")]
+#[implements("FR-049-AC-1", "FR-034-AC-17")]
 fn output_outcome(output: &Output) -> Outcome {
     match output {
         Output::Cached { result, .. } => output_outcome(result),
         Output::Issues(batch) if batch.issues.is_empty() && !batch.missing.is_empty() => {
             Outcome::Invalid
         }
-        Output::Fleet(report) => match report.coverage() {
-            ix_board::fleet::Coverage::Complete => Outcome::Ok,
-            ix_board::fleet::Coverage::Partial => Outcome::Partial,
-            ix_board::fleet::Coverage::Failed => Outcome::Internal,
-        },
+        Output::Fleet(report) if report.complete => Outcome::Ok,
+        Output::Fleet(_) => Outcome::Partial,
         Output::FleetAssign(report) if report.confirmed() => Outcome::Ok,
         Output::FleetAssign(report) if report.operational_failure() => Outcome::Internal,
         Output::FleetAssign(_) => Outcome::Partial,
@@ -5541,10 +5538,64 @@ mod tests {
         render_reconcile, render_roadmap,
     };
     use clap::Parser;
+    use ix_board::fleet::{Defect, DefectKind, FleetReport};
     use ix_board::program_review::ScopeCheckReport;
     use ix_board::{FocusStatus, IssueBatch, IssueId, IssueReference};
     use ix_cli_kit::exit::Outcome;
     use ix_trace_rs::trace;
+
+    #[trace("FR-034-AC-17")]
+    #[test]
+    fn fleet_exit_status_fails_only_for_untrustworthy_lane_evidence() {
+        let base = FleetReport {
+            schema_version: 3,
+            complete: true,
+            run_ms: 1_000,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            notices: vec![Defect {
+                kind: DefectKind::DestinationGone,
+                source: "relay.receipts".into(),
+                host: None,
+                lane: Some("host-a:team:gone".into()),
+                reason: "destination absent from verified registry".into(),
+                observed_ms: 1_000,
+                first_seen_ms: None,
+            }],
+            host_busy: Default::default(),
+            relay_unavailable: false,
+        };
+        assert_eq!(output_outcome(&Output::Fleet(base.clone())).code(), 0);
+
+        let mut unreadable = base.clone();
+        unreadable.complete = false;
+        unreadable.notices.clear();
+        unreadable.defects.push(Defect {
+            kind: DefectKind::UnreadableSource,
+            source: "rollout".into(),
+            host: Some("host-a".into()),
+            lane: Some("host-a:team:lane".into()),
+            reason: "source timed out".into(),
+            observed_ms: 1_000,
+            first_seen_ms: None,
+        });
+        assert_eq!(output_outcome(&Output::Fleet(unreadable)).code(), 1);
+
+        let mut contradiction = base;
+        contradiction.complete = false;
+        contradiction.notices.clear();
+        contradiction.defects.push(Defect {
+            kind: DefectKind::Contradiction,
+            source: "pane".into(),
+            host: Some("host-a".into()),
+            lane: Some("host-a:team:lane".into()),
+            reason: "rule=contradiction age_secs=unknown".into(),
+            observed_ms: 1_000,
+            first_seen_ms: None,
+        });
+        assert_eq!(output_outcome(&Output::Fleet(contradiction)).code(), 1);
+    }
 
     #[test]
     #[trace("FR-050-AC-1")]

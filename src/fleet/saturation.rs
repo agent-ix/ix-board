@@ -2232,6 +2232,7 @@ mod tests {
             }],
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };

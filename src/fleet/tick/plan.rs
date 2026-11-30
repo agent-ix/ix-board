@@ -116,6 +116,7 @@ fn severity_of(kind: ActionKind) -> Severity {
         | ActionKind::EscalateDrain => Severity::High,
         ActionKind::FixSource
         | ActionKind::ActOnUndetermined
+        | ActionKind::InvestigateLane
         | ActionKind::ResendOrder
         | ActionKind::RouteDeadLane
         | ActionKind::RouteIdleLane
@@ -241,66 +242,97 @@ impl Ctx<'_> {
     #[implements("FR-038-AC-10", "FR-038-AC-25")]
     fn undetermined(&mut self) {
         let report = self.input.report;
-        let unreachable: BTreeSet<String> = report
+        let mut lanes: BTreeMap<String, (Option<&LaneRow>, Vec<String>)> = BTreeMap::new();
+        for row in report
             .rows
             .iter()
-            .filter(|r| r.class == ClassKind::Unreachable)
-            .map(|r| r.host.to_lowercase())
-            .chain(
-                report
-                    .defects
-                    .iter()
-                    .filter(|d| d.kind == DefectKind::StaleHostRegistry)
-                    .filter_map(|d| d.host.as_ref().map(|h| h.to_lowercase())),
-            )
-            .collect();
-        let mut by_lane: BTreeMap<String, (Option<&LaneRow>, Vec<String>)> = BTreeMap::new();
-        for defect in &report.defects {
-            let lane_scoped = matches!(
+            .filter(|row| row.class == ClassKind::Unknown)
+        {
+            let mut evidence = row
+                .contradictions
+                .iter()
+                .map(|item| {
+                    format!(
+                        "source={} rule=contradiction evidence={}",
+                        item.source, item.item
+                    )
+                })
+                .collect::<Vec<_>>();
+            for (index, defect) in report.defects.iter().enumerate().filter(|(_, defect)| {
+                defect
+                    .lane
+                    .as_deref()
+                    .is_some_and(|lane| lane.eq_ignore_ascii_case(&row.lane))
+            }) {
+                let first_seen = self
+                    .input
+                    .first_seen
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or(defect.first_seen_ms)
+                    .unwrap_or(defect.observed_ms);
+                evidence.push(format!(
+                    "source={} rule={:?} age_ms={} evidence={}",
+                    defect.source,
+                    defect.kind,
+                    report.run_ms.saturating_sub(first_seen),
+                    defect.reason
+                ));
+            }
+            lanes.insert(row.lane.clone(), (Some(row), evidence));
+        }
+        for (index, defect) in report.defects.iter().enumerate() {
+            if !matches!(
                 defect.kind,
                 DefectKind::NoEvents
                     | DefectKind::MissingLane
                     | DefectKind::StaleSource
                     | DefectKind::UnreadableSource
-            );
-            let Some(lane) = defect.lane.as_ref().filter(|_| lane_scoped) else {
+            ) {
+                continue;
+            }
+            let Some(lane) = defect.lane.as_ref() else {
                 continue;
             };
             let row = report
                 .rows
                 .iter()
-                .find(|r| r.lane.eq_ignore_ascii_case(lane));
-            let host = row
-                .map(|r| r.host.clone())
-                .or_else(|| defect.host.clone())
-                .map(|h| h.to_lowercase());
-            if host.is_some_and(|h| unreachable.contains(&h)) {
+                .find(|row| row.lane.eq_ignore_ascii_case(lane));
+            if row.is_some_and(|row| row.class == ClassKind::Unreachable) {
                 continue;
             }
-            if row.is_some_and(|r| {
-                matches!(
-                    r.class,
-                    ClassKind::Unreachable | ClassKind::Working | ClassKind::Waiting
-                )
-            }) {
-                continue;
+            let entry = lanes.entry(lane.clone()).or_default();
+            if entry.0.is_none() {
+                entry.0 = row;
             }
-            let entry = by_lane.entry(lane.clone()).or_default();
-            entry.0 = row;
-            entry.1.push(format!("{:?}", defect.kind));
-        }
-        for (lane, (row, mut defects)) in by_lane {
-            defects.sort();
-            defects.dedup();
-            let ticket = self
+            let first_seen = self
                 .input
-                .facts
-                .assignments
-                .as_ref()
-                .and_then(|a| a.get(&lane.to_lowercase()))
-                .and_then(|t| t.first().cloned());
-            // A relay message to a blocked pane is pane input (MIND-R19): the lead gets the action.
-            let blocked = row.is_some_and(|r| r.class == ClassKind::Blocked);
+                .first_seen
+                .get(index)
+                .copied()
+                .flatten()
+                .or(defect.first_seen_ms)
+                .unwrap_or(defect.observed_ms);
+            entry.1.push(format!(
+                "source={} rule={:?} age_ms={} evidence={}",
+                defect.source,
+                defect.kind,
+                report.run_ms.saturating_sub(first_seen),
+                defect.reason
+            ));
+        }
+        for (lane, (row, mut evidence)) in lanes {
+            evidence.sort();
+            evidence.dedup();
+            if evidence.is_empty() {
+                evidence.push(format!(
+                    "rule={} evidence=primary lane evidence unavailable",
+                    row.and_then(|row| row.reason.as_deref())
+                        .unwrap_or("unknown")
+                ));
+            }
+            let blocked = row.is_some_and(|row| row.class == ClassKind::Blocked);
             let (target, reason) = if blocked {
                 let (target, unresolved) = self.lead_target(&lane);
                 let reason = if unresolved.is_empty() {
@@ -315,22 +347,22 @@ impl Ctx<'_> {
                         role: "lane",
                         addr: Some(lane.clone()),
                     },
-                    "lane_evidence_defective".to_owned(),
+                    "unknown_lane_state".to_owned(),
                 )
             };
             self.push(Cond {
-                kind: ActionKind::ActOnUndetermined,
+                kind: ActionKind::InvestigateLane,
                 subject: lane.clone(),
-                lane: Some(lane.clone()),
+                lane: Some(lane),
                 target,
                 reason,
-                severity: severity_of(ActionKind::ActOnUndetermined),
-                evidence: defects.clone(),
+                severity: severity_of(ActionKind::InvestigateLane),
+                evidence: evidence.clone(),
                 detail: json!({
-                    "defects": defects,
-                    "treat_as": "idle",
-                    "class": row.map(|r| r.class),
-                    "remaining_ticket": ticket,
+                    "class": row.map(|row| row.class),
+                    "reason": row.and_then(|row| row.reason.as_deref()),
+                    "evidence": evidence,
+                    "next_step": "check_pane_first",
                 }),
             });
         }
@@ -340,16 +372,27 @@ impl Ctx<'_> {
     fn fix_source(&mut self) {
         let input = self.input;
         for (defect, seen) in input.report.defects.iter().zip(input.first_seen) {
+            let lane_scoped = defect.lane.is_some()
+                && matches!(
+                    defect.kind,
+                    DefectKind::NoEvents
+                        | DefectKind::MissingLane
+                        | DefectKind::StaleSource
+                        | DefectKind::UnreadableSource
+                );
             if matches!(
                 defect.kind,
                 DefectKind::StaleRegistration
                     | DefectKind::UnreadOrder
                     | DefectKind::DestinationGone
                     | DefectKind::PartialHistory
+                    | DefectKind::UnknownLane
+                    | DefectKind::Contradiction
                     | DefectKind::NoEvents
                     | DefectKind::MissingLane
                     | DefectKind::MissingHost
-            ) {
+            ) || lane_scoped
+            {
                 continue;
             }
             let Some(seen) = seen else { continue };
@@ -565,7 +608,7 @@ fn millis(d: std::time::Duration) -> i64 {
 }
 
 /// Plans one tick.
-#[implements("FR-038-AC-24")]
+#[implements("FR-038-AC-24", "FR-038-AC-10")]
 #[implements("FR-041-AC-24")]
 pub fn plan(input: &PlanInput<'_>) -> Plan {
     let mut ctx = Ctx {
@@ -585,6 +628,21 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
         }
         match row.class {
             ClassKind::Idle => {
+                let investigation_pending = input.report.defects.iter().any(|defect| {
+                    defect.lane.as_deref().is_some_and(|lane| {
+                        lane.eq_ignore_ascii_case(&row.lane)
+                            && matches!(
+                                defect.kind,
+                                DefectKind::NoEvents
+                                    | DefectKind::MissingLane
+                                    | DefectKind::StaleSource
+                                    | DefectKind::UnreadableSource
+                            )
+                    })
+                });
+                if investigation_pending {
+                    continue;
+                }
                 let ticket = input
                     .facts
                     .assignments
@@ -809,9 +867,125 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::FleetReport;
+    use crate::fleet::classify::Evidence;
+    use crate::fleet::report::Defect;
     use crate::fleet::tick::{LanePrUnavailable, NeedReadyTickets};
+    use crate::fleet::{FleetReport, HostSummary};
     use ix_trace_rs::trace;
+
+    #[trace("FR-038-AC-10")]
+    #[test]
+    fn unknown_and_lane_defect_rows_get_pane_first_investigation_without_idle_actions() {
+        let unknown_lane = "host-a:team:unknown";
+        let idle_with_defect = "host-a:team:quiet";
+        let row = |lane: &str, class: ClassKind, reason: &str| LaneRow {
+            activity: None,
+            lane: lane.to_owned(),
+            session_id: None,
+            state_evidence: None,
+            host: "host-a".to_owned(),
+            class,
+            reason: Some(reason.to_owned()),
+            stale_order: false,
+            contradictions: if class == ClassKind::Unknown {
+                vec![Evidence {
+                    item: "turn says closed; pane shows execution".to_owned(),
+                    ts_ms: Some(900),
+                    source: "pane".to_owned(),
+                }]
+            } else {
+                Vec::new()
+            },
+            state_age_secs: Some(10),
+            last_event_ms: Some(900),
+            evidence: Vec::new(),
+            compile_seconds: None,
+            focus: None,
+            thresholds_defaulted: false,
+            schema_version: 3,
+        };
+        let report = FleetReport {
+            schema_version: 3,
+            complete: false,
+            run_ms: 1_000,
+            rows: vec![
+                row(unknown_lane, ClassKind::Unknown, "contradiction"),
+                row(
+                    idle_with_defect,
+                    ClassKind::Idle,
+                    "turn_closed_no_owned_work",
+                ),
+            ],
+            hosts: vec![HostSummary {
+                host: "host-a".to_owned(),
+                lanes: 2,
+                working: 0,
+                not_working: 2,
+            }],
+            defects: vec![Defect {
+                kind: DefectKind::NoEvents,
+                source: "relay.activity".to_owned(),
+                host: Some("host-a".to_owned()),
+                lane: Some(idle_with_defect.to_owned()),
+                reason: "hook silence exceeded threshold".to_owned(),
+                observed_ms: 900,
+                first_seen_ms: None,
+            }],
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        let mut assignments = BTreeMap::new();
+        assignments.insert(unknown_lane.to_lowercase(), vec!["SWM-1".to_owned()]);
+        assignments.insert(idle_with_defect.to_lowercase(), vec!["SWM-2".to_owned()]);
+        let settings = TickSettings::default();
+        let facts = TickFacts {
+            assignments: Some(assignments),
+            ..TickFacts::default()
+        };
+        let capacity = Capacity::default();
+        let orders = StandingOrders::Missing;
+        let output = plan(&PlanInput {
+            report: &report,
+            first_seen: &[],
+            settings: &settings,
+            interval_ms: 60_000,
+            facts: &facts,
+            capacity: &capacity,
+            orders: &orders,
+            open: &[],
+        });
+
+        let investigations = output
+            .actions
+            .iter()
+            .filter(|planned| planned.action.kind == ActionKind::InvestigateLane)
+            .collect::<Vec<_>>();
+        assert_eq!(investigations.len(), 2);
+        assert!(investigations.iter().any(|planned| {
+            planned.action.subject == unknown_lane
+                && planned
+                    .action
+                    .evidence
+                    .iter()
+                    .any(|evidence| evidence.contains("contradiction"))
+                && planned.action.detail["next_step"] == "check_pane_first"
+        }));
+        assert!(investigations.iter().any(|planned| {
+            planned.action.subject == idle_with_defect
+                && planned
+                    .action
+                    .evidence
+                    .iter()
+                    .any(|evidence| evidence.contains("NoEvents"))
+        }));
+        assert!(output.actions.iter().all(|planned| {
+            !matches!(
+                planned.action.kind,
+                ActionKind::PushNextTicket | ActionKind::RouteIdleLane
+            )
+        }));
+    }
 
     #[test]
     #[trace("FR-041-AC-24")]
@@ -823,6 +997,7 @@ mod tests {
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -920,6 +1095,7 @@ mod tests {
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -972,6 +1148,7 @@ mod tests {
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -1013,6 +1190,7 @@ mod tests {
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
