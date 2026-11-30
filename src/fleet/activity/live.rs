@@ -953,7 +953,6 @@ fn pane_text(text: &str) -> Result<String, String> {
         PaneOutput::Error(error) => Err(format!("herdr_read_error code={}", error.code)),
     }
 }
-}
 
 /// Attach observations to all lanes, retaining stale registry and interim warnings.
 #[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-29")]
