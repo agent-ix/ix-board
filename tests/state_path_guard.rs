@@ -65,6 +65,27 @@ fn run_case(relative: &str, allowed: bool, tracked: bool, project: bool, xdg: Op
 
 #[trace("FR-039-AC-5", "FR-025-AC-3")]
 #[test]
+fn empty_git_directory_does_not_make_home_state_a_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().canonicalize().unwrap();
+    std::fs::create_dir(home.join(".git")).unwrap();
+    let root = home.join(".local/state");
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "guard_child", "--test-threads=4", "--nocapture"])
+        .env("HOME", &home)
+        .env("SWM434_ROOT", &root)
+        .env("SWM434_ALLOWED", "yes")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(root.join("ix-board/fleet-ledger.sqlite3").is_file());
+    assert!(root.join("team-retro/SWM/snapshots.jsonl").is_file());
+}
+
+#[trace("FR-039-AC-5", "FR-025-AC-3")]
+#[test]
 fn home_rooted_repo_allows_default_state_and_data() {
     run_case(".local/state", true, false, false, None);
     run_case(".local/share", true, false, false, None);

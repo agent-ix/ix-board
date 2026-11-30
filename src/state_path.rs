@@ -17,12 +17,21 @@ const LINK_LIMIT: usize = 40;
 pub(crate) fn forbidden_git(resolved: &Path) -> std::io::Result<Option<PathBuf>> {
     for directory in resolved.ancestors().skip(1) {
         let git = directory.join(".git");
-        if std::fs::symlink_metadata(&git).is_ok() {
-            if home_state_path(directory, resolved)? && untracked(directory, resolved) {
-                return Ok(None);
+        match std::fs::symlink_metadata(&git) {
+            Ok(metadata) => {
+                // Sandboxes can leave an empty `.git` directory in HOME. It is not
+                // repository metadata and must not make user state look like source.
+                if metadata.is_dir() && std::fs::read_dir(&git)?.next().transpose()?.is_none() {
+                    continue;
+                }
             }
-            return Ok(Some(git));
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
         }
+        if home_state_path(directory, resolved)? && untracked(directory, resolved) {
+            return Ok(None);
+        }
+        return Ok(Some(git));
     }
     Ok(None)
 }
