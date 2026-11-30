@@ -4,8 +4,8 @@
 //! Claude Code transcript JSONL (`~/.claude/projects/**/<session>.jsonl`).
 //!
 //! `user`, `assistant` and `system` records drive the turn facts; other record types are
-//! counted. A user prompt opens a turn; a `system` `turn_duration` record or an interruption
-//! closes it.
+//! counted. Typed user prompts open immediately. Meta and relay records become pending openers
+//! until an assistant record confirms them. Local command records never open turns.
 
 use std::collections::BTreeMap;
 
@@ -41,26 +41,78 @@ pub struct TranscriptFacts {
     pub other_record_types: BTreeMap<String, usize>,
 }
 
-/// A user record that opens a turn: a prompt, not a meta, tool-result or notification record.
-fn is_prompt(record: &Value) -> bool {
-    if record["isMeta"] == true || record["isCompactSummary"] == true {
-        return false;
-    }
-    match &record["message"]["content"] {
-        Value::String(text) => {
-            !text.starts_with("[Request interrupted by user")
-                && !text.contains("<task-notification")
-                && !text.contains("<agent-message")
-        }
-        Value::Array(blocks) => {
-            blocks.iter().any(|block| block["type"] == "text")
-                && !blocks.iter().any(|block| block["type"] == "tool_result")
-        }
-        _ => false,
-    }
+/// Whether this user record contains only tool results and therefore cannot open a turn.
+#[implements("FR-053-AC-6")]
+fn is_tool_result_only(record: &Value) -> bool {
+    record["message"]["content"]
+        .as_array()
+        .is_some_and(|blocks| {
+            !blocks.is_empty() && blocks.iter().all(|b| b["type"] == "tool_result")
+        })
 }
 
-fn is_interrupt(record: &Value) -> bool {
+fn message_text_mentions(record: &Value, marker: &str) -> bool {
+    let content = &record["message"]["content"];
+    content.as_str().is_some_and(|text| text.contains(marker))
+        || content.as_array().is_some_and(|blocks| {
+            blocks.iter().any(|block| {
+                block["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(marker))
+            })
+        })
+}
+
+/// Whether this user record contains a local slash-command lifecycle marker.
+#[implements("FR-053-AC-6")]
+pub(crate) fn is_local_command(record: &Value) -> bool {
+    [
+        "<command-name>",
+        "<command-message>",
+        "<local-command-stdout>",
+        "<local-command-stderr>",
+        "<local-command-caveat>",
+    ]
+    .iter()
+    .any(|marker| message_text_mentions(record, marker))
+}
+
+/// Whether this user record is a typed prompt that opens immediately.
+#[implements("FR-053-AC-6")]
+pub(crate) fn is_typed_prompt(record: &Value) -> bool {
+    record["type"] == "user"
+        && record["isMeta"] != true
+        && record["isCompactSummary"] != true
+        && !is_interrupt(record)
+        && !is_tool_result_only(record)
+        && !is_local_command(record)
+        && !is_pending_opener(record)
+}
+
+/// Whether this user record can tentatively open a turn pending an assistant response.
+#[implements("FR-053-AC-6")]
+pub(crate) fn is_pending_opener(record: &Value) -> bool {
+    if record["type"] != "user"
+        || record["isCompactSummary"] == true
+        || is_interrupt(record)
+        || is_tool_result_only(record)
+        || is_local_command(record)
+    {
+        return false;
+    }
+    record["isMeta"] == true
+        || [
+            "<task-notification",
+            "<agent-message",
+            "<cross-session-message",
+        ]
+        .iter()
+        .any(|marker| message_text_mentions(record, marker))
+}
+
+/// Whether this user record represents an interrupted turn.
+#[implements("FR-053-AC-6")]
+pub(crate) fn is_interrupt(record: &Value) -> bool {
     let content = &record["message"]["content"];
     let interrupted = |text: &str| text.starts_with("[Request interrupted by user");
     content.as_str().is_some_and(interrupted)
@@ -80,6 +132,8 @@ fn is_interrupt(record: &Value) -> bool {
 pub fn check(text: &str, window: Window) -> Result<TranscriptFacts, Violation> {
     let mut facts = TranscriptFacts::default();
     let mut seen_open = false;
+    let mut seen_close = false;
+    let mut pending_open: Option<u64> = None;
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -122,14 +176,22 @@ pub fn check(text: &str, window: Window) -> Result<TranscriptFacts, Violation> {
         match kind {
             "user" if is_interrupt(&record) => {
                 facts.open_turn = None;
+                pending_open = None;
                 facts.open_calls.clear();
                 facts.last_turn_closed_at = facts.last_turn_closed_at.max(at);
-            }
-            "user" if is_prompt(&record) => {
-                seen_open = true;
-                facts.open_turn = Some(at);
+                seen_close = true;
             }
             "user" => {
+                if facts.open_turn.is_none() && is_typed_prompt(&record) {
+                    seen_open = true;
+                    facts.open_turn = Some(at);
+                    pending_open = None;
+                } else if facts.open_turn.is_none()
+                    && pending_open.is_none()
+                    && is_pending_opener(&record)
+                {
+                    pending_open = at;
+                }
                 for block in blocks.into_iter().flatten() {
                     if let Some(id) = block["tool_use_id"].as_str() {
                         facts.open_calls.remove(id);
@@ -137,8 +199,9 @@ pub fn check(text: &str, window: Window) -> Result<TranscriptFacts, Violation> {
                 }
             }
             "assistant" => {
-                if facts.open_turn.is_none() && window == Window::Tail && !seen_open {
-                    facts.open_turn = Some(None);
+                if facts.open_turn.is_none() {
+                    seen_open = true;
+                    facts.open_turn = Some(pending_open.take().or(at));
                 }
                 for block in blocks.into_iter().flatten() {
                     if block["type"] == "tool_use"
@@ -155,15 +218,20 @@ pub fn check(text: &str, window: Window) -> Result<TranscriptFacts, Violation> {
                 }
             }
             "system" if record["subtype"] == "turn_duration" => {
-                if facts.open_turn.is_none() && (window == Window::Head || seen_open) {
+                if facts.open_turn.is_none()
+                    && pending_open.is_none()
+                    && (window == Window::Head || seen_open || seen_close)
+                {
                     return Err(Violation::new(
                         Rule::TranscriptTurnCloseWithoutOpen,
-                        &format!("line {index}: turn_duration with no open prompt"),
+                        &format!("line {index}: turn_duration with no turn-opening record"),
                     ));
                 }
                 facts.open_turn = None;
+                pending_open = None;
                 facts.open_calls.clear();
                 facts.last_turn_closed_at = facts.last_turn_closed_at.max(at);
+                seen_close = true;
             }
             _ => {}
         }

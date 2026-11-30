@@ -1,0 +1,3 @@
+{"type":"user","timestamp":"2026-11-30T15:10:00Z","sessionId":"fake-session","version":"2.1.332","message":{"content":[{"type":"text"}]}}
+{"type":"system","subtype":"turn_duration","timestamp":"2026-11-30T15:10:02Z","sessionId":"fake-session","version":"2.1.332"}
+{"type":"user","timestamp":"2026-11-30T15:10:08Z","sessionId":"fake-session","version":"2.1.332","isMeta":true,"message":{"content":[{"type":"text","text":"<system-reminder>"}]}}
