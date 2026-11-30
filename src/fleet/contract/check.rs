@@ -257,6 +257,16 @@ pub fn check_host(
     let codex_version = version_of(reader, target, "codex", timeout);
     let claude_version = version_of(reader, target, "claude", timeout);
 
+    match reader.read(target, &["herdr", "machine", "list", "--json"], timeout) {
+        Ok(text) => {
+            lists.samples += 1;
+            if let Err(violation) = herdr::machines(&text) {
+                lists.violation("machine list", violation);
+            }
+        }
+        Err(error) => lists.failure("machine list", error),
+    }
+
     match reader.read(target, &["ix-build", "status"], timeout) {
         Ok(text) => {
             builds.samples += 1;
