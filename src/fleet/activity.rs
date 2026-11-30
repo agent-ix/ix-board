@@ -221,6 +221,9 @@ pub struct Input {
     pub pane: Observation<Pane>,
     /// Owner-attributed ix-build snapshot.
     pub builds: Observation<Builds>,
+    /// Active build owners on this host that match none of its known lanes or configured aliases.
+    #[serde(default)]
+    pub unattributed_builds: Observation<Vec<crate::fleet::contract::ixbuild::BuildOwner>>,
     /// Git branch and GitHub evidence.
     pub branch: Observation<Branch>,
     /// Last native creation time of a Linear comment with this lane's report marker.

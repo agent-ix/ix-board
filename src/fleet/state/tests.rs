@@ -298,6 +298,59 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
 
 #[test]
 #[trace("FR-034-AC-37")]
+fn matching_unattributed_host_build_downgrades_idle_to_unknown() {
+    let mut activity = crate::fleet::activity::Input::default();
+    activity.host_probe = crate::fleet::activity::Observation::known(true);
+    activity.turn = crate::fleet::activity::Observation::known(
+        turn(Some(false), Some(1999), Some(Vec::new()))
+            .value()
+            .unwrap()
+            .clone(),
+    );
+    activity.builds = crate::fleet::activity::Observation::known(Builds::default());
+    activity.workers = crate::fleet::activity::Observation::known(Vec::new());
+    activity.herdr_working = crate::fleet::activity::Observation::known(false);
+    activity.pane =
+        crate::fleet::activity::Observation::known(crate::fleet::activity::Pane::default());
+    activity.unattributed_builds = crate::fleet::activity::Observation::known(vec![
+        crate::fleet::contract::ixbuild::BuildOwner::parse("builder@HOST:SWM-605").unwrap(),
+    ]);
+    activity.branch = crate::fleet::activity::Observation::known(crate::fleet::activity::Branch {
+        name: "feature/SWM-605".into(),
+        ..crate::fleet::activity::Branch::default()
+    });
+    let relay = LaneInput {
+        addr: "host:team:lane".into(),
+        stale: false,
+        events: Vec::new(),
+        registered_age: None,
+        has_pane: Some(true),
+        blocked_reason: None,
+        expired_order: None,
+    };
+
+    let facts = LaneEvidence::from_sources(&relay, &activity, 100);
+    let state = lane_state(&facts, &thresholds(), NOW);
+
+    assert_eq!(state.class, ClassKind::Unknown);
+    assert_eq!(state.reason.as_deref(), Some("contradiction"));
+    assert!(state.contradictions.iter().any(|evidence| {
+        evidence.source == "ixbuild.unattributed" && evidence.item.contains("builder@HOST:SWM-605")
+    }));
+}
+
+#[test]
+#[trace("FR-034-AC-36")]
+fn a_silent_open_turn_becomes_stuck_at_the_threshold() {
+    for (record_at, expected) in [(201, ClassKind::Working), (200, ClassKind::Stuck)] {
+        let mut input = evidence();
+        input.turn = turn(Some(true), Some(record_at), Some(Vec::new()));
+        assert_eq!(lane_state(&input, &thresholds(), NOW).class, expected);
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-37")]
 fn recent_hook_contradiction_is_deterministic_and_names_the_hook() {
     let mut input = evidence();
     input.hooks = Fact::known(

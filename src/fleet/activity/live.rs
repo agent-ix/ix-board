@@ -317,6 +317,56 @@ fn builds_for(
     Ok(out)
 }
 
+/// Retains active same-host owners that do not resolve to a discovered lane or configured alias.
+#[implements("FR-034-AC-37", "FR-034-AC-39")]
+fn unattributed_build_owners(
+    rows: &[AttributedRequest],
+    host: &str,
+    lanes: &BTreeSet<String>,
+    policy: &Policy,
+) -> Result<Vec<crate::fleet::contract::ixbuild::BuildOwner>, String> {
+    let mut owners = BTreeSet::new();
+    for row in rows {
+        let trace = &row.request.trace;
+        if trace.finished_at_ms.is_some()
+            || !matches!(
+                trace.lifecycle_state.as_str(),
+                "running" | "queued" | "admitted"
+            )
+        {
+            continue;
+        }
+        let owner = crate::fleet::contract::ixbuild::BuildOwner::parse(&row.owner)
+            .map_err(|error| error.to_string())?;
+        if !owner.host.eq_ignore_ascii_case(host) {
+            continue;
+        }
+        let assigned = lanes.iter().any(|lane| {
+            owner.matches_lane(lane)
+                || policy
+                    .owners
+                    .iter()
+                    .find(|(configured_lane, _)| configured_lane.eq_ignore_ascii_case(lane))
+                    .is_some_and(|(_, configured)| {
+                        configured.iter().any(|alias| {
+                            crate::fleet::contract::ixbuild::BuildOwner::parse(alias).is_ok_and(
+                                |candidate| {
+                                    crate::fleet::evidence::owner_matches_configured(
+                                        &owner,
+                                        std::slice::from_ref(&candidate),
+                                    )
+                                },
+                            )
+                        })
+                    })
+        });
+        if !assigned {
+            owners.insert(owner);
+        }
+    }
+    Ok(owners.into_iter().collect())
+}
+
 struct HostRead<'a> {
     reader: &'a dyn Reader,
     target: Option<&'a str>,
@@ -702,12 +752,31 @@ fn collect_with(
                                     builds_for(rows, diagnostics, &lane, policy, now)
                                 },
                             )),
+                            unattributed_builds: Observation::unknown(
+                                "host_lane_topology_unavailable",
+                            ),
                             ..Input::default()
                         };
                         inputs.insert(lane, input);
                     }
                 }
                 Ok((agents, tabs, workspaces)) => {
+                    let mut host_lanes = lanes.clone();
+                    for agent in &agents {
+                        if let (Some(tab), Some(workspace)) = (
+                            tabs.iter().find(|tab| {
+                                tab.tab_id == agent.tab_id && tab.workspace_id == agent.workspace_id
+                            }),
+                            workspaces
+                                .iter()
+                                .find(|workspace| workspace.workspace_id == agent.workspace_id),
+                        ) {
+                            host_lanes.insert(
+                                format!("{}:{}:{}", host, workspace.label, tab.label)
+                                    .to_lowercase(),
+                            );
+                        }
+                    }
                     let request = crate::agents::ProbeRequest {
                         worker_record_limit_bytes: policy.worker_record_limit_bytes,
                         sessions: agents
@@ -831,6 +900,10 @@ fn collect_with(
                             tails,
                         )
                     });
+                    let unattributed_builds =
+                        result(status.as_ref().map_err(Clone::clone).and_then(|(rows, _)| {
+                            unattributed_build_owners(rows, &host, &host_lanes, policy)
+                        }));
                     let mut lane_panes = BTreeMap::<String, BTreeSet<String>>::new();
                     let mut discovered = BTreeSet::new();
                     let mut branches = Vec::new();
@@ -854,6 +927,7 @@ fn collect_with(
                             .find(|row| row.lane.eq_ignore_ascii_case(&lane))
                             .and_then(|row| row.session_id.as_deref());
                         let mut input = Input {
+                        unattributed_builds: unattributed_builds.clone(),
                         host_probe: host_probe.clone(),
                         herdr_working: Observation::known(agent.agent_status.eq_ignore_ascii_case("working")),
                         turn: probe
@@ -953,6 +1027,7 @@ fn collect_with(
                     for lane in lanes.difference(&discovered) {
                         let input = Input {
                             host_probe: host_probe.clone(),
+                            unattributed_builds: unattributed_builds.clone(),
                             pane: Observation::unknown("no live pane for registered lane"),
                             builds: result(status.as_ref().map_err(Clone::clone).and_then(
                                 |(rows, diagnostics)| {
@@ -1351,6 +1426,36 @@ mod tests {
                 .unwrap()
                 .running,
             1
+        );
+    }
+
+    #[test]
+    #[trace("FR-034-AC-37", "FR-034-AC-39")]
+    fn active_builds_without_a_lane_owner_are_retained_by_host() {
+        let requests = json!({"requests": [
+            {"owner":"user@host-a:lane", "request_id":"lane", "lifecycle_state":"running", "running_at_ms":9000},
+            {"owner":"user@host-a:SWM-605", "request_id":"ticket", "lifecycle_state":"running", "running_at_ms":9000},
+            {"owner":"user@host-a:repository", "request_id":"repo", "lifecycle_state":"queued"},
+            {"owner":"runner@host-a:ticket-alias", "request_id":"alias", "lifecycle_state":"running", "running_at_ms":9000},
+            {"owner":"user@host-b:SWM-605", "request_id":"other-host", "lifecycle_state":"running", "running_at_ms":9000},
+            {"owner":"user@host-a:old-ticket", "request_id":"finished", "lifecycle_state":"succeeded", "finished_at_ms":9000}
+        ]});
+        let (rows, _) = build_rows(&requests.to_string()).unwrap();
+        let lanes = BTreeSet::from(["host-a:team:lane".to_owned()]);
+        let mut policy = Policy::default();
+        policy.owners.insert(
+            "host-a:team:lane".into(),
+            vec!["runner@host-a:ticket-alias".into()],
+        );
+
+        let owners = unattributed_build_owners(&rows, "HOST-A", &lanes, &policy).unwrap();
+
+        assert_eq!(
+            owners
+                .iter()
+                .map(|owner| owner.label.as_str())
+                .collect::<Vec<_>>(),
+            ["SWM-605", "repository"]
         );
     }
 }

@@ -140,7 +140,42 @@ impl LaneEvidence {
             },
             |pane| Fact::known(pane.working_secs.is_some(), observed_at),
         );
-        let matching_unattributed_builds = Fact::unavailable("unattributed_builds_unavailable");
+        let matching_unattributed_builds = activity.unattributed_builds.value.as_ref().map_or_else(
+            || {
+                Fact::unavailable(
+                    activity
+                        .unattributed_builds
+                        .unknown
+                        .as_deref()
+                        .unwrap_or("unattributed_builds_unavailable"),
+                )
+            },
+            |owners| {
+                let host = relay.addr.split(':').next().unwrap_or_default();
+                let tab = relay.addr.rsplit(':').next().unwrap_or_default();
+                let branch = activity
+                    .branch
+                    .value
+                    .as_ref()
+                    .map(|branch| branch.name.as_str());
+                let matching = owners
+                    .iter()
+                    .filter(|owner| {
+                        owner.host.eq_ignore_ascii_case(host)
+                            && (owner.final_segment().eq_ignore_ascii_case(tab)
+                                || owner.label.eq_ignore_ascii_case(tab)
+                                || branch.is_some_and(|branch| {
+                                    branch.split('/').any(|part| {
+                                        owner.label.eq_ignore_ascii_case(part)
+                                            || owner.final_segment().eq_ignore_ascii_case(part)
+                                    })
+                                }))
+                    })
+                    .map(|owner| format!("{}@{}:{}", owner.user, owner.host, owner.label))
+                    .collect();
+                Fact::known(matching, observed_at)
+            },
+        );
         let has_pane = relay.has_pane.map_or_else(
             || Fact::unavailable("pane_presence_unavailable"),
             |present| Fact::known(present, observed_at),
@@ -295,7 +330,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
             .is_some_and(|window| record_age <= window.as_secs())
     });
     let record_within_stuck_window =
-        record_age.is_some_and(|record_age| record_age <= t.stuck_after.as_secs());
+        record_age.is_some_and(|record_age| record_age < t.stuck_after.as_secs());
     let hook_fresh = hooks.is_some_and(|events| {
         events.iter().rev().any(|event| {
             matches!(
@@ -501,13 +536,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 "herdr.pane",
                 "status_timer",
             ),
-            (
-                e.matching_unattributed_builds
-                    .value()
-                    .is_some_and(|builds| !builds.is_empty()),
-                "ixbuild.unattributed",
-                "matching_build",
-            ),
         ] {
             if present {
                 contradictions.push(Evidence {
@@ -516,6 +544,13 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     source: source.into(),
                 });
             }
+        }
+        if let Some(builds) = e.matching_unattributed_builds.value() {
+            contradictions.extend(builds.iter().map(|owner| Evidence {
+                item: format!("matching_build={owner}"),
+                ts_ms: None,
+                source: "ixbuild.unattributed".into(),
+            }));
         }
         if let Some(event) = newest.filter(|event| {
             contradiction_window.is_some_and(|window| recent(event.server_ms, window))
