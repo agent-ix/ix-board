@@ -13,6 +13,7 @@ fn row(lane: &str, class: ClassKind) -> LaneRow {
     LaneRow {
         activity: None,
         lane: lane.to_owned(),
+        session_id: None,
         host: "mac".to_owned(),
         class,
         reason: None,

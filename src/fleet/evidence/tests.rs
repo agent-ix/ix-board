@@ -5,6 +5,7 @@ use ix_trace_rs::trace;
 
 use super::*;
 use crate::agents::{Availability, Lifecycle, SessionFiles};
+use crate::fleet::contract::UnknownReason;
 
 fn session(state: WorkerState, complete: bool) -> SessionFiles {
     SessionFiles {

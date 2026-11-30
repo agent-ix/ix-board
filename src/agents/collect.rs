@@ -1222,6 +1222,82 @@ fn is_work_command_name(command: &str) -> bool {
 mod tests {
     use super::*;
     #[test]
+    #[trace("FR-034-AC-33", "FR-034-AC-34")]
+    fn parent_lifecycle_tracks_turn_start_and_open_tool_call_timestamps() {
+        let codex = adapter_for("codex").unwrap();
+        let mut codex_lifecycle = Lifecycle::default();
+        codex.observe_record(
+            &serde_json::json!({
+                "type": "event_msg",
+                "timestamp": "1970-01-01T00:00:10Z",
+                "payload": { "type": "task_started", "turn_id": "turn-1" }
+            }),
+            &mut codex_lifecycle,
+        );
+        codex.observe_record(
+            &serde_json::json!({
+                "type": "response_item",
+                "timestamp": "1970-01-01T00:00:12Z",
+                "payload": {
+                    "type": "function_call",
+                    "call_id": "call-1",
+                    "name": "exec_command"
+                }
+            }),
+            &mut codex_lifecycle,
+        );
+        assert_eq!(codex_lifecycle.execution_started_at, Some(10));
+        assert_eq!(codex_lifecycle.calls["call-1"].at, Some(12));
+
+        codex.observe_record(
+            &serde_json::json!({
+                "type": "response_item",
+                "timestamp": "1970-01-01T00:00:14Z",
+                "payload": {
+                    "type": "function_call_output",
+                    "call_id": "call-1",
+                    "output": "done"
+                }
+            }),
+            &mut codex_lifecycle,
+        );
+        assert!(codex_lifecycle.calls.is_empty());
+
+        let claude = adapter_for("claude").unwrap();
+        let mut claude_lifecycle = Lifecycle::default();
+        claude.observe_record(
+            &serde_json::json!({
+                "type": "user",
+                "timestamp": "1970-01-01T00:00:20Z",
+                "sessionId": "session-1",
+                "message": { "content": "go" }
+            }),
+            &mut claude_lifecycle,
+        );
+        claude.observe_record(
+            &serde_json::json!({
+                "type": "assistant",
+                "timestamp": "1970-01-01T00:00:22Z",
+                "sessionId": "session-1",
+                "message": { "content": [{ "type": "tool_use", "id": "tool-1", "name": "Bash" }] }
+            }),
+            &mut claude_lifecycle,
+        );
+        assert_eq!(claude_lifecycle.execution_started_at, Some(20));
+        assert_eq!(claude_lifecycle.calls["tool-1"].at, Some(22));
+        claude.observe_record(
+            &serde_json::json!({
+                "type": "user",
+                "timestamp": "1970-01-01T00:00:24Z",
+                "sessionId": "session-1",
+                "message": { "content": [{ "type": "tool_result", "tool_use_id": "tool-1" }] }
+            }),
+            &mut claude_lifecycle,
+        );
+        assert!(claude_lifecycle.calls.is_empty());
+    }
+
+    #[test]
     #[trace("FR-018-AC-20", "FR-034-AC-25")]
     fn expired_collection_budget_returns_named_partial_sessions_instead_of_losing_the_response() {
         let home = tempfile::tempdir().unwrap();

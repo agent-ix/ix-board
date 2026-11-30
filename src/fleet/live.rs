@@ -208,6 +208,7 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
             Some(addr) => registrations.push(RegInfo {
                 addr: addr.to_string(),
                 queue: reg.name.as_str().to_owned(),
+                session_id: reg.session_id.as_ref().map(ToString::to_string),
                 last_seen_ms: reg.last_seen_ms,
                 has_pane: reg.herdr_pane.is_some(),
             }),

@@ -97,6 +97,7 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
                     .map(|addr| RegInfo {
                         addr: addr.to_owned(),
                         queue: addr.to_owned(),
+                        session_id: None,
                         last_seen_ms: 1_000,
                         has_pane: true,
                     })

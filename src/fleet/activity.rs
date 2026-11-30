@@ -213,6 +213,9 @@ pub struct Input {
     /// Structured descendants from the shared harness probe, including internal monitors.
     #[serde(default)]
     pub workers: Observation<Vec<crate::agents::WorkerObservation>>,
+    /// Parent session lifecycle facts; unknowns remain explicit for the state machine.
+    #[serde(default)]
+    pub turn: Observation<super::evidence::TurnFacts>,
     /// Pane tail evidence.
     pub pane: Observation<Pane>,
     /// Owner-attributed ix-build snapshot.

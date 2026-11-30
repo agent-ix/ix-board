@@ -28,6 +28,8 @@ pub struct RegInfo {
     pub addr: String,
     /// The relay queue identity of the session.
     pub queue: String,
+    /// Verified harness session id, when the relay registration includes one.
+    pub session_id: Option<String>,
     /// Relay-clock milliseconds the registration was last seen.
     pub last_seen_ms: i64,
     /// Whether a herdr pane hosts it.
@@ -365,6 +367,9 @@ pub struct LaneRow {
     pub activity: Option<super::activity::Activity>,
     /// Lane address.
     pub lane: String,
+    /// Relay registration session id for probe binding; excluded from the status wire format.
+    #[serde(skip)]
+    pub session_id: Option<String>,
     /// Host.
     pub host: String,
     /// Class.
@@ -1155,6 +1160,11 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
         rows.push(LaneRow {
             activity: None,
             lane: lane.address.clone(),
+            session_id: relay
+                .registrations
+                .iter()
+                .find(|registration| registration.addr.eq_ignore_ascii_case(&lane.address))
+                .and_then(|registration| registration.session_id.clone()),
             host,
             class: result.class.kind,
             reason: result.class.reason.or_else(|| {

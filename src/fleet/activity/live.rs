@@ -560,6 +560,7 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     "FR-034-AC-27",
     "FR-034-AC-28",
     "FR-034-AC-29",
+    "FR-034-AC-40",
     "FR-053-AC-1"
 )]
 fn collect_with(
@@ -843,8 +844,24 @@ fn collect_with(
                         };
                         let lane =
                             format!("{}:{}:{}", host, workspace.label, tab.label).to_lowercase();
+                        let relay_session_id = report
+                            .rows
+                            .iter()
+                            .find(|row| row.lane.eq_ignore_ascii_case(&lane))
+                            .and_then(|row| row.session_id.as_deref());
                         let mut input = Input {
                         host_probe: host_probe.clone(),
+                        turn: probe
+                            .as_ref()
+                            .map_err(Clone::clone)
+                            .map(|probe| {
+                                Observation::known(crate::fleet::evidence::TurnFacts::from_probe(
+                                    probe,
+                                    agent.session_id(),
+                                    relay_session_id,
+                                ))
+                            })
+                            .unwrap_or_else(Observation::unknown),
                         workers: probe
                             .as_ref()
                             .map_err(Clone::clone)
@@ -987,6 +1004,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
             unregistered.insert(lane.clone());
             report.rows.push(LaneRow {
                 lane: lane.clone(),
+                session_id: None,
                 host: lane.split(':').next().unwrap_or_default().to_owned(),
                 class: ClassKind::Unknown,
                 reason: Some("discovered by fresh host probe; registry missing".into()),
@@ -1794,6 +1812,7 @@ mod worker_regression {
             run_ms: 1_800_000_000_000,
             rows: vec![LaneRow {
                 lane: "host-a:team:lane".into(),
+                session_id: None,
                 host: "host-a".into(),
                 class: ClassKind::Working,
                 activity: None,

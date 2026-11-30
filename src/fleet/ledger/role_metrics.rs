@@ -252,6 +252,7 @@ mod tests {
                 .map(|(lane, class)| LaneRow {
                     activity: None,
                     lane: (*lane).to_owned(),
+                    session_id: None,
                     host: "mac".to_owned(),
                     class: *class,
                     reason: None,

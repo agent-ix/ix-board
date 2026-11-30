@@ -29,6 +29,7 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>, relay: Option<&str>) 
     LaneRow {
         activity: None,
         lane: lane.to_owned(),
+        session_id: None,
         host: lane.split(':').next().unwrap().to_owned(),
         class,
         reason: reason.map(str::to_owned),

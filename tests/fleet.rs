@@ -654,6 +654,7 @@ fn dead_after_and_loop_stops_boundaries_classify_as_specified() {
         world.relay.registrations = vec![RegInfo {
             addr: "h:w:1".to_owned(),
             queue: String::new(),
+            session_id: None,
             last_seen_ms: ms_ago(age_secs),
             has_pane: false,
         }];
@@ -1206,6 +1207,7 @@ fn a_registration_does_not_override_a_lapsed_host_list() {
     world.relay.registrations = vec![RegInfo {
         addr: "old:w:1".to_owned(),
         queue: String::new(),
+        session_id: None,
         last_seen_ms: NOW - 1000,
         has_pane: true,
     }];
@@ -1314,6 +1316,7 @@ fn per_host_absence_is_visible_even_when_other_hosts_have_data() {
     world.relay.registrations = vec![RegInfo {
         addr: "n:w:1".to_owned(),
         queue: String::new(),
+        session_id: None,
         last_seen_ms: NOW - 1000,
         has_pane: true,
     }];

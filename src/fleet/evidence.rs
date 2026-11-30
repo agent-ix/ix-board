@@ -9,9 +9,9 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::{Probe, WorkerObservation, WorkerState};
+use crate::fleet::contract::Fact;
 use crate::fleet::contract::ixbuild::BuildOwner;
 use crate::fleet::contract::rollout::OpenCall;
-use crate::fleet::contract::{Fact, UnknownReason};
 
 /// Session lifecycle facts from the pane's own harness session.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -66,6 +66,15 @@ impl TurnFacts {
                 }) =>
             {
                 Fact::known(true, observed_at)
+            }
+            WorkerState::Running | WorkerState::Waiting
+                if history_known
+                    && lifecycle
+                        .execution_started_at
+                        .zip(lifecycle.execution_ended_at)
+                        .is_some_and(|(started, ended)| ended >= started) =>
+            {
+                Fact::known(false, observed_at)
             }
             WorkerState::Completed | WorkerState::Stopped | WorkerState::Idle
                 if lifecycle.state_changed_at.is_some() && history_known =>
@@ -130,19 +139,14 @@ impl TurnFacts {
     }
 
     fn unknown(reason: &str) -> Self {
-        let unknown = || Fact::Unknown {
-            reason: UnknownReason::Unavailable {
-                reason: reason.to_owned(),
-            },
-        };
         Self {
-            session_id: unknown(),
-            turn_open: unknown(),
-            turn_started_at: unknown(),
-            turn_ended_at: unknown(),
-            last_record_at: unknown(),
-            open_tool_calls: unknown(),
-            live_children: unknown(),
+            session_id: Fact::unavailable(reason),
+            turn_open: Fact::unavailable(reason),
+            turn_started_at: Fact::unavailable(reason),
+            turn_ended_at: Fact::unavailable(reason),
+            last_record_at: Fact::unavailable(reason),
+            open_tool_calls: Fact::unavailable(reason),
+            live_children: Fact::unavailable(reason),
         }
     }
 }
