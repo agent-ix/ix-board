@@ -5,7 +5,8 @@
 
 use super::classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds, age};
 use super::config::{
-    RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER, RELAY_DEFAULT_WORKING_WINDOW,
+    DEFAULT_CONTRADICTION_WINDOW, RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER,
+    RELAY_DEFAULT_WORKING_WINDOW,
 };
 use super::live::series;
 use super::{FleetConfig, SourceError};
@@ -112,10 +113,21 @@ mod tests {
         }
     }
 
+    #[trace("FR-034-AC-37")]
+    #[test]
+    fn contradiction_window_uses_the_named_default_threshold() {
+        let (resolved, _) = thresholds(None, &FleetConfig::default());
+        assert_eq!(
+            resolved.contradiction_window,
+            Some(DEFAULT_CONTRADICTION_WINDOW)
+        );
+        assert_eq!(DEFAULT_CONTRADICTION_WINDOW, Duration::from_secs(120));
+    }
+
     #[trace("FR-034-AC-17", "FR-034-AC-38")]
     #[test]
     fn informational_history_is_a_notice_and_does_not_fail_a_determined_report() {
-        let report = finish(
+        let mut report = finish(
             1_000,
             vec![lane_row(ClassKind::Idle, Some("turn_closed_no_owned_work"))],
             vec![defect(
@@ -125,6 +137,7 @@ mod tests {
                 "history expired before the retention boundary",
             )],
         );
+        crate::fleet::activity::refresh_state_defects(&mut report);
 
         assert!(report.complete);
         assert_eq!(report.coverage(), Coverage::Complete);
@@ -136,7 +149,7 @@ mod tests {
     #[trace("FR-034-AC-17", "FR-034-AC-38", "FR-034-AC-41")]
     #[test]
     fn unreadable_primary_source_keeps_the_run_incomplete() {
-        let report = finish(
+        let mut report = finish(
             1_000,
             vec![lane_row(ClassKind::Unknown, Some("turn"))],
             vec![defect(
@@ -146,6 +159,7 @@ mod tests {
                 "contract_violation source=ixbuild rule=ixbuild_owner_shape",
             )],
         );
+        crate::fleet::activity::refresh_state_defects(&mut report);
 
         assert!(!report.complete);
         assert_eq!(report.coverage(), Coverage::Partial);
@@ -165,7 +179,8 @@ mod tests {
             ts_ms: Some(990),
             source: "pane".to_owned(),
         });
-        let report = finish(1_000, vec![row], Vec::new());
+        let mut report = finish(1_000, vec![row], Vec::new());
+        crate::fleet::activity::refresh_state_defects(&mut report);
 
         assert!(!report.complete);
         assert_eq!(report.coverage(), Coverage::Partial);
@@ -276,6 +291,8 @@ pub struct HostSeries {
     pub busy_sample_age: Option<Duration>,
     /// Lane (lower case) to relay-resolved blocked reason.
     pub blocked: BTreeMap<String, String>,
+    /// Lane (lower case) to the blocked gauge's own sample time.
+    pub blocked_observed_at: BTreeMap<String, u64>,
     /// Probe readings.
     pub probes: Vec<ProbeReading>,
     /// Relay thresholds.
@@ -899,6 +916,7 @@ fn lease_lapsed(relay: &RelaySnapshot, addr: &str) -> bool {
 
 /// Resolves each threshold: the relay value, else the documented relay default. The flag is
 /// `true` when any default was used.
+#[implements("FR-034-AC-9", "FR-034-AC-37")]
 fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bool) {
     let relay = series.map(|s| s.config).unwrap_or_default();
     let defaulted = relay.working_window.is_none()
@@ -920,7 +938,7 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
             loop_stops: cfg.loop_stops,
             dead_after: cfg.dead_after,
             stuck_after: Duration::from_secs(cfg.activity.working_without_progress_secs),
-            contradiction_window: Some(Duration::from_secs(120)),
+            contradiction_window: Some(DEFAULT_CONTRADICTION_WINDOW),
         },
         defaulted,
     )
@@ -1219,6 +1237,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             registered_age: registration.map(|r| age(relay.now_ms, r.last_seen_ms)),
             has_pane: registration.map(|r| r.has_pane),
             blocked_reason: blocked.clone(),
+            blocked_observed_at: series.and_then(|s| s.blocked_observed_at.get(&key).copied()),
             expired_order: orders
                 .iter()
                 .filter(|o| o.addr.to_lowercase() == key)
@@ -1364,64 +1383,12 @@ fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> Flee
         }
         !informational
     });
-    for row in &rows {
-        if row.class == ClassKind::Unknown {
-            defects.push(Defect {
-                kind: if row.reason.as_deref() == Some("contradiction")
-                    || !row.contradictions.is_empty()
-                {
-                    DefectKind::Contradiction
-                } else {
-                    DefectKind::UnknownLane
-                },
-                source: "lane_state".to_owned(),
-                host: Some(row.host.clone()),
-                lane: Some(row.lane.clone()),
-                reason: format!(
-                    "rule={} age_secs={}",
-                    row.reason.as_deref().unwrap_or("unknown"),
-                    row.state_age_secs
-                        .map_or_else(|| "unknown".to_owned(), |age| age.to_string())
-                ),
-                observed_ms: run_ms,
-                first_seen_ms: None,
-            });
-        } else if row.class == ClassKind::Unreachable {
-            defects.push(Defect {
-                kind: DefectKind::UnreadableSource,
-                source: "host_probe".to_owned(),
-                host: Some(row.host.clone()),
-                lane: Some(row.lane.clone()),
-                reason: format!(
-                    "rule={} age_secs={}",
-                    row.reason.as_deref().unwrap_or("host_unreachable"),
-                    row.state_age_secs
-                        .map_or_else(|| "unknown".to_owned(), |age| age.to_string())
-                ),
-                observed_ms: run_ms,
-                first_seen_ms: None,
-            });
-        } else if row.class == ClassKind::Dead {
-            notices.push(Defect {
-                kind: DefectKind::ClosedPaneHistory,
-                source: "turn_state".to_owned(),
-                host: Some(row.host.clone()),
-                lane: Some(row.lane.clone()),
-                reason: "closed-pane history is classified as DEAD".to_owned(),
-                observed_ms: run_ms,
-                first_seen_ms: None,
-            });
-        }
-    }
     defects.sort();
     notices.sort();
-    let complete = defects.is_empty()
-        && rows
-            .iter()
-            .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable));
     FleetReport {
         schema_version: SCHEMA_VERSION,
-        complete,
+        // Classification defects are derived once the host evidence enriches these rows.
+        complete: false,
         run_ms,
         hosts: summarize(&rows),
         rows,

@@ -112,10 +112,11 @@ impl LaneEvidence {
             )
         };
         let hooks = Fact::known(relay.events.clone(), observed_at);
-        let blocked_reason = relay.blocked_reason.clone().map_or_else(
-            || Fact::known(None, observed_at),
-            |reason| Fact::known(Some(reason), observed_at),
-        );
+        let blocked_reason = match (&relay.blocked_reason, relay.blocked_observed_at) {
+            (Some(reason), Some(blocked_at)) => Fact::known(Some(reason.clone()), blocked_at),
+            (Some(_), None) => Fact::unavailable("blocked_report_timestamp_unavailable"),
+            (None, _) => Fact::known(None, observed_at),
+        };
         let herdr_working = activity.herdr_working.value.map_or_else(
             || {
                 Fact::unavailable(
@@ -244,7 +245,7 @@ impl LaneEvidence {
     }
 
     /// Inputs available before the per-pane probe completes.
-    #[implements("FR-034-AC-1", "FR-034-AC-2", "FR-034-AC-3")]
+    #[implements("FR-034-AC-1", "FR-034-AC-2", "FR-034-AC-3", "FR-034-AC-6")]
     pub fn from_relay(relay: &LaneInput, observed_at: u64) -> Self {
         Self {
             addr: relay.addr.clone(),
@@ -253,10 +254,11 @@ impl LaneEvidence {
             builds: Fact::unavailable("builds_not_collected"),
             children: Fact::unavailable("children_not_collected"),
             hooks: Fact::known(relay.events.clone(), observed_at),
-            blocked_reason: relay.blocked_reason.clone().map_or_else(
-                || Fact::known(None, observed_at),
-                |reason| Fact::known(Some(reason), observed_at),
-            ),
+            blocked_reason: match (&relay.blocked_reason, relay.blocked_observed_at) {
+                (Some(reason), Some(blocked_at)) => Fact::known(Some(reason.clone()), blocked_at),
+                (Some(_), None) => Fact::unavailable("blocked_report_timestamp_unavailable"),
+                (None, _) => Fact::known(None, observed_at),
+            },
             herdr_working: Fact::unavailable("herdr_status_unavailable"),
             pane_timer: Fact::unavailable("pane_not_collected"),
             matching_unattributed_builds: Fact::unavailable("unattributed_builds_unavailable"),
@@ -525,31 +527,37 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
 
     let contradiction_window = t.contradiction_window;
     if matches!(class, ClassKind::Idle | ClassKind::Stuck) {
-        for (present, source, item) in [
+        for (present, source, item, fact) in [
             (
                 e.herdr_working.value() == Some(&true),
                 "herdr.agent_status",
                 "working",
+                &e.herdr_working,
             ),
             (
                 e.pane_timer.value() == Some(&true),
                 "herdr.pane",
                 "status_timer",
+                &e.pane_timer,
             ),
         ] {
             if present {
                 contradictions.push(Evidence {
                     item: format!("{source}={item}"),
-                    ts_ms: None,
+                    ts_ms: fact_observed_at(fact)
+                        .and_then(|at| i64::try_from(at.saturating_mul(1000)).ok()),
                     source: source.into(),
                 });
             }
         }
         if let Some(builds) = e.matching_unattributed_builds.value() {
-            contradictions.extend(builds.iter().map(|owner| Evidence {
-                item: format!("matching_build={owner}"),
-                ts_ms: None,
-                source: "ixbuild.unattributed".into(),
+            contradictions.extend(builds.iter().map(|owner| {
+                Evidence {
+                    item: format!("matching_build={owner}"),
+                    ts_ms: fact_observed_at(&e.matching_unattributed_builds)
+                        .and_then(|at| i64::try_from(at.saturating_mul(1000)).ok()),
+                    source: "ixbuild.unattributed".into(),
+                }
             }));
         }
         if let Some(event) = newest.filter(|event| {

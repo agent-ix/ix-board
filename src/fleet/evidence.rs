@@ -35,7 +35,14 @@ pub struct TurnFacts {
 
 impl TurnFacts {
     /// Binds the first session present in the probe and derives typed lifecycle facts.
-    #[implements("FR-034-AC-33", "FR-034-AC-34", "FR-034-AC-35", "FR-034-AC-40")]
+    #[implements(
+        "FR-034-AC-33",
+        "FR-034-AC-34",
+        "FR-034-AC-35",
+        "FR-034-AC-40",
+        "FR-053-AC-1",
+        "FR-053-AC-6"
+    )]
     pub fn from_probe(
         probe: &Probe,
         herdr_session_id: Option<&str>,
@@ -53,6 +60,26 @@ impl TurnFacts {
         let Some((session_id, session)) = bound else {
             return Self::unknown("session_unbound");
         };
+
+        let contract_rule = session
+            .parent_lifecycle
+            .issues
+            .iter()
+            .find_map(|issue| contract_rule(issue));
+        if let Some(rule) = contract_rule {
+            let violation = || {
+                crate::fleet::contract::Violation::new(rule, "fleet transcript contract violation")
+            };
+            return Self {
+                session_id: Fact::violated(violation()),
+                turn_open: Fact::violated(violation()),
+                turn_started_at: Fact::violated(violation()),
+                turn_ended_at: Fact::violated(violation()),
+                last_record_at: Fact::violated(violation()),
+                open_tool_calls: Fact::violated(violation()),
+                live_children: Fact::violated(violation()),
+            };
+        }
 
         let observed_at = probe.finished_at;
         let lifecycle = &session.parent_lifecycle;
@@ -149,6 +176,21 @@ impl TurnFacts {
             live_children: Fact::unavailable(reason),
         }
     }
+}
+
+#[implements("FR-053-AC-6")]
+fn contract_rule(issue: &str) -> Option<crate::fleet::contract::Rule> {
+    use crate::fleet::contract::Rule;
+    [
+        Rule::RolloutRecordDecode,
+        Rule::RolloutSessionMetaMissing,
+        Rule::RolloutTurnCloseWithoutOpen,
+        Rule::TranscriptRecordDecode,
+        Rule::TranscriptIdentityMissing,
+        Rule::TranscriptTurnCloseWithoutOpen,
+    ]
+    .into_iter()
+    .find(|rule| rule.as_str() == issue)
 }
 
 /// Per-lane configured build owners; a missing key uses the shared lane owner grammar.

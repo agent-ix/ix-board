@@ -79,6 +79,31 @@ fn unbound_session_makes_every_turn_fact_unknown() {
 }
 
 #[test]
+#[trace("FR-053-AC-1", "FR-053-AC-6")]
+fn transcript_contract_violation_keeps_turn_facts_unknown() {
+    let mut broken = session(WorkerState::Completed, true);
+    broken.parent_lifecycle.issues.push(
+        crate::fleet::contract::Rule::RolloutTurnCloseWithoutOpen
+            .as_str()
+            .into(),
+    );
+    let mut probe = Probe {
+        finished_at: 300,
+        ..Probe::default()
+    };
+    probe.sessions.insert("session".into(), broken);
+
+    let facts = TurnFacts::from_probe(&probe, Some("session"), None);
+    assert!(matches!(facts.turn_open, Fact::Unknown { .. }));
+    assert!(matches!(
+        facts.turn_open,
+        Fact::Unknown {
+            reason: UnknownReason::ContractViolation { ref violation }
+        } if violation.rule == crate::fleet::contract::Rule::RolloutTurnCloseWithoutOpen
+    ));
+}
+
+#[test]
 #[trace("FR-034-AC-35", "FR-034-AC-40")]
 fn incomplete_child_discovery_never_becomes_a_known_empty_list() {
     let mut probe = Probe {

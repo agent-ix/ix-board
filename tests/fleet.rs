@@ -57,6 +57,7 @@ fn series(window: u64, blocked: &[(&str, &str)]) -> HostSeries {
             .iter()
             .map(|(lane, reason)| (lane.to_lowercase(), (*reason).to_owned()))
             .collect(),
+        blocked_observed_at: BTreeMap::new(),
         probes: vec![ProbeReading {
             source: "cpu".to_owned(),
             ok: true,

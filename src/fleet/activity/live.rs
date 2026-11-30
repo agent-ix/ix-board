@@ -235,7 +235,7 @@ fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, us
     Ok((status.rows, status.ignored))
 }
 
-#[implements("FR-034-AC-25", "FR-034-AC-39")]
+#[implements("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4")]
 fn builds_for(
     rows: &[AttributedRequest],
     diagnostics: &BTreeMap<String, usize>,
@@ -263,8 +263,13 @@ fn builds_for(
     };
     let mut identities = BTreeSet::new();
     for row in rows {
-        let owner = crate::fleet::contract::ixbuild::BuildOwner::parse(&row.owner)
-            .map_err(|error| error.to_string())?;
+        let owner = match crate::fleet::contract::ixbuild::BuildOwner::parse(&row.owner) {
+            Ok(owner) => owner,
+            Err(error) if malformed_owner_matches_lane(&row.owner, lane) => {
+                return Err(format!("{:?}", error.rule));
+            }
+            Err(_) => continue,
+        };
         let matches = configured.as_ref().map_or_else(
             || crate::fleet::evidence::owner_matches_lane(&owner, lane),
             |owners| crate::fleet::evidence::owner_matches_configured(&owner, owners),
@@ -317,8 +322,25 @@ fn builds_for(
     Ok(out)
 }
 
+#[implements("FR-053-AC-4")]
+fn malformed_owner_matches_lane(raw: &str, lane: &str) -> bool {
+    let Some((_, address)) = raw.split_once('@') else {
+        return false;
+    };
+    let Some((host, label)) = address.split_once(':') else {
+        return false;
+    };
+    let lane_host = lane.split(':').next().unwrap_or_default();
+    let lane_tab = lane.rsplit(':').next().unwrap_or_default();
+    host.eq_ignore_ascii_case(lane_host)
+        && label
+            .rsplit(':')
+            .next()
+            .is_some_and(|tab| tab.eq_ignore_ascii_case(lane_tab))
+}
+
 /// Retains active same-host owners that do not resolve to a discovered lane or configured alias.
-#[implements("FR-034-AC-37", "FR-034-AC-39")]
+#[implements("FR-034-AC-37", "FR-034-AC-39", "FR-053-AC-4")]
 fn unattributed_build_owners(
     rows: &[AttributedRequest],
     host: &str,
@@ -336,8 +358,9 @@ fn unattributed_build_owners(
         {
             continue;
         }
-        let owner = crate::fleet::contract::ixbuild::BuildOwner::parse(&row.owner)
-            .map_err(|error| error.to_string())?;
+        let Ok(owner) = crate::fleet::contract::ixbuild::BuildOwner::parse(&row.owner) else {
+            continue;
+        };
         if !owner.host.eq_ignore_ascii_case(host) {
             continue;
         }
@@ -1180,6 +1203,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
     }
     report.defects.sort();
     report.rows.sort_by(|a, b| a.lane.cmp(&b.lane));
+    refresh_state_defects(report);
     // The evidence verdict is authoritative for the status capacity summary.
     let mut hosts = BTreeMap::<String, super::super::HostSummary>::new();
     for row in &report.rows {
@@ -1201,6 +1225,71 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
     report.hosts = hosts.into_values().collect();
 }
 
+/// Rebuild lane-state defects only after host evidence has produced the final classes.
+#[implements("FR-034-AC-17")]
+pub(crate) fn refresh_state_defects(report: &mut FleetReport) {
+    report.defects.retain(|defect| {
+        !matches!(
+            (defect.kind, defect.source.as_str()),
+            (super::super::DefectKind::UnknownLane, "lane_state")
+                | (super::super::DefectKind::Contradiction, "lane_state")
+                | (super::super::DefectKind::UnreadableSource, "host_probe")
+        )
+    });
+    report.notices.retain(|defect| {
+        !(defect.kind == super::super::DefectKind::ClosedPaneHistory
+            && defect.source == "turn_state")
+    });
+    for row in &report.rows {
+        let (kind, source) = match row.class {
+            ClassKind::Unknown => (
+                if row.reason.as_deref() == Some("contradiction") || !row.contradictions.is_empty()
+                {
+                    super::super::DefectKind::Contradiction
+                } else {
+                    super::super::DefectKind::UnknownLane
+                },
+                "lane_state",
+            ),
+            ClassKind::Unreachable => (super::super::DefectKind::UnreadableSource, "host_probe"),
+            ClassKind::Dead => {
+                report.notices.push(super::super::Defect {
+                    kind: super::super::DefectKind::ClosedPaneHistory,
+                    source: "turn_state".into(),
+                    host: Some(row.host.clone()),
+                    lane: Some(row.lane.clone()),
+                    reason: "closed-pane history is classified as DEAD".into(),
+                    observed_ms: report.run_ms,
+                    first_seen_ms: None,
+                });
+                continue;
+            }
+            _ => continue,
+        };
+        report.defects.push(super::super::Defect {
+            kind,
+            source: source.into(),
+            host: Some(row.host.clone()),
+            lane: Some(row.lane.clone()),
+            reason: format!(
+                "rule={} age_secs={}",
+                row.reason.as_deref().unwrap_or("unknown"),
+                row.state_age_secs
+                    .map_or_else(|| "unknown".into(), |age| age.to_string())
+            ),
+            observed_ms: report.run_ms,
+            first_seen_ms: None,
+        });
+    }
+    report.defects.sort();
+    report.notices.sort();
+    report.complete = report.defects.is_empty()
+        && report
+            .rows
+            .iter()
+            .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1208,6 +1297,113 @@ mod tests {
     use ix_trace_rs::trace;
     use serde::Deserialize;
     use serde_json::json;
+
+    #[test]
+    #[trace("FR-053-AC-4")]
+    fn malformed_build_owner_is_scoped_to_the_lane_named_by_its_label() {
+        let malformed = "build er@host-a:workspace:lane-a";
+        assert!(malformed_owner_matches_lane(
+            malformed,
+            "host-a:workspace:lane-a"
+        ));
+        assert!(!malformed_owner_matches_lane(
+            malformed,
+            "host-a:workspace:lane-b"
+        ));
+        assert!(!malformed_owner_matches_lane(
+            malformed,
+            "host-b:workspace:lane-a"
+        ));
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fleet-state/ixbuild/running-qsl.json");
+        let text = std::fs::read_to_string(fixture)
+            .unwrap()
+            .replace("peter@draco:qsl-gate", "build er@draco:qsl-gate");
+        let status = crate::fleet::contract::ixbuild::status(&text).unwrap();
+        assert!(
+            builds_for(
+                &status.rows,
+                &status.ignored,
+                "draco:workspace:qsl-gate",
+                &Policy::default(),
+                1_796_053_096,
+            )
+            .is_err()
+        );
+        assert!(
+            builds_for(
+                &status.rows,
+                &status.ignored,
+                "draco:workspace:another-lane",
+                &Policy::default(),
+                1_796_053_096,
+            )
+            .is_ok()
+        );
+    }
+
+    fn state_report(class: ClassKind, reason: Option<&str>) -> FleetReport {
+        FleetReport {
+            schema_version: crate::fleet::SCHEMA_VERSION,
+            complete: false,
+            run_ms: 1_000,
+            hosts: Vec::new(),
+            rows: vec![LaneRow {
+                lane: "host:team:lane".into(),
+                session_id: None,
+                state_evidence: None,
+                host: "host".into(),
+                class,
+                reason: reason.map(str::to_owned),
+                stale_order: false,
+                contradictions: Vec::new(),
+                state_age_secs: Some(1),
+                last_event_ms: None,
+                evidence: Vec::new(),
+                compile_seconds: None,
+                focus: None,
+                thresholds_defaulted: false,
+                schema_version: crate::fleet::SCHEMA_VERSION,
+                activity: None,
+            }],
+            defects: vec![crate::fleet::Defect {
+                kind: crate::fleet::DefectKind::UnknownLane,
+                source: "lane_state".into(),
+                host: Some("host".into()),
+                lane: Some("host:team:lane".into()),
+                reason: "relay-only unknown".into(),
+                observed_ms: 1_000,
+                first_seen_ms: None,
+            }],
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-17", "FR-034-AC-38")]
+    fn final_enriched_idle_and_contradiction_drive_defects_and_completeness() {
+        let mut idle = state_report(ClassKind::Idle, Some("turn_closed_no_owned_work"));
+        enrich(&mut idle, &FleetConfig::default(), BTreeMap::new());
+        assert!(idle.complete);
+        assert!(idle.defects.is_empty());
+
+        let mut contradiction = state_report(ClassKind::Unknown, Some("contradiction"));
+        contradiction.rows[0]
+            .contradictions
+            .push(crate::fleet::Evidence {
+                item: "fresh pane timer".into(),
+                ts_ms: Some(1_000),
+                source: "herdr.pane".into(),
+            });
+        enrich(&mut contradiction, &FleetConfig::default(), BTreeMap::new());
+        assert!(!contradiction.complete);
+        assert!(contradiction.defects.iter().any(|defect| {
+            defect.kind == crate::fleet::DefectKind::Contradiction
+                && defect.lane.as_deref() == Some("host:team:lane")
+        }));
+    }
 
     #[derive(Deserialize)]
     struct ReplayCase {
@@ -1326,6 +1522,7 @@ mod tests {
                 registered_age: None,
                 has_pane: Some(true),
                 blocked_reason: case.blocked_reason,
+                blocked_observed_at: Some(now_secs),
                 expired_order: None,
             };
             let activity = crate::fleet::activity::Input {

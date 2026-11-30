@@ -7,6 +7,8 @@ pub(super) mod live;
 mod self_test;
 mod store;
 use ix_trace_rs::implements;
+#[cfg(test)]
+pub(crate) use live::refresh_state_defects;
 pub use live::{Reader, SystemReader, builds as parse_builds, collect, enrich};
 pub use self_test::{SelfTest, compare};
 use serde::{Deserialize, Serialize};

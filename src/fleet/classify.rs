@@ -88,6 +88,8 @@ pub struct LaneInput {
     pub has_pane: Option<bool>,
     /// Relay-resolved blocked reason, when present.
     pub blocked_reason: Option<String>,
+    /// Unix seconds of the blocked gauge sample, not the time the collector read it.
+    pub blocked_observed_at: Option<u64>,
     /// An expired order, with whether a delivery receipt was recorded.
     pub expired_order: Option<bool>,
 }

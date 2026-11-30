@@ -278,6 +278,7 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
             input.turn = turn(Some(true), Some(1), Some(Vec::new()));
         }
         input.herdr_working = Fact::known(true, 100);
+        input.pane_timer = Fact::known(true, 101);
         let state = lane_state(&input, &thresholds(), NOW);
         assert_eq!(state.class, ClassKind::Unknown);
         assert_eq!(state.reason.as_deref(), Some("contradiction"));
@@ -293,7 +294,81 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
                 .iter()
                 .any(|e| e.source == "herdr.agent_status")
         );
+        assert!(
+            state
+                .contradictions
+                .iter()
+                .any(|e| { e.source == "herdr.agent_status" && e.ts_ms == Some(100_000) })
+        );
+        assert!(
+            state
+                .contradictions
+                .iter()
+                .any(|e| e.source == "herdr.pane" && e.ts_ms == Some(101_000))
+        );
     }
+}
+
+#[test]
+#[trace("FR-034-AC-6")]
+fn blocked_gauge_sample_time_clears_when_a_newer_turn_record_exists() {
+    let relay = LaneInput {
+        addr: "host:team:lane".into(),
+        stale: false,
+        events: Vec::new(),
+        registered_age: None,
+        has_pane: Some(true),
+        blocked_reason: Some("permission".into()),
+        blocked_observed_at: Some(2_000),
+        expired_order: None,
+    };
+    let mut activity = crate::fleet::activity::Input::default();
+    activity.turn = crate::fleet::activity::Observation::known(TurnFacts {
+        session_id: Fact::known("session".into(), 2_100),
+        turn_open: Fact::known(true, 2_100),
+        turn_started_at: Fact::known(Some(2_001), 2_100),
+        turn_ended_at: Fact::known(None, 2_100),
+        last_record_at: Fact::known(Some(2_100), 2_100),
+        open_tool_calls: Fact::known(Vec::new(), 2_100),
+        live_children: Fact::known(Vec::new(), 2_100),
+    });
+    activity.builds = crate::fleet::activity::Observation::known(Builds::default());
+    activity.workers = crate::fleet::activity::Observation::known(Vec::new());
+    activity.host_probe = crate::fleet::activity::Observation::known(true);
+
+    let facts = LaneEvidence::from_sources(&relay, &activity, 2_100);
+    assert_eq!(
+        lane_state(&facts, &thresholds(), NOW + 100_000).class,
+        ClassKind::Working
+    );
+    let mut missing_timestamp = relay;
+    missing_timestamp.blocked_observed_at = None;
+    let facts = LaneEvidence::from_sources(&missing_timestamp, &activity, 2_100);
+    assert_ne!(
+        lane_state(&facts, &thresholds(), NOW + 100_000).class,
+        ClassKind::Blocked
+    );
+}
+
+#[test]
+#[trace("FR-034-AC-37")]
+fn pane_without_a_status_line_is_known_not_working() {
+    let relay = LaneInput {
+        addr: "host:team:lane".into(),
+        stale: false,
+        events: Vec::new(),
+        registered_age: None,
+        has_pane: Some(true),
+        blocked_reason: None,
+        blocked_observed_at: None,
+        expired_order: None,
+    };
+    let mut activity = crate::fleet::activity::Input::default();
+    activity.pane =
+        crate::fleet::activity::Observation::known(crate::fleet::activity::Pane::default());
+    let facts = LaneEvidence::from_sources(&relay, &activity, 100);
+    assert_eq!(facts.pane_timer.value(), Some(&false));
+    assert_eq!(facts.pane_background.value(), Some(&false));
 }
 
 #[test]
@@ -326,6 +401,7 @@ fn matching_unattributed_host_build_downgrades_idle_to_unknown() {
         registered_age: None,
         has_pane: Some(true),
         blocked_reason: None,
+        blocked_observed_at: None,
         expired_order: None,
     };
 
@@ -335,7 +411,9 @@ fn matching_unattributed_host_build_downgrades_idle_to_unknown() {
     assert_eq!(state.class, ClassKind::Unknown);
     assert_eq!(state.reason.as_deref(), Some("contradiction"));
     assert!(state.contradictions.iter().any(|evidence| {
-        evidence.source == "ixbuild.unattributed" && evidence.item.contains("builder@HOST:SWM-605")
+        evidence.source == "ixbuild.unattributed"
+            && evidence.item.contains("builder@HOST:SWM-605")
+            && evidence.ts_ms == Some(100_000)
     }));
 }
 

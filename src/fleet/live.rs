@@ -657,7 +657,7 @@ fn secs(value: f64) -> Option<Duration> {
 }
 
 impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
-    #[implements("FR-034-AC-9")]
+    #[implements("FR-034-AC-6", "FR-034-AC-9")]
     fn host_series(&self, host: &str) -> Result<HostSeries, SourceError> {
         let host = escape(host);
         let read = |expr: String| -> Result<Vec<Sample>, SourceError> {
@@ -692,6 +692,16 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
                 && let (Some(lane), Some(reason)) = (labels.get("lane"), labels.get("reason"))
             {
                 series.blocked.insert(lane.to_lowercase(), reason.clone());
+            }
+        }
+        for (labels, value) in read(format!(
+            "timestamp({}{{host=\"{host}\"}})",
+            series::LANE_BLOCKED
+        ))? {
+            if let (Some(lane), Some(sample_time)) = (labels.get("lane"), secs(value)) {
+                series
+                    .blocked_observed_at
+                    .insert(lane.to_lowercase(), sample_time.as_secs());
             }
         }
         let probes = read(format!("{}{{host=\"{host}\"}}", series::PROBE_OK))?;
