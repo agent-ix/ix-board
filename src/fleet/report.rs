@@ -112,7 +112,7 @@ mod tests {
         }
     }
 
-    #[trace("FR-034-AC-17")]
+    #[trace("FR-034-AC-17", "FR-034-AC-38")]
     #[test]
     fn informational_history_is_a_notice_and_does_not_fail_a_determined_report() {
         let report = finish(
@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(report.notices[0].kind, DefectKind::PartialHistory);
     }
 
-    #[trace("FR-034-AC-17")]
+    #[trace("FR-034-AC-17", "FR-034-AC-38", "FR-034-AC-41")]
     #[test]
     fn unreadable_primary_source_keeps_the_run_incomplete() {
         let report = finish(
@@ -141,23 +141,22 @@ mod tests {
             vec![lane_row(ClassKind::Unknown, Some("turn"))],
             vec![defect(
                 DefectKind::UnreadableSource,
-                "rollout",
+                "ixbuild",
                 Some("host-a:team:lane"),
-                "source timed out",
+                "contract_violation source=ixbuild rule=ixbuild_owner_shape",
             )],
         );
 
         assert!(!report.complete);
         assert_eq!(report.coverage(), Coverage::Partial);
-        assert!(
-            report
-                .defects
-                .iter()
-                .any(|item| item.kind == DefectKind::UnreadableSource)
-        );
+        assert!(report.defects.iter().any(|item| {
+            item.kind == DefectKind::UnreadableSource
+                && item.source == "ixbuild"
+                && item.reason.contains("ixbuild_owner_shape")
+        }));
     }
 
-    #[trace("FR-034-AC-17")]
+    #[trace("FR-034-AC-17", "FR-034-AC-38")]
     #[test]
     fn contradiction_is_a_lane_defect_and_keeps_the_run_incomplete() {
         let mut row = lane_row(ClassKind::Unknown, Some("contradiction"));

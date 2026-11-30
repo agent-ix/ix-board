@@ -206,6 +206,9 @@ pub fn decide(e: &Evidence<'_>) -> Verdict {
     {
         return Verdict::Asking;
     }
+    if e.herdr == HerdrState::Done && open_turn(life) {
+        return Verdict::Unknown;
+    }
     let clock_bad = life.last_activity_at.is_some_and(|at| at > e.now)
         || life.state_changed_at.is_some_and(|at| at > e.now);
     if clock_bad
@@ -268,6 +271,12 @@ pub fn decide(e: &Evidence<'_>) -> Verdict {
         return Verdict::Idle;
     }
     Verdict::Unknown
+}
+
+#[implements("FR-018-AC-27")]
+fn open_turn(life: &Lifecycle) -> bool {
+    life.execution_started_at
+        .is_some_and(|started| life.execution_ended_at.is_none_or(|ended| started > ended))
 }
 
 /// Whether an assistant message ends by asking the human something.
@@ -814,6 +823,9 @@ fn build_row(
     if !timing_valid {
         life.issue("inconsistent_host_collection_clock");
         transcript_availability.missing("inconsistent_host_collection_clock");
+    }
+    if state == HerdrState::Done && open_turn(&life) {
+        notes.push("herdr_done_with_open_turn_contradiction".into());
     }
     let counts = count_workers(
         &AgentId(agent.session_id().unwrap_or("").into()),

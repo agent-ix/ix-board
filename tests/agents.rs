@@ -1389,6 +1389,17 @@ fn herdr_done_without_prompt_question_or_work_is_idle_or_recent() {
         verdict(&recent, &none, HerdrState::Done, NOW),
         Verdict::Recent
     );
+    let open_turn = Lifecycle {
+        state: WorkerState::Running,
+        state_changed_at: Some(NOW - 10),
+        last_activity_at: Some(NOW - 1),
+        execution_started_at: Some(NOW - 10),
+        ..Lifecycle::default()
+    };
+    assert_eq!(
+        verdict(&open_turn, &none, HerdrState::Done, NOW),
+        Verdict::Unknown
+    );
     let old = Lifecycle {
         last_activity_at: Some(NOW - IDLE - 1),
         ..Lifecycle::default()

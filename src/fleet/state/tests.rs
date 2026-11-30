@@ -208,7 +208,7 @@ fn a_turn_record_newer_than_the_blocked_observation_clears_the_block() {
 }
 
 #[test]
-#[trace("FR-034-AC-35")]
+#[trace("FR-034-AC-35", "FR-034-AC-41")]
 fn unknown_turn_build_or_child_facts_never_prove_idle() {
     for unknown_turn in [true, false] {
         for unknown_builds in [true, false] {
