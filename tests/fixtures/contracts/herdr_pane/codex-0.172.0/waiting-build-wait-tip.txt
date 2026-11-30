@@ -1,0 +1,30 @@
+  └ Search 7713d248be656715cee7ecdac50106991f0158b4 (exit 1)
+    Search filament-spec-language in Cargo.toml
+    Search fsl-analyze =|fsl-command =|fsl-route = in Cargo.toml
+    + Show details
+
+• Ran python3 - <<'PY' …
+  └ Cargo.toml:64:fsl-route = { git = "https://github.com/agent-ix/filament-spec-language", rev = "f551ee2eb2336d31208980d1474eb7ee9b82f173" }
+    Cargo.toml:65:fsl-semantics = { git = "https://github.com/agent-ix/filament-spec-language", rev = "f551ee2eb2336d31208980d1474eb7ee9b82f173" }
+    Cargo.toml:81:fsl-semantics = { git = "https://github.com/agent-ix/filament-spec-language", rev = "f551ee2eb2336d31208980d1474eb7ee9b82f173", features = ["test-support"] }
+    + 14 lines (^t to expand)
+
+• Ran ix-build submit --owner user@luna:luna-codex-3 --ticket QSL-3278 --class must-fix -- cargo build --profile dist -j 4 -p fsl-cli --bin fsl
+  └ ix-build: ignoring unknown record field requests.0.client.?.started_ticks; further warnings suppressed
+    request=2bb7f5d0fbcd4ae10040c52fe10b1418:r2048
+
+• The current-main source is pinned in the temporary driver worktree to FSL f551ee2… (current FSL main). The build is compiling against that revision now; docs and examples are
+  still current main at a95be53 and ede8e6b.
+
+• The build has reached the FSL crates at f551ee2; there are no compiler errors reported so far. It’s still using one admitted ix-build request, with no retries or duplicate
+  builds.
+
+• Waiting for background terminal (6h 33m 29s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+  └ ix-build wait 2bb7f5d0fbcd4ae10040c52fe10b1418:r2048
+  └ Tip: Use /statusline to configure which items appear in the status line.
+
+
+› Ask Codex to do anything
+
+  GPT-6-Luna medium · /mnt/build/dev · Handle QSL-1916 handoff · Main [default]
+  ← for agents · ? for shortcuts

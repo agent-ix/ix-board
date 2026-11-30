@@ -1,0 +1,30 @@
+• Ran uptime
+  └  07:08:29 up 5 days, 12:11,  8 users,  load average: 12.70, 12.01, 10.60
+
+• Ran uptime
+  └  07:08:34 up 5 days, 12:11,  8 users,  load average: 11.92, 11.86, 10.56
+
+• Candidate 120/all is now an isolated request r2032. Criterion hasn’t reported its warm-up estimate yet; the earlier 2,392-second estimate was for ten samples, so I’m allowing
+  the first sample to complete before judging the request.
+
+• The 120/all request is collecting at its estimated rate (about 36 minutes for ten samples). It remains comfortably below the 90-minute limit so far.
+
+• r2032 is still running, with no error output. Criterion’s initial estimate is 2,146 seconds; the row is expected to take roughly 36 minutes plus setup and analysis.
+
+• The 120/all single row is still collecting at roughly 18 minutes. The request is active and well under the lease limit; the first complete report will include its estimate and
+  interval.
+
+• The 120/all row remains in its ten-sample collection, now around 22 minutes. The earlier 2,146-second estimate still fits inside this request’s lease; no rerun is planned.
+
+• The isolated 120/all measurement is still collecting at about 28 minutes. It remains within the lease; the cell’s expected runtime is notably longer than the smaller worker-
+  count rows.
+
+• Waiting for background terminal (4h 04m 32s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close
+  └ ix-build run --owner user@luna:filament-spec-language --ticket QSL-1917 --class block -- env CARGO_TARGET_DIR=target/qsl1917-ab-b cargo bench --locked -p fsl-bench --bench…
+  └ Tip: Use /copy or press ^o to copy the latest agent response as Markdown.
+
+
+› Ask Codex to do anything
+
+  GPT-6-Luna medium · /mnt/build/dev · Resume PR 4226 coordination · Main [default]
+  ← for agents · ? for shortcuts                                                                                                                           Pursuing goal (6h 3m)

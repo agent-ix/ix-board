@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! `ix-build status` JSON and the build owner grammar `user@host:label`.
+
+use std::collections::BTreeMap;
+
+use ix_build::wire::RequestProjection;
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+
+use super::{Rule, Violation};
+
+/// A parsed ix-build owner `user@host:label`.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildOwner {
+    /// Account that submitted the request.
+    pub user: String,
+    /// Host label.
+    pub host: String,
+    /// Lane label; one or more `:`-separated segments.
+    pub label: String,
+}
+
+impl BuildOwner {
+    /// Parses `user@host:label`.
+    ///
+    /// # Errors
+    /// `ixbuild_owner_shape` with the raw owner as its sample.
+    #[implements("FR-053-AC-4", "FR-034-AC-39")]
+    pub fn parse(raw: &str) -> Result<Self, Violation> {
+        let shape = || Violation::new(Rule::IxbuildOwnerShape, raw);
+        let (user, rest) = raw.split_once('@').ok_or_else(shape)?;
+        let (host, label) = rest.split_once(':').ok_or_else(shape)?;
+        let plain = |part: &str| {
+            !part.is_empty()
+                && !part
+                    .chars()
+                    .any(|c| c.is_whitespace() || c == '@' || c == ':')
+        };
+        let label_ok = !label.chars().any(|c| c.is_whitespace() || c == '@')
+            && label.split(':').all(|segment| !segment.is_empty());
+        if !plain(user) || !plain(host) || !label_ok {
+            return Err(shape());
+        }
+        Ok(Self {
+            user: user.to_owned(),
+            host: host.to_owned(),
+            label: label.to_owned(),
+        })
+    }
+
+    /// The label's final `:` segment.
+    pub fn final_segment(&self) -> &str {
+        self.label.rsplit(':').next().unwrap_or(&self.label)
+    }
+
+    /// Whether this owner belongs to `lane` (`host:workspace:tab`): same host, and the label or
+    /// its final segment equals the tab, ignoring ASCII case.
+    #[implements("FR-034-AC-39")]
+    pub fn matches_lane(&self, lane: &str) -> bool {
+        let mut parts = lane.split(':');
+        let (Some(host), Some(tab)) = (parts.next(), lane.rsplit(':').next()) else {
+            return false;
+        };
+        host.eq_ignore_ascii_case(&self.host)
+            && (self.label.eq_ignore_ascii_case(tab) || self.final_segment().eq_ignore_ascii_case(tab))
+    }
+}
+
+/// One request row: the producer's identity field joined to the shared ix-build projection.
+#[derive(Deserialize)]
+pub(crate) struct AttributedRequest {
+    pub(crate) owner: String,
+    #[serde(flatten)]
+    pub(crate) request: RequestProjection,
+    #[serde(skip)]
+    pub(crate) unknown_code: Option<String>,
+}
+
+/// Decoded `ix-build status` rows.
+pub(crate) struct Status {
+    pub(crate) rows: Vec<AttributedRequest>,
+    /// Ignored producer fields counted by record type and field shape.
+    pub(crate) ignored: BTreeMap<String, usize>,
+}
+
+impl Status {
+    /// Each row's parsed owner, or its owner-shape violation.
+    #[implements("FR-053-AC-4")]
+    pub(crate) fn owners(&self) -> Vec<Result<BuildOwner, Violation>> {
+        self.rows
+            .iter()
+            .map(|row| BuildOwner::parse(&row.owner))
+            .collect()
+    }
+}
+
+/// Decodes `ix-build status`.
+///
+/// # Errors
+/// `ixbuild_status_decode` for undecodable JSON, a missing `requests` array or an undecodable
+/// row. The sample names the decode error, not the payload.
+#[implements("FR-053-AC-4", "FR-034-AC-25")]
+pub(crate) fn status(text: &str) -> Result<Status, Violation> {
+    let fail = |detail: String| Violation::new(Rule::IxbuildStatusDecode, &detail);
+    let prepared = crate::build_input::prepare_status(text).map_err(|e| {
+        fail(format!(
+            "ix-build status JSON (extra remote-shell output is not accepted): {e}"
+        ))
+    })?;
+    let ignored = prepared.ignored_counts();
+    let rows = prepared
+        .value
+        .get("requests")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| fail("missing requests".into()))?;
+    let rows = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let mut value = row.clone();
+            let unknown_code = crate::build_stability::take_unknown_code(&mut value);
+            let mut row: AttributedRequest = serde_json::from_value(value)
+                .map_err(|e| fail(format!("invalid attributed request {index}: {e}")))?;
+            row.unknown_code = unknown_code;
+            Ok(row)
+        })
+        .collect::<Result<Vec<_>, Violation>>()?;
+    Ok(Status { rows, ignored })
+}
+
+/// Contract summary of one `ix-build status` read.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusSummary {
+    /// Request rows decoded.
+    pub requests: usize,
+    /// Rows whose owner parsed, grouped by owner.
+    pub owners: BTreeMap<String, usize>,
+    /// Owner-shape violations, one per malformed owner.
+    pub owner_violations: Vec<Violation>,
+}
+
+/// Checks `ix-build status` against its contract.
+///
+/// # Errors
+/// `ixbuild_status_decode` when the document does not decode.
+#[implements("FR-053-AC-4")]
+pub fn check(text: &str) -> Result<StatusSummary, Violation> {
+    let status = status(text)?;
+    let mut summary = StatusSummary {
+        requests: status.rows.len(),
+        ..StatusSummary::default()
+    };
+    for (row, owner) in status.rows.iter().zip(status.owners()) {
+        match owner {
+            Ok(_) => *summary.owners.entry(row.owner.clone()).or_insert(0) += 1,
+            Err(violation) => summary.owner_violations.push(violation),
+        }
+    }
+    Ok(summary)
+}

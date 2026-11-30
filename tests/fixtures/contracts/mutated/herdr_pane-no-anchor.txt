@@ -1,0 +1,26 @@
+        "data": {
+            "._agent-spend.json": "\u0000\u0005\u0016\u0007\u0000\u0002\u0000\u0000Mac OS X        \u0000\u0002\u0000\u0000\u0000\t\u0000\u0000\u00002\u0000\u0000\u0000q\u0000\…
+    + 3 lines (⌃t to expand)
+
+• Ran curl -sS 'http://grafana.host-b.example/api/dashboards/uid/ix-build' -o /tmp/swm-631-after.json …
+  └     }
+      ]
+    }
+    + 18 lines (⌃t to expand)
+
+• Ran cat > /tmp/swm-631-completion.md <<'EOF' …
+  └
+    ✓ Updated issue SWM-631: Show compile savings as daily total bars
+    https://linear.app/agent-ix/issue/SWM-631/show-compile-savings-as-daily-total-bars
+    + 3 lines (⌃t to expand)
+
+• Live now—refresh Grafana. The chart shows one bar per daily total across the selected hosts, covering the past week. Today’s total remains prominent at the top.
+
+  Worked for 7m 7s • 8:25 PM
+
+  ↳ Recap: The Grafana dashboard is live with one bar per daily compiler-time-saved total for the past week, a prominent total for today, and matching host usage/cap colors,
+           including green for Host-A. Checks and independent review passed. Visual inspection was unavailable; fixed 24-hour buckets can shift an hour across daylight-saving
+           changes.
+
+
+

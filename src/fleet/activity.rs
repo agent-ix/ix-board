@@ -11,7 +11,7 @@ pub use self_test::{SelfTest, compare};
 mod tests;
 
 use ix_trace_rs::implements;
-pub use live::{builds as parse_builds, collect, enrich};
+pub use live::{Reader, SystemReader, builds as parse_builds, collect, enrich};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

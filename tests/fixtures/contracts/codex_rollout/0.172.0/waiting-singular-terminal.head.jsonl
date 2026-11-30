@@ -1,0 +1,2 @@
+{"timestamp":"2026-11-29T19:06:15.992Z","ordinal":0,"type":"session_meta","payload":{"id":"01a228b3-56b9-79c2-af7d-a96235ba856e","session_id":"01a228b3-56b9-79c2-af7d-a96235ba856e","timestamp":"2026-11-29T19:06:11.518Z","cwd":"/home/user/dev","originator":"codex-tui","cli_version":"0.172.0","source":"cli","thread_source":"user","model_provider":"openai"}}
+{"timestamp":"2026-11-29T19:06:15.993Z","ordinal":1,"type":"event_msg","payload":{"type":"task_started","turn_id":"01a228b3-6827-7561-a8ae-317c045a1da2","started_at":1795979175}}

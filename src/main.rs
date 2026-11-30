@@ -280,6 +280,11 @@ enum FleetCommand {
     SelfTest,
     /// Classify every registered agent lane from relay, Prometheus and order evidence.
     Status,
+    /// Check every outside source the fleet reads against its contract, per host.
+    Contracts {
+        #[command(subcommand)]
+        command: ContractsCommand,
+    },
     /// Send a lane its ordered tickets as a relay order, store the list, and wait for the outcome.
     Assign {
         /// Lane address server:workspace:tab.
@@ -349,6 +354,16 @@ enum CadenceCommand {
         /// Override the configured cadence manifest.
         #[arg(long)]
         manifest: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ContractsCommand {
+    /// Capture each source on each host and run its adapter; exit 0 clean, 1 on violations.
+    Check {
+        /// Check only this host label.
+        #[arg(long)]
+        host: Option<String>,
     },
 }
 
@@ -707,6 +722,7 @@ enum Output {
     Agents(AgentsReport),
     Fleet(ix_board::fleet::FleetReport),
     FleetSelfTest(ix_board::fleet::activity::SelfTest),
+    FleetContracts(ix_board::fleet::contract::check::ContractsReport),
     FleetLedger(ix_board::fleet::ledger::LedgerRows),
     FleetDefectRoute {
         defect_id: i64,
@@ -870,6 +886,9 @@ fn main() -> std::process::ExitCode {
                     match &output {
                         Output::Hygiene(report) => std::process::ExitCode::from(report.exit_code()),
                         Output::HostCheck(report) => std::process::ExitCode::from(report.exit_code),
+                        Output::FleetContracts(report) => {
+                            std::process::ExitCode::from(report.exit_code)
+                        }
                         _ => std::process::ExitCode::from(output_outcome(&output)),
                     }
                 }
@@ -1124,6 +1143,12 @@ fn run(command: Command) -> Result<Output, Error> {
         Command::Fleet {
             command: FleetCommand::Status,
         } => run_fleet_status().map(Output::Fleet),
+        Command::Fleet {
+            command:
+                FleetCommand::Contracts {
+                    command: ContractsCommand::Check { host },
+                },
+        } => run_fleet_contracts(host.as_deref()).map(Output::FleetContracts),
         Command::Fleet {
             command: FleetCommand::Tick {
                 session, timeout, ..
@@ -4366,6 +4391,7 @@ fn render_human(output: &Output) -> String {
         Output::Drift(report) => render_drift_text(report),
         Output::Agents(report) => render_text(report),
         Output::Fleet(report) => ix_board::fleet::render_text(report),
+        Output::FleetContracts(report) => ix_board::fleet::contract::check::render_text(report),
         Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
@@ -6680,6 +6706,30 @@ mod fleet_assign_output {
 }
 
 #[implements("FR-034-AC-30")]
+fn run_fleet_contracts(
+    host: Option<&str>,
+) -> Result<ix_board::fleet::contract::check::ContractsReport, Error> {
+    use ix_board::fleet::contract::{check, relay};
+    let settings = ix_board::settings_value()?;
+    let config = ix_board::fleet::FleetConfig::from_toml(settings.as_ref(), None)?;
+    let reader = ix_board::fleet::activity::SystemReader {
+        command_output_limit_bytes: config.command_output_limit_bytes,
+    };
+    let timeout = config.host_timeout;
+    let read_relay = move || relay::read(timeout);
+    match check::run(&reader, &config, host, Some(&read_relay)) {
+        Ok(report) => Ok(report),
+        Err(unknown) => {
+            eprintln!("error: {unknown}");
+            Ok(check::ContractsReport {
+                hosts: Vec::new(),
+                sources: Vec::new(),
+                exit_code: 2,
+            })
+        }
+    }
+}
+
 fn run_fleet_self_test() -> Result<ix_board::fleet::activity::SelfTest, Error> {
     let report = run_fleet_status()?;
     let settings = ix_board::settings_value()?;

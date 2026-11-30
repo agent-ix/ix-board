@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use ix_trace_rs::trace;
+
+use super::pane::{CodexStatusKind, LineKind, PaneOutput};
+use super::rollout::Window;
+use super::*;
+use crate::agents::HarnessKind;
+
+macro_rules! fixture {
+    ($path:literal) => {
+        include_str!(concat!("../../../tests/fixtures/", $path))
+    };
+}
+
+const CODEX_PANES: [(&str, &str); 6] = [
+    (
+        "codex-0.171.0/waiting-plural-terminals-tip",
+        fixture!("contracts/herdr_pane/codex-0.171.0/waiting-plural-terminals-tip.txt"),
+    ),
+    (
+        "codex-0.171.0/working-with-terminal-tip",
+        fixture!("contracts/herdr_pane/codex-0.171.0/working-with-terminal-tip.txt"),
+    ),
+    (
+        "codex-0.171.0/idle-after-recap",
+        fixture!("contracts/herdr_pane/codex-0.171.0/idle-after-recap.txt"),
+    ),
+    (
+        "codex-0.171.0/idle-text-starts-with-json",
+        fixture!("contracts/herdr_pane/codex-0.171.0/idle-text-starts-with-json.txt"),
+    ),
+    (
+        "codex-0.172.0/waiting-singular-terminal-tip",
+        fixture!("contracts/herdr_pane/codex-0.172.0/waiting-singular-terminal-tip.txt"),
+    ),
+    (
+        "codex-0.172.0/waiting-build-wait-tip",
+        fixture!("contracts/herdr_pane/codex-0.172.0/waiting-build-wait-tip.txt"),
+    ),
+];
+
+const CLAUDE_PANES: [(&str, &str); 4] = [
+    (
+        "claude-2.1.332/waiting-background-agent",
+        fixture!("contracts/herdr_pane/claude-2.1.332/waiting-background-agent.txt"),
+    ),
+    (
+        "claude-2.1.332/done-boxed-message",
+        fixture!("contracts/herdr_pane/claude-2.1.332/done-boxed-message.txt"),
+    ),
+    (
+        "claude-2.1.332/done-shell-still-running",
+        fixture!("contracts/herdr_pane/claude-2.1.332/done-shell-still-running.txt"),
+    ),
+    (
+        "claude-2.1.332/done-clear-notice",
+        fixture!("contracts/herdr_pane/claude-2.1.332/done-clear-notice.txt"),
+    ),
+];
+
+/// Earlier real captures kept by the fleet-activity tests; their producer versions were not
+/// recorded.
+const EARLIER_CODEX: [&str; 7] = [
+    fixture!("fleet-activity/codex-captured-1.txt"),
+    fixture!("fleet-activity/codex-captured-2.txt"),
+    fixture!("fleet-activity/codex-captured-3.txt"),
+    fixture!("fleet-activity/codex-captured-4.txt"),
+    fixture!("fleet-activity/working.txt"),
+    fixture!("fleet-activity/prompt.txt"),
+    fixture!("blocked-current/codex-working-queued.txt"),
+];
+const EARLIER_CLAUDE: [&str; 4] = [
+    fixture!("fleet-activity/background-captured-1.txt"),
+    fixture!("fleet-activity/background-captured-2.txt"),
+    fixture!("fleet-activity/background-captured-3.txt"),
+    fixture!("fleet-activity/background-captured-4.txt"),
+];
+
+fn pane(text: &str, harness: HarnessKind) -> pane::PaneFacts {
+    match pane::output(text) {
+        PaneOutput::Text(text) => pane::facts(text, harness)
+            .unwrap_or_else(|violation| panic!("{violation}\n{text}")),
+        PaneOutput::Error(error) => panic!("unexpected herdr error {error:?}"),
+    }
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-034-AC-24")]
+fn every_captured_pane_classifies_its_whole_status_region() {
+    for (name, text) in CODEX_PANES {
+        let facts = pane(text, HarnessKind::Codex);
+        assert!(
+            facts.region.iter().any(|line| line.kind == LineKind::Prompt),
+            "{name}: {:?}",
+            facts.region
+        );
+        assert!(
+            facts
+                .region
+                .iter()
+                .any(|line| line.kind == LineKind::ComposerHint),
+            "{name}"
+        );
+    }
+    for (name, text) in CLAUDE_PANES {
+        let facts = pane(text, HarnessKind::Claude);
+        assert!(facts.claude_spinner.is_some(), "{name}: {:?}", facts.region);
+        assert_eq!(
+            facts
+                .region
+                .iter()
+                .filter(|line| line.kind == LineKind::Rule)
+                .count(),
+            2,
+            "{name}"
+        );
+    }
+    for text in EARLIER_CODEX {
+        pane(text, HarnessKind::Codex);
+    }
+    for text in EARLIER_CLAUDE {
+        pane(text, HarnessKind::Claude);
+    }
+}
+
+#[test]
+#[trace("FR-053-AC-3", "FR-034-AC-24")]
+fn codex_status_is_read_through_tip_lines_with_singular_and_plural_terminals() {
+    let expect = |name: &str, kind, secs, terminals| {
+        let (_, text) = CODEX_PANES.iter().find(|(n, _)| *n == name).unwrap();
+        let status = pane(text, HarnessKind::Codex).codex_status.unwrap();
+        assert_eq!(
+            (status.kind, status.elapsed_secs, status.background_terminals),
+            (kind, secs, terminals),
+            "{name}"
+        );
+    };
+    expect(
+        "codex-0.171.0/waiting-plural-terminals-tip",
+        CodexStatusKind::WaitingTerminal,
+        14 * 3600 + 28 * 60 + 14,
+        Some(2),
+    );
+    expect(
+        "codex-0.171.0/working-with-terminal-tip",
+        CodexStatusKind::Working,
+        2 * 3600 + 19 * 60 + 34,
+        Some(1),
+    );
+    expect(
+        "codex-0.172.0/waiting-singular-terminal-tip",
+        CodexStatusKind::WaitingTerminal,
+        4 * 3600 + 4 * 60 + 32,
+        Some(1),
+    );
+    expect(
+        "codex-0.172.0/waiting-build-wait-tip",
+        CodexStatusKind::WaitingTerminal,
+        6 * 3600 + 33 * 60 + 29,
+        Some(1),
+    );
+    let gate = pane(CODEX_PANES[0].1, HarnessKind::Codex);
+    let kinds = gate.region.iter().map(|line| line.kind).collect::<Vec<_>>();
+    assert!(kinds.contains(&LineKind::Tip) && kinds.contains(&LineKind::TerminalDetail));
+    for (name, text) in &CODEX_PANES[2..4] {
+        assert_eq!(pane(text, HarnessKind::Codex).codex_status, None, "{name}");
+    }
+    let queued = pane(EARLIER_CODEX[6], HarnessKind::Codex);
+    assert_eq!(
+        queued.codex_status.map(|s| s.elapsed_secs),
+        Some(9 * 3600 + 7 * 60)
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-3")]
+fn claude_spinner_footer_and_background_rows_are_reported() {
+    let waiting = pane(CLAUDE_PANES[0].1, HarnessKind::Claude);
+    assert!(waiting.claude_spinner.as_ref().unwrap().active);
+    assert_eq!(waiting.background_rows, 1);
+    let shells = pane(CLAUDE_PANES[2].1, HarnessKind::Claude);
+    let spinner = shells.claude_spinner.unwrap();
+    assert!(!spinner.active);
+    assert_eq!(spinner.still_running, Some(1));
+    assert_eq!(shells.background_tasks, Some(3));
+    assert!(shells.region.iter().any(|line| line.kind == LineKind::Notice));
+    let many = pane(EARLIER_CLAUDE[3], HarnessKind::Claude);
+    assert_eq!(many.background_tasks, Some(30));
+    assert_eq!(many.claude_spinner.unwrap().still_running, Some(29));
+    assert_eq!(many.background_rows, 3);
+}
+
+#[test]
+#[trace("FR-053-AC-3")]
+fn only_the_whole_herdr_error_object_is_an_error_and_json_looking_text_is_text() {
+    let refused = fixture!("contracts/herdr_pane/herdr-0.9.1/agent-not-idle.json");
+    match pane::output(refused) {
+        PaneOutput::Error(error) => assert_eq!(error.code, "agent_not_idle"),
+        PaneOutput::Text(_) => panic!("error object read as text"),
+    }
+    let player = CODEX_PANES[3].1;
+    assert!(player.trim_start().starts_with('{'));
+    assert_eq!(pane::output(player), PaneOutput::Text(player));
+    let trailing = format!("{}\nmore", refused.trim());
+    assert_eq!(pane::output(&trailing), PaneOutput::Text(trailing.as_str()));
+    let dialog = "Would you like to run the following command?\n› 1. Yes, proceed\n  2. No";
+    assert_eq!(
+        pane(dialog, HarnessKind::Codex).dialog.as_deref(),
+        Some("Would you like to run the following command?")
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-7")]
+fn mutated_panes_give_named_violations() {
+    let injected = pane::facts(
+        fixture!("contracts/mutated/herdr_pane-injected-region-line.txt"),
+        HarnessKind::Codex,
+    )
+    .unwrap_err();
+    assert_eq!(injected.rule, Rule::PaneGrammarViolation);
+    assert_eq!(injected.source, Source::HerdrPane);
+    assert_eq!(injected.sample, "  ⚙ Indexing workspace");
+    let malformed = pane::facts(
+        fixture!("contracts/mutated/herdr_pane-malformed-status.txt"),
+        HarnessKind::Codex,
+    )
+    .unwrap_err();
+    assert_eq!(malformed.rule, Rule::PaneGrammarViolation);
+    assert!(malformed.sample.contains("14 parsecs"));
+    let anchorless = pane::facts(
+        fixture!("contracts/mutated/herdr_pane-no-anchor.txt"),
+        HarnessKind::Codex,
+    )
+    .unwrap_err();
+    assert_eq!(anchorless.rule, Rule::PaneAnchorMissing);
+    let below_footer = format!("{}\n  something new", CLAUDE_PANES[1].1.trim_end());
+    assert_eq!(
+        pane::facts(&below_footer, HarnessKind::Claude)
+            .unwrap_err()
+            .rule,
+        Rule::PaneGrammarViolation
+    );
+    let spinner = CLAUDE_PANES[1]
+        .1
+        .replace("✻ Brewed for 7s · done 7:24 AM", "✻ Brewed for a while");
+    assert_eq!(
+        pane::facts(&spinner, HarnessKind::Claude).unwrap_err().rule,
+        Rule::PaneGrammarViolation
+    );
+    let fact: Fact<pane::PaneFacts> = Fact::from_result(Err(injected), 1);
+    assert!(fact.value().is_none());
+    assert!(matches!(
+        fact,
+        Fact::Unknown {
+            reason: UnknownReason::ContractViolation { .. }
+        }
+    ));
+}
+
+#[test]
+#[trace("FR-053-AC-5")]
+fn herdr_lists_parse_and_mutations_are_named() {
+    for text in [
+        fixture!("contracts/herdr_list/0.9.1/agent-list.json"),
+        fixture!("contracts/herdr_list/0.9.1/agent-list-host-b.json"),
+        fixture!("contracts/herdr_list/0.9.1/agent-list-host-c-claude.json"),
+    ] {
+        assert!(!herdr::agents(text).unwrap().is_empty());
+    }
+    assert!(!herdr::tabs(fixture!("contracts/herdr_list/0.9.1/tab-list.json"))
+        .unwrap()
+        .is_empty());
+    assert!(
+        !herdr::workspaces(fixture!("contracts/herdr_list/0.9.1/workspace-list.json"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        herdr::machines(fixture!("contracts/herdr_list/0.9.1/machine-list.json"))
+            .unwrap()
+            .len(),
+        3
+    );
+    let status = herdr::agents(fixture!("contracts/mutated/herdr_list-unknown-agent-status.json"))
+        .unwrap_err();
+    assert_eq!(status.rule, Rule::HerdrAgentStatusUnknown);
+    assert!(status.sample.contains("sleeping"));
+    let missing =
+        herdr::agents(fixture!("contracts/mutated/herdr_list-missing-pane-id.json")).unwrap_err();
+    assert_eq!(missing.rule, Rule::HerdrListDecode);
+    assert!(missing.sample.contains("pane_id"));
+}
+
+#[test]
+#[trace("FR-053-AC-4", "FR-034-AC-39")]
+fn build_owners_parse_match_lanes_and_bad_shapes_are_violations() {
+    let owner = ixbuild::BuildOwner::parse("user@host-a:qsl-gate").unwrap();
+    assert_eq!(
+        (owner.user.as_str(), owner.host.as_str(), owner.label.as_str()),
+        ("user", "host-a", "qsl-gate")
+    );
+    assert!(owner.matches_lane("host-a:QSL:qsl-gate"));
+    assert!(
+        ixbuild::BuildOwner::parse("user@Host-A:qsl-gate")
+            .unwrap()
+            .matches_lane("host-a:QSL:qsl-gate")
+    );
+    let nested = ixbuild::BuildOwner::parse("user@node:APP:node-codex-0").unwrap();
+    assert!(nested.matches_lane("node:APP:node-codex-0"));
+    assert!(!nested.matches_lane("other:APP:node-codex-0"));
+    let repo = ixbuild::BuildOwner::parse("user@host-a:filament-spec-language").unwrap();
+    assert!(!repo.matches_lane("host-a:QSL:qsl-gate"));
+    for bad in [
+        "qsl-gate",
+        "host-a:team:lane",
+        "user@host-a",
+        "@host-a:lane",
+        "user@:lane",
+        "user@host-a:",
+        "user@host-a:a::b",
+        "user@host a:lane",
+    ] {
+        let violation = ixbuild::BuildOwner::parse(bad).unwrap_err();
+        assert_eq!(violation.rule, Rule::IxbuildOwnerShape, "{bad}");
+        assert_eq!(violation.sample, bad);
+    }
+    let summary = ixbuild::check(fixture!("contracts/ix_build/0.2.0/status-host-a.json")).unwrap();
+    assert!(summary.owner_violations.is_empty());
+    assert_eq!(summary.requests, summary.owners.values().sum::<usize>());
+    assert!(summary.owners.contains_key("user@host-a:qsl-gate"));
+    let bad = ixbuild::check(fixture!("contracts/mutated/ix_build-bad-owner.json")).unwrap();
+    assert_eq!(bad.owner_violations.len(), 1);
+    assert_eq!(bad.owner_violations[0].sample, "qsl-gate");
+    let decode = ixbuild::check("{\"requests\":[]}\nshell-noise").unwrap_err();
+    assert_eq!(decode.rule, Rule::IxbuildStatusDecode);
+    assert!(!decode.sample.contains("shell-noise"));
+}
+
+#[test]
+#[trace("FR-053-AC-6")]
+fn rollouts_report_open_turns_calls_and_versions() {
+    let head = rollout::check(
+        fixture!("contracts/codex_rollout/0.171.0/waiting-terminal.head.jsonl"),
+        Window::Head,
+    )
+    .unwrap();
+    assert_eq!(head.cli_version.as_deref(), Some("0.171.0"));
+    let opened = head.open_turn.unwrap();
+    assert!(opened.started_at.is_some());
+    let tail = rollout::check(
+        fixture!("contracts/codex_rollout/0.171.0/waiting-terminal.tail.jsonl"),
+        Window::Tail,
+    )
+    .unwrap();
+    assert_eq!(tail.open_turn.unwrap().turn_id, opened.turn_id);
+    assert!(tail.last_record_at.is_some());
+    assert_eq!(tail.open_calls.len(), 1);
+    for (head, tail) in [
+        (
+            fixture!("contracts/codex_rollout/0.172.0/waiting-build-wait.head.jsonl"),
+            fixture!("contracts/codex_rollout/0.172.0/waiting-build-wait.tail.jsonl"),
+        ),
+        (
+            fixture!("contracts/codex_rollout/0.172.0/waiting-singular-terminal.head.jsonl"),
+            fixture!("contracts/codex_rollout/0.172.0/waiting-singular-terminal.tail.jsonl"),
+        ),
+    ] {
+        let head = rollout::check(head, Window::Head).unwrap();
+        assert_eq!(head.cli_version.as_deref(), Some("0.172.0"));
+        assert!(rollout::check(tail, Window::Tail).unwrap().open_turn.is_some());
+    }
+    let counted = rollout::check(
+        "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\"}}\n{\"type\":\"future_record\"}",
+        Window::Tail,
+    )
+    .unwrap();
+    assert_eq!(counted.other_event_types["agent_message"], 1);
+    assert_eq!(counted.other_record_types["future_record"], 1);
+    let closed = rollout::check(
+        "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s\"}}\n\
+         {\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"t\"}}\n\
+         {\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"t\"}}",
+        Window::Head,
+    )
+    .unwrap();
+    assert_eq!(closed.open_turn, None);
+}
+
+#[test]
+#[trace("FR-053-AC-6", "FR-053-AC-7")]
+fn rollout_and_transcript_mutations_are_named() {
+    let missing = rollout::check(
+        fixture!("contracts/mutated/codex_rollout-missing-session-meta.head.jsonl"),
+        Window::Head,
+    )
+    .unwrap_err();
+    assert_eq!(missing.rule, Rule::RolloutSessionMetaMissing);
+    let close = rollout::check(
+        fixture!("contracts/mutated/codex_rollout-close-without-open.head.jsonl"),
+        Window::Head,
+    )
+    .unwrap_err();
+    assert_eq!(close.rule, Rule::RolloutTurnCloseWithoutOpen);
+    let tail_close = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"early\"}}";
+    assert!(rollout::check(tail_close, Window::Tail).is_ok());
+    let garbled = rollout::check("not json", Window::Tail).unwrap_err();
+    assert_eq!(garbled.rule, Rule::RolloutRecordDecode);
+    let untyped = transcript::check("{\"sessionId\":\"s\"}", Window::Tail).unwrap_err();
+    assert_eq!(untyped.rule, Rule::TranscriptRecordDecode);
+    let anonymous = transcript::check(
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-11-30T15:00:00Z\",\"message\":{\"content\":[]}}",
+        Window::Tail,
+    )
+    .unwrap_err();
+    assert_eq!(anonymous.rule, Rule::TranscriptIdentityMissing);
+    let orphan = transcript::check(
+        "{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"2026-11-30T15:00:00Z\"}",
+        Window::Head,
+    )
+    .unwrap_err();
+    assert_eq!(orphan.rule, Rule::TranscriptTurnCloseWithoutOpen);
+}
+
+#[test]
+#[trace("FR-053-AC-6")]
+fn claude_transcripts_report_turns_and_versions() {
+    let head = transcript::check(
+        fixture!("contracts/claude_transcript/2.1.332/lead-session.head.jsonl"),
+        Window::Head,
+    )
+    .unwrap();
+    assert_eq!(head.version.as_deref(), Some("2.1.332"));
+    assert!(head.session_id.is_some());
+    let tail = transcript::check(
+        fixture!("contracts/claude_transcript/2.1.332/lead-session.tail.jsonl"),
+        Window::Tail,
+    )
+    .unwrap();
+    assert_eq!(tail.version.as_deref(), Some("2.1.332"));
+    assert!(tail.last_record_at.is_some());
+    let turn = "{\"type\":\"user\",\"sessionId\":\"s\",\"timestamp\":\"2026-11-30T15:00:00Z\",\"message\":{\"content\":\"go\"}}\n\
+        {\"type\":\"assistant\",\"sessionId\":\"s\",\"timestamp\":\"2026-11-30T15:00:05Z\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"Bash\"}]}}";
+    let open = transcript::check(turn, Window::Head).unwrap();
+    assert!(open.open_turn.is_some());
+    assert_eq!(open.open_calls["c1"].name, "Bash");
+    let done = format!(
+        "{turn}\n{{\"type\":\"system\",\"subtype\":\"turn_duration\",\"timestamp\":\"2026-11-30T15:01:00Z\"}}"
+    );
+    let done = transcript::check(&done, Window::Head).unwrap();
+    assert_eq!(done.open_turn, None);
+    assert!(done.open_calls.is_empty());
+}
+
+#[test]
+#[trace("FR-053-AC-10")]
+fn undecodable_relay_records_are_one_violation_each() {
+    let good = "{\"addr\":\"host-a:team:lane\",\"server_ms\":1,\"kind\":\"prompt\"}".to_owned();
+    let summary = relay::check(
+        &[good.clone(), "{\"addr\":1}".into(), good, "garbage".into()],
+        2,
+        &[("reg-x".into(), "missing field".into())],
+    );
+    assert_eq!(summary.events, 4);
+    assert_eq!(summary.violations.len(), 3);
+    assert!(
+        summary
+            .violations
+            .iter()
+            .all(|v| v.rule == Rule::RelayRecordDecode)
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-7", "FR-053-AC-8")]
+fn samples_are_bounded_and_redacted_and_versions_are_listed() {
+    let violation = Violation::new(
+        Rule::PaneGrammarViolation,
+        &format!("cd /Users/someone/dev && ls /home/other/x {}", "y".repeat(400)),
+    );
+    assert!(violation.sample.starts_with("cd ~/dev && ls ~/x "));
+    assert!(violation.sample.chars().count() <= SAMPLE_CHARS + 1);
+    assert!(violation.to_string().contains("rule=pane_grammar_violation"));
+    assert_eq!(version_number("herdr 0.9.1").as_deref(), Some("0.9.1"));
+    assert_eq!(
+        version_number("codex-cli 0.171.0").as_deref(),
+        Some("0.171.0")
+    );
+    assert_eq!(
+        version_number("2.1.332 (Claude Code)").as_deref(),
+        Some("2.1.332")
+    );
+    assert_eq!(
+        version_number("ix-build 0.2.0 (commit 9c87d34, dirty=false)").as_deref(),
+        Some("0.2.0")
+    );
+    assert!(version_listed(Source::HerdrList, "0.9.1"));
+    assert!(!version_listed(Source::HerdrList, "0.9.2"));
+}

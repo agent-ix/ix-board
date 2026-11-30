@@ -5,7 +5,7 @@ use super::store::Store;
 use super::{Branch, Builds, Input, Observation, Policy, decide};
 use crate::agents::{parse_agents, parse_machines, parse_tabs, parse_workspaces};
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow};
-use ix_build::wire::RequestProjection;
+use crate::fleet::contract::ixbuild::AttributedRequest;
 use ix_trace_rs::implements;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -221,17 +221,6 @@ fn result<T>(value: Result<T, String>) -> Observation<T> {
     }
 }
 
-// ix-build owns the additive request projection. Owner is the source's identity field,
-// deliberately joined to that shared projection rather than duplicating its lifecycle fields.
-#[derive(Deserialize)]
-struct AttributedRequest {
-    owner: String,
-    #[serde(flatten)]
-    request: RequestProjection,
-    #[serde(skip)]
-    unknown_code: Option<String>,
-}
-
 /// Parses one owner's build evidence from a producer status document.
 #[implements("FR-034-AC-25")]
 pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Builds, String> {
@@ -239,29 +228,11 @@ pub fn builds(text: &str, lane: &str, policy: &Policy, now: u64) -> Result<Build
     builds_for(&rows, &diagnostics, lane, policy, now)
 }
 
-#[implements("FR-034-AC-25")]
+/// Decodes `ix-build status` through its source adapter; a violation names its rule.
+#[implements("FR-034-AC-25", "FR-053-AC-1")]
 fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, usize>), String> {
-    let prepared = crate::build_input::prepare_status(text).map_err(|e| {
-        format!("ix-build status JSON (extra remote-shell output is not accepted): {e}")
-    })?;
-    let diagnostics = prepared.ignored_counts();
-    let value = prepared.value;
-    let rows = value
-        .get("requests")
-        .and_then(serde_json::Value::as_array)
-        .ok_or("missing requests")?;
-    let rows = rows
-        .iter()
-        .map(|row| {
-            let mut value = row.clone();
-            let unknown_code = crate::build_stability::take_unknown_code(&mut value);
-            let mut row: AttributedRequest = serde_json::from_value(value)
-                .map_err(|e| format!("invalid attributed request: {e}"))?;
-            row.unknown_code = unknown_code;
-            Ok(row)
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok((rows, diagnostics))
+    let status = crate::fleet::contract::ixbuild::status(text).map_err(|e| e.to_string())?;
+    Ok((status.rows, status.ignored))
 }
 
 #[implements("FR-034-AC-25")]
@@ -974,21 +945,14 @@ fn collect_with(
     }
     inputs
 }
-
-#[implements("FR-034-AC-24", "FR-034-AC-25")]
+#[implements("FR-034-AC-24", "FR-053-AC-1", "FR-053-AC-3")]
 fn pane_text(text: &str) -> Result<String, String> {
-    // Herdr agent read is plain text on older releases and an envelope on newer releases.
-    if !text.trim_start().starts_with('{') {
-        return Ok(text.to_owned());
+    use crate::fleet::contract::pane::{PaneOutput, output};
+    match output(text) {
+        PaneOutput::Text(text) => Ok(text.to_owned()),
+        PaneOutput::Error(error) => Err(format!("herdr_read_error code={}", error.code)),
     }
-    let value: serde_json::Value = serde_json::from_str(text)
-        .map_err(|e| format!("Herdr pane JSON (extra remote-shell output is not accepted): {e}"))?;
-    value
-        .pointer("/result/text")
-        .or_else(|| value.pointer("/result/content"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| "unrecognized Herdr pane envelope".into())
+}
 }
 
 /// Attach observations to all lanes, retaining stale registry and interim warnings.
@@ -1277,11 +1241,16 @@ mod host_tests {
     }
 
     #[test]
-    #[trace("FR-034-AC-25")]
+    #[trace("FR-034-AC-25", "FR-053-AC-3")]
     fn extra_remote_output_is_named_without_echoing_payload() {
-        let error = pane_text("{\"result\":{\"text\":\"ready\"}}\nshell-noise").unwrap_err();
-        assert!(error.contains("Herdr pane JSON") && error.contains("extra remote-shell output"));
-        assert!(!error.contains("shell-noise"));
+        // Pane text that begins with `{` is plain text; only Herdr's whole error object is an error.
+        let text = "{\"result\":{\"text\":\"ready\"}}\nshell-noise";
+        assert_eq!(pane_text(text).unwrap(), text);
+        let error = pane_text(
+            "{\"error\":{\"code\":\"agent_not_idle\",\"message\":\"busy\"},\"id\":\"cli:agent:read\"}\n",
+        )
+        .unwrap_err();
+        assert_eq!(error, "herdr_read_error code=agent_not_idle");
         let error = builds(
             "{\"requests\":[]}\nshell-noise",
             "host-a:team:lane",
