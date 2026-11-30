@@ -6705,7 +6705,7 @@ mod fleet_assign_output {
     }
 }
 
-#[implements("FR-034-AC-30")]
+#[implements("FR-034-AC-30", "FR-053-AC-9")]
 fn run_fleet_contracts(
     host: Option<&str>,
 ) -> Result<ix_board::fleet::contract::check::ContractsReport, Error> {

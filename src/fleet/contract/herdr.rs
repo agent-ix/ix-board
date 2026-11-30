@@ -37,18 +37,34 @@ fn decode_error(what: &str, error: impl std::fmt::Display) -> Violation {
 /// `herdr_agent_status_unknown` for a status outside [`AGENT_STATUSES`].
 #[implements("FR-053-AC-5")]
 pub fn agents(text: &str) -> Result<Vec<HerdrAgent>, Violation> {
-    let raw: Value =
-        serde_json::from_str(text).map_err(|e| decode_error("herdr agent list", e))?;
+    let raw: Value = serde_json::from_str(text).map_err(|e| decode_error("herdr agent list", e))?;
     let rows = raw
         .pointer("/result/agents")
         .and_then(Value::as_array)
         .ok_or_else(|| decode_error("herdr agent list", "missing result.agents"))?;
+    validate_agents(rows, "agents")?;
+    crate::agents::parse_agents(text).map_err(|e| decode_error("herdr agent list", e))
+}
+
+/// Decodes `herdr pane list`, the complete pane inventory used to close registrations.
+#[implements("FR-053-AC-1", "FR-053-AC-5")]
+pub fn panes(text: &str) -> Result<Vec<HerdrAgent>, Violation> {
+    let raw: Value = serde_json::from_str(text).map_err(|e| decode_error("herdr pane list", e))?;
+    let rows = raw
+        .pointer("/result/panes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| decode_error("herdr pane list", "missing result.panes"))?;
+    validate_agents(rows, "panes")?;
+    crate::agents::parse_panes(text).map_err(|e| decode_error("herdr pane list", e))
+}
+
+fn validate_agents(rows: &[Value], collection: &str) -> Result<(), Violation> {
     for (index, row) in rows.iter().enumerate() {
         for field in AGENT_REQUIRED {
             if !row.get(field).is_some_and(Value::is_string) {
                 return Err(decode_error(
                     "herdr agent list",
-                    format_args!("agents[{index}] missing required field {field}"),
+                    format_args!("{collection}[{index}] missing required field {field}"),
                 ));
             }
         }
@@ -57,13 +73,13 @@ pub fn agents(text: &str) -> Result<Vec<HerdrAgent>, Violation> {
             return Err(Violation::new(
                 Rule::HerdrAgentStatusUnknown,
                 &format!(
-                    "agents[{index}] pane={} agent_status={status}",
+                    "{collection}[{index}] pane={} agent_status={status}",
                     row["pane_id"].as_str().unwrap_or_default()
                 ),
             ));
         }
     }
-    crate::agents::parse_agents(text).map_err(|e| decode_error("herdr agent list", e))
+    Ok(())
 }
 
 /// Decodes `herdr tab list`.

@@ -3,9 +3,9 @@
 
 use super::store::Store;
 use super::{Branch, Builds, Input, Observation, Policy, decide};
-use crate::agents::{parse_agents, parse_machines, parse_tabs, parse_workspaces};
-use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow};
 use crate::fleet::contract::ixbuild::AttributedRequest;
+use crate::fleet::contract::herdr;
+use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow};
 use ix_trace_rs::implements;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -542,7 +542,13 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     inputs
 }
 
-#[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-28", "FR-034-AC-29")]
+#[implements(
+    "FR-034-AC-25",
+    "FR-034-AC-27",
+    "FR-034-AC-28",
+    "FR-034-AC-29",
+    "FR-053-AC-1"
+)]
 fn collect_with(
     reader: &dyn Reader,
     config: &FleetConfig,
@@ -563,7 +569,7 @@ fn collect_with(
             &["herdr", "machine", "list", "--json"],
             deadline.saturating_duration_since(Instant::now()),
         )
-        .and_then(|text| parse_machines(&text).map_err(|e| e.to_string()));
+        .and_then(|text| herdr::machines(&text).map_err(|e| e.to_string()));
     if let Ok(profiles) = &profiles {
         for profile in profiles.iter().filter(|p| p.enabled) {
             targets
@@ -656,12 +662,13 @@ fn collect_with(
                 },
             };
             let topology = (|| {
-                let agents =
-                    parse_agents(&agent_read?.ok_or("source budget exhausted before host probe")?)
-                        .map_err(|e| e.to_string())?;
-                let tabs = parse_tabs(&read.read(&["herdr", "tab", "list"])?)
+                let agents = herdr::agents(
+                    &agent_read?.ok_or("source budget exhausted before host probe")?,
+                )
+                .map_err(|e| e.to_string())?;
+                let tabs = herdr::tabs(&read.read(&["herdr", "tab", "list"])?)
                     .map_err(|e| e.to_string())?;
-                let workspaces = parse_workspaces(&read.read(&["herdr", "workspace", "list"])?)
+                let workspaces = herdr::workspaces(&read.read(&["herdr", "workspace", "list"])?)
                     .map_err(|e| e.to_string())?;
                 Ok::<_, String>((agents, tabs, workspaces))
             })();

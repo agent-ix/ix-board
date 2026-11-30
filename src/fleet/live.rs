@@ -312,7 +312,7 @@ fn read_metrics_health(relay: &mut Relay, snapshot: &mut RelaySnapshot) {
 }
 
 /// Only complete, successful host topology reads can prove a stored pane gone.
-#[implements("FR-034-AC-17")]
+#[implements("FR-034-AC-17", "FR-053-AC-1")]
 fn closed_registration_history(
     registrations: &[relay_core::Registration],
     timeout: Duration,
@@ -324,13 +324,13 @@ fn closed_registration_history(
     let profiles = reader
         .read(None, &["herdr", "machine", "list", "--json"], timeout)
         .ok()
-        .and_then(|text| crate::agents::parse_machines(&text).ok())
+        .and_then(|text| crate::fleet::contract::herdr::machines(&text).ok())
         .unwrap_or_default();
     let local = relay_core::machine_name().ok();
     closed_registration_history_with(registrations, timeout, &reader, &profiles, local.as_ref())
 }
 
-#[implements("FR-034-AC-17")]
+#[implements("FR-034-AC-17", "FR-053-AC-1")]
 fn closed_registration_history_with(
     registrations: &[relay_core::Registration],
     timeout: Duration,
@@ -365,11 +365,11 @@ fn closed_registration_history_with(
                     let text = reader
                         .read(target, &["herdr", "agent", "list"], timeout)
                         .ok()?;
-                    let agents = crate::agents::parse_agents(&text).ok()?;
+                    let agents = crate::fleet::contract::herdr::agents(&text).ok()?;
                     let pane_text = reader
                         .read(target, &["herdr", "pane", "list"], timeout)
                         .ok()?;
-                    let pane_inventory = crate::agents::parse_panes(&pane_text).ok()?;
+                    let pane_inventory = crate::fleet::contract::herdr::panes(&pane_text).ok()?;
                     let panes = pane_inventory
                         .iter()
                         .chain(agents.iter())
