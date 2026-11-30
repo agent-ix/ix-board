@@ -809,7 +809,6 @@ fn collect_with(
                                     state.as_mut().map_err(|e| e.clone())?.observe_before(
                                         &lane,
                                         &tail,
-                                        &agent.terminal_title_stripped,
                                         match agent.agent.as_str() {
                                             "codex" => crate::agents::HarnessKind::Codex,
                                             "claude" => crate::agents::HarnessKind::Claude,
@@ -1130,8 +1129,183 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fleet::contract::Fact;
     use ix_trace_rs::trace;
+    use serde::Deserialize;
     use serde_json::json;
+
+    #[derive(Deserialize)]
+    struct ReplayCase {
+        name: String,
+        lane: String,
+        harness: String,
+        rollout: String,
+        pane: String,
+        ixbuild: String,
+        relay: String,
+        blocked_reason: Option<String>,
+        herdr_working: bool,
+        turn_bound: bool,
+        live_children: usize,
+        class: String,
+        reason: String,
+    }
+
+    #[test]
+    #[trace(
+        "FR-034-AC-1",
+        "FR-034-AC-2",
+        "FR-034-AC-3",
+        "FR-034-AC-4",
+        "FR-034-AC-5",
+        "FR-034-AC-6",
+        "FR-034-AC-9",
+        "FR-034-AC-35"
+    )]
+    fn captured_lane_regressions_replay_through_contracts_evidence_and_state() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fleet-state");
+        let cases: Vec<ReplayCase> =
+            serde_json::from_str(&std::fs::read_to_string(root.join("cases.json")).unwrap())
+                .unwrap();
+        let thresholds = crate::fleet::Thresholds {
+            working_window: Some(Duration::from_secs(600)),
+            max_tool_runtime: Some(Duration::from_secs(7200)),
+            no_events_after: Some(Duration::from_secs(1800)),
+            loop_stops: 3,
+            dead_after: Duration::from_secs(900),
+            stuck_after: Duration::from_secs(1800),
+            contradiction_window: Some(Duration::from_secs(120)),
+        };
+        let now_secs: u64 = 1_796_053_096;
+        let now_ms = now_secs * 1_000;
+
+        for case in cases {
+            let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+            let rollout = crate::fleet::contract::rollout::check(
+                &read(&case.rollout),
+                crate::fleet::contract::rollout::Window::Head,
+            )
+            .unwrap_or_else(|error| panic!("{} rollout: {error:?}", case.name));
+            let pane_text = read(&case.pane);
+            let harness = match case.harness.as_str() {
+                "codex" => crate::agents::HarnessKind::Codex,
+                "claude" => crate::agents::HarnessKind::Claude,
+                other => panic!("{} has unsupported harness {other}", case.name),
+            };
+            let pane = crate::fleet::activity::store::parse(&pane_text, harness)
+                .unwrap_or_else(|error| panic!("{} pane: {error}", case.name));
+            let status = crate::fleet::contract::ixbuild::status(&read(&case.ixbuild))
+                .unwrap_or_else(|error| panic!("{} ix-build: {error:?}", case.name));
+            let builds = builds_for(
+                &status.rows,
+                &status.ignored,
+                &case.lane,
+                &Policy::default(),
+                now_ms,
+            )
+            .unwrap_or_else(|error| panic!("{} build attribution: {error}", case.name));
+            let children = (0..case.live_children)
+                .map(|index| {
+                    replay_child(index, rollout.session_id.as_deref().unwrap_or("fixture"))
+                })
+                .collect::<Vec<_>>();
+            let turn = if case.turn_bound {
+                Fact::known(
+                    crate::fleet::evidence::TurnFacts {
+                        session_id: Fact::known(
+                            rollout.session_id.clone().unwrap_or_default(),
+                            now_secs,
+                        ),
+                        turn_open: Fact::known(rollout.open_turn.is_some(), now_secs),
+                        turn_started_at: Fact::known(
+                            rollout.open_turn.as_ref().and_then(|turn| turn.started_at),
+                            now_secs,
+                        ),
+                        turn_ended_at: Fact::known(rollout.last_turn_closed_at, now_secs),
+                        last_record_at: Fact::known(rollout.last_record_at, now_secs),
+                        open_tool_calls: Fact::known(
+                            rollout.open_calls.into_values().collect(),
+                            now_secs,
+                        ),
+                        live_children: Fact::known(children.clone(), now_secs),
+                    },
+                    now_secs,
+                )
+            } else {
+                Fact::unavailable("session_unbound")
+            };
+            let events = read(&case.relay)
+                .lines()
+                .enumerate()
+                .map(|(position, line)| {
+                    crate::fleet::contract::relay::event(line, position)
+                        .unwrap_or_else(|error| panic!("{} relay: {error:?}", case.name))
+                        .event
+                })
+                .collect();
+            let relay = crate::fleet::LaneInput {
+                addr: case.lane.clone(),
+                stale: false,
+                events,
+                registered_age: None,
+                has_pane: Some(true),
+                blocked_reason: case.blocked_reason,
+                expired_order: None,
+            };
+            let activity = crate::fleet::activity::Input {
+                host_probe: crate::fleet::activity::Observation::known(true),
+                herdr_working: crate::fleet::activity::Observation::known(case.herdr_working),
+                turn: turn.value().cloned().map_or_else(
+                    || crate::fleet::activity::Observation::unknown("session_unbound"),
+                    crate::fleet::activity::Observation::known,
+                ),
+                workers: crate::fleet::activity::Observation::known(children),
+                builds: crate::fleet::activity::Observation::known(builds),
+                pane: crate::fleet::activity::Observation::known(pane),
+                ..crate::fleet::activity::Input::default()
+            };
+            let facts =
+                crate::fleet::state::LaneEvidence::from_sources(&relay, &activity, now_secs);
+            let actual = crate::fleet::state::lane_state(
+                &facts,
+                &thresholds,
+                i64::try_from(now_ms).unwrap(),
+            );
+            assert_eq!(
+                serde_json::to_value(actual.class).unwrap(),
+                serde_json::Value::String(case.class),
+                "{}: {actual:?}",
+                case.name
+            );
+            assert_eq!(
+                actual.reason.as_deref(),
+                Some(case.reason.as_str()),
+                "{}",
+                case.name
+            );
+        }
+    }
+
+    fn replay_child(index: usize, parent: &str) -> crate::agents::WorkerObservation {
+        use crate::agents::{AgentId, EvidenceSource, WorkerRole, WorkerState};
+        crate::agents::WorkerObservation {
+            id: AgentId(format!("fixture-child-{index}")),
+            parent_id: Some(AgentId(parent.to_owned())),
+            agent_path: None,
+            declared_depth: Some(1),
+            role: WorkerRole::Worker,
+            state: WorkerState::Running,
+            last_activity_at: Some(999),
+            state_changed_at: Some(999),
+            timestamp_unavailable_reason: None,
+            observed_at: 1000,
+            source: EvidenceSource::Codex,
+            provenance: Vec::new(),
+            descendants_complete: true,
+            issues: Vec::new(),
+        }
+    }
 
     #[test]
     #[trace("FR-034-AC-25", "FR-034-AC-26", "FR-034-AC-39")]
@@ -1280,6 +1454,7 @@ mod host_tests {
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -1404,6 +1579,7 @@ mod host_tests {
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -1583,6 +1759,7 @@ mod host_tests {
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         };
@@ -1845,6 +2022,7 @@ mod worker_regression {
             }],
             hosts: Vec::new(),
             defects: Vec::new(),
+            notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
         }
