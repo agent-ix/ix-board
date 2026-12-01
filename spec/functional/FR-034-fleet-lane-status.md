@@ -157,9 +157,10 @@ row untrustworthy: an unreadable primary source, a host timeout, a contract viol
 `UNKNOWN` row or a contradiction. A notice is a classified, permanent or informational state that
 does not change any row's trust: `destination_gone`, `partial_history`, `stale_registration`,
 retained closed-pane history, `unattributed` builds and producer versions with no contract
-fixture. Notices never set a non-zero exit. The command exits 0 when every lane has a determined
-class and 1 when any lane is `UNKNOWN`, or `UNREACHABLE` because a source failed. The `complete`
-field is `false` exactly when the exit is non-zero.
+fixture. Notices never set a non-zero exit. A defect stays on the rows it affects: a failed host,
+lane or source never fails the run. The command exits 0 whenever it produced at least one row and
+exits 1 only when the relay is unreadable or no row could be produced. The `complete` field is
+`false` whenever any defect exists.
 
 ### Source defects
 
@@ -187,7 +188,7 @@ state that all hosts or lanes are in target, and its JSON carries `complete: fal
 The report carries per-host capacity figures: lanes total, `working` and `not_working`
 (including `UNREACHABLE`). A failing host SHALL NOT remove the rows of other hosts.
 The command SHALL bound each host read by a per-host timeout.
-The command SHALL exit non-zero when any defect row exists. ix-board classification
+The command SHALL exit non-zero only when the relay is unreadable or no row could be produced. ix-board classification
 is authoritative for fleet decisions; the relay lane-state series is advisory.
 
 ## Acceptance Criteria
@@ -203,7 +204,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-7 | With the relay series reporting a reason that disagrees with raw hook or pane fixtures, the class follows the relay series except for blocks cleared by current activity; the code holds no hook-versus-pane precedence rule. | Test |
 | FR-034-AC-8 | An order with `AckExpired` and a `Delivered` receipt, and one with `AckExpired` and no `Delivered` receipt (`timed_out`), each set the row's `stale_order` flag and leave its class unchanged. | Test |
 | FR-034-AC-9 | Old state ages and expired watcher leases retain source defects without asserting UNREACHABLE. Recent owned build, worker or commit evidence wins over stale registry data. Only a failed current host probe without positive work evidence yields UNREACHABLE with its source reason. | Test |
-| FR-034-AC-10 | A configured lane with no registry record and a configured host with no lanes give `missing_lane`/`missing_host` defects, `complete` false and a non-zero exit. | Test |
+| FR-034-AC-10 | A configured lane with no registry record and a configured host with no lanes give `missing_lane`/`missing_host` defects and `complete` false; the run exits 0 when other rows were produced. | Test |
 | FR-034-AC-11 | The working window equals the value read from the relay configuration; a fixture changing it changes classification and the code holds no second constant (an inspection of the source finds one definition). | Test |
 | FR-034-AC-16 | `max_tool_runtime` and `no_events_after` equal the relay `ix.fleet.config` values and ix-board configuration rejects local overrides of them. | Test |
 | FR-034-AC-12 | Boundary fixtures at exactly and one second beyond the working window, relay-configured `max_tool_runtime` and `dead_after` classify as specified, and an order is STALE-ORDER only when the relay recorded `AckExpired` (ix-board recomputes no order deadline); configured values override the defaults of the ix-board-owned thresholds (`loop_stops`, `dead_after`, `max_clock_skew`) only, and the relay-owned values (working window, `max_tool_runtime`, `no_events_after`) are read from the relay and cannot be overridden. | Test |
@@ -233,7 +234,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-37 | IDLE or STUCK with Herdr `working`, a pane status timer, a matching unattributed build, or a `prompt`, `pre_tool` or `post_tool` hook newer than the known turn close and younger than `contradiction_window` becomes UNKNOWN(contradiction); `stop` and `session_end` never contradict. A `wait_loop` gauge never contradicts a known closed turn because its Prometheus scrape timestamp is not lane evidence time. | Test |
 | FR-034-AC-42 | A relay metrics-health read retries once after a deadline cut; a repeated failure or truncated/undecodable scan is reported as the `relay_metrics_unavailable` notice and does not change lane classifications. | Test |
 | FR-034-AC-43 | With known turn/build/child facts, unavailable relay activity, registrations or blocked-gauge reads leave each lane's class determined by turn facts; the run has one relay source defect and no per-lane UNKNOWN solely from the outage. An IDLE row lists missing hook corroboration in evidence. | Test |
-| FR-034-AC-38 | `destination_gone`, `partial_history`, `stale_registration`, retained closed-pane history, unattributed builds and unlisted producer versions appear under `notices` and give exit 0 with `complete` true; an unreadable primary source, an UNKNOWN row or a contradiction appears under `defects` and gives exit 1 with `complete` false. | Test |
+| FR-034-AC-38 | `destination_gone`, `partial_history`, `stale_registration`, retained closed-pane history, unattributed builds and unlisted producer versions appear under `notices` and give exit 0 with `complete` true; an unreadable primary source, an UNKNOWN row or a contradiction appears under `defects` with `complete` false and exit 0 while any row was produced; a run with an unreadable relay or no row exits 1. | Test |
 | FR-034-AC-39 | Owners `user@host-a:qsl-gate` and `user@Host-A:qsl-gate` match lane `host-a:QSL:qsl-gate`; `user@node:APP:node-codex-0` matches tab `node-codex-0` on host `node` by its final segment; a repository-name label matches no lane and is listed as unattributed; a configured owner list maps a lane to each listed owner; an owner without `@` or `:` is an `ixbuild_owner_shape` violation that keeps the raw string and makes that host's build facts unknown. | Test |
 | FR-034-AC-40 | A lane binds to its session by the Herdr agent session id, then by the relay registration `session_id`; with neither, every turn fact is unknown with reason `session_unbound` and the row is never IDLE. | Test |
 | FR-034-AC-41 | A contract violation from any source adapter makes the facts that output would have produced unknown with reason `contract_violation` naming source and rule, and adds a row defect naming the same source and rule; it never produces a false or zero fact. | Test |

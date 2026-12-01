@@ -957,12 +957,20 @@ fn output_outcome(output: &Output) -> Outcome {
         Output::Issues(batch) if batch.issues.is_empty() && !batch.missing.is_empty() => {
             Outcome::Invalid
         }
-        Output::Fleet(report) if report.complete => Outcome::Ok,
-        Output::Fleet(_) => Outcome::Partial,
+        // A failed host, lane or source stays on its own rows as a defect; the run fails only
+        // when it could produce no rows at all.
+        Output::Fleet(report)
+            if report.relay_unavailable
+                || report.coverage() == ix_board::fleet::Coverage::Failed =>
+        {
+            Outcome::Partial
+        }
+        Output::Fleet(_) => Outcome::Ok,
         Output::FleetAssign(report) if report.confirmed() => Outcome::Ok,
         Output::FleetAssign(report) if report.operational_failure() => Outcome::Internal,
         Output::FleetAssign(_) => Outcome::Partial,
-        Output::FleetTick(tick) if !tick.complete => Outcome::Partial,
+        // A committed tick succeeded; per-host defects are in its `complete` field and
+        // `unavailable` list, not in the exit status.
         Output::CadenceDue(report) if report.exit_code() == 1 => Outcome::Partial,
         Output::CadenceDue(report) if report.exit_code() == 2 => Outcome::Refused,
         Output::FleetSelfTest(report) if report.exit_code == 1 => Outcome::Partial,
@@ -5544,7 +5552,7 @@ mod tests {
 
     #[trace("FR-034-AC-17")]
     #[test]
-    fn fleet_exit_status_fails_only_for_untrustworthy_lane_evidence() {
+    fn fleet_exit_status_fails_only_when_no_lane_was_read() {
         let base = FleetReport {
             schema_version: 3,
             complete: true,
@@ -5566,33 +5574,75 @@ mod tests {
         };
         assert_eq!(output_outcome(&Output::Fleet(base.clone())).code(), 0);
 
-        let mut unreadable = base.clone();
-        unreadable.complete = false;
-        unreadable.notices.clear();
-        unreadable.defects.push(Defect {
-            kind: DefectKind::UnreadableSource,
-            source: "rollout".into(),
+        let row = |lane: &str, host: &str, class| ix_board::fleet::LaneRow {
+            activity: None,
+            lane: lane.to_owned(),
+            session_id: None,
+            state_evidence: None,
+            host: host.to_owned(),
+            class,
+            reason: None,
+            stale_order: false,
+            contradictions: Vec::new(),
+            state_age_secs: None,
+            last_event_ms: None,
+            evidence: Vec::new(),
+            compile_seconds: None,
+            focus: None,
+            thresholds_defaulted: false,
+            schema_version: ix_board::fleet::SCHEMA_VERSION,
+        };
+        let host_defect = |kind, source: &str| Defect {
+            kind,
+            source: source.into(),
             host: Some("host-a".into()),
             lane: Some("host-a:team:lane".into()),
             reason: "source timed out".into(),
             observed_ms: 1_000,
             first_seen_ms: None,
-        });
-        assert_eq!(output_outcome(&Output::Fleet(unreadable)).code(), 1);
+        };
 
-        let mut contradiction = base;
-        contradiction.complete = false;
-        contradiction.notices.clear();
-        contradiction.defects.push(Defect {
-            kind: DefectKind::Contradiction,
-            source: "pane".into(),
-            host: Some("host-a".into()),
-            lane: Some("host-a:team:lane".into()),
-            reason: "rule=contradiction age_secs=unknown".into(),
-            observed_ms: 1_000,
-            first_seen_ms: None,
-        });
-        assert_eq!(output_outcome(&Output::Fleet(contradiction)).code(), 1);
+        // One host's unreadable lane, UNKNOWN row or contradiction stays on its row; the run
+        // still exits 0 because other rows were read.
+        let mut one_host_failed = base.clone();
+        one_host_failed.complete = false;
+        one_host_failed.notices.clear();
+        one_host_failed.rows = vec![
+            row(
+                "host-a:team:lane",
+                "host-a",
+                ix_board::fleet::ClassKind::Unknown,
+            ),
+            row(
+                "host-b:team:lane",
+                "host-b",
+                ix_board::fleet::ClassKind::Working,
+            ),
+        ];
+        one_host_failed
+            .defects
+            .push(host_defect(DefectKind::UnreadableSource, "rollout"));
+        one_host_failed
+            .defects
+            .push(host_defect(DefectKind::Contradiction, "pane"));
+        assert_eq!(
+            output_outcome(&Output::Fleet(one_host_failed.clone())).code(),
+            0
+        );
+
+        // No row could be read: the run fails.
+        let mut no_rows = base.clone();
+        no_rows.complete = false;
+        no_rows.notices.clear();
+        no_rows
+            .defects
+            .push(host_defect(DefectKind::UnreadableSource, "rollout"));
+        assert_eq!(output_outcome(&Output::Fleet(no_rows)).code(), 1);
+
+        // The relay itself is unreadable: the run fails even with rows.
+        let mut relay_down = one_host_failed;
+        relay_down.relay_unavailable = true;
+        assert_eq!(output_outcome(&Output::Fleet(relay_down)).code(), 1);
     }
 
     #[test]
