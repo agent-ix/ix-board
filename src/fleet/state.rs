@@ -490,9 +490,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     "running_or_waiting",
                     fact_observed_at(&e.children),
                 ));
-            } else if e.pane_background.value() == Some(&true) {
-                class = ClassKind::Waiting;
-                reason = Some("background".into());
             } else if turn_open && block == Some("wait_loop") {
                 class = ClassKind::Waiting;
                 reason = Some("dependency_wait".into());
@@ -552,9 +549,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         } else if live_child {
             class = ClassKind::Waiting;
             reason = Some("child".into());
-        } else if e.pane_background.value() == Some(&true) {
-            class = ClassKind::Waiting;
-            reason = Some("background".into());
         } else if block == Some("wait_loop") {
             class = ClassKind::Waiting;
             reason = Some("dependency_wait".into());
@@ -610,30 +604,10 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     }
 
     let contradiction_window = t.contradiction_window;
+    // Pane text, pane timers and herdr agent status are not work evidence: an open turn or a
+    // "Working (12h)" header says nothing about whether the lane is building. Only build and
+    // structured hook evidence can contradict IDLE or STUCK.
     if matches!(class, ClassKind::Idle | ClassKind::Stuck) {
-        for (present, source, item, fact) in [
-            (
-                e.herdr_working.value() == Some(&true),
-                "herdr.agent_status",
-                "working",
-                &e.herdr_working,
-            ),
-            (
-                e.pane_timer.value() == Some(&true),
-                "herdr.pane",
-                "status_timer",
-                &e.pane_timer,
-            ),
-        ] {
-            if present {
-                contradictions.push(Evidence {
-                    item: format!("{source}={item}"),
-                    ts_ms: fact_observed_at(fact)
-                        .and_then(|at| i64::try_from(at.saturating_mul(1000)).ok()),
-                    source: source.into(),
-                });
-            }
-        }
         if let Some(builds) = e.matching_unattributed_builds.value() {
             contradictions.extend(builds.iter().map(|owner| {
                 Evidence {

@@ -287,8 +287,14 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
         if class == ClassKind::Stuck {
             input.turn = turn(Some(true), Some(1), Some(Vec::new()));
         }
+        // Herdr status and pane timers are not work evidence and never contradict.
         input.herdr_working = Fact::known(true, 100);
         input.pane_timer = Fact::known(true, 101);
+        let state = lane_state(&input, &thresholds(), NOW);
+        assert_eq!(state.class, class);
+        assert!(state.contradictions.is_empty());
+
+        input.matching_unattributed_builds = Fact::known(vec!["peter@host:lane".into()], 102);
         let state = lane_state(&input, &thresholds(), NOW);
         assert_eq!(state.class, ClassKind::Unknown);
         assert_eq!(state.reason.as_deref(), Some("contradiction"));
@@ -302,19 +308,7 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
             state
                 .contradictions
                 .iter()
-                .any(|e| e.source == "herdr.agent_status")
-        );
-        assert!(
-            state
-                .contradictions
-                .iter()
-                .any(|e| { e.source == "herdr.agent_status" && e.ts_ms == Some(100_000) })
-        );
-        assert!(
-            state
-                .contradictions
-                .iter()
-                .any(|e| e.source == "herdr.pane" && e.ts_ms == Some(101_000))
+                .any(|e| e.source == "ixbuild.unattributed" && e.ts_ms == Some(102_000))
         );
     }
 }

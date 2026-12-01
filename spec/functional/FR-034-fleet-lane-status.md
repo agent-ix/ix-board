@@ -118,7 +118,7 @@ The class and the activity verdict are one field.
      while that work is verifiably running;
    - at least `loop_stops` identical stop actions within the working window with no intervening
      prompt or tool progress yield `LOOP`;
-   - after tool, build, child and background work, relay reason `wait_loop` yields
+   - after tool, build and child work, relay reason `wait_loop` yields
      `WAITING(dependency_wait)` only when the turn is open or unknown; a known closed turn with
      known empty work is `IDLE` regardless of the gauge;
    - a session record younger than `stuck_after` yields `WORKING`; the reason names the silence
@@ -126,10 +126,10 @@ The class and the activity verdict are one field.
    - silence of at least `stuck_after` with nothing running yields `STUCK` only when the tool,
      build and child facts are known; an unknown fact yields `UNKNOWN` naming that source.
    - an unknown `open_tool_calls` fact does not block a non-IDLE class: recent records still yield
-     `WORKING`, and known build, child or background work yields its matching `WAITING` class.
+     `WORKING`, and known build or child work yields its matching `WAITING` class.
      Past `stuck_after`, unknown tool calls keep the class `UNKNOWN(open_tool_calls)`.
-5. **Turn closed.** An owned running or queued build, a background task or a live child yields
-   `WAITING`. Otherwise the row is `IDLE`, but only when the turn state, the owned builds and the
+5. **Turn closed.** An owned running or queued build or a live child yields
+   `WAITING`. Pane background footers are not work evidence and never yield `WAITING`. Otherwise the row is `IDLE`, but only when the turn state, the owned builds and the
    children are all known; any unknown one yields `UNKNOWN` naming it.
 6. **Turn state unknown.** A `prompt`, `pre_tool` or `post_tool` hook younger than the working
    window, or a `pre_tool` with no matching `post_tool` younger than `max_tool_runtime`, yields
@@ -229,9 +229,9 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-32 | An order with no recorded recipient activity at or beyond `[fleet] unread_order_age_secs` (default 1800 seconds) yields an `unread_order` report entry naming its identity, recipient, age and queued/delivered transport state. Before that age it adds no entry; an acted or terminal dead-lettered/removed order adds none. | Test |
 | FR-034-AC-33 | With the turn open and no known open tool call, owned build or child, a session record inside the working window yields WORKING even when `open_tool_calls` is unknown; a record older than the window and younger than `stuck_after` still yields WORKING and its reason names the silence age. | Test |
 | FR-034-AC-34 | With the turn open, an open tool call, an owned running or queued build and a live child each yield WAITING(tool), WAITING(build) and WAITING(child), at ages beyond `stuck_after` and `max_tool_runtime`. | Test |
-| FR-034-AC-35 | With the turn closed, known empty build and child facts yield IDLE; an owned running or queued build, a background task or a live child yields WAITING; an unknown turn, build or child fact yields UNKNOWN naming the unknown fact. | Test |
+| FR-034-AC-35 | With the turn closed, known empty build and child facts yield IDLE; an owned running or queued build or a live child yields WAITING and a pane background footer does not; an unknown turn, build or child fact yields UNKNOWN naming the unknown fact. | Test |
 | FR-034-AC-36 | `stuck_after` defaults to 1800 seconds and is configurable: a turn open and silent one second short of it with nothing running is WORKING, and at it is STUCK only when tool, build and child facts are known; an unknown fact yields UNKNOWN naming that fact. | Test |
-| FR-034-AC-37 | IDLE or STUCK with Herdr `working`, a pane status timer, a matching unattributed build, or a `prompt`, `pre_tool` or `post_tool` hook newer than the known turn close and younger than `contradiction_window` becomes UNKNOWN(contradiction); `stop` and `session_end` never contradict. A `wait_loop` gauge never contradicts a known closed turn because its Prometheus scrape timestamp is not lane evidence time. | Test |
+| FR-034-AC-37 | Herdr `working` and pane status timers never contradict IDLE or STUCK. IDLE or STUCK with a matching unattributed build or a `prompt`, `pre_tool` or `post_tool` hook newer than the known turn close and younger than `contradiction_window` becomes UNKNOWN(contradiction); `stop` and `session_end` never contradict. A `wait_loop` gauge never contradicts a known closed turn because its Prometheus scrape timestamp is not lane evidence time. | Test |
 | FR-034-AC-42 | A relay metrics-health read retries once after a deadline cut; a repeated failure or truncated/undecodable scan is reported as the `relay_metrics_unavailable` notice and does not change lane classifications. | Test |
 | FR-034-AC-43 | With known turn/build/child facts, unavailable relay activity, registrations or blocked-gauge reads leave each lane's class determined by turn facts; the run has one relay source defect and no per-lane UNKNOWN solely from the outage. An IDLE row lists missing hook corroboration in evidence. | Test |
 | FR-034-AC-38 | `destination_gone`, `partial_history`, `stale_registration`, retained closed-pane history, unattributed builds and unlisted producer versions appear under `notices` and give exit 0 with `complete` true; an unreadable primary source, an UNKNOWN row or a contradiction appears under `defects` with `complete` false and exit 0 while any row was produced; a run with an unreadable relay or no row exits 1. | Test |
@@ -239,10 +239,10 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-40 | A lane binds to its session by the Herdr agent session id, then by the relay registration `session_id`; with neither, every turn fact is unknown with reason `session_unbound` and the row is never IDLE. | Test |
 | FR-034-AC-41 | A contract violation from any source adapter makes the facts that output would have produced unknown with reason `contract_violation` naming source and rule, and adds a row defect naming the same source and rule; it never produces a false or zero fact. | Test |
 
-Background job footers are current work evidence even when the main prompt is empty
-and Herdr reports `done`: `general-purpose waiting on 1 shell ...` and positive
-`N shells · ↓ to manage` controls yield WAITING (AC-24/25/26). Missing background
-coverage cannot prove IDLE. Titles and historical prose alone do not prove work.
+Pane text, pane background footers, pane status timers and Herdr agent status are not work
+evidence: a pane that reads `Working (12h)` or `waiting on background terminal` says only that a
+turn is open, not that the lane is building. They never yield `WAITING` and never contradict
+`IDLE` or `STUCK`. Titles and historical prose do not prove work either.
 
 For AC-22, an absent destination's expired order remains actionable until its
 operator acknowledges the exact original ID and recipient in `[fleet.acknowledged_gone_orders]`.
@@ -281,12 +281,11 @@ The policy keys in `[fleet.activity]` SHALL default to `stuck_after_secs=1800`,
 and overridable. Build owners SHALL match lanes by the build owner grammar above, optionally
 through the explicit `owners` list mapping; a ticket match alone SHALL NOT attribute a request.
 
-Pane text is corroboration. The pane adapter of [FR-053](./FR-053-fleet-source-contracts.md)
+Pane text is reported for display and for dialogs only. The pane adapter of [FR-053](./FR-053-fleet-source-contracts.md)
 classifies every line of the bottom status region and reports the Codex status line (working or
 waiting on background terminals, with elapsed time and terminal count), the Claude spinner and
-background-task footer, and any dialog. A pane status timer is a contradiction source; a dialog
-while the turn is open yields `BLOCKED(dialog)`; the Claude background-task footer is a
-background-task fact. A visible prompt is not an idle signal, and a missing status line is never
+background-task footer, and any dialog. A dialog while the turn is open yields `BLOCKED(dialog)`;
+the status line, status timer and background-task footer do not change the class. A visible prompt is not an idle signal, and a missing status line is never
 a negative fact. The collector SHALL retain only SHA-256 tail fingerprints and
 observation/change times in the ix-board state directory beside the configured ledger; the
 first observation leaves tail-change age unknown. A wait strictly over the long-wait threshold
