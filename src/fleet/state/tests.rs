@@ -237,7 +237,7 @@ fn a_turn_record_newer_than_the_blocked_observation_clears_the_block() {
 
 #[test]
 #[trace("FR-034-AC-35", "FR-034-AC-41")]
-fn unknown_turn_build_or_child_facts_never_prove_idle() {
+fn unknown_build_or_child_facts_never_prove_idle_and_an_unread_turn_alone_does() {
     for unknown_turn in [true, false] {
         for unknown_builds in [true, false] {
             for unknown_children in [true, false] {
@@ -256,10 +256,16 @@ fn unknown_turn_build_or_child_facts_never_prove_idle() {
                 if unknown_children {
                     input.children = Fact::unavailable("children_incomplete");
                 }
-                assert_ne!(
-                    lane_state(&input, &thresholds(), NOW).class,
-                    ClassKind::Idle
-                );
+                let state = lane_state(&input, &thresholds(), NOW);
+                if unknown_turn && !unknown_builds && !unknown_children {
+                    // Only the turn is unread and nothing runs: IDLE, with the unread turn in
+                    // evidence (and a lane defect in the report).
+                    assert_eq!(state.class, ClassKind::Idle);
+                    assert_eq!(state.reason.as_deref(), Some("turn_unknown_no_owned_work"));
+                    assert!(state.evidence.iter().any(|e| e.item == "turn_unknown"));
+                } else {
+                    assert_ne!(state.class, ClassKind::Idle);
+                }
             }
         }
     }

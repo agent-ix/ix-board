@@ -1348,6 +1348,10 @@ pub(crate) fn refresh_state_defects(report: &mut FleetReport) {
                 "lane_state",
             ),
             ClassKind::Unreachable => (super::super::DefectKind::UnreadableSource, "host_probe"),
+            // IDLE because nothing runs, but its turn was not read: still a lane defect.
+            ClassKind::Idle if row.reason.as_deref() == Some("turn_unknown_no_owned_work") => {
+                (super::super::DefectKind::UnknownLane, "lane_state")
+            }
             ClassKind::Dead => {
                 report.notices.push(super::super::Defect {
                     kind: super::super::DefectKind::ClosedPaneHistory,

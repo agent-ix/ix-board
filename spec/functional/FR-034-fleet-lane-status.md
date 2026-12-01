@@ -135,12 +135,13 @@ The class and the activity verdict are one field.
    children are all known; any unknown one yields `UNKNOWN` naming it.
 6. **Turn state unknown.** A `prompt`, `pre_tool` or `post_tool` hook younger than the working
    window, or a `pre_tool` with no matching `post_tool` younger than `max_tool_runtime`, yields
-   `WORKING`. An owned running or queued build or a live child yields `WAITING`. Otherwise the row
-   is `UNKNOWN(reason)`. Hooks, Herdr status and pane text alone never yield `IDLE`.
+   `WORKING`. An owned running or queued build or a live child yields `WAITING`. When the build and
+   child facts are known and empty, the row is `IDLE(turn_unknown_no_owned_work)` with the unread
+   turn in its evidence and an `unknown_lane` defect: nothing is running, whatever the turn was.
+   Otherwise the row is `UNKNOWN(reason)`. Hooks, Herdr status and pane text alone never yield `IDLE`.
 
 **Contradictions.** After deciding, the command compares the class with every corroborating
-source. An `IDLE` or `STUCK` class contradicts: Herdr status `working`; a pane status timer (the
-Codex working or waiting status line, or an active Claude spinner); an unattributed build on the
+source. An `IDLE` or `STUCK` class contradicts: an unattributed build on the
 lane's host whose label matches the lane's tab or current ticket; or a `prompt`, `pre_tool` or
 `post_tool` hook younger than `contradiction_window` and newer than the known turn close.
 `stop` and `session_end` hooks never contradict idle or stuck. A `wait_loop` gauge never
@@ -231,7 +232,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-32 | An order with no recorded recipient activity at or beyond `[fleet] unread_order_age_secs` (default 1800 seconds) yields an `unread_order` report entry naming its identity, recipient, age and queued/delivered transport state. Before that age it adds no entry; an acted or terminal dead-lettered/removed order adds none. | Test |
 | FR-034-AC-33 | With the turn open and no known open tool call, owned build or child, a session record inside the working window yields WORKING even when `open_tool_calls` is unknown; a record older than the window and younger than `stuck_after` still yields WORKING and its reason names the silence age. | Test |
 | FR-034-AC-34 | With the turn open, an open tool call, an owned running or queued build and a live child each yield WAITING(tool), WAITING(build) and WAITING(child), at ages beyond `stuck_after` and `max_tool_runtime`. | Test |
-| FR-034-AC-35 | With the turn closed, known empty build and child facts yield IDLE; an owned running or queued build or a live child yields WAITING and a pane background footer does not; an unknown turn, build or child fact yields UNKNOWN naming the unknown fact. | Test |
+| FR-034-AC-35 | With the turn closed, known empty build and child facts yield IDLE; an owned running or queued build or a live child yields WAITING and a pane background footer does not; an unknown build or child fact yields UNKNOWN naming it; an unread turn with known empty build and child facts and no fresh hook yields IDLE(turn_unknown_no_owned_work) plus an `unknown_lane` defect. | Test |
 | FR-034-AC-36 | `stuck_after` defaults to 1800 seconds and is configurable: a turn open and silent one second short of it with nothing running is WORKING, and at it is STUCK only when tool, build and child facts are known; an unknown fact yields UNKNOWN naming that fact. | Test |
 | FR-034-AC-37 | Herdr `working` and pane status timers never contradict IDLE or STUCK. IDLE or STUCK with a matching unattributed build or a `prompt`, `pre_tool` or `post_tool` hook newer than the known turn close and younger than `contradiction_window` becomes UNKNOWN(contradiction); `stop` and `session_end` never contradict. A `wait_loop` gauge never contradicts a known closed turn because its Prometheus scrape timestamp is not lane evidence time. | Test |
 | FR-034-AC-42 | A relay metrics-health read retries once after a deadline cut; a repeated failure or truncated/undecodable scan is reported as the `relay_metrics_unavailable` notice and does not change lane classifications. | Test |

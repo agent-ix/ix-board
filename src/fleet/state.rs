@@ -570,6 +570,17 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     })
                     .map(|event| hook_evidence(*event)),
             );
+        } else if e.builds.value().is_some() && children.is_some() {
+            // The turn could not be read (probe timeout, unsupported transcript), but the
+            // build and child facts are known and empty and no hook is fresh: nothing is
+            // running, so the lane is idle. The unread turn stays a lane defect.
+            class = ClassKind::Idle;
+            reason = Some("turn_unknown_no_owned_work".into());
+            evidence.push(Evidence {
+                item: "turn_unknown".into(),
+                ts_ms: None,
+                source: "turn".into(),
+            });
         } else {
             class = ClassKind::Unknown;
             reason = Some(unknown_source(&[

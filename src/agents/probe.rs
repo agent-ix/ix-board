@@ -535,11 +535,22 @@ impl Host for SystemHost {
                 );
             }
             Some(machine) => {
+                // The remote probe gets the same soft budget as the local one, less the SSH
+                // connect and transfer, so a slow host (terra's WSL through a jump host)
+                // returns what it collected instead of being killed with nothing.
+                let budget_ms = self
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .mul_f64(0.6)
+                    .as_millis()
+                    .clamp(1, 55_000);
                 command = Command::new("ssh");
                 command
                     .args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "--"])
                     .arg(&machine.ssh_target)
-                    .arg(r#"exec env PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin" ix-board __agent-probe"#);
+                    .arg(format!(
+                        r#"exec env PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin" ix-board __agent-probe --budget-ms {budget_ms}"#
+                    ));
             }
         }
         let output = run(
