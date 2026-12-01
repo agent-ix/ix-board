@@ -1,0 +1,2 @@
+{"type":"user","timestamp":"2026-11-30T04:58:59Z","sessionId":"redacted-session","version":"2.1.332","isMeta":true,"message":{"content":[{"type":"text"}]}}
+{"type":"system","subtype":"turn_duration","timestamp":"2026-11-30T04:59:01Z","sessionId":"redacted-session","version":"2.1.332","durationMs":2000}

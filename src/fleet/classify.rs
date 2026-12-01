@@ -69,6 +69,8 @@ pub struct Thresholds {
     pub dead_after: Duration,
     /// ix-board turn-silence threshold.
     pub stuck_after: Duration,
+    /// Largest tolerated future skew for a host transcript timestamp.
+    pub max_clock_skew: Duration,
     /// Window for corroboration that contradicts IDLE or STUCK.
     pub contradiction_window: Option<Duration>,
 }
@@ -82,13 +84,20 @@ pub struct LaneInput {
     pub stale: bool,
     /// Hook events sorted by relay time.
     pub events: Vec<HookEvent>,
+    /// Failure reading relay activity for this report; absent means the stream read succeeded.
+    pub activity_unavailable: Option<String>,
+    /// Failure reading relay registration facts for this report.
+    pub registration_unavailable: Option<String>,
+    /// Failure reading the blocked gauge for this lane.
+    pub blocked_unavailable: Option<String>,
     /// Age of the relay registration, when present.
     pub registered_age: Option<Duration>,
     /// Whether Herdr has a pane for the lane, when known.
     pub has_pane: Option<bool>,
     /// Relay-resolved blocked reason, when present.
     pub blocked_reason: Option<String>,
-    /// Unix seconds of the blocked gauge sample, not the time the collector read it.
+    /// Prometheus scrape time for the gauge; it is not lane event time and never contradicts a
+    /// known closed turn by itself.
     pub blocked_observed_at: Option<u64>,
     /// An expired order, with whether a delivery receipt was recorded.
     pub expired_order: Option<bool>,

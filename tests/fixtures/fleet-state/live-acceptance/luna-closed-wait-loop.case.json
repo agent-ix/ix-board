@@ -1,0 +1,17 @@
+{
+  "lane": "luna:QSL:luna-codex-3",
+  "harness": "codex",
+  "now_secs": 1796077787,
+  "turn_open": false,
+  "turn_started_at": 1796070894,
+  "turn_ended_at": 1796075064,
+  "last_record_at": 1796075064,
+  "open_tool_calls_known": true,
+  "live_child": false,
+  "build_running": 0,
+  "hook": null,
+  "blocked_reason": "wait_loop",
+  "blocked_observed_at": 1796077757,
+  "expected_class": "IDLE",
+  "expected_reason": "turn_closed_no_owned_work"
+}

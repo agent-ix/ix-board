@@ -172,82 +172,130 @@ pub fn read_relay(timeout: Duration) -> (Result<RelaySnapshot, SourceError>, Rea
 }
 
 /// [`read_relay`] over a connection the caller made.
+#[implements("FR-034-AC-17", "FR-034-AC-42", "FR-034-AC-43")]
 pub fn read_relay_on(
     relay: &mut Relay,
     timeout: Duration,
 ) -> (Result<RelaySnapshot, SourceError>, ReadReceipts) {
     let mut snapshot = read_snapshot(relay, timeout);
-    let receipts = match &snapshot {
-        Ok(s) => read_receipts(relay, &s.registrations),
-        Err(error) => Err(error.clone()),
+    let receipts = match &mut snapshot {
+        Ok(s) if !s.source_errors.is_empty() => {
+            s.source_errors.insert(
+                "relay.receipts".into(),
+                "receipt attribution skipped because a relay source read was unavailable".into(),
+            );
+            ReadReceipts(Ok(ReceiptRead::default()))
+        }
+        Ok(s) => ReadReceipts(read_receipts(relay, &s.registrations)),
+        Err(error) => ReadReceipts(Err(error.clone())),
     };
     if let Ok(snapshot) = &mut snapshot {
-        read_metrics_health(relay, snapshot);
+        read_metrics_health(relay, timeout, snapshot);
     }
-    (snapshot, ReadReceipts(receipts))
+    (snapshot, receipts)
 }
 
-#[implements("FR-034-AC-17", "FR-034-AC-19")]
+#[implements("FR-034-AC-17", "FR-034-AC-19", "FR-034-AC-43")]
 fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
     let fail = |what: &str, e: relay_core::Error| SourceError(format!("relay {what}: {e}"));
     let lists = relay.lane_lists().map_err(|e| fail("lane lists", e))?;
-    let agents = relay.agents().map_err(|e| fail("registrations", e))?;
-    let closed = closed_registration_history(&agents.registrations, timeout);
-    if !closed.is_empty() {
-        eprintln!(
-            "relay.registrations: {} closed-pane registration(s) retained as informational history; watcher idle retention applies",
-            closed.len()
-        );
-    }
-    let mut registrations = Vec::new();
-    let mut registration_defects = Vec::new();
-    let mut stale_registrations = Vec::new();
-    for reg in &agents.registrations {
-        match reg.full_address() {
-            Some(addr) => registrations.push(RegInfo {
-                addr: addr.to_string(),
-                queue: reg.name.as_str().to_owned(),
-                session_id: reg.session_id.as_ref().map(ToString::to_string),
-                last_seen_ms: reg.last_seen_ms,
-                has_pane: reg.herdr_pane.is_some(),
-            }),
-            None if closed.contains(reg.name.as_str()) => {},
-            None => stale_registrations.push(format!(
-                "stale_registration {}: no verified session/pane/place binding (place={}, pane={}, session={}); last_seen_ms={}, age_ms={}; verify the genuine session through SessionStart or let the watcher apply its documented pruning policy; labels alone cannot restore routing",
-                reg.name, reg.place.is_some(), reg.herdr_pane.is_some(), reg.session_id.is_some(),
-                reg.last_seen_ms, lists.now_ms.saturating_sub(reg.last_seen_ms).max(0)
-            )),
-        }
-    }
-    for skipped in &agents.skipped {
-        registration_defects.push(format!(
-            "registration {}: record did not decode: {}",
-            skipped.field, skipped.error
-        ));
-    }
     let lane_registry_absent = lists.lists.is_empty();
     let mut snapshot = RelaySnapshot {
         now_ms: lists.now_ms,
         lists: lists.lists,
         unreadable_lists: lists.unreadable,
         lane_registry_absent,
-        registrations,
-        registration_defects,
-        stale_registrations,
         ..RelaySnapshot::default()
     };
-    let activity_len = relay
-        .activity_len()
-        .map_err(|e| fail("activity length", e))?;
-    snapshot.activity_absent = activity_len == 0;
-    snapshot.activity_stream_capped = activity_len >= ACTIVITY_MAX_EVENTS;
-    let stream = relay
-        .activity_events(ACTIVITY_MAX_EVENTS)
-        .map_err(|e| fail("activity stream", e))?;
-    for line in &stream {
-        match parse_event(line) {
-            Some(raw) => snapshot.events.push(raw),
-            None => snapshot.unreadable_events += 1,
+    let mut connection_untrusted = false;
+    let registrations = match relay.agents() {
+        Ok(agents) => {
+            let closed = closed_registration_history(&agents.registrations, timeout);
+            if !closed.is_empty() {
+                eprintln!(
+                    "relay.registrations: {} closed-pane registration(s) retained as informational history; watcher idle retention applies",
+                    closed.len()
+                );
+            }
+            let mut registrations = Vec::new();
+            for reg in &agents.registrations {
+                match reg.full_address() {
+                    Some(addr) => registrations.push(RegInfo {
+                        addr: addr.to_string(),
+                        queue: reg.name.as_str().to_owned(),
+                        session_id: reg.session_id.as_ref().map(ToString::to_string),
+                        last_seen_ms: reg.last_seen_ms,
+                        has_pane: reg.herdr_pane.is_some(),
+                    }),
+                    None if closed.contains(reg.name.as_str()) => {},
+                    None => snapshot.stale_registrations.push(format!(
+                        "stale_registration {}: no verified session/pane/place binding (place={}, pane={}, session={}); last_seen_ms={}, age_ms={}; verify the genuine session through SessionStart or let the watcher apply its documented pruning policy; labels alone cannot restore routing",
+                        reg.name, reg.place.is_some(), reg.herdr_pane.is_some(), reg.session_id.is_some(),
+                        reg.last_seen_ms, lists.now_ms.saturating_sub(reg.last_seen_ms).max(0)
+                    )),
+                }
+            }
+            for skipped in &agents.skipped {
+                snapshot.registration_defects.push(format!(
+                    "registration {}: record did not decode: {}",
+                    skipped.field, skipped.error
+                ));
+            }
+            registrations
+        }
+        Err(error) => {
+            connection_untrusted = error.is_timeout();
+            snapshot.connection_untrusted = connection_untrusted;
+            snapshot.source_errors.insert(
+                "relay.registrations".into(),
+                format!("relay registrations: {error}"),
+            );
+            Vec::new()
+        }
+    };
+    snapshot.registrations = registrations;
+    let activity_len = if connection_untrusted {
+        snapshot.source_errors.insert(
+            "relay.activity".into(),
+            "relay activity read skipped because the registrations timeout invalidated the connection".into(),
+        );
+        None
+    } else {
+        match relay.activity_len() {
+            Ok(length) => {
+                snapshot.activity_absent = length == 0;
+                snapshot.activity_stream_capped = length >= ACTIVITY_MAX_EVENTS;
+                Some(length)
+            }
+            Err(error) => {
+                connection_untrusted = error.is_timeout();
+                snapshot.connection_untrusted = connection_untrusted;
+                snapshot.source_errors.insert(
+                    "relay.activity".into(),
+                    format!("relay activity length: {error}"),
+                );
+                None
+            }
+        }
+    };
+    if activity_len.is_some() && !connection_untrusted {
+        match relay.activity_events(ACTIVITY_MAX_EVENTS) {
+            Ok(stream) => {
+                for line in &stream {
+                    match parse_event(line) {
+                        Some(raw) => snapshot.events.push(raw),
+                        None => snapshot.unreadable_events += 1,
+                    }
+                }
+            }
+            Err(error) => {
+                connection_untrusted = error.is_timeout();
+                snapshot.connection_untrusted = connection_untrusted;
+                snapshot.source_errors.insert(
+                    "relay.activity".into(),
+                    format!("relay activity stream: {error}"),
+                );
+            }
         }
     }
     let mut addresses: Vec<String> = relay_core::fleet::fleet_registry(
@@ -264,33 +312,61 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
     .collect();
     addresses.sort();
     let parsed: Vec<Address> = addresses.iter().filter_map(|a| a.parse().ok()).collect();
-    let lasts = relay
-        .activity_last_many(&parsed, timeout)
-        .map_err(|e| fail("last activity", e))?;
-    for last in lasts {
-        for (field, json) in last {
-            if field.starts_with("kind:") || field == "any" {
-                match parse_event(&json) {
-                    Some(raw) => snapshot.events.push(raw),
-                    None => snapshot.unreadable_events += 1,
+    if connection_untrusted {
+        snapshot.source_errors.entry("relay.activity".into()).or_insert_with(|| {
+            "relay last activity read skipped because a prior timeout invalidated the connection".into()
+        });
+    } else {
+        match relay.activity_last_many(&parsed, timeout) {
+            Ok(lasts) => {
+                for last in lasts {
+                    for (field, json) in last {
+                        if field.starts_with("kind:") || field == "any" {
+                            match parse_event(&json) {
+                                Some(raw) => snapshot.events.push(raw),
+                                None => snapshot.unreadable_events += 1,
+                            }
+                        }
+                    }
                 }
+            }
+            Err(error) => {
+                snapshot.connection_untrusted = error.is_timeout();
+                snapshot.source_errors.insert(
+                    "relay.activity".into(),
+                    format!("relay last activity: {error}"),
+                );
             }
         }
     }
     Ok(snapshot)
 }
 
-#[implements("FR-034-AC-19")]
-fn read_metrics_health(relay: &mut Relay, snapshot: &mut RelaySnapshot) {
-    match relay.heartbeats(&[]) {
+#[implements("FR-034-AC-19", "FR-034-AC-42")]
+fn read_metrics_health(relay: &mut Relay, timeout: Duration, snapshot: &mut RelaySnapshot) {
+    let first = if snapshot.connection_untrusted {
+        Err(HeartbeatReadError {
+            timed_out: true,
+            detail: "previous relay subread timed out; reconnecting for heartbeat scan".into(),
+        })
+    } else {
+        relay.heartbeats(&[]).map_err(|error| HeartbeatReadError {
+            timed_out: error.is_timeout(),
+            detail: format!("heartbeat scan: {error}"),
+        })
+    };
+    let result = retry_heartbeat_scan(first, || read_heartbeats(timeout));
+    match result {
         Err(error) => {
-            snapshot.metrics_health_error = Some(format!("watcher metrics health: {error}"))
+            snapshot.metrics_health_error =
+                Some(format!("watcher metrics health: {}", error.detail))
         }
         Ok(heartbeats) => {
             if heartbeats.truncated.is_some() || heartbeats.unreadable > 0 {
-                snapshot.metrics_health_error = Some(
-                    "watcher metrics health: truncated or undecodable heartbeat coverage".into(),
-                );
+                snapshot.metrics_health_error = Some(format!(
+                    "watcher metrics health: truncated or undecodable heartbeat coverage (cut={:?}, unreadable={})",
+                    heartbeats.truncated, heartbeats.unreadable
+                ));
             }
             for heartbeat in heartbeats.found {
                 if let relay_core::health::HeartbeatRead::Live(hb) = heartbeat.read
@@ -308,6 +384,95 @@ fn read_metrics_health(relay: &mut Relay, snapshot: &mut RelaySnapshot) {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug)]
+struct HeartbeatReadError {
+    detail: String,
+    timed_out: bool,
+}
+
+#[implements("FR-034-AC-42")]
+fn read_heartbeats(timeout: Duration) -> Result<relay_core::Heartbeats, HeartbeatReadError> {
+    let settings = load_core(CoreFlags::default()).map_err(|error| HeartbeatReadError {
+        detail: format!("relay configuration: {error}"),
+        timed_out: false,
+    })?;
+    let mut relay = Relay::connect(&settings.url.value, timeout)
+        .map_err(|error| HeartbeatReadError {
+            timed_out: error.is_timeout(),
+            detail: format!("relay connect: {error}"),
+        })?
+        .with_prefix(settings.prefix.value.clone());
+    relay.set_scan_deadline(Some(std::time::Instant::now() + timeout));
+    relay.heartbeats(&[]).map_err(|error| HeartbeatReadError {
+        timed_out: error.is_timeout(),
+        detail: format!("heartbeat scan: {error}"),
+    })
+}
+
+#[implements("FR-034-AC-42")]
+fn retry_heartbeat_scan(
+    first: Result<relay_core::Heartbeats, HeartbeatReadError>,
+    mut reconnect: impl FnMut() -> Result<relay_core::Heartbeats, HeartbeatReadError>,
+) -> Result<relay_core::Heartbeats, HeartbeatReadError> {
+    match first {
+        Err(error) if error.timed_out => reconnect(),
+        Ok(heartbeats) if heartbeats.truncated == Some(relay_core::ScanCut::Deadline) => {
+            reconnect()
+        }
+        result => result,
+    }
+}
+
+#[cfg(test)]
+mod metrics_health_tests {
+    use super::{HeartbeatReadError, retry_heartbeat_scan};
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-034-AC-19", "FR-034-AC-42")]
+    fn heartbeat_deadline_cut_and_timeout_retry_once_on_fresh_reads() {
+        let mut attempts = 0;
+        let first = Ok(relay_core::Heartbeats {
+            truncated: Some(relay_core::ScanCut::Deadline),
+            ..relay_core::Heartbeats::default()
+        });
+        let result = retry_heartbeat_scan(first, || {
+            attempts += 1;
+            Ok(relay_core::Heartbeats::default())
+        });
+        assert_eq!(result.unwrap(), relay_core::Heartbeats::default());
+        assert_eq!(attempts, 1);
+
+        let mut attempts = 0;
+        let result = retry_heartbeat_scan(
+            Err(HeartbeatReadError {
+                detail: "decode error".into(),
+                timed_out: false,
+            }),
+            || {
+                attempts += 1;
+                Ok(relay_core::Heartbeats::default())
+            },
+        );
+        assert_eq!(result.unwrap_err().detail, "decode error");
+        assert_eq!(attempts, 0);
+
+        let mut attempts = 0;
+        let result = retry_heartbeat_scan(
+            Err(HeartbeatReadError {
+                detail: "read timed out".into(),
+                timed_out: true,
+            }),
+            || {
+                attempts += 1;
+                Ok(relay_core::Heartbeats::default())
+            },
+        );
+        assert_eq!(result.unwrap(), relay_core::Heartbeats::default());
+        assert_eq!(attempts, 1);
     }
 }
 

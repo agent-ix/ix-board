@@ -1,0 +1,17 @@
+{
+  "lane": "draco:QSL:codex-lead-2",
+  "harness": "codex",
+  "now_secs": 1796077787,
+  "turn_open": true,
+  "turn_started_at": 1796062574,
+  "turn_ended_at": null,
+  "last_record_at": 1796077785,
+  "open_tool_calls_known": false,
+  "live_child": true,
+  "build_running": 0,
+  "hook": null,
+  "blocked_reason": null,
+  "blocked_observed_at": null,
+  "expected_class": "WAITING",
+  "expected_reason": "child"
+}

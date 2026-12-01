@@ -3,6 +3,7 @@
 
 //! Fleet lane status acceptance tests over fake relay data and fake Prometheus responses.
 
+use ix_board::fleet::activity::{Input as ActivityInput, Observation as ActivityObservation, Pane};
 use ix_board::fleet::live::{self, PromQuery, PrometheusSeries};
 use ix_board::fleet::*;
 use ix_trace_rs::trace;
@@ -100,6 +101,126 @@ fn final_status_entry_point_enriches_before_reporting_completeness() {
 
     let final_report = status_report(&config, &sources, NOW);
     assert!(final_report.complete, "{:?}", final_report.defects);
+}
+
+#[trace("FR-034-AC-43")]
+#[test]
+fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
+    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
+    let hosts = BTreeMap::from([(
+        "h".to_owned(),
+        Err(SourceError("host series timed out".into())),
+    )]);
+    let sources = Sources {
+        relay: Ok(RelaySnapshot {
+            now_ms: NOW,
+            lists: vec![list("h", &["h:w:open", "h:w:closed"])],
+            source_errors: BTreeMap::from([
+                ("relay.activity".into(), "read timed out".into()),
+                ("relay.registrations".into(), "read timed out".into()),
+            ]),
+            ..RelaySnapshot::default()
+        }),
+        series: Some(Arc::new(FakeSeries { hosts, slow: None })),
+        receipts: &receipts,
+    };
+    let mut report = build_report(&FleetConfig::default(), &sources, NOW);
+    let known = |open, last_record, ended| ActivityInput {
+        host_probe: ActivityObservation {
+            value: Some(true),
+            unknown: None,
+        },
+        workers: ActivityObservation {
+            value: Some(Vec::new()),
+            unknown: None,
+        },
+        herdr_working: ActivityObservation {
+            value: Some(false),
+            unknown: None,
+        },
+        turn: ActivityObservation {
+            value: Some(ix_board::fleet::evidence::TurnFacts {
+                session_id: ix_board::fleet::contract::Fact::known("session".into(), 1_000_000),
+                turn_open: ix_board::fleet::contract::Fact::known(open, 1_000_000),
+                turn_started_at: ix_board::fleet::contract::Fact::known(Some(999_000), 1_000_000),
+                turn_ended_at: ix_board::fleet::contract::Fact::known(ended, 1_000_000),
+                last_record_at: ix_board::fleet::contract::Fact::known(
+                    Some(last_record),
+                    1_000_000,
+                ),
+                open_tool_calls: ix_board::fleet::contract::Fact::known(Vec::new(), 1_000_000),
+                live_children: ix_board::fleet::contract::Fact::known(Vec::new(), 1_000_000),
+            }),
+            unknown: None,
+        },
+        builds: ActivityObservation {
+            value: Some(ix_board::fleet::activity::Builds::default()),
+            unknown: None,
+        },
+        pane: ActivityObservation {
+            value: Some(Pane::default()),
+            unknown: None,
+        },
+        ..ActivityInput::default()
+    };
+    let inputs = BTreeMap::from([
+        ("h:w:open".to_owned(), known(true, 999_995, None)),
+        (
+            "h:w:closed".to_owned(),
+            known(false, 999_000, Some(999_000)),
+        ),
+    ]);
+    ix_board::fleet::activity::enrich(&mut report, &FleetConfig::default(), inputs);
+
+    assert_eq!(class_of(&report, "h:w:open").0, ClassKind::Working);
+    assert_eq!(class_of(&report, "h:w:closed").0, ClassKind::Idle);
+    assert!(!report.complete);
+    assert_eq!(
+        report
+            .defects
+            .iter()
+            .filter(|defect| defect.source == "relay")
+            .count(),
+        1
+    );
+    assert!(
+        !report.defects.iter().any(|defect| {
+            defect.source == "lane_state" && defect.kind == DefectKind::UnknownLane
+        })
+    );
+    let idle = report
+        .rows
+        .iter()
+        .find(|row| row.lane == "h:w:closed")
+        .unwrap();
+    assert!(idle.evidence.iter().any(|item| {
+        item.source == "relay.activity" && item.item == "hook_corroboration_unavailable"
+    }));
+}
+
+#[trace("FR-034-AC-19", "FR-034-AC-42")]
+#[test]
+fn unavailable_metrics_health_is_a_notice_not_a_lane_defect() {
+    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
+    let sources = Sources {
+        relay: Ok(RelaySnapshot {
+            now_ms: NOW,
+            metrics_health_error: Some("heartbeat scan truncated".into()),
+            ..RelaySnapshot::default()
+        }),
+        series: Some(Arc::new(FakeSeries {
+            hosts: BTreeMap::new(),
+            slow: None,
+        })),
+        receipts: &receipts,
+    };
+    let report = status_report(&FleetConfig::default(), &sources, NOW);
+    assert!(report.complete, "{:?}", report.defects);
+    assert!(report.defects.is_empty());
+    assert_eq!(report.notices.len(), 1);
+    assert_eq!(report.notices[0].kind, DefectKind::RelayMetricsUnavailable);
+    assert_eq!(report.notices[0].source, "relay.metrics_unavailable");
+    assert!(report.notices[0].reason.contains("truncated"));
 }
 
 #[derive(Clone)]

@@ -75,7 +75,13 @@ pub struct LaneState {
 
 impl LaneEvidence {
     /// Build the typed state-machine input from relay evidence and independently collected facts.
-    #[implements("FR-034-AC-33", "FR-034-AC-34", "FR-034-AC-35", "FR-034-AC-37")]
+    #[implements(
+        "FR-034-AC-33",
+        "FR-034-AC-34",
+        "FR-034-AC-35",
+        "FR-034-AC-37",
+        "FR-034-AC-43"
+    )]
     pub fn from_sources(relay: &LaneInput, activity: &Input, observed_at: u64) -> Self {
         let turn = activity.turn.value.as_ref().map_or_else(
             || {
@@ -111,11 +117,18 @@ impl LaneEvidence {
                 |turn| turn.live_children.clone(),
             )
         };
-        let hooks = Fact::known(relay.events.clone(), observed_at);
-        let blocked_reason = match (&relay.blocked_reason, relay.blocked_observed_at) {
-            (Some(reason), Some(blocked_at)) => Fact::known(Some(reason.clone()), blocked_at),
-            (Some(_), None) => Fact::unavailable("blocked_report_timestamp_unavailable"),
-            (None, _) => Fact::known(None, observed_at),
+        let hooks = relay.activity_unavailable.as_deref().map_or_else(
+            || Fact::known(relay.events.clone(), observed_at),
+            Fact::unavailable,
+        );
+        let blocked_reason = if let Some(reason) = relay.blocked_unavailable.as_deref() {
+            Fact::unavailable(reason)
+        } else {
+            match (&relay.blocked_reason, relay.blocked_observed_at) {
+                (Some(reason), Some(blocked_at)) => Fact::known(Some(reason.clone()), blocked_at),
+                (Some(_), None) => Fact::unavailable("blocked_report_timestamp_unavailable"),
+                (None, _) => Fact::known(None, observed_at),
+            }
         };
         let herdr_working = activity.herdr_working.value.map_or_else(
             || {
@@ -162,29 +175,42 @@ impl LaneEvidence {
                 let matching = owners
                     .iter()
                     .filter(|owner| {
-                        owner.host.eq_ignore_ascii_case(host)
-                            && (owner.final_segment().eq_ignore_ascii_case(tab)
-                                || owner.label.eq_ignore_ascii_case(tab)
-                                || branch.is_some_and(|branch| {
-                                    branch.split('/').any(|part| {
-                                        owner.label.eq_ignore_ascii_case(part)
-                                            || owner.final_segment().eq_ignore_ascii_case(part)
-                                    })
-                                }))
+                        if owner.lane_address.is_some() {
+                            owner.matches_lane(&relay.addr)
+                        } else {
+                            owner.host.eq_ignore_ascii_case(host)
+                                && (owner.final_segment().eq_ignore_ascii_case(tab)
+                                    || owner.label.eq_ignore_ascii_case(tab)
+                                    || branch.is_some_and(|branch| {
+                                        branch.split('/').any(|part| {
+                                            owner.label.eq_ignore_ascii_case(part)
+                                                || owner.final_segment().eq_ignore_ascii_case(part)
+                                        })
+                                    }))
+                        }
                     })
                     .map(|owner| format!("{}@{}:{}", owner.user, owner.host, owner.label))
                     .collect();
                 Fact::known(matching, observed_at)
             },
         );
-        let has_pane = relay.has_pane.map_or_else(
-            || Fact::unavailable("pane_presence_unavailable"),
-            |present| Fact::known(present, observed_at),
-        );
-        let registration_age_secs = relay.registered_age.map_or_else(
-            || Fact::known(None, observed_at),
-            |age| Fact::known(Some(age.as_secs()), observed_at),
-        );
+        let has_pane = if let Some(reason) = relay.registration_unavailable.as_deref() {
+            Fact::unavailable(reason)
+        } else {
+            relay.has_pane.map_or_else(
+                || Fact::unavailable("pane_presence_unavailable"),
+                |present| Fact::known(present, observed_at),
+            )
+        };
+        let registration_age_secs = if let Some(reason) = relay.registration_unavailable.as_deref()
+        {
+            Fact::unavailable(reason)
+        } else {
+            relay.registered_age.map_or_else(
+                || Fact::known(None, observed_at),
+                |age| Fact::known(Some(age.as_secs()), observed_at),
+            )
+        };
         let pane_dialog = activity.pane.value.as_ref().map_or_else(
             || {
                 Fact::unavailable(
@@ -253,23 +279,40 @@ impl LaneEvidence {
             turn: Fact::unavailable("session_unbound"),
             builds: Fact::unavailable("builds_not_collected"),
             children: Fact::unavailable("children_not_collected"),
-            hooks: Fact::known(relay.events.clone(), observed_at),
-            blocked_reason: match (&relay.blocked_reason, relay.blocked_observed_at) {
-                (Some(reason), Some(blocked_at)) => Fact::known(Some(reason.clone()), blocked_at),
-                (Some(_), None) => Fact::unavailable("blocked_report_timestamp_unavailable"),
-                (None, _) => Fact::known(None, observed_at),
+            hooks: relay.activity_unavailable.as_deref().map_or_else(
+                || Fact::known(relay.events.clone(), observed_at),
+                Fact::unavailable,
+            ),
+            blocked_reason: if let Some(reason) = relay.blocked_unavailable.as_deref() {
+                Fact::unavailable(reason)
+            } else {
+                match (&relay.blocked_reason, relay.blocked_observed_at) {
+                    (Some(reason), Some(blocked_at)) => {
+                        Fact::known(Some(reason.clone()), blocked_at)
+                    }
+                    (Some(_), None) => Fact::unavailable("blocked_report_timestamp_unavailable"),
+                    (None, _) => Fact::known(None, observed_at),
+                }
             },
             herdr_working: Fact::unavailable("herdr_status_unavailable"),
             pane_timer: Fact::unavailable("pane_not_collected"),
             matching_unattributed_builds: Fact::unavailable("unattributed_builds_unavailable"),
-            has_pane: relay.has_pane.map_or_else(
-                || Fact::unavailable("pane_presence_unavailable"),
-                |present| Fact::known(present, observed_at),
-            ),
-            registration_age_secs: relay.registered_age.map_or_else(
-                || Fact::known(None, observed_at),
-                |age| Fact::known(Some(age.as_secs()), observed_at),
-            ),
+            has_pane: if let Some(reason) = relay.registration_unavailable.as_deref() {
+                Fact::unavailable(reason)
+            } else {
+                relay.has_pane.map_or_else(
+                    || Fact::unavailable("pane_presence_unavailable"),
+                    |present| Fact::known(present, observed_at),
+                )
+            },
+            registration_age_secs: if let Some(reason) = relay.registration_unavailable.as_deref() {
+                Fact::unavailable(reason)
+            } else {
+                relay.registered_age.map_or_else(
+                    || Fact::known(None, observed_at),
+                    |age| Fact::known(Some(age.as_secs()), observed_at),
+                )
+            },
             pane_dialog: Fact::unavailable("pane_not_collected"),
             pane_background: Fact::unavailable("pane_not_collected"),
             expired_order: relay.expired_order.map_or_else(
@@ -289,8 +332,13 @@ impl LaneEvidence {
     "FR-034-AC-5",
     "FR-034-AC-6",
     "FR-034-AC-9",
+    "FR-034-AC-13",
+    "FR-034-AC-33",
+    "FR-034-AC-34",
     "FR-034-AC-35",
-    "FR-034-AC-37"
+    "FR-034-AC-36",
+    "FR-034-AC-37",
+    "FR-034-AC-43"
 )]
 pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     let mut evidence = Vec::new();
@@ -323,9 +371,18 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         .and_then(|turn| turn.last_record_at.value())
         .copied()
         .flatten();
+    let now_secs = u64::try_from(now_ms.max(0) / 1000).unwrap_or_default();
+    let max_clock_skew_secs = t.max_clock_skew.as_secs();
+    let record_clock_skew = record_at
+        .is_some_and(|at| at > now_secs && at.saturating_sub(now_secs) > max_clock_skew_secs);
     let record_age = record_at.and_then(|at| {
-        let now = u64::try_from(now_ms.max(0) / 1000).ok()?;
-        (at <= now).then_some(now - at)
+        if at <= now_secs {
+            Some(now_secs - at)
+        } else if at.saturating_sub(now_secs) <= max_clock_skew_secs {
+            Some(0)
+        } else {
+            None
+        }
     });
     let record_within_working_window = record_age.is_some_and(|record_age| {
         t.working_window
@@ -351,8 +408,17 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     let stale_order = e.expired_order.value().is_some_and(Option::is_some);
     let pane_gone = e.has_pane.value() == Some(&false);
     let session_ended = newest.is_some_and(|event| event.kind == HookKind::SessionEnd);
+    let block = e.blocked_reason.value().and_then(Option::as_deref);
 
-    if e.host_probe.value() == Some(&false)
+    if record_clock_skew {
+        class = ClassKind::Unknown;
+        reason = Some("clock_skew".into());
+        evidence.push(fact_evidence(
+            "session_record",
+            "future_timestamp_exceeds_max_clock_skew",
+            record_at,
+        ));
+    } else if e.host_probe.value() == Some(&false)
         && !record_within_stuck_window
         && !hook_fresh
         && !build_live
@@ -374,7 +440,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
             evidence.push(hook_evidence(event));
         }
     } else {
-        let block = e.blocked_reason.value().and_then(Option::as_deref);
         let block_fresh = block.is_some_and(|raw| super::classify::blocked_class(raw).is_some())
             && block.is_some_and(|_| {
                 let block_at = fact_observed_at(&e.blocked_reason).unwrap_or(0);
@@ -399,14 +464,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 "blocked",
                 raw,
                 fact_observed_at(&e.blocked_reason).or_else(|| fact_observed_at(&e.pane_dialog)),
-            ));
-        } else if block == Some("wait_loop") {
-            class = ClassKind::Waiting;
-            reason = Some("dependency_wait".into());
-            evidence.push(fact_evidence(
-                "prometheus",
-                "wait_loop",
-                fact_observed_at(&e.blocked_reason),
             ));
         } else if let Some(turn_open) = turn_open {
             if let Some(call) = open_calls.and_then(|calls| calls.first()) {
@@ -436,6 +493,14 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
             } else if e.pane_background.value() == Some(&true) {
                 class = ClassKind::Waiting;
                 reason = Some("background".into());
+            } else if turn_open && block == Some("wait_loop") {
+                class = ClassKind::Waiting;
+                reason = Some("dependency_wait".into());
+                evidence.push(fact_evidence(
+                    "prometheus",
+                    "wait_loop",
+                    fact_observed_at(&e.blocked_reason),
+                ));
             } else if !turn_open {
                 if e.builds.value().is_some()
                     && children.is_some()
@@ -481,6 +546,23 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     .and_then(|calls| calls.first())
                     .map_or("unknown", |call| call.name.as_str())
             ));
+        } else if build_live {
+            class = ClassKind::Waiting;
+            reason = Some("build".into());
+        } else if live_child {
+            class = ClassKind::Waiting;
+            reason = Some("child".into());
+        } else if e.pane_background.value() == Some(&true) {
+            class = ClassKind::Waiting;
+            reason = Some("background".into());
+        } else if block == Some("wait_loop") {
+            class = ClassKind::Waiting;
+            reason = Some("dependency_wait".into());
+            evidence.push(fact_evidence(
+                "prometheus",
+                "wait_loop",
+                fact_observed_at(&e.blocked_reason),
+            ));
         } else if hook_fresh {
             class = ClassKind::Working;
             reason = Some("recent_relay_hook".into());
@@ -494,12 +576,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     })
                     .map(|event| hook_evidence(*event)),
             );
-        } else if build_live {
-            class = ClassKind::Waiting;
-            reason = Some("build".into());
-        } else if live_child {
-            class = ClassKind::Waiting;
-            reason = Some("child".into());
         } else {
             class = ClassKind::Unknown;
             reason = Some(unknown_source(&[
@@ -523,6 +599,14 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 .and_then(|at| i64::try_from(at.saturating_mul(1000)).ok()),
             source: "relay.receipts".to_owned(),
         });
+    }
+
+    if class == ClassKind::Idle && is_unknown(&e.hooks) {
+        evidence.push(fact_evidence(
+            "relay.activity",
+            "hook_corroboration_unavailable",
+            fact_observed_at(&e.hooks),
+        ));
     }
 
     let contradiction_window = t.contradiction_window;
@@ -560,10 +644,23 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 }
             }));
         }
-        if let Some(event) = newest.filter(|event| {
-            contradiction_window.is_some_and(|window| recent(event.server_ms, window))
+        let turn_ended_at = e
+            .turn
+            .value()
+            .and_then(|turn| turn.turn_ended_at.value())
+            .copied()
+            .flatten();
+        if let Some(event) = hooks.and_then(|events| {
+            events.iter().rev().find(|event| {
+                matches!(
+                    event.kind,
+                    HookKind::Prompt | HookKind::PreTool | HookKind::PostTool
+                ) && contradiction_window.is_some_and(|window| recent(event.server_ms, window))
+                    && turn_ended_at
+                        .is_some_and(|ended| i128::from(event.server_ms) > i128::from(ended) * 1000)
+            })
         }) {
-            contradictions.push(hook_evidence(event));
+            contradictions.push(hook_evidence(*event));
         }
         if !contradictions.is_empty() {
             evidence.push(fact_evidence(

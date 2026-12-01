@@ -73,23 +73,26 @@ output would have produced unknown and is reported as a row defect naming the so
   `thresholds_defaulted` and a defect names the cause (FR-034-AC-19).
   Other thresholds are ix-board configuration with defaults: `stuck_after` 30m,
   `contradiction_window` 2m, `loop_stops` 3, `dead_after` 15m, `max_clock_skew` 30s.
+- A session record at most `max_clock_skew` ahead of the report time has age zero. A record
+  further ahead has unknown age (`clock_skew`) and cannot establish STUCK or IDLE.
 - **Time.** The command SHALL use relay server time for every hook comparison and the
   host clock reported with the probe for session-record ages. Host-local clocks are not used
   for hook ages.
 
 ### Build owner grammar
 
-An ix-build owner has the shape `user@host:label`. `user` and `host` are non-empty and
+An ix-build owner has either the shape `user@host:label` or an exact lane address
+`host:workspace:tab`. For `user@host:label`, `user` and `host` are non-empty and
 contain no `@`, `:` or whitespace; `label` is one or more non-empty segments separated by
 `:` and contains no whitespace. A request matches a lane when its host equals the lane's
 host and its label, or the label's final segment, equals the lane's tab label; both
-comparisons ignore ASCII case. `[fleet.activity.owners]` maps a lane address to a list of
-owner strings, each parsed with the same grammar, which then match that lane exactly
-(ignoring case). An owner of any other shape is an `ixbuild_owner_shape` contract violation
-that keeps the raw string ([FR-053](./FR-053-fleet-source-contracts.md)); it never counts as
-"no match", and it makes the build facts of every lane on that host unknown. Requests whose
-owner parses but matches no lane are listed per host as `unattributed`; they never become a
-lane's zero.
+comparisons ignore ASCII case. A lane-address owner matches only the lane with the same full
+address, ignoring ASCII case. `[fleet.activity.owners]` maps a lane address to a list of owner
+strings, each parsed with the same grammar, which then match that lane exactly (ignoring case).
+An owner of any other shape is an `ixbuild_owner_shape` contract violation that keeps the raw
+string ([FR-053](./FR-053-fleet-source-contracts.md)); it never counts as "no match", and it
+makes the build facts of every lane on that host unknown. Requests whose owner parses but
+matches no lane are listed per host as `unattributed`; they never become a lane's zero.
 
 ## Behavior
 
@@ -114,11 +117,17 @@ The class and the activity verdict are one field.
      session yields `WAITING(tool)`, `WAITING(build)` or `WAITING(child)`, with no time limit
      while that work is verifiably running;
    - at least `loop_stops` identical stop actions within the working window with no intervening
-     prompt or tool progress yield `LOOP`; relay reason `wait_loop` alone and a named merge or
-     build dependency wait yield `WAITING`;
+     prompt or tool progress yield `LOOP`;
+   - after tool, build, child and background work, relay reason `wait_loop` yields
+     `WAITING(dependency_wait)` only when the turn is open or unknown; a known closed turn with
+     known empty work is `IDLE` regardless of the gauge;
    - a session record younger than `stuck_after` yields `WORKING`; the reason names the silence
      age once it passes the working window;
-   - silence of at least `stuck_after` with nothing running yields `STUCK`.
+   - silence of at least `stuck_after` with nothing running yields `STUCK` only when the tool,
+     build and child facts are known; an unknown fact yields `UNKNOWN` naming that source.
+   - an unknown `open_tool_calls` fact does not block a non-IDLE class: recent records still yield
+     `WORKING`, and known build, child or background work yields its matching `WAITING` class.
+     Past `stuck_after`, unknown tool calls keep the class `UNKNOWN(open_tool_calls)`.
 5. **Turn closed.** An owned running or queued build, a background task or a live child yields
    `WAITING`. Otherwise the row is `IDLE`, but only when the turn state, the owned builds and the
    children are all known; any unknown one yields `UNKNOWN` naming it.
@@ -130,9 +139,12 @@ The class and the activity verdict are one field.
 **Contradictions.** After deciding, the command compares the class with every corroborating
 source. An `IDLE` or `STUCK` class contradicts: Herdr status `working`; a pane status timer (the
 Codex working or waiting status line, or an active Claude spinner); an unattributed build on the
-lane's host whose label matches the lane's tab or current ticket; and a hook younger than
-`contradiction_window`. Any contradiction changes `IDLE` or `STUCK` to `UNKNOWN(contradiction)`,
-and the row lists both sides with source and age.
+lane's host whose label matches the lane's tab or current ticket; or a `prompt`, `pre_tool` or
+`post_tool` hook younger than `contradiction_window` and newer than the known turn close.
+`stop` and `session_end` hooks never contradict idle or stuck. A `wait_loop` gauge never
+contradicts a known closed turn; its Prometheus scrape timestamp is not lane evidence time.
+Any contradiction changes `IDLE` or `STUCK` to `UNKNOWN(contradiction)`, and the row lists both
+sides with source and age.
 
 Each row carries lane, host, class, reason, the `stale_order` flag, state age, last event time,
 the evidence list (each fact with source, value or unknown reason, and age), the contradictions,
@@ -186,7 +198,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-2 | With the session's turn state unknown, a `pre_tool`, `post_tool` or `prompt` hook inside the working window yields WORKING with no compile, PR or commit signal; one older than the window with no owned build or child yields UNKNOWN, never IDLE. | Test |
 | FR-034-AC-3 | Herdr status, terminal title and pane text, alone or together, never yield IDLE: with the turn state unknown and no hook in the window, every combination of them yields UNKNOWN. | Test |
 | FR-034-AC-4 | With the turn state unknown, an open `pre_tool` is WORKING until `max_tool_runtime` and UNKNOWN after it; a matching `post_tool` closes it. With the turn open, an open tool call in the session file is WAITING(tool) at every age. | Test |
-| FR-034-AC-5 | Repeated identical stops without prompt or tool progress yield LOOP; wait_loop alone and a prompt waiting on a named merge yield WAITING; progress interrupts the repetition. | Test |
+| FR-034-AC-5 | Repeated identical stops without prompt or tool progress yield LOOP; `wait_loop` yields WAITING(dependency_wait) only for an open or unknown turn after specific work reasons, and a named merge wait yields WAITING; progress interrupts the repetition. A known closed turn with known empty work is IDLE regardless of `wait_loop`. | Test |
 | FR-034-AC-6 | Without current activity clearing a block, the mapping fixtures give relay `ix_fleet_lane_blocked` reasons `dialog` and `permission` BLOCKED(dialog), `question` and `queued_question` BLOCKED(question), `login` and `usage_limit` their reasons, and a `session_end` DEAD. | Test |
 | FR-034-AC-7 | With the relay series reporting a reason that disagrees with raw hook or pane fixtures, the class follows the relay series except for blocks cleared by current activity; the code holds no hook-versus-pane precedence rule. | Test |
 | FR-034-AC-8 | An order with `AckExpired` and a `Delivered` receipt, and one with `AckExpired` and no `Delivered` receipt (`timed_out`), each set the row's `stale_order` flag and leave its class unchanged. | Test |
@@ -195,7 +207,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-11 | The working window equals the value read from the relay configuration; a fixture changing it changes classification and the code holds no second constant (an inspection of the source finds one definition). | Test |
 | FR-034-AC-16 | `max_tool_runtime` and `no_events_after` equal the relay `ix.fleet.config` values and ix-board configuration rejects local overrides of them. | Test |
 | FR-034-AC-12 | Boundary fixtures at exactly and one second beyond the working window, relay-configured `max_tool_runtime` and `dead_after` classify as specified, and an order is STALE-ORDER only when the relay recorded `AckExpired` (ix-board recomputes no order deadline); configured values override the defaults of the ix-board-owned thresholds (`loop_stops`, `dead_after`, `max_clock_skew`) only, and the relay-owned values (working window, `max_tool_runtime`, `no_events_after`) are read from the relay and cannot be overridden. | Test |
-| FR-034-AC-13 | A relay-to-ix-board clock difference above `max_clock_skew` raises `clock_skew` and every age is still computed from relay server time; host-local timestamps never enter an age. | Test |
+| FR-034-AC-13 | A relay-to-ix-board clock difference above `max_clock_skew` raises `clock_skew`; a session record up to that skew ahead of report time has age zero, while a farther-future record yields UNKNOWN(clock_skew), never STUCK or IDLE. Hook ages use relay server time, and host-local timestamps never enter hook ages. | Test |
 | FR-034-AC-14 | One host timing out leaves other hosts' rows unchanged and adds an `unreadable_source` defect within the per-host bound. | Test |
 | FR-034-AC-15 | Text and `--json` carry the same rows, defects and `complete`; two runs on identical evidence give identical JSON once run-time-dependent fields (run timestamp and state ages) are masked. | Test |
 | FR-034-AC-17 | A missing activity stream, a missing lane registry, an unresolved live registration or one that does not decode, and a watcher series absent on every host each add a run-level defect naming the source. A complete host topology read proving both stored pane and session absent classifies a decodable unplaced registration as informational retained history, summarized without a fleet defect. A live pane or an unreadable topology retains `stale_registration`; undecodable registrations remain `unreadable_source`. | Test |
@@ -214,11 +226,13 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-30 | An hourly cadence self-test compares independent lane ground truth, reports mismatches only to the configured recipient, and preserves 0/1/2 outcomes including unavailable sources and notification failure. | Test |
 | FR-034-AC-31 | A fresh relay blocked series yields BLOCKED(reason) for every reason (usage_limit, dialog, permission, login, question and queued_question); a blocked report older than the session's newest turn record is cleared and the turn rules decide; a pane dialog while the turn is open yields BLOCKED(dialog). The `stale_order` flag is kept under the same activity. | Test |
 | FR-034-AC-32 | An order with no recorded recipient activity at or beyond `[fleet] unread_order_age_secs` (default 1800 seconds) yields an `unread_order` report entry naming its identity, recipient, age and queued/delivered transport state. Before that age it adds no entry; an acted or terminal dead-lettered/removed order adds none. | Test |
-| FR-034-AC-33 | With the turn open and no open tool call, owned build or child, a session record inside the working window yields WORKING; a record older than the window and younger than `stuck_after` still yields WORKING and its reason names the silence age. | Test |
+| FR-034-AC-33 | With the turn open and no known open tool call, owned build or child, a session record inside the working window yields WORKING even when `open_tool_calls` is unknown; a record older than the window and younger than `stuck_after` still yields WORKING and its reason names the silence age. | Test |
 | FR-034-AC-34 | With the turn open, an open tool call, an owned running or queued build and a live child each yield WAITING(tool), WAITING(build) and WAITING(child), at ages beyond `stuck_after` and `max_tool_runtime`. | Test |
 | FR-034-AC-35 | With the turn closed, known empty build and child facts yield IDLE; an owned running or queued build, a background task or a live child yields WAITING; an unknown turn, build or child fact yields UNKNOWN naming the unknown fact. | Test |
-| FR-034-AC-36 | `stuck_after` defaults to 1800 seconds and is configurable: a turn open and silent one second short of it with nothing running is WORKING, and at it is STUCK. | Test |
-| FR-034-AC-37 | IDLE with Herdr `working`, with a pane status timer, with an unattributed build on the lane's host whose label matches the lane's tab or ticket, or with a hook younger than `contradiction_window` (default 120 seconds) becomes UNKNOWN(contradiction), and so does STUCK; the row lists both sides with source and age. Without any contradiction the class is unchanged. | Test |
+| FR-034-AC-36 | `stuck_after` defaults to 1800 seconds and is configurable: a turn open and silent one second short of it with nothing running is WORKING, and at it is STUCK only when tool, build and child facts are known; an unknown fact yields UNKNOWN naming that fact. | Test |
+| FR-034-AC-37 | IDLE or STUCK with Herdr `working`, a pane status timer, a matching unattributed build, or a `prompt`, `pre_tool` or `post_tool` hook newer than the known turn close and younger than `contradiction_window` becomes UNKNOWN(contradiction); `stop` and `session_end` never contradict. A `wait_loop` gauge never contradicts a known closed turn because its Prometheus scrape timestamp is not lane evidence time. | Test |
+| FR-034-AC-42 | A relay metrics-health read retries once after a deadline cut; a repeated failure or truncated/undecodable scan is reported as the `relay_metrics_unavailable` notice and does not change lane classifications. | Test |
+| FR-034-AC-43 | With known turn/build/child facts, unavailable relay activity, registrations or blocked-gauge reads leave each lane's class determined by turn facts; the run has one relay source defect and no per-lane UNKNOWN solely from the outage. An IDLE row lists missing hook corroboration in evidence. | Test |
 | FR-034-AC-38 | `destination_gone`, `partial_history`, `stale_registration`, retained closed-pane history, unattributed builds and unlisted producer versions appear under `notices` and give exit 0 with `complete` true; an unreadable primary source, an UNKNOWN row or a contradiction appears under `defects` and gives exit 1 with `complete` false. | Test |
 | FR-034-AC-39 | Owners `user@host-a:qsl-gate` and `user@Host-A:qsl-gate` match lane `host-a:QSL:qsl-gate`; `user@node:APP:node-codex-0` matches tab `node-codex-0` on host `node` by its final segment; a repository-name label matches no lane and is listed as unattributed; a configured owner list maps a lane to each listed owner; an owner without `@` or `:` is an `ixbuild_owner_shape` violation that keeps the raw string and makes that host's build facts unknown. | Test |
 | FR-034-AC-40 | A lane binds to its session by the Herdr agent session id, then by the relay registration `session_id`; with neither, every turn fact is unknown with reason `session_unbound` and the row is never IDLE. | Test |

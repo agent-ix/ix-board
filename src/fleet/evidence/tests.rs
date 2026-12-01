@@ -79,6 +79,22 @@ fn unbound_session_makes_every_turn_fact_unknown() {
 }
 
 #[test]
+#[trace("FR-034-AC-33", "FR-034-AC-34", "FR-034-AC-40")]
+fn incomplete_codex_tail_keeps_empty_open_tool_calls_unknown() {
+    let mut probe = Probe {
+        finished_at: 300,
+        ..Probe::default()
+    };
+    probe
+        .sessions
+        .insert("session".into(), session(WorkerState::Running, false));
+
+    let facts = TurnFacts::from_probe(&probe, Some("session"), None);
+    assert_eq!(facts.turn_open.value(), Some(&true));
+    assert!(matches!(facts.open_tool_calls, Fact::Unknown { .. }));
+}
+
+#[test]
 #[trace("FR-053-AC-1", "FR-053-AC-6")]
 fn transcript_contract_violation_keeps_turn_facts_unknown() {
     let mut broken = session(WorkerState::Completed, true);
@@ -127,6 +143,9 @@ fn build_owners_match_case_insensitively_and_allow_multiple_configured_owners() 
     }
     let repo_owner = BuildOwner::parse("user@node:APP:filament-spec-language").unwrap();
     assert!(!owner_matches_lane(&repo_owner, "node:APP:node-codex-0"));
+    let lane_address = BuildOwner::parse("terra:QSL:ir-1568").unwrap();
+    assert!(owner_matches_lane(&lane_address, "TERRA:qsl:IR-1568"));
+    assert!(!owner_matches_lane(&lane_address, "terra:other:ir-1568"));
 
     let configured = [
         BuildOwner::parse("first@host-a:ticket-a").unwrap(),
@@ -135,5 +154,14 @@ fn build_owners_match_case_insensitively_and_allow_multiple_configured_owners() 
     assert!(owner_matches_configured(
         &BuildOwner::parse("SECOND@HOST-A:ticket-b").unwrap(),
         &configured
+    ));
+    let configured_lane = [BuildOwner::parse("terra:QSL:ir-1568").unwrap()];
+    assert!(owner_matches_configured(
+        &BuildOwner::parse("TERRA:qsl:IR-1568").unwrap(),
+        &configured_lane
+    ));
+    assert!(!owner_matches_configured(
+        &BuildOwner::parse("terra:OTHER:ir-1568").unwrap(),
+        &configured_lane
     ));
 }

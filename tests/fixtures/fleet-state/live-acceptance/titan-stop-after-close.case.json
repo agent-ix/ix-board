@@ -1,0 +1,17 @@
+{
+  "lane": "titan:QSL:minder",
+  "harness": "codex",
+  "now_secs": 1796077784,
+  "turn_open": false,
+  "turn_started_at": 1796077661,
+  "turn_ended_at": 1796077678,
+  "last_record_at": 1796077678,
+  "open_tool_calls_known": true,
+  "live_child": false,
+  "build_running": 0,
+  "hook": {"kind": "stop", "server_ms": 1796077678231},
+  "blocked_reason": null,
+  "blocked_observed_at": null,
+  "expected_class": "IDLE",
+  "expected_reason": "turn_closed_no_owned_work"
+}
