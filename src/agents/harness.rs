@@ -268,15 +268,36 @@ impl Harness for Codex {
     fn evidence_source(&self) -> EvidenceSource {
         EvidenceSource::Codex
     }
-    #[implements("FR-018-AC-20", "FR-034-AC-25", "FR-034-AC-33", "FR-034-AC-35")]
+    #[implements(
+        "FR-018-AC-20",
+        "FR-018-AC-31",
+        "FR-034-AC-25",
+        "FR-034-AC-33",
+        "FR-034-AC-35"
+    )]
     fn observe_record(&self, record: &Value, state: &mut Lifecycle) {
         let at = record_time(record);
         let p = &record["payload"];
+        // A forked rollout copies the parent's history (compacted window, tool calls, the
+        // parent's own turn close) ahead of the child's first turn. Those records are the
+        // parent's lifecycle, not this thread's.
+        if state.awaiting_own_start
+            && !matches!(
+                (record["type"].as_str(), p["type"].as_str()),
+                (Some("event_msg"), Some("task_started" | "turn_started"))
+            )
+        {
+            return;
+        }
         match (record["type"].as_str(), p["type"].as_str()) {
             // Forked rollouts contain copied parent headers after their own
             // header. The first header owns this file's identity and ancestry.
-            (Some("session_meta"), _) if state.identity.is_none() => header(p, state),
+            (Some("session_meta"), _) if state.identity.is_none() => {
+                header(p, state);
+                state.awaiting_own_start = p["forked_from_id"].as_str().is_some();
+            }
             (Some("event_msg"), Some("task_started" | "turn_started")) => {
+                state.awaiting_own_start = false;
                 if matches!(state.state, WorkerState::Completed | WorkerState::Stopped)
                     && state
                         .generation
@@ -476,6 +497,12 @@ fn call(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
         },
     );
 }
+/// Codex error-string prefixes for a lifecycle tool call that did not run.
+const FAILED_CALL_PREFIXES: [&str; 3] = [
+    "failed to parse function arguments",
+    "collab spawn failed:",
+    "collab tool failed:",
+];
 fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
     let Some(call) = p["call_id"].as_str().and_then(|id| state.calls.remove(id)) else {
         return;
@@ -493,6 +520,18 @@ fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
         call.name.as_str(),
         "spawn_agent" | "list_agents" | "followup_task"
     ) {
+        return;
+    }
+    // Codex reports a lifecycle call that did not run as a plain error string (observed
+    // 2026-11-29..12-01: undecodable arguments, thread limit, unknown target). It changes no
+    // lifecycle state and is not an unsupported result shape.
+    if p["output"].as_str().is_some_and(|output| {
+        FAILED_CALL_PREFIXES
+            .iter()
+            .any(|prefix| output.starts_with(prefix))
+            || (output.starts_with("live agent path ") && output.ends_with(" not found"))
+    }) {
+        activity(state, at);
         return;
     }
     if call.name == "followup_task" {

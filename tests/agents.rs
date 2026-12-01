@@ -209,6 +209,119 @@ fn shared_classifier_thresholds_and_pending_wait_precedence() {
         );
     }
 }
+#[trace("FR-018-AC-31")]
+#[test]
+fn codex_fork_skips_copied_parent_history_and_failed_calls_add_no_issue() {
+    // Record shapes from a live forked child rollout (2026-11-29): its own header, the
+    // parent's copied header, compacted window, parent tool calls and the parent's turn close,
+    // then the child's own first turn.
+    let forked = [
+        json!({"type":"session_meta","payload":{"id":"child","parent_thread_id":"root","forked_from_id":"root","source":{"subagent":{"thread_spawn":{"parent_thread_id":"root","depth":1,"agent_path":"/root/coder"}}}}}),
+        json!({"type":"session_meta","payload":{"id":"root","source":"cli"}}),
+        json!({"type":"compacted","payload":{"message":""}}),
+        json!({"type":"turn_context","payload":{"turn_id":"parent-turn"}}),
+        json!({"type":"response_item","timestamp":"2026-11-29T22:45:00Z","payload":{"type":"custom_tool_call","name":"exec","call_id":"p1","input":"{}"}}),
+        json!({"type":"response_item","timestamp":"2026-11-29T22:45:01Z","payload":{"type":"custom_tool_call_output","call_id":"p1","output":"ok"}}),
+        json!({"type":"response_item","timestamp":"2026-11-29T22:45:02Z","payload":{"type":"function_call","name":"followup_task","call_id":"p2","arguments":"{}"}}),
+        json!({"type":"response_item","timestamp":"2026-11-29T22:45:03Z","payload":{"type":"function_call_output","call_id":"p2","output":"queued"}}),
+        json!({"type":"event_msg","timestamp":"2026-11-29T22:45:04Z","payload":{"type":"turn_aborted","turn_id":"parent-turn"}}),
+    ];
+    let adapter = adapter_for("codex").unwrap();
+    let mut state = Lifecycle::default();
+    for record in &forked {
+        adapter.observe_record(record, &mut state);
+    }
+    assert!(state.issues.is_empty(), "{:?}", state.issues);
+    assert_ne!(state.state, WorkerState::Stopped);
+    assert_eq!(
+        state.identity.as_ref().map(|(id, _)| id.0.as_str()),
+        Some("child")
+    );
+    adapter.observe_record(
+        &json!({"type":"event_msg","timestamp":"2026-11-29T22:45:40Z","payload":{"type":"task_started","turn_id":"child-turn"}}),
+        &mut state,
+    );
+    assert_eq!(state.state, WorkerState::Running);
+    adapter.observe_record(
+        &json!({"type":"response_item","timestamp":"2026-11-29T22:45:41Z","payload":{"type":"custom_tool_call","name":"exec","call_id":"c1","input":"{}"}}),
+        &mut state,
+    );
+    // A follow-up codex could not decode: an error string, not an unsupported result shape.
+    adapter.observe_record(
+        &json!({"type":"response_item","timestamp":"2026-11-29T22:45:42Z","payload":{"type":"function_call","name":"followup_task","call_id":"c2","arguments":"{\"target\":\"x\"}"}}),
+        &mut state,
+    );
+    adapter.observe_record(
+        &json!({"type":"response_item","timestamp":"2026-11-29T22:45:43Z","payload":{"type":"function_call_output","call_id":"c2","output":"failed to parse function arguments: missing field `message` at line 1 column 26"}}),
+        &mut state,
+    );
+    // The other failure strings codex returned on 2026-11-29..12-01.
+    for (n, (name, output)) in [
+        (
+            "spawn_agent",
+            "collab spawn failed: agent thread limit reached",
+        ),
+        (
+            "followup_task",
+            "collab tool failed: agent thread limit reached",
+        ),
+        (
+            "followup_task",
+            "live agent path `/root/reviewer_qsl3542` not found",
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("f{n}");
+        adapter.observe_record(
+            &json!({"type":"response_item","timestamp":"2026-11-29T22:45:44Z","payload":{"type":"function_call","name":name,"call_id":id,"arguments":"{}"}}),
+            &mut state,
+        );
+        adapter.observe_record(
+            &json!({"type":"response_item","timestamp":"2026-11-29T22:45:45Z","payload":{"type":"function_call_output","call_id":id,"output":output}}),
+            &mut state,
+        );
+    }
+    assert!(state.expected_children.is_empty());
+    adapter.observe_record(
+        &json!({"type":"event_msg","timestamp":"2026-11-29T22:46:00Z","payload":{"type":"task_complete","turn_id":"child-turn"}}),
+        &mut state,
+    );
+    assert_eq!(state.state, WorkerState::Completed);
+    assert!(state.issues.is_empty(), "{:?}", state.issues);
+    // An unknown result shape is still reported.
+    adapter.observe_record(
+        &json!({"type":"response_item","timestamp":"2026-11-29T22:46:01Z","payload":{"type":"function_call","name":"spawn_agent","call_id":"u","arguments":"{}"}}),
+        &mut state,
+    );
+    adapter.observe_record(
+        &json!({"type":"response_item","timestamp":"2026-11-29T22:46:02Z","payload":{"type":"function_call_output","call_id":"u","output":"something new"}}),
+        &mut state,
+    );
+    assert!(
+        state
+            .issues
+            .contains(&"unsupported_lifecycle_tool_result".to_owned())
+    );
+
+    // A non-forked rollout still reports a tool call that precedes any assignment.
+    let mut plain = Lifecycle::default();
+    adapter.observe_record(
+        &json!({"type":"session_meta","payload":{"id":"other","source":"cli"}}),
+        &mut plain,
+    );
+    adapter.observe_record(
+        &json!({"type":"response_item","timestamp":"2026-11-29T22:45:00Z","payload":{"type":"custom_tool_call","name":"exec","call_id":"x","input":"{}"}}),
+        &mut plain,
+    );
+    assert!(
+        plain
+            .issues
+            .contains(&"execution_without_active_assignment".to_owned())
+    );
+}
+
 #[trace("FR-018-AC-10", "FR-018-AC-12", "FR-018-AC-19")]
 #[test]
 fn codex_generations_and_correlated_snapshots_reject_incidental_outputs() {

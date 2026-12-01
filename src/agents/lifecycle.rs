@@ -309,6 +309,10 @@ pub struct Lifecycle {
     pub pending_execution_started_at: Option<u64>,
     /// Calls waiting for a correlated result; arguments/prompts are never retained.
     pub calls: BTreeMap<String, PendingCall>,
+    /// A forked Codex rollout copies its parent's history before its own first turn. While
+    /// set, copied records are not this thread's lifecycle and are skipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub awaiting_own_start: bool,
 }
 
 /// Bounded correlation metadata for one lifecycle tool call.
