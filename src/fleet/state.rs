@@ -357,7 +357,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         .and_then(|turn| turn.open_tool_calls.value())
         .map(Vec::as_slice);
     let builds = e.builds.value();
-    let build_live = builds.is_some_and(|b| b.running > 0 || b.queued > 0);
+    let build_live = builds.is_some_and(|b| b.running > 0 || b.queued > 0 || b.processes > 0);
     let children = e.children.value();
     let live_child = children.is_some_and(|workers| {
         workers.iter().any(|worker| {
@@ -490,9 +490,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     "running_or_waiting",
                     fact_observed_at(&e.children),
                 ));
-            } else if e.pane_background.value() == Some(&true) {
-                class = ClassKind::Waiting;
-                reason = Some("background".into());
             } else if turn_open && block == Some("wait_loop") {
                 class = ClassKind::Waiting;
                 reason = Some("dependency_wait".into());
@@ -552,9 +549,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         } else if live_child {
             class = ClassKind::Waiting;
             reason = Some("child".into());
-        } else if e.pane_background.value() == Some(&true) {
-            class = ClassKind::Waiting;
-            reason = Some("background".into());
         } else if block == Some("wait_loop") {
             class = ClassKind::Waiting;
             reason = Some("dependency_wait".into());
@@ -576,6 +570,19 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     })
                     .map(|event| hook_evidence(*event)),
             );
+        } else if e.turn.value().is_some() && e.builds.value().is_some() && children.is_some() {
+            // The session is bound and its transcript was read, but its open/closed state
+            // could not be decided (e.g. `turn_state_unavailable` on unsupported records).
+            // Build and child facts are known and empty and no hook is fresh: nothing is
+            // running, so the lane is idle. The unread turn stays a lane defect. An unbound
+            // or unread session (FR-034-AC-40) never reaches this branch.
+            class = ClassKind::Idle;
+            reason = Some("turn_unknown_no_owned_work".into());
+            evidence.push(Evidence {
+                item: "turn_unknown".into(),
+                ts_ms: None,
+                source: "turn".into(),
+            });
         } else {
             class = ClassKind::Unknown;
             reason = Some(unknown_source(&[
@@ -610,30 +617,10 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     }
 
     let contradiction_window = t.contradiction_window;
+    // Pane text, pane timers and herdr agent status are not work evidence: an open turn or a
+    // "Working (12h)" header says nothing about whether the lane is building. Only build and
+    // structured hook evidence can contradict IDLE or STUCK.
     if matches!(class, ClassKind::Idle | ClassKind::Stuck) {
-        for (present, source, item, fact) in [
-            (
-                e.herdr_working.value() == Some(&true),
-                "herdr.agent_status",
-                "working",
-                &e.herdr_working,
-            ),
-            (
-                e.pane_timer.value() == Some(&true),
-                "herdr.pane",
-                "status_timer",
-                &e.pane_timer,
-            ),
-        ] {
-            if present {
-                contradictions.push(Evidence {
-                    item: format!("{source}={item}"),
-                    ts_ms: fact_observed_at(fact)
-                        .and_then(|at| i64::try_from(at.saturating_mul(1000)).ok()),
-                    source: source.into(),
-                });
-            }
-        }
         if let Some(builds) = e.matching_unattributed_builds.value() {
             contradictions.extend(builds.iter().map(|owner| {
                 Evidence {

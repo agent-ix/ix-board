@@ -99,7 +99,7 @@ fn child() -> WorkerObservation {
 }
 
 #[test]
-#[trace("FR-034-AC-1", "FR-034-AC-35")]
+#[trace("FR-034-AC-1", "FR-034-AC-35", "FR-034-AC-44")]
 fn every_state_class_has_one_precedence_and_one_reason() {
     let mut cases = Vec::new();
 
@@ -150,6 +150,24 @@ fn every_state_class_has_one_precedence_and_one_reason() {
         100,
     );
     cases.push((build, ClassKind::Waiting, "build"));
+
+    // A build client attributed only by the lane's Herdr tab id (ticket owner string, or a
+    // build run on another host over ssh) is a live build with the turn open or closed.
+    for turn_fact in [
+        turn(Some(true), Some(99), Some(Vec::new())),
+        closed_turn(50, 50, Some(Vec::new())),
+    ] {
+        let mut process_build = evidence();
+        process_build.turn = turn_fact;
+        process_build.builds = Fact::known(
+            Builds {
+                processes: 1,
+                ..Builds::default()
+            },
+            100,
+        );
+        cases.push((process_build, ClassKind::Waiting, "build"));
+    }
 
     let mut worker = evidence();
     worker.turn = turn(Some(true), Some(99), Some(Vec::new()));
@@ -218,7 +236,7 @@ fn a_turn_record_newer_than_the_blocked_observation_clears_the_block() {
 }
 
 #[test]
-#[trace("FR-034-AC-35", "FR-034-AC-41")]
+#[trace("FR-034-AC-26", "FR-034-AC-35", "FR-034-AC-40", "FR-034-AC-41")]
 fn unknown_turn_build_or_child_facts_never_prove_idle() {
     for unknown_turn in [true, false] {
         for unknown_builds in [true, false] {
@@ -245,6 +263,38 @@ fn unknown_turn_build_or_child_facts_never_prove_idle() {
             }
         }
     }
+}
+
+#[test]
+#[trace("FR-034-AC-26", "FR-034-AC-35")]
+fn a_bound_turn_with_undecided_state_and_nothing_running_is_idle() {
+    // Session bound and transcript read, but its open/closed state is undecided.
+    let mut input = evidence();
+    input.turn = turn(None, Some(1999), Some(Vec::new()));
+    let state = lane_state(&input, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Idle);
+    assert_eq!(state.reason.as_deref(), Some("turn_unknown_no_owned_work"));
+    assert!(state.evidence.iter().any(|e| e.item == "turn_unknown"));
+
+    // The same lane with unknown builds or a live build is not IDLE.
+    let mut unknown_builds = input.clone();
+    unknown_builds.builds = Fact::unavailable("ixbuild_contract_violation");
+    assert_ne!(
+        lane_state(&unknown_builds, &thresholds(), NOW).class,
+        ClassKind::Idle
+    );
+    let mut building = input;
+    building.builds = Fact::known(
+        Builds {
+            processes: 1,
+            ..Builds::default()
+        },
+        100,
+    );
+    assert_eq!(
+        lane_state(&building, &thresholds(), NOW).class,
+        ClassKind::Waiting
+    );
 }
 
 #[test]
@@ -287,8 +337,14 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
         if class == ClassKind::Stuck {
             input.turn = turn(Some(true), Some(1), Some(Vec::new()));
         }
+        // Herdr status and pane timers are not work evidence and never contradict.
         input.herdr_working = Fact::known(true, 100);
         input.pane_timer = Fact::known(true, 101);
+        let state = lane_state(&input, &thresholds(), NOW);
+        assert_eq!(state.class, class);
+        assert!(state.contradictions.is_empty());
+
+        input.matching_unattributed_builds = Fact::known(vec!["peter@host:lane".into()], 102);
         let state = lane_state(&input, &thresholds(), NOW);
         assert_eq!(state.class, ClassKind::Unknown);
         assert_eq!(state.reason.as_deref(), Some("contradiction"));
@@ -302,19 +358,7 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
             state
                 .contradictions
                 .iter()
-                .any(|e| e.source == "herdr.agent_status")
-        );
-        assert!(
-            state
-                .contradictions
-                .iter()
-                .any(|e| { e.source == "herdr.agent_status" && e.ts_ms == Some(100_000) })
-        );
-        assert!(
-            state
-                .contradictions
-                .iter()
-                .any(|e| e.source == "herdr.pane" && e.ts_ms == Some(101_000))
+                .any(|e| e.source == "ixbuild.unattributed" && e.ts_ms == Some(102_000))
         );
     }
 }

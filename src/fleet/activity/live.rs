@@ -322,6 +322,103 @@ fn builds_for(
     Ok(out)
 }
 
+/// The first word after global `--flag value` (or `--flag=value`) pairs.
+fn subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        if !word.starts_with("--") {
+            return Some(word);
+        }
+        i += if word.contains('=') { 1 } else { 2 };
+    }
+    None
+}
+
+/// Pids of build client processes in `ps axww -o pid=,command=` output: `ix-build run`,
+/// `ix-build wait` (also after global flags), and `ssh … ix-build run` that runs a build on
+/// another host. The ix-build worker and watchdog children are not clients and are skipped.
+#[implements("FR-034-AC-44")]
+fn build_client_pids(ps: &str) -> Vec<u32> {
+    let basename = |word: &str| word.rsplit('/').next().unwrap_or(word).to_owned();
+    ps.lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let pid = words.next()?.parse::<u32>().ok()?;
+            let argv: Vec<&str> = words.collect();
+            let program = basename(argv.first()?);
+            let client = match program.as_str() {
+                "ix-build" => matches!(subcommand(&argv[1..]), Some("run" | "wait")),
+                "ssh" => argv
+                    .windows(2)
+                    .any(|pair| basename(pair[0]) == "ix-build" && pair[1] == "run"),
+                _ => false,
+            };
+            client.then_some(pid)
+        })
+        .collect()
+}
+
+/// Counts build clients per Herdr tab id from `ps eww -o pid=,command= -p <pids>` output, where
+/// each line carries the process environment after its arguments.
+#[implements("FR-034-AC-44")]
+fn build_clients_by_tab(ps_env: &str) -> BTreeMap<String, u32> {
+    let mut out = BTreeMap::new();
+    for line in ps_env.lines() {
+        if let Some(tab) = line
+            .split_whitespace()
+            .filter_map(|word| word.strip_prefix("HERDR_TAB_ID="))
+            .next_back()
+            .filter(|tab| !tab.is_empty())
+        {
+            *out.entry(tab.to_owned()).or_insert(0) += 1;
+        }
+    }
+    out
+}
+
+/// Reads the host's build client processes and attributes them to Herdr tabs.
+fn read_build_clients(read: &HostRead<'_>) -> Result<BTreeMap<String, u32>, String> {
+    let pids = build_client_pids(&read.read(&["ps", "axww", "-o", "pid=,command="])?);
+    if pids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let list = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    // `ps -p` exits 0 while any listed pid is alive (macOS and procps). If every client exited
+    // between the two reads it fails, and the lane keeps its owner-attributed build facts.
+    read.read(&["ps", "eww", "-o", "pid=,command=", "-p", &list])
+        .map(|text| build_clients_by_tab(&text))
+}
+
+/// Adds the lane's process-attributed build clients to its owner-attributed builds. Process
+/// evidence alone establishes a known build fact when the status read failed.
+#[implements("FR-034-AC-44")]
+fn with_build_clients(
+    builds: Result<Builds, String>,
+    clients: &Result<BTreeMap<String, u32>, String>,
+    tab_id: &str,
+) -> Result<Builds, String> {
+    let count = clients
+        .as_ref()
+        .ok()
+        .and_then(|map| map.get(tab_id).copied())
+        .unwrap_or(0);
+    match builds {
+        Ok(mut builds) => {
+            builds.processes = count;
+            Ok(builds)
+        }
+        Err(_) if count > 0 => Ok(Builds {
+            processes: count,
+            ..Builds::default()
+        }),
+        Err(error) => Err(error),
+    }
+}
+
 #[implements("FR-053-AC-4")]
 fn malformed_owner_matches_lane(raw: &str, lane: &str) -> bool {
     let lane_host = lane.split(':').next().unwrap_or_default();
@@ -741,6 +838,9 @@ fn collect_with(
                     .read(&["ix-build", "status"])
                     .and_then(|text| build_rows(&text))
             });
+            // Build clients attributed by process environment, so a lane's build counts
+            // whatever owner string it used and whichever host it runs on.
+            let clients_task = host_scope.spawn(|| read_build_clients(&status_read));
             let agent_read = read.attempt(&["herdr", "agent", "list"]);
             let host_probe = match &agent_read {
                 Ok(Some(_)) => Observation::known(true),
@@ -927,6 +1027,9 @@ fn collect_with(
                             tails,
                         )
                     });
+                    let clients = clients_task
+                        .join()
+                        .unwrap_or_else(|_| Err("build client reader panicked".into()));
                     let unattributed_builds =
                         result(status.as_ref().map_err(Clone::clone).and_then(|(rows, _)| {
                             unattributed_build_owners(rows, &host, &host_lanes, policy)
@@ -1021,12 +1124,14 @@ fn collect_with(
                                     .collect()
                             })
                             .unwrap_or_default(),
-                        builds: result(
+                        builds: result(with_build_clients(
                             status
                                 .as_ref()
                                 .map_err(Clone::clone)
                                 .and_then(|(rows, diagnostics)| builds_for(rows, diagnostics, &lane, policy, now)),
-                        ),
+                            &clients,
+                            &agent.tab_id,
+                        )),
                         pane: result(
                             tails.get(&agent.pane_id).cloned().unwrap_or_else(|| Err("pane not attempted".into())),
                         ),
@@ -1256,6 +1361,10 @@ pub(crate) fn refresh_state_defects(report: &mut FleetReport) {
                 "lane_state",
             ),
             ClassKind::Unreachable => (super::super::DefectKind::UnreadableSource, "host_probe"),
+            // IDLE because nothing runs, but its turn was not read: still a lane defect.
+            ClassKind::Idle if row.reason.as_deref() == Some("turn_unknown_no_owned_work") => {
+                (super::super::DefectKind::UnknownLane, "lane_state")
+            }
             ClassKind::Dead => {
                 report.notices.push(super::super::Defect {
                     kind: super::super::DefectKind::ClosedPaneHistory,
@@ -1301,6 +1410,78 @@ mod tests {
     use ix_trace_rs::trace;
     use serde::Deserialize;
     use serde_json::json;
+
+    // Process lines captured on draco and titan on 2026-12-01.
+    const PS: &str = "\
+20279 ix-build run --owner peter@draco:qsl-3542 --ticket QSL-3542 --class block -- cargo test -p fsl-analyze
+20285 /Users/peter/.local/bin/ix-build --state /private/tmp/locked-build-501 --config p.json worker r2584 1
+20288 /Users/peter/.local/bin/ix-build --state /private/tmp/locked-build-501 --config p.json watchdog r2584 1
+28524 ix-build wait 834ea333d855fd874d1e8cb8e620e948:r2584
+52235 ssh luna set -e; cd /mnt/build/dev/.worktrees/QSL-2855/filament-driver; ix-build run --owner peter@luna:QSL-2855 -- cargo build -p fsl-cli
+60001 grep ix-build run
+60002 /bin/zsh -lc ix-build status
+60004 /Users/peter/.local/bin/ix-build --state /tmp/s --config=p.json run --owner o -- cargo test
+";
+
+    #[test]
+    #[trace("FR-034-AC-44")]
+    fn build_clients_are_run_wait_and_ssh_run_processes_only() {
+        assert_eq!(build_client_pids(PS), vec![20279, 28524, 52235, 60004]);
+    }
+
+    #[test]
+    #[trace("FR-034-AC-44")]
+    fn build_clients_are_counted_per_herdr_tab() {
+        let env = "\
+20279 ix-build run --owner peter@draco:qsl-3542 -- cargo test HOME=/Users/peter HERDR_TAB_ID=w1F:t29 TERM=xterm
+28524 ix-build wait r2584 HERDR_TAB_ID=w1F:t29
+52235 ssh luna ix-build run --owner peter@luna:QSL-2855 HERDR_PANE_ID=w1F:p2F HERDR_TAB_ID=w1F:t27
+60003 ix-build run -- cargo test HOME=/Users/peter
+60005 ix-build run -- env HERDR_TAB_ID=w1F:fake cargo test HERDR_TAB_ID=w1F:t2A
+";
+        let by_tab = build_clients_by_tab(env);
+        assert_eq!(by_tab.get("w1F:t29"), Some(&2));
+        assert_eq!(by_tab.get("w1F:t27"), Some(&1));
+        // The environment follows the arguments: the last tab id is the real one.
+        assert_eq!(by_tab.get("w1F:t2A"), Some(&1));
+        assert_eq!(by_tab.len(), 3);
+    }
+
+    #[test]
+    #[trace("FR-034-AC-44")]
+    fn a_ticket_owned_build_counts_for_the_lane_that_runs_it() {
+        let clients: Result<BTreeMap<String, u32>, String> =
+            Ok(BTreeMap::from([("w1F:t29".to_owned(), 1)]));
+        // Owner `qsl-3542` matches no lane, so owner attribution finds nothing.
+        let by_owner = Ok(Builds::default());
+        let builds = with_build_clients(by_owner, &clients, "w1F:t29").unwrap();
+        assert_eq!(builds.processes, 1);
+        assert_eq!(
+            with_build_clients(Ok(Builds::default()), &clients, "w1F:t2A")
+                .unwrap()
+                .processes,
+            0
+        );
+        // An unreadable `ix-build status` is still a known build when a client is live.
+        let unreadable = Err("ssh_timeout".to_owned());
+        assert_eq!(
+            with_build_clients(unreadable.clone(), &clients, "w1F:t29")
+                .unwrap()
+                .processes,
+            1
+        );
+        assert!(with_build_clients(unreadable, &clients, "w1F:t2A").is_err());
+        // An unreadable process list leaves owner attribution unchanged.
+        let failed: Result<BTreeMap<String, u32>, String> = Err("ps failed".to_owned());
+        let owned = Builds {
+            running: 1,
+            ..Builds::default()
+        };
+        assert_eq!(
+            with_build_clients(Ok(owned.clone()), &failed, "w1F:t29").unwrap(),
+            owned
+        );
+    }
 
     #[test]
     #[trace("FR-053-AC-4")]
