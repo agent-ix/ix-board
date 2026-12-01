@@ -1,0 +1,17 @@
+{
+  "lane": "terra:QSL:ir-1568",
+  "harness": "codex",
+  "now_secs": 1796077797,
+  "turn_open": true,
+  "turn_started_at": 1796061608,
+  "turn_ended_at": null,
+  "last_record_at": 1796077787,
+  "open_tool_calls_known": true,
+  "live_child": false,
+  "build_running": 0,
+  "hook": {"kind": "post_tool", "server_ms": 1796077773024},
+  "blocked_reason": null,
+  "blocked_observed_at": null,
+  "expected_class": "WORKING",
+  "expected_reason": "turn_open_recent_record"
+}

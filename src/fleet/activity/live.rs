@@ -325,13 +325,11 @@ fn builds_for(
 #[implements("FR-053-AC-4")]
 fn malformed_owner_matches_lane(raw: &str, lane: &str) -> bool {
     let lane_host = lane.split(':').next().unwrap_or_default();
-    let lane_tab = lane.rsplit(':').next().unwrap_or_default();
     if !raw.contains('@') {
-        let mut parts = raw.split(':');
-        let host = parts.next().unwrap_or_default();
-        return host.eq_ignore_ascii_case(lane_host)
-            && parts.any(|part| part.eq_ignore_ascii_case(lane_tab));
+        let host = raw.split(':').next().unwrap_or_default();
+        return host.eq_ignore_ascii_case(lane_host);
     }
+    let lane_tab = lane.rsplit(':').next().unwrap_or_default();
     let Some((_, address)) = raw.split_once('@') else {
         return false;
     };
@@ -1100,7 +1098,7 @@ fn pane_text(text: &str) -> Result<String, String> {
 }
 
 /// Attach observations to all lanes, retaining stale registry and interim warnings.
-#[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-29")]
+#[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-29", "FR-034-AC-43")]
 pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeMap<String, Input>) {
     let now = u64::try_from(report.run_ms / 1000).unwrap_or(0);
     let mut unregistered = BTreeSet::new();
@@ -1324,6 +1322,10 @@ mod tests {
             "host-a:workspace:lane-a:extra",
             "host-a:workspace:lane-a"
         ));
+        assert!(malformed_owner_matches_lane(
+            "host-a:workspace",
+            "host-a:workspace:lane-a"
+        ));
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/fleet-state/ixbuild/running-qsl.json");
         let text = std::fs::read_to_string(fixture)
@@ -1349,6 +1351,23 @@ mod tests {
                 1_796_053_096,
             )
             .is_ok()
+        );
+        let malformed_host_owner = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/fleet-state/ixbuild/running-qsl.json"),
+        )
+        .unwrap()
+        .replace("peter@draco:qsl-gate", "draco:QSL");
+        let status = crate::fleet::contract::ixbuild::status(&malformed_host_owner).unwrap();
+        assert!(
+            builds_for(
+                &status.rows,
+                &status.ignored,
+                "draco:workspace:another-lane",
+                &Policy::default(),
+                1_796_053_096,
+            )
+            .is_err()
         );
     }
 
@@ -1384,6 +1403,9 @@ mod tests {
             addr: "terra:QSL:ir-1568".into(),
             stale: false,
             events: Vec::new(),
+            activity_unavailable: None,
+            registration_unavailable: None,
+            blocked_unavailable: None,
             registered_age: None,
             has_pane: Some(true),
             blocked_reason: None,
@@ -1504,6 +1526,175 @@ mod tests {
         reason: String,
     }
 
+    #[derive(Deserialize)]
+    struct LiveAcceptanceCase {
+        lane: String,
+        harness: String,
+        #[serde(default)]
+        transcript: Option<String>,
+        now_secs: u64,
+        turn_open: bool,
+        turn_started_at: Option<u64>,
+        turn_ended_at: Option<u64>,
+        last_record_at: u64,
+        open_tool_calls_known: bool,
+        live_child: bool,
+        build_running: u32,
+        #[serde(default)]
+        build_fixture: Option<String>,
+        hook: Option<LiveAcceptanceHook>,
+        blocked_reason: Option<String>,
+        blocked_observed_at: Option<u64>,
+        expected_class: String,
+        expected_reason: String,
+    }
+
+    #[derive(Deserialize)]
+    struct LiveAcceptanceHook {
+        kind: String,
+        server_ms: i64,
+    }
+
+    #[test]
+    #[trace(
+        "FR-034-AC-13",
+        "FR-034-AC-33",
+        "FR-034-AC-34",
+        "FR-034-AC-35",
+        "FR-034-AC-37",
+        "FR-034-AC-39",
+        "FR-034-AC-43"
+    )]
+    fn live_acceptance_rows_replay_through_the_shared_lane_state_machine() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/fleet-state/live-acceptance");
+        let mut fixtures = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".case.json"))
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>();
+        fixtures.sort();
+        assert_eq!(fixtures.len(), 6);
+
+        let thresholds = crate::fleet::Thresholds {
+            working_window: Some(Duration::from_secs(600)),
+            max_tool_runtime: Some(Duration::from_secs(7_200)),
+            no_events_after: Some(Duration::from_secs(1_800)),
+            loop_stops: 3,
+            dead_after: Duration::from_secs(900),
+            stuck_after: Duration::from_secs(1_800),
+            max_clock_skew: Duration::from_secs(30),
+            contradiction_window: Some(Duration::from_secs(120)),
+        };
+        for path in fixtures {
+            let case: LiveAcceptanceCase =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            if case.harness == "claude_meta" {
+                let transcript_path = root.join(case.transcript.as_deref().unwrap());
+                let transcript = crate::fleet::contract::transcript::check(
+                    &std::fs::read_to_string(transcript_path).unwrap(),
+                    crate::fleet::contract::rollout::Window::Head,
+                )
+                .unwrap();
+                assert_eq!(transcript.open_turn, None, "{}", case.lane);
+                assert_eq!(transcript.last_turn_closed_at, case.turn_ended_at);
+                assert_eq!(transcript.last_record_at, Some(case.last_record_at));
+            }
+            let children = case
+                .live_child
+                .then(|| replay_child(0, "redacted-session"))
+                .into_iter()
+                .collect::<Vec<_>>();
+            let builds = if let Some(path) = &case.build_fixture {
+                let text = std::fs::read_to_string(root.join(path))
+                    .unwrap()
+                    .replace("terra:QSL:ir-1568", "terra:QSL:terra-4");
+                let status = crate::fleet::contract::ixbuild::status(&text).unwrap();
+                let attributed = builds_for(
+                    &status.rows,
+                    &status.ignored,
+                    &case.lane,
+                    &Policy::default(),
+                    case.now_secs.saturating_mul(1000),
+                )
+                .unwrap();
+                assert_eq!(attributed.running, case.build_running, "{}", case.lane);
+                attributed
+            } else {
+                Builds {
+                    running: case.build_running,
+                    ..Builds::default()
+                }
+            };
+            let hooks = case.hook.map_or_else(Vec::new, |hook| {
+                let kind = match hook.kind.as_str() {
+                    "prompt" => crate::fleet::HookKind::Prompt,
+                    "pre_tool" => crate::fleet::HookKind::PreTool,
+                    "post_tool" => crate::fleet::HookKind::PostTool,
+                    "stop" => crate::fleet::HookKind::Stop,
+                    "session_end" => crate::fleet::HookKind::SessionEnd,
+                    other => panic!("unsupported replay hook {other}"),
+                };
+                vec![crate::fleet::HookEvent {
+                    server_ms: hook.server_ms,
+                    kind,
+                }]
+            });
+            let activity = Input {
+                host_probe: Observation::known(true),
+                workers: Observation::known(children.clone()),
+                herdr_working: Observation::known(false),
+                builds: Observation::known(builds),
+                pane: Observation::known(super::super::Pane::default()),
+                turn: Observation::known(crate::fleet::evidence::TurnFacts {
+                    session_id: Fact::known("redacted-session".into(), case.now_secs),
+                    turn_open: Fact::known(case.turn_open, case.now_secs),
+                    turn_started_at: Fact::known(case.turn_started_at, case.now_secs),
+                    turn_ended_at: Fact::known(case.turn_ended_at, case.now_secs),
+                    last_record_at: Fact::known(Some(case.last_record_at), case.now_secs),
+                    open_tool_calls: if case.open_tool_calls_known {
+                        Fact::known(Vec::new(), case.now_secs)
+                    } else {
+                        Fact::unavailable("open_tool_calls_unavailable")
+                    },
+                    live_children: Fact::known(children, case.now_secs),
+                }),
+                ..Input::default()
+            };
+            let relay = crate::fleet::LaneInput {
+                addr: case.lane.clone(),
+                stale: false,
+                events: hooks,
+                activity_unavailable: None,
+                registration_unavailable: None,
+                blocked_unavailable: None,
+                registered_age: None,
+                has_pane: Some(true),
+                blocked_reason: case.blocked_reason,
+                blocked_observed_at: case.blocked_observed_at,
+                expired_order: None,
+            };
+            let evidence =
+                crate::fleet::state::LaneEvidence::from_sources(&relay, &activity, case.now_secs);
+            let actual = crate::fleet::state::lane_state(
+                &evidence,
+                &thresholds,
+                i64::try_from(case.now_secs.saturating_mul(1000)).unwrap(),
+            );
+            assert_eq!(
+                serde_json::to_value(actual.class).unwrap(),
+                serde_json::Value::String(case.expected_class),
+                "{}: {actual:?}",
+                case.lane
+            );
+            assert_eq!(
+                actual.reason.as_deref(),
+                Some(case.expected_reason.as_str())
+            );
+        }
+    }
+
     #[test]
     #[trace(
         "FR-034-AC-1",
@@ -1602,6 +1793,9 @@ mod tests {
                 addr: case.lane.clone(),
                 stale: false,
                 events,
+                activity_unavailable: None,
+                registration_unavailable: None,
+                blocked_unavailable: None,
                 registered_age: None,
                 has_pane: Some(true),
                 blocked_reason: case.blocked_reason,

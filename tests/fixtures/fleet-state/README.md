@@ -9,3 +9,8 @@ and expected class/reason. `open-turn.jsonl` and `closed-turn.jsonl` preserve th
 turn lifecycle while replacing identifiers and unrelated records. The owner-mismatch fixture
 preserves the historical failure shape: a request exists, but its ticket label does not identify
 the lane.
+
+`live-acceptance/*.case.json` contains redacted projections of the observed SWM-645 rows and
+expected classes. The replay test feeds them through the same `LaneEvidence` and `lane_state`
+path as the captured corpus. The Claude scheduler-design transcript keeps only timestamps and
+record types; the Terra build replay reuses the lane-address ix-build contract fixture.

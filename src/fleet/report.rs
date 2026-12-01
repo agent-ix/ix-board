@@ -232,8 +232,12 @@ mod tests {
 pub struct RelaySnapshot {
     /// Fresh watcher-reported metrics publication failures, by host.
     pub metrics_failures: BTreeMap<String, String>,
-    /// An unavailable optional watcher-health read does not discard registry evidence.
+    /// An unavailable optional watcher-health read is a notice and does not change lane state.
     pub metrics_health_error: Option<String>,
+    /// Bounded errors from relay subreads whose failure does not erase the lane registry.
+    pub source_errors: BTreeMap<String, String>,
+    /// A Redis timeout made the relay connection unsafe to reuse.
+    pub connection_untrusted: bool,
     /// Relay server time, Unix milliseconds.
     pub now_ms: i64,
     /// Leased per-host lane lists.
@@ -427,6 +431,8 @@ pub enum DefectKind {
     ClockSkew,
     /// A source or probe could not be read.
     UnreadableSource,
+    /// Optional relay watcher health could not be read; lane state remains usable.
+    RelayMetricsUnavailable,
     /// A stored registration cannot establish a verified lane identity.
     StaleRegistration,
     /// An expired order names a destination absent from the verified registry.
@@ -808,16 +814,25 @@ fn probe_defects(ctx: &mut Ctx<'_>, host: &str, series: &HostSeries) {
 }
 
 /// Run-level defects for a source that is absent rather than failing.
-#[implements("FR-034-AC-17")]
+#[implements("FR-034-AC-17", "FR-034-AC-42", "FR-034-AC-43")]
 fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) {
     if let Some(reason) = &relay.metrics_health_error {
         ctx.defect(
-            DefectKind::UnreadableSource,
-            "relay.metrics_health",
+            DefectKind::RelayMetricsUnavailable,
+            "relay.metrics_unavailable",
             None,
             None,
             reason.clone(),
         );
+    }
+    if !relay.source_errors.is_empty() {
+        let reason = relay
+            .source_errors
+            .iter()
+            .map(|(source, reason)| format!("{source}: {reason}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        ctx.defect(DefectKind::UnreadableSource, "relay", None, None, reason);
     }
     if relay.lane_registry_absent {
         ctx.defect(
@@ -951,7 +966,9 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
     "FR-034-AC-29",
     "FR-034-AC-22",
     "FR-034-AC-32",
-    "FR-034-AC-20"
+    "FR-034-AC-20",
+    "FR-034-AC-42",
+    "FR-034-AC-43"
 )]
 pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64) -> FleetReport {
     let relay = match &sources.relay {
@@ -1202,7 +1219,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             "the host never published a lane list; registry source unavailable",
         );
     }
-    if !relay.activity_absent {
+    if !relay.activity_absent && !relay.source_errors.contains_key("relay.activity") {
         let hosts_with_events: BTreeSet<String> =
             relay.events.iter().map(|raw| host_of(&raw.addr)).collect();
         for host in lane_hosts.difference(&hosts_with_events) {
@@ -1231,10 +1248,21 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             .iter()
             .find(|r| r.addr.to_lowercase() == key);
         let blocked = series.and_then(|s| s.blocked.get(&key).cloned());
+        let blocked_unavailable = reads
+            .get(&host)
+            .and_then(|read| read.as_ref().err())
+            .map(|error| format!("blocked gauge unavailable: {}", error.0))
+            .or_else(|| {
+                (!reads.contains_key(&host))
+                    .then(|| "blocked gauge unavailable: host series was not read".to_owned())
+            });
         let input = LaneInput {
             addr: lane.address.clone(),
             stale,
             events: lane_events,
+            activity_unavailable: relay.source_errors.get("relay.activity").cloned(),
+            registration_unavailable: relay.source_errors.get("relay.registrations").cloned(),
+            blocked_unavailable,
             registered_age: registration.map(|r| age(relay.now_ms, r.last_seen_ms)),
             has_pane: registration.map(|r| r.has_pane),
             blocked_reason: blocked.clone(),
@@ -1368,7 +1396,7 @@ fn summarize(rows: &[LaneRow]) -> Vec<HostSummary> {
     by_host.into_values().collect()
 }
 
-#[implements("FR-034-AC-17")]
+#[implements("FR-034-AC-17", "FR-034-AC-42")]
 fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> FleetReport {
     rows.sort_by(|a, b| a.lane.cmp(&b.lane));
     let mut notices = Vec::new();
@@ -1378,6 +1406,7 @@ fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> Flee
             DefectKind::StaleRegistration
                 | DefectKind::DestinationGone
                 | DefectKind::PartialHistory
+                | DefectKind::RelayMetricsUnavailable
         );
         if informational {
             notices.push(defect.clone());

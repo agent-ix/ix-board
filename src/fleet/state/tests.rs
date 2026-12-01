@@ -326,6 +326,9 @@ fn blocked_gauge_sample_time_clears_when_a_newer_turn_record_exists() {
         addr: "host:team:lane".into(),
         stale: false,
         events: Vec::new(),
+        activity_unavailable: None,
+        registration_unavailable: None,
+        blocked_unavailable: None,
         registered_age: None,
         has_pane: Some(true),
         blocked_reason: Some("permission".into()),
@@ -367,6 +370,9 @@ fn pane_without_a_status_line_is_known_not_working() {
         addr: "host:team:lane".into(),
         stale: false,
         events: Vec::new(),
+        activity_unavailable: None,
+        registration_unavailable: None,
+        blocked_unavailable: None,
         registered_age: None,
         has_pane: Some(true),
         blocked_reason: None,
@@ -408,6 +414,9 @@ fn matching_unattributed_host_build_downgrades_idle_to_unknown() {
         addr: "host:team:lane".into(),
         stale: false,
         events: Vec::new(),
+        activity_unavailable: None,
+        registration_unavailable: None,
+        blocked_unavailable: None,
         registered_age: None,
         has_pane: Some(true),
         blocked_reason: None,
@@ -525,8 +534,8 @@ fn only_post_close_activity_hooks_contradict_idle() {
 }
 
 #[test]
-#[trace("FR-034-AC-5", "FR-034-AC-35", "FR-034-AC-37")]
-fn wait_loop_is_turn_sensitive_and_yields_to_specific_work() {
+#[trace("FR-034-AC-5", "FR-034-AC-35", "FR-034-AC-37", "FR-034-AC-43")]
+fn wait_loop_never_overrides_closed_turn_and_yields_to_specific_work() {
     let mut old_gauge = evidence();
     old_gauge.turn = closed_turn(1_900, 1_900, Some(Vec::new()));
     old_gauge.blocked_reason = Fact::known(Some("wait_loop".into()), 1_800);
@@ -538,8 +547,8 @@ fn wait_loop_is_turn_sensitive_and_yields_to_specific_work() {
     let mut new_gauge = old_gauge.clone();
     new_gauge.blocked_reason = Fact::known(Some("wait_loop".into()), 1_950);
     let state = lane_state(&new_gauge, &thresholds(), NOW);
-    assert_eq!(state.class, ClassKind::Unknown);
-    assert_eq!(state.reason.as_deref(), Some("contradiction"));
+    assert_eq!(state.class, ClassKind::Idle);
+    assert_eq!(state.reason.as_deref(), Some("turn_closed_no_owned_work"));
 
     let mut build_wait = new_gauge.clone();
     build_wait.builds = Fact::known(
@@ -562,9 +571,175 @@ fn wait_loop_is_turn_sensitive_and_yields_to_specific_work() {
 }
 
 #[test]
+#[trace("FR-034-AC-13", "FR-034-AC-36")]
+fn clock_skew_properties_hold_at_and_around_both_boundaries() {
+    let now_secs = u64::try_from(NOW / 1000).unwrap();
+    for delta in [-31_i64, -30, -1, 0, 1, 30, 31] {
+        let record = u64::try_from(i128::from(now_secs) + i128::from(delta)).unwrap();
+        let mut input = evidence();
+        input.turn = turn(Some(true), Some(record), Some(Vec::new()));
+        let state = lane_state(&input, &thresholds(), NOW);
+        if (-30..=30).contains(&delta) {
+            assert_ne!(state.class, ClassKind::Stuck, "delta={delta}: {state:?}");
+            assert_ne!(state.reason.as_deref(), Some("clock_skew"), "delta={delta}");
+            assert_ne!(state.class, ClassKind::Unknown, "delta={delta}: {state:?}");
+        }
+        if delta > 30 {
+            assert_ne!(state.class, ClassKind::Idle, "delta={delta}: {state:?}");
+            assert_ne!(state.class, ClassKind::Stuck, "delta={delta}: {state:?}");
+            assert_eq!(state.class, ClassKind::Unknown, "delta={delta}: {state:?}");
+            assert_eq!(state.reason.as_deref(), Some("clock_skew"));
+        }
+    }
+    let mut ended = evidence();
+    ended.turn = turn(Some(false), Some(now_secs + 31), Some(Vec::new()));
+    ended.hooks = Fact::known(
+        vec![HookEvent {
+            server_ms: NOW,
+            kind: HookKind::SessionEnd,
+        }],
+        100,
+    );
+    let state = lane_state(&ended, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Unknown);
+    assert_eq!(state.reason.as_deref(), Some("clock_skew"));
+}
+
+#[test]
+#[trace("FR-034-AC-37")]
+fn contradiction_hook_properties_cover_kinds_and_both_candidate_classes() {
+    let closed_at = u64::try_from(NOW / 1000).unwrap() - 120;
+    for kind in [HookKind::Stop, HookKind::SessionEnd] {
+        let mut idle = evidence();
+        idle.turn = closed_turn(closed_at, closed_at, Some(Vec::new()));
+        idle.hooks = Fact::known(
+            vec![HookEvent {
+                kind,
+                server_ms: NOW - 60_000,
+            }],
+            100,
+        );
+        let idle_state = lane_state(&idle, &thresholds(), NOW);
+        assert!(idle_state.contradictions.is_empty());
+
+        let mut stuck = evidence();
+        stuck.turn = turn(Some(true), Some(1), Some(Vec::new()));
+        stuck.hooks = Fact::known(
+            vec![HookEvent {
+                kind,
+                server_ms: NOW - 60_000,
+            }],
+            100,
+        );
+        let stuck_state = lane_state(&stuck, &thresholds(), NOW);
+        assert!(stuck_state.contradictions.is_empty());
+        if kind == HookKind::Stop {
+            assert_eq!(idle_state.class, ClassKind::Idle);
+            assert_eq!(stuck_state.class, ClassKind::Stuck);
+        } else {
+            assert_eq!(idle_state.class, ClassKind::Dead);
+            assert_eq!(stuck_state.class, ClassKind::Dead);
+        }
+    }
+
+    for kind in [HookKind::Prompt, HookKind::PreTool, HookKind::PostTool] {
+        let hook = HookEvent {
+            kind,
+            server_ms: NOW - 60_000,
+        };
+        let mut idle = evidence();
+        idle.turn = closed_turn(closed_at, closed_at, Some(Vec::new()));
+        idle.hooks = Fact::known(vec![hook], 100);
+        let idle_state = lane_state(&idle, &thresholds(), NOW);
+        assert_eq!(idle_state.class, ClassKind::Unknown, "{kind:?}");
+        assert_eq!(idle_state.reason.as_deref(), Some("contradiction"));
+
+        let mut stuck = evidence();
+        stuck.turn = turn(Some(true), Some(1), Some(Vec::new()));
+        let mut turn_facts = stuck.turn.value().unwrap().clone();
+        turn_facts.turn_ended_at = Fact::known(Some(closed_at), 100);
+        stuck.turn = Fact::known(turn_facts, 100);
+        stuck.hooks = Fact::known(vec![hook], 100);
+        let stuck_state = lane_state(&stuck, &thresholds(), NOW);
+        assert_eq!(stuck_state.class, ClassKind::Unknown, "{kind:?}");
+        assert_eq!(stuck_state.reason.as_deref(), Some("contradiction"));
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-33", "FR-034-AC-35")]
+fn recent_open_turn_records_dominate_every_open_tool_call_fact() {
+    for calls in [
+        Some(Vec::new()),
+        None,
+        Some(vec![OpenCall {
+            name: "exec_command".into(),
+            at: Some(1_999),
+        }]),
+    ] {
+        let mut input = evidence();
+        input.turn = turn(Some(true), Some(1_999), calls);
+        let state = lane_state(&input, &thresholds(), NOW);
+        assert_ne!(state.class, ClassKind::Unknown, "{state:?}");
+        assert_ne!(state.class, ClassKind::Idle, "{state:?}");
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-5", "FR-034-AC-35", "FR-034-AC-43")]
+fn closed_known_empty_work_is_idle_for_every_wait_loop_gauge_sample() {
+    let closed_at = u64::try_from(NOW / 1000).unwrap() - 120;
+    for reason in [None, Some("wait_loop"), Some("permission")] {
+        for observed_at in [
+            closed_at.saturating_sub(1),
+            closed_at,
+            closed_at + 1,
+            2_000_000,
+        ] {
+            let mut input = evidence();
+            input.turn = closed_turn(closed_at, closed_at, Some(Vec::new()));
+            input.blocked_reason = Fact::known(reason.map(str::to_owned), observed_at);
+            let state = lane_state(&input, &thresholds(), NOW);
+            assert_eq!(
+                state.class,
+                ClassKind::Idle,
+                "{reason:?} at {observed_at}: {state:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[trace("FR-034-AC-43")]
+fn relay_outage_keeps_turn_derived_classes_and_names_missing_idle_hooks() {
+    let mut open = evidence();
+    open.turn = turn(Some(true), Some(1_999), Some(Vec::new()));
+    open.hooks = Fact::unavailable("relay_activity_timeout");
+    open.blocked_reason = Fact::unavailable("relay_blocked_timeout");
+    open.has_pane = Fact::unavailable("relay_registration_timeout");
+    assert_eq!(
+        lane_state(&open, &thresholds(), NOW).class,
+        ClassKind::Working
+    );
+
+    let mut closed = evidence();
+    closed.turn = closed_turn(1_900, 1_900, Some(Vec::new()));
+    closed.hooks = Fact::unavailable("relay_activity_timeout");
+    closed.blocked_reason = Fact::unavailable("relay_blocked_timeout");
+    closed.has_pane = Fact::unavailable("relay_registration_timeout");
+    let state = lane_state(&closed, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Idle);
+    assert!(state.evidence.iter().any(|item| {
+        item.source == "relay.activity" && item.item == "hook_corroboration_unavailable"
+    }));
+}
+
+#[test]
 #[trace("FR-034-AC-37")]
 fn recent_hook_contradiction_is_deterministic_and_names_the_hook() {
     let mut input = evidence();
+    let ended_at = u64::try_from(NOW / 1000).unwrap() - 120;
+    input.turn = closed_turn(ended_at, ended_at, Some(Vec::new()));
     input.hooks = Fact::known(
         vec![HookEvent {
             server_ms: NOW - 60_000,

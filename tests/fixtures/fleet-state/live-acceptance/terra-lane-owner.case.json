@@ -1,0 +1,18 @@
+{
+  "lane": "terra:QSL:terra-4",
+  "harness": "codex",
+  "now_secs": 1796077797,
+  "turn_open": true,
+  "turn_started_at": 1796015096,
+  "turn_ended_at": null,
+  "last_record_at": 1796077762,
+  "open_tool_calls_known": true,
+  "live_child": true,
+  "build_running": 1,
+  "build_fixture": "../../contracts/ix_build/0.2.0/status-lane-address-owner.json",
+  "hook": null,
+  "blocked_reason": null,
+  "blocked_observed_at": null,
+  "expected_class": "WAITING",
+  "expected_reason": "build"
+}

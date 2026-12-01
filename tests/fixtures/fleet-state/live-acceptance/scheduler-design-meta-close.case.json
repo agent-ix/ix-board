@@ -1,0 +1,18 @@
+{
+  "lane": "draco:tooling:scheduler-design",
+  "harness": "claude_meta",
+  "transcript": "scheduler-design.meta.jsonl",
+  "now_secs": 1796077787,
+  "turn_open": false,
+  "turn_started_at": 1796014739,
+  "turn_ended_at": 1796014741,
+  "last_record_at": 1796014741,
+  "open_tool_calls_known": true,
+  "live_child": false,
+  "build_running": 0,
+  "hook": null,
+  "blocked_reason": null,
+  "blocked_observed_at": null,
+  "expected_class": "IDLE",
+  "expected_reason": "turn_closed_no_owned_work"
+}
