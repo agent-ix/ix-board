@@ -524,13 +524,14 @@ fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
         return;
     }
     // Codex reports a lifecycle call that did not run as a plain error string (observed
-    // 2026-11-29..12-01: undecodable arguments, thread limit, unknown target). It changes no
-    // lifecycle state and is not an unsupported result shape.
+    // 2026-11-29..12-01: undecodable arguments, thread limit, unknown target, duplicate spawn
+    // path). It changes no lifecycle state and is not an unsupported result shape.
     if p["output"].as_str().is_some_and(|output| {
         FAILED_CALL_PREFIXES
             .iter()
             .any(|prefix| output.starts_with(prefix))
             || (output.starts_with("live agent path ") && output.ends_with(" not found"))
+            || (output.starts_with("agent path ") && output.ends_with(" already exists"))
     }) {
         activity(state, at);
         return;
