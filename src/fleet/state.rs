@@ -357,7 +357,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         .and_then(|turn| turn.open_tool_calls.value())
         .map(Vec::as_slice);
     let builds = e.builds.value();
-    let build_live = builds.is_some_and(|b| b.running > 0 || b.queued > 0);
+    let build_live = builds.is_some_and(|b| b.running > 0 || b.queued > 0 || b.processes > 0);
     let children = e.children.value();
     let live_child = children.is_some_and(|workers| {
         workers.iter().any(|worker| {

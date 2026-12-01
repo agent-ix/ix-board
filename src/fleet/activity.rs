@@ -179,6 +179,11 @@ pub struct Builds {
     pub finished_recent: u32,
     /// Finished requests in the extended window.
     pub finished_extended: u32,
+    /// Live `ix-build run`/`wait` client processes (local, or `ssh <host> … ix-build run`) whose
+    /// environment carries this lane's Herdr tab id. Attribution by process, independent of the
+    /// owner string and of the host the build runs on.
+    #[serde(default)]
+    pub processes: u32,
 }
 
 /// Git/PR observations for the pane's actual worktree branch.

@@ -129,7 +129,9 @@ The class and the activity verdict are one field.
      `WORKING`, and known build or child work yields its matching `WAITING` class.
      Past `stuck_after`, unknown tool calls keep the class `UNKNOWN(open_tool_calls)`.
 5. **Turn closed.** An owned running or queued build or a live child yields
-   `WAITING`. Pane background footers are not work evidence and never yield `WAITING`. Otherwise the row is `IDLE`, but only when the turn state, the owned builds and the
+   `WAITING`. A build is owned by a lane when its ix-build owner matches the lane, or when a
+   live `ix-build run`/`wait` client (local, or `ssh <host> … ix-build run`) carries the lane's
+   `HERDR_TAB_ID` in its environment. Pane background footers are not work evidence and never yield `WAITING`. Otherwise the row is `IDLE`, but only when the turn state, the owned builds and the
    children are all known; any unknown one yields `UNKNOWN` naming it.
 6. **Turn state unknown.** A `prompt`, `pre_tool` or `post_tool` hook younger than the working
    window, or a `pre_tool` with no matching `post_tool` younger than `max_tool_runtime`, yields
@@ -238,6 +240,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-39 | Owners `user@host-a:qsl-gate` and `user@Host-A:qsl-gate` match lane `host-a:QSL:qsl-gate`; `user@node:APP:node-codex-0` matches tab `node-codex-0` on host `node` by its final segment; a repository-name label matches no lane and is listed as unattributed; a configured owner list maps a lane to each listed owner; an owner without `@` or `:` is an `ixbuild_owner_shape` violation that keeps the raw string and makes that host's build facts unknown. | Test |
 | FR-034-AC-40 | A lane binds to its session by the Herdr agent session id, then by the relay registration `session_id`; with neither, every turn fact is unknown with reason `session_unbound` and the row is never IDLE. | Test |
 | FR-034-AC-41 | A contract violation from any source adapter makes the facts that output would have produced unknown with reason `contract_violation` naming source and rule, and adds a row defect naming the same source and rule; it never produces a false or zero fact. | Test |
+| FR-034-AC-44 | On each host the collector lists `ix-build run`, `ix-build wait` and `ssh … ix-build run` client processes and reads each one's `HERDR_TAB_ID`; a lane whose tab owns a live client is WAITING(build) whatever the ix-build owner string is and whichever host runs the build. ix-build worker and watchdog processes are not clients. Process evidence alone makes the build fact known when `ix-build status` is unreadable. | Test |
 
 Pane text, pane background footers, pane status timers and Herdr agent status are not work
 evidence: a pane that reads `Working (12h)` or `waiting on background terminal` says only that a

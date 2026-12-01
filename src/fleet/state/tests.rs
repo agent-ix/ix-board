@@ -99,7 +99,7 @@ fn child() -> WorkerObservation {
 }
 
 #[test]
-#[trace("FR-034-AC-1", "FR-034-AC-35")]
+#[trace("FR-034-AC-1", "FR-034-AC-35", "FR-034-AC-44")]
 fn every_state_class_has_one_precedence_and_one_reason() {
     let mut cases = Vec::new();
 
@@ -150,6 +150,24 @@ fn every_state_class_has_one_precedence_and_one_reason() {
         100,
     );
     cases.push((build, ClassKind::Waiting, "build"));
+
+    // A build client attributed only by the lane's Herdr tab id (ticket owner string, or a
+    // build run on another host over ssh) is a live build with the turn open or closed.
+    for turn_fact in [
+        turn(Some(true), Some(99), Some(Vec::new())),
+        closed_turn(50, 50, Some(Vec::new())),
+    ] {
+        let mut process_build = evidence();
+        process_build.turn = turn_fact;
+        process_build.builds = Fact::known(
+            Builds {
+                processes: 1,
+                ..Builds::default()
+            },
+            100,
+        );
+        cases.push((process_build, ClassKind::Waiting, "build"));
+    }
 
     let mut worker = evidence();
     worker.turn = turn(Some(true), Some(99), Some(Vec::new()));
