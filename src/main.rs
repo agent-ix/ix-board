@@ -5550,7 +5550,7 @@ mod tests {
     use ix_cli_kit::exit::Outcome;
     use ix_trace_rs::trace;
 
-    #[trace("FR-034-AC-17")]
+    #[trace("FR-034-AC-10", "FR-034-AC-17", "FR-034-AC-38")]
     #[test]
     fn fleet_exit_status_fails_only_when_no_lane_was_read() {
         let base = FleetReport {
@@ -5643,6 +5643,21 @@ mod tests {
         let mut relay_down = one_host_failed;
         relay_down.relay_unavailable = true;
         assert_eq!(output_outcome(&Output::Fleet(relay_down)).code(), 1);
+    }
+
+    #[trace("FR-038-AC-25")]
+    #[test]
+    fn a_committed_partial_tick_exits_zero() {
+        let tick = ix_board::fleet::tick::TickOutput {
+            schema_version: ix_board::fleet::tick::TICK_SCHEMA_VERSION,
+            tick_id: 7,
+            relay_ms: 1_000,
+            complete: false,
+            actions: Vec::new(),
+            suppressed: Vec::new(),
+            unavailable: Vec::new(),
+        };
+        assert_eq!(output_outcome(&Output::FleetTick(tick)).code(), 0);
     }
 
     #[test]

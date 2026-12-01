@@ -236,8 +236,8 @@ fn a_turn_record_newer_than_the_blocked_observation_clears_the_block() {
 }
 
 #[test]
-#[trace("FR-034-AC-35", "FR-034-AC-41")]
-fn unknown_build_or_child_facts_never_prove_idle_and_an_unread_turn_alone_does() {
+#[trace("FR-034-AC-26", "FR-034-AC-35", "FR-034-AC-40", "FR-034-AC-41")]
+fn unknown_turn_build_or_child_facts_never_prove_idle() {
     for unknown_turn in [true, false] {
         for unknown_builds in [true, false] {
             for unknown_children in [true, false] {
@@ -256,19 +256,45 @@ fn unknown_build_or_child_facts_never_prove_idle_and_an_unread_turn_alone_does()
                 if unknown_children {
                     input.children = Fact::unavailable("children_incomplete");
                 }
-                let state = lane_state(&input, &thresholds(), NOW);
-                if unknown_turn && !unknown_builds && !unknown_children {
-                    // Only the turn is unread and nothing runs: IDLE, with the unread turn in
-                    // evidence (and a lane defect in the report).
-                    assert_eq!(state.class, ClassKind::Idle);
-                    assert_eq!(state.reason.as_deref(), Some("turn_unknown_no_owned_work"));
-                    assert!(state.evidence.iter().any(|e| e.item == "turn_unknown"));
-                } else {
-                    assert_ne!(state.class, ClassKind::Idle);
-                }
+                assert_ne!(
+                    lane_state(&input, &thresholds(), NOW).class,
+                    ClassKind::Idle
+                );
             }
         }
     }
+}
+
+#[test]
+#[trace("FR-034-AC-26", "FR-034-AC-35")]
+fn a_bound_turn_with_undecided_state_and_nothing_running_is_idle() {
+    // Session bound and transcript read, but its open/closed state is undecided.
+    let mut input = evidence();
+    input.turn = turn(None, Some(1999), Some(Vec::new()));
+    let state = lane_state(&input, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Idle);
+    assert_eq!(state.reason.as_deref(), Some("turn_unknown_no_owned_work"));
+    assert!(state.evidence.iter().any(|e| e.item == "turn_unknown"));
+
+    // The same lane with unknown builds or a live build is not IDLE.
+    let mut unknown_builds = input.clone();
+    unknown_builds.builds = Fact::unavailable("ixbuild_contract_violation");
+    assert_ne!(
+        lane_state(&unknown_builds, &thresholds(), NOW).class,
+        ClassKind::Idle
+    );
+    let mut building = input;
+    building.builds = Fact::known(
+        Builds {
+            processes: 1,
+            ..Builds::default()
+        },
+        100,
+    );
+    assert_eq!(
+        lane_state(&building, &thresholds(), NOW).class,
+        ClassKind::Waiting
+    );
 }
 
 #[test]

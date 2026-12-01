@@ -170,6 +170,28 @@ mod tests {
         }));
     }
 
+    #[trace("FR-034-AC-35")]
+    #[test]
+    fn an_idle_lane_with_an_unread_turn_keeps_an_unknown_lane_defect() {
+        let mut report = finish(
+            1_000,
+            vec![
+                lane_row(ClassKind::Idle, Some("turn_unknown_no_owned_work")),
+                lane_row(ClassKind::Idle, Some("turn_closed_no_owned_work")),
+            ],
+            Vec::new(),
+        );
+        crate::fleet::activity::refresh_state_defects(&mut report);
+        assert_eq!(report.defects.len(), 1);
+        assert_eq!(report.defects[0].kind, DefectKind::UnknownLane);
+        assert!(
+            report.defects[0]
+                .reason
+                .contains("turn_unknown_no_owned_work")
+        );
+        assert!(!report.complete);
+    }
+
     #[trace("FR-034-AC-17", "FR-034-AC-38")]
     #[test]
     fn contradiction_is_a_lane_defect_and_keeps_the_run_incomplete() {

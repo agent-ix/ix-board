@@ -311,7 +311,8 @@ pub struct Lifecycle {
     pub calls: BTreeMap<String, PendingCall>,
     /// A forked Codex rollout copies its parent's history before its own first turn. While
     /// set, copied records are not this thread's lifecycle and are skipped.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Transient parser state: never serialized, so it stays off the probe wire.
+    #[serde(skip)]
     pub awaiting_own_start: bool,
 }
 

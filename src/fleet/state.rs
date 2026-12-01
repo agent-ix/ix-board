@@ -570,10 +570,12 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                     })
                     .map(|event| hook_evidence(*event)),
             );
-        } else if e.builds.value().is_some() && children.is_some() {
-            // The turn could not be read (probe timeout, unsupported transcript), but the
-            // build and child facts are known and empty and no hook is fresh: nothing is
-            // running, so the lane is idle. The unread turn stays a lane defect.
+        } else if e.turn.value().is_some() && e.builds.value().is_some() && children.is_some() {
+            // The session is bound and its transcript was read, but its open/closed state
+            // could not be decided (e.g. `turn_state_unavailable` on unsupported records).
+            // Build and child facts are known and empty and no hook is fresh: nothing is
+            // running, so the lane is idle. The unread turn stays a lane defect. An unbound
+            // or unread session (FR-034-AC-40) never reaches this branch.
             class = ClassKind::Idle;
             reason = Some("turn_unknown_no_owned_work".into());
             evidence.push(Evidence {

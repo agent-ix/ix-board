@@ -322,9 +322,21 @@ fn builds_for(
     Ok(out)
 }
 
+/// The first word after global `--flag value` (or `--flag=value`) pairs.
+fn subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
+    let mut i = 0;
+    while let Some(word) = args.get(i) {
+        if !word.starts_with("--") {
+            return Some(word);
+        }
+        i += if word.contains('=') { 1 } else { 2 };
+    }
+    None
+}
+
 /// Pids of build client processes in `ps axww -o pid=,command=` output: `ix-build run`,
-/// `ix-build wait`, and `ssh … ix-build run` that runs a build on another host. The ix-build
-/// worker and watchdog children are not clients and are skipped.
+/// `ix-build wait` (also after global flags), and `ssh … ix-build run` that runs a build on
+/// another host. The ix-build worker and watchdog children are not clients and are skipped.
 #[implements("FR-034-AC-44")]
 fn build_client_pids(ps: &str) -> Vec<u32> {
     let basename = |word: &str| word.rsplit('/').next().unwrap_or(word).to_owned();
@@ -335,7 +347,7 @@ fn build_client_pids(ps: &str) -> Vec<u32> {
             let argv: Vec<&str> = words.collect();
             let program = basename(argv.first()?);
             let client = match program.as_str() {
-                "ix-build" => matches!(argv.get(1), Some(&"run" | &"wait")),
+                "ix-build" => matches!(subcommand(&argv[1..]), Some("run" | "wait")),
                 "ssh" => argv
                     .windows(2)
                     .any(|pair| basename(pair[0]) == "ix-build" && pair[1] == "run"),
@@ -354,7 +366,8 @@ fn build_clients_by_tab(ps_env: &str) -> BTreeMap<String, u32> {
     for line in ps_env.lines() {
         if let Some(tab) = line
             .split_whitespace()
-            .find_map(|word| word.strip_prefix("HERDR_TAB_ID="))
+            .filter_map(|word| word.strip_prefix("HERDR_TAB_ID="))
+            .next_back()
             .filter(|tab| !tab.is_empty())
         {
             *out.entry(tab.to_owned()).or_insert(0) += 1;
@@ -1407,12 +1420,13 @@ mod tests {
 52235 ssh luna set -e; cd /mnt/build/dev/.worktrees/QSL-2855/filament-driver; ix-build run --owner peter@luna:QSL-2855 -- cargo build -p fsl-cli
 60001 grep ix-build run
 60002 /bin/zsh -lc ix-build status
+60004 /Users/peter/.local/bin/ix-build --state /tmp/s --config=p.json run --owner o -- cargo test
 ";
 
     #[test]
     #[trace("FR-034-AC-44")]
     fn build_clients_are_run_wait_and_ssh_run_processes_only() {
-        assert_eq!(build_client_pids(PS), vec![20279, 28524, 52235]);
+        assert_eq!(build_client_pids(PS), vec![20279, 28524, 52235, 60004]);
     }
 
     #[test]
@@ -1423,11 +1437,14 @@ mod tests {
 28524 ix-build wait r2584 HERDR_TAB_ID=w1F:t29
 52235 ssh luna ix-build run --owner peter@luna:QSL-2855 HERDR_PANE_ID=w1F:p2F HERDR_TAB_ID=w1F:t27
 60003 ix-build run -- cargo test HOME=/Users/peter
+60005 ix-build run -- env HERDR_TAB_ID=w1F:fake cargo test HERDR_TAB_ID=w1F:t2A
 ";
         let by_tab = build_clients_by_tab(env);
         assert_eq!(by_tab.get("w1F:t29"), Some(&2));
         assert_eq!(by_tab.get("w1F:t27"), Some(&1));
-        assert_eq!(by_tab.len(), 2);
+        // The environment follows the arguments: the last tab id is the real one.
+        assert_eq!(by_tab.get("w1F:t2A"), Some(&1));
+        assert_eq!(by_tab.len(), 3);
     }
 
     #[test]

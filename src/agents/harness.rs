@@ -503,6 +503,7 @@ const FAILED_CALL_PREFIXES: [&str; 3] = [
     "collab spawn failed:",
     "collab tool failed:",
 ];
+#[implements("FR-018-AC-31")]
 fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
     let Some(call) = p["call_id"].as_str().and_then(|id| state.calls.remove(id)) else {
         return;
