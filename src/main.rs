@@ -1546,11 +1546,18 @@ fn run_fleet_saturation(
         std::env::var("IX_PROMETHEUS_URL").ok(),
     )?;
     let tick_settings = TickSettings::from_toml(settings_value.as_ref())?;
-    let report =
-        ix_board::fleet::saturation::read_live(&config, &tick_settings).map_err(Error::Fleet)?;
-    if collect_sample {
+    let ledger_path = if collect_sample {
         let path = ledger::resolve_path(&config)
             .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))?;
+        ledger::preflight_write(&path)
+            .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))?;
+        Some(path)
+    } else {
+        None
+    };
+    let report =
+        ix_board::fleet::saturation::read_live(&config, &tick_settings).map_err(Error::Fleet)?;
+    if let Some(path) = ledger_path {
         let mut samples = Vec::with_capacity(report.hosts.len());
         for host in &report.hosts {
             let assignment_reason = host

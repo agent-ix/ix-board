@@ -148,6 +148,29 @@ pub fn resolve_path(config: &FleetConfig) -> Result<PathBuf, LedgerError> {
     }
 }
 
+/// Checks a prospective writer's schema without creating, locking or migrating the ledger.
+#[implements("FR-039-AC-19")]
+pub fn preflight_write(path: &Path) -> Result<(), LedgerError> {
+    if !path.exists() {
+        return Ok(());
+    }
+    let connection = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let version = user_version(&connection)?;
+    if version > VERSION {
+        return Err(LedgerError::UnsupportedVersion {
+            path: path.to_owned(),
+            found: version,
+        });
+    }
+    if version == 0 && has_tables(&connection)? {
+        return Err(LedgerError::NotALedger(path.to_owned()));
+    }
+    Ok(())
+}
+
 /// Refuses a path whose existing ancestors include a git work tree.
 fn refuse_inside_git(path: &Path) -> Result<(), LedgerError> {
     let io = |source| LedgerError::Io {
