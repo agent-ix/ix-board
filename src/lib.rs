@@ -11,6 +11,7 @@ pub mod cache_status;
 pub mod cadence;
 pub mod chain;
 mod drift;
+pub mod failure_clusters;
 pub mod fleet;
 mod focus_activity;
 pub mod host_check;
