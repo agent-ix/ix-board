@@ -3,7 +3,7 @@
 
 //! Relay hook evidence and the class vocabulary used by `fleet::state`.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
 /// One relay activity event kind.
@@ -115,7 +115,7 @@ pub struct Evidence {
 }
 
 /// The final lane class.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum ClassKind {
     /// Current turn activity.
     #[serde(rename = "WORKING")]

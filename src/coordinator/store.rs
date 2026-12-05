@@ -1,0 +1,632 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! One atomic store for observation continuity, cached reports and reminder claims.
+
+use std::collections::BTreeMap;
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use ix_trace_rs::implements;
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    Binding, ConditionKind, Finding, GuardError, Observation, Program, Report, ResultKind,
+};
+use super::{
+    CACHE_MAX_AGE_MS, COOLDOWN_MS, IDLE_AFTER_MS, MAX_GAP_MS, REMINDER_LIMIT, SCHEMA_VERSION,
+};
+use crate::fleet::ClassKind;
+
+pub(super) struct Store(Connection, PathBuf);
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct RefreshAttempt {
+    schema_version: u32,
+    generation: String,
+}
+
+fn error(error: impl std::fmt::Display) -> GuardError {
+    GuardError::State(error.to_string())
+}
+
+impl Store {
+    #[implements("FR-054-AC-5", "FR-054-AC-8")]
+    pub(super) fn open(path: &Path) -> Result<Self, GuardError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(error)?;
+        }
+        if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
+            return Err(error("state database must not be a symlink"));
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path).map_err(error)?;
+        let connection = Connection::open(path).map_err(error)?;
+        connection
+            .busy_timeout(Duration::from_millis(250))
+            .map_err(error)?;
+        connection.execute_batch("PRAGMA foreign_keys=ON;
+            CREATE TABLE IF NOT EXISTS guard_meta(version INTEGER NOT NULL);
+            INSERT INTO guard_meta SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM guard_meta);
+            CREATE TABLE IF NOT EXISTS guard_reports(coordinator TEXT NOT NULL,program TEXT NOT NULL,report TEXT NOT NULL,PRIMARY KEY(coordinator,program));
+            CREATE TABLE IF NOT EXISTS guard_conditions(coordinator TEXT NOT NULL,program TEXT NOT NULL,id TEXT NOT NULL,finding TEXT NOT NULL,PRIMARY KEY(coordinator,program,id));
+            CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);")
+            .map_err(error)?;
+        let version: u32 = connection
+            .query_row("SELECT version FROM guard_meta", [], |row| row.get(0))
+            .map_err(error)?;
+        if version != SCHEMA_VERSION {
+            return Err(error("unsupported coordinator store version"));
+        }
+        Ok(Self(connection, path.to_owned()))
+    }
+
+    pub(super) fn read(
+        &self,
+        coordinator: &str,
+        program: &str,
+    ) -> Result<Option<Report>, GuardError> {
+        read_report(&self.0, coordinator, program)
+    }
+
+    #[implements("FR-054-AC-1", "FR-054-AC-3", "FR-054-AC-4", "FR-054-AC-6")]
+    pub(super) fn observe(
+        &mut self,
+        program: &str,
+        entry: &Program,
+        observation: Observation,
+    ) -> Result<Report, GuardError> {
+        self.observe_inner(program, entry, observation, None)
+    }
+
+    #[implements("FR-054-AC-8")]
+    pub(super) fn begin_refresh(
+        path: &Path,
+        coordinator: &str,
+        program: &str,
+    ) -> Result<String, GuardError> {
+        let marker = marker_path(path, coordinator, program)?;
+        if let Some(parent) = marker.parent() {
+            std::fs::create_dir_all(parent).map_err(error)?;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(error)?
+            .as_nanos();
+        let generation =
+            super::digest(&(std::process::id(), nanos.to_string(), coordinator, program))?;
+        let temporary = marker.with_extension(format!("{}.tmp", generation));
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let result = (|| {
+            let mut file = options.open(&temporary).map_err(error)?;
+            let document = RefreshAttempt {
+                schema_version: SCHEMA_VERSION,
+                generation: generation.clone(),
+            };
+            let bytes = serde_json::to_vec(&document).map_err(error)?;
+            file.write_all(&bytes).map_err(error)?;
+            file.sync_all().map_err(error)?;
+            std::fs::rename(&temporary, &marker).map_err(error)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+            let _ = std::fs::remove_file(&marker);
+        }
+        result?;
+        Ok(generation)
+    }
+
+    #[implements("FR-054-AC-8")]
+    pub(super) fn observe_attempt(
+        &mut self,
+        program: &str,
+        entry: &Program,
+        observation: Observation,
+        attempt: &str,
+    ) -> Result<Report, GuardError> {
+        self.observe_inner(program, entry, observation, Some(attempt))
+    }
+
+    fn observe_inner(
+        &mut self,
+        program: &str,
+        entry: &Program,
+        observation: Observation,
+        attempt: Option<&str>,
+    ) -> Result<Report, GuardError> {
+        if let Some(attempt) = attempt {
+            if current_generation(&self.1, &entry.coordinator, program)?.as_deref() != Some(attempt)
+            {
+                return Err(error("collection superseded by a newer refresh"));
+            }
+        }
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let previous = read_report(&transaction, &entry.coordinator, program)?;
+        let mut stored = read_conditions(&transaction, &entry.coordinator, program)?;
+        let mut findings = BTreeMap::new();
+        for lane in &observation.lanes {
+            let old_lane = previous
+                .as_ref()
+                .and_then(|report| report.lanes.iter().find(|old| old.lane == lane.lane));
+            let continuous = previous.as_ref().is_some_and(|report| {
+                observation.observed_ms >= report.observed_ms
+                    && observation.observed_ms.saturating_sub(report.observed_ms) <= MAX_GAP_MS
+                    && report.scope_revision == observation.scope_revision
+            }) && old_lane
+                .is_some_and(|old| old.class == ClassKind::Idle && old.unavailable.is_none());
+            let assignments = lane.assignments.as_deref();
+            if lane.class == ClassKind::Idle && lane.unavailable.is_none() {
+                let first_ticket = assignments.and_then(|tickets| tickets.first()).cloned();
+                let kind = if first_ticket.is_some() {
+                    ConditionKind::AssignedIdle
+                } else {
+                    ConditionKind::NeedsAssignment
+                };
+                let id = condition_id(
+                    &entry.coordinator,
+                    program,
+                    &lane.lane,
+                    kind,
+                    first_ticket.as_deref(),
+                )?;
+                let prior = stored.get(&id);
+                let since = if continuous {
+                    prior
+                        .and_then(|finding| finding.idle_since_ms)
+                        .unwrap_or(observation.observed_ms)
+                } else {
+                    observation.observed_ms
+                };
+                if first_ticket.is_some() || !observation.inventory.ready.is_empty() {
+                    let mut finding = prior.cloned().unwrap_or_else(|| Finding {
+                        id: id.clone(),
+                        lane: lane.lane.clone(),
+                        kind,
+                        ticket: first_ticket.clone(),
+                        action: String::new(),
+                        idle_since_ms: None,
+                        reminders: 0,
+                        next_prompt_ms: None,
+                        escalated: false,
+                        eligible: false,
+                        suppressed: None,
+                    });
+                    finding.idle_since_ms = Some(since);
+                    finding.action = if let Some(ticket) = &first_ticket {
+                        format!(
+                            "Verify and resume assigned ticket {ticket}; sending or acknowledging an order is not uptake"
+                        )
+                    } else {
+                        format!(
+                            "Assign the next eligible scoped ticket; ready candidates: {}",
+                            observation
+                                .inventory
+                                .ready
+                                .iter()
+                                .take(5)
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        )
+                    };
+                    finding.suppressed = if assignments.is_none()
+                        || (kind == ConditionKind::NeedsAssignment
+                            && !observation.inventory.complete)
+                    {
+                        Some("ownership_or_readiness_unknown".into())
+                    } else if observation.observed_ms.saturating_sub(since) < IDLE_AFTER_MS {
+                        Some("idle_threshold".into())
+                    } else {
+                        None
+                    };
+                    finding.eligible = finding.suppressed.is_none();
+                    findings.insert(id, finding);
+                }
+            }
+            if lane.stale_order {
+                let ticket = assignments.and_then(|tickets| tickets.first()).cloned();
+                let id = condition_id(
+                    &entry.coordinator,
+                    program,
+                    &lane.lane,
+                    ConditionKind::StaleOrder,
+                    ticket.as_deref(),
+                )?;
+                let mut finding = stored.get(&id).cloned().unwrap_or_else(|| Finding {
+                    id: id.clone(), lane: lane.lane.clone(), kind: ConditionKind::StaleOrder, ticket,
+                    action: "Inspect the expired order and verify ticket uptake before retrying transport".into(),
+                    idle_since_ms: None, reminders: 0, next_prompt_ms: None, escalated: false, eligible: false, suppressed: None,
+                });
+                finding.eligible = lane.unavailable.is_none();
+                finding.suppressed = (!finding.eligible).then(|| "recovery_unverified".into());
+                findings.insert(id, finding);
+            }
+        }
+        for (source, reason) in &observation.faults {
+            let id = condition_id(
+                &entry.coordinator,
+                program,
+                source,
+                ConditionKind::SourceFault,
+                None,
+            )?;
+            let mut finding = stored.get(&id).cloned().unwrap_or_else(|| Finding {
+                id: id.clone(),
+                lane: source.clone(),
+                kind: ConditionKind::SourceFault,
+                ticket: None,
+                action: String::new(),
+                idle_since_ms: None,
+                reminders: 0,
+                next_prompt_ms: None,
+                escalated: false,
+                eligible: true,
+                suppressed: None,
+            });
+            finding.action = format!(
+                "Investigate source {source}: {reason}; do not push work using unavailable evidence"
+            );
+            finding.idle_since_ms = None;
+            finding.suppressed = None;
+            finding.eligible = true;
+            findings.insert(id, finding);
+        }
+        // Missing evidence breaks the idle run but never erases notification history. Only
+        // fresh positive work on the expected ticket or complete no-work is a disposition.
+        for (id, mut old) in std::mem::take(&mut stored) {
+            if findings.contains_key(&id) {
+                continue;
+            }
+            let row = observation.lanes.iter().find(|lane| lane.lane == old.lane);
+            let recovered = match old.kind {
+                ConditionKind::SourceFault => {
+                    !observation.faults.contains_key(&old.lane)
+                        && observation.inventory.complete
+                        && observation.binding.is_some()
+                }
+                ConditionKind::NeedsAssignment => row.is_some_and(|lane| {
+                    lane.unavailable.is_none()
+                        && (matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
+                            || (lane.class == ClassKind::Idle
+                                && lane.assignments.as_ref().is_some_and(Vec::is_empty)
+                                && observation.inventory.complete
+                                && observation.inventory.ready.is_empty()))
+                }),
+                ConditionKind::AssignedIdle | ConditionKind::StaleOrder => {
+                    row.is_some_and(|lane| {
+                        lane.unavailable.is_none()
+                            && matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
+                            && old.ticket.is_some()
+                            && lane.focus == old.ticket
+                    })
+                }
+            };
+            if recovered {
+                transaction.execute("DELETE FROM guard_conditions WHERE coordinator=?1 AND program=?2 AND id=?3", params![entry.coordinator, program, id]).map_err(error)?;
+            } else {
+                old.idle_since_ms = None;
+                old.eligible = false;
+                old.suppressed = Some("recovery_unverified".into());
+                findings.insert(id, old);
+            }
+        }
+        let mut findings = findings.into_values().collect::<Vec<_>>();
+        for finding in &mut findings {
+            apply_suppression(finding, observation.observed_ms);
+        }
+        let complete = observation.faults.is_empty()
+            && observation.inventory.complete
+            && observation.binding.is_some()
+            && observation
+                .lanes
+                .iter()
+                .all(|lane| lane.unavailable.is_none());
+        let actionable = findings.iter().any(|finding| {
+            finding.kind != ConditionKind::SourceFault && (finding.eligible || finding.escalated)
+        });
+        let result = if observation.binding.is_none() || observation.lanes.is_empty() {
+            ResultKind::Unknown
+        } else if actionable {
+            ResultKind::ActionRequired
+        } else if !complete {
+            ResultKind::Unknown
+        } else if observation
+            .lanes
+            .iter()
+            .all(|lane| matches!(lane.class, ClassKind::Working | ClassKind::Waiting))
+        {
+            ResultKind::Waiting
+        } else if observation.inventory.ready.is_empty()
+            && observation
+                .lanes
+                .iter()
+                .filter(|lane| lane.class == ClassKind::Idle)
+                .all(|lane| lane.assignments.as_ref().is_some_and(Vec::is_empty))
+        {
+            ResultKind::NoReadyWork
+        } else {
+            ResultKind::Clear
+        };
+        let report = Report {
+            schema_version: SCHEMA_VERSION,
+            generation: attempt.map(str::to_owned),
+            program: program.to_owned(),
+            coordinator: entry.coordinator.clone(),
+            scope_revision: observation.scope_revision,
+            observed_ms: observation.observed_ms,
+            complete,
+            result,
+            binding: observation.binding,
+            lanes: observation.lanes,
+            inventory: observation.inventory,
+            findings,
+        };
+        save(&transaction, &report)?;
+        transaction.commit().map_err(error)?;
+        Ok(report)
+    }
+
+    #[implements("FR-054-AC-5", "FR-054-AC-6", "FR-054-AC-7")]
+    pub(super) fn claim(
+        &mut self,
+        program: &str,
+        entry: &Program,
+        binding: &Binding,
+        revision: &str,
+        now: i64,
+    ) -> Result<Option<String>, GuardError> {
+        if !entry.enforce {
+            return Ok(None);
+        }
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let Some(mut report) = read_report(&transaction, &entry.coordinator, program)? else {
+            return Ok(None);
+        };
+        let current = current_generation(&self.1, &entry.coordinator, program)?;
+        if report.generation != current {
+            return Ok(None);
+        }
+        let valid = report.scope_revision == revision
+            && report.binding.as_ref().is_some_and(|cached| {
+                cached.session_id == binding.session_id && cached.pane == binding.pane
+            })
+            && now >= report.observed_ms
+            && now.saturating_sub(report.observed_ms) <= CACHE_MAX_AGE_MS;
+        if !valid {
+            return Ok(None);
+        }
+        let last: Option<i64> = transaction
+            .query_row(
+                "SELECT last_prompt_ms FROM guard_prompt_budget WHERE coordinator=?1",
+                [&entry.coordinator],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        if last.is_some_and(|last| now < last.saturating_add(COOLDOWN_MS)) {
+            return Ok(None);
+        }
+        let mut lines = Vec::new();
+        for finding in &mut report.findings {
+            if lines.len() >= 5 {
+                break;
+            }
+            apply_suppression(finding, now);
+            if !finding.eligible || finding.suppressed.is_some() {
+                continue;
+            }
+            finding.reminders = finding.reminders.saturating_add(1);
+            finding.next_prompt_ms = Some(now.saturating_add(COOLDOWN_MS));
+            if finding.reminders >= REMINDER_LIMIT {
+                finding.escalated = true;
+            }
+            let mut line = format!(
+                "{} [{}]: {}{}",
+                finding.lane,
+                finding.id,
+                finding.action,
+                if finding.escalated {
+                    "; reminder budget exhausted: route this persistent escalation once"
+                } else {
+                    ""
+                }
+            );
+            truncate(&mut line, 2_000);
+            lines.push(line);
+            apply_suppression(finding, now);
+        }
+        if lines.is_empty() {
+            return Ok(None);
+        }
+        transaction.execute("INSERT INTO guard_prompt_budget(coordinator,last_prompt_ms) VALUES(?1,?2) ON CONFLICT(coordinator) DO UPDATE SET last_prompt_ms=excluded.last_prompt_ms", params![entry.coordinator, now]).map_err(error)?;
+        save(&transaction, &report)?;
+        transaction.commit().map_err(error)?;
+        let mut prompt = format!(
+            "Coordinator obligations for {program}:\n{}\nTake one bounded action for these findings within the configured scope. Verify uptake with the next scheduled coordinator check. Do not create another loop or repeat this reminder.",
+            lines.join("\n")
+        );
+        truncate(&mut prompt, 12_000);
+        Ok(Some(prompt))
+    }
+
+    #[implements("FR-054-AC-6")]
+    pub(super) fn retry(
+        &mut self,
+        coordinator: &str,
+        program: &str,
+        id: &str,
+    ) -> Result<(), GuardError> {
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        let Some(mut report) = read_report(&transaction, coordinator, program)? else {
+            return Err(error("no report for program"));
+        };
+        let Some(finding) = report.findings.iter_mut().find(|finding| finding.id == id) else {
+            return Err(error("condition not found"));
+        };
+        finding.reminders = 0;
+        finding.escalated = false;
+        finding.next_prompt_ms = None;
+        if matches!(
+            finding.suppressed.as_deref(),
+            Some("cooldown" | "escalated")
+        ) {
+            finding.suppressed = None;
+        }
+        save(&transaction, &report)?;
+        transaction.commit().map_err(error)
+    }
+}
+
+fn condition_id(
+    coordinator: &str,
+    program: &str,
+    lane: &str,
+    kind: ConditionKind,
+    ticket: Option<&str>,
+) -> Result<String, GuardError> {
+    super::digest(&(
+        coordinator.to_lowercase(),
+        program.to_lowercase(),
+        lane.to_lowercase(),
+        kind,
+        ticket.map(str::to_uppercase),
+    ))
+}
+
+fn apply_suppression(finding: &mut Finding, now: i64) {
+    if !finding.eligible {
+        return;
+    }
+    if finding.escalated {
+        finding.suppressed = Some("escalated".into());
+    } else if finding.next_prompt_ms.is_some_and(|next| now < next) {
+        finding.suppressed = Some("cooldown".into());
+    } else if matches!(
+        finding.suppressed.as_deref(),
+        Some("cooldown" | "escalated")
+    ) {
+        finding.suppressed = None;
+    }
+}
+
+fn read_report(
+    connection: &Connection,
+    coordinator: &str,
+    program: &str,
+) -> Result<Option<Report>, GuardError> {
+    let text: Option<String> = connection
+        .query_row(
+            "SELECT report FROM guard_reports WHERE coordinator=?1 AND program=?2",
+            params![coordinator, program],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(error)?;
+    text.map(|text| {
+        let report: Report = serde_json::from_str(&text).map_err(error)?;
+        if report.schema_version != SCHEMA_VERSION {
+            return Err(error("unsupported cached report schema"));
+        }
+        Ok(report)
+    })
+    .transpose()
+}
+
+fn read_conditions(
+    transaction: &Transaction<'_>,
+    coordinator: &str,
+    program: &str,
+) -> Result<BTreeMap<String, Finding>, GuardError> {
+    let mut statement = transaction.prepare("SELECT id,finding FROM guard_conditions WHERE coordinator=?1 AND program=?2 ORDER BY id").map_err(error)?;
+    let rows = statement
+        .query_map(params![coordinator, program], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .map_err(error)?;
+    rows.map(|row| {
+        let (id, text) = row.map_err(error)?;
+        Ok((id, serde_json::from_str(&text).map_err(error)?))
+    })
+    .collect()
+}
+
+fn save(transaction: &Transaction<'_>, report: &Report) -> Result<(), GuardError> {
+    let text = serde_json::to_string(report).map_err(error)?;
+    transaction.execute("INSERT INTO guard_reports(coordinator,program,report) VALUES(?1,?2,?3) ON CONFLICT(coordinator,program) DO UPDATE SET report=excluded.report", params![report.coordinator, report.program, text]).map_err(error)?;
+    for finding in &report.findings {
+        let text = serde_json::to_string(finding).map_err(error)?;
+        transaction.execute("INSERT INTO guard_conditions(coordinator,program,id,finding) VALUES(?1,?2,?3,?4) ON CONFLICT(coordinator,program,id) DO UPDATE SET finding=excluded.finding", params![report.coordinator, report.program, finding.id, text]).map_err(error)?;
+    }
+    Ok(())
+}
+
+fn marker_path(path: &Path, coordinator: &str, program: &str) -> Result<PathBuf, GuardError> {
+    let key = super::digest(&(coordinator.to_lowercase(), program.to_lowercase()))?;
+    let name = path
+        .file_name()
+        .ok_or_else(|| error("state database filename missing"))?
+        .to_string_lossy();
+    Ok(path.with_file_name(format!("{name}.{key}.attempt")))
+}
+
+fn current_generation(
+    path: &Path,
+    coordinator: &str,
+    program: &str,
+) -> Result<Option<String>, GuardError> {
+    let marker = marker_path(path, coordinator, program)?;
+    match std::fs::read(marker) {
+        Ok(bytes) if bytes.len() <= 512 => {
+            let attempt: RefreshAttempt = serde_json::from_slice(&bytes).map_err(error)?;
+            if attempt.schema_version != SCHEMA_VERSION
+                || attempt.generation.len() != 64
+                || !attempt
+                    .generation
+                    .bytes()
+                    .all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Err(error("invalid coordinator refresh marker"));
+            }
+            Ok(Some(attempt.generation))
+        }
+        Ok(_) => Err(error("coordinator refresh marker exceeds 512 bytes")),
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(failure) => Err(error(failure)),
+    }
+}
+
+fn truncate(text: &mut String, limit: usize) {
+    if text.len() <= limit {
+        return;
+    }
+    let mut cutoff = limit;
+    while !text.is_char_boundary(cutoff) {
+        cutoff = cutoff.saturating_sub(1);
+    }
+    text.truncate(cutoff);
+}

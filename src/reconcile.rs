@@ -120,11 +120,34 @@ pub fn resolve_project<'a>(
 pub fn collect_github_evidence(
     repositories: impl IntoIterator<Item = String>,
 ) -> Result<ReconcileEvidence, ReconcileError> {
+    collect_github_evidence_for(repositories, PullRequestSelection::All)
+}
+
+/// Collect only currently open PRs and branches for ownership checks, with the shared decoder.
+#[implements("FR-054-AC-2", "FR-054-AC-4")]
+pub fn collect_open_github_evidence(
+    repositories: impl IntoIterator<Item = String>,
+) -> Result<ReconcileEvidence, ReconcileError> {
+    collect_github_evidence_for(repositories, PullRequestSelection::Open)
+}
+
+#[derive(Clone, Copy)]
+enum PullRequestSelection {
+    All,
+    Open,
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-4")]
+fn collect_github_evidence_for(
+    repositories: impl IntoIterator<Item = String>,
+    selection: PullRequestSelection,
+) -> Result<ReconcileEvidence, ReconcileError> {
     let repositories = repositories.into_iter().collect::<BTreeSet<_>>();
     let mut evidence = ReconcileEvidence::default();
     for repository in repositories {
+        let arguments = github_pull_request_args(&repository, selection);
         let prs_output = Command::new("gh")
-            .args(github_pull_request_args(&repository))
+            .args(arguments)
             .stdin(Stdio::null())
             .output()
             .map_err(|error| {
@@ -175,7 +198,12 @@ pub fn collect_github_evidence(
     Ok(evidence)
 }
 
-fn github_pull_request_args(repository: &str) -> Vec<String> {
+#[implements("FR-054-AC-2", "FR-054-AC-4")]
+fn github_pull_request_args(repository: &str, selection: PullRequestSelection) -> Vec<String> {
+    let state = match selection {
+        PullRequestSelection::All => "all",
+        PullRequestSelection::Open => "open",
+    };
     vec![
         "api".to_owned(),
         "--paginate".to_owned(),
@@ -184,7 +212,7 @@ fn github_pull_request_args(repository: &str) -> Vec<String> {
         "GET".to_owned(),
         format!("repos/{repository}/pulls"),
         "-f".to_owned(),
-        "state=all".to_owned(),
+        format!("state={state}"),
         "-F".to_owned(),
         "per_page=100".to_owned(),
     ]
@@ -739,8 +767,9 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-4")]
     fn github_pull_request_query_uses_api_pagination_without_a_fixed_count() {
-        let args = github_pull_request_args("agent-ix/ix-board");
+        let args = github_pull_request_args("agent-ix/ix-board", PullRequestSelection::All);
         assert!(args.iter().any(|arg| arg == "--paginate"));
         assert!(args.iter().any(|arg| arg == "--slurp"));
         assert!(args.iter().any(|arg| arg == "per_page=100"));
@@ -749,6 +778,19 @@ mod tests {
                 .any(|arg| arg == "repos/agent-ix/ix-board/pulls")
         );
         assert!(!args.iter().any(|arg| arg == "1000"));
+        assert!(args.iter().any(|arg| arg == "state=all"));
+        assert!(!args.iter().any(|arg| arg == "state=open"));
+    }
+
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-4")]
+    fn ownership_query_reads_open_pull_requests_with_complete_pagination() {
+        let args = github_pull_request_args("agent-ix/ix-board", PullRequestSelection::Open);
+        assert!(args.iter().any(|arg| arg == "state=open"));
+        assert!(!args.iter().any(|arg| arg == "state=all"));
+        assert!(args.iter().any(|arg| arg == "--paginate"));
+        assert!(args.iter().any(|arg| arg == "--slurp"));
+        assert!(args.iter().any(|arg| arg == "per_page=100"));
     }
 
     #[test]
