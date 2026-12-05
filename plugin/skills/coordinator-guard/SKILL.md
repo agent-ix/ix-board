@@ -1,0 +1,18 @@
+---
+name: coordinator-guard
+description: Check a configured coordinator's worker obligations with ix-board and honor persistent cooldown, no-work and escalation state.
+---
+
+# Coordinator guard
+
+Run `/coordinator-guard <program>` on a coordinator with an explicit `[coordinator]` configuration.
+[Setup and Stop hook configuration](../../../docs/coordinator-guard.md) define the shared state path, program scope and single periodic wakeup.
+
+1. Run `ix-board coordinator check --program <program> --json`. Preserve the result, `complete`, inventory, findings and command status. Exit 0 is a settled result; exit 1 is actionable or unknown. Missing sources never mean zero work.
+2. Act on an eligible finding within the configured scope. Honor `suppressed`, `reminders`, `next_prompt_ms` and `escalated`; do not recreate a reminder, message or private timer outside the shared budget. The Stop hook owns atomic reminder claims.
+3. For assigned idle work or expired orders, verify the lane's named ticket and its current evidence before taking the next bounded coordination action. A send, delivery or acknowledgement is not recovery. Verify fresh work on the expected ticket or a valid disposition in the next check.
+4. For empty staffing, use the ordered scoped ready inventory and existing assignment workflow. `UNKNOWN` requires investigation and never authorizes an idle push. `NO_READY_WORK` allows stopping and a single evidence-backed planning request if needed; later checks recompute it without widening scope or repeating that request.
+5. An escalated finding is one persistent open action keyed by `id`. Route it once to its configured owner, keep it visible, and continue independent work. The operator may explicitly retry it with `ix-board coordinator retry --program <program> --condition <id> --json`.
+6. Scheduled invocations run this check only. On initial setup, inspect the supported scheduler for the exact program; create only one missing recurring five-minute wakeup. Preserve existing relay hooks. Use existing shared monitoring for a missing checker heartbeat or dead session.
+
+The shared check observes fleet evidence without consuming fleet tick actions or completing assignments. It writes only its own observation/cache/reminder state, alongside reuse of the fleet evidence cache. Keep minder and orchestrator action delivery in their established workflow.

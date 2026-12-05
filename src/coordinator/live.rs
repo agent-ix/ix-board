@@ -254,6 +254,27 @@ fn inventory(
             deadline: timeout,
         })
         .map_err(|error| GuardError::Source(error.to_string()))?;
+    let github = crate::reconcile::collect_open_github_evidence(
+        scope.repos.iter().map(|repo| repo.name.clone()),
+    )
+    .map_err(|error| error.to_string());
+    evaluate_inventory(
+        scope,
+        &snapshot,
+        assignments,
+        github.as_ref().map_err(String::as_str),
+        now,
+    )
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-4")]
+fn evaluate_inventory(
+    scope: &ProgramScope,
+    snapshot: &crate::WorkspaceSnapshot,
+    assignments: Option<&BTreeMap<String, Vec<String>>>,
+    github: Result<&crate::reconcile::ReconcileEvidence, &str>,
+    now: i64,
+) -> Result<Inventory, GuardError> {
     let observed_ms = snapshot.fetched_at.saturating_mul(1000);
     if observed_ms > now || now.saturating_sub(observed_ms) > 120_000 {
         return Err(GuardError::Source(
@@ -290,7 +311,19 @@ fn inventory(
     if scoped.iter().any(|issue| !issue.attachments_complete) {
         unavailable.push("scoped ticket attachments incomplete".into());
     }
-    // ready_from_snapshot traverses recursive blocker references and refuses unresolved records.
+    let member_ids = scoped.iter().map(|issue| issue.id.clone()).collect();
+    unavailable.extend(
+        crate::reference_warnings::focus_warnings(
+            snapshot,
+            &member_ids,
+            crate::read_bound::Budget::unbounded(),
+        )
+        .map_err(|error| GuardError::Source(error.to_string()))?
+        .into_iter()
+        .map(|warning| warning.to_string()),
+    );
+    // The queue excludes unresolved prerequisites; the shared warning pass above preserves
+    // that uncertainty so exclusion cannot be mistaken for scope exhaustion.
     let teams = scoped
         .iter()
         .map(|issue| issue.team_key.0.as_str())
@@ -302,17 +335,11 @@ fn inventory(
                 .map_err(|error| GuardError::Source(error.to_string()))?,
         );
     }
-    let github = if scope.repos.is_empty() {
-        None
-    } else {
-        match crate::reconcile::collect_open_github_evidence(
-            scope.repos.iter().map(|repo| repo.name.clone()),
-        ) {
-            Ok(evidence) => Some(evidence),
-            Err(error) => {
-                unavailable.push(bounded(&error.to_string(), 1000));
-                None
-            }
+    let github = match github {
+        Ok(evidence) => Some(evidence),
+        Err(error) => {
+            unavailable.push(bounded(error, 1000));
+            None
         }
     };
     let owned: BTreeSet<_> = assignments
@@ -397,4 +424,141 @@ fn contains_ticket(text: &str, ticket: &str) -> bool {
 
 fn bounded(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::program_review::{ProjectPlacement, RepositoryRef};
+    use crate::reconcile::ReconcileEvidence;
+    use crate::{Issue, Project, ProjectId, TeamKey, WorkspaceSnapshot};
+    use ix_trace_rs::trace;
+
+    fn fixture() -> (
+        ProgramScope,
+        WorkspaceSnapshot,
+        BTreeMap<String, Vec<String>>,
+    ) {
+        let mut issues: Vec<Issue> = serde_json::from_str(include_str!(
+            "../../tests/fixtures/reconcile/linear-project-issues.json"
+        ))
+        .expect("recorded complete issue fixture");
+        issues.truncate(1);
+        let issue = &mut issues[0];
+        issue.state = "Specced".into();
+        issue.state_name = "Specced".into();
+        issue.state_type = WorkflowStateType::Unstarted;
+        issue.assignee_id = Some("shared-human-peter".into());
+        issue.pull_requests.clear();
+        issue.attachment_urls.clear();
+        let project = Project {
+            id: ProjectId("project-reconcile".into()),
+            identifier: Some("SWM".into()),
+            name: "Program Review".into(),
+            updated_at: None,
+            description: String::new(),
+            content: None,
+            status: "Started".into(),
+            status_name: None,
+            status_category: Default::default(),
+            priority: 0,
+            sort_order: 0.0,
+            target_date: None,
+            team_keys: vec![TeamKey("SWM".into())],
+            milestones: Vec::new(),
+            initiatives: Vec::new(),
+        };
+        let scope = ProgramScope {
+            program: "qsl".into(),
+            initiatives: Vec::new(),
+            projects: vec![ProjectPlacement {
+                name: project.name.clone(),
+                primary_initiative: "scope".into(),
+                also_in: Vec::new(),
+            }],
+            repos: vec![RepositoryRef {
+                name: "agent-ix/reconcile-demo".into(),
+                purpose: "ownership".into(),
+            }],
+            lanes: Vec::new(),
+            out_of_scope: Vec::new(),
+        };
+        (
+            scope,
+            WorkspaceSnapshot {
+                projects: vec![project],
+                issues,
+                fetched_at: 1_000,
+            },
+            BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-4")]
+    fn shared_human_assignee_does_not_hide_unowned_ready_work() {
+        let (scope, snapshot, assignments) = fixture();
+        let inventory = evaluate_inventory(
+            &scope,
+            &snapshot,
+            Some(&assignments),
+            Ok(&ReconcileEvidence::default()),
+            1_000_000,
+        )
+        .expect("complete inventory");
+        assert!(inventory.complete);
+        assert_eq!(inventory.ready, ["SWM-101"]);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-4")]
+    fn missing_blocker_reference_is_unknown_instead_of_false_exhaustion() {
+        let (scope, mut snapshot, assignments) = fixture();
+        snapshot.issues[0]
+            .blocked_by
+            .push(crate::IssueId("missing-blocker".into()));
+        let inventory = evaluate_inventory(
+            &scope,
+            &snapshot,
+            Some(&assignments),
+            Ok(&ReconcileEvidence::default()),
+            1_000_000,
+        )
+        .expect("partial inventory");
+        assert!(inventory.ready.is_empty());
+        assert!(!inventory.complete);
+        assert!(
+            inventory
+                .unavailable
+                .iter()
+                .any(|reason| reason.contains("missing-blocker"))
+        );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-4")]
+    fn abandoned_branch_is_ambiguous_ownership_not_no_work() {
+        let (scope, snapshot, assignments) = fixture();
+        let mut github = ReconcileEvidence::default();
+        github.branches.insert(
+            "agent-ix/reconcile-demo".into(),
+            vec!["old/swm-101-abandoned".into()],
+        );
+        let inventory = evaluate_inventory(
+            &scope,
+            &snapshot,
+            Some(&assignments),
+            Ok(&github),
+            1_000_000,
+        )
+        .expect("partial inventory");
+        assert!(inventory.ready.is_empty());
+        assert!(!inventory.complete);
+        assert!(
+            inventory
+                .unavailable
+                .iter()
+                .any(|reason| reason.contains("unresolved branch/PR ownership"))
+        );
+    }
 }

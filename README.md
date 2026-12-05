@@ -70,11 +70,15 @@ ix-board scope check --scope program.toml
 ix-board roadmap --scope program.toml
 ix-board reconcile "Project name" --scope program.toml
 ix-board agents "Team name"
+ix-board coordinator check --program QSL --json
 ix-board drift --config drift-config.json --evidence drift-evidence.json
 ```
 
 Add `--json` to any command for machine-readable output. The option goes before
 or after the subcommand.
+
+[Coordinator guard setup](docs/coordinator-guard.md) connects that one worker check
+to Claude's Stop hook, with persistent cooldowns, reminder budgets and scoped no-work handling.
 
 ## Ready queue
 
