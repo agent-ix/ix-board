@@ -61,6 +61,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Propose human-reviewed clusters for failed tests from stdin.
+    Failures {
+        #[command(subcommand)]
+        command: FailuresCommand,
+    },
     /// Append a local agent hook event.
     LaneEvent {
         #[command(subcommand)]
@@ -209,6 +214,16 @@ enum Command {
         /// TOML program scope file that defines the projects and their teams.
         #[arg(long, required = true)]
         scope: PathBuf,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum FailuresCommand {
+    /// Cluster cargo test output or failure ledger rows by signature and git history.
+    Cluster {
+        /// Repository used to look up the latest first-parent commit touching each reported file.
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
     },
 }
 
@@ -850,6 +865,26 @@ fn main() -> std::process::ExitCode {
                 )
                 .map_err(|e| e.to_string())
             });
+        return match result {
+            Ok(text) => {
+                emit_result(&text);
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => {
+                emit_diagnostic(diagnostics, "error", &error);
+                std::process::ExitCode::from(Outcome::Invalid)
+            }
+        };
+    }
+    if let Command::Failures {
+        command: FailuresCommand::Cluster { repo },
+    } = &cli.command
+    {
+        let mut input = String::new();
+        let result = std::io::stdin()
+            .read_to_string(&mut input)
+            .map_err(|error| format!("could not read failure input: {error}"))
+            .and_then(|_| ix_board::failure_clusters::cluster(&input, repo));
         return match result {
             Ok(text) => {
                 emit_result(&text);
@@ -3604,6 +3639,9 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         }
         Command::Orphans { .. } => {
             unreachable!("program review commands are handled before Linear dispatch")
+        }
+        Command::Failures { .. } => {
+            unreachable!("failure clustering is handled before normal dispatch")
         }
         // The queue's JSON is a bare list, so its warnings are diagnostics (FR-046).
         Command::Next { team } => service

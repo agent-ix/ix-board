@@ -44,6 +44,22 @@ Options:
   -V, --version                      Print version
 ```
 
+## ix-board failures cluster
+
+Propose human-reviewable clusters from Cargo test output or failing rows copied
+from a test ledger. The command reads stdin and consults the latest first-parent
+commit that touched each reported Rust file. Clustering is heuristic; confirm
+the proposed cause before assigning work.
+
+```bash
+cargo test 2>&1 | ix-board failures cluster --repo .
+pbpaste | ix-board failures cluster --repo /path/to/repository
+```
+
+Each block lists its failing tests, normalized error signature, likely cause
+commit and files. The first line reports the number of failing tests and
+proposed causes. Input with no recognizable failing tests exits with an error.
+
 ## ix-board auth
 
 ```text
