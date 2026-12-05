@@ -1,0 +1,66 @@
+---
+id: FR-054
+title: Check coordinator obligations and bound Claude stop reminders
+type: FR
+relationships:
+  - target: "ix://agent-ix/ix-board/FR-034"
+    type: depends-on
+  - target: "ix://agent-ix/ix-board/FR-001"
+    type: depends-on
+---
+# FR-054: Check coordinator obligations and bound Claude stop reminders
+
+## Description
+
+`coordinator check --program NAME --json` SHALL observe explicitly configured program lanes,
+assignments and scoped readiness without committing fleet ticks, consuming escalation rungs,
+completing assignments or sending messages. It MAY persist its own observations and cached report.
+`coordinator hook --program NAME` SHALL adapt that cache to Claude's Stop protocol, with no remote
+read. Installation SHALL default to observation mode and preserve existing hooks.
+
+A program config names a coordinator's three-part relay address, a ProgramScope TOML file and
+persistent state path. The scope's explicit projects and lanes fence the check. Missing or
+ambiguous scope, identity, source coverage or ownership SHALL remain UNKNOWN. The live collector
+reuses the fleet's turn-first classification, bounded workspace snapshot and ready queue. A ready
+candidate already assigned, started, attached to an open PR or represented by a live branch is
+not unowned work. NO_READY_WORK requires complete scope, lane, assignment, blocker, PR and branch
+inventory; it is scoped absence of unowned ready work, never permission to widen scope.
+
+Continuous idle is the run of fresh IDLE observations, not the newest relay event's age. A gap
+longer than twice the five-minute check interval, a missing observation, WAITING or UNKNOWN
+breaks that run. A program change cannot reset the coordinator-wide prompt budget.
+
+The hook uses only a report at most 120 seconds old and the verified coordinator session/pane
+binding captured by the collector. It suppresses subagent and already-continuing Stop invocations.
+It claims one bounded aggregate reminder atomically before printing it. Condition identity uses
+normalized scope, lane, condition kind and ticket, excluding reason, timestamp and session. Both
+per-condition and coordinator-wide cooldowns are 15 minutes. Each condition receives at most
+three reminders; reaching the budget creates one persistent visible escalation and suppresses
+further automatic prompts. Source faults use the same bounded notification policy but never
+produce an idle push. Observation mode never claims reminders. State failures allow Stop and
+emit a diagnostic. Retry is an explicit operator command; acknowledgements are not recovery.
+
+## Acceptance Criteria
+
+| ID | Criterion | Verification |
+|---|---|---|
+| FR-054-AC-1 | Check emits a versioned typed CLEAR, ACTION_REQUIRED, WAITING, NO_READY_WORK or UNKNOWN report. Incomplete inputs never return CLEAR or NO_READY_WORK; settled exits 0 and ACTION_REQUIRED/UNKNOWN exits 1. | Test |
+| FR-054-AC-2 | Live collection reads scoped fleet facts, assignments and bounded complete workspace/PR/branch inventory without fleet ledger/assignment/action writes. Missing configured lanes or ambiguous coordinator binding is UNKNOWN. | Test |
+| FR-054-AC-3 | An idle finding becomes overdue after ten minutes of contiguous IDLE samples with no gap over ten minutes; WAITING, WORKING, UNKNOWN, missing/stale or reversed-clock samples break the idle run. Owned queued/running builds and child workers retain the fleet classifier's WAITING/WORKING result. | Test |
+| FR-054-AC-4 | Empty complete scoped unowned-ready inventory suppresses only idle empty staffing; it does not suppress assigned idle work, stale orders or source faults. Failed/partial queries remain UNKNOWN. | Test |
+| FR-054-AC-5 | Atomic reminder claims survive concurrent processes and restarts; normalized stable conditions exclude volatile reasons/time/session. Per-condition and coordinator-wide 15-minute cooldowns apply, including across scope changes. One prompt aggregates eligible findings. | Test |
+| FR-054-AC-6 | Three reminders create one persistent open escalation for that condition. Missing/stale/changed reasons and acknowledgements do not reset it. Fresh recovery or explicit retry ends suppression; conditions still idle retain their reminder count. | Test |
+| FR-054-AC-7 | Hook performs no remote read, allows stop_hook_active, non-Stop/subagent, mismatched identity, stale/future cache, observation mode and state failures; enforcement emits only valid bounded Claude block/reason JSON after durable claim. | Test |
+| FR-054-AC-8 | Check source refresh and hook input/output/state lock waits are bounded. A timed-out check publishes UNKNOWN and cannot leave fresh actionable cache. Unknown fields at owned config/persistence boundaries are refused; additive Claude common input fields are accepted. | Test |
+| FR-054-AC-9 | Plugin documentation supplies opt-in Stop configuration and exactly one five-minute supported scheduler wakeup, distinguishes heartbeat supervision from Stop enforcement, and explains observe/enforce, cooldown, no-work, escalation and retry. Existing relay hooks are preserved. | Inspection |
+
+## Operational Limits
+
+The scheduled check is required: Stop cannot wake an already idle coordinator and does not run
+on user interruption or API failures. Existing shared monitoring owns missing-checker and dead
+session alerting. Check records an observation heartbeat; no private background loop is created.
+Prompt text requests a bounded next action and subsequent check. Sending, delivery and acknowledgement
+alone never prove that a worker took up its ticket. Fresh WORKING/WAITING on the assigned ticket
+or verified completion/disposition is recovery. UNKNOWN breaks idle measurement but never erases
+an open escalation. An unchanged no-ready-work observation may expire and be recomputed without
+creating repeated staffing prompts or owner requests.
