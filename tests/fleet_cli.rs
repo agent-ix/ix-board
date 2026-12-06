@@ -29,9 +29,9 @@ fn fleet_status_with(json: bool, ledger: &std::path::Path) -> std::process::Outp
 
 #[trace("FR-034-AC-15")]
 #[test]
-fn json_and_text_report_an_unreadable_relay_with_the_internal_error_code() {
+fn json_and_text_report_an_unreadable_relay_with_the_partial_error_code() {
     let json = fleet_status(true);
-    assert_eq!(json.status.code(), Some(4));
+    assert_eq!(json.status.code(), Some(1));
     let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(value["complete"], false);
     assert_eq!(value["rows"].as_array().unwrap().len(), 0);
@@ -39,7 +39,7 @@ fn json_and_text_report_an_unreadable_relay_with_the_internal_error_code() {
     assert_eq!(value["defects"][0]["source"], "relay");
     assert!(value["defects"][0].get("observed_ms").is_some());
     let text = fleet_status(false);
-    assert_eq!(text.status.code(), Some(4));
+    assert_eq!(text.status.code(), Some(1));
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("defect: unreadable_source source=relay"));
     assert!(text.ends_with("complete: false\n") || text.ends_with("complete: false"));

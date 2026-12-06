@@ -69,7 +69,7 @@ pub enum LineKind {
     Prompt,
     /// A continuation line of the prompt draft.
     PromptInput,
-    /// Codex `? for shortcuts` / `← for agents` hint.
+    /// Codex shortcuts or new-activity composer hint.
     ComposerHint,
     /// Codex model and directory line above the hint.
     ModelLine,
@@ -180,9 +180,16 @@ pub struct PaneFacts {
 /// `pane_anchor_missing` when no prompt, dialog or queued-input anchor exists.
 #[implements("FR-053-AC-2", "FR-053-AC-3", "FR-034-AC-24")]
 pub fn facts(text: &str, harness: HarnessKind) -> Result<PaneFacts, Violation> {
+    let sidebar_columns = text
+        .lines()
+        .filter_map(|line| {
+            let (left, _) = line.split_once('│')?;
+            (left.len() >= NOTICE_INDENT && left.trim().is_empty()).then_some(left.chars().count())
+        })
+        .collect::<Vec<_>>();
     let lines = text
         .lines()
-        .map(|line| strip_border(line.trim_end_matches('\r').trim_end()))
+        .map(|line| strip_border(line.trim_end_matches('\r').trim_end(), &sidebar_columns))
         .collect::<Vec<_>>();
     match harness {
         HarnessKind::Codex => codex(&lines),
@@ -194,8 +201,14 @@ pub fn facts(text: &str, harness: HarnessKind) -> Result<PaneFacts, Violation> {
     }
 }
 
-/// Removes a right box border that a resized Claude message box leaves on following lines.
-fn strip_border(line: &str) -> &str {
+/// Removes a padded right box border and its sidebar from a resized terminal snapshot.
+fn strip_border<'a>(line: &'a str, sidebar_columns: &[usize]) -> &'a str {
+    if let Some((left, _)) = line.split_once('│')
+        && sidebar_columns.contains(&left.chars().count())
+        && left.chars().rev().take_while(|c| *c == ' ').count() >= NOTICE_INDENT
+    {
+        return left.trim_end();
+    }
     match line.strip_suffix('│') {
         Some(rest) if rest.ends_with(' ') || rest.is_empty() => rest.trim_end(),
         _ => line,
@@ -208,6 +221,15 @@ fn indent(line: &str) -> usize {
 
 fn is_notice(line: &str) -> bool {
     indent(line) >= NOTICE_INDENT && !line.trim().is_empty()
+}
+
+fn is_collapsed_rows(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("↓ ")
+        .and_then(|rest| rest.strip_suffix(" more"))
+        .filter(|count| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
+        .and_then(|count| count.parse::<u32>().ok())
+        .is_some_and(|count| count > 0)
 }
 
 fn violation(line: &str) -> Violation {
@@ -289,7 +311,11 @@ fn codex_status(line: &str) -> Option<CodexStatus> {
         let tail = rest
             .strip_prefix("background terminals running")
             .or_else(|| rest.strip_prefix("background terminal running"))?;
-        if tail != " · /ps to view · /stop to close" {
+        const HINT: &str = " · /ps to view · /stop to close";
+        let clipped_hint = tail
+            .strip_suffix('…')
+            .is_some_and(|prefix| !prefix.is_empty() && HINT.starts_with(prefix));
+        if tail != HINT && !clipped_hint {
             return None;
         }
         Some(count)
@@ -313,7 +339,9 @@ fn is_codex_prompt(line: &str) -> bool {
 
 fn is_composer_hint(line: &str) -> bool {
     let trimmed = line.trim_start();
-    trimmed.starts_with("? for shortcuts") || trimmed.starts_with("← for agents")
+    trimmed.starts_with("? for shortcuts")
+        || trimmed.starts_with("← for agents")
+        || trimmed.starts_with("New activity · enter/esc latest · ? shortcuts")
 }
 
 /// Queued-input blocks as `(header, hint)` index pairs.
@@ -385,7 +413,7 @@ fn tail_chrome(
     let line = lines[index];
     if line.trim().is_empty() {
         push(region, index, LineKind::Blank);
-    } else if is_notice(line) {
+    } else if is_notice(line) || is_collapsed_rows(line) {
         push(region, index, LineKind::Notice);
     } else {
         return Err(violation(line));
@@ -417,7 +445,7 @@ fn codex_lower(
             push(region, index, LineKind::Blank);
         } else if draft && line.starts_with("  ") && model.is_none_or(|model| index < model) {
             push(region, index, LineKind::PromptInput);
-        } else if is_notice(line) {
+        } else if is_notice(line) || is_collapsed_rows(line) {
             push(region, index, LineKind::Notice);
         } else {
             return Err(violation(line));
@@ -513,7 +541,7 @@ fn upper_chrome(
     let line = lines[index];
     let kind = if line.trim().is_empty() {
         LineKind::Blank
-    } else if is_notice(line) {
+    } else if is_notice(line) || is_collapsed_rows(line) {
         LineKind::Notice
     } else if line.starts_with("Warning: reconnecting") {
         LineKind::StreamWarning
@@ -575,6 +603,11 @@ fn is_rule(line: &str) -> bool {
 
 #[implements("FR-053-AC-2")]
 fn claude(lines: &[&str]) -> Result<PaneFacts, Violation> {
+    if lines.iter().rev().find(|line| !line.is_empty()).copied()
+        == Some("Choose [1/2] (default: 1):")
+    {
+        return remote_control_setup(lines);
+    }
     let mut facts = PaneFacts::default();
     let mut region = Vec::new();
     let last_option = (0..lines.len())
@@ -623,7 +656,7 @@ fn claude(lines: &[&str]) -> Result<PaneFacts, Violation> {
         let line = lines[index];
         if line.trim().is_empty() {
             push(&mut region, index, LineKind::Blank);
-        } else if is_notice(line) {
+        } else if is_notice(line) || is_collapsed_rows(line) {
             push(&mut region, index, LineKind::Notice);
         } else if facts.claude_spinner.is_none()
             && line
@@ -667,13 +700,53 @@ fn claude_lower(
             if !matches!(trimmed, "● main" | "⏺ main") {
                 facts.background_rows += 1;
             }
-        } else if is_notice(line) {
+        } else if is_notice(line) || is_collapsed_rows(line) {
             push(region, index, LineKind::Notice);
         } else {
             return Err(violation(line));
         }
     }
     Ok(())
+}
+
+fn remote_control_setup(lines: &[&str]) -> Result<PaneFacts, Violation> {
+    const QUESTION: &str = "Choose [1/2] (default: 1):";
+    let start = lines
+        .iter()
+        .rposition(|line| *line == "Spawn mode for this project:")
+        .ok_or_else(|| Violation::new(Rule::PaneAnchorMissing, QUESTION))?;
+    let mut region = Vec::new();
+    let mut options = 0;
+    for (index, line) in lines.iter().enumerate().skip(start) {
+        let kind = match *line {
+            "Spawn mode for this project:" | QUESTION => LineKind::DialogQuestion,
+            "" => LineKind::Blank,
+            "  [1] same-dir — sessions share the current directory (default)" if options == 0 => {
+                options = 1;
+                LineKind::DialogOption
+            }
+            "  [2] worktree — each session gets an isolated git worktree" if options == 1 => {
+                options = 2;
+                LineKind::DialogOption
+            }
+            "You can change this later, or set it with --spawn=same-dir or --spawn=worktree." => {
+                LineKind::DialogHint
+            }
+            _ => return Err(violation(line)),
+        };
+        push(&mut region, index, kind);
+    }
+    if options != 2 {
+        return Err(Violation::new(Rule::PaneAnchorMissing, QUESTION));
+    }
+    Ok(finish(
+        lines,
+        region,
+        PaneFacts {
+            dialog: Some(QUESTION.to_owned()),
+            ..PaneFacts::default()
+        },
+    ))
 }
 
 /// `N background tasks` or `N shells` in the footer.
@@ -700,7 +773,12 @@ fn claude_spinner(line: &str) -> Option<ClaudeSpinner> {
             still_running,
         })
     };
-    if text.contains("esc to interrupt") || text.split(" (").next()?.ends_with('…') {
+    let active_verb = text
+        .split(" (")
+        .next()?
+        .strip_suffix('…')
+        .is_some_and(|verb| !verb.is_empty() && verb.chars().all(char::is_alphabetic));
+    if text.contains("esc to interrupt") || active_verb {
         return active(None);
     }
     if let Some(rest) = text.strip_prefix("Waiting for ")

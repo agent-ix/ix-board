@@ -45,7 +45,7 @@ dialog or queued-input anchor is `pane_anchor_missing`.
 - **Codex region.** The composer prompt line (`›` at column 0) and everything below it, plus the
   lines above it up to and including the live status line. Kinds below the prompt: `prompt_input`
   (the draft's continuation lines), `blank`, `model_line` (the line above the composer hint) and
-  `composer_hint` (`? for shortcuts` or `← for agents`). Kinds above the prompt: `blank`, `notice`
+  `composer_hint` (`? for shortcuts`, `← for agents`, or `New activity · enter/esc latest · ? shortcuts`). Kinds above the prompt: `blank`, `notice`
   (a right-aligned line indented by at least 20 columns), `stream_warning`, `codex_error` (`■ `),
   the queued-input block (`queued_header`, `queued_input`, `queued_hint`), `tip` (`└ Tip:`),
   `terminal_detail` (`└ ` under the status line) and the status line. The status line has the
@@ -53,7 +53,9 @@ dialog or queued-input anchor is `pane_anchor_missing`.
   `· <n> background terminal(s) running · /ps to view · /stop to close`, singular or plural. Label
   `Waiting for background terminal` is `codex_waiting_terminal`; any other label is
   `codex_working`. A column-0 `• ` line that contains `esc to interrupt` but does not fit this
-  form is a violation. A `└` block whose head is a transcript cell, not a status line, ends the
+  form is a violation. An optional `/ps` and `/stop` hint may be clipped with `…` only when
+  the visible text is a prefix of the known hint; the label, duration and terminal count must
+  be complete. A `└` block whose head is a transcript cell, not a status line, ends the
   region and belongs to the transcript.
 - **Claude region.** The prompt box between two `rule` lines (a horizontal rule, optionally
   carrying the session name), the lines below it and the lines directly above it. Kinds:
@@ -62,9 +64,16 @@ dialog or queued-input anchor is `pane_anchor_missing`.
   `blank` below it; `notice`, `blank` and `claude_spinner` above it. A spinner line starts with a
   spinner glyph and reads `<verb>…` (active), `<verb>ed for <elapsed>` with optional `· done <time>`
   and `· <n> … still running`, or `Waiting for <n> background agent(s) to finish` (active).
+- **Display chrome.** `↓ <positive integer> more` is a `notice`, with no inferred worker count.
+  A right-side column separated by a vertical border is outside the pane when a blank-left
+  row establishes that border column and the parsed line has at least 20 spaces before it.
+  A trailing empty right border retains the existing resized-box treatment.
 - **Dialogs.** `dialog_question` (a question line ending in `?` directly above the options),
   `dialog_option` (numbered options, optionally selected with `›` or `❯`) and `dialog_hint`
   (`esc to cancel`) form a dialog anchor in either harness.
+  Claude remote-control setup is also a dialog when its complete `Spawn mode for this project:`
+  block contains the `same-dir` and `worktree` choices and ends with `Choose [1/2] (default: 1):`.
+  Setup yields neither an agent composer prompt nor background-work facts.
 
 The adapter reports, as facts: the Codex status kind with its elapsed seconds and background
 terminal count; the Claude spinner and whether it is active; the Claude background-task count

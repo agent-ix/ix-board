@@ -5613,7 +5613,7 @@ mod tests {
     use ix_cli_kit::exit::Outcome;
     use ix_trace_rs::trace;
 
-    #[trace("FR-034-AC-10", "FR-034-AC-17", "FR-034-AC-38")]
+    #[trace("FR-034-AC-10", "FR-034-AC-15", "FR-034-AC-17", "FR-034-AC-38")]
     #[test]
     fn fleet_exit_status_fails_only_when_no_lane_was_read() {
         let base = FleetReport {
@@ -5669,7 +5669,6 @@ mod tests {
         // still exits 0 because other rows were read.
         let mut one_host_failed = base.clone();
         one_host_failed.complete = false;
-        one_host_failed.notices.clear();
         one_host_failed.rows = vec![
             row(
                 "host-a:team:lane",
@@ -5692,6 +5691,12 @@ mod tests {
             output_outcome(&Output::Fleet(one_host_failed.clone())).code(),
             0
         );
+        let json = encode_output_json(&Output::Fleet(one_host_failed.clone())).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(report["complete"], false);
+        assert_eq!(report["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(report["notices"][0]["kind"], "destination_gone");
+        assert_eq!(report["defects"].as_array().unwrap().len(), 2);
 
         // No row could be read: the run fails.
         let mut no_rows = base.clone();

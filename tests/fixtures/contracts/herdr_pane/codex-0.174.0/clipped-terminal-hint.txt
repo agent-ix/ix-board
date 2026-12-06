@@ -1,0 +1,9 @@
+• Waiting for background terminal (1h 00m 53s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to …
+  └ CARGO_HOME="$PWD/.task-cargo" ix-build run --owner peter@terra:tc3 --ticket QSL-3542 --class must-fix --memory 12GiB --…
+  └ Tip: Press tab to queue a message when a task is running; otherwise it sends immediately (except !).
+
+
+› Ask Codex to do anything
+
+  GPT-6-Luna medium · ~/dev · weekly 93% left · Review item 3 · Main [default]
+  ← for agents · ? for shortcuts                                                                    ⚠ 1 warning · f2 to view

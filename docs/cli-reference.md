@@ -644,7 +644,7 @@ Usage: ix-board fleet status [OPTIONS]
 
 Emits one row per registered lane with one class: `WORKING`, `WAITING`, `IDLE`, `UNKNOWN`, `BLOCKED(reason)`, `LOOP`, `STUCK`, `STALE-ORDER`, `DEAD` or `UNREACHABLE` (FR-034). Relay data (registry, activity, receipts) is read from Redis through relay-core using the standard ix-relay settings; watcher series are read from the Prometheus HTTP API at `IX_PROMETHEUS_URL` or `[fleet] prometheus_url`. The working window, `max_tool_runtime` and `no_events_after` come from the relay `ix.fleet.config` series and cannot be set locally. Without a Prometheus URL, or when it cannot be read, hook evidence still classes the lanes with the documented relay defaults (working window 10m, `max_tool_runtime` 2h, `no_events_after` 30m); those rows carry `thresholds_defaulted` and one defect names the remedy. The output also lists lanes total, working and not working (UNREACHABLE counts as not working) per host. Weak signals from herdr are not wired yet (SWM-264). `no_events` fires only for a lane whose newest event is not `stop`, `idle`, `session_end` or `blocked`. A defect `observed_ms` is the run time; `first_seen_ms` is the relay time of the run that first saw it, read from the fleet ledger (see below), and is absent when the ledger could not be written or the defect was first seen in a run whose relay could not be read. The hosts covered by `fleet saturation` and `fleet tick` are the hosts that have lanes in the relay registry plus any `[fleet] hosts`; `hosts` is an optional extra and may stay unset. `[fleet]` also accepts `lanes`, `hosts`, `loop_stops`, `dead_after_secs`, `max_clock_skew_secs`, `push_interval_secs`, `host_timeout_secs` and the ledger keys listed under `ix-board fleet ledger query`.
 
-Exit status: 0 when no source defect exists. Any defect (`missing_lane`, `missing_host`, `no_events`, `stale_source`, `clock_skew`, `unreadable_source`, `stale_host_registry`, `relay_activity_absent`, `lane_registry_absent`, `host_lane_list_absent` (registry source unavailable), `host_hook_events_absent`, `series_absent`, `series_naming_unverified`, `ledger_unwritable`) sets `complete` to false and exits 1 (ix-cli-kit partial). When no row could be produced it exits 4 (internal error). A refused `[fleet]` configuration exits 3. `STALE-ORDER` reads the relay's expired un-acted orders (`Relay::expired_orders`, ix-relay FR-067, FR-071), per lane address; the relay applies the order deadline and says whether a `Delivered` receipt came before expiry, so an order without one is `timed_out`. A list that cannot be read is an `unreadable_source` defect on `relay.receipts`, as is an expired order whose recipient has no registered lane address (one defect per recipient, listing the order ids), a `truncated` list (qualifying orders may be missing), rows the relay `skipped` because it could not decode them, and an expiry index the relay has not started. An expiry index the relay has not started (no `indexed_since_ms`) is the same kind of defect.
+Exit status is 0 when the relay is readable and at least one lane row was produced, including reports with defects. Defects set `complete` to false and name the affected sources and lanes. An unreadable relay or failed report with no rows exits 1. A refused `[fleet]` configuration exits 3. `STALE-ORDER` reads the relay's expired un-acted orders per lane address. The relay applies the order deadline; an order that expired without a `Delivered` receipt is `timed_out`. Unreadable, truncated, skipped or uninitialized receipt history remains a source defect. An expired order whose recipient has left the verified registry is a `destination_gone` notice.
 
 `[fleet].command_output_limit_bytes` sets the maximum retained bytes per stdout
 or stderr stream for fleet activity commands, including remote build status.
@@ -735,15 +735,17 @@ Print lane, class, reason and state age in seconds:
 ix-board fleet status --json | jq -r '.rows[] | [.lane, .class, (.reason // "-"), (.state_age_secs // "unknown")] | @tsv'
 ```
 
-The capture produced `host-a:project:code`, `IDLE`, `-`, `1960` as tab-separated
-columns. Preserve the command's exit status before filtering: jq success alone
-does not establish a complete report. Exit 1 was observed with usable rows and
-source defects. An isolated run with an unreachable relay returned 4,
-`complete:false`, `rows:[]` and `unreadable_source` defects. An isolated
-configuration with a string `dead_after_secs` returned 3 and stderr
-`invalid fleet configuration: dead_after_secs must be a positive whole number`.
-The contract defines 0 for no defects; the live run had defects, so 0 was not
-observed. Inspect `complete` and `defects` even when rows exist.
+The historical capture predates the current exit policy. Current reports can
+exit 0 with `complete:false`; inspect `complete`, `defects` and `notices` alongside
+the rows. An unreadable relay produces `rows:[]` with source defects and exits 1.
+
+JSON is written to stdout. Diagnostics, including closed-registration summaries,
+are written to stderr. Capture the streams separately before parsing:
+
+```bash
+ix-board fleet status --json > fleet-status.json 2> fleet-status.stderr
+jq '{complete, lanes: (.rows | length), defects}' fleet-status.json
+```
 
 ## ix-board fleet tick
 
@@ -833,7 +835,7 @@ Additional queryable role views: `plan_coverage_gap_rows`, `plan_coverage_gap_op
 
 The ledger lives at `IX_BOARD_LEDGER_PATH`, else `[fleet] ledger_path`, else `$XDG_STATE_HOME/ix-board/fleet-ledger.sqlite3` (`~/.local/state/ix-board/fleet-ledger.sqlite3`). A path inside a git work tree, or on a network filesystem (NFS, SMB/CIFS, 9p, a WSL `/mnt/<drive>` path, a Windows UNC share), is refused. Writers take an exclusive lock on `<ledger>.lock` and wait up to `ledger_lock_wait_secs`; on Windows a lock file whose process has exited is broken. A ledger of a newer schema version is refused without a change; version 1 through 5 ledgers migrate additively to the current version in a transaction. `[fleet]` ledger keys: `ledger_path`, `ledger_retention_days` (default 30; closed and point-in-time rows older than this are pruned, open rows never), `ledger_lock_wait_secs` (default 10), `tick_interval_secs` (default 300), `cycle_interval_secs` (default 600) and `grace_secs` (default cycle plus tick). The tick and cycle intervals and grace are stored on each run, so a changed value applies to later runs only.
 
-When the ledger cannot be opened or written, `fleet status` still prints the report and adds one `ledger_unwritable` defect carrying the reason (exit 1, or 4 when no row was produced). An unknown view, a missing ledger or `--since` on an untimed view exits 3.
+When the ledger cannot be opened or written, `fleet status` still prints the report and adds one `ledger_unwritable` defect carrying the reason. The report exits 0 while the relay is readable and lane rows remain usable; a failed report with no rows exits 1. An unknown view, a missing ledger or `--since` on an untimed view exits 3.
 
 ## ix-board fleet saturation
 
