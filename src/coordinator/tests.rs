@@ -3,7 +3,7 @@
 
 //! Coordinator guard state-machine tests with controlled clocks and isolated SQLite stores.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -13,6 +13,7 @@ use rusqlite::Connection;
 use super::store::Store;
 use super::{Binding, ConditionKind, Observation, Program, Report, ResultKind};
 use super::{Inventory, LaneObservation};
+use crate::WorkflowStateType;
 use crate::fleet::ClassKind;
 
 const MINUTE: i64 = 60_000;
@@ -46,10 +47,16 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
         assignments: Some(ticket.into_iter().map(str::to_owned).collect()),
         unavailable: None,
         stale_order: false,
+        idle_epoch: Some("closed-turn-1".into()),
     }
 }
 
 fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observation {
+    let member_tickets = lanes
+        .iter()
+        .flat_map(|lane| lane.assignments.iter().flatten().cloned())
+        .chain(ready.iter().map(|ticket| (*ticket).to_owned()))
+        .collect::<BTreeSet<_>>();
     Observation {
         observed_ms: at,
         scope_revision: REVISION.into(),
@@ -57,11 +64,13 @@ fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observat
         lanes,
         inventory: Inventory {
             observed_ms: at,
+            member_tickets,
             ready: ready.iter().map(|ticket| (*ticket).to_owned()).collect(),
             open_tickets: ready
                 .iter()
                 .map(|ticket| ((*ticket).to_owned(), "Coding".into()))
                 .collect(),
+            terminal_tickets: BTreeMap::new(),
             complete: true,
             unavailable: Vec::new(),
         },
@@ -745,5 +754,380 @@ fn superseded_refresh_cannot_publish_or_claim_a_report() {
             .generation
             .as_deref(),
         Some(second.as_str())
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4", "FR-054-AC-6")]
+fn fresh_terminal_evidence_resolves_escalated_work_that_finished_between_polls() {
+    for terminal in [
+        WorkflowStateType::Completed,
+        WorkflowStateType::Canceled,
+        WorkflowStateType::Duplicate,
+    ] {
+        let directory = tempfile::tempdir().expect("scratch directory");
+        let mut store =
+            Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+        let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
+        let id = initial.findings[0].id.clone();
+        let mut at = START + 10 * MINUTE;
+        for reminder in 0..3 {
+            if reminder > 0 {
+                advance_idle(&mut store, at, at + 15 * MINUTE, Some("SWM-1"));
+                at += 15 * MINUTE;
+            }
+            assert!(claim(&mut store, PROGRAM, at).is_some());
+        }
+        let absent = store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(at + 5 * MINUTE, vec![lane(ClassKind::Idle, None)], &[]),
+            )
+            .expect("assignment absent without completion evidence");
+        assert!(
+            absent
+                .findings
+                .iter()
+                .any(|finding| finding.id == id && finding.escalated),
+            "dropping an assignment alone cannot clear an escalation"
+        );
+        let mut completed = observation(at + 10 * MINUTE, vec![lane(ClassKind::Idle, None)], &[]);
+        completed
+            .inventory
+            .terminal_tickets
+            .insert("SWM-1".into(), terminal);
+        completed.inventory.member_tickets.insert("SWM-1".into());
+        let resolved = store
+            .observe(PROGRAM, &entry(true), completed)
+            .expect("fresh terminal snapshot");
+        assert_eq!(resolved.result, ResultKind::NoReadyWork);
+        assert!(
+            resolved.findings.iter().all(|finding| finding.id != id),
+            "explicit fresh terminal state resolves work completed between polls"
+        );
+    }
+}
+
+#[test]
+#[trace("FR-054-AC-3", "FR-054-AC-5", "FR-054-AC-6")]
+fn a_new_native_idle_epoch_resets_continuity_without_resetting_reminder_count() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
+    let id = initial.findings[0].id.clone();
+    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_some());
+    let at = START + 15 * MINUTE;
+    let mut changed = lane(ClassKind::Idle, Some("SWM-1"));
+    changed.idle_epoch = Some("closed-turn-2".into());
+    let report = store
+        .observe(PROGRAM, &entry(true), observation(at, vec![changed], &[]))
+        .expect("native turn changed between samples");
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == id)
+        .expect("same ticket obligation retained");
+    assert_eq!(finding.reminders, 1);
+    assert_eq!(finding.idle_since_ms, Some(at));
+    assert!(
+        !finding.eligible,
+        "a new closed turn cannot inherit idle time from the previous turn"
+    );
+    assert!(claim(&mut store, PROGRAM, at).is_none());
+}
+
+#[test]
+#[trace("FR-054-AC-1", "FR-054-AC-2", "FR-054-AC-4")]
+fn a_foreign_assignment_head_is_a_source_fault_and_never_an_idle_push() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut report = None;
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let mut sample = observation(
+            at,
+            vec![lane(ClassKind::Idle, Some("SWM-FOREIGN"))],
+            &["SWM-99"],
+        );
+        sample.inventory.member_tickets.remove("SWM-FOREIGN");
+        report = Some(
+            store
+                .observe(PROGRAM, &entry(true), sample)
+                .expect("foreign head observation"),
+        );
+    }
+    let report = report.expect("foreign head checked through idle threshold");
+    assert_eq!(report.result, ResultKind::Unknown);
+    assert!(!report.complete);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ConditionKind::SourceFault)
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.kind != ConditionKind::AssignedIdle),
+        "an out-of-scope queue head cannot authorize resuming a ticket"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4", "FR-054-AC-6")]
+fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
+    for class in [ClassKind::Working, ClassKind::Waiting] {
+        let directory = tempfile::tempdir().expect("scratch directory");
+        let mut store =
+            Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+        let mut expired = lane(ClassKind::Idle, Some("SWM-1"));
+        expired.stale_order = true;
+        let first = store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(START, vec![expired], &[]),
+            )
+            .expect("expired order observation");
+        assert!(
+            first
+                .findings
+                .iter()
+                .any(|finding| finding.kind == ConditionKind::StaleOrder)
+        );
+        let mut uptake = lane(class, Some("SWM-1"));
+        uptake.focus = Some("SWM-1".into());
+        uptake.stale_order = true;
+        let recovered = store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(START + 5 * MINUTE, vec![uptake], &[]),
+            )
+            .expect("fresh expected-ticket work despite old receipt");
+        assert_eq!(recovered.result, ResultKind::Waiting);
+        assert!(
+            recovered
+                .findings
+                .iter()
+                .all(|finding| finding.kind != ConditionKind::StaleOrder),
+            "fresh uptake must clear historical stale-order work and must not recreate it"
+        );
+        assert!(claim(&mut store, PROGRAM, START + 5 * MINUTE).is_none());
+    }
+}
+
+#[test]
+#[trace("FR-054-AC-1", "FR-054-AC-2")]
+fn nonworking_undetermined_or_stalled_classes_cannot_fall_through_to_settled_no_work() {
+    for class in [
+        ClassKind::Unknown,
+        ClassKind::Unreachable,
+        ClassKind::Dead,
+        ClassKind::Blocked,
+        ClassKind::Loop,
+        ClassKind::Stuck,
+    ] {
+        let directory = tempfile::tempdir().expect("scratch directory");
+        let mut store =
+            Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+        let report = store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(START, vec![lane(class, None)], &[]),
+            )
+            .expect("named investigation observation");
+        assert_eq!(
+            report.result,
+            ResultKind::Unknown,
+            "{class:?} cannot be reported as settled"
+        );
+        assert!(!report.complete);
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.kind == ConditionKind::SourceFault)
+        );
+    }
+}
+
+#[test]
+#[trace("FR-054-AC-4", "FR-054-AC-6")]
+fn fresh_terminal_evidence_resolves_assigned_work_despite_unrelated_readiness_failure() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    mature(&mut store, PROGRAM, Some("SWM-1"));
+    let mut completed = observation(
+        START + 15 * MINUTE,
+        vec![lane(ClassKind::Idle, Some("SWM-1"))],
+        &[],
+    );
+    completed.inventory.complete = false;
+    completed
+        .inventory
+        .terminal_tickets
+        .insert("SWM-1".into(), crate::WorkflowStateType::Completed);
+    completed
+        .inventory
+        .unavailable
+        .push("unrelated GitHub ownership source unavailable".into());
+    completed
+        .faults
+        .insert("github".into(), "unavailable".into());
+    let report = store
+        .observe(PROGRAM, &entry(true), completed)
+        .expect("positive terminal and source fault coexist");
+    assert_eq!(report.result, ResultKind::Unknown);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.kind != ConditionKind::AssignedIdle),
+        "a source fault cannot authorize resuming a ticket proven complete"
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ConditionKind::SourceFault)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-5", "FR-054-AC-6")]
+fn explicit_retry_resets_only_condition_budget_and_preserves_global_cooldown() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
+    let id = initial.findings[0].id.clone();
+    let at = START + 10 * MINUTE;
+    assert!(claim(&mut store, PROGRAM, at).is_some());
+    store
+        .retry(COORDINATOR, PROGRAM, &id)
+        .expect("explicit operator retry");
+    let report = store
+        .read(COORDINATOR, PROGRAM)
+        .expect("read state")
+        .expect("report");
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.id == id)
+        .expect("condition retained");
+    assert_eq!(finding.reminders, 0);
+    assert!(!finding.escalated);
+    assert!(
+        claim(&mut store, PROGRAM, at).is_none(),
+        "retry cannot bypass coordinator-wide cooldown"
+    );
+    advance_idle(&mut store, at, at + 15 * MINUTE, Some("SWM-1"));
+    assert!(claim(&mut store, PROGRAM, at + 15 * MINUTE).is_some());
+}
+
+#[test]
+#[trace("FR-054-AC-4", "FR-054-AC-6")]
+fn a_fresh_terminal_queue_prefix_exposes_the_next_assigned_ticket() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut report = None;
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let mut queued = lane(ClassKind::Idle, Some("SWM-1"));
+        queued.assignments = Some(vec!["SWM-1".into(), "SWM-2".into()]);
+        let mut sample = observation(at, vec![queued], &[]);
+        sample
+            .inventory
+            .terminal_tickets
+            .insert("SWM-1".into(), WorkflowStateType::Completed);
+        report = Some(
+            store
+                .observe(PROGRAM, &entry(true), sample)
+                .expect("completed prefix observation"),
+        );
+    }
+    let report = report.expect("mature remaining assignment");
+    assert_eq!(report.result, ResultKind::ActionRequired);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ConditionKind::AssignedIdle
+                && finding.ticket.as_deref() == Some("SWM-2")
+                && finding.eligible)
+    );
+    assert_eq!(
+        report.lanes[0].assignments.as_deref(),
+        Some([String::from("SWM-1"), String::from("SWM-2")].as_slice()),
+        "effective remaining work must not rewrite the observed relay list"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4", "FR-054-AC-6")]
+fn a_terminal_only_queue_can_request_new_scoped_ready_work() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut report = None;
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let mut sample = observation(at, vec![lane(ClassKind::Idle, Some("SWM-1"))], &["SWM-99"]);
+        sample
+            .inventory
+            .terminal_tickets
+            .insert("SWM-1".into(), WorkflowStateType::Completed);
+        report = Some(
+            store
+                .observe(PROGRAM, &entry(true), sample)
+                .expect("completed queue with ready work"),
+        );
+    }
+    let report = report.expect("mature empty effective queue");
+    assert_eq!(report.result, ResultKind::ActionRequired);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ConditionKind::NeedsAssignment && finding.eligible)
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.kind != ConditionKind::AssignedIdle),
+        "a verified completed ticket is not unfinished assigned work"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4", "FR-054-AC-6")]
+fn an_assignment_prefix_is_not_skipped_without_explicit_terminal_evidence() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut report = None;
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let mut queued = lane(ClassKind::Idle, Some("SWM-1"));
+        queued.assignments = Some(vec!["SWM-1".into(), "SWM-2".into()]);
+        report = Some(
+            store
+                .observe(PROGRAM, &entry(true), observation(at, vec![queued], &[]))
+                .expect("queue without terminal evidence"),
+        );
+    }
+    let report = report.expect("mature original queue head");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ConditionKind::AssignedIdle
+                && finding.ticket.as_deref() == Some("SWM-1")
+                && finding.eligible)
+    );
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.ticket.as_deref() != Some("SWM-2")),
+        "absence from another source cannot silently advance the ordered assignment"
     );
 }

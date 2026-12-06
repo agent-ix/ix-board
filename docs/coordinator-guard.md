@@ -110,8 +110,9 @@ It also allows subagent events and mismatched coordinator sessions to stop.
 
 ## Keep one scheduled wakeup
 
-In Claude, inspect `CronList` for an existing coordinator check for this exact program.
-Create only the missing recurring job with `CronCreate`, schedule `*/5 * * * *`, and this prompt:
+In Claude, inspect `CronList` for a five-minute wakeup that already checks this exact program.
+Reuse an existing minder or coordinator wakeup when its procedure runs the shared program check, regardless of its name.
+Create only a missing wakeup with `CronCreate`, schedule `*/5 * * * *`, and this prompt:
 
 ```text
 Run /coordinator-guard QSL. Scheduled wakeup: do not create another scheduler job.
@@ -129,7 +130,7 @@ User interrupts and API failures require that external supervision because they 
 ## Handle cooldowns and exhausted work
 
 Idle findings require ten minutes of contiguous fresh IDLE samples.
-A sample gap over ten minutes, missing evidence, a clock reversal or a named wait restarts that idle measurement.
+A sample gap over ten minutes, a changed native turn, missing evidence, a clock reversal or a named wait restarts that measurement.
 Existing unresolved reminder counts survive gaps and uncertain evidence.
 
 One prompt contains at most five findings. Each condition and its coordinator have a 15-minute cooldown.

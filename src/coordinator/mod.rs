@@ -7,7 +7,7 @@ pub mod cli;
 mod live;
 mod store;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
@@ -146,6 +146,8 @@ pub struct LaneObservation {
     pub unavailable: Option<String>,
     /// Receipt evidence says an order expired without verified uptake.
     pub stale_order: bool,
+    /// Shared native session/turn-close identity; changes restart continuous idle sampling.
+    pub idle_epoch: Option<String>,
 }
 
 /// Current scope inventory. Unavailable fields are never interpreted as empty.
@@ -158,6 +160,10 @@ pub struct Inventory {
     pub ready: Vec<String>,
     /// Every in-scope open ticket with native state for operator inspection.
     pub open_tickets: BTreeMap<String, String>,
+    /// Every ticket positively resolved inside the configured project scope.
+    pub member_tickets: BTreeSet<String>,
+    /// Explicit native terminal states; absence never proves completion.
+    pub terminal_tickets: BTreeMap<String, crate::WorkflowStateType>,
     /// Whether scope, blocker references, PRs, branches and assignments were all readable.
     pub complete: bool,
     /// Bounded named reasons completeness could not be established.

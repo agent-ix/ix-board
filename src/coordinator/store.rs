@@ -143,13 +143,62 @@ impl Store {
         self.observe_inner(program, entry, observation, Some(attempt))
     }
 
+    #[implements(
+        "FR-054-AC-1",
+        "FR-054-AC-2",
+        "FR-054-AC-3",
+        "FR-054-AC-4",
+        "FR-054-AC-5",
+        "FR-054-AC-6"
+    )]
     fn observe_inner(
         &mut self,
         program: &str,
         entry: &Program,
-        observation: Observation,
+        mut observation: Observation,
         attempt: Option<&str>,
     ) -> Result<Report, GuardError> {
+        for lane in &mut observation.lanes {
+            if lane.assignments.is_none() {
+                let reason = "lane assignment ownership is unavailable".to_owned();
+                lane.unavailable = Some(reason.clone());
+                observation
+                    .faults
+                    .insert(format!("assignments:{}", lane.lane), reason);
+            }
+            if lane.class == ClassKind::Idle && lane.idle_epoch.is_none() {
+                let reason =
+                    "native idle epoch is unavailable; continuity cannot be established".to_owned();
+                lane.unavailable = Some(reason.clone());
+                observation
+                    .faults
+                    .insert(format!("idle_epoch:{}", lane.lane), reason);
+            }
+            if !matches!(
+                lane.class,
+                ClassKind::Working | ClassKind::Waiting | ClassKind::Idle
+            ) {
+                let reason = format!("lane requires investigation: {:?}", lane.class);
+                lane.unavailable = Some(reason.clone());
+                observation
+                    .faults
+                    .insert(format!("lane:{}", lane.lane), reason);
+            }
+            if lane.assignments.as_ref().is_some_and(|tickets| {
+                tickets.iter().any(|ticket| {
+                    !observation
+                        .inventory
+                        .member_tickets
+                        .contains(&ticket.to_uppercase())
+                })
+            }) {
+                let reason = "assignment scope membership is unverified; preserve the queue and investigate the scope conflict".to_owned();
+                lane.unavailable = Some(reason.clone());
+                observation
+                    .faults
+                    .insert(format!("scope:{}", lane.lane), reason);
+            }
+        }
         if let Some(attempt) = attempt {
             if current_generation(&self.1, &entry.coordinator, program)?.as_deref() != Some(attempt)
             {
@@ -171,9 +220,14 @@ impl Store {
                 observation.observed_ms >= report.observed_ms
                     && observation.observed_ms.saturating_sub(report.observed_ms) <= MAX_GAP_MS
                     && report.scope_revision == observation.scope_revision
-            }) && old_lane
-                .is_some_and(|old| old.class == ClassKind::Idle && old.unavailable.is_none());
-            let assignments = lane.assignments.as_deref();
+            }) && old_lane.is_some_and(|old| {
+                old.class == ClassKind::Idle
+                    && old.unavailable.is_none()
+                    && old.idle_epoch.is_some()
+                    && old.idle_epoch == lane.idle_epoch
+            });
+            let remaining = remaining_assignments(&observation, lane);
+            let assignments = remaining.as_deref();
             if lane.class == ClassKind::Idle && lane.unavailable.is_none() {
                 let first_ticket = assignments.and_then(|tickets| tickets.first()).cloned();
                 let kind = if first_ticket.is_some() {
@@ -243,7 +297,16 @@ impl Store {
                 }
             }
             if lane.stale_order {
-                let ticket = assignments.and_then(|tickets| tickets.first()).cloned();
+                let ticket = lane
+                    .assignments
+                    .as_ref()
+                    .and_then(|tickets| tickets.first())
+                    .cloned();
+                if ticket.as_deref().is_some_and(|ticket| {
+                    terminal(&observation, ticket) || expected_work(lane, ticket)
+                }) {
+                    continue;
+                }
                 let id = condition_id(
                     &entry.coordinator,
                     program,
@@ -307,16 +370,16 @@ impl Store {
                     lane.unavailable.is_none()
                         && (matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
                             || (lane.class == ClassKind::Idle
-                                && lane.assignments.as_ref().is_some_and(Vec::is_empty)
+                                && remaining_assignments(&observation, lane)
+                                    .as_ref()
+                                    .is_some_and(Vec::is_empty)
                                 && observation.inventory.complete
                                 && observation.inventory.ready.is_empty()))
                 }),
                 ConditionKind::AssignedIdle | ConditionKind::StaleOrder => {
-                    row.is_some_and(|lane| {
-                        lane.unavailable.is_none()
-                            && matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
-                            && old.ticket.is_some()
-                            && lane.focus == old.ticket
+                    old.ticket.as_deref().is_some_and(|ticket| {
+                        terminal(&observation, ticket)
+                            || row.is_some_and(|lane| expected_work(lane, ticket))
                     })
                 }
             };
@@ -330,6 +393,12 @@ impl Store {
             }
         }
         let mut findings = findings.into_values().collect::<Vec<_>>();
+        findings.sort_by(|left, right| {
+            finding_priority(left.kind)
+                .cmp(&finding_priority(right.kind))
+                .then_with(|| left.lane.cmp(&right.lane))
+                .then_with(|| left.id.cmp(&right.id))
+        });
         for finding in &mut findings {
             apply_suppression(finding, observation.observed_ms);
         }
@@ -360,7 +429,11 @@ impl Store {
                 .lanes
                 .iter()
                 .filter(|lane| lane.class == ClassKind::Idle)
-                .all(|lane| lane.assignments.as_ref().is_some_and(Vec::is_empty))
+                .all(|lane| {
+                    remaining_assignments(&observation, lane)
+                        .as_ref()
+                        .is_some_and(Vec::is_empty)
+                })
         {
             ResultKind::NoReadyWork
         } else {
@@ -432,6 +505,12 @@ impl Store {
         for finding in &mut report.findings {
             if lines.len() >= 5 {
                 break;
+            }
+            if finding.kind == ConditionKind::NeedsAssignment
+                && (report.inventory.observed_ms > now
+                    || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)
+            {
+                continue;
             }
             apply_suppression(finding, now);
             if !finding.eligible || finding.suppressed.is_some() {
@@ -629,4 +708,62 @@ fn truncate(text: &mut String, limit: usize) {
         cutoff = cutoff.saturating_sub(1);
     }
     text.truncate(cutoff);
+}
+
+#[implements("FR-054-AC-6")]
+fn terminal(observation: &Observation, ticket: &str) -> bool {
+    observation
+        .inventory
+        .member_tickets
+        .contains(&ticket.to_uppercase())
+        && observation.inventory.observed_ms <= observation.observed_ms
+        && observation
+            .observed_ms
+            .saturating_sub(observation.inventory.observed_ms)
+            <= CACHE_MAX_AGE_MS
+        && observation
+            .inventory
+            .terminal_tickets
+            .get(&ticket.to_uppercase())
+            .is_some_and(|state| {
+                matches!(
+                    state,
+                    crate::WorkflowStateType::Completed
+                        | crate::WorkflowStateType::Canceled
+                        | crate::WorkflowStateType::Duplicate
+                )
+            })
+}
+
+#[implements("FR-054-AC-6")]
+fn expected_work(lane: &super::LaneObservation, ticket: &str) -> bool {
+    lane.unavailable.is_none()
+        && matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
+        && lane
+            .focus
+            .as_deref()
+            .is_some_and(|focus| focus.eq_ignore_ascii_case(ticket))
+}
+
+fn finding_priority(kind: ConditionKind) -> u8 {
+    match kind {
+        ConditionKind::AssignedIdle => 0,
+        ConditionKind::NeedsAssignment => 1,
+        ConditionKind::StaleOrder => 2,
+        ConditionKind::SourceFault => 3,
+    }
+}
+
+#[implements("FR-054-AC-4", "FR-054-AC-6")]
+fn remaining_assignments(
+    observation: &Observation,
+    lane: &super::LaneObservation,
+) -> Option<Vec<String>> {
+    lane.assignments.as_ref().map(|tickets| {
+        tickets
+            .iter()
+            .filter(|ticket| !terminal(observation, ticket))
+            .cloned()
+            .collect()
+    })
 }

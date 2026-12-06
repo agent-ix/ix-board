@@ -52,6 +52,7 @@ pub enum Command {
     },
 }
 
+#[implements("FR-054-AC-8")]
 fn parse_timeout(value: &str) -> Result<u64, String> {
     let seconds = crate::agents::parse_duration(value)?;
     if seconds > 120 {
@@ -116,6 +117,7 @@ fn refresh(program: &str, timeout: Duration) -> Result<Report, GuardError> {
     Store::open(&config.state_path)?.observe_attempt(&name, &entry, observation, &attempt)
 }
 
+#[implements("FR-054-AC-6")]
 fn retry(program: &str, condition: &str) -> Result<Report, GuardError> {
     let (config, name, entry) = super::load(program)?;
     let mut store = Store::open(&config.state_path)?;
@@ -125,6 +127,7 @@ fn retry(program: &str, condition: &str) -> Result<Report, GuardError> {
         .ok_or_else(|| GuardError::State("retry report unavailable".into()))
 }
 
+#[implements("FR-054-AC-1", "FR-054-AC-8")]
 fn failure_observation(reason: &str) -> Observation {
     let observed_ms = super::now_ms();
     Observation {
@@ -134,8 +137,10 @@ fn failure_observation(reason: &str) -> Observation {
         lanes: Vec::new(),
         inventory: Inventory {
             observed_ms,
+            member_tickets: std::collections::BTreeSet::new(),
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
+            terminal_tickets: BTreeMap::new(),
             complete: false,
             unavailable: vec![reason.to_owned()],
         },
@@ -177,6 +182,7 @@ fn failure_report(program: &str, reason: &str) -> Report {
     }
 }
 
+#[implements("FR-054-AC-1")]
 fn emit_report(report: &Report, json: bool) {
     if json {
         let _ = serde_json::to_writer(std::io::stdout().lock(), report);
@@ -243,6 +249,7 @@ fn read_hook_input(reader: impl Read + Send + 'static) -> Result<HookInput, Guar
     serde_json::from_slice(&bytes).map_err(|error| GuardError::Input(error.to_string()))
 }
 
+#[implements("FR-054-AC-7", "FR-054-AC-8")]
 fn local_revision(entry: &Program) -> Result<String, GuardError> {
     let metadata = std::fs::metadata(&entry.scope)
         .map_err(|error| GuardError::Configuration(error.to_string()))?;
@@ -308,6 +315,7 @@ fn hook(program: &str) -> Result<HookOutput, GuardError> {
     })
 }
 
+#[implements("FR-054-AC-8")]
 fn capture(reader: impl Read + Send + 'static) -> mpsc::Receiver<Result<Vec<u8>, String>> {
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
@@ -421,6 +429,7 @@ fn supervise_command(mut command: ProcessCommand, timeout: Duration) -> Result<R
     ))
 }
 
+#[implements("FR-054-AC-8")]
 fn kill_group(id: u32) {
     #[cfg(unix)]
     if let Ok(raw) = i32::try_from(id)

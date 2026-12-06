@@ -539,38 +539,6 @@ pub fn run_with_timeout(
 
 /// The FR-037 focus state of each lane, read in one relay stream pass. Missing or unreadable
 /// activity is kept unavailable and never treated as a successful push.
-fn lane_focus_states(
-    config: &FleetConfig,
-    report: &crate::fleet::FleetReport,
-    facts: &TickFacts,
-    bus: &mut impl crate::fleet::assign::AssignBus,
-) -> Result<BTreeMap<String, crate::fleet::focus::Focus>, String> {
-    let lanes = report
-        .rows
-        .iter()
-        .map(|row| row.lane.clone())
-        .collect::<Vec<_>>();
-    let activity = bus.lane_events_for(&lanes)?;
-    let window_ms = i64::try_from(config.focus_window.as_millis()).unwrap_or(i64::MAX);
-    let mut focus = BTreeMap::new();
-    for row in &report.rows {
-        let key = row.lane.to_lowercase();
-        let tickets: Vec<String> = facts
-            .assignments
-            .as_ref()
-            .and_then(|a| a.get(&key))
-            .cloned()
-            .unwrap_or_default();
-        let Some(events) = activity.get(&key) else {
-            continue;
-        };
-        let keys = crate::fleet::assign::focus_keys(&config.team_keys, &tickets);
-        let derived = crate::fleet::focus::derive(events, report.run_ms, window_ms, None, &keys);
-        focus.insert(key, derived);
-    }
-    Ok(focus)
-}
-
 /// What a tick commits besides its report.
 pub struct TickInputs<'a> {
     /// Tick settings.
@@ -589,7 +557,7 @@ pub struct TickInputs<'a> {
 /// # Errors
 ///
 /// A ledger failure; no tick is committed then.
-#[implements("FR-039-AC-12")]
+#[implements("FR-039-AC-12", "FR-037-AC-1", "FR-037-AC-2")]
 pub fn commit_completing(
     config: &FleetConfig,
     report: &mut crate::fleet::FleetReport,
@@ -597,7 +565,17 @@ pub fn commit_completing(
     bus: &mut impl crate::fleet::assign::AssignBus,
 ) -> Result<TickOutput, FleetError> {
     ledger::complete_assignments(config, inputs.settings, report, bus);
-    let focus = match lane_focus_states(config, report, inputs.facts, bus) {
+    let empty_assignments = BTreeMap::new();
+    let focus = match crate::fleet::focus::read_states(
+        config,
+        report,
+        inputs
+            .facts
+            .assignments
+            .as_ref()
+            .unwrap_or(&empty_assignments),
+        bus,
+    ) {
         Ok(focus) => focus,
         Err(error) => {
             report.add_unreadable_source("relay:activity", error);

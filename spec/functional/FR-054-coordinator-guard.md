@@ -26,7 +26,8 @@ candidate already assigned, started, attached to an open PR or represented by a 
 not unowned work. NO_READY_WORK requires complete scope, lane, assignment, blocker, PR and branch
 inventory; it is scoped absence of unowned ready work, never permission to widen scope.
 
-Continuous idle is the run of fresh IDLE observations, not the newest relay event's age. A gap
+Continuous idle is the run of fresh IDLE observations sharing the same native session and
+known turn-close identity, not the newest relay event's age. A gap
 longer than twice the five-minute check interval, a missing observation, WAITING or UNKNOWN
 breaks that run. A program change cannot reset the coordinator-wide prompt budget.
 
@@ -46,10 +47,10 @@ emit a diagnostic. Retry is an explicit operator command; acknowledgements are n
 |---|---|---|
 | FR-054-AC-1 | Check emits a versioned typed CLEAR, ACTION_REQUIRED, WAITING, NO_READY_WORK or UNKNOWN report. Incomplete inputs never return CLEAR or NO_READY_WORK; settled exits 0 and ACTION_REQUIRED/UNKNOWN exits 1. | Test |
 | FR-054-AC-2 | Live collection reads scoped fleet facts, assignments and bounded complete workspace/PR/branch inventory without fleet ledger/assignment/action writes. Missing configured lanes or ambiguous coordinator binding is UNKNOWN. | Test |
-| FR-054-AC-3 | An idle finding becomes overdue after ten minutes of contiguous IDLE samples with no gap over ten minutes; WAITING, WORKING, UNKNOWN, missing/stale or reversed-clock samples break the idle run. Owned queued/running builds and child workers retain the fleet classifier's WAITING/WORKING result. | Test |
+| FR-054-AC-3 | An idle finding becomes overdue after ten minutes of contiguous IDLE samples sharing a known native turn-close identity, with no gap over ten minutes; changed turns, WAITING, WORKING, UNKNOWN, missing/stale or reversed-clock samples break the idle run. Owned queued/running builds and child workers retain the fleet classifier's WAITING/WORKING result. | Test |
 | FR-054-AC-4 | Empty complete scoped unowned-ready inventory suppresses only idle empty staffing; it does not suppress assigned idle work, stale orders or source faults. Failed/partial queries remain UNKNOWN. | Test |
 | FR-054-AC-5 | Atomic reminder claims survive concurrent processes and restarts; normalized stable conditions exclude volatile reasons/time/session. Per-condition and coordinator-wide 15-minute cooldowns apply, including across scope changes. One prompt aggregates eligible findings. | Test |
-| FR-054-AC-6 | Three reminders create one persistent open escalation for that condition. Missing/stale/changed reasons and acknowledgements do not reset it. Fresh recovery or explicit retry ends suppression; conditions still idle retain their reminder count. | Test |
+| FR-054-AC-6 | Three reminders create one persistent open escalation for that condition. Missing/stale/changed reasons and acknowledgements do not reset it. Fresh expected-ticket work, explicit fresh scoped terminal disposition or operator retry ends suppression; conditions still idle retain their reminder count. Positive terminal evidence is independent of unrelated readiness-source failures. | Test |
 | FR-054-AC-7 | Hook performs no remote read, allows stop_hook_active, non-Stop/subagent, mismatched identity, stale/future cache, observation mode and state failures; enforcement emits only valid bounded Claude block/reason JSON after durable claim. | Test |
 | FR-054-AC-8 | Check source refresh and hook input/output/state lock waits are bounded. A timed-out check publishes UNKNOWN and cannot leave fresh actionable cache. Unknown fields at owned config/persistence boundaries are refused; additive Claude common input fields are accepted. | Test |
 | FR-054-AC-9 | Plugin documentation supplies opt-in Stop configuration and exactly one five-minute supported scheduler wakeup, distinguishes heartbeat supervision from Stop enforcement, and explains observe/enforce, cooldown, no-work, escalation and retry. Existing relay hooks are preserved. | Inspection |
