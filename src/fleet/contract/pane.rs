@@ -202,6 +202,7 @@ pub fn facts(text: &str, harness: HarnessKind) -> Result<PaneFacts, Violation> {
 }
 
 /// Removes a padded right box border and its sidebar from a resized terminal snapshot.
+#[implements("FR-053-AC-2")]
 fn strip_border<'a>(line: &'a str, sidebar_columns: &[usize]) -> &'a str {
     if let Some((left, _)) = line.split_once('│')
         && sidebar_columns.contains(&left.chars().count())
@@ -223,6 +224,7 @@ fn is_notice(line: &str) -> bool {
     indent(line) >= NOTICE_INDENT && !line.trim().is_empty()
 }
 
+#[implements("FR-053-AC-2")]
 fn is_collapsed_rows(line: &str) -> bool {
     line.trim()
         .strip_prefix("↓ ")
@@ -337,6 +339,7 @@ fn is_codex_prompt(line: &str) -> bool {
     (line == "›" || line.starts_with("› ")) && !is_option(line)
 }
 
+#[implements("FR-053-AC-2")]
 fn is_composer_hint(line: &str) -> bool {
     let trimmed = line.trim_start();
     trimmed.starts_with("? for shortcuts")
@@ -405,6 +408,7 @@ fn codex(lines: &[&str]) -> Result<PaneFacts, Violation> {
 }
 
 /// Blank or notice lines below every other region kind.
+#[implements("FR-053-AC-2")]
 fn tail_chrome(
     lines: &[&str],
     index: usize,
@@ -422,6 +426,7 @@ fn tail_chrome(
 }
 
 /// Lines below the Codex composer: draft continuation, model line, hint, blanks and notices.
+#[implements("FR-053-AC-2")]
 fn codex_lower(
     lines: &[&str],
     prompt: usize,
@@ -533,6 +538,7 @@ fn queued_block(lines: &[&str], start: usize, hint: usize, region: &mut Vec<(usi
     push(region, hint, LineKind::QueuedHint);
 }
 
+#[implements("FR-053-AC-2")]
 fn upper_chrome(
     lines: &[&str],
     index: usize,
@@ -675,6 +681,7 @@ fn claude(lines: &[&str]) -> Result<PaneFacts, Violation> {
     Ok(finish(lines, region, facts))
 }
 
+#[implements("FR-053-AC-2")]
 fn claude_lower(
     lines: &[&str],
     lower: usize,
@@ -709,6 +716,7 @@ fn claude_lower(
     Ok(())
 }
 
+#[implements("FR-053-AC-2", "FR-053-AC-3", "FR-034-AC-24")]
 fn remote_control_setup(lines: &[&str]) -> Result<PaneFacts, Violation> {
     const QUESTION: &str = "Choose [1/2] (default: 1):";
     let start = lines
