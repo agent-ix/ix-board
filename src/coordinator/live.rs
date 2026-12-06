@@ -373,15 +373,14 @@ fn apply_current_ownership(
             }) {
                 continue;
             }
-            if let Some(ticket) = order.expect_ticket.as_ref() {
-                if !inventory
+            if let Some(ticket) = order.expect_ticket.as_ref()
+                && !inventory
                     .terminal_tickets
                     .contains_key(&ticket.to_uppercase())
-                {
-                    inventory
-                        .ready
-                        .retain(|ready| !ready.eq_ignore_ascii_case(ticket));
-                }
+            {
+                inventory
+                    .ready
+                    .retain(|ready| !ready.eq_ignore_ascii_case(ticket));
             }
             let Some(lane) = lanes
                 .iter_mut()
