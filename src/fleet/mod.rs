@@ -27,6 +27,8 @@ pub mod tick;
 use ix_trace_rs::implements;
 
 pub use classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds};
+pub use order_history::{RetainedOrderCoverage, RetainedOrderHistoricalGap};
+
 pub use config::{
     FleetConfig, RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER,
     RELAY_DEFAULT_WORKING_WINDOW,

@@ -378,6 +378,9 @@ pub struct UnresolvedOrder {
 /// What one read of the relay receipt history found.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReceiptRead {
+    /// Typed retained-window proof; absent in unread or legacy observations.
+    /// Historical gaps are separate from bounded completeness.
+    pub retained_order_coverage: Option<super::RetainedOrderCoverage>,
     /// Complete retained typed order rows, including acted transport receipts; activity alone
     /// does not establish expected-ticket uptake or ticket disposition.
     pub retained_orders: Vec<relay_core::receipts::OrderState>,

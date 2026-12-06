@@ -6,7 +6,9 @@
 
 use super::SourceError;
 use super::ledger::{Ledger, resolve_path};
-use super::order_history::{OrderSnapshot, read_order_snapshot};
+#[cfg(test)]
+use super::order_history::RetainedOrderCoverage;
+use super::order_history::{OrderSnapshot, RetainedOrderHistoricalGap, read_order_snapshot};
 use super::report::{
     ExpiredOrder, HostSeries, OrderReceipts, ProbeReading, ReceiptRead, RegInfo, RelayConfig,
     RelaySnapshot, SeriesSource, UnresolvedOrder, parse_event,
@@ -1065,26 +1067,34 @@ fn append_order_snapshot(
     snapshot: &OrderSnapshot,
     expired: &ExpiredOrders,
 ) {
-    if snapshot.available {
+    let mut coverage = snapshot.coverage.clone();
+    if coverage.available {
         for order in &expired.orders {
             if !snapshot
                 .orders
                 .iter()
                 .any(|retained| retained.order_id == order.original_id)
             {
+                coverage.historical_gaps.push(
+                    RetainedOrderHistoricalGap::OutstandingOrderMissing {
+                        order: order.clone(),
+                    },
+                );
                 read.unread_coverage_limits.push(format!(
                     "outstanding order {} for {} is absent from retained window {}..={}",
                     order.original_id,
                     order.recipient,
-                    snapshot.window_since,
-                    snapshot.window_until
+                    snapshot.coverage.since_ms,
+                    snapshot.coverage.until_ms
                 ));
             }
         }
     }
+    read.retained_order_coverage = Some(coverage);
     read.retained_orders.extend(snapshot.orders.iter().cloned());
-    if !snapshot.available {
+    if !snapshot.coverage.available {
         let reason = snapshot
+            .coverage
             .unavailable_reason
             .as_deref()
             .unwrap_or("incomplete");
@@ -1104,7 +1114,7 @@ fn append_order_snapshot(
     }
     read.skipped = read
         .skipped
-        .saturating_add(u64::try_from(snapshot.skipped).unwrap_or(u64::MAX));
+        .saturating_add(u64::try_from(snapshot.coverage.skipped).unwrap_or(u64::MAX));
     read.unread_orders.extend(
         snapshot
             .orders
@@ -1213,12 +1223,15 @@ mod unread_order_tests {
             ..ExpiredOrders::default()
         };
         let mut snapshot = OrderSnapshot {
-            available: true,
-            unavailable_reason: None,
-            oldest_available_at: Some(100),
-            window_since: 100,
-            window_until: 200,
-            skipped: 0,
+            coverage: RetainedOrderCoverage {
+                available: true,
+                unavailable_reason: None,
+                oldest_available_ms: Some(100),
+                since_ms: 100,
+                until_ms: 200,
+                skipped: 0,
+                historical_gaps: Vec::new(),
+            },
             orders: vec![OrderState {
                 order_id: "newer".into(),
                 sender: "host-a:team:sender".into(),
@@ -1236,7 +1249,25 @@ mod unread_order_tests {
             }],
         };
         let mut read = receipt_read_from(&expired, &["host-a:team:lane".into()]);
+        assert!(read.retained_order_coverage.is_none());
         append_order_snapshot(&mut read, &snapshot, &expired);
+        let coverage = read
+            .retained_order_coverage
+            .as_ref()
+            .expect("typed live coverage");
+        assert!(
+            coverage.is_complete(),
+            "retained completeness is separate from history"
+        );
+        assert_eq!((coverage.since_ms, coverage.until_ms), (100, 200));
+        assert_eq!(coverage.oldest_available_ms, Some(100));
+        assert_eq!(coverage.skipped, 0);
+        assert_eq!(
+            coverage.historical_gaps,
+            [RetainedOrderHistoricalGap::OutstandingOrderMissing {
+                order: expired.orders[0].clone(),
+            }]
+        );
         assert_eq!(read.retained_orders.len(), 1);
         assert_eq!(
             read.orders.len(),
@@ -1251,8 +1282,8 @@ mod unread_order_tests {
         );
 
         // A source that includes the exact outstanding identity needs no residual gap.
-        snapshot.window_since = 0;
-        snapshot.oldest_available_at = Some(0);
+        snapshot.coverage.since_ms = 0;
+        snapshot.coverage.oldest_available_ms = Some(0);
         snapshot.orders[0].order_id = "older".into();
         snapshot.orders[0].enqueued_at_ms = 10;
         snapshot.orders[0].deadline_at = 20;
@@ -1260,6 +1291,14 @@ mod unread_order_tests {
         let mut matched = receipt_read_from(&expired, &["host-a:team:lane".into()]);
         append_order_snapshot(&mut matched, &snapshot, &expired);
         assert!(matched.unread_coverage_limits.is_empty());
+        assert!(
+            matched
+                .retained_order_coverage
+                .as_ref()
+                .unwrap()
+                .historical_gaps
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1286,17 +1325,20 @@ mod unread_order_tests {
             "unreadable_order_records",
         ] {
             let snapshot = OrderSnapshot {
+                coverage: RetainedOrderCoverage {
+                    since_ms: 0,
+                    until_ms: 100_000,
+                    oldest_available_ms: Some(10_000),
+                    available: false,
+                    unavailable_reason: Some(reason.into()),
+                    skipped: 2,
+                    historical_gaps: Vec::new(),
+                },
                 orders: vec![
                     order("dead", Some("dead_lettered")),
                     order("removed", Some("removed")),
                     order("queued", Some("queued")),
                 ],
-                window_since: 0,
-                window_until: 100_000,
-                oldest_available_at: Some(10_000),
-                available: false,
-                unavailable_reason: Some(reason.into()),
-                skipped: 2,
             };
             let mut read = ReceiptRead::default();
             append_order_snapshot(&mut read, &snapshot, &ExpiredOrders::default());
