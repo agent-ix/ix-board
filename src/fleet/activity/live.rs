@@ -1232,8 +1232,9 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 schema_version: super::super::SCHEMA_VERSION,
                 activity: None,
             });
-            report.add_unreadable_source(
+            report.add_unreadable_lane_source(
                 "relay.registry",
+                lane,
                 format!("fresh host probe discovered unregistered lane {lane}"),
             );
         }

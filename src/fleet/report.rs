@@ -624,6 +624,22 @@ impl FleetReport {
         self.complete = false;
     }
 
+    /// Keep a source failure attributable to its observed lane for scoped consumers.
+    #[implements("FR-034-AC-24", "FR-054-AC-2")]
+    pub fn add_unreadable_lane_source(&mut self, source: &str, lane: &str, reason: String) {
+        self.defects.push(Defect {
+            kind: DefectKind::UnreadableSource,
+            source: source.to_owned(),
+            host: lane.split(':').next().map(str::to_owned),
+            lane: Some(lane.to_owned()),
+            reason,
+            observed_ms: self.run_ms,
+            first_seen_ms: None,
+        });
+        self.defects.sort();
+        self.complete = false;
+    }
+
     /// Adds the `ledger_unwritable` defect for a run whose ledger write failed.
     pub fn add_ledger_defect(&mut self, reason: String) {
         self.defects.push(Defect {

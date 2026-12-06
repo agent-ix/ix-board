@@ -40,6 +40,12 @@ pub enum Command {
         /// Program key in the coordinator configuration.
         #[arg(long)]
         program: String,
+        /// Refresh bounded scoped evidence after exact native caller preflight.
+        #[arg(long)]
+        refresh: bool,
+        /// Total refresh deadline; the Claude hook timeout must be longer.
+        #[arg(long, default_value = "30s", value_parser = parse_timeout)]
+        timeout: u64,
     },
     /// Explicit operator retry of one unresolved escalated condition.
     Retry {
@@ -65,8 +71,12 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
     match command {
-        Command::Hook { program } => {
-            let output = match hook(&program) {
+        Command::Hook {
+            program,
+            refresh,
+            timeout,
+        } => {
+            let output = match hook(&program, refresh, Duration::from_secs(timeout)) {
                 Ok(output) => output,
                 Err(error) => {
                     eprintln!("{error}");
@@ -272,7 +282,7 @@ fn is_main_stop(input: &HookInput) -> bool {
 }
 
 #[implements("FR-054-AC-5", "FR-054-AC-7")]
-fn hook(program: &str) -> Result<HookOutput, GuardError> {
+fn hook(program: &str, refresh: bool, timeout: Duration) -> Result<HookOutput, GuardError> {
     let input = read_hook_input(std::io::stdin())?;
     if !is_main_stop(&input) {
         return Ok(HookOutput::default());
@@ -291,22 +301,84 @@ fn hook(program: &str) -> Result<HookOutput, GuardError> {
     let pane = std::env::var("HERDR_PANE_ID")
         .map_err(|_| GuardError::Configuration("HERDR_PANE_ID unavailable".into()))?;
     let revision = local_revision(&entry)?;
+    let caller = HookCaller {
+        session_id: &input.session_id,
+        pane: &pane,
+        revision: &revision,
+    };
+    claim_for_caller(
+        &name,
+        &config,
+        &entry,
+        &caller,
+        refresh.then_some(timeout),
+        &supervise,
+        &super::now_ms,
+    )
+}
+
+struct HookCaller<'a> {
+    session_id: &'a str,
+    pane: &'a str,
+    revision: &'a str,
+}
+
+#[implements("FR-054-AC-7", "FR-054-AC-8")]
+fn claim_for_caller(
+    name: &str,
+    config: &super::Config,
+    entry: &Program,
+    caller: &HookCaller<'_>,
+    refresh_timeout: Option<Duration>,
+    refresh: &impl Fn(&str, Duration) -> Result<Report, GuardError>,
+    clock: &impl Fn() -> i64,
+) -> Result<HookOutput, GuardError> {
     let mut store = Store::open(&config.state_path)?;
-    let Some(report) = store.read(&entry.coordinator, &name)? else {
+    if let Some(timeout) = refresh_timeout {
+        let Some(hint) = store.binding_hint(&entry.coordinator, name)? else {
+            return Ok(HookOutput::default());
+        };
+        if hint.session_id != caller.session_id || hint.pane != caller.pane {
+            return Ok(HookOutput::default());
+        }
+        let fresh = store.read(&entry.coordinator, name)?.is_some_and(|report| {
+            report.scope_revision == caller.revision
+                && report.binding.as_ref().is_some_and(|binding| {
+                    binding.session_id == caller.session_id
+                        && binding.pane == caller.pane
+                        && clock() >= binding.verified_at_ms
+                        && clock().saturating_sub(binding.verified_at_ms) <= super::CACHE_MAX_AGE_MS
+                })
+                && clock() >= report.observed_ms
+                && clock().saturating_sub(report.observed_ms) <= super::CACHE_MAX_AGE_MS
+        });
+        if !fresh {
+            if store.refresh_recent(&entry.coordinator, name, clock())? {
+                return Ok(HookOutput::default());
+            }
+            drop(store);
+            if let Err(error) = refresh(name, timeout) {
+                let _ = failure_report(name, &error.to_string());
+                return Ok(HookOutput::default());
+            }
+            store = Store::open(&config.state_path)?;
+        }
+    }
+    let Some(report) = store.read(&entry.coordinator, name)? else {
         return Ok(HookOutput::default());
     };
     let Some(binding) = report.binding else {
         return Ok(HookOutput::default());
     };
-    let now = super::now_ms();
-    if binding.session_id != input.session_id
-        || binding.pane != pane
+    let now = clock();
+    if binding.session_id != caller.session_id
+        || binding.pane != caller.pane
         || now < binding.verified_at_ms
         || now.saturating_sub(binding.verified_at_ms) > super::CACHE_MAX_AGE_MS
     {
         return Ok(HookOutput::default());
     }
-    let Some(reason) = store.claim(&name, &entry, &binding, &revision, now)? else {
+    let Some(reason) = store.claim(name, entry, &binding, caller.revision, now)? else {
         return Ok(HookOutput::default());
     };
     Ok(HookOutput {
@@ -424,6 +496,9 @@ fn supervise_command(mut command: ProcessCommand, timeout: Duration) -> Result<R
     kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
+    if let Ok(Ok(stderr)) = stderr.recv_timeout(Duration::from_millis(250)) {
+        let _ = std::io::stderr().write_all(&stderr);
+    }
     Err(GuardError::Source(
         "check deadline exceeded; sources incomplete".into(),
     ))
@@ -519,3 +594,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "refresh_tests.rs"]
+mod refresh_tests;

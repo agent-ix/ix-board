@@ -28,6 +28,8 @@ pub(super) struct Store(Connection, PathBuf);
 struct RefreshAttempt {
     schema_version: u32,
     generation: String,
+    #[serde(default)]
+    attempted_at_ms: i64,
 }
 
 fn error(error: impl std::fmt::Display) -> GuardError {
@@ -60,6 +62,7 @@ impl Store {
             INSERT INTO guard_meta SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM guard_meta);
             CREATE TABLE IF NOT EXISTS guard_reports(coordinator TEXT NOT NULL,program TEXT NOT NULL,report TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_conditions(coordinator TEXT NOT NULL,program TEXT NOT NULL,id TEXT NOT NULL,finding TEXT NOT NULL,PRIMARY KEY(coordinator,program,id));
+            CREATE TABLE IF NOT EXISTS guard_binding_hints(coordinator TEXT NOT NULL,program TEXT NOT NULL,binding TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);")
             .map_err(error)?;
         let version: u32 = connection
@@ -77,6 +80,47 @@ impl Store {
         program: &str,
     ) -> Result<Option<Report>, GuardError> {
         read_report(&self.0, coordinator, program)
+    }
+
+    /// A last verified caller hint permits refresh only, never a reminder claim.
+    #[implements("FR-054-AC-7")]
+    pub(super) fn binding_hint(
+        &self,
+        coordinator: &str,
+        program: &str,
+    ) -> Result<Option<Binding>, GuardError> {
+        let value: Option<String> = self
+            .0
+            .query_row(
+                "SELECT binding FROM guard_binding_hints WHERE coordinator=?1 AND program=?2",
+                params![coordinator, program],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        match value {
+            Some(value) => serde_json::from_str(&value).map(Some).map_err(error),
+            None => Ok(self
+                .read(coordinator, program)?
+                .and_then(|report| report.binding)),
+        }
+    }
+
+    /// Debounce a just-attempted refresh even when that attempt published UNKNOWN.
+    #[implements("FR-054-AC-7", "FR-054-AC-8")]
+    pub(super) fn refresh_recent(
+        &self,
+        coordinator: &str,
+        program: &str,
+        now: i64,
+    ) -> Result<bool, GuardError> {
+        Ok(
+            read_attempt(&self.1, coordinator, program)?.is_some_and(|attempt| {
+                attempt.attempted_at_ms > 0
+                    && now >= attempt.attempted_at_ms
+                    && now.saturating_sub(attempt.attempted_at_ms) <= CACHE_MAX_AGE_MS
+            }),
+        )
     }
 
     #[implements("FR-054-AC-1", "FR-054-AC-3", "FR-054-AC-4", "FR-054-AC-6")]
@@ -118,6 +162,7 @@ impl Store {
             let document = RefreshAttempt {
                 schema_version: SCHEMA_VERSION,
                 generation: generation.clone(),
+                attempted_at_ms: super::now_ms(),
             };
             let bytes = serde_json::to_vec(&document).map_err(error)?;
             file.write_all(&bytes).map_err(error)?;
@@ -158,7 +203,27 @@ impl Store {
         mut observation: Observation,
         attempt: Option<&str>,
     ) -> Result<Report, GuardError> {
+        let inventory_fresh = observation.inventory.observed_ms <= observation.observed_ms
+            && observation
+                .observed_ms
+                .saturating_sub(observation.inventory.observed_ms)
+                <= CACHE_MAX_AGE_MS;
+        if !inventory_fresh {
+            observation.inventory.complete = false;
+            observation.inventory.ready.clear();
+            observation.faults.insert(
+                "scope_inventory_freshness".into(),
+                "scoped inventory expired or is future dated at observation completion".into(),
+            );
+        }
         for lane in &mut observation.lanes {
+            if !inventory_fresh {
+                lane.unavailable = Some("scoped ownership snapshot is not fresh".into());
+            }
+            if lane.stale_order {
+                let source = format!("relay.receipts:{}", lane.lane);
+                observation.faults.entry(source).or_insert_with(|| "expired receipt lacks an attributable current scoped order; investigate attribution without replaying work".into());
+            }
             if lane.assignments.is_none() {
                 let reason = "lane assignment ownership is unavailable".to_owned();
                 lane.unavailable = Some(reason.clone());
@@ -208,7 +273,22 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
+        if let Some(attempt) = attempt
+            && current_generation(&self.1, &entry.coordinator, program)?.as_deref() != Some(attempt)
+        {
+            return Err(error(
+                "collection superseded while waiting for state transaction",
+            ));
+        }
         let previous = read_report(&transaction, &entry.coordinator, program)?;
+        if let Some(binding) = observation
+            .binding
+            .as_ref()
+            .or_else(|| previous.as_ref().and_then(|report| report.binding.as_ref()))
+        {
+            let encoded = serde_json::to_string(binding).map_err(error)?;
+            transaction.execute("INSERT INTO guard_binding_hints(coordinator,program,binding) VALUES(?1,?2,?3) ON CONFLICT(coordinator,program) DO UPDATE SET binding=excluded.binding", params![entry.coordinator, program, encoded]).map_err(error)?;
+        }
         let mut stored = read_conditions(&transaction, &entry.coordinator, program)?;
         let mut findings = BTreeMap::new();
         for lane in &observation.lanes {
@@ -242,12 +322,22 @@ impl Store {
                     first_ticket.as_deref(),
                 )?;
                 let prior = stored.get(&id);
-                let since = if continuous {
+                let sampled_since = if continuous {
                     prior
                         .and_then(|finding| finding.idle_since_ms)
                         .unwrap_or(observation.observed_ms)
                 } else {
                     observation.observed_ms
+                };
+                let since = if previous
+                    .as_ref()
+                    .is_none_or(|report| observation.observed_ms >= report.observed_ms)
+                {
+                    lane.idle_proven_since_ms
+                        .filter(|since| *since >= 0 && *since <= observation.observed_ms)
+                        .unwrap_or(sampled_since)
+                } else {
+                    sampled_since
                 };
                 if first_ticket.is_some() || !observation.inventory.ready.is_empty() {
                     let mut finding = prior.cloned().unwrap_or_else(|| Finding {
@@ -283,7 +373,7 @@ impl Store {
                     };
                     finding.suppressed = if assignments.is_none()
                         || (kind == ConditionKind::NeedsAssignment
-                            && !observation.inventory.complete)
+                            && observation.inventory.ready.is_empty())
                     {
                         Some("ownership_or_readiness_unknown".into())
                     } else if observation.observed_ms.saturating_sub(since) < IDLE_AFTER_MS {
@@ -294,33 +384,6 @@ impl Store {
                     finding.eligible = finding.suppressed.is_none();
                     findings.insert(id, finding);
                 }
-            }
-            if lane.stale_order {
-                let ticket = lane
-                    .assignments
-                    .as_ref()
-                    .and_then(|tickets| tickets.first())
-                    .cloned();
-                if ticket.as_deref().is_some_and(|ticket| {
-                    terminal(&observation, ticket) || expected_work(lane, ticket)
-                }) {
-                    continue;
-                }
-                let id = condition_id(
-                    &entry.coordinator,
-                    program,
-                    &lane.lane,
-                    ConditionKind::StaleOrder,
-                    ticket.as_deref(),
-                )?;
-                let mut finding = stored.get(&id).cloned().unwrap_or_else(|| Finding {
-                    id: id.clone(), lane: lane.lane.clone(), kind: ConditionKind::StaleOrder, ticket,
-                    action: "Inspect the expired order and verify ticket uptake before retrying transport".into(),
-                    idle_since_ms: None, reminders: 0, next_prompt_ms: None, escalated: false, eligible: false, suppressed: None,
-                });
-                finding.eligible = lane.unavailable.is_none();
-                finding.suppressed = (!finding.eligible).then(|| "recovery_unverified".into());
-                findings.insert(id, finding);
             }
         }
         for (source, reason) in &observation.faults {
@@ -355,6 +418,12 @@ impl Store {
         // Missing evidence breaks the idle run but never erases notification history. Only
         // fresh positive work on the expected ticket or complete no-work is a disposition.
         for (id, mut old) in std::mem::take(&mut stored) {
+            if old.kind == ConditionKind::StaleOrder {
+                // The former flag-only obligation lacked a current order identity. The
+                // attributed receipt source fault is its sole investigation route now.
+                transaction.execute("DELETE FROM guard_conditions WHERE coordinator=?1 AND program=?2 AND id=?3", params![entry.coordinator, program, id]).map_err(error)?;
+                continue;
+            }
             if findings.contains_key(&id) {
                 continue;
             }
@@ -501,19 +570,27 @@ impl Store {
             return Ok(None);
         }
         let mut lines = Vec::new();
+        let mut staffing_claims = 0;
         for finding in &mut report.findings {
             if lines.len() >= 5 {
                 break;
             }
             if finding.kind == ConditionKind::NeedsAssignment
-                && (report.inventory.observed_ms > now
+                && (staffing_claims >= report.inventory.ready.len()
+                    || report.inventory.observed_ms > now
                     || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)
             {
                 continue;
             }
             apply_suppression(finding, now);
-            if !finding.eligible || finding.suppressed.is_some() {
+            if !finding.eligible
+                || finding.suppressed.is_some()
+                || finding.kind == ConditionKind::StaleOrder
+            {
                 continue;
+            }
+            if finding.kind == ConditionKind::NeedsAssignment {
+                staffing_claims += 1;
             }
             finding.reminders = finding.reminders.saturating_add(1);
             finding.next_prompt_ms = Some(now.saturating_add(COOLDOWN_MS));
@@ -542,7 +619,7 @@ impl Store {
         save(&transaction, &report)?;
         transaction.commit().map_err(error)?;
         let mut prompt = format!(
-            "Coordinator obligations for {program}:\n{}\nTake one bounded action for these findings within the configured scope. Verify uptake with the next scheduled coordinator check. Do not create another loop or repeat this reminder.",
+            "Coordinator obligations for {program}:\n{}\nTake one bounded action for these findings within the configured scope. The ready pool is shared and finite: assign each ticket at most once through the existing workflow, then refresh the check after a committed assignment. Excess lanes may remain idle when the pool is exhausted. Verify uptake with the next scheduled coordinator check. Do not create another loop or repeat this reminder.",
             lines.join("\n")
         );
         truncate(&mut prompt, 12_000);
@@ -677,6 +754,14 @@ fn current_generation(
     coordinator: &str,
     program: &str,
 ) -> Result<Option<String>, GuardError> {
+    Ok(read_attempt(path, coordinator, program)?.map(|attempt| attempt.generation))
+}
+
+fn read_attempt(
+    path: &Path,
+    coordinator: &str,
+    program: &str,
+) -> Result<Option<RefreshAttempt>, GuardError> {
     let marker = marker_path(path, coordinator, program)?;
     match std::fs::read(marker) {
         Ok(bytes) if bytes.len() <= 512 => {
@@ -690,7 +775,7 @@ fn current_generation(
             {
                 return Err(error("invalid coordinator refresh marker"));
             }
-            Ok(Some(attempt.generation))
+            Ok(Some(attempt))
         }
         Ok(_) => Err(error("coordinator refresh marker exceeds 512 bytes")),
         Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -765,4 +850,121 @@ fn remaining_assignments(
             .cloned()
             .collect()
     })
+}
+
+#[cfg(test)]
+mod generation_race_tests {
+    use super::*;
+    use crate::coordinator::{Inventory, SCHEMA_VERSION};
+    use ix_trace_rs::trace;
+    use std::cell::RefCell;
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    thread_local! {
+        static SQL_WAIT: RefCell<Option<(Sender<()>, Receiver<()>)>> = const { RefCell::new(None) };
+    }
+
+    fn wait_for_release(_attempt: i32) -> bool {
+        SQL_WAIT.with(|slot| {
+            if let Some((entered, release)) = slot.borrow_mut().take() {
+                entered.send(()).expect("signal real SQLite contention");
+                release.recv().expect("wait for newer committed refresh");
+            }
+        });
+        true
+    }
+
+    #[test]
+    #[trace("FR-054-AC-5", "FR-054-AC-8")]
+    fn superseded_writer_rechecks_generation_after_the_sql_transaction_wait() {
+        let directory = tempfile::tempdir().expect("scratch state");
+        let path = directory.path().join("guard.sqlite3");
+        let entry = Program {
+            coordinator: "draco:qsl:plan".into(),
+            scope: "/tmp/scope.toml".into(),
+            enforce: false,
+        };
+        let mut older = Store::open(&path).expect("older connection");
+        let first = Store::begin_refresh(&path, &entry.coordinator, "qsl").expect("first attempt");
+        let lock = Connection::open(&path).expect("external transaction");
+        lock.execute_batch("BEGIN IMMEDIATE")
+            .expect("hold SQL write gate");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let older_entry = entry.clone();
+        let older_write = std::thread::spawn(move || {
+            SQL_WAIT.with(|slot| *slot.borrow_mut() = Some((entered_tx, release_rx)));
+            older
+                .0
+                .busy_handler(Some(wait_for_release))
+                .expect("observe native SQL wait");
+            older.observe_attempt(
+                "qsl",
+                &older_entry,
+                Observation {
+                    observed_ms: 1_000,
+                    scope_revision: "older".into(),
+                    binding: None,
+                    lanes: Vec::new(),
+                    inventory: Inventory {
+                        observed_ms: 1_000,
+                        ready: Vec::new(),
+                        open_tickets: BTreeMap::new(),
+                        member_tickets: Default::default(),
+                        terminal_tickets: BTreeMap::new(),
+                        complete: false,
+                        unavailable: Vec::new(),
+                    },
+                    faults: BTreeMap::new(),
+                },
+                &first,
+            )
+        });
+        entered_rx
+            .recv()
+            .expect("older writer passed initial marker check and hit real SQL lock");
+        let second = Store::begin_refresh(&path, &entry.coordinator, "qsl")
+            .expect("superseding attempt independent of SQL");
+        let newer = Report {
+            schema_version: SCHEMA_VERSION,
+            generation: Some(second.clone()),
+            program: "qsl".into(),
+            coordinator: entry.coordinator.clone(),
+            scope_revision: "newer".into(),
+            observed_ms: 2_000,
+            complete: false,
+            result: ResultKind::Unknown,
+            binding: None,
+            lanes: Vec::new(),
+            findings: Vec::new(),
+            inventory: Inventory {
+                observed_ms: 2_000,
+                ready: Vec::new(),
+                open_tickets: BTreeMap::new(),
+                member_tickets: Default::default(),
+                terminal_tickets: BTreeMap::new(),
+                complete: false,
+                unavailable: Vec::new(),
+            },
+        };
+        lock.execute(
+            "INSERT INTO guard_reports(coordinator,program,report) VALUES(?1,?2,?3)",
+            params![
+                entry.coordinator,
+                "qsl",
+                serde_json::to_string(&newer).expect("typed newest cache")
+            ],
+        )
+        .expect("newer writer owns gate first");
+        lock.execute_batch("COMMIT").expect("publish newer cache");
+        release_tx.send(()).expect("release older SQL waiter");
+        assert!(older_write.join().expect("older writer thread").is_err());
+        let cached = Store::open(&path)
+            .expect("reopen")
+            .read(&entry.coordinator, "qsl")
+            .expect("read")
+            .expect("newest cache remains");
+        assert_eq!(cached.scope_revision, "newer");
+        assert_eq!(cached.generation.as_deref(), Some(second.as_str()));
+    }
 }
