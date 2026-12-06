@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::GuardError;
 
 const MAX_ROSTER_BYTES: u64 = 1_048_576;
-pub(super) const STATUS_FRESH_MS: i64 = 600_000;
+pub(super) const STATUS_FRESH_MS: i64 = 45 * 60_000;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -23,6 +23,19 @@ pub(super) struct Roster {
     pub staffing_paused: bool,
     pub lanes: Vec<RosterLane>,
     pub released_orders: Vec<ReleasedOrder>,
+    /// Read-only setup context; adoption always rereads sources and never trusts this as authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft_evidence: Option<DraftEvidence>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DraftEvidence {
+    pub worker_status: Vec<relay_core::StatusReply>,
+    pub current_plans: BTreeMap<String, Option<VerifiedPlan>>,
+    pub retained_orders: Vec<relay_core::receipts::OrderState>,
+    pub historical_order_gaps: Vec<String>,
+    pub missing: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

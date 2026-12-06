@@ -12,7 +12,10 @@ use ix_trace_rs::implements;
 use relay_core::assignment::{AssignWrite, AssignWriter, AssignedTicket, AssignmentList};
 
 use super::GuardError;
-use super::roster::{AdoptionReport, Baseline, Roster, RosterState, STATUS_FRESH_MS, VerifiedPlan};
+use super::roster::{
+    AdoptionReport, Baseline, DraftEvidence, ExpectedPlanVersion, Roster, RosterLane, RosterState,
+    STATUS_FRESH_MS, VerifiedPlan,
+};
 
 pub(super) struct Deadline(Instant);
 impl Deadline {
@@ -48,6 +51,139 @@ pub(super) fn adopt(program: &str, path: &Path, timeout: Duration) -> AdoptionRe
         Err(error) => report.errors.push(error.to_string()),
     }
     report
+}
+
+#[implements("FR-054-AC-11")]
+pub(super) fn draft(
+    program: &str,
+    request_id: &str,
+    timeout: Duration,
+) -> Result<Roster, GuardError> {
+    let deadline = Deadline::new(timeout);
+    let (_, _, entry) = super::load(program)?;
+    let scope = crate::program_review::ProgramScope::load(&entry.scope)
+        .map_err(|error| source(&error.to_string()))?;
+    let id: relay_core::StatusRequestId = request_id
+        .parse()
+        .map_err(|error: relay_core::StatusError| source(&error.to_string()))?;
+    let mut relay = super::live::connect(timeout)?;
+    let agents = relay.agents().map_err(|error| source(&error.to_string()))?;
+    deadline.step(&mut relay)?;
+    let now = relay
+        .lane_lists()
+        .map_err(|error| source(&error.to_string()))?
+        .now_ms;
+    deadline.step(&mut relay)?;
+    let status = relay
+        .status_snapshot(&id)
+        .map_err(|error| source(&error.to_string()))?;
+    let mut evidence = DraftEvidence {
+        worker_status: Vec::new(),
+        current_plans: BTreeMap::new(),
+        retained_orders: Vec::new(),
+        historical_order_gaps: Vec::new(),
+        missing: Vec::new(),
+    };
+    if let Some((request, replies)) = status {
+        if !fresh(request.created_at_ms, now) {
+            evidence
+                .missing
+                .push("status request is stale or future dated".into());
+        }
+        evidence.worker_status = replies;
+    } else {
+        evidence.missing.push("status request is missing".into());
+    }
+    let mut lanes = Vec::new();
+    for scoped in &scope.lanes {
+        let address = scoped.address.to_lowercase();
+        deadline.step(&mut relay)?;
+        let plan = relay
+            .assignment(&address)
+            .map_err(|error| source(&error.to_string()))?;
+        let expected_plan_version =
+            plan.as_ref()
+                .map_or(ExpectedPlanVersion::NeverWritten, |plan| {
+                    ExpectedPlanVersion::Version {
+                        version: plan.version,
+                    }
+                });
+        evidence
+            .current_plans
+            .insert(address.clone(), plan.as_ref().map(saved));
+        let Some(registration) =
+            super::live::verified_registration(&agents.registrations, &address, now)
+        else {
+            evidence.missing.push(format!("{address}: genuine current native identity is unavailable; no lane or empty ownership inferred"));
+            continue;
+        };
+        if !evidence
+            .worker_status
+            .iter()
+            .any(|reply| reply.agent == registration.name && fresh(reply.submitted_at_ms, now))
+        {
+            evidence.missing.push(format!(
+                "{address}: fresh structured status reply is missing"
+            ));
+        }
+        lanes.push(RosterLane {
+            lane: address,
+            worker_session_id: registration
+                .session_id
+                .as_ref()
+                .ok_or_else(|| source("verified worker SID missing"))?
+                .as_str()
+                .into(),
+            status_agent: registration.name.clone(),
+            held_tickets: Vec::new(),
+            queued_tickets: Vec::new(),
+            evidence_refs: Vec::new(),
+            expected_plan_version,
+        });
+    }
+    deadline.step(&mut relay)?;
+    let orders = crate::fleet::read_order_snapshot(&mut relay, now);
+    evidence.retained_orders = orders
+        .orders
+        .into_iter()
+        .filter(|order| {
+            scope
+                .lanes
+                .iter()
+                .any(|lane| lane.address.eq_ignore_ascii_case(&order.recipient))
+        })
+        .collect();
+    evidence.historical_order_gaps = orders
+        .coverage
+        .historical_gaps
+        .iter()
+        .take(128)
+        .map(|gap| format!("{gap:?}"))
+        .collect();
+    if !orders.coverage.is_complete() {
+        evidence
+            .missing
+            .push("retained order window is incomplete".into());
+    }
+    let roster = Roster {
+        schema_version: 1,
+        status_request_id: id,
+        complete_held_and_queued: false,
+        staffing_paused: false,
+        lanes,
+        released_orders: Vec::new(),
+        draft_evidence: Some(evidence),
+    };
+    if serde_json::to_vec(&roster)
+        .map_err(|error| source(&error.to_string()))?
+        .len()
+        > 1_048_576
+    {
+        return Err(source(
+            "read-only roster draft exceeds 1MiB; no ownership assertion created",
+        ));
+    }
+    Ok(roster)
 }
 
 #[implements("FR-054-AC-11")]
@@ -218,7 +354,8 @@ fn execute(
             "explicit roster adoption requires the configured assignment orchestrator role",
         ));
     }
-    super::store::Store::begin_refresh(&config.state_path, &entry.coordinator, &name)?;
+    let adoption_attempt =
+        super::store::Store::open(&config.state_path)?.begin_adoption(&entry.coordinator, &name)?;
     let mut adopted_plans = BTreeMap::new();
     for lane in &roster.lanes {
         deadline.step(&mut relay)?;
@@ -350,6 +487,7 @@ fn execute(
             verified_plans: adopted_plans,
             assignment_cursor: cursor,
         },
+        &adoption_attempt,
     )?;
     Ok(baseline)
 }
@@ -609,6 +747,21 @@ fn release_covers_ticket(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn status_authority_evidence_can_cover_one_existing_thirty_minute_wake_without_renewal() {
+        let now = 4_000_000;
+        assert!(fresh(
+            u64::try_from(now - 30 * 60_000).expect("timestamp"),
+            now
+        ));
+        assert!(!fresh(
+            u64::try_from(now - 46 * 60_000).expect("timestamp"),
+            now
+        ));
+        assert!(!fresh(u64::try_from(now + 1).expect("timestamp"), now));
+    }
 
     #[test]
     #[trace("FR-054-AC-11")]

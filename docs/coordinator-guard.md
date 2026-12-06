@@ -55,19 +55,24 @@ Missing projects, lanes, references or source coverage produce `UNKNOWN`.
 
 When retained relay history cannot prove current ownership, the configured coordinator can explicitly adopt a complete current roster.
 Pause new staffing writes while reconciling; workers may keep working.
-Use the existing relay status exchange for all scoped lanes together, then adopt the coordinator-authored evidence file and check:
+Use the existing relay status exchange for all scoped lanes together, gather one shared draft, then adopt the coordinator-verified file and check:
 
 ```bash
 agent-msg status-request "terra:QSL:code,luna:QSL:code"
-agent-msg status-replies REQUEST_ID
-ix-board coordinator adopt --program QSL --roster /absolute/path/current-roster.json --timeout 30s --json
+ix-board coordinator adopt --program QSL --draft --status-request REQUEST_ID --json > /tmp/qsl-roster.json
+ix-board coordinator adopt --program QSL --roster /tmp/qsl-roster.json --timeout 30s --json
 ix-board coordinator check --program QSL --json
 ```
 
 Replace the example addresses with the complete configured worker roster.
-The coordinator prepares the file from fresh worker replies, genuine current session identities, current artifacts and existing assignment metadata; no human transcription or per-worker wrapper is needed.
+The read-only draft gathers worker replies, current directory identities, per-lane assignment metadata, retained orders and named missing evidence in optional `draft_evidence`.
+It leaves both completeness and paused-staffing attestations false and never infers held work or free tickets.
+Before the explicit adoption command, the coordinator reviews that evidence and current artifacts, authors every held/queued ticket, evidence reference and exact release, and sets the attestations true only when verified.
+This shared gather needs no human transcription, private generator or per-worker probe loop.
 A status reply alone does not attest its native session or every held and queued ticket.
 If any lane remains uncertain, report that evidence and preserve `UNKNOWN` rather than asserting an empty queue.
+Setup requests and replies remain usable for at most 45 minutes, accommodating the existing 30-minute wake and gathering time; they never renew automatically or add a timer.
+Native bindings and cached checks retain their separate two-minute freshness bound.
 
 The bounded JSON file has `schema_version: 1`, `status_request_id`, `complete_held_and_queued: true`, `staffing_paused: true`, `lanes` and `released_orders`.
 Each lane records `lane`, `worker_session_id`, `status_agent`, all `held_tickets` and `queued_tickets`, `evidence_refs`, and an explicit `expected_plan_version`: `{"state":"never_written"}` or `{"state":"version","version":N}`.
@@ -75,8 +80,10 @@ Include held work outside the guarded ticket scope so reconciliation preserves i
 Missing assignment data differs from an explicitly verified empty plan; neither an omitted version nor `null` means empty.
 An evidenced release names the exact prior `order_id`, `lane`, `worker_session_id` and `evidence_refs`; it never marks a ticket complete or excuses later orders.
 
-Adoption validates the complete roster before writing explicit shared assignment SETs, including empty plans, then verifies versions and readback.
-A partial failure reports the lanes already written and saves no baseline; reconcile those writes before another explicit adoption.
+Adoption requires the existing `[assign]` orchestrator role and verifies native authority through the shared `agent-msg whoami` process-ancestry identity, exact configured address/name, same pane and fresh directory entry; a session environment variable supplies no authority.
+It rereads current sources rather than trusting `draft_evidence`, validates the complete roster, then pauses the previous baseline and cache before writing explicit shared assignment SETs, including empty plans, and verifies versions and readback.
+A partial failure reports the lanes already written, leaves ownership paused and saves no new baseline; reconcile fresh evidence before another explicit adoption.
+This pause preserves reminder budgets.
 The baseline fixes the server epoch, scope, coordinator and worker identities, plan versions and evidence.
 Checks require retained order coverage and an unbroken history of supported coordinator assignment changes after that epoch.
 Expired retention, changed scope or identities, foreign writers or missing transition history require reconciliation and a new explicit adoption.

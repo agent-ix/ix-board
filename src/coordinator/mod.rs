@@ -96,6 +96,9 @@ pub enum ConditionKind {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
+    /// Permits only current-owner/status inspection, never work resumption or reassignment.
+    #[serde(default)]
+    pub verification_only: bool,
     /// Opaque stable condition identity.
     pub id: String,
     /// Relay address, or source name for a program-level fault.
@@ -181,6 +184,9 @@ pub struct Inventory {
     /// Immutable epoch of the currently revalidated explicit ownership roster.
     #[serde(default)]
     pub ownership_baseline_epoch_ms: Option<i64>,
+    /// Exact immutable proof currently backing this observation; checked again under the claim lock.
+    #[serde(default)]
+    pub ownership_baseline_proof_hash: Option<String>,
     /// Earlier ownership uncertainty retained for inspection after explicit current-roster adoption.
     #[serde(default)]
     pub historical_ownership_gaps: Vec<String>,

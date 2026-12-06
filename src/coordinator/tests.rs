@@ -23,6 +23,21 @@ const REVISION: &str = "scope-revision";
 const LANE: &str = "draco:qsl:code";
 const COORDINATOR: &str = "draco:qsl:plan";
 
+fn open_test_store(path: &Path) -> Result<Store, super::GuardError> {
+    let store = Store::open(path)?;
+    let evidence = serde_json::json!({"baseline":{
+        "schema_version":1,"coordinator":COORDINATOR,"coordinator_session_id":"coordinator-session","scope_revision":REVISION,"adopted_at_ms":START,"retained_lower_ms":0,
+        "roster":{"schema_version":1,"status_request_id":"unit-current-roster","complete_held_and_queued":true,"staffing_paused":true,
+            "lanes":[{"lane":LANE,"worker_session_id":"unit-worker","status_agent":"unit-worker","held_tickets":[],"queued_tickets":[],"evidence_refs":["unit:explicit-current-owner"],"expected_plan_version":{"state":"never_written"}}],"released_orders":[]},
+        "plans":{},"assignment_cursor":"1-0","proof_hash":"unit-baseline"},"verified_plans":{},"assignment_cursor":"1-0"});
+    let connection =
+        Connection::open(path).map_err(|error| super::GuardError::State(error.to_string()))?;
+    for program in [PROGRAM, "other-program"] {
+        connection.execute("INSERT OR IGNORE INTO guard_rosters(coordinator,program,evidence) VALUES(?1,?2,?3)", rusqlite::params![COORDINATOR,program,evidence.to_string()]).map_err(|error| super::GuardError::State(error.to_string()))?;
+    }
+    Ok(store)
+}
+
 fn entry(enforce: bool) -> Program {
     Program {
         coordinator: COORDINATOR.into(),
@@ -68,6 +83,7 @@ fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observat
         inventory: Inventory {
             historical_ownership_gaps: Vec::new(),
             ownership_baseline_epoch_ms: Some(START),
+            ownership_baseline_proof_hash: Some("unit-baseline".into()),
             observed_ms: at,
             member_tickets,
             ready: ready.iter().map(|ticket| (*ticket).to_owned()).collect(),
@@ -119,7 +135,8 @@ fn advance_idle(store: &mut Store, from: i64, to: i64, ticket: Option<&str>) -> 
 #[trace("FR-054-AC-1", "FR-054-AC-3")]
 fn idle_threshold_uses_contiguous_observations_and_resets_on_clock_reversal() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let first = observe_idle(&mut store, PROGRAM, START, Some("SWM-1"));
     assert_eq!(first.result, ResultKind::Clear);
     assert_eq!(first.findings[0].idle_since_ms, Some(START));
@@ -147,7 +164,7 @@ fn idle_threshold_uses_contiguous_observations_and_resets_on_clock_reversal() {
 fn missing_or_unknown_observations_break_idle_without_erasing_reminder_history() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("scratch store");
+    let mut store = open_test_store(&path).expect("scratch store");
     let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
     let id = initial.findings[0].id.clone();
     let first_prompt = START + 10 * MINUTE;
@@ -187,7 +204,7 @@ fn missing_or_unknown_observations_break_idle_without_erasing_reminder_history()
         "unknown evidence cannot authorize a reminder to push work"
     );
     drop(store);
-    let mut reopened = Store::open(&path).expect("reopen durable history");
+    let mut reopened = open_test_store(&path).expect("reopen durable history");
     let resumed = observe_idle(&mut reopened, PROGRAM, START + 35 * MINUTE, Some("SWM-1"));
     assert_eq!(resumed.findings[0].id, id);
     assert_eq!(resumed.findings[0].reminders, 1);
@@ -200,13 +217,13 @@ fn missing_or_unknown_observations_break_idle_without_erasing_reminder_history()
 fn cooldown_survives_reopen_and_program_switch_without_hiding_obligations() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("scratch store");
+    let mut store = open_test_store(&path).expect("scratch store");
     mature(&mut store, PROGRAM, Some("SWM-1"));
     mature(&mut store, "other-program", Some("SWM-2"));
     let prompted_at = START + 10 * MINUTE;
     assert!(claim(&mut store, PROGRAM, prompted_at).is_some());
     drop(store);
-    let mut reopened = Store::open(&path).expect("reopen durable cooldown");
+    let mut reopened = open_test_store(&path).expect("reopen durable cooldown");
     assert!(claim(&mut reopened, PROGRAM, prompted_at).is_none());
     assert!(
         claim(&mut reopened, "other-program", prompted_at).is_none(),
@@ -232,11 +249,169 @@ fn cooldown_survives_reopen_and_program_switch_without_hiding_obligations() {
 }
 
 #[test]
+#[trace("FR-054-AC-4", "FR-054-AC-5", "FR-054-AC-6", "FR-054-AC-11")]
+fn adoption_pause_invalidates_old_baseline_and_fences_late_publication_under_a_new_marker() {
+    let directory = tempfile::tempdir().expect("state");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = open_test_store(&path).expect("active fixture baseline");
+    mature(&mut store, PROGRAM, Some("SWM-1"));
+    claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("first valid reminder");
+    let mut old_report = store
+        .read(COORDINATOR, PROGRAM)
+        .expect("read")
+        .expect("cached");
+    let prior = store
+        .roster(COORDINATOR, PROGRAM)
+        .expect("read baseline")
+        .expect("active baseline");
+    let adoption = store
+        .begin_adoption(COORDINATOR, PROGRAM)
+        .expect("atomic pause");
+    assert!(
+        store
+            .roster(COORDINATOR, PROGRAM)
+            .expect("read paused baseline")
+            .is_none()
+    );
+    assert!(
+        store
+            .read(COORDINATOR, PROGRAM)
+            .expect("read paused cache")
+            .is_none()
+    );
+    assert!(
+        store
+            .advance_roster(COORDINATOR, PROGRAM, &prior, &prior)
+            .is_err(),
+        "partial SETs cannot advance a deleted old baseline"
+    );
+    let late =
+        Store::begin_refresh(&path, COORDINATOR, PROGRAM).expect("newer normal-check marker");
+    let at = START + 31 * MINUTE;
+    let report = store
+        .observe_attempt(
+            PROGRAM,
+            &entry(true),
+            observation(at, vec![lane(ClassKind::Idle, Some("SWM-1"))], &["SWM-99"]),
+            &late,
+        )
+        .expect("late collector can publish only unknown proof");
+    assert_eq!(report.result, ResultKind::Unknown);
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.kind == ConditionKind::SourceFault || !finding.eligible)
+    );
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .find(|finding| finding.kind == ConditionKind::AssignedIdle)
+            .expect("unresolved obligation retained")
+            .reminders,
+        1
+    );
+    old_report.generation = Some(late);
+    old_report.observed_ms = at;
+    old_report.inventory.observed_ms = at;
+    Connection::open(&path)
+        .expect("late cache")
+        .execute(
+            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
+            rusqlite::params![
+                serde_json::to_string(&old_report).expect("typed late snapshot"),
+                COORDINATOR,
+                PROGRAM
+            ],
+        )
+        .expect("simulate late old snapshot after new marker");
+    assert!(
+        claim(&mut store, PROGRAM, at).is_none(),
+        "claim rechecks active proof under the same SQL lock"
+    );
+    assert!(
+        store
+            .save_roster(COORDINATOR, PROGRAM, &prior, &adoption)
+            .is_err(),
+        "superseded adoption cannot silently reactivate ownership"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-5", "FR-054-AC-6", "FR-054-AC-11")]
+fn ownership_onboarding_is_first_budgeted_prompt_without_starving_known_work_verification() {
+    let directory = tempfile::tempdir().expect("state");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let lanes = (0..8)
+            .map(|index| {
+                let mut row = lane(ClassKind::Idle, Some("SWM-1"));
+                row.lane = format!("draco:qsl:worker-{index}");
+                row
+            })
+            .collect();
+        let mut missing = observation(at, lanes, &[]);
+        missing.inventory.ownership_baseline_epoch_ms = None;
+        missing.inventory.ownership_baseline_proof_hash = None;
+        missing.inventory.complete = false;
+        missing.faults.insert(
+            "ownership_baseline".into(),
+            "explicit current roster adoption required".into(),
+        );
+        for index in 0..20 {
+            missing.faults.insert(
+                format!("relay.receipts:worker-{index}"),
+                "historical receipt investigation".into(),
+            );
+        }
+        store
+            .observe(PROGRAM, &entry(true), missing)
+            .expect("unadopted current verification evidence");
+    }
+    let prompt = claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("bounded setup prompt");
+    assert!(
+        prompt
+            .lines()
+            .nth(1)
+            .expect("first obligation")
+            .contains("ownership_baseline")
+    );
+    assert!(prompt.contains("Run /coordinator-guard QSL"));
+    assert!(prompt.contains("Verify the current worker"));
+    let report = store
+        .read(COORDINATOR, PROGRAM)
+        .expect("report")
+        .expect("cached");
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .find(|finding| finding.lane == "ownership_baseline")
+            .expect("setup condition")
+            .reminders,
+        1
+    );
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|finding| finding.reminders == 1)
+            .count(),
+        5
+    );
+    assert!(
+        claim(&mut store, PROGRAM, START + 10 * MINUTE + 1).is_none(),
+        "setup must respect the same durable cooldown"
+    );
+}
+
+#[test]
 #[trace("FR-054-AC-4")]
 fn legacy_pending_order_without_exact_ticket_association_cannot_claim_assigned_work() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("store");
+    let mut store = open_test_store(&path).expect("store");
     let mut report = mature(&mut store, PROGRAM, Some("SWM-1"));
     report.lanes[0].order_ownership = super::OrderOwnership::Pending;
     let mut legacy = serde_json::to_value(&report).expect("report");
@@ -272,7 +447,7 @@ fn legacy_pending_order_without_exact_ticket_association_cannot_claim_assigned_w
 fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("scratch store");
+    let mut store = open_test_store(&path).expect("scratch store");
     let mut report = mature(&mut store, PROGRAM, None);
     report.lanes[0].stale_order = false;
     report.lanes[0].order_ownership = super::OrderOwnership::Unknown;
@@ -308,7 +483,7 @@ fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim
 #[trace("FR-054-AC-4")]
 fn fresh_terminal_order_proof_can_staff_an_empty_lane_despite_historical_receipt_flag() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
     for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
         let mut gate = lane(ClassKind::Idle, None);
         gate.stale_order = true;
@@ -333,7 +508,8 @@ fn fresh_terminal_order_proof_can_staff_an_empty_lane_despite_historical_receipt
 #[trace("FR-054-AC-4")]
 fn native_qsl_gate_empty_queue_with_unresolved_receipt_cannot_authorize_staffing() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
         let mut gate = lane(ClassKind::Idle, None);
         gate.lane = "draco:qsl:qsl-gate".into();
@@ -372,7 +548,8 @@ fn native_qsl_gate_empty_queue_with_unresolved_receipt_cannot_authorize_staffing
 #[trace("FR-054-AC-4")]
 fn a_finite_shared_ready_pool_caps_staffing_claims_without_spending_omitted_budgets() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let lanes = (0..4)
         .map(|index| {
             let mut worker = lane(ClassKind::Idle, None);
@@ -426,7 +603,8 @@ fn a_finite_shared_ready_pool_caps_staffing_claims_without_spending_omitted_budg
 #[trace("FR-054-AC-4")]
 fn complete_no_ready_work_suppresses_empty_staffing_but_keeps_assigned_idle_work() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let empty = store
         .observe(
             PROGRAM,
@@ -470,7 +648,8 @@ fn complete_no_ready_work_suppresses_empty_staffing_but_keeps_assigned_idle_work
 #[trace("FR-054-AC-1", "FR-054-AC-4")]
 fn partial_empty_inventory_is_unknown_and_does_not_resolve_staffing_condition() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let initial = mature(&mut store, PROGRAM, None);
     let id = initial.findings[0].id.clone();
     let mut partial = observation(START + 15 * MINUTE, vec![lane(ClassKind::Idle, None)], &[]);
@@ -504,7 +683,7 @@ fn partial_empty_inventory_is_unknown_and_does_not_resolve_staffing_condition() 
 fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("scratch store");
+    let mut store = open_test_store(&path).expect("scratch store");
     let first = mature(&mut store, PROGRAM, Some("SWM-1"));
     let id = first.findings[0].id.clone();
     let mut at = START + 10 * MINUTE;
@@ -525,7 +704,7 @@ fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
         assert_eq!(report.findings[0].escalated, reminder == 3);
     }
     drop(store);
-    let mut reopened = Store::open(&path).expect("reopen persistent escalation");
+    let mut reopened = open_test_store(&path).expect("reopen persistent escalation");
     let mut unknown = observation(
         at + 5 * MINUTE,
         vec![lane(ClassKind::Unknown, Some("SWM-1"))],
@@ -561,7 +740,8 @@ fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
 #[trace("FR-054-AC-6")]
 fn only_fresh_work_on_expected_ticket_confirms_recovery() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
     let id = initial.findings[0].id.clone();
     assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_some());
@@ -615,7 +795,8 @@ fn only_fresh_work_on_expected_ticket_confirms_recovery() {
 #[trace("FR-054-AC-7")]
 fn observation_mode_and_mismatched_or_stale_cache_do_not_spend_claims() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     mature(&mut store, PROGRAM, Some("SWM-1"));
     let at = START + 10 * MINUTE;
     assert!(
@@ -684,7 +865,7 @@ fn claim_process_child() {
         .expect("parent supplies clock")
         .parse()
         .expect("controlled integer clock");
-    let mut store = Store::open(Path::new(&path)).expect("open shared scratch store");
+    let mut store = open_test_store(Path::new(&path)).expect("open shared scratch store");
     println!(
         "COORDINATOR_CLAIM={}",
         claim(&mut store, PROGRAM, at).is_some()
@@ -696,7 +877,7 @@ fn claim_process_child() {
 fn concurrent_processes_claim_one_reminder() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("scratch store");
+    let mut store = open_test_store(&path).expect("scratch store");
     mature(&mut store, PROGRAM, Some("SWM-1"));
     drop(store);
     let first = child_command(&path, START + 10 * MINUTE)
@@ -727,7 +908,7 @@ fn concurrent_processes_claim_one_reminder() {
         claimed, 1,
         "one atomic SQLite transaction may spend the reminder budget"
     );
-    let reopened = Store::open(&path).expect("reopen shared scratch store");
+    let reopened = open_test_store(&path).expect("reopen shared scratch store");
     let report = reopened
         .read(COORDINATOR, PROGRAM)
         .expect("read report")
@@ -739,7 +920,8 @@ fn concurrent_processes_claim_one_reminder() {
 #[trace("FR-054-AC-5", "FR-054-AC-8")]
 fn long_unicode_source_diagnostics_produce_a_bounded_valid_prompt() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let mut faulty = observation(START, vec![lane(ClassKind::Unknown, None)], &[]);
     faulty.inventory.complete = false;
     for index in 0..4 {
@@ -774,7 +956,7 @@ fn long_unicode_source_diagnostics_produce_a_bounded_valid_prompt() {
 fn a_locked_state_write_cannot_emit_or_spend_a_reminder() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("scratch store");
+    let mut store = open_test_store(&path).expect("scratch store");
     mature(&mut store, PROGRAM, Some("SWM-1"));
     let lock = Connection::open(&path).expect("independent writer connection");
     lock.execute_batch("BEGIN IMMEDIATE")
@@ -804,7 +986,8 @@ fn a_locked_state_write_cannot_emit_or_spend_a_reminder() {
 #[trace("FR-054-AC-4")]
 fn no_ready_work_does_not_hide_expired_orders_or_source_faults() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let mut expired = lane(ClassKind::Idle, Some("SWM-1"));
     expired.stale_order = true;
     let mut sample = observation(START, vec![expired], &[]);
@@ -839,7 +1022,8 @@ fn no_ready_work_does_not_hide_expired_orders_or_source_faults() {
 #[trace("FR-054-AC-3", "FR-054-AC-5", "FR-054-AC-6")]
 fn scope_revision_changes_reset_idle_continuity_without_resetting_reminder_history() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
     let id = initial.findings[0].id.clone();
     assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_some());
@@ -879,7 +1063,7 @@ fn scope_revision_changes_reset_idle_continuity_without_resetting_reminder_histo
 fn refresh_attempt_invalidates_old_cache_even_when_sqlite_is_locked() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("scratch store");
+    let mut store = open_test_store(&path).expect("scratch store");
     mature(&mut store, PROGRAM, Some("SWM-1"));
     let lock = Connection::open(&path).expect("independent writer");
     lock.execute_batch("BEGIN IMMEDIATE")
@@ -911,7 +1095,7 @@ fn refresh_attempt_invalidates_old_cache_even_when_sqlite_is_locked() {
 fn superseded_refresh_cannot_publish_or_claim_a_report() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("scratch store");
+    let mut store = open_test_store(&path).expect("scratch store");
     let first = Store::begin_refresh(&path, COORDINATOR, PROGRAM).expect("first refresh");
     let second = Store::begin_refresh(&path, COORDINATOR, PROGRAM).expect("newer refresh");
     assert_ne!(first, second);
@@ -963,7 +1147,7 @@ fn fresh_terminal_evidence_resolves_escalated_work_that_finished_between_polls()
     ] {
         let directory = tempfile::tempdir().expect("scratch directory");
         let mut store =
-            Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+            open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
         let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
         let id = initial.findings[0].id.clone();
         let mut at = START + 10 * MINUTE;
@@ -1009,7 +1193,8 @@ fn fresh_terminal_evidence_resolves_escalated_work_that_finished_between_polls()
 #[trace("FR-054-AC-3", "FR-054-AC-5", "FR-054-AC-6")]
 fn a_new_native_idle_epoch_resets_continuity_without_resetting_reminder_count() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
     let id = initial.findings[0].id.clone();
     assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_some());
@@ -1037,7 +1222,8 @@ fn a_new_native_idle_epoch_resets_continuity_without_resetting_reminder_count() 
 #[trace("FR-054-AC-1", "FR-054-AC-2", "FR-054-AC-4")]
 fn a_foreign_assignment_head_is_a_source_fault_and_never_an_idle_push() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let mut report = None;
     for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
         let mut sample = observation(
@@ -1076,11 +1262,12 @@ fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
     for class in [ClassKind::Working, ClassKind::Waiting] {
         let directory = tempfile::tempdir().expect("scratch directory");
         let mut store =
-            Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+            open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
         let mut expired = lane(ClassKind::Idle, Some("SWM-1"));
         expired.stale_order = true;
         let mut unresolved = observation(START, vec![expired], &[]);
         unresolved.inventory.ownership_baseline_epoch_ms = None;
+        unresolved.inventory.ownership_baseline_proof_hash = None;
         let first = store
             .observe(PROGRAM, &entry(true), unresolved)
             .expect("expired order observation");
@@ -1095,6 +1282,7 @@ fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
         uptake.stale_order = true;
         let mut owned = observation(START + 5 * MINUTE, vec![uptake], &[]);
         owned.inventory.ownership_baseline_epoch_ms = None;
+        owned.inventory.ownership_baseline_proof_hash = None;
         let recovered = store
             .observe(PROGRAM, &entry(true), owned)
             .expect("fresh expected-ticket work despite old receipt");
@@ -1126,7 +1314,7 @@ fn nonworking_undetermined_or_stalled_classes_cannot_fall_through_to_settled_no_
     ] {
         let directory = tempfile::tempdir().expect("scratch directory");
         let mut store =
-            Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+            open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
         let report = store
             .observe(
                 PROGRAM,
@@ -1153,7 +1341,8 @@ fn nonworking_undetermined_or_stalled_classes_cannot_fall_through_to_settled_no_
 #[trace("FR-054-AC-4", "FR-054-AC-6")]
 fn fresh_terminal_evidence_resolves_assigned_work_despite_unrelated_readiness_failure() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     mature(&mut store, PROGRAM, Some("SWM-1"));
     let mut completed = observation(
         START + 15 * MINUTE,
@@ -1195,7 +1384,8 @@ fn fresh_terminal_evidence_resolves_assigned_work_despite_unrelated_readiness_fa
 #[trace("FR-054-AC-5", "FR-054-AC-6")]
 fn explicit_retry_resets_only_condition_budget_and_preserves_global_cooldown() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
     let id = initial.findings[0].id.clone();
     let at = START + 10 * MINUTE;
@@ -1226,7 +1416,8 @@ fn explicit_retry_resets_only_condition_budget_and_preserves_global_cooldown() {
 #[trace("FR-054-AC-4", "FR-054-AC-6")]
 fn a_fresh_terminal_queue_prefix_exposes_the_next_assigned_ticket() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let mut report = None;
     for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
         let mut queued = lane(ClassKind::Idle, Some("SWM-1"));
@@ -1263,7 +1454,8 @@ fn a_fresh_terminal_queue_prefix_exposes_the_next_assigned_ticket() {
 #[trace("FR-054-AC-4", "FR-054-AC-6")]
 fn a_terminal_only_queue_can_request_new_scoped_ready_work() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let mut report = None;
     for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
         let mut sample = observation(at, vec![lane(ClassKind::Idle, Some("SWM-1"))], &["SWM-99"]);
@@ -1298,7 +1490,8 @@ fn a_terminal_only_queue_can_request_new_scoped_ready_work() {
 #[trace("FR-054-AC-4", "FR-054-AC-6")]
 fn an_assignment_prefix_is_not_skipped_without_explicit_terminal_evidence() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let mut report = None;
     for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
         let mut queued = lane(ClassKind::Idle, Some("SWM-1"));
@@ -1331,7 +1524,7 @@ fn an_assignment_prefix_is_not_skipped_without_explicit_terminal_evidence() {
 #[trace("FR-054-AC-3", "FR-054-AC-10")]
 fn fresh_authoritative_idle_proof_survives_the_existing_thirty_minute_cadence() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
     observe_idle(&mut store, PROGRAM, START, Some("SWM-1"));
     let mut current = lane(ClassKind::Idle, Some("SWM-1"));
     current.idle_proven_since_ms = Some(START);
@@ -1355,7 +1548,7 @@ fn fresh_authoritative_idle_proof_survives_the_existing_thirty_minute_cadence() 
 #[trace("FR-054-AC-4", "FR-054-AC-10")]
 fn inventory_expiry_at_parallel_collection_completion_never_promotes_a_staffing_action() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
     let at = START + 30 * MINUTE;
     let mut current = lane(ClassKind::Idle, None);
     current.idle_proven_since_ms = Some(START);
@@ -1379,7 +1572,7 @@ fn inventory_expiry_at_parallel_collection_completion_never_promotes_a_staffing_
 fn legacy_fresh_flag_only_stale_order_cache_cannot_claim_a_work_retry() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
-    let mut store = Store::open(&path).expect("store");
+    let mut store = open_test_store(&path).expect("store");
     let mut report = mature(&mut store, PROGRAM, Some("SWM-1"));
     report.findings[0].kind = ConditionKind::StaleOrder;
     report.findings[0].action = "retry transport".into();
@@ -1407,7 +1600,7 @@ fn legacy_fresh_flag_only_stale_order_cache_cannot_claim_a_work_retry() {
 #[trace("FR-054-AC-4", "FR-054-AC-10")]
 fn known_ready_candidate_remains_actionable_when_an_unrelated_candidate_is_unknown() {
     let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
     let at = START + 30 * MINUTE;
     let mut current = lane(ClassKind::Idle, None);
     current.idle_proven_since_ms = Some(START);

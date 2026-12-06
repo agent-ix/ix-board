@@ -27,8 +27,13 @@ pub enum Command {
     Adopt {
         #[arg(long)]
         program: String,
-        #[arg(long)]
-        roster: std::path::PathBuf,
+        #[arg(long, required_unless_present = "draft", conflicts_with = "draft")]
+        roster: Option<std::path::PathBuf>,
+        /// Read-only directly editable template; assertions remain false.
+        #[arg(long, requires = "status_request")]
+        draft: bool,
+        #[arg(long, requires = "draft")]
+        status_request: Option<String>,
         #[arg(long, default_value = "30s", value_parser = parse_timeout)]
         timeout: u64,
         #[arg(long, hide = true)]
@@ -85,10 +90,44 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::Adopt {
             program,
             roster,
+            draft,
+            status_request,
             timeout,
             deadline_worker,
         } => {
             let timeout = Duration::from_secs(timeout);
+            if draft {
+                let request = status_request.unwrap_or_default();
+                let outcome = if deadline_worker {
+                    super::adoption::draft(&program, &request, timeout)
+                } else {
+                    supervise_draft(&program, &request, timeout)
+                };
+                match outcome {
+                    Ok(roster) => {
+                        let _ = serde_json::to_writer(std::io::stdout().lock(), &roster);
+                        println!();
+                        return ExitCode::SUCCESS;
+                    }
+                    Err(error) => {
+                        let report = super::roster::AdoptionReport {
+                            schema_version: 1,
+                            adopted: false,
+                            program,
+                            baseline: None,
+                            written_lanes: Vec::new(),
+                            errors: vec![error.to_string()],
+                        };
+                        let _ = serde_json::to_writer(std::io::stdout().lock(), &report);
+                        println!();
+                        return ExitCode::from(1);
+                    }
+                }
+            }
+            let Some(roster) = roster else {
+                eprintln!("explicit --roster or --draft is required");
+                return ExitCode::from(1);
+            };
             let report = if deadline_worker {
                 super::adoption::adopt(&program, &roster, timeout)
             } else {
@@ -187,6 +226,7 @@ fn failure_observation(reason: &str) -> Observation {
         inventory: Inventory {
             historical_ownership_gaps: Vec::new(),
             ownership_baseline_epoch_ms: None,
+            ownership_baseline_proof_hash: None,
             observed_ms,
             member_tickets: std::collections::BTreeSet::new(),
             ready: Vec::new(),
@@ -539,6 +579,44 @@ fn supervise_adoption(
         ));
     }
     Ok(report)
+}
+
+#[implements("FR-054-AC-8", "FR-054-AC-11")]
+fn supervise_draft(
+    program: &str,
+    request: &str,
+    timeout: Duration,
+) -> Result<super::roster::Roster, GuardError> {
+    let executable =
+        std::env::current_exe().map_err(|error| GuardError::Source(error.to_string()))?;
+    let mut command = ProcessCommand::new(executable);
+    command.args([
+        "coordinator",
+        "adopt",
+        "--program",
+        program,
+        "--draft",
+        "--status-request",
+        request,
+        "--timeout",
+        &format!("{}s", timeout.as_secs()),
+        "--deadline-worker",
+        "--json",
+    ]);
+    let output = supervise_output(command, timeout)?;
+    if output.code != Some(0) {
+        return Err(GuardError::Source(
+            "read-only roster draft failed; check configured sources and status request".into(),
+        ));
+    }
+    let roster: super::roster::Roster = serde_json::from_slice(&output.stdout)
+        .map_err(|error| GuardError::Source(error.to_string()))?;
+    if roster.complete_held_and_queued || roster.staffing_paused {
+        return Err(GuardError::Source(
+            "draft must not assert verified ownership or paused staffing".into(),
+        ));
+    }
+    Ok(roster)
 }
 
 struct WorkerOutput {

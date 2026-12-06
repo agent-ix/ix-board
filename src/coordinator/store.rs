@@ -96,18 +96,54 @@ impl Store {
     }
 
     #[implements("FR-054-AC-11")]
+    pub(super) fn begin_adoption(
+        &mut self,
+        coordinator: &str,
+        program: &str,
+    ) -> Result<String, GuardError> {
+        let attempt = Self::begin_refresh(&self.1, coordinator, program)?;
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        transaction
+            .execute(
+                "DELETE FROM guard_rosters WHERE coordinator=?1 AND program=?2",
+                params![coordinator, program],
+            )
+            .map_err(error)?;
+        transaction
+            .execute(
+                "DELETE FROM guard_reports WHERE coordinator=?1 AND program=?2",
+                params![coordinator, program],
+            )
+            .map_err(error)?;
+        transaction.commit().map_err(error)?;
+        Ok(attempt)
+    }
+
+    #[implements("FR-054-AC-11")]
     pub(super) fn save_roster(
         &mut self,
         coordinator: &str,
         program: &str,
         state: &super::roster::RosterState,
+        attempt: &str,
     ) -> Result<(), GuardError> {
         let encoded = serde_json::to_string(state).map_err(error)?;
         let transaction = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
-        transaction.execute("INSERT INTO guard_rosters(coordinator,program,evidence) VALUES(?1,?2,?3) ON CONFLICT(coordinator,program) DO UPDATE SET evidence=excluded.evidence", params![coordinator,program,encoded]).map_err(error)?;
+        if current_generation(&self.1, coordinator, program)?.as_deref() != Some(attempt) {
+            return Err(error("adoption superseded; no baseline saved"));
+        }
+        transaction
+            .execute(
+                "INSERT INTO guard_rosters(coordinator,program,evidence) VALUES(?1,?2,?3)",
+                params![coordinator, program, encoded],
+            )
+            .map_err(error)?;
         transaction
             .execute(
                 "DELETE FROM guard_reports WHERE coordinator=?1 AND program=?2",
@@ -377,6 +413,27 @@ impl Store {
                 "collection superseded while waiting for state transaction",
             ));
         }
+        if observation
+            .inventory
+            .ownership_baseline_proof_hash
+            .is_some()
+            && !active_roster_matches(
+                &transaction,
+                &entry.coordinator,
+                program,
+                &observation.inventory,
+            )?
+        {
+            observation.inventory.ready.clear();
+            observation.inventory.complete = false;
+            observation.inventory.ownership_baseline_epoch_ms = None;
+            observation.inventory.ownership_baseline_proof_hash = None;
+            observation.faults.insert("ownership_baseline".into(), "active roster was paused or replaced during observation; preserve work and reconcile adoption".into());
+            for lane in &mut observation.lanes {
+                lane.unavailable =
+                    Some("active ownership baseline changed during collection".into());
+            }
+        }
         let previous = read_report(&transaction, &entry.coordinator, program)?;
         if let Some(binding) = observation
             .binding
@@ -438,6 +495,7 @@ impl Store {
                 };
                 if first_ticket.is_some() || !observation.inventory.ready.is_empty() {
                     let mut finding = prior.cloned().unwrap_or_else(|| Finding {
+                        verification_only: false,
                         id: id.clone(),
                         lane: lane.lane.clone(),
                         kind,
@@ -451,6 +509,11 @@ impl Store {
                         suppressed: None,
                     });
                     finding.idle_since_ms = Some(since);
+                    finding.verification_only = first_ticket.is_some()
+                        && observation
+                            .inventory
+                            .ownership_baseline_proof_hash
+                            .is_none();
                     finding.action = if let Some(ticket) = &first_ticket {
                         if observation.inventory.ownership_baseline_epoch_ms.is_some() {
                             format!(
@@ -498,6 +561,7 @@ impl Store {
                 None,
             )?;
             let mut finding = stored.get(&id).cloned().unwrap_or_else(|| Finding {
+                verification_only: false,
                 id: id.clone(),
                 lane: source.clone(),
                 kind: ConditionKind::SourceFault,
@@ -510,9 +574,16 @@ impl Store {
                 eligible: true,
                 suppressed: None,
             });
-            finding.action = format!(
-                "Investigate source {source}: {reason}; do not push work using unavailable evidence"
-            );
+            finding.action = if source == "ownership_baseline" {
+                format!(
+                    "Run /coordinator-guard {} to reconcile current ownership using the existing status request/replies, read-only roster draft and explicit adoption; {reason}. Preserve current work; do not infer free workers",
+                    program.to_uppercase()
+                )
+            } else {
+                format!(
+                    "Investigate source {source}: {reason}; do not push work using unavailable evidence"
+                )
+            };
             finding.idle_since_ms = None;
             finding.suppressed = None;
             finding.eligible = true;
@@ -674,6 +745,20 @@ impl Store {
         }
         let mut lines = Vec::new();
         let mut staffing_claims = 0;
+        let active_roster =
+            active_roster_matches(&transaction, &entry.coordinator, program, &report.inventory)?;
+        if !active_roster {
+            report.findings.sort_by(|left, right| {
+                let setup = |finding: &Finding| {
+                    finding.kind == ConditionKind::SourceFault
+                        && finding.lane == "ownership_baseline"
+                };
+                setup(right)
+                    .cmp(&setup(left))
+                    .then_with(|| finding_priority(left.kind).cmp(&finding_priority(right.kind)))
+                    .then_with(|| left.lane.cmp(&right.lane))
+            });
+        }
         let ambiguous_order_ownership = report
             .lanes
             .iter()
@@ -683,7 +768,8 @@ impl Store {
                 break;
             }
             if finding.kind == ConditionKind::NeedsAssignment
-                && (report.inventory.ownership_baseline_epoch_ms.is_none()
+                && (!active_roster
+                    || report.inventory.ownership_baseline_epoch_ms.is_none()
                     || ambiguous_order_ownership
                     || report
                         .lanes
@@ -697,14 +783,15 @@ impl Store {
                 continue;
             }
             if finding.kind == ConditionKind::AssignedIdle
-                && report
-                    .lanes
-                    .iter()
-                    .find(|lane| lane.lane == finding.lane)
-                    .is_none_or(|lane| {
-                        lane.unavailable.is_some()
-                            || !order_permits_existing(lane, finding.ticket.as_deref())
-                    })
+                && ((!active_roster && !finding.verification_only)
+                    || report
+                        .lanes
+                        .iter()
+                        .find(|lane| lane.lane == finding.lane)
+                        .is_none_or(|lane| {
+                            lane.unavailable.is_some()
+                                || !order_permits_existing(lane, finding.ticket.as_deref())
+                        }))
             {
                 continue;
             }
@@ -813,6 +900,32 @@ fn apply_suppression(finding: &mut Finding, now: i64) {
     ) {
         finding.suppressed = None;
     }
+}
+
+#[implements("FR-054-AC-11")]
+fn active_roster_matches(
+    connection: &Connection,
+    coordinator: &str,
+    program: &str,
+    inventory: &super::Inventory,
+) -> Result<bool, GuardError> {
+    let Some(proof) = inventory.ownership_baseline_proof_hash.as_ref() else {
+        return Ok(false);
+    };
+    let encoded: Option<String> = connection
+        .query_row(
+            "SELECT evidence FROM guard_rosters WHERE coordinator=?1 AND program=?2",
+            params![coordinator, program],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(error)?;
+    let Some(encoded) = encoded else {
+        return Ok(false);
+    };
+    let state: super::roster::RosterState = serde_json::from_str(&encoded).map_err(error)?;
+    Ok(state.baseline.proof_hash == *proof
+        && Some(state.baseline.adopted_at_ms) == inventory.ownership_baseline_epoch_ms)
 }
 
 fn read_report(
@@ -1050,6 +1163,7 @@ mod generation_race_tests {
                     inventory: Inventory {
                         historical_ownership_gaps: Vec::new(),
                         ownership_baseline_epoch_ms: None,
+                        ownership_baseline_proof_hash: None,
                         observed_ms: 1_000,
                         ready: Vec::new(),
                         open_tickets: BTreeMap::new(),
@@ -1083,6 +1197,7 @@ mod generation_race_tests {
             inventory: Inventory {
                 historical_ownership_gaps: Vec::new(),
                 ownership_baseline_epoch_ms: None,
+                ownership_baseline_proof_hash: None,
                 observed_ms: 2_000,
                 ready: Vec::new(),
                 open_tickets: BTreeMap::new(),

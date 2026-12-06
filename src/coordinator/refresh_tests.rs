@@ -73,6 +73,7 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
         inventory: Inventory {
             historical_ownership_gaps: Vec::new(),
             ownership_baseline_epoch_ms: None,
+            ownership_baseline_proof_hash: None,
             observed_ms: at,
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),

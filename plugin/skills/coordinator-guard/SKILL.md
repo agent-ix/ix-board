@@ -8,9 +8,12 @@ description: Check a configured coordinator's worker obligations with ix-board a
 Run `/coordinator-guard <program>` on a coordinator with an explicit `[coordinator]` configuration.
 [Setup and Stop hook configuration](https://github.com/agent-ix/ix-board/blob/main/docs/coordinator-guard.md) define the shared state path, program scope and single periodic wakeup.
 
-If retained ownership history is incomplete, follow that setup page's current-roster adoption procedure: one status request for all scoped lanes, read its replies, prepare the complete evidence file, run `ix-board coordinator adopt --program <program> --roster FILE --timeout 30s --json`, then check.
+If retained ownership history is incomplete, follow that setup page's four-command procedure: one status request for all scoped lanes, `ix-board coordinator adopt --program <program> --draft --status-request REQUEST_ID --json > /tmp/roster.json`, explicit `ix-board coordinator adopt --program <program> --roster /tmp/roster.json --timeout 30s --json`, then check.
+The read-only draft gathers shared evidence with false completeness and paused-staffing attestations; review it and author all held/queued tickets, evidence and exact releases before attesting. Never infer free lanes from missing data or use a private gather loop.
 The genuine configured coordinator attests every lane's current session and all held/queued work while new staffing writes are paused; preserve foreign held work and distinguish a verified empty plan from missing data.
+Setup status evidence expires after 45 minutes without automatic renewal; native binding/cache freshness remains two minutes. Adoption requires the existing assignment orchestrator role and shared native process-ancestry identity, rereads sources, and ignores draft evidence as authority.
 Uncertain evidence remains `UNKNOWN`. Adoption verifies explicit shared SETs and versions; exact evidenced prior-order releases never mean ticket completion.
+Before SETs it pauses the old baseline/cache; partial failure leaves ownership paused with no new baseline and unchanged reminder budgets, requiring fresh reconciliation.
 Only explicit adoption establishes a baseline. Expired coverage or changed scope, identities or assignment history requires reconciliation; ordinary checks and hooks never renew it or reset reminder budgets.
 
 1. Run `ix-board coordinator check --program <program> --json`. Preserve the result, `complete`, inventory, findings and command status. Exit 0 is a settled result; exit 1 is actionable or unknown. Missing sources never mean zero work.

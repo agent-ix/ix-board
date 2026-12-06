@@ -260,6 +260,7 @@ pub(super) fn collect(
         Err(error) => Inventory {
             historical_ownership_gaps: Vec::new(),
             ownership_baseline_epoch_ms: None,
+            ownership_baseline_proof_hash: None,
             observed_ms: local_now,
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
@@ -340,6 +341,7 @@ fn apply_current_ownership(
     }
     if let Ok(baseline) = baseline {
         inventory.ownership_baseline_epoch_ms = Some(baseline.adopted_at_ms);
+        inventory.ownership_baseline_proof_hash = Some(baseline.proof_hash.clone());
         current.retained_orders.retain(|order| {
             !released(
                 baseline,
@@ -370,6 +372,16 @@ fn apply_current_ownership(
                 )
             }) {
                 continue;
+            }
+            if let Some(ticket) = order.expect_ticket.as_ref() {
+                if !inventory
+                    .terminal_tickets
+                    .contains_key(&ticket.to_uppercase())
+                {
+                    inventory
+                        .ready
+                        .retain(|ready| !ready.eq_ignore_ascii_case(ticket));
+                }
             }
             let Some(lane) = lanes
                 .iter_mut()
@@ -952,6 +964,7 @@ fn evaluate_inventory(
     Ok(Inventory {
         historical_ownership_gaps: Vec::new(),
         ownership_baseline_epoch_ms: None,
+        ownership_baseline_proof_hash: None,
         observed_ms,
         ready,
         open_tickets,
@@ -1065,6 +1078,7 @@ mod tests {
             inventory: Inventory {
                 historical_ownership_gaps: Vec::new(),
                 ownership_baseline_epoch_ms: None,
+                ownership_baseline_proof_hash: None,
                 observed_ms: at,
                 ready: Vec::new(),
                 open_tickets: BTreeMap::from([("SWM-101".into(), "Coding".into())]),
@@ -1438,6 +1452,7 @@ mod rollout_tests {
         }];
         let mut inventory = Inventory {
             ownership_baseline_epoch_ms: None,
+            ownership_baseline_proof_hash: None,
             historical_ownership_gaps: Vec::new(),
             observed_ms: 1_000_000,
             ready: vec!["QSL-1".into()],
@@ -1473,6 +1488,39 @@ mod rollout_tests {
             lanes[0].stale_order,
             "raw transport diagnostics remain intact"
         );
+        let mut foreign = read.clone();
+        foreign
+            .retained_order_coverage
+            .as_mut()
+            .expect("coverage")
+            .historical_gaps
+            .push(
+                crate::fleet::RetainedOrderHistoricalGap::OutstandingOrderMissing {
+                    order: relay_core::receipts::ExpiredOrderState {
+                        original_id: "foreign-current-owner".into(),
+                        recipient: "draco:other:code".into(),
+                        expect_ticket: Some("QSL-1".into()),
+                        enqueued_at_ms: 100,
+                        deadline_ms: 200,
+                        expired_at_ms: 300,
+                        delivered_before_expiry: true,
+                        last_state: "delivered".into(),
+                        escalation: relay_core::receipts::OrderEscalationState::Pending,
+                    },
+                },
+            );
+        let mut foreign_inventory = inventory.clone();
+        apply_current_ownership(
+            Ok(&foreign),
+            Ok(&baseline),
+            &mut lanes.clone(),
+            &mut foreign_inventory,
+            &mut faults.clone(),
+        );
+        assert!(
+            foreign_inventory.ready.is_empty(),
+            "known ownership outside the worker scope still reserves its exact candidate globally"
+        );
         let directory = tempfile::tempdir().expect("state");
         let mut store = super::super::store::Store::open(&directory.path().join("guard.sqlite3"))
             .expect("store");
@@ -1481,6 +1529,22 @@ mod rollout_tests {
             scope: "/tmp/unit".into(),
             enforce: false,
         };
+        let state = super::super::roster::RosterState {
+            baseline: baseline.clone(),
+            verified_plans: BTreeMap::new(),
+            assignment_cursor: "1000-0".into(),
+        };
+        rusqlite::Connection::open(directory.path().join("guard.sqlite3"))
+            .expect("proof fixture")
+            .execute(
+                "INSERT INTO guard_rosters(coordinator,program,evidence) VALUES(?1,?2,?3)",
+                rusqlite::params![
+                    entry.coordinator,
+                    "qsl",
+                    serde_json::to_string(&state).expect("typed baseline")
+                ],
+            )
+            .expect("active baseline");
         let observation = Observation {
             observed_ms: 1_000_000,
             scope_revision: "scope".into(),
@@ -1516,6 +1580,7 @@ mod rollout_tests {
         let mut inventory = Inventory {
             historical_ownership_gaps: Vec::new(),
             ownership_baseline_epoch_ms: None,
+            ownership_baseline_proof_hash: None,
             observed_ms: 1_000_000,
             ready: vec!["QSL-4034".into(), "QSL-4035".into()],
             open_tickets: BTreeMap::new(),
