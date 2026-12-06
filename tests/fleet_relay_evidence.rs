@@ -86,6 +86,26 @@ fn installed_producer_history_is_readable_with_the_pinned_consumer() {
     assert!(!orders.truncated);
     assert_eq!(orders.skipped, 0);
     assert!(!orders.index_not_started);
+    let coverage = orders
+        .retained_order_coverage
+        .as_ref()
+        .expect("typed retained window");
+    assert!(coverage.is_complete());
+    assert_eq!(coverage.until_ms, snapshot.now_ms);
+    assert!(
+        coverage
+            .oldest_available_ms
+            .is_some_and(|oldest| oldest <= coverage.since_ms)
+    );
+    assert_eq!(coverage.skipped, 0);
+    assert_eq!(
+        coverage.historical_gaps,
+        [
+            ix_board::fleet::RetainedOrderHistoricalGap::BeforeRetainedWindow {
+                until_exclusive_ms: coverage.since_ms,
+            }
+        ]
+    );
     println!(
         "read-only retained orders: {}, outstanding coverage limits: {}",
         orders.retained_orders.len(),

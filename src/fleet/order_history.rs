@@ -6,15 +6,66 @@
 use super::assign::AssignBus;
 use ix_trace_rs::implements;
 
-/// Complete retained-window data or an explicit source limitation.
+/// Source-validated coverage of an inclusive retained enqueue-time window.
+/// Historical gaps remain separate; complete retained coverage never proves all-time ownership.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RetainedOrderCoverage {
+    /// Whether the reader validated a complete retained-window snapshot.
+    pub available: bool,
+    /// Inclusive lower enqueue-time bound, in relay Unix milliseconds.
+    pub since_ms: i64,
+    /// Inclusive upper enqueue-time bound, in relay Unix milliseconds.
+    pub until_ms: i64,
+    /// Earliest source-confirmed retained boundary, when available.
+    pub oldest_available_ms: Option<i64>,
+    /// Indexed rows the source could not decode.
+    pub skipped: usize,
+    /// Human diagnostic when no validated snapshot is available; never a proof discriminator.
+    pub unavailable_reason: Option<String>,
+    /// Historical uncertainty and exact outstanding identities outside the retained proof.
+    pub historical_gaps: Vec<RetainedOrderHistoricalGap>,
+}
+
+impl RetainedOrderCoverage {
+    /// Whether every page of this retained window passed source and pagination validation.
+    /// This deliberately does not resolve historical gaps or establish a current-plan baseline.
+    #[must_use]
+    #[implements("FR-034-AC-32", "FR-039-AC-12")]
+    pub fn is_complete(&self) -> bool {
+        self.available
+    }
+}
+
+/// Historical limits that must not be inferred absent from a complete retained window.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum RetainedOrderHistoricalGap {
+    /// Ownership before the retained lower bound is not established by this read.
+    BeforeRetainedWindow {
+        /// Exclusive upper end of the unknown interval starting at Unix epoch zero.
+        until_exclusive_ms: i64,
+    },
+    /// An exact source-reported outstanding order is absent from the retained snapshot.
+    OutstandingOrderMissing {
+        /// Original typed expiry evidence, including identity, recipient and expected ticket.
+        order: relay_core::receipts::ExpiredOrderState,
+    },
+}
+
+/// Retained rows and their shared coverage contract.
 pub(super) struct OrderSnapshot {
-    pub(super) available: bool,
-    pub(super) unavailable_reason: Option<String>,
-    pub(super) oldest_available_at: Option<i64>,
-    pub(super) window_since: i64,
-    pub(super) window_until: i64,
-    pub(super) skipped: usize,
+    pub(super) coverage: RetainedOrderCoverage,
     pub(super) orders: Vec<relay_core::receipts::OrderState>,
+}
+
+#[implements("FR-034-AC-32", "FR-039-AC-12")]
+fn historical_gaps_before(since_ms: i64) -> Vec<RetainedOrderHistoricalGap> {
+    if since_ms > 0 {
+        vec![RetainedOrderHistoricalGap::BeforeRetainedWindow {
+            until_exclusive_ms: since_ms,
+        }]
+    } else {
+        Vec::new()
+    }
 }
 
 #[implements("FR-039-AC-12", "FR-034-AC-32")]
@@ -47,6 +98,12 @@ fn read_order_snapshot_since(
     const MAX_PAGES: usize = 1_000;
     let mut cursor: Option<relay_core::receipts::OrderCursor> = None;
     let mut all = Vec::new();
+    let mut observed_oldest = None;
+    let unavailable = |reason, oldest| {
+        let mut snapshot = unavailable_order_snapshot(since_ms, now_ms, reason);
+        snapshot.coverage.oldest_available_ms = oldest;
+        snapshot
+    };
     let mut previous: Option<(i64, String)> = None;
     for _ in 0..MAX_PAGES {
         let request = match relay_core::receipts::OrderListRequest::new(
@@ -56,11 +113,11 @@ fn read_order_snapshot_since(
             cursor.clone(),
         ) {
             Ok(request) => request,
-            Err(error) => return unavailable_order_snapshot(since_ms, now_ms, error),
+            Err(error) => return unavailable(error, observed_oldest),
         };
         let page = match bus.orders(&request) {
             Ok(page) => page,
-            Err(error) => return unavailable_order_snapshot(since_ms, now_ms, error),
+            Err(error) => return unavailable(error, observed_oldest),
         };
         if page.window.since != since_ms
             || page.window.until != now_ms
@@ -68,10 +125,9 @@ fn read_order_snapshot_since(
             || page.window.order != "newest_first"
             || page.limit != PAGE_LIMIT
         {
-            return unavailable_order_snapshot(
-                since_ms,
-                now_ms,
+            return unavailable(
                 "relay order page does not match the requested window contract".to_owned(),
+                observed_oldest,
             );
         }
         if !page.complete || page.skipped > 0 || page.incomplete_reason.is_some() {
@@ -87,12 +143,17 @@ fn read_order_snapshot_since(
                     .oldest_available_at
                     .is_some_and(|oldest| oldest > since_ms)
             {
-                return read_order_snapshot_since(
+                let mut snapshot = read_order_snapshot_since(
                     bus,
                     now_ms,
                     page.oldest_available_at.expect("checked boundary"),
                     true,
                 );
+                snapshot.coverage.oldest_available_ms = snapshot
+                    .coverage
+                    .oldest_available_ms
+                    .max(page.oldest_available_at);
+                return snapshot;
             }
             let reason = page.incomplete_reason.unwrap_or_else(|| {
                 if page.skipped > 0 {
@@ -101,22 +162,21 @@ fn read_order_snapshot_since(
                     "relay order page is incomplete".to_owned()
                 }
             });
-            let mut snapshot = unavailable_order_snapshot(since_ms, now_ms, reason);
-            snapshot.skipped = page.skipped;
+            let mut snapshot = unavailable(reason, observed_oldest);
+            snapshot.coverage.skipped = page.skipped;
+            snapshot.coverage.oldest_available_ms = observed_oldest.max(page.oldest_available_at);
             return snapshot;
         }
         let Some(oldest) = page.oldest_available_at else {
-            return unavailable_order_snapshot(
-                since_ms,
-                now_ms,
+            return unavailable(
                 "relay order index has no complete-coverage boundary".to_owned(),
+                observed_oldest,
             );
         };
         if oldest > since_ms {
-            return unavailable_order_snapshot(
-                since_ms,
-                now_ms,
+            return unavailable(
                 "relay order index does not cover the requested retention window".to_owned(),
+                observed_oldest,
             );
         }
         for order in &page.orders {
@@ -124,28 +184,25 @@ fn read_order_snapshot_since(
             if !(since_ms..=now_ms).contains(&order.enqueued_at_ms)
                 || previous.as_ref().is_some_and(|prior| key >= *prior)
             {
-                return unavailable_order_snapshot(
-                    since_ms,
-                    now_ms,
+                return unavailable(
                     "relay order page is outside its window or not strictly newest-first"
                         .to_owned(),
+                    observed_oldest,
                 );
             }
             previous = Some(key);
         }
         if page.truncated != page.next_cursor.is_some() {
-            return unavailable_order_snapshot(
-                since_ms,
-                now_ms,
+            return unavailable(
                 "relay order page has an invalid cursor/truncated combination".to_owned(),
+                observed_oldest,
             );
         }
         if let Some(next) = page.next_cursor {
             let Some(last) = page.orders.last() else {
-                return unavailable_order_snapshot(
-                    since_ms,
-                    now_ms,
+                return unavailable(
                     "relay returned a cursor for an empty order page".to_owned(),
+                    observed_oldest,
                 );
             };
             if next.enqueued_at_ms != last.enqueued_at_ms
@@ -155,31 +212,34 @@ fn read_order_snapshot_since(
                         >= (prior.enqueued_at_ms, prior.order_id.as_str())
                 })
             {
-                return unavailable_order_snapshot(
-                    since_ms,
-                    now_ms,
+                return unavailable(
                     "relay order cursor did not advance strictly".to_owned(),
+                    observed_oldest,
                 );
             }
+            observed_oldest = observed_oldest.max(Some(oldest));
             all.extend(page.orders);
             cursor = Some(next);
         } else {
+            observed_oldest = observed_oldest.max(Some(oldest));
             all.extend(page.orders);
             return OrderSnapshot {
-                available: true,
-                unavailable_reason: None,
-                oldest_available_at: Some(oldest),
-                window_since: since_ms,
-                window_until: now_ms,
-                skipped: 0,
+                coverage: RetainedOrderCoverage {
+                    available: true,
+                    unavailable_reason: None,
+                    oldest_available_ms: observed_oldest,
+                    since_ms,
+                    until_ms: now_ms,
+                    skipped: 0,
+                    historical_gaps: historical_gaps_before(since_ms),
+                },
                 orders: all,
             };
         }
     }
-    unavailable_order_snapshot(
-        since_ms,
-        now_ms,
+    unavailable(
         "relay order pagination exceeded the safety limit".to_owned(),
+        observed_oldest,
     )
 }
 
@@ -190,12 +250,15 @@ pub(super) fn unavailable_order_snapshot(
     reason: String,
 ) -> OrderSnapshot {
     OrderSnapshot {
-        available: false,
-        unavailable_reason: Some(reason),
-        oldest_available_at: None,
-        window_since: since_ms,
-        window_until: now_ms,
-        skipped: 0,
+        coverage: RetainedOrderCoverage {
+            available: false,
+            unavailable_reason: Some(reason),
+            oldest_available_ms: None,
+            since_ms,
+            until_ms: now_ms,
+            skipped: 0,
+            historical_gaps: historical_gaps_before(since_ms),
+        },
         orders: Vec::new(),
     }
 }
