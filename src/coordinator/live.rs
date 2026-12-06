@@ -938,6 +938,7 @@ mod tests {
                 unavailable: None,
                 stale_order: false,
                 idle_epoch: Some("native-closed-turn".into()),
+                idle_proven_since_ms: None,
             };
             last = Some(
                 store
