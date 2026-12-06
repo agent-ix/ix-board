@@ -231,6 +231,42 @@ fn cooldown_survives_reopen_and_program_switch_without_hiding_obligations() {
 
 #[test]
 #[trace("FR-054-AC-4")]
+fn legacy_pending_order_without_exact_ticket_association_cannot_claim_assigned_work() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = Store::open(&path).expect("store");
+    let mut report = mature(&mut store, PROGRAM, Some("SWM-1"));
+    report.lanes[0].order_ownership = super::OrderOwnership::Pending;
+    let mut legacy = serde_json::to_value(&report).expect("report");
+    legacy["lanes"][0]
+        .as_object_mut()
+        .expect("lane")
+        .remove("pending_order_tickets");
+    Connection::open(&path)
+        .expect("cache")
+        .execute(
+            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
+            rusqlite::params![
+                serde_json::to_string(&legacy).expect("legacy report"),
+                COORDINATOR,
+                PROGRAM
+            ],
+        )
+        .expect("legacy cache fixture");
+    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_none());
+    assert!(
+        store
+            .read(COORDINATOR, PROGRAM)
+            .expect("read")
+            .expect("report")
+            .findings
+            .iter()
+            .all(|finding| finding.reminders == 0)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
 fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let path = directory.path().join("guard.sqlite3");
