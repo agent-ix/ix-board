@@ -216,7 +216,40 @@ impl Store {
                 "scoped inventory expired or is future dated at observation completion".into(),
             );
         }
+        if observation
+            .lanes
+            .iter()
+            .any(|lane| lane.order_ownership == super::OrderOwnership::Unknown)
+        {
+            observation.inventory.ready.clear();
+            observation.inventory.complete = false;
+            observation.inventory.unavailable.push(
+                "unattributed relay orders may own scoped ready candidates despite empty fleet queues".into(),
+            );
+        }
+        let heads = observation
+            .lanes
+            .iter()
+            .map(|lane| {
+                (
+                    lane.lane.clone(),
+                    remaining_assignments(&observation, lane)
+                        .and_then(|tickets| tickets.into_iter().next()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         for lane in &mut observation.lanes {
+            if !order_permits_existing(lane, heads.get(&lane.lane).and_then(|head| head.as_deref()))
+            {
+                lane.unavailable =
+                    Some("relay order ownership is not clear; preserve existing work".into());
+                observation
+                    .faults
+                    .entry(format!("relay.receipts:{}", lane.lane))
+                    .or_insert_with(|| {
+                        "reconcile typed relay order ownership without replaying work".into()
+                    });
+            }
             if !inventory_fresh {
                 lane.unavailable = Some("scoped ownership snapshot is not fresh".into());
             }
@@ -571,14 +604,36 @@ impl Store {
         }
         let mut lines = Vec::new();
         let mut staffing_claims = 0;
+        let ambiguous_order_ownership = report
+            .lanes
+            .iter()
+            .any(|lane| lane.order_ownership == super::OrderOwnership::Unknown);
         for finding in &mut report.findings {
             if lines.len() >= 5 {
                 break;
             }
             if finding.kind == ConditionKind::NeedsAssignment
-                && (staffing_claims >= report.inventory.ready.len()
+                && (ambiguous_order_ownership
+                    || report
+                        .lanes
+                        .iter()
+                        .find(|lane| lane.lane == finding.lane)
+                        .is_none_or(|lane| lane.order_ownership != super::OrderOwnership::Clear)
+                    || staffing_claims >= report.inventory.ready.len()
                     || report.inventory.observed_ms > now
                     || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)
+            {
+                continue;
+            }
+            if finding.kind == ConditionKind::AssignedIdle
+                && report
+                    .lanes
+                    .iter()
+                    .find(|lane| lane.lane == finding.lane)
+                    .is_none_or(|lane| {
+                        lane.unavailable.is_some()
+                            || !order_permits_existing(lane, finding.ticket.as_deref())
+                    })
             {
                 continue;
             }
@@ -827,6 +882,21 @@ fn expected_work(lane: &super::LaneObservation, ticket: &str) -> bool {
             .focus
             .as_deref()
             .is_some_and(|focus| focus.eq_ignore_ascii_case(ticket))
+}
+
+#[implements("FR-054-AC-4", "FR-054-AC-6")]
+fn order_permits_existing(lane: &super::LaneObservation, head: Option<&str>) -> bool {
+    match lane.order_ownership {
+        super::OrderOwnership::Clear => true,
+        super::OrderOwnership::Unknown => false,
+        super::OrderOwnership::Pending => head.is_some_and(|head| {
+            !lane.pending_order_tickets.is_empty()
+                && lane
+                    .pending_order_tickets
+                    .iter()
+                    .all(|ticket| ticket.eq_ignore_ascii_case(head))
+        }),
+    }
 }
 
 fn finding_priority(kind: ConditionKind) -> u8 {

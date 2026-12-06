@@ -151,6 +151,25 @@ pub struct LaneObservation {
     /// Fresh authoritative lower bound covering native and owned-work inactivity.
     #[serde(default)]
     pub idle_proven_since_ms: Option<i64>,
+    /// Typed relay order coverage and unresolved ownership; old caches lack proof.
+    #[serde(default)]
+    pub order_ownership: OrderOwnership,
+    /// Exact nonterminal expected tickets from complete typed order evidence.
+    #[serde(default)]
+    pub pending_order_tickets: BTreeSet<String>,
+}
+
+/// Whether complete relay order evidence permits treating this lane as unassigned.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderOwnership {
+    /// Retained typed coverage and dispositions leave no unresolved order.
+    Clear,
+    /// A known expected ticket remains reserved by an unresolved order.
+    Pending,
+    /// Coverage or the expected-ticket association is unavailable.
+    #[default]
+    Unknown,
 }
 
 /// Current scope inventory. Unavailable fields are never interpreted as empty.

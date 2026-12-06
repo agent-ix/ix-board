@@ -49,6 +49,8 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
         stale_order: false,
         idle_epoch: Some("closed-turn-1".into()),
         idle_proven_since_ms: None,
+        order_ownership: super::OrderOwnership::Clear,
+        pending_order_tickets: BTreeSet::new(),
     }
 }
 
@@ -225,6 +227,143 @@ fn cooldown_survives_reopen_and_program_switch_without_hiding_obligations() {
         Some("SWM-1"),
     );
     assert!(claim(&mut reopened, PROGRAM, prompted_at + 15 * MINUTE).is_some());
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
+fn legacy_pending_order_without_exact_ticket_association_cannot_claim_assigned_work() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = Store::open(&path).expect("store");
+    let mut report = mature(&mut store, PROGRAM, Some("SWM-1"));
+    report.lanes[0].order_ownership = super::OrderOwnership::Pending;
+    let mut legacy = serde_json::to_value(&report).expect("report");
+    legacy["lanes"][0]
+        .as_object_mut()
+        .expect("lane")
+        .remove("pending_order_tickets");
+    Connection::open(&path)
+        .expect("cache")
+        .execute(
+            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
+            rusqlite::params![
+                serde_json::to_string(&legacy).expect("legacy report"),
+                COORDINATOR,
+                PROGRAM
+            ],
+        )
+        .expect("legacy cache fixture");
+    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_none());
+    assert!(
+        store
+            .read(COORDINATOR, PROGRAM)
+            .expect("read")
+            .expect("report")
+            .findings
+            .iter()
+            .all(|finding| finding.reminders == 0)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
+fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = Store::open(&path).expect("scratch store");
+    let mut report = mature(&mut store, PROGRAM, None);
+    report.lanes[0].stale_order = false;
+    report.lanes[0].order_ownership = super::OrderOwnership::Unknown;
+    let mut legacy = serde_json::to_value(&report).expect("typed report fixture");
+    legacy["lanes"][0]
+        .as_object_mut()
+        .expect("lane object")
+        .remove("order_ownership");
+    Connection::open(&path)
+        .expect("cache")
+        .execute(
+            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
+            rusqlite::params![
+                serde_json::to_string(&legacy).expect("legacy report without ownership proof"),
+                COORDINATOR,
+                PROGRAM
+            ],
+        )
+        .expect("legacy cache fixture");
+    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_none());
+    assert!(
+        store
+            .read(COORDINATOR, PROGRAM)
+            .expect("read")
+            .expect("report")
+            .findings
+            .iter()
+            .all(|finding| finding.reminders == 0)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
+fn fresh_terminal_order_proof_can_staff_an_empty_lane_despite_historical_receipt_flag() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let mut gate = lane(ClassKind::Idle, None);
+        gate.stale_order = true;
+        gate.order_ownership = super::OrderOwnership::Clear;
+        let report = store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(at, vec![gate], &["QSL-4034"]),
+            )
+            .expect("fresh complete terminal ownership proof");
+        assert_eq!(report.inventory.ready, ["QSL-4034"]);
+    }
+    assert!(
+        claim(&mut store, PROGRAM, START + 10 * MINUTE)
+            .expect("staffing claim")
+            .contains("Assign the next")
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
+fn native_qsl_gate_empty_queue_with_unresolved_receipt_cannot_authorize_staffing() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let mut gate = lane(ClassKind::Idle, None);
+        gate.lane = "draco:qsl:qsl-gate".into();
+        gate.stale_order = true;
+        gate.order_ownership = super::OrderOwnership::Unknown;
+        let report = store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(at, vec![gate], &["QSL-4034"]),
+            )
+            .expect("native gate receipt ambiguity");
+        assert!(!report.inventory.complete);
+        assert!(report.inventory.ready.is_empty());
+        assert_ne!(report.result, ResultKind::NoReadyWork);
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| finding.kind != ConditionKind::NeedsAssignment || !finding.eligible)
+        );
+        assert_eq!(report.lanes[0].assignments, Some(Vec::new()));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.kind == ConditionKind::SourceFault)
+        );
+    }
+    let prompt =
+        claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("bounded source investigation");
+    assert!(!prompt.contains("Assign the next"));
 }
 
 #[test]

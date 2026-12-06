@@ -378,6 +378,9 @@ pub struct UnresolvedOrder {
 /// What one read of the relay receipt history found.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReceiptRead {
+    /// Complete retained typed order rows, including acted transport receipts; activity alone
+    /// does not establish expected-ticket uptake or ticket disposition.
+    pub retained_orders: Vec<relay_core::receipts::OrderState>,
     /// Named coverage limits from the retained order index.
     pub unread_coverage_limits: Vec<String>,
     /// Retained orders with no recipient activity recorded after delivery.

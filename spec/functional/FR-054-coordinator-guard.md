@@ -30,6 +30,9 @@ reuses the fleet's turn-first classification, bounded workspace snapshot and rea
 candidate already assigned, started, attached to an open PR or represented by a live branch is
 not unowned work. NO_READY_WORK requires complete scope, lane, assignment, blocker, PR and branch
 inventory; it is scoped absence of unowned ready work, never permission to widen scope.
+An empty fleet queue alone SHALL NOT establish free worker ownership when unresolved relay
+orders or receipts exist. Typed pending expected tickets reserve candidates without fabricating
+queue entries; missing order attribution or coverage SHALL suppress uncertain staffing.
 
 Continuous idle is the run of fresh IDLE observations sharing the same native session and
 known turn-close identity, not the newest relay event's age. A gap
