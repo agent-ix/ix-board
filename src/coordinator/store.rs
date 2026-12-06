@@ -452,9 +452,15 @@ impl Store {
                     });
                     finding.idle_since_ms = Some(since);
                     finding.action = if let Some(ticket) = &first_ticket {
-                        format!(
-                            "Verify and resume assigned ticket {ticket}; sending or acknowledging an order is not uptake"
-                        )
+                        if observation.inventory.ownership_baseline_epoch_ms.is_some() {
+                            format!(
+                                "Verify and resume assigned ticket {ticket}; sending or acknowledging an order is not uptake"
+                            )
+                        } else {
+                            format!(
+                                "Verify the current worker's ownership and status for existing queue head {ticket}; preserve the queue and do not resend or resume work until current ownership is confirmed"
+                            )
+                        }
                     } else {
                         format!(
                             "Assign the next eligible scoped ticket; ready candidates: {}",

@@ -68,11 +68,13 @@ fn execute(
         .map_err(|error| source(&error.to_string()))?
         .observed_at_ms;
     deadline.step(&mut relay)?;
+    let native = native_identity()?;
+    deadline.step(&mut relay)?;
     let agents = relay.agents().map_err(|error| source(&error.to_string()))?;
     let coordinator =
         super::live::verified_registration(&agents.registrations, &entry.coordinator, now)
             .ok_or_else(|| source("configured coordinator has no unique genuine native binding"))?;
-    require_native_caller(coordinator)?;
+    require_native_caller(coordinator, &entry.coordinator, &native)?;
     let coordinator_sid = coordinator
         .session_id
         .as_ref()
@@ -277,6 +279,8 @@ fn execute(
         Some(epoch),
     )?;
     deadline.step(&mut relay)?;
+    let final_native = native_identity()?;
+    deadline.step(&mut relay)?;
     let final_agents = relay.agents().map_err(|error| source(&error.to_string()))?;
     let final_coordinator =
         super::live::verified_registration(&final_agents.registrations, &entry.coordinator, epoch)
@@ -289,7 +293,7 @@ fn execute(
     {
         return Err(source("coordinator SID changed during adoption"));
     }
-    require_native_caller(final_coordinator)?;
+    require_native_caller(final_coordinator, &entry.coordinator, &final_native)?;
     for lane in &roster.lanes {
         let worker =
             super::live::verified_registration(&final_agents.registrations, &lane.lane, epoch)
@@ -387,20 +391,18 @@ pub(super) fn saved(plan: &AssignmentList) -> VerifiedPlan {
 }
 
 #[implements("FR-054-AC-11")]
-fn require_native_caller(registration: &relay_core::Registration) -> Result<(), GuardError> {
-    let session = [
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_SESSION_ID",
-        "CODEX_THREAD_ID",
-    ]
-    .into_iter()
-    .filter_map(|key| std::env::var(key).ok())
-    .collect::<Vec<_>>();
+fn require_native_caller(
+    registration: &relay_core::Registration,
+    coordinator: &str,
+    native: &NativeIdentity,
+) -> Result<(), GuardError> {
     let pane = std::env::var("HERDR_PANE_ID").ok();
-    if !registration
-        .session_id
-        .as_ref()
-        .is_some_and(|sid| session.iter().any(|candidate| candidate == sid.as_str()))
+    if native.source != "location"
+        || native
+            .address
+            .as_deref()
+            .is_none_or(|address| !address.eq_ignore_ascii_case(coordinator))
+        || native.name != registration.name.as_str()
         || registration.herdr_pane.as_ref().map(|id| id.as_str()) != pane.as_deref()
     {
         return Err(source(
@@ -408,6 +410,48 @@ fn require_native_caller(registration: &relay_core::Registration) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeIdentity {
+    name: String,
+    address: Option<String>,
+    source: String,
+}
+
+#[implements("FR-054-AC-11")]
+fn native_identity() -> Result<NativeIdentity, GuardError> {
+    // The shared resolver validates actual harness process ancestry and genuine Herdr
+    // enrollment; session environment variables do not establish native authority.
+    use std::io::Read;
+    let mut child = std::process::Command::new("agent-msg")
+        .args(["whoami", "--json"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| source(&error.to_string()))?;
+    let mut bytes = Vec::new();
+    let read = child
+        .stdout
+        .take()
+        .ok_or_else(|| source("native resolver stdout unavailable"))?
+        .take(16_385)
+        .read_to_end(&mut bytes);
+    if read.is_err() || bytes.len() > 16_384 {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(source("bounded shared native caller response failed"));
+    }
+    if !child
+        .wait()
+        .map_err(|error| source(&error.to_string()))?
+        .success()
+    {
+        return Err(source("shared native caller resolution failed"));
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|error| source(&format!("shared native identity response invalid: {error}")))
 }
 
 fn fresh(at: u64, now: i64) -> bool {

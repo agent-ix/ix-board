@@ -1093,12 +1093,10 @@ fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
         let mut uptake = lane(class, Some("SWM-1"));
         uptake.focus = Some("SWM-1".into());
         uptake.stale_order = true;
+        let mut owned = observation(START + 5 * MINUTE, vec![uptake], &[]);
+        owned.inventory.ownership_baseline_epoch_ms = None;
         let recovered = store
-            .observe(
-                PROGRAM,
-                &entry(true),
-                observation(START + 5 * MINUTE, vec![uptake], &[]),
-            )
+            .observe(PROGRAM, &entry(true), owned)
             .expect("fresh expected-ticket work despite old receipt");
         assert_eq!(recovered.result, ResultKind::Unknown);
         assert!(
