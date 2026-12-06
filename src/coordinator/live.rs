@@ -232,7 +232,7 @@ fn apply_order_ownership(
     inventory: &mut Inventory,
     faults: &mut BTreeMap<String, String>,
 ) {
-    let mut unknown = false;
+    let mut unknown;
     let mut reserved = BTreeSet::new();
     match receipts {
         Ok(read) => {

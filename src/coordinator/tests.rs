@@ -229,6 +229,37 @@ fn cooldown_survives_reopen_and_program_switch_without_hiding_obligations() {
 
 #[test]
 #[trace("FR-054-AC-4")]
+fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = Store::open(&path).expect("scratch store");
+    let mut report = mature(&mut store, PROGRAM, None);
+    report.lanes[0].stale_order = true;
+    Connection::open(&path)
+        .expect("cache")
+        .execute(
+            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
+            rusqlite::params![
+                serde_json::to_string(&report).expect("legacy report"),
+                COORDINATOR,
+                PROGRAM
+            ],
+        )
+        .expect("legacy cache fixture");
+    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_none());
+    assert!(
+        store
+            .read(COORDINATOR, PROGRAM)
+            .expect("read")
+            .expect("report")
+            .findings
+            .iter()
+            .all(|finding| finding.reminders == 0)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
 fn native_qsl_gate_empty_queue_with_unresolved_receipt_cannot_authorize_staffing() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");

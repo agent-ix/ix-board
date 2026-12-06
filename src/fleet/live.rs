@@ -1178,7 +1178,7 @@ mod unread_order_tests {
     use relay_core::receipts::{OrderPage, OrderState, OrderWindow};
 
     #[test]
-    #[trace("FR-034-AC-32")]
+    #[trace("FR-034-AC-32", "FR-054-AC-2", "FR-054-AC-4")]
     fn unread_order_pages_preserve_coverage_and_skip_terminal_receipt_states() {
         let order = |id: &str, receipt_state: Option<&str>| OrderState {
             receipt_state: receipt_state.map(str::to_owned),
