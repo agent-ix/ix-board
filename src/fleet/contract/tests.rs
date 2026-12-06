@@ -211,6 +211,7 @@ fn new_activity_hints_keep_the_model_line_out_of_the_prompt_draft() {
     for text in [
         fixture!("contracts/herdr_pane/codex-0.171.0/new-activity-footer.txt"),
         fixture!("contracts/herdr_pane/codex-0.174.0/new-activity-footer.txt"),
+        fixture!("contracts/herdr_pane/codex-0.171.0/scrolled-footer.txt"),
     ] {
         let facts = pane(text, HarnessKind::Codex);
         assert_eq!(facts.codex_status, None);
@@ -234,6 +235,34 @@ fn new_activity_hints_keep_the_model_line_out_of_the_prompt_draft() {
                 .any(|line| line.kind == LineKind::PromptInput)
         );
     }
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-034-AC-24")]
+fn model_footer_remains_chrome_when_a_typed_draft_hides_the_shortcut_hint() {
+    let text = fixture!("contracts/herdr_pane/codex-0.171.0/model-without-hint.txt");
+    let facts = pane(text, HarnessKind::Codex);
+    assert_eq!(facts.codex_status, None);
+    assert!(
+        facts
+            .region
+            .iter()
+            .any(|line| line.kind == LineKind::ModelLine)
+    );
+    assert!(
+        !facts
+            .region
+            .iter()
+            .any(|line| line.kind == LineKind::ComposerHint)
+    );
+    let bad = text.replace(
+        "  GPT-6-Sol medium · ~/dev · Complete finished FSL projects",
+        "  unknown new footer",
+    );
+    assert_eq!(
+        pane::facts(&bad, HarnessKind::Codex).unwrap_err().rule,
+        Rule::PaneGrammarViolation
+    );
 }
 
 #[test]
@@ -463,12 +492,20 @@ fn complete_pane_inventory_accepts_shells_but_agent_inventory_requires_a_harness
         herdr::agents(&agent_list).unwrap_err().rule,
         Rule::HerdrListDecode
     );
-    let missing = text.replace("\"agent\":null,", "");
+    let null = text.replace("\"agent_status\"", "\"agent\":null,\"agent_status\"");
+    assert!(herdr::panes(&null).unwrap()[0].agent.is_empty());
+    assert_eq!(
+        herdr::agents(&null.replace("\"panes\"", "\"agents\""))
+            .unwrap_err()
+            .rule,
+        Rule::HerdrListDecode
+    );
+    let missing = text.replace("\"pane_id\":\"w1T:p7\",", "");
     assert_eq!(
         herdr::panes(&missing).unwrap_err().rule,
         Rule::HerdrListDecode
     );
-    let invalid = text.replace("\"agent\":null", "\"agent\":42");
+    let invalid = text.replace("\"agent_status\"", "\"agent\":42,\"agent_status\"");
     assert_eq!(
         herdr::panes(&invalid).unwrap_err().rule,
         Rule::HerdrListDecode

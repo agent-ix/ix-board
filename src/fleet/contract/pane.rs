@@ -345,6 +345,7 @@ fn is_composer_hint(line: &str) -> bool {
     trimmed.starts_with("? for shortcuts")
         || trimmed.starts_with("← for agents")
         || trimmed.starts_with("New activity · enter/esc latest · ? shortcuts")
+        || trimmed.starts_with("enter/esc latest · ? shortcuts")
 }
 
 /// Queued-input blocks as `(header, hint)` index pairs.
@@ -433,12 +434,20 @@ fn codex_lower(
     region: &mut Vec<(usize, LineKind)>,
 ) -> Result<(), Violation> {
     let hint = (prompt + 1..lines.len()).rfind(|index| is_composer_hint(lines[*index]));
-    let model = hint.and_then(|hint| {
-        (prompt + 1..hint)
-            .rev()
-            .find(|index| !lines[*index].trim().is_empty())
-            .filter(|index| lines[*index].contains(" · "))
-    });
+    let model = hint
+        .and_then(|hint| {
+            (prompt + 1..hint)
+                .rev()
+                .find(|index| !lines[*index].trim().is_empty())
+                .filter(|index| lines[*index].contains(" · "))
+        })
+        .or_else(|| {
+            (prompt + 1..lines.len())
+                .rfind(|index| !lines[*index].is_empty())
+                .filter(|index| {
+                    lines[*index].starts_with("  GPT-") && lines[*index].contains(" · ")
+                })
+        });
     let mut draft = true;
     for (index, line) in lines.iter().enumerate().skip(prompt + 1) {
         if Some(index) == hint {

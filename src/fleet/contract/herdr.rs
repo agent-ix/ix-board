@@ -62,11 +62,11 @@ pub fn panes(text: &str) -> Result<Vec<HerdrAgent>, Violation> {
 fn validate_agents(
     rows: &[Value],
     collection: &str,
-    allow_null_harness: bool,
+    allow_absent_harness: bool,
 ) -> Result<(), Violation> {
     for (index, row) in rows.iter().enumerate() {
         for field in AGENT_REQUIRED {
-            if allow_null_harness && field == "agent" && row.get(field).is_some_and(Value::is_null)
+            if allow_absent_harness && field == "agent" && row.get(field).is_none_or(Value::is_null)
             {
                 continue;
             }

@@ -102,6 +102,24 @@ fn registration_notice_and_source_defects_keep_cli_stdout_as_json() {
         }
     };
     let machine = relay_core::machine_name().unwrap();
+    for (argv, inventory) in [(["agent", "list"], false), (["pane", "list"], true)] {
+        let topology = std::process::Command::new("herdr")
+            .args(argv)
+            .output()
+            .unwrap();
+        let text = String::from_utf8(topology.stdout).unwrap();
+        let parsed = if inventory {
+            ix_board::fleet::contract::herdr::panes(&text)
+        } else {
+            ix_board::fleet::contract::herdr::agents(&text)
+        };
+        parsed.unwrap_or_else(|error| {
+            panic!(
+                "live-source prerequisite {argv:?}: {error}; stderr={}",
+                String::from_utf8_lossy(&topology.stderr)
+            )
+        });
+    }
     relay
         .register(&relay_core::Registration {
             name: "swm674-historical".parse().unwrap(),
@@ -136,7 +154,9 @@ fn registration_notice_and_source_defects_keep_cli_stdout_as_json() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("1 closed-pane registration(s) retained as informational history"),
-        "{stderr}"
+        "status={:?} stdout={} stderr={stderr}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout)
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(0));

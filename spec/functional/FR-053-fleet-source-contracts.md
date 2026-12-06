@@ -38,7 +38,7 @@ before an in-window open or pending opener is accepted, because its open may lie
 ### Pane line grammar
 
 The complete `herdr pane list` inventory also contains ordinary shell panes. Their required
-`agent` field is null; the remaining identity fields and `agent_status` retain the list contract.
+`agent` field is absent or null; the remaining identity fields and `agent_status` retain the list contract.
 `herdr agent list` continues to require a string harness. Shell panes remain in the complete
 inventory so a registration's existing pane cannot be mistaken for closed history.
 
@@ -50,7 +50,9 @@ dialog or queued-input anchor is `pane_anchor_missing`.
 - **Codex region.** The composer prompt line (`›` at column 0) and everything below it, plus the
   lines above it up to and including the live status line. Kinds below the prompt: `prompt_input`
   (the draft's continuation lines), `blank`, `model_line` (the line above the composer hint) and
-  `composer_hint` (`? for shortcuts`, `← for agents`, or `New activity · enter/esc latest · ? shortcuts`). Kinds above the prompt: `blank`, `notice`
+  `composer_hint` (`? for shortcuts`, `← for agents`, or `enter/esc latest · ? shortcuts`,
+  optionally prefixed with `New activity · `). A typed draft may hide the hint; a final indented
+  `GPT-` model/directory line remains `model_line`. Kinds above the prompt: `blank`, `notice`
   (a right-aligned line indented by at least 20 columns), `stream_warning`, `codex_error` (`■ `),
   the queued-input block (`queued_header`, `queued_input`, `queued_hint`), `tip` (`└ Tip:`),
   `terminal_detail` (`└ ` under the status line) and the status line. The status line has the
