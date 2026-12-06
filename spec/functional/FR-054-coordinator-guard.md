@@ -4,9 +4,11 @@ title: Check coordinator obligations and bound Claude stop reminders
 type: FR
 relationships:
   - target: "ix://agent-ix/ix-board/FR-034"
-    type: depends-on
+    type: depends_on
   - target: "ix://agent-ix/ix-board/FR-001"
-    type: depends-on
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-037"
+    type: depends_on
 ---
 # FR-054: Check coordinator obligations and bound Claude stop reminders
 
@@ -43,7 +45,7 @@ emit a diagnostic. Retry is an explicit operator command; acknowledgements are n
 
 ## Acceptance Criteria
 
-| ID | Criterion | Verification |
+| ID | Criteria | Verification |
 |---|---|---|
 | FR-054-AC-1 | Check emits a versioned typed CLEAR, ACTION_REQUIRED, WAITING, NO_READY_WORK or UNKNOWN report. Incomplete inputs never return CLEAR or NO_READY_WORK; settled exits 0 and ACTION_REQUIRED/UNKNOWN exits 1. | Test |
 | FR-054-AC-2 | Live collection reads scoped fleet facts, assignments and bounded complete workspace/PR/branch inventory without fleet ledger/assignment/action writes. Missing configured lanes or ambiguous coordinator binding is UNKNOWN. | Test |
@@ -65,3 +67,9 @@ alone never prove that a worker took up its ticket. Fresh WORKING/WAITING on the
 or verified completion/disposition is recovery. UNKNOWN breaks idle measurement but never erases
 an open escalation. An unchanged no-ready-work observation may expire and be recomputed without
 creating repeated staffing prompts or owner requests.
+
+## Dependencies
+
+- [FR-001](FR-001-ready-queue.md): structured readiness and queue ordering.
+- [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
+- [FR-037](FR-037-fleet-focus-and-drift.md): shared hook-derived ticket focus for uptake verification.
