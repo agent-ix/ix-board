@@ -781,11 +781,7 @@ fn claude_spinner(line: &str) -> Option<ClaudeSpinner> {
             still_running,
         })
     };
-    let active_verb = text
-        .split(" (")
-        .next()?
-        .strip_suffix('…')
-        .is_some_and(|verb| !verb.is_empty() && verb.chars().all(char::is_alphabetic));
+    let active_verb = !text.contains('│') && text.split(" (").next()?.ends_with('…');
     if text.contains("esc to interrupt") || active_verb {
         return active(None);
     }

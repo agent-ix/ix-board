@@ -626,6 +626,31 @@ mod registration_history_tests {
             .is_empty()
         );
     }
+
+    #[test]
+    #[trace("FR-034-AC-17", "FR-053-AC-5")]
+    fn shell_panes_allow_history_classification_but_still_prove_a_pane_live() {
+        let registration: relay_core::Registration = serde_json::from_str(r#"{"name":"historical","machine":"host-a","kind":"codex","session_id":"closed-session","herdr_pane":"w1:p1","place":null,"last_seen_ms":1}"#).unwrap();
+        let shell =
+            include_str!("../../tests/fixtures/contracts/herdr_list/0.9.1/pane-list-shell.json");
+        let local = "host-a".parse().unwrap();
+        for (panes, gone) in [
+            (shell.to_owned(), true),
+            (shell.replace("w1T:p7", "w1:p1"), false),
+        ] {
+            let history = closed_registration_history_with(
+                std::slice::from_ref(&registration),
+                Duration::from_secs(1),
+                &Topology {
+                    agents: Ok(r#"{"result":{"agents":[]}}"#.into()),
+                    panes: Ok(panes),
+                },
+                &[],
+                Some(&local),
+            );
+            assert_eq!(history.contains("historical"), gone);
+        }
+    }
 }
 
 /// Runs one PromQL instant query and returns the response body.

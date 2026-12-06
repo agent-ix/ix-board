@@ -37,6 +37,11 @@ before an in-window open or pending opener is accepted, because its open may lie
 
 ### Pane line grammar
 
+The complete `herdr pane list` inventory also contains ordinary shell panes. Their required
+`agent` field is null; the remaining identity fields and `agent_status` retain the list contract.
+`herdr agent list` continues to require a string harness. Shell panes remain in the complete
+inventory so a registration's existing pane cannot be mistaken for closed history.
+
 The pane adapter is given the harness kind from the Herdr agent list. It locates the bottom
 status region and classifies every line in it as one declared kind. An unclassified line in the
 region is `pane_grammar_violation`; it is never skipped. A Codex or Claude pane with no prompt,

@@ -45,6 +45,106 @@ fn json_and_text_report_an_unreadable_relay_with_the_partial_error_code() {
     assert!(text.ends_with("complete: false\n") || text.ends_with("complete: false"));
 }
 
+#[cfg(unix)]
+#[test]
+#[ignore = "SWM-674 live-source acceptance: requires redis-server and readable local Herdr topology"]
+#[trace("FR-034-AC-15", "FR-034-AC-17", "FR-034-AC-38")]
+fn registration_notice_and_source_defects_keep_cli_stdout_as_json() {
+    use std::process::{Child, Stdio};
+    use std::time::{Duration, Instant};
+
+    struct RedisProcess(Child);
+    impl Drop for RedisProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let dir = tempfile::Builder::new()
+        .prefix("swm674-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let socket = dir.path().join("redis.sock");
+    let mut server = RedisProcess(
+        std::process::Command::new("redis-server")
+            .args([
+                "--port",
+                "0",
+                "--save",
+                "",
+                "--appendonly",
+                "no",
+                "--unixsocket",
+            ])
+            .arg(&socket)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("install redis-server for the SWM-674 live-source acceptance test"),
+    );
+    let url = format!("redis+unix://{}", socket.display());
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut relay = loop {
+        match relay_core::Relay::connect(&url, Duration::from_millis(100)) {
+            Ok(relay) => break relay.with_prefix("swm674:"),
+            Err(error) => {
+                assert!(
+                    server.0.try_wait().unwrap().is_none(),
+                    "scratch Redis exited: {error}"
+                );
+                assert!(
+                    Instant::now() < deadline,
+                    "scratch Redis not ready: {error}"
+                );
+                std::thread::yield_now();
+            }
+        }
+    };
+    let machine = relay_core::machine_name().unwrap();
+    relay
+        .register(&relay_core::Registration {
+            name: "swm674-historical".parse().unwrap(),
+            machine: machine.clone(),
+            kind: "codex".into(),
+            session_id: Some("swm674-closed-session".parse().unwrap()),
+            cwd: None,
+            herdr_pane: Some("wZZ:pZZ".parse().unwrap()),
+            place: None,
+            last_seen_ms: 1,
+        })
+        .unwrap();
+    relay
+        .publish_lane_list(&"fixture".parse().unwrap(), &["fixture:team:lane".into()])
+        .unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "[fleet]\nhost_timeout_secs = 5\n").unwrap();
+    let relay_config = dir.path().join("relay.toml");
+    std::fs::write(&relay_config, "").unwrap();
+    let output = Command::cargo_bin("ix-board")
+        .unwrap()
+        .env("IX_BOARD_CONFIG_PATH", &config)
+        .env("IX_BOARD_LEDGER_PATH", dir.path().join("ledger.sqlite3"))
+        .env("IX_RELAY_CONFIG", &relay_config)
+        .env("IX_RELAY_URL", &url)
+        .env("IX_RELAY_PREFIX", "swm674:")
+        .env("IX_RELAY_MACHINE", machine.as_str())
+        .env_remove("IX_PROMETHEUS_URL")
+        .args(["fleet", "status", "--json"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("1 closed-pane registration(s) retained as informational history"),
+        "{stderr}"
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(report["complete"], false);
+    assert_eq!(report["rows"][0]["lane"], "fixture:team:lane");
+    assert!(!report["defects"].as_array().unwrap().is_empty());
+}
+
 fn ledger_query(ledger: &std::path::Path, view: &str) -> std::process::Output {
     Command::cargo_bin("ix-board")
         .unwrap()

@@ -42,7 +42,7 @@ pub fn agents(text: &str) -> Result<Vec<HerdrAgent>, Violation> {
         .pointer("/result/agents")
         .and_then(Value::as_array)
         .ok_or_else(|| decode_error("herdr agent list", "missing result.agents"))?;
-    validate_agents(rows, "agents")?;
+    validate_agents(rows, "agents", false)?;
     crate::agents::parse_agents(text).map_err(|e| decode_error("herdr agent list", e))
 }
 
@@ -54,13 +54,21 @@ pub fn panes(text: &str) -> Result<Vec<HerdrAgent>, Violation> {
         .pointer("/result/panes")
         .and_then(Value::as_array)
         .ok_or_else(|| decode_error("herdr pane list", "missing result.panes"))?;
-    validate_agents(rows, "panes")?;
+    validate_agents(rows, "panes", true)?;
     crate::agents::parse_panes(text).map_err(|e| decode_error("herdr pane list", e))
 }
 
-fn validate_agents(rows: &[Value], collection: &str) -> Result<(), Violation> {
+fn validate_agents(
+    rows: &[Value],
+    collection: &str,
+    allow_null_harness: bool,
+) -> Result<(), Violation> {
     for (index, row) in rows.iter().enumerate() {
         for field in AGENT_REQUIRED {
+            if allow_null_harness && field == "agent" && row.get(field).is_some_and(Value::is_null)
+            {
+                continue;
+            }
             if !row.get(field).is_some_and(Value::is_string) {
                 return Err(decode_error(
                     "herdr agent list",

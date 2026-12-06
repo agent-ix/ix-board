@@ -277,6 +277,19 @@ fn resized_claude_sidebar_is_not_spinner_content() {
 }
 
 #[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3")]
+fn claude_active_spinners_preserve_hyphenated_and_configured_labels() {
+    for label in ["Razzle-dazzling", "Checking step 2", "Custom-label!"] {
+        let text = CLAUDE_PANES[1]
+            .1
+            .replace("✻ Brewed for 7s · done 7:24 AM", &format!("✻ {label}…"));
+        let spinner = pane(&text, HarnessKind::Claude).claude_spinner.unwrap();
+        assert!(spinner.active, "{label}");
+        assert_eq!(spinner.text, format!("{label}…"));
+    }
+}
+
+#[test]
 #[trace("FR-053-AC-2", "FR-053-AC-3", "FR-053-AC-7")]
 fn collapsed_rows_are_chrome_without_inventing_background_workers() {
     // Reconstruct the historical SWM-674 marker below a captured Claude footer.
@@ -435,6 +448,31 @@ fn herdr_lists_parse_and_mutations_are_named() {
     .unwrap_err();
     assert_eq!(missing.rule, Rule::HerdrListDecode);
     assert!(missing.sample.contains("pane_id"));
+}
+
+#[test]
+#[trace("FR-053-AC-5", "FR-034-AC-17")]
+fn complete_pane_inventory_accepts_shells_but_agent_inventory_requires_a_harness() {
+    let text = fixture!("contracts/herdr_list/0.9.1/pane-list-shell.json");
+    let panes = herdr::panes(text).unwrap();
+    assert_eq!(panes.len(), 1);
+    assert_eq!(panes[0].pane_id, "w1T:p7");
+    assert!(panes[0].agent.is_empty());
+    let agent_list = text.replace("\"panes\"", "\"agents\"");
+    assert_eq!(
+        herdr::agents(&agent_list).unwrap_err().rule,
+        Rule::HerdrListDecode
+    );
+    let missing = text.replace("\"agent\":null,", "");
+    assert_eq!(
+        herdr::panes(&missing).unwrap_err().rule,
+        Rule::HerdrListDecode
+    );
+    let invalid = text.replace("\"agent\":null", "\"agent\":42");
+    assert_eq!(
+        herdr::panes(&invalid).unwrap_err().rule,
+        Rule::HerdrListDecode
+    );
 }
 
 #[test]
