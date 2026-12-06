@@ -17,8 +17,11 @@ relationships:
 `coordinator check --program NAME --json` SHALL observe explicitly configured program lanes,
 assignments and scoped readiness without committing fleet ticks, consuming escalation rungs,
 completing assignments or sending messages. It MAY persist its own observations and cached report.
-`coordinator hook --program NAME` SHALL adapt that cache to Claude's Stop protocol, with no remote
-read. Installation SHALL default to observation mode and preserve existing hooks.
+`coordinator hook --program NAME` SHALL adapt that cache to Claude's Stop protocol. Its explicit
+`--refresh` mode SHALL validate the main coordinator's exact native session/pane hint before a
+bounded refresh, then require a new fresh binding for the same caller before any reminder claim.
+The last verified hint survives failed checks but never authorizes a claim. Installation SHALL
+default to observation mode and preserve existing hooks and the configured check-in cadence.
 
 A program config names a coordinator's three-part relay address, a ProgramScope TOML file and
 persistent state path. The scope's explicit projects and lanes fence the check. Missing or
@@ -31,7 +34,10 @@ inventory; it is scoped absence of unowned ready work, never permission to widen
 Continuous idle is the run of fresh IDLE observations sharing the same native session and
 known turn-close identity, not the newest relay event's age. A gap
 longer than twice the five-minute check interval, a missing observation, WAITING or UNKNOWN
-breaks that run. A program change cannot reset the coordinator-wide prompt budget.
+breaks that sampled run. Sparse checks MAY use a fresh authoritative idle-age proof covering the
+native close and latest owned child, tool and build activity. An old main close alone is not proof
+when owned work recently finished or its history is unavailable. A program change cannot reset
+the coordinator-wide prompt budget.
 
 The hook uses only a report at most 120 seconds old and the verified coordinator session/pane
 binding captured by the collector. It suppresses subagent and already-continuing Stop invocations.
@@ -53,9 +59,10 @@ emit a diagnostic. Retry is an explicit operator command; acknowledgements are n
 | FR-054-AC-4 | Empty complete scoped unowned-ready inventory suppresses only idle empty staffing; it does not suppress assigned idle work, stale orders or source faults. Failed/partial queries remain UNKNOWN. | Test |
 | FR-054-AC-5 | Atomic reminder claims survive concurrent processes and restarts; normalized stable conditions exclude volatile reasons/time/session. Per-condition and coordinator-wide 15-minute cooldowns apply, including across scope changes. One prompt aggregates eligible findings. | Test |
 | FR-054-AC-6 | Three reminders create one persistent open escalation for that condition. Missing/stale/changed reasons and acknowledgements do not reset it. Fresh expected-ticket work, explicit fresh scoped terminal disposition or operator retry ends suppression; conditions still idle retain their reminder count. Positive terminal evidence is independent of unrelated readiness-source failures. | Test |
-| FR-054-AC-7 | Hook performs no remote read, allows stop_hook_active, non-Stop/subagent, mismatched identity, stale/future cache, observation mode and state failures; enforcement emits only valid bounded Claude block/reason JSON after durable claim. | Test |
+| FR-054-AC-7 | Cached hook mode performs no remote read. Refresh mode rejects non-Stop/subagent/continuation, observation-mode and mismatched native callers before remote work; a stale last-verified exact hint may authorize refresh but only a new fresh same-caller binding authorizes a claim. Failed checks retain the hint without retaining claim authority. Errors allow stopping. | Test |
 | FR-054-AC-8 | Check source refresh and hook input/output/state lock waits are bounded. A timed-out check publishes UNKNOWN and cannot leave fresh actionable cache. Unknown fields at owned config/persistence boundaries are refused; additive Claude common input fields are accepted. | Test |
-| FR-054-AC-9 | Plugin documentation supplies opt-in Stop configuration and exactly one five-minute supported scheduler wakeup, distinguishes heartbeat supervision from Stop enforcement, and explains observe/enforce, cooldown, no-work, escalation and retry. Existing relay hooks are preserved. | Inspection |
+| FR-054-AC-9 | Plugin documentation supplies opt-in bounded-refresh Stop configuration, preserves the program's configured cadence including a 30-minute check-in, creates no duplicate job, distinguishes heartbeat supervision from Stop enforcement, and explains observe/enforce, cooldown, no-work, escalation and retry. Existing relay hooks are preserved. | Inspection |
+| FR-054-AC-10 | Default 30-second collection overlaps independent scoped inventory and lane evidence, batches GitHub branches at 100 records per page with at most four repository readers, and retains explicit unknown coverage on relevant failures. Timings identify slow stages. Closed irrelevant ticket attachments and unrelated lane defects do not suppress scoped actions; expired receipt flags without an attributable scoped obligation cannot request work retry. Native idle age rejects recent owned-child/build activity and missing history. | Test |
 
 ## Operational Limits
 
