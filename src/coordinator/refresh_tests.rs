@@ -49,6 +49,10 @@ fn caller() -> HookCaller<'static> {
     }
 }
 
+fn unverified(_: &Program, _: Duration) -> Result<Option<Binding>, GuardError> {
+    Ok(None)
+}
+
 fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
     Observation {
         observed_ms: at,
@@ -67,6 +71,9 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
             pending_order_tickets: BTreeSet::new(),
         }],
         inventory: Inventory {
+            historical_ownership_gaps: Vec::new(),
+            ownership_baseline_epoch_ms: None,
+            ownership_baseline_proof_hash: None,
             observed_ms: at,
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
@@ -111,7 +118,10 @@ fn a_fresh_matching_report_claims_without_running_refresh() {
         &entry,
         &caller(),
         Some(Duration::from_secs(2)),
-        &refresh,
+        &HookReads {
+            refresh: &refresh,
+            verify: &unverified,
+        },
         &|| at,
     )
     .expect("cached claim");
@@ -160,7 +170,10 @@ fn failed_refresh_keeps_a_hint_debounces_then_allows_one_later_verified_refresh(
         &entry,
         &caller(),
         Some(Duration::from_secs(2)),
-        &refresh,
+        &HookReads {
+            refresh: &refresh,
+            verify: &unverified,
+        },
         &|| clock.get(),
     )
     .expect("failed source is a typed UNKNOWN report");
@@ -191,7 +204,10 @@ fn failed_refresh_keeps_a_hint_debounces_then_allows_one_later_verified_refresh(
         &entry,
         &caller(),
         Some(Duration::from_secs(2)),
-        &refresh,
+        &HookReads {
+            refresh: &refresh,
+            verify: &unverified,
+        },
         &|| clock.get(),
     )
     .expect("debounced failed refresh");
@@ -209,7 +225,10 @@ fn failed_refresh_keeps_a_hint_debounces_then_allows_one_later_verified_refresh(
         &entry,
         &caller(),
         Some(Duration::from_secs(2)),
-        &refresh,
+        &HookReads {
+            refresh: &refresh,
+            verify: &unverified,
+        },
         &|| clock.get(),
     )
     .expect("later verified refresh");
@@ -250,7 +269,10 @@ fn a_mismatching_hint_never_authorizes_remote_refresh() {
         &entry,
         &other,
         Some(Duration::from_secs(2)),
-        &refresh,
+        &HookReads {
+            refresh: &refresh,
+            verify: &unverified,
+        },
         &|| at,
     )
     .expect("unrelated caller is allowed to stop");
@@ -287,7 +309,10 @@ fn a_refresh_with_a_new_native_binding_cannot_claim_for_the_old_caller() {
         &entry,
         &caller(),
         Some(Duration::from_secs(2)),
-        &refresh,
+        &HookReads {
+            refresh: &refresh,
+            verify: &unverified,
+        },
         &|| at,
     )
     .expect("post-refresh binding mismatch is safe");
@@ -302,4 +327,118 @@ fn a_refresh_with_a_new_native_binding_cannot_claim_for_the_old_caller() {
         report.findings.iter().all(|finding| finding.reminders == 0),
         "a stale caller must not spend another session's budget"
     );
+}
+
+#[test]
+#[trace("FR-054-AC-7", "FR-054-AC-12")]
+fn a_verified_current_native_caller_bootstraps_missing_or_old_session_hints() {
+    for old_hint in [false, true] {
+        let directory = tempfile::tempdir().expect("scratch directory");
+        let (config, entry) = setup(directory.path());
+        let at = crate::coordinator::now_ms();
+        if old_hint {
+            seed(&config, &entry, at - 300_000);
+        }
+        let current = HookCaller {
+            session_id: "new-native-session",
+            pane: PANE,
+            revision: REVISION,
+        };
+        let verifies = Cell::new(0);
+        let refreshes = Cell::new(0);
+        let verify = |program: &Program, limit: Duration| {
+            assert_eq!(program.coordinator, COORDINATOR);
+            assert!(limit <= Duration::from_secs(3));
+            verifies.set(verifies.get() + 1);
+            Ok(Some(Binding {
+                session_id: current.session_id.into(),
+                ..binding(at)
+            }))
+        };
+        let refresh = |_: &str, limit: Duration| {
+            assert!(limit <= Duration::from_secs(4));
+            refreshes.set(refreshes.get() + 1);
+            let attempt = Store::begin_refresh(&config.state_path, COORDINATOR, PROGRAM)?;
+            Store::open(&config.state_path)?.observe_attempt(
+                PROGRAM,
+                &entry,
+                fault_observation(
+                    at,
+                    Some(Binding {
+                        session_id: current.session_id.into(),
+                        ..binding(at)
+                    }),
+                ),
+                &attempt,
+            )
+        };
+        let output = claim_for_caller(
+            PROGRAM,
+            &config,
+            &entry,
+            &current,
+            Some(Duration::from_secs(4)),
+            &HookReads {
+                refresh: &refresh,
+                verify: &verify,
+            },
+            &|| at,
+        )
+        .expect("verified bootstrap");
+        assert_eq!(verifies.get(), 1);
+        assert_eq!(refreshes.get(), 1);
+        assert!(matches!(output.decision, Some(HookDecision::Block)));
+    }
+}
+
+#[test]
+#[trace("FR-054-AC-7", "FR-054-AC-12")]
+fn bootstrap_requires_exact_fresh_identity_and_never_runs_in_cached_mode() {
+    let at = crate::coordinator::now_ms();
+    for candidate in [
+        None,
+        Some(Binding {
+            session_id: "foreign".into(),
+            ..binding(at)
+        }),
+        Some(Binding {
+            pane: "foreign-pane".into(),
+            ..binding(at)
+        }),
+        Some(binding(at - 120_001)),
+        Some(binding(at + 1)),
+    ] {
+        let directory = tempfile::tempdir().expect("scratch directory");
+        let (config, entry) = setup(directory.path());
+        let verifies = Cell::new(0);
+        let verify = |_: &Program, _: Duration| {
+            verifies.set(verifies.get() + 1);
+            Ok(candidate.clone())
+        };
+        let refresh = |_: &str, _: Duration| -> Result<Report, GuardError> {
+            panic!("unverified caller cannot refresh")
+        };
+        let reads = HookReads {
+            refresh: &refresh,
+            verify: &verify,
+        };
+        assert_empty(
+            &claim_for_caller(PROGRAM, &config, &entry, &caller(), None, &reads, &|| at)
+                .expect("cached mode"),
+        );
+        assert_eq!(verifies.get(), 0);
+        assert_empty(
+            &claim_for_caller(
+                PROGRAM,
+                &config,
+                &entry,
+                &caller(),
+                Some(Duration::from_secs(4)),
+                &reads,
+                &|| at,
+            )
+            .expect("unverified bootstrap"),
+        );
+        assert_eq!(verifies.get(), 1);
+    }
 }

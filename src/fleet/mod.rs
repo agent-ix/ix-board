@@ -27,6 +27,7 @@ pub mod tick;
 use ix_trace_rs::implements;
 
 pub use classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds};
+pub(crate) use order_history::read_order_snapshot;
 pub use order_history::{RetainedOrderCoverage, RetainedOrderHistoricalGap};
 
 pub use config::{

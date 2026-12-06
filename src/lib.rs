@@ -32,6 +32,7 @@ mod read_bound;
 pub mod reconcile;
 mod reference_warnings;
 mod relay_address;
+mod relay_identity;
 pub mod retro;
 mod scope;
 mod settings;
