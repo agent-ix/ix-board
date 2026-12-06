@@ -413,6 +413,13 @@ fn apply_current_ownership(
             }
         }
     }
+    if baseline.is_ok() {
+        for lane in lanes.iter() {
+            if lane.order_ownership == super::OrderOwnership::Clear {
+                faults.remove(&format!("relay.receipts:{}", lane.lane));
+            }
+        }
+    }
     if let Err(error) = baseline {
         inventory.ready.clear();
         inventory.complete = false;
@@ -1404,6 +1411,118 @@ mod rollout_tests {
     use crate::fleet::contract::Fact;
     use crate::reconcile::ReconcileEvidence;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-054-AC-4", "FR-054-AC-11")]
+    fn verified_current_roster_keeps_historical_gaps_visible_without_poisoning_current_staffing() {
+        let baseline: super::super::roster::Baseline = serde_json::from_value(serde_json::json!({
+            "schema_version":1,"coordinator":"draco:qsl:arch","coordinator_session_id":"coor","scope_revision":"scope","adopted_at_ms":1000,"retained_lower_ms":500,
+            "roster":{"schema_version":1,"status_request_id":"fresh-status","complete_held_and_queued":true,"staffing_paused":true,
+                "lanes":[{"lane":"draco:qsl:qsl-gate","worker_session_id":"worker","status_agent":"worker","held_tickets":[],"queued_tickets":[],"evidence_refs":["reply:fresh-status/worker"],"expected_plan_version":{"state":"never_written"}}],"released_orders":[]},
+            "plans":{},"assignment_cursor":"1000-0","proof_hash":"already-verified-by-current-baseline"
+        })).expect("verified baseline boundary fixture");
+        let read = crate::fleet::ReceiptRead {
+            retained_order_coverage: Some(crate::fleet::RetainedOrderCoverage {
+                available: true,
+                since_ms: 500,
+                until_ms: 1_000_000,
+                oldest_available_ms: Some(500),
+                skipped: 0,
+                unavailable_reason: None,
+                historical_gaps: vec![
+                    crate::fleet::RetainedOrderHistoricalGap::BeforeRetainedWindow {
+                        until_exclusive_ms: 500,
+                    },
+                ],
+            }),
+            unread_coverage_limits: vec!["historical ownership is not all-time coverage".into()],
+            ..crate::fleet::ReceiptRead::default()
+        };
+        let mut lanes = vec![LaneObservation {
+            lane: "draco:qsl:qsl-gate".into(),
+            class: ClassKind::Idle,
+            focus: None,
+            assignments: Some(Vec::new()),
+            unavailable: None,
+            stale_order: true,
+            idle_epoch: Some("closed".into()),
+            idle_proven_since_ms: Some(0),
+            order_ownership: super::super::OrderOwnership::Unknown,
+            pending_order_tickets: BTreeSet::new(),
+        }];
+        let mut inventory = Inventory {
+            ownership_baseline_epoch_ms: None,
+            historical_ownership_gaps: Vec::new(),
+            observed_ms: 1_000_000,
+            ready: vec!["QSL-1".into()],
+            open_tickets: BTreeMap::new(),
+            member_tickets: BTreeSet::from(["QSL-1".into()]),
+            terminal_tickets: BTreeMap::new(),
+            complete: true,
+            unavailable: Vec::new(),
+        };
+        let mut faults = BTreeMap::from([
+            ("relay.receipts:program".into(), "historical gap".into()),
+            (
+                "relay.receipts:draco:qsl:qsl-gate".into(),
+                "historical expiry".into(),
+            ),
+        ]);
+        apply_current_ownership(
+            Ok(&read),
+            Ok(&baseline),
+            &mut lanes,
+            &mut inventory,
+            &mut faults,
+        );
+        assert_eq!(inventory.ownership_baseline_epoch_ms, Some(1000));
+        assert_eq!(inventory.ready, ["QSL-1"]);
+        assert_eq!(inventory.historical_ownership_gaps.len(), 1);
+        assert!(faults.is_empty());
+        assert_eq!(
+            lanes[0].order_ownership,
+            super::super::OrderOwnership::Clear
+        );
+        assert!(
+            lanes[0].stale_order,
+            "raw transport diagnostics remain intact"
+        );
+        let directory = tempfile::tempdir().expect("state");
+        let mut store = super::super::store::Store::open(&directory.path().join("guard.sqlite3"))
+            .expect("store");
+        let entry = Program {
+            coordinator: "draco:qsl:arch".into(),
+            scope: "/tmp/unit".into(),
+            enforce: false,
+        };
+        let observation = Observation {
+            observed_ms: 1_000_000,
+            scope_revision: "scope".into(),
+            binding: Some(Binding {
+                session_id: "coor".into(),
+                pane: "native-pane".into(),
+                verified_at_ms: 1_000_000,
+            }),
+            lanes,
+            inventory,
+            faults,
+        };
+        let report = store
+            .observe("qsl", &entry, observation.clone())
+            .expect("current proof report");
+        assert!(report.findings.iter().any(|finding| finding.kind
+            == super::super::ConditionKind::NeedsAssignment
+            && finding.eligible));
+        let mut exhausted = observation;
+        exhausted.inventory.ready.clear();
+        assert_eq!(
+            store
+                .observe("qsl", &entry, exhausted)
+                .expect("complete exhausted current pool")
+                .result,
+            super::super::ResultKind::NoReadyWork
+        );
+    }
 
     #[test]
     #[trace("FR-054-AC-2", "FR-054-AC-4")]
