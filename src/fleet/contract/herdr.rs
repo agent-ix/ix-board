@@ -58,6 +58,7 @@ pub fn panes(text: &str) -> Result<Vec<HerdrAgent>, Violation> {
     crate::agents::parse_panes(text).map_err(|e| decode_error("herdr pane list", e))
 }
 
+#[implements("FR-053-AC-5")]
 fn validate_agents(
     rows: &[Value],
     collection: &str,
