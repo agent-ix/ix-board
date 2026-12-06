@@ -241,7 +241,14 @@ fn apply_order_ownership(
                 || read.index_not_started
                 || !read.unread_coverage_limits.is_empty()
                 || !read.unresolved.is_empty();
-            for order in &read.unread_orders {
+            for order in &read.retained_orders {
+                if order.expect_ticket.as_ref().is_some_and(|ticket| {
+                    inventory
+                        .terminal_tickets
+                        .contains_key(&ticket.to_uppercase())
+                }) {
+                    continue;
+                }
                 if let Some(ticket) = order
                     .expect_ticket
                     .as_ref()
@@ -1145,7 +1152,7 @@ mod rollout_tests {
             idle_proven_since_ms: Some(0),
         }];
         let mut read = crate::fleet::ReceiptRead::default();
-        read.unread_orders.push(relay_core::receipts::OrderState {
+        read.retained_orders.push(relay_core::receipts::OrderState {
             receipt_state: Some("delivered".into()),
             order_id: "native-order".into(),
             sender: "draco:qsl:arch".into(),
@@ -1156,8 +1163,8 @@ mod rollout_tests {
             deadline_at: 900_000,
             enqueued_at_ms: 800_000,
             delivered_at_ms: Some(800_100),
-            acted_at_ms: None,
-            state: "delivered".into(),
+            acted_at_ms: Some(800_200),
+            state: "acted".into(),
             expired: true,
         });
         let mut faults = BTreeMap::new();
@@ -1166,7 +1173,7 @@ mod rollout_tests {
         assert!(lanes[0].unavailable.is_some());
         assert_eq!(lanes[0].assignments, Some(Vec::new()));
         assert!(faults.contains_key("relay.receipts:draco:qsl:qsl-gate"));
-        read.unread_orders[0].expect_ticket = None;
+        read.retained_orders[0].expect_ticket = None;
         apply_order_ownership(Ok(&read), &mut lanes, &mut inventory, &mut faults);
         assert!(inventory.ready.is_empty());
         assert!(!inventory.complete);

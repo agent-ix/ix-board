@@ -1067,8 +1067,9 @@ fn read_receipts(relay: &mut Relay, registrations: &[RegInfo]) -> Result<Receipt
     Ok(read)
 }
 
-#[implements("FR-034-AC-32")]
+#[implements("FR-034-AC-32", "FR-054-AC-2", "FR-054-AC-4")]
 fn append_unread_orders(read: &mut ReceiptRead, page: &relay_core::receipts::OrderPage) {
+    read.retained_orders.extend(page.orders.iter().cloned());
     if !page.complete {
         let reason = page.incomplete_reason.as_deref().unwrap_or("incomplete");
         let repair = match reason {
@@ -1221,6 +1222,10 @@ mod unread_order_tests {
             };
             let mut read = ReceiptRead::default();
             append_unread_orders(&mut read, &page);
+            assert_eq!(
+                read.retained_orders, page.orders,
+                "ownership retains acted orders too"
+            );
             assert_eq!(
                 read.unread_orders
                     .iter()
