@@ -74,6 +74,7 @@ The report separates its result, completeness and findings.
 Read `findings` even when reminders are suppressed. Each finding includes its stable `id`, action, eligibility, suppression and escalation state.
 `complete` describes evidence coverage. A positive action can remain actionable while another source is incomplete.
 An empty ready queue excuses only empty staffing. Assigned idle work, expired orders and source faults remain visible.
+Treat `inventory.ready` as one shared finite pool: assign each ticket at most once through the existing workflow, refresh after a committed assignment, and let excess lanes remain idle when the pool is exhausted.
 Guard outcomes and scope or ownership conflicts override unconditional staffing or queue-fill targets.
 `WAITING`, `UNKNOWN` and `NO_READY_WORK` do not authorize an idle push or repeated task creation.
 Notification cooldown never consumes the initial delivery of a distinct committed fleet action.
@@ -121,6 +122,7 @@ It also allows subagent events and mismatched coordinator sessions to stop.
 
 In Claude, inspect `CronList` for the program's configured wakeup and verify what its prompt runs.
 Reuse an existing minder or coordinator wakeup when its procedure runs the shared program check, regardless of its name.
+An existing scheduled coordinator wake whose native Stop runs this program's configured `--refresh` already checks it even when the prompt omits the check; preserve that prompt and schedule without creating or editing another job.
 Preserve a standing 30-minute cadence. The guard never shortens it or adds a five-minute job.
 Create only a missing wakeup at the configured cadence; a phased 30-minute schedule can use `7,37 * * * *` and this prompt:
 
