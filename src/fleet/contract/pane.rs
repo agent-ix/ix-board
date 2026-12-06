@@ -266,9 +266,12 @@ fn is_option(line: &str) -> bool {
     digits > 0 && rest[digits..].starts_with(". ")
 }
 
+#[implements("FR-053-AC-2")]
 fn is_dialog_hint(line: &str) -> bool {
     let lower = line.to_lowercase();
-    lower.contains("esc to cancel") || lower.contains("enter to confirm")
+    lower.contains("esc to cancel")
+        || lower.contains("enter to confirm")
+        || lower.trim() == "enter select · esc back"
 }
 
 /// Parses `14h 28m 14s`, `9h 07m`, `43s` into seconds; every token needs a unit.
@@ -345,6 +348,7 @@ fn is_composer_hint(line: &str) -> bool {
     trimmed.starts_with("? for shortcuts")
         || trimmed.starts_with("← for agents")
         || trimmed.starts_with("New activity · enter/esc latest · ? shortcuts")
+        || trimmed.starts_with("New activity · esc latest")
         || trimmed.starts_with("enter/esc latest · ? shortcuts")
 }
 
@@ -443,7 +447,11 @@ fn codex_lower(
         })
         .or_else(|| {
             (prompt + 1..lines.len())
-                .rfind(|index| !lines[*index].is_empty())
+                .rfind(|index| {
+                    !lines[*index].is_empty()
+                        && !is_notice(lines[*index])
+                        && !is_collapsed_rows(lines[*index])
+                })
                 .filter(|index| {
                     lines[*index].starts_with("  GPT-") && lines[*index].contains(" · ")
                 })

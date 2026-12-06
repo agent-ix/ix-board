@@ -289,6 +289,73 @@ fn clipped_terminal_display_hints_preserve_only_fully_read_status_facts() {
 }
 
 #[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-034-AC-24")]
+fn model_footer_precedes_warning_notices_and_current_activity_hint() {
+    for text in [
+        fixture!("contracts/herdr_pane/codex-0.171.0/model-with-warning.txt"),
+        fixture!("contracts/herdr_pane/codex-0.174.0/new-activity-warning.txt"),
+    ] {
+        let facts = pane(text, HarnessKind::Codex);
+        assert_eq!(facts.codex_status, None);
+        assert_eq!(facts.dialog, None);
+        assert!(
+            facts
+                .region
+                .iter()
+                .any(|line| line.kind == LineKind::ModelLine)
+        );
+        assert!(
+            !facts
+                .region
+                .iter()
+                .any(|line| line.kind == LineKind::PromptInput)
+        );
+        let bad = text.replace("  GPT-", "  unknown footer\n  GPT-");
+        assert_eq!(
+            pane::facts(&bad, HarnessKind::Codex).unwrap_err().rule,
+            Rule::PaneGrammarViolation
+        );
+    }
+    let text = fixture!("contracts/herdr_pane/codex-0.174.0/new-activity-warning.txt");
+    let bad = text.replace("New activity · esc latest", "New activity · esc submit");
+    assert_eq!(
+        pane::facts(&bad, HarnessKind::Codex).unwrap_err().rule,
+        Rule::PaneGrammarViolation
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-034-AC-24")]
+fn rate_limit_dialog_preserves_question_and_select_hint() {
+    let text = fixture!("contracts/herdr_pane/codex-0.174.0/rate-limit-dialog.txt");
+    let facts = pane(text, HarnessKind::Codex);
+    assert_eq!(
+        facts.dialog.as_deref(),
+        Some("Switch to gpt-6-luna for lower credit usage?")
+    );
+    assert_eq!(facts.codex_status, None);
+    assert_eq!(
+        facts
+            .region
+            .iter()
+            .filter(|line| line.kind == LineKind::DialogOption)
+            .count(),
+        3
+    );
+    assert!(
+        facts
+            .region
+            .iter()
+            .any(|line| line.kind == LineKind::DialogHint)
+    );
+    let bad = text.replace("enter select · esc back", "enter select · esc eject");
+    assert_eq!(
+        pane::facts(&bad, HarnessKind::Codex).unwrap_err().rule,
+        Rule::PaneGrammarViolation
+    );
+}
+
+#[test]
 #[trace("FR-053-AC-2", "FR-053-AC-3", "FR-053-AC-7")]
 fn resized_claude_sidebar_is_not_spinner_content() {
     let text = fixture!("contracts/herdr_pane/claude-2.1.337/done-with-sidebar.txt");
