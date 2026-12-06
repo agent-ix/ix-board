@@ -63,14 +63,14 @@ fn execute(
     let roster = Roster::read(path)?;
     let mut relay = super::live::connect(timeout)?;
     deadline.step(&mut relay)?;
-    let now = relay
-        .assignment_events("0-0", 1)
-        .map_err(|error| source(&error.to_string()))?
-        .observed_at_ms;
-    deadline.step(&mut relay)?;
     let native = native_identity()?;
     deadline.step(&mut relay)?;
     let agents = relay.agents().map_err(|error| source(&error.to_string()))?;
+    deadline.step(&mut relay)?;
+    let now = relay
+        .lane_lists()
+        .map_err(|error| source(&error.to_string()))?
+        .now_ms;
     let coordinator =
         super::live::verified_registration(&agents.registrations, &entry.coordinator, now)
             .ok_or_else(|| source("configured coordinator has no unique genuine native binding"))?;
@@ -282,9 +282,17 @@ fn execute(
     let final_native = native_identity()?;
     deadline.step(&mut relay)?;
     let final_agents = relay.agents().map_err(|error| source(&error.to_string()))?;
-    let final_coordinator =
-        super::live::verified_registration(&final_agents.registrations, &entry.coordinator, epoch)
-            .ok_or_else(|| source("coordinator binding changed during adoption"))?;
+    deadline.step(&mut relay)?;
+    let final_now = relay
+        .lane_lists()
+        .map_err(|error| source(&error.to_string()))?
+        .now_ms;
+    let final_coordinator = super::live::verified_registration(
+        &final_agents.registrations,
+        &entry.coordinator,
+        final_now,
+    )
+    .ok_or_else(|| source("coordinator binding changed during adoption"))?;
     if final_coordinator
         .session_id
         .as_ref()
@@ -296,7 +304,7 @@ fn execute(
     require_native_caller(final_coordinator, &entry.coordinator, &final_native)?;
     for lane in &roster.lanes {
         let worker =
-            super::live::verified_registration(&final_agents.registrations, &lane.lane, epoch)
+            super::live::verified_registration(&final_agents.registrations, &lane.lane, final_now)
                 .ok_or_else(|| source("worker identity changed during adoption"))?;
         if worker.session_id.as_ref().map(|sid| sid.as_str())
             != Some(lane.worker_session_id.as_str())
@@ -565,12 +573,15 @@ pub(super) fn current_baseline(
             .map_err(|error| source(&error.to_string()))?;
         plans.insert(lane.address.to_lowercase(), plan);
     }
-    let (cursor, events, _) = transitions(relay, &deadline, &prior.assignment_cursor)?;
+    let (cursor, events, identity_now) = transitions(relay, &deadline, &prior.assignment_cursor)?;
     let mut next = super::roster::verify_current(
         &prior,
         entry,
         &super::digest(scope)?,
-        agents,
+        super::roster::NativeRoster {
+            registrations: agents,
+            observed_at_ms: identity_now,
+        },
         &plans,
         coverage(read)?,
         &events,

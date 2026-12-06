@@ -86,12 +86,17 @@ pub(super) struct RosterState {
     pub assignment_cursor: String,
 }
 
+pub(super) struct NativeRoster<'a> {
+    pub registrations: &'a [relay_core::Registration],
+    pub observed_at_ms: i64,
+}
+
 #[implements("FR-054-AC-11")]
 pub(super) fn verify_current(
     state: &RosterState,
     entry: &super::Program,
     revision: &str,
-    agents: &[relay_core::Registration],
+    identity: NativeRoster<'_>,
     plans: &BTreeMap<String, Option<relay_core::assignment::AssignmentList>>,
     coverage: &crate::fleet::RetainedOrderCoverage,
     transitions: &[relay_core::assignment::AssignTransition],
@@ -113,9 +118,12 @@ pub(super) fn verify_current(
             "ownership baseline identity, retained window or proof has expired",
         ));
     }
-    let coordinator =
-        super::live::verified_registration(agents, &entry.coordinator, coverage.until_ms)
-            .ok_or_else(|| invalid("coordinator binding unavailable for baseline"))?;
+    let coordinator = super::live::verified_registration(
+        identity.registrations,
+        &entry.coordinator,
+        identity.observed_at_ms,
+    )
+    .ok_or_else(|| invalid("coordinator binding unavailable for baseline"))?;
     if coordinator.session_id.as_ref().map(|sid| sid.as_str())
         != Some(baseline.coordinator_session_id.as_str())
     {
@@ -124,9 +132,12 @@ pub(super) fn verify_current(
         ));
     }
     for lane in &baseline.roster.lanes {
-        let registration =
-            super::live::verified_registration(agents, &lane.lane, coverage.until_ms)
-                .ok_or_else(|| invalid("worker binding unavailable for baseline"))?;
+        let registration = super::live::verified_registration(
+            identity.registrations,
+            &lane.lane,
+            identity.observed_at_ms,
+        )
+        .ok_or_else(|| invalid("worker binding unavailable for baseline"))?;
         if registration.session_id.as_ref().map(|sid| sid.as_str())
             != Some(lane.worker_session_id.as_str())
             || registration.name != lane.status_agent

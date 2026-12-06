@@ -178,12 +178,18 @@ fn current_plans_advance_through_owned_history_without_renewing_baseline() {
         &initial,
         &entry,
         "scope-1",
-        &agents,
+        NativeRoster {
+            registrations: &agents,
+            observed_at_ms: NOW,
+        },
         &plans,
         &coverage(),
         &[],
     )
     .expect("same valid baseline");
+    let mut earlier_order_window = coverage();
+    earlier_order_window.until_ms = NOW - 10;
+    verify_current(&initial, &entry, "scope-1", NativeRoster { registrations: &agents, observed_at_ms: NOW }, &plans, &earlier_order_window, &[]).expect("watcher renewal after order snapshot is not a future native identity when checked against a later server observation");
     let event = AssignTransition {
         id: "2-0".into(),
         op: "append".into(),
@@ -204,7 +210,10 @@ fn current_plans_advance_through_owned_history_without_renewing_baseline() {
         &initial,
         &entry,
         "scope-1",
-        &agents,
+        NativeRoster {
+            registrations: &agents,
+            observed_at_ms: NOW,
+        },
         &advanced,
         &coverage(),
         std::slice::from_ref(&event),
@@ -220,7 +229,10 @@ fn current_plans_advance_through_owned_history_without_renewing_baseline() {
             &initial,
             &entry,
             "scope-1",
-            &agents,
+            NativeRoster {
+                registrations: &agents,
+                observed_at_ms: NOW
+            },
             &advanced,
             &coverage(),
             &[]
@@ -240,7 +252,10 @@ fn current_plans_advance_through_owned_history_without_renewing_baseline() {
                 &initial,
                 &entry,
                 "scope-1",
-                &agents,
+                NativeRoster {
+                    registrations: &agents,
+                    observed_at_ms: NOW
+                },
                 &advanced,
                 &coverage(),
                 &[bad]
@@ -250,13 +265,30 @@ fn current_plans_advance_through_owned_history_without_renewing_baseline() {
     }
     let mut expired = coverage();
     expired.since_ms = NOW - 49;
-    assert!(verify_current(&initial, &entry, "scope-1", &agents, &plans, &expired, &[]).is_err());
+    assert!(
+        verify_current(
+            &initial,
+            &entry,
+            "scope-1",
+            NativeRoster {
+                registrations: &agents,
+                observed_at_ms: NOW
+            },
+            &plans,
+            &expired,
+            &[]
+        )
+        .is_err()
+    );
     assert!(
         verify_current(
             &initial,
             &entry,
             "other-scope",
-            &agents,
+            NativeRoster {
+                registrations: &agents,
+                observed_at_ms: NOW
+            },
             &plans,
             &coverage(),
             &[]
@@ -272,7 +304,10 @@ fn current_plans_advance_through_owned_history_without_renewing_baseline() {
             &initial,
             &entry,
             "scope-1",
-            &changed,
+            NativeRoster {
+                registrations: &changed,
+                observed_at_ms: NOW
+            },
             &plans,
             &coverage(),
             &[]
@@ -288,7 +323,10 @@ fn current_plans_advance_through_owned_history_without_renewing_baseline() {
             &initial,
             &entry,
             "scope-1",
-            &changed,
+            NativeRoster {
+                registrations: &changed,
+                observed_at_ms: NOW
+            },
             &plans,
             &coverage(),
             &[]
