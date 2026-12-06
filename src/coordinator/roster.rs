@@ -305,6 +305,7 @@ impl Roster {
 }
 
 impl RosterLane {
+    #[implements("FR-054-AC-11")]
     pub(super) fn tickets(&self) -> impl Iterator<Item = &str> {
         self.held_tickets
             .iter()
@@ -313,6 +314,7 @@ impl RosterLane {
     }
 }
 
+#[implements("FR-054-AC-11")]
 fn evidence(values: &[String]) -> Result<(), GuardError> {
     if values.is_empty()
         || values.len() > 64

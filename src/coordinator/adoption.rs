@@ -19,9 +19,11 @@ use super::roster::{
 
 pub(super) struct Deadline(Instant);
 impl Deadline {
+    #[implements("FR-054-AC-8", "FR-054-AC-11")]
     pub(super) fn new(timeout: Duration) -> Self {
         Self(Instant::now() + timeout)
     }
+    #[implements("FR-054-AC-8", "FR-054-AC-11")]
     pub(super) fn step(&self, relay: &mut relay_core::Relay) -> Result<(), GuardError> {
         let remaining = self.0.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -525,6 +527,7 @@ pub(super) fn transitions(
     Err(source("assignment transition pagination exceeds bound"))
 }
 
+#[implements("FR-054-AC-11")]
 pub(super) fn saved(plan: &AssignmentList) -> VerifiedPlan {
     VerifiedPlan {
         version: plan.version,
@@ -558,6 +561,7 @@ fn native_identity() -> Result<NativeIdentity, GuardError> {
         .map_err(|error| source(&error.to_string()))
 }
 
+#[implements("FR-054-AC-11")]
 fn fresh(at: u64, now: i64) -> bool {
     i64::try_from(at).is_ok_and(|at| at <= now && now.saturating_sub(at) <= STATUS_FRESH_MS)
 }
@@ -637,6 +641,7 @@ fn validate_orders(
     Ok(())
 }
 
+#[implements("FR-054-AC-11")]
 pub(super) fn coverage(
     read: &crate::fleet::ReceiptRead,
 ) -> Result<&crate::fleet::RetainedOrderCoverage, GuardError> {
@@ -688,6 +693,7 @@ pub(super) fn current_baseline(
     Ok(next.baseline)
 }
 
+#[implements("FR-054-AC-11")]
 fn validate_reply_extras(
     roster: &Roster,
     replies: &[relay_core::StatusReply],
