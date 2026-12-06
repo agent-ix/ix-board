@@ -727,12 +727,12 @@ mod tests {
         low.id = crate::IssueId("low-priority".into());
         low.identifier = "AA-1".into();
         low.team_key = TeamKey("AA".into());
-        low.priority = 4;
+        low.priority = 4.0;
         let mut high = low.clone();
         high.id = crate::IssueId("high-priority".into());
         high.identifier = "ZZ-1".into();
         high.team_key = TeamKey("ZZ".into());
-        high.priority = 1;
+        high.priority = 1.0;
         snapshot.projects[0].team_keys = vec![TeamKey("AA".into()), TeamKey("ZZ".into())];
         snapshot.issues = vec![low, high];
         let inventory = evaluate_inventory(
