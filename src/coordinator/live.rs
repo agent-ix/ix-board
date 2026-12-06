@@ -1314,6 +1314,76 @@ mod rollout_tests {
             super::super::OrderOwnership::Clear
         );
         assert!(terminal_lanes[0].unavailable.is_none());
+        for missing_older_order in [false, true] {
+            let directory = tempfile::tempdir().expect("coverage store directory");
+            let mut store =
+                super::super::store::Store::open(&directory.path().join("guard.sqlite3"))
+                    .expect("coverage store");
+            let mut coverage_read = read.clone();
+            if missing_older_order {
+                coverage_read.unread_coverage_limits.push(
+                    "outstanding order older for draco:qsl:qsl-gate is absent from retained window"
+                        .into(),
+                );
+            }
+            let mut last = None;
+            for at in [1_000_000, 1_300_000, 1_600_000] {
+                let mut covered_lanes = terminal_lanes.clone();
+                let mut covered_inventory = terminal_inventory.clone();
+                covered_inventory.observed_ms = at;
+                let mut covered_faults = BTreeMap::new();
+                apply_order_ownership(
+                    Ok(&coverage_read),
+                    &mut covered_lanes,
+                    &mut covered_inventory,
+                    &mut covered_faults,
+                );
+                assert_eq!(covered_inventory.complete, !missing_older_order);
+                assert_eq!(
+                    covered_lanes[0].order_ownership,
+                    if missing_older_order {
+                        super::super::OrderOwnership::Unknown
+                    } else {
+                        super::super::OrderOwnership::Clear
+                    }
+                );
+                last = Some(
+                    store
+                        .observe(
+                            "qsl",
+                            &Program {
+                                coordinator: "draco:qsl:arch".into(),
+                                scope: "/tmp/unit-scope".into(),
+                                enforce: true,
+                            },
+                            Observation {
+                                observed_ms: at,
+                                scope_revision: "unit".into(),
+                                binding: Some(Binding {
+                                    session_id: "native-coordinator".into(),
+                                    pane: "native-pane".into(),
+                                    verified_at_ms: at,
+                                }),
+                                lanes: covered_lanes,
+                                inventory: covered_inventory,
+                                faults: covered_faults,
+                            },
+                        )
+                        .expect("coverage observation"),
+                );
+            }
+            let result = last.expect("mature coverage result");
+            assert_eq!(
+                result.findings.iter().any(|finding| finding.kind
+                    == super::super::ConditionKind::NeedsAssignment
+                    && finding.eligible),
+                !missing_older_order,
+                "a newer terminal row cannot erase an older coverage gap"
+            );
+            if missing_older_order {
+                assert_eq!(result.result, super::super::ResultKind::Unknown);
+            }
+        }
         read.retained_orders[0].expect_ticket = None;
         apply_order_ownership(Ok(&read), &mut lanes, &mut inventory, &mut faults);
         assert!(inventory.ready.is_empty());

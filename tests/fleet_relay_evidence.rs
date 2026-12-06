@@ -38,7 +38,7 @@ fn current_codex_queue_receipts_remain_readable_without_implying_recipient_actio
 
 #[test]
 #[ignore = "read-only live receipt acceptance; requires IX_BOARD_LIVE_RECEIPT_READ=1"]
-#[trace("FR-035-AC-16")]
+#[trace("FR-035-AC-16", "FR-034-AC-32")]
 fn installed_producer_history_is_readable_with_the_pinned_consumer() {
     assert_eq!(
         std::env::var("IX_BOARD_LIVE_RECEIPT_READ").as_deref(),
@@ -69,6 +69,27 @@ fn installed_producer_history_is_readable_with_the_pinned_consumer() {
             .reasons
             .contains(&relay_core::receipts::ReceiptCoverageReason::SourceUnavailable),
         "the pinned consumer cannot decode the installed producer history"
+    );
+    let (snapshot, orders) = read_relay_on(&mut relay, Duration::from_secs(5));
+    let snapshot = snapshot.expect("the installed producer snapshot must remain readable");
+    assert!(
+        snapshot.source_errors.is_empty(),
+        "{:?}",
+        snapshot.source_errors
+    );
+    let orders = orders.0.expect("the bounded live order read must succeed");
+    assert!(
+        orders.unread_coverage_limits.is_empty(),
+        "{:?}",
+        orders.unread_coverage_limits
+    );
+    assert!(!orders.truncated);
+    assert_eq!(orders.skipped, 0);
+    assert!(!orders.index_not_started);
+    println!(
+        "read-only retained orders: {}, outstanding coverage limits: {}",
+        orders.retained_orders.len(),
+        orders.unread_coverage_limits.len()
     );
     println!(
         "read-only receipt source: complete={}, reasons={:?}, events={}, pending={}",
