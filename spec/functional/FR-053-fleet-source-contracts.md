@@ -51,8 +51,9 @@ dialog or queued-input anchor is `pane_anchor_missing`.
   lines above it up to and including the live status line. Kinds below the prompt: `prompt_input`
   (the draft's continuation lines), `blank`, `model_line` (the line above the composer hint) and
   `composer_hint` (`? for shortcuts`, `← for agents`, or `enter/esc latest · ? shortcuts`,
-  optionally prefixed with `New activity · `). A typed draft may hide the hint; a final indented
-  `GPT-` model/directory line remains `model_line`. Kinds above the prompt: `blank`, `notice`
+  optionally prefixed with `New activity · `, or `New activity · esc latest`). A typed draft may
+  hide the hint; a final indented `GPT-` model/directory line remains `model_line` before any
+  trailing padded notices or collapsed-row markers. Kinds above the prompt: `blank`, `notice`
   (a right-aligned line indented by at least 20 columns), `stream_warning`, `codex_error` (`■ `),
   the queued-input block (`queued_header`, `queued_input`, `queued_hint`), `tip` (`└ Tip:`),
   `terminal_detail` (`└ ` under the status line) and the status line. The status line has the
@@ -77,7 +78,8 @@ dialog or queued-input anchor is `pane_anchor_missing`.
   A trailing empty right border retains the existing resized-box treatment.
 - **Dialogs.** `dialog_question` (a question line ending in `?` directly above the options),
   `dialog_option` (numbered options, optionally selected with `›` or `❯`) and `dialog_hint`
-  (`esc to cancel`) form a dialog anchor in either harness.
+  (`esc to cancel`, `enter to confirm`, or `enter select · esc back`) form a dialog anchor in
+  either harness.
   Claude remote-control setup is also a dialog when its complete `Spawn mode for this project:`
   block contains the `same-dir` and `worktree` choices and ends with `Choose [1/2] (default: 1):`.
   Setup yields neither an agent composer prompt nor background-work facts.
