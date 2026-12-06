@@ -24,21 +24,7 @@ pub(super) fn verified_registration<'a>(
     address: &str,
     now_ms: i64,
 ) -> Option<&'a relay_core::Registration> {
-    let mut matching = registrations.iter().filter(|registration| {
-        registration
-            .full_address()
-            .is_some_and(|found| found.to_string().eq_ignore_ascii_case(address))
-    });
-    let registration = matching.next()?;
-    if matching.next().is_some() {
-        return None;
-    }
-    let ids = registration.verified_place()?.herdr_ids.as_ref()?;
-    let session = registration.session_id.as_ref()?;
-    if ids.is_stale(now_ms) || ids.verified_at_ms > now_ms || ids.session_id != *session {
-        return None;
-    }
-    Some(registration)
+    crate::relay_identity::verified_registration(registrations, address, now_ms)
 }
 
 #[implements("FR-054-AC-7", "FR-054-AC-12")]

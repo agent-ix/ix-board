@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use crate::relay_identity::NativeIdentity;
 use ix_trace_rs::implements;
 use relay_core::assignment::{AssignWrite, AssignWriter, AssignedTicket, AssignmentList};
 
@@ -405,14 +406,7 @@ fn require_native_caller(
     native: &NativeIdentity,
 ) -> Result<(), GuardError> {
     let pane = std::env::var("HERDR_PANE_ID").ok();
-    if native.source != "location"
-        || native
-            .address
-            .as_deref()
-            .is_none_or(|address| !address.eq_ignore_ascii_case(coordinator))
-        || native.name != registration.name.as_str()
-        || registration.herdr_pane.as_ref().map(|id| id.as_str()) != pane.as_deref()
-    {
+    if !native.matches(registration, coordinator, pane.as_deref()) {
         return Err(source(
             "adoption requires the configured coordinator's genuine current native session and pane",
         ));
@@ -420,46 +414,10 @@ fn require_native_caller(
     Ok(())
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct NativeIdentity {
-    name: String,
-    address: Option<String>,
-    source: String,
-}
-
 #[implements("FR-054-AC-11")]
 fn native_identity() -> Result<NativeIdentity, GuardError> {
-    // The shared resolver validates actual harness process ancestry and genuine Herdr
-    // enrollment; session environment variables do not establish native authority.
-    use std::io::Read;
-    let mut child = std::process::Command::new("agent-msg")
-        .args(["whoami", "--json"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|error| source(&error.to_string()))?;
-    let mut bytes = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .ok_or_else(|| source("native resolver stdout unavailable"))?
-        .take(16_385)
-        .read_to_end(&mut bytes);
-    if read.is_err() || bytes.len() > 16_384 {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err(source("bounded shared native caller response failed"));
-    }
-    if !child
-        .wait()
-        .map_err(|error| source(&error.to_string()))?
-        .success()
-    {
-        return Err(source("shared native caller resolution failed"));
-    }
-    serde_json::from_slice(&bytes)
-        .map_err(|error| source(&format!("shared native identity response invalid: {error}")))
+    crate::relay_identity::current(Duration::from_secs(3))
+        .map_err(|error| source(&error.to_string()))
 }
 
 fn fresh(at: u64, now: i64) -> bool {

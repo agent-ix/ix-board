@@ -1173,29 +1173,27 @@ impl OrderReceipts for ReadReceipts {
     }
 }
 
-/// The lane of the calling session when its harness session id (`CODEX_THREAD_ID`,
-/// `CLAUDE_CODE_SESSION_ID` or `CLAUDE_SESSION_ID`) matches a registration with a verified place.
+/// The genuine process-ancestry caller's lane, revalidated against the fresh native registry.
 /// `None` when the caller is not a registered lane, so the own-lane guard has nothing to compare.
+#[implements("FR-054-AC-11", "FR-054-AC-12")]
 pub fn caller_lane(relay: &mut Relay, machine: &relay_core::MachineName) -> Option<Address> {
-    let session = [
-        "CODEX_THREAD_ID",
-        "CLAUDE_CODE_SESSION_ID",
-        "CLAUDE_SESSION_ID",
-    ]
-    .iter()
-    .find_map(|name| std::env::var(name).ok())?;
-    relay
-        .agents()
-        .ok()?
-        .registrations
-        .into_iter()
-        .find(|r| {
-            r.machine == *machine
-                && r.session_id
-                    .as_ref()
-                    .is_some_and(|s| s.to_string() == session)
-        })
-        .and_then(|r| r.verified_place().map(|p| p.address(&r.machine)))
+    let identity = crate::relay_identity::current(Duration::from_secs(3)).ok()?;
+    let agents = relay.agents().ok()?;
+    let now = relay.lane_lists().ok()?.now_ms;
+    let address = identity.address.as_deref()?;
+    let registration =
+        crate::relay_identity::verified_registration(&agents.registrations, address, now)?;
+    if registration.machine != *machine {
+        return None;
+    }
+    identity
+        .matches(
+            registration,
+            address,
+            std::env::var("HERDR_PANE_ID").ok().as_deref(),
+        )
+        .then(|| address.parse().ok())
+        .flatten()
 }
 
 #[cfg(test)]
