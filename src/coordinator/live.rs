@@ -241,6 +241,19 @@ fn apply_order_ownership(
                 || read.index_not_started
                 || !read.unread_coverage_limits.is_empty()
                 || !read.unresolved.is_empty();
+            for lane in lanes.iter_mut() {
+                lane.order_ownership = if unknown
+                    || (lane.stale_order
+                        && !read
+                            .retained_orders
+                            .iter()
+                            .any(|order| order.recipient.eq_ignore_ascii_case(&lane.lane)))
+                {
+                    super::OrderOwnership::Unknown
+                } else {
+                    super::OrderOwnership::Clear
+                };
+            }
             for order in &read.retained_orders {
                 if order.expect_ticket.as_ref().is_some_and(|ticket| {
                     inventory
@@ -260,6 +273,17 @@ fn apply_order_ownership(
                     .iter_mut()
                     .find(|lane| lane.lane.eq_ignore_ascii_case(&order.recipient))
                 {
+                    lane.order_ownership = if order
+                        .expect_ticket
+                        .as_ref()
+                        .is_none_or(|ticket| ticket.is_empty())
+                    {
+                        super::OrderOwnership::Unknown
+                    } else if lane.order_ownership == super::OrderOwnership::Clear {
+                        super::OrderOwnership::Pending
+                    } else {
+                        lane.order_ownership
+                    };
                     lane.unavailable = Some(
                         "pending relay order ownership must be reconciled before staffing".into(),
                     );
@@ -281,6 +305,9 @@ fn apply_order_ownership(
         .ready
         .retain(|ticket| !reserved.contains(&ticket.to_uppercase()));
     if unknown {
+        for lane in lanes {
+            lane.order_ownership = super::OrderOwnership::Unknown;
+        }
         inventory.ready.clear();
         inventory.complete = false;
         inventory
@@ -389,6 +416,7 @@ fn lane_observations(
                 stale_order: row.is_some_and(|row| row.stale_order),
                 idle_epoch: idle.as_ref().map(|(epoch, _)| epoch.clone()),
                 idle_proven_since_ms: idle.and_then(|(_, since)| since),
+                order_ownership: super::OrderOwnership::Unknown,
             }
         })
         .collect()
@@ -1027,6 +1055,7 @@ mod tests {
                 stale_order: false,
                 idle_epoch: Some("native-closed-turn".into()),
                 idle_proven_since_ms: None,
+                order_ownership: super::super::OrderOwnership::Clear,
             };
             last = Some(
                 store
@@ -1150,6 +1179,7 @@ mod rollout_tests {
             stale_order: false,
             idle_epoch: Some("native-closed-turn".into()),
             idle_proven_since_ms: Some(0),
+            order_ownership: super::super::OrderOwnership::Unknown,
         }];
         let mut read = crate::fleet::ReceiptRead::default();
         read.retained_orders.push(relay_core::receipts::OrderState {
@@ -1170,9 +1200,31 @@ mod rollout_tests {
         let mut faults = BTreeMap::new();
         apply_order_ownership(Ok(&read), &mut lanes, &mut inventory, &mut faults);
         assert_eq!(inventory.ready, ["QSL-4035"]);
+        assert_eq!(
+            lanes[0].order_ownership,
+            super::super::OrderOwnership::Pending
+        );
         assert!(lanes[0].unavailable.is_some());
         assert_eq!(lanes[0].assignments, Some(Vec::new()));
         assert!(faults.contains_key("relay.receipts:draco:qsl:qsl-gate"));
+        let mut terminal_inventory = inventory.clone();
+        terminal_inventory
+            .terminal_tickets
+            .insert("QSL-4034".into(), WorkflowStateType::Completed);
+        let mut terminal_lanes = lanes.clone();
+        terminal_lanes[0].stale_order = true;
+        terminal_lanes[0].unavailable = None;
+        apply_order_ownership(
+            Ok(&read),
+            &mut terminal_lanes,
+            &mut terminal_inventory,
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(
+            terminal_lanes[0].order_ownership,
+            super::super::OrderOwnership::Clear
+        );
+        assert!(terminal_lanes[0].unavailable.is_none());
         read.retained_orders[0].expect_ticket = None;
         apply_order_ownership(Ok(&read), &mut lanes, &mut inventory, &mut faults);
         assert!(inventory.ready.is_empty());

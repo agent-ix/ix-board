@@ -219,7 +219,7 @@ impl Store {
         if observation
             .lanes
             .iter()
-            .any(|lane| lane.stale_order && lane.assignments.as_ref().is_some_and(Vec::is_empty))
+            .any(|lane| lane.order_ownership == super::OrderOwnership::Unknown)
         {
             observation.inventory.ready.clear();
             observation.inventory.complete = false;
@@ -228,16 +228,22 @@ impl Store {
             );
         }
         for lane in &mut observation.lanes {
+            if lane.order_ownership != super::OrderOwnership::Clear {
+                lane.unavailable =
+                    Some("relay order ownership is not clear; preserve existing work".into());
+                observation
+                    .faults
+                    .entry(format!("relay.receipts:{}", lane.lane))
+                    .or_insert_with(|| {
+                        "reconcile typed relay order ownership without replaying work".into()
+                    });
+            }
             if !inventory_fresh {
                 lane.unavailable = Some("scoped ownership snapshot is not fresh".into());
             }
             if lane.stale_order {
                 let source = format!("relay.receipts:{}", lane.lane);
                 observation.faults.entry(source).or_insert_with(|| "expired receipt lacks an attributable current scoped order; investigate attribution without replaying work".into());
-                if lane.assignments.as_ref().is_some_and(Vec::is_empty) {
-                    lane.unavailable =
-                        Some("empty fleet queue does not resolve relay order ownership".into());
-                }
             }
             if lane.assignments.is_none() {
                 let reason = "lane assignment ownership is unavailable".to_owned();
@@ -586,16 +592,21 @@ impl Store {
         }
         let mut lines = Vec::new();
         let mut staffing_claims = 0;
-        let ambiguous_empty_queue = report
+        let ambiguous_order_ownership = report
             .lanes
             .iter()
-            .any(|lane| lane.stale_order && lane.assignments.as_ref().is_some_and(Vec::is_empty));
+            .any(|lane| lane.order_ownership == super::OrderOwnership::Unknown);
         for finding in &mut report.findings {
             if lines.len() >= 5 {
                 break;
             }
             if finding.kind == ConditionKind::NeedsAssignment
-                && (ambiguous_empty_queue
+                && (ambiguous_order_ownership
+                    || report
+                        .lanes
+                        .iter()
+                        .find(|lane| lane.lane == finding.lane)
+                        .is_none_or(|lane| lane.order_ownership != super::OrderOwnership::Clear)
                     || staffing_claims >= report.inventory.ready.len()
                     || report.inventory.observed_ms > now
                     || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)

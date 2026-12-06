@@ -49,6 +49,7 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
         stale_order: false,
         idle_epoch: Some("closed-turn-1".into()),
         idle_proven_since_ms: None,
+        order_ownership: super::OrderOwnership::Clear,
     }
 }
 
@@ -234,7 +235,8 @@ fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim
     let path = directory.path().join("guard.sqlite3");
     let mut store = Store::open(&path).expect("scratch store");
     let mut report = mature(&mut store, PROGRAM, None);
-    report.lanes[0].stale_order = true;
+    report.lanes[0].stale_order = false;
+    report.lanes[0].order_ownership = super::OrderOwnership::Unknown;
     Connection::open(&path)
         .expect("cache")
         .execute(
@@ -260,6 +262,31 @@ fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim
 
 #[test]
 #[trace("FR-054-AC-4")]
+fn fresh_terminal_order_proof_can_staff_an_empty_lane_despite_historical_receipt_flag() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let mut gate = lane(ClassKind::Idle, None);
+        gate.stale_order = true;
+        gate.order_ownership = super::OrderOwnership::Clear;
+        let report = store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(at, vec![gate], &["QSL-4034"]),
+            )
+            .expect("fresh complete terminal ownership proof");
+        assert_eq!(report.inventory.ready, ["QSL-4034"]);
+    }
+    assert!(
+        claim(&mut store, PROGRAM, START + 10 * MINUTE)
+            .expect("staffing claim")
+            .contains("Assign the next")
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
 fn native_qsl_gate_empty_queue_with_unresolved_receipt_cannot_authorize_staffing() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
@@ -267,6 +294,7 @@ fn native_qsl_gate_empty_queue_with_unresolved_receipt_cannot_authorize_staffing
         let mut gate = lane(ClassKind::Idle, None);
         gate.lane = "draco:qsl:qsl-gate".into();
         gate.stale_order = true;
+        gate.order_ownership = super::OrderOwnership::Unknown;
         let report = store
             .observe(
                 PROGRAM,

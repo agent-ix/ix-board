@@ -63,6 +63,7 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
             stale_order: false,
             idle_epoch: None,
             idle_proven_since_ms: None,
+            order_ownership: super::super::OrderOwnership::Clear,
         }],
         inventory: Inventory {
             observed_ms: at,
