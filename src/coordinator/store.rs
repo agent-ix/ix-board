@@ -28,6 +28,8 @@ pub(super) struct Store(Connection, PathBuf);
 struct RefreshAttempt {
     schema_version: u32,
     generation: String,
+    #[serde(default)]
+    attempted_at_ms: i64,
 }
 
 fn error(error: impl std::fmt::Display) -> GuardError {
@@ -60,6 +62,7 @@ impl Store {
             INSERT INTO guard_meta SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM guard_meta);
             CREATE TABLE IF NOT EXISTS guard_reports(coordinator TEXT NOT NULL,program TEXT NOT NULL,report TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_conditions(coordinator TEXT NOT NULL,program TEXT NOT NULL,id TEXT NOT NULL,finding TEXT NOT NULL,PRIMARY KEY(coordinator,program,id));
+            CREATE TABLE IF NOT EXISTS guard_binding_hints(coordinator TEXT NOT NULL,program TEXT NOT NULL,binding TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);")
             .map_err(error)?;
         let version: u32 = connection
@@ -77,6 +80,47 @@ impl Store {
         program: &str,
     ) -> Result<Option<Report>, GuardError> {
         read_report(&self.0, coordinator, program)
+    }
+
+    /// A last verified caller hint permits refresh only, never a reminder claim.
+    #[implements("FR-054-AC-7")]
+    pub(super) fn binding_hint(
+        &self,
+        coordinator: &str,
+        program: &str,
+    ) -> Result<Option<Binding>, GuardError> {
+        let value: Option<String> = self
+            .0
+            .query_row(
+                "SELECT binding FROM guard_binding_hints WHERE coordinator=?1 AND program=?2",
+                params![coordinator, program],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        match value {
+            Some(value) => serde_json::from_str(&value).map(Some).map_err(error),
+            None => Ok(self
+                .read(coordinator, program)?
+                .and_then(|report| report.binding)),
+        }
+    }
+
+    /// Debounce a just-attempted refresh even when that attempt published UNKNOWN.
+    #[implements("FR-054-AC-7", "FR-054-AC-8")]
+    pub(super) fn refresh_recent(
+        &self,
+        coordinator: &str,
+        program: &str,
+        now: i64,
+    ) -> Result<bool, GuardError> {
+        Ok(
+            read_attempt(&self.1, coordinator, program)?.is_some_and(|attempt| {
+                attempt.attempted_at_ms > 0
+                    && now >= attempt.attempted_at_ms
+                    && now.saturating_sub(attempt.attempted_at_ms) <= CACHE_MAX_AGE_MS
+            }),
+        )
     }
 
     #[implements("FR-054-AC-1", "FR-054-AC-3", "FR-054-AC-4", "FR-054-AC-6")]
@@ -118,6 +162,7 @@ impl Store {
             let document = RefreshAttempt {
                 schema_version: SCHEMA_VERSION,
                 generation: generation.clone(),
+                attempted_at_ms: super::now_ms(),
             };
             let bytes = serde_json::to_vec(&document).map_err(error)?;
             file.write_all(&bytes).map_err(error)?;
@@ -158,7 +203,27 @@ impl Store {
         mut observation: Observation,
         attempt: Option<&str>,
     ) -> Result<Report, GuardError> {
+        let inventory_fresh = observation.inventory.observed_ms <= observation.observed_ms
+            && observation
+                .observed_ms
+                .saturating_sub(observation.inventory.observed_ms)
+                <= CACHE_MAX_AGE_MS;
+        if !inventory_fresh {
+            observation.inventory.complete = false;
+            observation.inventory.ready.clear();
+            observation.faults.insert(
+                "scope_inventory_freshness".into(),
+                "scoped inventory expired or is future dated at observation completion".into(),
+            );
+        }
         for lane in &mut observation.lanes {
+            if !inventory_fresh {
+                lane.unavailable = Some("scoped ownership snapshot is not fresh".into());
+            }
+            if lane.stale_order {
+                let source = format!("relay.receipts:{}", lane.lane);
+                observation.faults.entry(source).or_insert_with(|| "expired receipt lacks an attributable current scoped order; investigate attribution without replaying work".into());
+            }
             if lane.assignments.is_none() {
                 let reason = "lane assignment ownership is unavailable".to_owned();
                 lane.unavailable = Some(reason.clone());
@@ -209,6 +274,14 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
         let previous = read_report(&transaction, &entry.coordinator, program)?;
+        if let Some(binding) = observation
+            .binding
+            .as_ref()
+            .or_else(|| previous.as_ref().and_then(|report| report.binding.as_ref()))
+        {
+            let encoded = serde_json::to_string(binding).map_err(error)?;
+            transaction.execute("INSERT INTO guard_binding_hints(coordinator,program,binding) VALUES(?1,?2,?3) ON CONFLICT(coordinator,program) DO UPDATE SET binding=excluded.binding", params![entry.coordinator, program, encoded]).map_err(error)?;
+        }
         let mut stored = read_conditions(&transaction, &entry.coordinator, program)?;
         let mut findings = BTreeMap::new();
         for lane in &observation.lanes {
@@ -242,12 +315,22 @@ impl Store {
                     first_ticket.as_deref(),
                 )?;
                 let prior = stored.get(&id);
-                let since = if continuous {
+                let sampled_since = if continuous {
                     prior
                         .and_then(|finding| finding.idle_since_ms)
                         .unwrap_or(observation.observed_ms)
                 } else {
                     observation.observed_ms
+                };
+                let since = if previous
+                    .as_ref()
+                    .is_none_or(|report| observation.observed_ms >= report.observed_ms)
+                {
+                    lane.idle_proven_since_ms
+                        .filter(|since| *since >= 0 && *since <= observation.observed_ms)
+                        .unwrap_or(sampled_since)
+                } else {
+                    sampled_since
                 };
                 if first_ticket.is_some() || !observation.inventory.ready.is_empty() {
                     let mut finding = prior.cloned().unwrap_or_else(|| Finding {
@@ -283,7 +366,7 @@ impl Store {
                     };
                     finding.suppressed = if assignments.is_none()
                         || (kind == ConditionKind::NeedsAssignment
-                            && !observation.inventory.complete)
+                            && observation.inventory.ready.is_empty())
                     {
                         Some("ownership_or_readiness_unknown".into())
                     } else if observation.observed_ms.saturating_sub(since) < IDLE_AFTER_MS {
@@ -294,33 +377,6 @@ impl Store {
                     finding.eligible = finding.suppressed.is_none();
                     findings.insert(id, finding);
                 }
-            }
-            if lane.stale_order {
-                let ticket = lane
-                    .assignments
-                    .as_ref()
-                    .and_then(|tickets| tickets.first())
-                    .cloned();
-                if ticket.as_deref().is_some_and(|ticket| {
-                    terminal(&observation, ticket) || expected_work(lane, ticket)
-                }) {
-                    continue;
-                }
-                let id = condition_id(
-                    &entry.coordinator,
-                    program,
-                    &lane.lane,
-                    ConditionKind::StaleOrder,
-                    ticket.as_deref(),
-                )?;
-                let mut finding = stored.get(&id).cloned().unwrap_or_else(|| Finding {
-                    id: id.clone(), lane: lane.lane.clone(), kind: ConditionKind::StaleOrder, ticket,
-                    action: "Inspect the expired order and verify ticket uptake before retrying transport".into(),
-                    idle_since_ms: None, reminders: 0, next_prompt_ms: None, escalated: false, eligible: false, suppressed: None,
-                });
-                finding.eligible = lane.unavailable.is_none();
-                finding.suppressed = (!finding.eligible).then(|| "recovery_unverified".into());
-                findings.insert(id, finding);
             }
         }
         for (source, reason) in &observation.faults {
@@ -355,6 +411,12 @@ impl Store {
         // Missing evidence breaks the idle run but never erases notification history. Only
         // fresh positive work on the expected ticket or complete no-work is a disposition.
         for (id, mut old) in std::mem::take(&mut stored) {
+            if old.kind == ConditionKind::StaleOrder {
+                // The former flag-only obligation lacked a current order identity. The
+                // attributed receipt source fault is its sole investigation route now.
+                transaction.execute("DELETE FROM guard_conditions WHERE coordinator=?1 AND program=?2 AND id=?3", params![entry.coordinator, program, id]).map_err(error)?;
+                continue;
+            }
             if findings.contains_key(&id) {
                 continue;
             }
@@ -512,7 +574,10 @@ impl Store {
                 continue;
             }
             apply_suppression(finding, now);
-            if !finding.eligible || finding.suppressed.is_some() {
+            if !finding.eligible
+                || finding.suppressed.is_some()
+                || finding.kind == ConditionKind::StaleOrder
+            {
                 continue;
             }
             finding.reminders = finding.reminders.saturating_add(1);
@@ -677,6 +742,14 @@ fn current_generation(
     coordinator: &str,
     program: &str,
 ) -> Result<Option<String>, GuardError> {
+    Ok(read_attempt(path, coordinator, program)?.map(|attempt| attempt.generation))
+}
+
+fn read_attempt(
+    path: &Path,
+    coordinator: &str,
+    program: &str,
+) -> Result<Option<RefreshAttempt>, GuardError> {
     let marker = marker_path(path, coordinator, program)?;
     match std::fs::read(marker) {
         Ok(bytes) if bytes.len() <= 512 => {
@@ -690,7 +763,7 @@ fn current_generation(
             {
                 return Err(error("invalid coordinator refresh marker"));
             }
-            Ok(Some(attempt.generation))
+            Ok(Some(attempt))
         }
         Ok(_) => Err(error("coordinator refresh marker exceeds 512 bytes")),
         Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),

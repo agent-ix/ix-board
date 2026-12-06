@@ -5,8 +5,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ix-board coordinator hook --program QSL",
-            "timeout": 2
+            "command": "ix-board coordinator hook --program QSL --refresh --timeout 30s",
+            "timeout": 35
           }
         ]
       }

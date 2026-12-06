@@ -148,6 +148,9 @@ pub struct LaneObservation {
     pub stale_order: bool,
     /// Shared native session/turn-close identity; changes restart continuous idle sampling.
     pub idle_epoch: Option<String>,
+    /// Fresh authoritative lower bound covering native and owned-work inactivity.
+    #[serde(default)]
+    pub idle_proven_since_ms: Option<i64>,
 }
 
 /// Current scope inventory. Unavailable fields are never interpreted as empty.

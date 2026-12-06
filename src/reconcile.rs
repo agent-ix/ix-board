@@ -128,7 +128,43 @@ pub fn collect_github_evidence(
 pub fn collect_open_github_evidence(
     repositories: impl IntoIterator<Item = String>,
 ) -> Result<ReconcileEvidence, ReconcileError> {
-    collect_github_evidence_for(repositories, PullRequestSelection::Open)
+    let repositories = repositories
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    collect_repository_batches(&repositories, &|repository| {
+        collect_github_evidence_for([repository.to_owned()], PullRequestSelection::Open)
+    })
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
+fn collect_repository_batches(
+    repositories: &[String],
+    read: &(impl Fn(&str) -> Result<ReconcileEvidence, ReconcileError> + Sync),
+) -> Result<ReconcileEvidence, ReconcileError> {
+    let mut merged = ReconcileEvidence::default();
+    for batch in repositories.chunks(4) {
+        let results = std::thread::scope(|scope| {
+            let workers = batch
+                .iter()
+                .map(|repository| scope.spawn(move || read(repository)))
+                .collect::<Vec<_>>();
+            workers
+                .into_iter()
+                .map(|worker| {
+                    worker.join().map_err(|_| {
+                        ReconcileError::Invalid("repository evidence worker failed".into())
+                    })?
+                })
+                .collect::<Result<Vec<_>, ReconcileError>>()
+        })?;
+        for evidence in results {
+            merged.pull_requests.extend(evidence.pull_requests);
+            merged.branches.extend(evidence.branches);
+        }
+    }
+    Ok(merged)
 }
 
 #[derive(Clone, Copy)]
@@ -170,7 +206,7 @@ fn collect_github_evidence_for(
             .args([
                 "api",
                 "--paginate",
-                &format!("repos/{repository}/branches"),
+                &format!("repos/{repository}/branches?per_page=100"),
                 "--jq",
                 ".[].name",
             ])
@@ -808,5 +844,44 @@ mod tests {
         assert_eq!(pull_requests[0].state, "MERGED");
         assert!(pull_requests[1].is_draft);
         assert_eq!(pull_requests[0].head_ref_name, "feature/SWM-1");
+    }
+}
+
+#[cfg(test)]
+mod bounded_collection_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    #[trace("FR-054-AC-8", "FR-054-AC-10")]
+    fn repository_reads_are_batched_at_four_and_preserve_complete_deterministic_results() {
+        let repositories = (0..8)
+            .map(|index| format!("agent-ix/repo-{index}"))
+            .collect::<Vec<_>>();
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let barrier = Barrier::new(4);
+        let read = |repository: &str| {
+            let count = active.fetch_add(1, Ordering::SeqCst) + 1;
+            peak.fetch_max(count, Ordering::SeqCst);
+            barrier.wait();
+            let result = ReconcileEvidence {
+                pull_requests: BTreeMap::from([(repository.to_owned(), Vec::new())]),
+                branches: BTreeMap::from([(repository.to_owned(), vec!["main".into()])]),
+            };
+            active.fetch_sub(1, Ordering::SeqCst);
+            Ok(result)
+        };
+        let result =
+            collect_repository_batches(&repositories, &read).expect("bounded repository reads");
+        assert_eq!(peak.load(Ordering::SeqCst), 4);
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            result.branches.keys().cloned().collect::<Vec<_>>(),
+            repositories
+        );
+        assert_eq!(result.pull_requests.len(), 8);
     }
 }

@@ -4,7 +4,7 @@ description: Check scoped worker obligations and give Claude coordinators bounde
 ---
 # Keep a coordinator checking its workers
 
-Run one coordinator check every five minutes, then let the Claude Stop hook remind the coordinator about overdue actions.
+Run coordinator checks on the program's configured schedule, then let the Claude Stop hook check fresh evidence before reminding the coordinator about overdue actions.
 Run these commands on the coordinator's host with ix-board, ix-relay, Herdr, authenticated Linear access and `gh` available.
 
 ## Configure the program
@@ -74,6 +74,9 @@ The report separates its result, completeness and findings.
 Read `findings` even when reminders are suppressed. Each finding includes its stable `id`, action, eligibility, suppression and escalation state.
 `complete` describes evidence coverage. A positive action can remain actionable while another source is incomplete.
 An empty ready queue excuses only empty staffing. Assigned idle work, expired orders and source faults remain visible.
+Guard outcomes and scope or ownership conflicts override unconditional staffing or queue-fill targets.
+`WAITING`, `UNKNOWN` and `NO_READY_WORK` do not authorize an idle push or repeated task creation.
+Notification cooldown never consumes the initial delivery of a distinct committed fleet action.
 
 ## Attach the Stop hook
 
@@ -89,8 +92,8 @@ Keep the relay's existing hooks.
         "hooks": [
           {
             "type": "command",
-            "command": "ix-board coordinator hook --program QSL",
-            "timeout": 2
+            "command": "ix-board coordinator hook --program QSL --refresh --timeout 30s",
+            "timeout": 35
           }
         ]
       }
@@ -101,8 +104,14 @@ Keep the relay's existing hooks.
 
 A copyable template is in [the plugin hook examples](../plugin/hooks/coordinator-stop.example.json).
 Set `enforce = true` after checking that the configured coordinator and worker scope match your session.
-The hook uses only the cached check, at most two minutes old, and the collector's verified native session and pane binding.
+With `--refresh`, a verified matching coordinator runs one bounded check before the hook evaluates reminders.
+The hook skips that remote refresh for observation mode, a Stop continuation, subagent events and mismatched sessions.
+It verifies the fresh native session and pane binding before claiming a reminder.
+Without `--refresh`, the hook reads only a cached check at most two minutes old.
 A missing, stale, superseded or unreadable report allows the turn to stop and reports a diagnostic when appropriate.
+
+Set the Claude hook timeout above the check deadline.
+Choose a bounded deadline supported by measured source reads; check deadlines can be at most 120 seconds.
 
 The hook returns one `block` decision with bounded instructions when an eligible reminder is due.
 It allows the following Stop continuation through `stop_hook_active`.
@@ -110,9 +119,10 @@ It also allows subagent events and mismatched coordinator sessions to stop.
 
 ## Keep one scheduled wakeup
 
-In Claude, inspect `CronList` for a five-minute wakeup that already checks this exact program.
+In Claude, inspect `CronList` for the program's configured wakeup and verify what its prompt runs.
 Reuse an existing minder or coordinator wakeup when its procedure runs the shared program check, regardless of its name.
-Create only a missing wakeup with `CronCreate`, schedule `*/5 * * * *`, and this prompt:
+Preserve a standing 30-minute cadence. The guard never shortens it or adds a five-minute job.
+Create only a missing wakeup at the configured cadence; a phased 30-minute schedule can use `7,37 * * * *` and this prompt:
 
 ```text
 Run /coordinator-guard QSL. Scheduled wakeup: do not create another scheduler job.
@@ -129,8 +139,10 @@ User interrupts and API failures require that external supervision because they 
 
 ## Handle cooldowns and exhausted work
 
-Idle findings require ten minutes of contiguous fresh IDLE samples.
-A sample gap over ten minutes, a changed native turn, missing evidence, a clock reversal or a named wait restarts that measurement.
+Idle findings require ten minutes of verified native idle evidence.
+The tool requires verified native closed-turn evidence, trustworthy current worker/build coverage and the latest known owned activity or completion.
+A parent turn's old closure alone cannot establish idle age across a longer check interval.
+Recent owned completion, missing history, a changed native turn, a clock reversal or active owned work prevents inheriting the previous idle measurement.
 Existing unresolved reminder counts survive gaps and uncertain evidence.
 
 One prompt contains at most five findings. Each condition and its coordinator have a 15-minute cooldown.
@@ -147,3 +159,22 @@ Retry resets that condition's reminder budget. It preserves the coordinator-wide
 `NO_READY_WORK` permits the coordinator to finish its turn while the scheduler continues checking.
 Report a planning decision once with the inventory evidence when needed.
 Recheck the configured scope on later wakeups without repeating the same request or taking work from another scope.
+
+## Make the official skill available
+
+Install the ix-board plugin through the [Agent IX marketplace](../README.md#install).
+The plugin exposes `/ix-board:coordinator-guard`; its bare name is available when no command conflicts.
+
+For a bare personal `/coordinator-guard`, link the official skill directory from a retained source checkout.
+From the ix-board checkout, run:
+
+```bash
+mkdir -p "$HOME/.claude/skills"
+ln -s "$PWD/plugin/skills/coordinator-guard" "$HOME/.claude/skills/coordinator-guard"
+git rev-parse HEAD
+```
+
+Record the absolute target and source commit in the rollout record, and retain that checkout while the link is installed.
+Inspect an existing destination before changing it; the command above refuses to replace it.
+This uses Claude's supported [personal skill symlink](https://code.claude.com/docs/en/skills#choose-where-skills-load), with no copied instructions or private wrapper.
+Keep the official plugin cache unchanged. Confirm the command appears in Claude before scheduling a prompt that invokes it.

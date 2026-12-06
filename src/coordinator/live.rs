@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ix_trace_rs::implements;
 use relay_core::Relay;
@@ -24,6 +24,7 @@ pub(super) fn collect(
     entry: &Program,
     timeout: Duration,
 ) -> Result<Observation, GuardError> {
+    let started = Instant::now();
     let scope = ProgramScope::load(&entry.scope)
         .map_err(|error| GuardError::Configuration(error.to_string()))?;
     if !scope.program.eq_ignore_ascii_case(program)
@@ -55,6 +56,7 @@ pub(super) fn collect(
             .map_err(|error| GuardError::Configuration(error.to_string()))?;
     config.host_timeout = config.host_timeout.min(timeout);
     let (relay_snapshot, receipts) = live::read_relay(config.host_timeout);
+    timing("relay", started.elapsed());
     let relay_now = relay_snapshot
         .as_ref()
         .map_err(|error| GuardError::Source(error.to_string()))?
@@ -84,33 +86,22 @@ pub(super) fn collect(
     report
         .rows
         .retain(|row| lane_names.contains(&row.lane.to_lowercase()));
-    let observations = crate::fleet::activity::collect(&config, &report);
-    crate::fleet::activity::enrich(&mut report, &config, observations);
     let mut faults = BTreeMap::new();
     let scoped_hosts: BTreeSet<_> = lane_names
         .iter()
         .filter_map(|lane| lane.split(':').next())
         .collect();
-    for defect in &report.defects {
-        let relevant = match (&defect.lane, &defect.host) {
-            (Some(lane), _) => lane_names.contains(&lane.to_lowercase()),
-            (None, Some(host)) => scoped_hosts.contains(host.to_lowercase().as_str()),
-            (None, None) => true,
-        };
-        if relevant {
-            let key = format!(
-                "{}:{}",
-                defect.source,
-                defect
-                    .lane
-                    .as_deref()
-                    .or(defect.host.as_deref())
-                    .unwrap_or("program")
-            )
-            .to_lowercase();
-            faults.insert(key, bounded(&defect.reason, 1000));
-        }
-    }
+    config
+        .hosts
+        .retain(|host| scoped_hosts.contains(host.to_lowercase().as_str()));
+    config
+        .activity
+        .hosts
+        .retain(|host, _| scoped_hosts.contains(host.to_lowercase().as_str()));
+    config
+        .activity
+        .linear_users
+        .retain(|lane, _| lane_names.contains(&lane.to_lowercase()));
     let mut relay = connect(config.host_timeout)?;
     let agents = relay
         .agents()
@@ -166,6 +157,27 @@ pub(super) fn collect(
             None
         }
     };
+    timing("binding_and_assignments", started.elapsed());
+    let independent = Instant::now();
+    let (observations, inventory_result) = std::thread::scope(|workers| {
+        let inventory_read = workers.spawn(|| {
+            let stage = Instant::now();
+            let result = inventory(&scope, assignments.as_ref(), timeout);
+            timing("inventory", stage.elapsed());
+            result
+        });
+        let observations = crate::fleet::activity::collect(&config, &report);
+        timing("activity", independent.elapsed());
+        let inventory = inventory_read
+            .join()
+            .map_err(|_| GuardError::Source("inventory worker failed".into()))?;
+        Ok::<_, GuardError>((observations, inventory))
+    })?;
+    crate::fleet::activity::enrich(&mut report, &config, observations);
+    faults.extend(scoped_faults(&report, &lane_names));
+    report
+        .rows
+        .retain(|row| lane_names.contains(&row.lane.to_lowercase()));
     let focus_states = match assignments.as_ref() {
         Some(assignments) => {
             match crate::fleet::focus::read_states(&config, &report, assignments, &mut relay) {
@@ -184,8 +196,9 @@ pub(super) fn collect(
         assignments.as_ref(),
         &focus_states,
         &mut faults,
+        config.activity.recent_build_secs,
     );
-    let inventory = match inventory(&scope, assignments.as_ref(), timeout) {
+    let inventory = match inventory_result {
         Ok(inventory) => inventory,
         Err(error) => Inventory {
             observed_ms: local_now,
@@ -200,6 +213,7 @@ pub(super) fn collect(
     for reason in &inventory.unavailable {
         faults.insert("scope_inventory".into(), reason.clone());
     }
+    timing("total", started.elapsed());
     Ok(Observation {
         observed_ms: super::now_ms(),
         scope_revision: super::digest(&scope)?,
@@ -210,6 +224,47 @@ pub(super) fn collect(
     })
 }
 
+#[implements("FR-054-AC-2", "FR-054-AC-10")]
+fn scoped_faults(report: &FleetReport, lanes: &BTreeSet<String>) -> BTreeMap<String, String> {
+    let hosts = lanes
+        .iter()
+        .filter_map(|lane| lane.split(':').next())
+        .collect::<BTreeSet<_>>();
+    report
+        .defects
+        .iter()
+        .filter(|defect| match (&defect.lane, &defect.host) {
+            (Some(lane), _) => lanes.contains(&lane.to_lowercase()),
+            (None, Some(host)) => hosts.contains(host.to_lowercase().as_str()),
+            (None, None) => true,
+        })
+        .map(|defect| {
+            (
+                format!(
+                    "{}:{}",
+                    defect.source,
+                    defect
+                        .lane
+                        .as_deref()
+                        .or(defect.host.as_deref())
+                        .unwrap_or("program")
+                )
+                .to_lowercase(),
+                bounded(&defect.reason, 1000),
+            )
+        })
+        .collect()
+}
+
+fn timing(stage: &str, elapsed: Duration) {
+    if std::env::var_os("IX_BOARD_COORDINATOR_TIMINGS").is_some() {
+        eprintln!(
+            "coordinator stage={stage} elapsed_ms={}",
+            elapsed.as_millis()
+        );
+    }
+}
+
 #[implements("FR-054-AC-2", "FR-054-AC-3", "FR-054-AC-6")]
 fn lane_observations(
     report: &FleetReport,
@@ -217,6 +272,7 @@ fn lane_observations(
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     focus_states: &BTreeMap<String, Focus>,
     faults: &mut BTreeMap<String, String>,
+    recent_build_secs: u64,
 ) -> Vec<LaneObservation> {
     lane_names
         .iter()
@@ -249,6 +305,11 @@ fn lane_observations(
             if let Some(reason) = &unavailable {
                 faults.insert(format!("lane:{name}"), reason.clone());
             }
+            let idle = row
+                .and_then(|row| row.activity.as_ref())
+                .and_then(|activity| {
+                    idle_evidence(&activity.sources, report.run_ms, recent_build_secs)
+                });
             LaneObservation {
                 lane: name.clone(),
                 class: row.map_or(ClassKind::Unknown, |row| row.class),
@@ -261,10 +322,8 @@ fn lane_observations(
                     .map(|lists| lists.get(name).cloned().unwrap_or_default()),
                 unavailable,
                 stale_order: row.is_some_and(|row| row.stale_order),
-                idle_epoch: row
-                    .and_then(|row| row.activity.as_ref())
-                    .and_then(|activity| activity.sources.turn.value.as_ref())
-                    .and_then(closed_epoch),
+                idle_epoch: idle.as_ref().map(|(epoch, _)| epoch.clone()),
+                idle_proven_since_ms: idle.and_then(|(_, since)| since),
             }
         })
         .collect()
@@ -283,6 +342,59 @@ fn closed_epoch(turn: &crate::fleet::evidence::TurnFacts) -> Option<String> {
     super::digest(&(session, ended)).ok()
 }
 
+#[implements("FR-054-AC-3", "FR-054-AC-10")]
+fn idle_evidence(
+    input: &crate::fleet::activity::Input,
+    observed_ms: i64,
+    recent_build_secs: u64,
+) -> Option<(String, Option<i64>)> {
+    if input.turn.unknown.is_some()
+        || input.workers.unknown.is_some()
+        || input.builds.unknown.is_some()
+    {
+        return None;
+    }
+    let turn = input.turn.value.as_ref()?;
+    let native = closed_epoch(turn)?;
+    let ended = *turn.turn_ended_at.value()?.as_ref()?;
+    let last_record = *turn.last_record_at.value()?.as_ref()?;
+    if !input.worker_partial.is_empty() || !turn.live_children.value()?.is_empty() {
+        return None;
+    }
+    let mut watermark = ended.max(last_record);
+    for worker in input.workers.value.as_ref()? {
+        if !worker.descendants_complete
+            || matches!(
+                worker.state,
+                crate::agents::WorkerState::Running
+                    | crate::agents::WorkerState::Waiting
+                    | crate::agents::WorkerState::Unknown
+            )
+        {
+            return None;
+        }
+        watermark = watermark
+            .max(worker.last_activity_at?)
+            .max(worker.state_changed_at?);
+    }
+    let builds = input.builds.value.as_ref()?;
+    if builds.running > 0 || builds.queued > 0 || builds.processes > 0 {
+        return None;
+    }
+    let watermark = i64::try_from(watermark).ok()?.checked_mul(1000)?;
+    if watermark > observed_ms {
+        return None;
+    }
+    // The shared policy supplies the recent-build window. Its producer
+    // classifies finished requests over that complete window; a recent finish with no
+    // exact timestamp cannot justify carrying an older native idle boundary.
+    let window_ms = i64::try_from(recent_build_secs).ok()?.checked_mul(1000)?;
+    let proof = (builds.finished_recent == 0 && window_ms >= super::IDLE_AFTER_MS)
+        .then_some(watermark.max(observed_ms.saturating_sub(window_ms)));
+    let epoch = super::digest(&(native, watermark, proof.is_none().then_some(observed_ms))).ok()?;
+    Some((epoch, proof))
+}
+
 fn connect(timeout: Duration) -> Result<Relay, GuardError> {
     let settings =
         load_core(CoreFlags::default()).map_err(|error| GuardError::Source(error.to_string()))?;
@@ -297,6 +409,7 @@ fn inventory(
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     timeout: Duration,
 ) -> Result<Inventory, GuardError> {
+    let started = Instant::now();
     let source =
         LinearGraphQlSource::from_env().map_err(|error| GuardError::Source(error.to_string()))?;
     let mut service =
@@ -307,10 +420,13 @@ fn inventory(
             deadline: timeout,
         })
         .map_err(|error| GuardError::Source(error.to_string()))?;
+    timing("workspace", started.elapsed());
+    let github_started = Instant::now();
     let github = crate::reconcile::collect_open_github_evidence(
         scope.repos.iter().map(|repo| repo.name.clone()),
     )
     .map_err(|error| error.to_string());
+    timing("github", github_started.elapsed());
     evaluate_inventory(
         scope,
         &snapshot,
@@ -361,10 +477,18 @@ fn evaluate_inventory(
         unavailable
             .push("scope repositories absent: PR/branch ownership cannot be established".into());
     }
-    if scoped.iter().any(|issue| !issue.attachments_complete) {
-        unavailable.push("scoped ticket attachments incomplete".into());
-    }
-    let member_ids = scoped.iter().map(|issue| issue.id.clone()).collect();
+    let member_ids = scoped
+        .iter()
+        .filter(|issue| {
+            !matches!(
+                issue.state_type,
+                WorkflowStateType::Completed
+                    | WorkflowStateType::Canceled
+                    | WorkflowStateType::Duplicate
+            )
+        })
+        .map(|issue| issue.id.clone())
+        .collect();
     unavailable.extend(
         crate::reference_warnings::focus_warnings(
             snapshot,
@@ -391,6 +515,8 @@ fn evaluate_inventory(
             None
         }
     };
+    let common_ownership_known =
+        assignments.is_some() && github.is_some() && !scope.repos.is_empty();
     let owned: BTreeSet<_> = assignments
         .into_iter()
         .flat_map(|lists| lists.values())
@@ -405,6 +531,16 @@ fn evaluate_inventory(
         else {
             continue;
         };
+        if !issue.attachments_complete {
+            unavailable.push(format!(
+                "{}: ready-candidate attachment ownership incomplete",
+                issue.identifier
+            ));
+            continue;
+        }
+        if !common_ownership_known {
+            continue;
+        }
         let open_pr = github.as_ref().is_some_and(|evidence| {
             evidence.pull_requests.values().flatten().any(|pr| {
                 contains_ticket(&pr.head_ref_name, &issue.identifier)
@@ -446,7 +582,9 @@ fn evaluate_inventory(
         .filter(|issue| {
             !matches!(
                 issue.state_type,
-                WorkflowStateType::Completed | WorkflowStateType::Canceled
+                WorkflowStateType::Completed
+                    | WorkflowStateType::Canceled
+                    | WorkflowStateType::Duplicate
             )
         })
         .map(|issue| (issue.identifier.clone(), issue.state_name.clone()))
@@ -537,7 +675,7 @@ mod tests {
         }
     }
 
-    fn lane_report(class: ClassKind, at: i64) -> FleetReport {
+    pub(super) fn lane_report(class: ClassKind, at: i64) -> FleetReport {
         FleetReport {
             schema_version: crate::fleet::SCHEMA_VERSION,
             complete: true,
@@ -591,7 +729,7 @@ mod tests {
         }
     }
 
-    fn fixture() -> (
+    pub(super) fn fixture() -> (
         ProgramScope,
         WorkspaceSnapshot,
         BTreeMap<String, Vec<String>>,
@@ -830,7 +968,14 @@ mod tests {
         )
         .expect("read-only native hook source");
         let mut faults = BTreeMap::new();
-        let mapped = lane_observations(&report, &names, Some(&assignments), &states, &mut faults);
+        let mapped = lane_observations(
+            &report,
+            &names,
+            Some(&assignments),
+            &states,
+            &mut faults,
+            1800,
+        );
         assert!(faults.is_empty());
         assert_eq!(mapped[0].focus.as_deref(), Some("SWM-101"));
         let recovered = store
@@ -877,11 +1022,187 @@ mod tests {
                 Some(&assignments),
                 &states,
                 &mut BTreeMap::new(),
+                1800,
             );
             assert_eq!(
                 mapped[0].focus, None,
                 "unproven exact focus cannot confirm an assignment"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod rollout_tests {
+    use super::*;
+    use crate::fleet::activity::{Builds, Input, Observation as FactRead};
+    use crate::fleet::contract::Fact;
+    use crate::reconcile::ReconcileEvidence;
+    use ix_trace_rs::trace;
+
+    fn known<T>(value: T) -> FactRead<T> {
+        FactRead {
+            value: Some(value),
+            unknown: None,
+        }
+    }
+
+    fn idle_input() -> Input {
+        Input {
+            turn: known(crate::fleet::evidence::TurnFacts {
+                session_id: Fact::known("native-session".into(), 10_000),
+                turn_open: Fact::known(false, 10_000),
+                turn_started_at: Fact::known(Some(4_000), 10_000),
+                turn_ended_at: Fact::known(Some(5_000), 10_000),
+                last_record_at: Fact::known(Some(5_000), 10_000),
+                open_tool_calls: Fact::known(Vec::new(), 10_000),
+                live_children: Fact::known(Vec::new(), 10_000),
+            }),
+            workers: known(Vec::new()),
+            builds: known(Builds::default()),
+            ..Input::default()
+        }
+    }
+
+    #[test]
+    #[trace("FR-054-AC-3", "FR-054-AC-10")]
+    fn fresh_native_and_owned_history_can_prove_idle_across_a_thirty_minute_check_gap() {
+        let input = idle_input();
+        let (_, since) =
+            idle_evidence(&input, 10_000_000, 1800).expect("complete native/owned evidence");
+        assert_eq!(since, Some(8_200_000));
+        assert!(10_000_000 - since.expect("covered idle boundary") >= super::super::IDLE_AFTER_MS);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-3", "FR-054-AC-10")]
+    fn recent_child_finish_prevents_inheriting_old_main_close_age() {
+        let mut input = idle_input();
+        let worker = crate::agents::WorkerObservation {
+            id: crate::agents::AgentId("child".into()),
+            parent_id: Some(crate::agents::AgentId("native-session".into())),
+            agent_path: None,
+            declared_depth: Some(1),
+            role: crate::agents::WorkerRole::Worker,
+            state: crate::agents::WorkerState::Completed,
+            last_activity_at: Some(9_940),
+            state_changed_at: Some(9_940),
+            timestamp_unavailable_reason: None,
+            observed_at: 10_000,
+            source: crate::agents::EvidenceSource::Codex,
+            provenance: Vec::new(),
+            descendants_complete: true,
+            issues: Vec::new(),
+        };
+        input.workers = known(vec![worker]);
+        let (_, since) = idle_evidence(&input, 10_000_000, 1800).expect("known child completion");
+        assert_eq!(since, Some(9_940_000));
+        assert!(
+            10_000_000 - since.expect("recent completion boundary") < super::super::IDLE_AFTER_MS
+        );
+        input.workers.value.as_mut().expect("known workers")[0].last_activity_at = None;
+        assert!(
+            idle_evidence(&input, 10_000_000, 1800).is_none(),
+            "missing child history cannot prove old idle"
+        );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-3", "FR-054-AC-10")]
+    fn recent_build_finish_or_insufficient_history_window_cannot_backdate_idle() {
+        let mut input = idle_input();
+        input
+            .builds
+            .value
+            .as_mut()
+            .expect("build facts")
+            .finished_recent = 1;
+        let first = idle_evidence(&input, 10_000_000, 1800).expect("known recent build");
+        let next = idle_evidence(&input, 10_001_000, 1800).expect("new current observation");
+        assert_eq!(first.1, None);
+        assert_ne!(
+            first.0, next.0,
+            "unknown completion time cannot carry a sampled idle run"
+        );
+        input
+            .builds
+            .value
+            .as_mut()
+            .expect("build facts")
+            .finished_recent = 0;
+        assert_eq!(
+            idle_evidence(&input, 10_000_000, 300)
+                .expect("known short build window")
+                .1,
+            None
+        );
+        input.builds.value.as_mut().expect("build facts").running = 1;
+        assert!(idle_evidence(&input, 10_000_000, 1800).is_none());
+    }
+
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-10")]
+    fn unrelated_discovered_lane_defect_is_fenced_without_dropping_true_global_faults() {
+        let mut report = tests::lane_report(ClassKind::Working, 1_000_000);
+        report.add_unreadable_lane_source(
+            "relay.registry",
+            "titan:ea:code",
+            "unregistered external lane".into(),
+        );
+        report.add_unreadable_source("relay.coverage", "global source read incomplete".into());
+        let lanes = BTreeSet::from(["draco:qsl:code".into()]);
+        let faults = scoped_faults(&report, &lanes);
+        assert!(!faults.keys().any(|key| key.contains("ea")));
+        assert!(faults.contains_key("relay.coverage:program"));
+    }
+
+    #[test]
+    #[trace("FR-054-AC-4", "FR-054-AC-10")]
+    fn irrelevant_terminal_attachment_coverage_does_not_hide_proven_ready_candidate() {
+        let (scope, mut snapshot, assignments) = tests::fixture();
+        let mut terminal = snapshot.issues[0].clone();
+        terminal.id = crate::IssueId("closed-ticket".into());
+        terminal.identifier = "SWM-999".into();
+        terminal.state_type = WorkflowStateType::Completed;
+        terminal.state = "Completed".into();
+        terminal.attachments_complete = false;
+        terminal.blocked_by = vec![crate::IssueId("missing-irrelevant-old-blocker".into())];
+        snapshot.issues.push(terminal);
+        let inventory = evaluate_inventory(
+            &scope,
+            &snapshot,
+            Some(&assignments),
+            Ok(&ReconcileEvidence::default()),
+            1_000_000,
+        )
+        .expect("fresh scoped inventory");
+        assert!(
+            inventory.complete,
+            "irrelevant closed metadata does not fence current ready ownership"
+        );
+        assert_eq!(inventory.ready, ["SWM-101"]);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-4", "FR-054-AC-10")]
+    fn incomplete_candidate_attachment_coverage_names_the_ticket_and_is_not_ready() {
+        let (scope, mut snapshot, assignments) = tests::fixture();
+        snapshot.issues[0].attachments_complete = false;
+        let inventory = evaluate_inventory(
+            &scope,
+            &snapshot,
+            Some(&assignments),
+            Ok(&ReconcileEvidence::default()),
+            1_000_000,
+        )
+        .expect("partial inventory");
+        assert!(!inventory.complete);
+        assert!(inventory.ready.is_empty());
+        assert!(
+            inventory
+                .unavailable
+                .iter()
+                .any(|reason| reason.contains("SWM-101") && reason.contains("attachment"))
+        );
     }
 }

@@ -48,6 +48,7 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
         unavailable: None,
         stale_order: false,
         idle_epoch: Some("closed-turn-1".into()),
+        idle_proven_since_ms: None,
     }
 }
 
@@ -627,8 +628,8 @@ fn no_ready_work_does_not_hide_expired_orders_or_source_faults() {
         report
             .findings
             .iter()
-            .any(|finding| finding.kind == ConditionKind::StaleOrder),
-        "empty ready inventory cannot erase an expired order"
+            .all(|finding| finding.kind != ConditionKind::StaleOrder),
+        "an unattributed expired flag cannot authorize work replay"
     );
     assert!(
         report
@@ -894,7 +895,7 @@ fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
             first
                 .findings
                 .iter()
-                .any(|finding| finding.kind == ConditionKind::StaleOrder)
+                .any(|finding| finding.kind == ConditionKind::SourceFault)
         );
         let mut uptake = lane(class, Some("SWM-1"));
         uptake.focus = Some("SWM-1".into());
@@ -906,7 +907,7 @@ fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
                 observation(START + 5 * MINUTE, vec![uptake], &[]),
             )
             .expect("fresh expected-ticket work despite old receipt");
-        assert_eq!(recovered.result, ResultKind::Waiting);
+        assert_eq!(recovered.result, ResultKind::Unknown);
         assert!(
             recovered
                 .findings
@@ -914,7 +915,10 @@ fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
                 .all(|finding| finding.kind != ConditionKind::StaleOrder),
             "fresh uptake must clear historical stale-order work and must not recreate it"
         );
-        assert!(claim(&mut store, PROGRAM, START + 5 * MINUTE).is_none());
+        let reminder =
+            claim(&mut store, PROGRAM, START + 5 * MINUTE).expect("bounded source investigation");
+        assert!(!reminder.contains("retry transport"));
+        assert!(!reminder.contains("resume assigned"));
     }
 }
 
@@ -1129,5 +1133,108 @@ fn an_assignment_prefix_is_not_skipped_without_explicit_terminal_evidence() {
             .iter()
             .all(|finding| finding.ticket.as_deref() != Some("SWM-2")),
         "absence from another source cannot silently advance the ordered assignment"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-3", "FR-054-AC-10")]
+fn fresh_authoritative_idle_proof_survives_the_existing_thirty_minute_cadence() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    observe_idle(&mut store, PROGRAM, START, Some("SWM-1"));
+    let mut current = lane(ClassKind::Idle, Some("SWM-1"));
+    current.idle_proven_since_ms = Some(START);
+    let report = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(START + 30 * MINUTE, vec![current], &[]),
+        )
+        .expect("fresh authoritative proof");
+    assert_eq!(report.result, ResultKind::ActionRequired);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ConditionKind::AssignedIdle && finding.eligible)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4", "FR-054-AC-10")]
+fn inventory_expiry_at_parallel_collection_completion_never_promotes_a_staffing_action() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    let at = START + 30 * MINUTE;
+    let mut current = lane(ClassKind::Idle, None);
+    current.idle_proven_since_ms = Some(START);
+    let mut expired = observation(at, vec![current], &["SWM-99"]);
+    expired.inventory.observed_ms = at - 121_000;
+    let report = store
+        .observe(PROGRAM, &entry(true), expired)
+        .expect("expired proof");
+    assert_eq!(report.result, ResultKind::Unknown);
+    assert!(report.inventory.ready.is_empty());
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.kind != ConditionKind::NeedsAssignment || !finding.eligible)
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-7", "FR-054-AC-10")]
+fn legacy_fresh_flag_only_stale_order_cache_cannot_claim_a_work_retry() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = Store::open(&path).expect("store");
+    let mut report = mature(&mut store, PROGRAM, Some("SWM-1"));
+    report.findings[0].kind = ConditionKind::StaleOrder;
+    report.findings[0].action = "retry transport".into();
+    let encoded = serde_json::to_string(&report).expect("typed legacy cache");
+    Connection::open(&path)
+        .expect("cache")
+        .execute(
+            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
+            rusqlite::params![encoded, COORDINATOR, PROGRAM],
+        )
+        .expect("legacy cache fixture");
+    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_none());
+    assert_eq!(
+        store
+            .read(COORDINATOR, PROGRAM)
+            .expect("read")
+            .expect("report")
+            .findings[0]
+            .reminders,
+        0
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-4", "FR-054-AC-10")]
+fn known_ready_candidate_remains_actionable_when_an_unrelated_candidate_is_unknown() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+    let at = START + 30 * MINUTE;
+    let mut current = lane(ClassKind::Idle, None);
+    current.idle_proven_since_ms = Some(START);
+    let mut partial = observation(at, vec![current], &["SWM-99"]);
+    partial.inventory.complete = false;
+    partial.faults.insert(
+        "scope_inventory".into(),
+        "SWM-OTHER candidate ownership unknown".into(),
+    );
+    let report = store
+        .observe(PROGRAM, &entry(true), partial)
+        .expect("positive and unknown evidence");
+    assert!(!report.complete);
+    assert_eq!(report.result, ResultKind::ActionRequired);
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == ConditionKind::NeedsAssignment && finding.eligible)
     );
 }
