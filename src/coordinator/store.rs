@@ -570,12 +570,14 @@ impl Store {
             return Ok(None);
         }
         let mut lines = Vec::new();
+        let mut staffing_claims = 0;
         for finding in &mut report.findings {
             if lines.len() >= 5 {
                 break;
             }
             if finding.kind == ConditionKind::NeedsAssignment
-                && (report.inventory.observed_ms > now
+                && (staffing_claims >= report.inventory.ready.len()
+                    || report.inventory.observed_ms > now
                     || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)
             {
                 continue;
@@ -586,6 +588,9 @@ impl Store {
                 || finding.kind == ConditionKind::StaleOrder
             {
                 continue;
+            }
+            if finding.kind == ConditionKind::NeedsAssignment {
+                staffing_claims += 1;
             }
             finding.reminders = finding.reminders.saturating_add(1);
             finding.next_prompt_ms = Some(now.saturating_add(COOLDOWN_MS));
@@ -614,7 +619,7 @@ impl Store {
         save(&transaction, &report)?;
         transaction.commit().map_err(error)?;
         let mut prompt = format!(
-            "Coordinator obligations for {program}:\n{}\nTake one bounded action for these findings within the configured scope. Verify uptake with the next scheduled coordinator check. Do not create another loop or repeat this reminder.",
+            "Coordinator obligations for {program}:\n{}\nTake one bounded action for these findings within the configured scope. The ready pool is shared and finite: assign each ticket at most once through the existing workflow, then refresh the check after a committed assignment. Excess lanes may remain idle when the pool is exhausted. Verify uptake with the next scheduled coordinator check. Do not create another loop or repeat this reminder.",
             lines.join("\n")
         );
         truncate(&mut prompt, 12_000);

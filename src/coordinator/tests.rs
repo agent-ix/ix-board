@@ -229,6 +229,60 @@ fn cooldown_survives_reopen_and_program_switch_without_hiding_obligations() {
 
 #[test]
 #[trace("FR-054-AC-4")]
+fn a_finite_shared_ready_pool_caps_staffing_claims_without_spending_omitted_budgets() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let lanes = (0..4)
+        .map(|index| {
+            let mut worker = lane(ClassKind::Idle, None);
+            worker.lane = format!("draco:qsl:code-{index}");
+            worker
+        })
+        .collect::<Vec<_>>();
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(at, lanes.clone(), &["SWM-99"]),
+            )
+            .expect("shared ready pool observation");
+    }
+    let prompt = claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("one staffing reminder");
+    assert!(prompt.contains("shared and finite"));
+    let report = store
+        .read(COORDINATOR, PROGRAM)
+        .expect("report read")
+        .expect("report");
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|finding| finding.reminders == 1)
+            .count(),
+        1
+    );
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .filter(|finding| finding.reminders == 0)
+            .count(),
+        3
+    );
+    let exhausted = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(START + 30 * MINUTE, lanes, &[]),
+        )
+        .expect("fresh complete exhausted pool");
+    assert_eq!(exhausted.result, ResultKind::NoReadyWork);
+    assert!(claim(&mut store, PROGRAM, START + 30 * MINUTE).is_none());
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
 fn complete_no_ready_work_suppresses_empty_staffing_but_keeps_assigned_idle_work() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
