@@ -23,6 +23,17 @@ const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
 /// Shared coordinator commands; the hook dispatches before normal network initialization.
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Explicitly adopt a coordinator-verified complete current ownership roster.
+    Adopt {
+        #[arg(long)]
+        program: String,
+        #[arg(long)]
+        roster: std::path::PathBuf,
+        #[arg(long, default_value = "30s", value_parser = parse_timeout)]
+        timeout: u64,
+        #[arg(long, hide = true)]
+        deadline_worker: bool,
+    },
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
         /// Program key in the coordinator configuration.
@@ -71,6 +82,34 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
     match command {
+        Command::Adopt {
+            program,
+            roster,
+            timeout,
+            deadline_worker,
+        } => {
+            let timeout = Duration::from_secs(timeout);
+            let report = if deadline_worker {
+                super::adoption::adopt(&program, &roster, timeout)
+            } else {
+                supervise_adoption(&program, &roster, timeout).unwrap_or_else(|error| super::roster::AdoptionReport {
+                    schema_version: 1, adopted: false, program: program.to_lowercase(), baseline: None, written_lanes: Vec::new(), errors: vec![format!("{error}; writes may be partial; no successful baseline can be assumed, inspect per-lane plans before retry")],
+                })
+            };
+            if json {
+                let _ = serde_json::to_writer(std::io::stdout().lock(), &report);
+                println!();
+            } else {
+                println!(
+                    "{}: adopted={} written_lanes={:?}",
+                    report.program, report.adopted, report.written_lanes
+                );
+                for error in &report.errors {
+                    eprintln!("{error}");
+                }
+            }
+            ExitCode::from(u8::from(!report.adopted))
+        }
         Command::Hook {
             program,
             refresh,
@@ -146,6 +185,8 @@ fn failure_observation(reason: &str) -> Observation {
         binding: None,
         lanes: Vec::new(),
         inventory: Inventory {
+            historical_ownership_gaps: Vec::new(),
+            ownership_baseline_epoch_ms: None,
             observed_ms,
             member_tickets: std::collections::BTreeSet::new(),
             ready: Vec::new(),
@@ -312,7 +353,10 @@ fn hook(program: &str, refresh: bool, timeout: Duration) -> Result<HookOutput, G
         &entry,
         &caller,
         refresh.then_some(timeout),
-        &supervise,
+        &HookReads {
+            refresh: &supervise,
+            verify: &super::live::verified_coordinator_binding,
+        },
         &super::now_ms,
     )
 }
@@ -323,24 +367,31 @@ struct HookCaller<'a> {
     revision: &'a str,
 }
 
-#[implements("FR-054-AC-7", "FR-054-AC-8")]
+struct HookReads<'a, R, V> {
+    refresh: &'a R,
+    verify: &'a V,
+}
+
+#[implements("FR-054-AC-7", "FR-054-AC-8", "FR-054-AC-12")]
 fn claim_for_caller(
     name: &str,
     config: &super::Config,
     entry: &Program,
     caller: &HookCaller<'_>,
     refresh_timeout: Option<Duration>,
-    refresh: &impl Fn(&str, Duration) -> Result<Report, GuardError>,
+    reads: &HookReads<
+        '_,
+        impl Fn(&str, Duration) -> Result<Report, GuardError>,
+        impl Fn(&Program, Duration) -> Result<Option<super::Binding>, GuardError>,
+    >,
     clock: &impl Fn() -> i64,
 ) -> Result<HookOutput, GuardError> {
     let mut store = Store::open(&config.state_path)?;
     if let Some(timeout) = refresh_timeout {
-        let Some(hint) = store.binding_hint(&entry.coordinator, name)? else {
-            return Ok(HookOutput::default());
-        };
-        if hint.session_id != caller.session_id || hint.pane != caller.pane {
-            return Ok(HookOutput::default());
-        }
+        let started = Instant::now();
+        let hint_matches = store
+            .binding_hint(&entry.coordinator, name)?
+            .is_some_and(|hint| hint.session_id == caller.session_id && hint.pane == caller.pane);
         let fresh = store.read(&entry.coordinator, name)?.is_some_and(|report| {
             report.scope_revision == caller.revision
                 && report.binding.as_ref().is_some_and(|binding| {
@@ -356,8 +407,23 @@ fn claim_for_caller(
             if store.refresh_recent(&entry.coordinator, name, clock())? {
                 return Ok(HookOutput::default());
             }
+            if !hint_matches {
+                let verified = (reads.verify)(entry, timeout.min(Duration::from_secs(3)))?;
+                if !verified.is_some_and(|binding| {
+                    binding.session_id == caller.session_id
+                        && binding.pane == caller.pane
+                        && clock() >= binding.verified_at_ms
+                        && clock().saturating_sub(binding.verified_at_ms) <= super::CACHE_MAX_AGE_MS
+                }) {
+                    return Ok(HookOutput::default());
+                }
+            }
+            let remaining = timeout.saturating_sub(started.elapsed());
+            if remaining < Duration::from_secs(1) {
+                return Ok(HookOutput::default());
+            }
             drop(store);
-            if let Err(error) = refresh(name, timeout) {
+            if let Err(error) = (reads.refresh)(name, remaining) {
                 let _ = failure_report(name, &error.to_string());
                 return Ok(HookOutput::default());
             }
@@ -430,7 +496,61 @@ fn supervise(program: &str, timeout: Duration) -> Result<Report, GuardError> {
 }
 
 #[implements("FR-054-AC-8")]
-fn supervise_command(mut command: ProcessCommand, timeout: Duration) -> Result<Report, GuardError> {
+fn supervise_command(command: ProcessCommand, timeout: Duration) -> Result<Report, GuardError> {
+    let output = supervise_output(command, timeout)?;
+    let report: Report = serde_json::from_slice(&output.stdout)
+        .map_err(|error| GuardError::Source(format!("worker report invalid: {error}")))?;
+    if report.schema_version != SCHEMA_VERSION || output.code != Some(i32::from(report.exit_code()))
+    {
+        return Err(GuardError::Source(
+            "worker report schema or exit contract mismatch".into(),
+        ));
+    }
+    Ok(report)
+}
+
+#[implements("FR-054-AC-11", "FR-054-AC-8")]
+fn supervise_adoption(
+    program: &str,
+    roster: &std::path::Path,
+    timeout: Duration,
+) -> Result<super::roster::AdoptionReport, GuardError> {
+    let executable =
+        std::env::current_exe().map_err(|error| GuardError::Source(error.to_string()))?;
+    let mut command = ProcessCommand::new(executable);
+    command
+        .args([
+            "coordinator",
+            "adopt",
+            "--program",
+            program,
+            "--timeout",
+            &format!("{}s", timeout.as_secs()),
+            "--roster",
+        ])
+        .arg(roster)
+        .args(["--deadline-worker", "--json"]);
+    let output = supervise_output(command, timeout)?;
+    let report: super::roster::AdoptionReport = serde_json::from_slice(&output.stdout)
+        .map_err(|error| GuardError::Source(error.to_string()))?;
+    if report.schema_version != 1 || output.code != Some(i32::from(!report.adopted)) {
+        return Err(GuardError::Source(
+            "adoption worker exit contract mismatch".into(),
+        ));
+    }
+    Ok(report)
+}
+
+struct WorkerOutput {
+    code: Option<i32>,
+    stdout: Vec<u8>,
+}
+
+#[implements("FR-054-AC-8", "FR-054-AC-11")]
+fn supervise_output(
+    mut command: ProcessCommand,
+    timeout: Duration,
+) -> Result<WorkerOutput, GuardError> {
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| GuardError::Source("deadline outside supported clock range".into()))?;
@@ -470,24 +590,18 @@ fn supervise_command(mut command: ProcessCommand, timeout: Duration) -> Result<R
                     })?
                     .map_err(GuardError::Source)?;
                 let _ = std::io::stderr().write_all(&stderr);
-                let report: Report = match out {
-                    Ok(Ok(stdout)) => serde_json::from_slice(&stdout).map_err(|error| {
-                        GuardError::Source(format!("worker report invalid: {error}"))
-                    })?,
+                let stdout = match out {
+                    Ok(Ok(stdout)) => stdout,
                     _ => {
                         return Err(GuardError::Source(
                             "worker output incomplete before deadline".into(),
                         ));
                     }
                 };
-                if report.schema_version != SCHEMA_VERSION
-                    || status.code() != Some(i32::from(report.exit_code()))
-                {
-                    return Err(GuardError::Source(
-                        "worker report schema or exit contract mismatch".into(),
-                    ));
-                }
-                return Ok(report);
+                return Ok(WorkerOutput {
+                    code: status.code(),
+                    stdout,
+                });
             }
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             _ => break,

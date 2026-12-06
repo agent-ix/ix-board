@@ -28,6 +28,7 @@ use ix_trace_rs::implements;
 
 pub use classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds};
 pub use order_history::{RetainedOrderCoverage, RetainedOrderHistoricalGap};
+pub(crate) use order_history::read_order_snapshot;
 
 pub use config::{
     FleetConfig, RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER,

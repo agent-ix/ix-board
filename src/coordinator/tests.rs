@@ -66,6 +66,8 @@ fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observat
         binding: Some(binding(at)),
         lanes,
         inventory: Inventory {
+            historical_ownership_gaps: Vec::new(),
+            ownership_baseline_epoch_ms: Some(START),
             observed_ms: at,
             member_tickets,
             ready: ready.iter().map(|ticket| (*ticket).to_owned()).collect(),

@@ -18,6 +18,77 @@ use crate::{LinearGraphQlSource, ReadPolicy, ReadService, WorkflowStateType};
 
 use super::{Binding, GuardError, Inventory, LaneObservation, Observation, Program};
 
+#[implements("FR-054-AC-7", "FR-054-AC-12")]
+pub(super) fn verified_registration<'a>(
+    registrations: &'a [relay_core::Registration],
+    address: &str,
+    now_ms: i64,
+) -> Option<&'a relay_core::Registration> {
+    let mut matching = registrations.iter().filter(|registration| {
+        registration
+            .full_address()
+            .is_some_and(|found| found.to_string().eq_ignore_ascii_case(address))
+    });
+    let registration = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    let ids = registration.verified_place()?.herdr_ids.as_ref()?;
+    let session = registration.session_id.as_ref()?;
+    if ids.is_stale(now_ms) || ids.verified_at_ms > now_ms || ids.session_id != *session {
+        return None;
+    }
+    Some(registration)
+}
+
+#[implements("FR-054-AC-7", "FR-054-AC-12")]
+pub(super) fn verified_coordinator_binding(
+    entry: &Program,
+    timeout: Duration,
+) -> Result<Option<Binding>, GuardError> {
+    let started = Instant::now();
+    let mut relay = connect(timeout)?;
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Ok(None);
+    }
+    relay
+        .set_timeout(remaining)
+        .map_err(|error| GuardError::Source(error.to_string()))?;
+    let agents = relay
+        .agents()
+        .map_err(|error| GuardError::Source(error.to_string()))?;
+    if !agents.skipped.is_empty() {
+        return Ok(None);
+    }
+    let remaining = timeout.saturating_sub(started.elapsed());
+    if remaining.is_zero() {
+        return Ok(None);
+    }
+    relay
+        .set_timeout(remaining)
+        .map_err(|error| GuardError::Source(error.to_string()))?;
+    let now = relay
+        .lane_lists()
+        .map_err(|error| GuardError::Source(error.to_string()))?
+        .now_ms;
+    if super::now_ms().abs_diff(now) > 120_000 {
+        return Ok(None);
+    }
+    Ok(
+        verified_registration(&agents.registrations, &entry.coordinator, now).and_then(
+            |registration| {
+                let ids = registration.verified_place()?.herdr_ids.as_ref()?;
+                Some(Binding {
+                    session_id: registration.session_id.as_ref()?.as_str().to_owned(),
+                    pane: ids.pane.as_str().to_owned(),
+                    verified_at_ms: ids.verified_at_ms,
+                })
+            },
+        ),
+    )
+}
+
 #[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8")]
 pub(super) fn collect(
     program: &str,
@@ -146,7 +217,7 @@ pub(super) fn collect(
                         list.lane.to_lowercase(),
                         list.tickets
                             .into_iter()
-                            .map(|ticket| ticket.reference.to_uppercase())
+                            .map(|ticket| ticket.id.to_uppercase())
                             .collect::<Vec<_>>(),
                     )
                 })
@@ -201,6 +272,8 @@ pub(super) fn collect(
     let mut inventory = match inventory_result {
         Ok(inventory) => inventory,
         Err(error) => Inventory {
+            historical_ownership_gaps: Vec::new(),
+            ownership_baseline_epoch_ms: None,
             observed_ms: local_now,
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
@@ -210,7 +283,28 @@ pub(super) fn collect(
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
-    apply_order_ownership(receipts.0.as_ref(), &mut lanes, &mut inventory, &mut faults);
+    let baseline = receipts
+        .0
+        .as_ref()
+        .map_err(|error| GuardError::Source(error.to_string()))
+        .and_then(|read| {
+            super::adoption::current_baseline(
+                program,
+                entry,
+                &scope,
+                &agents.registrations,
+                read,
+                &mut relay,
+                timeout,
+            )
+        });
+    apply_current_ownership(
+        receipts.0.as_ref(),
+        baseline.as_ref(),
+        &mut lanes,
+        &mut inventory,
+        &mut faults,
+    );
     for reason in &inventory.unavailable {
         faults.insert("scope_inventory".into(), reason.clone());
     }
@@ -225,12 +319,144 @@ pub(super) fn collect(
     })
 }
 
+#[implements("FR-054-AC-4", "FR-054-AC-11")]
+fn apply_current_ownership(
+    receipts: Result<&crate::fleet::ReceiptRead, &crate::fleet::SourceError>,
+    baseline: Result<&super::roster::Baseline, &GuardError>,
+    lanes: &mut [LaneObservation],
+    inventory: &mut Inventory,
+    faults: &mut BTreeMap<String, String>,
+) {
+    let Ok(read) = receipts else {
+        apply_order_ownership(receipts, lanes, inventory, faults);
+        return;
+    };
+    let mut current = read.clone();
+    let retained_complete = read
+        .retained_order_coverage
+        .as_ref()
+        .is_some_and(crate::fleet::RetainedOrderCoverage::is_complete);
+    if retained_complete {
+        current.truncated = false;
+        current.skipped = 0;
+        current.index_not_started = false;
+        current.unread_coverage_limits.clear();
+        current.unresolved.clear();
+    }
+    if let Some(coverage) = &read.retained_order_coverage {
+        inventory.historical_ownership_gaps.extend(
+            coverage
+                .historical_gaps
+                .iter()
+                .take(128)
+                .map(|gap| bounded(&format!("{gap:?}"), 1000)),
+        );
+    }
+    if let Ok(baseline) = baseline {
+        inventory.ownership_baseline_epoch_ms = Some(baseline.adopted_at_ms);
+        current.retained_orders.retain(|order| {
+            !released(
+                baseline,
+                &order.order_id,
+                &order.recipient,
+                order.enqueued_at_ms,
+            )
+        });
+        // Current ownership has a separately validated roster. Keep historical uncertainty
+        // observable without treating it as a missing post-baseline source.
+        if retained_complete {
+            faults.remove("relay.receipts:program");
+        }
+    }
+    apply_order_ownership_verified(Ok(&current), lanes, inventory, faults, baseline.is_ok());
+    if let Some(coverage) = &read.retained_order_coverage {
+        for gap in &coverage.historical_gaps {
+            let crate::fleet::RetainedOrderHistoricalGap::OutstandingOrderMissing { order } = gap
+            else {
+                continue;
+            };
+            if baseline.is_ok_and(|baseline| {
+                released(
+                    baseline,
+                    &order.original_id,
+                    &order.recipient,
+                    order.enqueued_at_ms,
+                )
+            }) {
+                continue;
+            }
+            let Some(lane) = lanes
+                .iter_mut()
+                .find(|lane| lane.lane.eq_ignore_ascii_case(&order.recipient))
+            else {
+                continue;
+            };
+            match order.expect_ticket.as_ref() {
+                Some(ticket)
+                    if inventory
+                        .terminal_tickets
+                        .contains_key(&ticket.to_uppercase()) => {}
+                Some(ticket) => {
+                    inventory
+                        .ready
+                        .retain(|ready| !ready.eq_ignore_ascii_case(ticket));
+                    lane.pending_order_tickets.insert(ticket.to_uppercase());
+                    if retained_complete {
+                        lane.order_ownership = super::OrderOwnership::Pending;
+                    }
+                }
+                None => {
+                    lane.order_ownership = super::OrderOwnership::Unknown;
+                    inventory.ready.clear();
+                    inventory.complete = false;
+                }
+            }
+        }
+    }
+    if let Err(error) = baseline {
+        inventory.ready.clear();
+        inventory.complete = false;
+        let reason = bounded(&error.to_string(), 1000);
+        inventory.unavailable.push(reason.clone());
+        faults.insert("ownership_baseline".into(), reason);
+    }
+}
+
+#[implements("FR-054-AC-11")]
+fn released(
+    baseline: &super::roster::Baseline,
+    order_id: &str,
+    lane: &str,
+    enqueued_ms: i64,
+) -> bool {
+    enqueued_ms <= baseline.adopted_at_ms
+        && baseline.roster.released_orders.iter().any(|released| {
+            released.order_id == order_id
+                && released.lane.eq_ignore_ascii_case(lane)
+                && baseline.roster.lanes.iter().any(|worker| {
+                    worker.lane.eq_ignore_ascii_case(lane)
+                        && worker.worker_session_id == released.worker_session_id
+                })
+        })
+}
+
 #[implements("FR-054-AC-2", "FR-054-AC-4")]
 fn apply_order_ownership(
     receipts: Result<&crate::fleet::ReceiptRead, &crate::fleet::SourceError>,
     lanes: &mut [LaneObservation],
     inventory: &mut Inventory,
     faults: &mut BTreeMap<String, String>,
+) {
+    apply_order_ownership_verified(receipts, lanes, inventory, faults, false);
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-11")]
+fn apply_order_ownership_verified(
+    receipts: Result<&crate::fleet::ReceiptRead, &crate::fleet::SourceError>,
+    lanes: &mut [LaneObservation],
+    inventory: &mut Inventory,
+    faults: &mut BTreeMap<String, String>,
+    historical_verified: bool,
 ) {
     let mut unknown;
     let mut reserved = BTreeSet::new();
@@ -245,6 +471,7 @@ fn apply_order_ownership(
                 lane.pending_order_tickets.clear();
                 lane.order_ownership = if unknown
                     || (lane.stale_order
+                        && !historical_verified
                         && !read
                             .retained_orders
                             .iter()
@@ -506,7 +733,7 @@ fn idle_evidence(
     Some((epoch, proof))
 }
 
-fn connect(timeout: Duration) -> Result<Relay, GuardError> {
+pub(super) fn connect(timeout: Duration) -> Result<Relay, GuardError> {
     let settings =
         load_core(CoreFlags::default()).map_err(|error| GuardError::Source(error.to_string()))?;
     Relay::connect(&settings.url.value, timeout)
@@ -730,6 +957,8 @@ fn evaluate_inventory(
         .map(|issue| (issue.identifier.to_uppercase(), issue.state_type))
         .collect();
     Ok(Inventory {
+        historical_ownership_gaps: Vec::new(),
+        ownership_baseline_epoch_ms: None,
         observed_ms,
         ready,
         open_tickets,
@@ -841,6 +1070,8 @@ mod tests {
             }),
             lanes,
             inventory: Inventory {
+                historical_ownership_gaps: Vec::new(),
+                ownership_baseline_epoch_ms: None,
                 observed_ms: at,
                 ready: Vec::new(),
                 open_tickets: BTreeMap::from([("SWM-101".into(), "Coding".into())]),
@@ -1178,6 +1409,8 @@ mod rollout_tests {
     #[trace("FR-054-AC-2", "FR-054-AC-4")]
     fn typed_pending_order_reserves_candidate_and_ticketless_scoped_order_is_unknown() {
         let mut inventory = Inventory {
+            historical_ownership_gaps: Vec::new(),
+            ownership_baseline_epoch_ms: None,
             observed_ms: 1_000_000,
             ready: vec!["QSL-4034".into(), "QSL-4035".into()],
             open_tickets: BTreeMap::new(),

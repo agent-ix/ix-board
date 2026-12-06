@@ -51,6 +51,37 @@ An empty fleet queue does not establish availability when relay order ownership 
 A shared human assignee alone does not establish worker ownership. Branch-only ownership remains uncertain until reconciled.
 Missing projects, lanes, references or source coverage produce `UNKNOWN`.
 
+## Establish current ownership
+
+When retained relay history cannot prove current ownership, the configured coordinator can explicitly adopt a complete current roster.
+Pause new staffing writes while reconciling; workers may keep working.
+Use the existing relay status exchange for all scoped lanes together, then adopt the coordinator-authored evidence file and check:
+
+```bash
+agent-msg status-request "terra:QSL:code,luna:QSL:code"
+agent-msg status-replies REQUEST_ID
+ix-board coordinator adopt --program QSL --roster /absolute/path/current-roster.json --timeout 30s --json
+ix-board coordinator check --program QSL --json
+```
+
+Replace the example addresses with the complete configured worker roster.
+The coordinator prepares the file from fresh worker replies, genuine current session identities, current artifacts and existing assignment metadata; no human transcription or per-worker wrapper is needed.
+A status reply alone does not attest its native session or every held and queued ticket.
+If any lane remains uncertain, report that evidence and preserve `UNKNOWN` rather than asserting an empty queue.
+
+The bounded JSON file has `schema_version: 1`, `status_request_id`, `complete_held_and_queued: true`, `staffing_paused: true`, `lanes` and `released_orders`.
+Each lane records `lane`, `worker_session_id`, `status_agent`, all `held_tickets` and `queued_tickets`, `evidence_refs`, and an explicit `expected_plan_version`: `{"state":"never_written"}` or `{"state":"version","version":N}`.
+Include held work outside the guarded ticket scope so reconciliation preserves it.
+Missing assignment data differs from an explicitly verified empty plan; neither an omitted version nor `null` means empty.
+An evidenced release names the exact prior `order_id`, `lane`, `worker_session_id` and `evidence_refs`; it never marks a ticket complete or excuses later orders.
+
+Adoption validates the complete roster before writing explicit shared assignment SETs, including empty plans, then verifies versions and readback.
+A partial failure reports the lanes already written and saves no baseline; reconcile those writes before another explicit adoption.
+The baseline fixes the server epoch, scope, coordinator and worker identities, plan versions and evidence.
+Checks require retained order coverage and an unbroken history of supported coordinator assignment changes after that epoch.
+Expired retention, changed scope or identities, foreign writers or missing transition history require reconciliation and a new explicit adoption.
+Checks and Stop hooks never adopt, renew the epoch, reset reminder budgets or infer ticket completion.
+
 ## Run the check
 
 ```bash
@@ -107,7 +138,9 @@ Keep the relay's existing hooks.
 A copyable template is in [the plugin hook examples](../plugin/hooks/coordinator-stop.example.json).
 Set `enforce = true` after checking that the configured coordinator and worker scope match your session.
 With `--refresh`, a verified matching coordinator runs one bounded check before the hook evaluates reminders.
-The hook skips that remote refresh for observation mode, a Stop continuation, subagent events and mismatched sessions.
+If its saved identity hint is absent or belongs to an earlier session, one cheap leased-directory lookup may verify the exact configured native session and pane before that check.
+The lookup and check share the deadline; the lookup cannot claim a reminder or establish an ownership baseline.
+The hook skips that remote refresh for observation mode, a Stop continuation, subagent events and callers whose genuine identity cannot be verified.
 It verifies the fresh native session and pane binding before claiming a reminder.
 Without `--refresh`, the hook reads only a cached check at most two minutes old.
 A missing, stale, superseded or unreadable report allows the turn to stop and reports a diagnostic when appropriate.

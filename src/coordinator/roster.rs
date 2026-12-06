@@ -86,6 +86,95 @@ pub(super) struct RosterState {
     pub assignment_cursor: String,
 }
 
+#[implements("FR-054-AC-11")]
+pub(super) fn verify_current(
+    state: &RosterState,
+    entry: &super::Program,
+    revision: &str,
+    agents: &[relay_core::Registration],
+    plans: &BTreeMap<String, Option<relay_core::assignment::AssignmentList>>,
+    coverage: &crate::fleet::RetainedOrderCoverage,
+    transitions: &[relay_core::assignment::AssignTransition],
+) -> Result<RosterState, GuardError> {
+    let baseline = &state.baseline;
+    let mut unhashed = baseline.clone();
+    unhashed.proof_hash.clear();
+    if baseline.schema_version != 1
+        || baseline.proof_hash != super::digest(&unhashed)?
+        || baseline.scope_revision != revision
+        || !baseline
+            .coordinator
+            .eq_ignore_ascii_case(&entry.coordinator)
+        || !coverage.is_complete()
+        || coverage.since_ms > baseline.adopted_at_ms
+        || coverage.until_ms < baseline.adopted_at_ms
+    {
+        return Err(invalid(
+            "ownership baseline identity, retained window or proof has expired",
+        ));
+    }
+    let coordinator =
+        super::live::verified_registration(agents, &entry.coordinator, coverage.until_ms)
+            .ok_or_else(|| invalid("coordinator binding unavailable for baseline"))?;
+    if coordinator.session_id.as_ref().map(|sid| sid.as_str())
+        != Some(baseline.coordinator_session_id.as_str())
+    {
+        return Err(invalid(
+            "new coordinator SID requires explicit roster adoption",
+        ));
+    }
+    for lane in &baseline.roster.lanes {
+        let registration =
+            super::live::verified_registration(agents, &lane.lane, coverage.until_ms)
+                .ok_or_else(|| invalid("worker binding unavailable for baseline"))?;
+        if registration.session_id.as_ref().map(|sid| sid.as_str())
+            != Some(lane.worker_session_id.as_str())
+            || registration.name != lane.status_agent
+        {
+            return Err(invalid("worker identity changed since roster adoption"));
+        }
+    }
+    let mut verified = state.clone();
+    for event in transitions {
+        let Some(plan) = verified.verified_plans.get_mut(&event.lane.to_lowercase()) else {
+            continue;
+        };
+        if !event.writer.eq_ignore_ascii_case(&entry.coordinator)
+            || !matches!(event.op.as_str(), "set" | "append" | "remove" | "reorder")
+            || event.version != plan.version.saturating_add(1)
+            || event.at_ms < baseline.adopted_at_ms
+            || event.at_ms > coverage.until_ms
+        {
+            return Err(invalid(
+                "assignment transition gap, unknown writer, move or uncovered update",
+            ));
+        }
+        plan.version = event.version;
+        plan.written_at_ms = event.at_ms;
+        plan.tickets = event
+            .tickets
+            .iter()
+            .map(|ticket| ticket.to_uppercase())
+            .collect();
+    }
+    for (lane, expected) in &verified.verified_plans {
+        let actual = plans.get(lane).and_then(Option::as_ref).ok_or_else(|| {
+            invalid("an explicit per-lane plan is missing; empty must be verified")
+        })?;
+        let actual = super::adoption::saved(actual);
+        if actual.version != expected.version
+            || actual.tickets != expected.tickets
+            || actual.written_at_ms != expected.written_at_ms
+            || actual.written_at_ms > coverage.until_ms
+        {
+            return Err(invalid(
+                "current plan does not match the complete validated transition chain",
+            ));
+        }
+    }
+    Ok(verified)
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AdoptionReport {

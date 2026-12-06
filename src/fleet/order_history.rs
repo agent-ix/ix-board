@@ -52,9 +52,9 @@ pub enum RetainedOrderHistoricalGap {
 }
 
 /// Retained rows and their shared coverage contract.
-pub(super) struct OrderSnapshot {
-    pub(super) coverage: RetainedOrderCoverage,
-    pub(super) orders: Vec<relay_core::receipts::OrderState>,
+pub(crate) struct OrderSnapshot {
+    pub(crate) coverage: RetainedOrderCoverage,
+    pub(crate) orders: Vec<relay_core::receipts::OrderState>,
 }
 
 #[implements("FR-034-AC-32", "FR-039-AC-12")]
@@ -69,7 +69,7 @@ fn historical_gaps_before(since_ms: i64) -> Vec<RetainedOrderHistoricalGap> {
 }
 
 #[implements("FR-039-AC-12", "FR-034-AC-32")]
-pub(super) fn read_order_snapshot(bus: &mut impl AssignBus, now_ms: i64) -> OrderSnapshot {
+pub(crate) fn read_order_snapshot(bus: &mut impl AssignBus, now_ms: i64) -> OrderSnapshot {
     let retention_floor = now_ms
         .saturating_sub(relay_core::receipts::ORDER_RETENTION_MS)
         .max(0);

@@ -63,6 +63,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS guard_reports(coordinator TEXT NOT NULL,program TEXT NOT NULL,report TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_conditions(coordinator TEXT NOT NULL,program TEXT NOT NULL,id TEXT NOT NULL,finding TEXT NOT NULL,PRIMARY KEY(coordinator,program,id));
             CREATE TABLE IF NOT EXISTS guard_binding_hints(coordinator TEXT NOT NULL,program TEXT NOT NULL,binding TEXT NOT NULL,PRIMARY KEY(coordinator,program));
+            CREATE TABLE IF NOT EXISTS guard_rosters(coordinator TEXT NOT NULL,program TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);")
             .map_err(error)?;
         let version: u32 = connection
@@ -72,6 +73,66 @@ impl Store {
             return Err(error("unsupported coordinator store version"));
         }
         Ok(Self(connection, path.to_owned()))
+    }
+
+    #[implements("FR-054-AC-11")]
+    pub(super) fn roster(
+        &self,
+        coordinator: &str,
+        program: &str,
+    ) -> Result<Option<super::roster::RosterState>, GuardError> {
+        let encoded: Option<String> = self
+            .0
+            .query_row(
+                "SELECT evidence FROM guard_rosters WHERE coordinator=?1 AND program=?2",
+                params![coordinator, program],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(error)?;
+        encoded
+            .map(|encoded| serde_json::from_str(&encoded).map_err(error))
+            .transpose()
+    }
+
+    #[implements("FR-054-AC-11")]
+    pub(super) fn save_roster(
+        &mut self,
+        coordinator: &str,
+        program: &str,
+        state: &super::roster::RosterState,
+    ) -> Result<(), GuardError> {
+        let encoded = serde_json::to_string(state).map_err(error)?;
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        transaction.execute("INSERT INTO guard_rosters(coordinator,program,evidence) VALUES(?1,?2,?3) ON CONFLICT(coordinator,program) DO UPDATE SET evidence=excluded.evidence", params![coordinator,program,encoded]).map_err(error)?;
+        transaction
+            .execute(
+                "DELETE FROM guard_reports WHERE coordinator=?1 AND program=?2",
+                params![coordinator, program],
+            )
+            .map_err(error)?;
+        transaction.commit().map_err(error)?;
+        Ok(())
+    }
+
+    #[implements("FR-054-AC-11")]
+    pub(super) fn advance_roster(
+        &mut self,
+        coordinator: &str,
+        program: &str,
+        prior: &super::roster::RosterState,
+        next: &super::roster::RosterState,
+    ) -> Result<(), GuardError> {
+        let prior = serde_json::to_string(prior).map_err(error)?;
+        let next = serde_json::to_string(next).map_err(error)?;
+        let changed = self.0.execute("UPDATE guard_rosters SET evidence=?1 WHERE coordinator=?2 AND program=?3 AND evidence=?4", params![next,coordinator,program,prior]).map_err(error)?;
+        if changed != 1 {
+            return Err(error("ownership baseline changed during verification"));
+        }
+        Ok(())
     }
 
     pub(super) fn read(
@@ -253,7 +314,10 @@ impl Store {
             if !inventory_fresh {
                 lane.unavailable = Some("scoped ownership snapshot is not fresh".into());
             }
-            if lane.stale_order {
+            if lane.stale_order
+                && !(observation.inventory.ownership_baseline_epoch_ms.is_some()
+                    && lane.order_ownership == super::OrderOwnership::Clear)
+            {
                 let source = format!("relay.receipts:{}", lane.lane);
                 observation.faults.entry(source).or_insert_with(|| "expired receipt lacks an attributable current scoped order; investigate attribution without replaying work".into());
             }
@@ -613,7 +677,8 @@ impl Store {
                 break;
             }
             if finding.kind == ConditionKind::NeedsAssignment
-                && (ambiguous_order_ownership
+                && (report.inventory.ownership_baseline_epoch_ms.is_none()
+                    || ambiguous_order_ownership
                     || report
                         .lanes
                         .iter()
@@ -977,6 +1042,8 @@ mod generation_race_tests {
                     binding: None,
                     lanes: Vec::new(),
                     inventory: Inventory {
+                        historical_ownership_gaps: Vec::new(),
+                        ownership_baseline_epoch_ms: None,
                         observed_ms: 1_000,
                         ready: Vec::new(),
                         open_tickets: BTreeMap::new(),
@@ -1008,6 +1075,8 @@ mod generation_race_tests {
             lanes: Vec::new(),
             findings: Vec::new(),
             inventory: Inventory {
+                historical_ownership_gaps: Vec::new(),
+                ownership_baseline_epoch_ms: None,
                 observed_ms: 2_000,
                 ready: Vec::new(),
                 open_tickets: BTreeMap::new(),

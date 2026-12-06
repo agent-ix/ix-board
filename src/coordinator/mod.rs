@@ -3,6 +3,7 @@
 
 //! Scoped coordinator obligations and durable, bounded Claude Stop reminders (FR-054).
 
+mod adoption;
 pub mod cli;
 mod live;
 mod roster;
@@ -177,6 +178,12 @@ pub enum OrderOwnership {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inventory {
+    /// Immutable epoch of the currently revalidated explicit ownership roster.
+    #[serde(default)]
+    pub ownership_baseline_epoch_ms: Option<i64>,
+    /// Earlier ownership uncertainty retained for inspection after explicit current-roster adoption.
+    #[serde(default)]
+    pub historical_ownership_gaps: Vec<String>,
     /// Snapshot read start, rather than cache access time.
     pub observed_ms: i64,
     /// Ready tickets with no live ownership.

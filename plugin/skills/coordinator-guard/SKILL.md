@@ -8,6 +8,11 @@ description: Check a configured coordinator's worker obligations with ix-board a
 Run `/coordinator-guard <program>` on a coordinator with an explicit `[coordinator]` configuration.
 [Setup and Stop hook configuration](https://github.com/agent-ix/ix-board/blob/main/docs/coordinator-guard.md) define the shared state path, program scope and single periodic wakeup.
 
+If retained ownership history is incomplete, follow that setup page's current-roster adoption procedure: one status request for all scoped lanes, read its replies, prepare the complete evidence file, run `ix-board coordinator adopt --program <program> --roster FILE --timeout 30s --json`, then check.
+The genuine configured coordinator attests every lane's current session and all held/queued work while new staffing writes are paused; preserve foreign held work and distinguish a verified empty plan from missing data.
+Uncertain evidence remains `UNKNOWN`. Adoption verifies explicit shared SETs and versions; exact evidenced prior-order releases never mean ticket completion.
+Only explicit adoption establishes a baseline. Expired coverage or changed scope, identities or assignment history requires reconciliation; ordinary checks and hooks never renew it or reset reminder budgets.
+
 1. Run `ix-board coordinator check --program <program> --json`. Preserve the result, `complete`, inventory, findings and command status. Exit 0 is a settled result; exit 1 is actionable or unknown. Missing sources never mean zero work.
 2. Act on an eligible finding within the configured scope. Honor `suppressed`, `reminders`, `next_prompt_ms` and `escalated`; do not recreate a reminder, message or private timer outside the shared budget. The Stop hook owns atomic reminder claims.
 3. For assigned idle work or expired orders, verify the lane's named ticket and its current evidence before taking the next bounded coordination action. A send, delivery or acknowledgement is not recovery. Verify fresh work on the expected ticket or a valid disposition in the next check.
@@ -17,6 +22,7 @@ Run `/coordinator-guard <program>` on a coordinator with an explicit `[coordinat
 6. Scheduled invocations run this check only. On initial setup, inspect the supported scheduler and the actual prompt behavior for this program. Reuse its existing minder or coordinator wakeup regardless of skill name, preserving the configured cadence, including a standing 30-minute schedule. Create only a missing wakeup at that cadence; do not add a five-minute job beside an existing 30-minute wakeup. Preserve separate check-in and audit schedules and existing relay hooks. Use existing shared monitoring for a missing checker heartbeat or dead session.
 
 For fresh end-of-turn evidence, use the shared Stop adapter `ix-board coordinator hook --program <program> --refresh --timeout 30s` with a Claude hook timeout above that deadline. It honors observation mode, native session/pane identity, continuation suppression and the existing reminder budget. This refresh adds no scheduler job. Cached-only hook mode requires a check at most two minutes old.
+An absent or old session hint permits one bounded genuine-directory identity lookup before refresh; only a fresh matching post-refresh binding can claim a reminder, and this bootstrap never adopts ownership.
 An existing scheduled coordinator wake whose native Stop runs this program's configured `--refresh` already checks it even when the prompt omits the check; preserve that prompt and schedule without creating or editing another job.
 
 Guard outcomes and scope or ownership conflicts override unconditional staffing or queue-fill targets; `WAITING`, `UNKNOWN` and `NO_READY_WORK` do not justify an idle push or repeated task creation. An old parent turn-close needs trustworthy current worker/build coverage and the latest owned activity/completion before it can establish idle age; recent completion or unknown history prevents inheriting that old age.
