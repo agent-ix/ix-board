@@ -335,7 +335,7 @@ fn claim_for_caller(
 ) -> Result<HookOutput, GuardError> {
     let mut store = Store::open(&config.state_path)?;
     if let Some(timeout) = refresh_timeout {
-        let Some(hint) = store.binding_hint(&entry.coordinator, &name)? else {
+        let Some(hint) = store.binding_hint(&entry.coordinator, name)? else {
             return Ok(HookOutput::default());
         };
         if hint.session_id != caller.session_id || hint.pane != caller.pane {
@@ -364,7 +364,7 @@ fn claim_for_caller(
             store = Store::open(&config.state_path)?;
         }
     }
-    let Some(report) = store.read(&entry.coordinator, &name)? else {
+    let Some(report) = store.read(&entry.coordinator, name)? else {
         return Ok(HookOutput::default());
     };
     let Some(binding) = report.binding else {
