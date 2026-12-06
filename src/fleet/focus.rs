@@ -113,6 +113,7 @@ impl Focus {
 /// The first identifier of one of `keys` in `text`, upper-cased (`ix-board-swm-211` with key
 /// `SWM` gives `SWM-211`). The key must start a word and the number must end it.
 #[must_use]
+#[implements("FR-037-AC-1")]
 pub fn ticket_in(text: &str, keys: &[String]) -> Option<String> {
     let lower = text.to_ascii_lowercase();
     let bytes = lower.as_bytes();
@@ -154,6 +155,7 @@ pub fn ticket_in(text: &str, keys: &[String]) -> Option<String> {
 
 /// The ticket of one event. An event whose working directory is not a git worktree (no branch)
 /// names no ticket: FR-037 reads the directory name only for a worktree.
+#[implements("FR-037-AC-1")]
 fn event_ticket(event: &FocusEvent, keys: &[String]) -> Option<String> {
     if event.branch.is_empty() {
         return None;
@@ -170,6 +172,7 @@ fn event_ticket(event: &FocusEvent, keys: &[String]) -> Option<String> {
 /// `not_before_ms` when given (confirmation of an order considers only the events after the
 /// order was sent, so a lane that left another ticket is not held ambiguous by the window).
 #[must_use]
+#[implements("FR-037-AC-1", "FR-037-AC-2")]
 pub fn derive(
     events: &[FocusEvent],
     at_ms: i64,
