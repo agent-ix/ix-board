@@ -237,12 +237,17 @@ fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim
     let mut report = mature(&mut store, PROGRAM, None);
     report.lanes[0].stale_order = false;
     report.lanes[0].order_ownership = super::OrderOwnership::Unknown;
+    let mut legacy = serde_json::to_value(&report).expect("typed report fixture");
+    legacy["lanes"][0]
+        .as_object_mut()
+        .expect("lane object")
+        .remove("order_ownership");
     Connection::open(&path)
         .expect("cache")
         .execute(
             "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
             rusqlite::params![
-                serde_json::to_string(&report).expect("legacy report"),
+                serde_json::to_string(&legacy).expect("legacy report without ownership proof"),
                 COORDINATOR,
                 PROGRAM
             ],

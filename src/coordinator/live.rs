@@ -1096,8 +1096,15 @@ mod tests {
         );
         assert!(faults.is_empty());
         assert_eq!(mapped[0].focus.as_deref(), Some("SWM-101"));
+        let mut observation = guard_observation(at, mapped);
+        apply_order_ownership(
+            Ok(&crate::fleet::ReceiptRead::default()),
+            &mut observation.lanes,
+            &mut observation.inventory,
+            &mut observation.faults,
+        );
         let recovered = store
-            .observe("qsl", &entry, guard_observation(at, mapped))
+            .observe("qsl", &entry, observation)
             .expect("source-backed uptake observation");
         assert_eq!(recovered.result, super::super::ResultKind::Waiting);
         assert!(
