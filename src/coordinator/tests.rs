@@ -1079,12 +1079,10 @@ fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
             Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
         let mut expired = lane(ClassKind::Idle, Some("SWM-1"));
         expired.stale_order = true;
+        let mut unresolved = observation(START, vec![expired], &[]);
+        unresolved.inventory.ownership_baseline_epoch_ms = None;
         let first = store
-            .observe(
-                PROGRAM,
-                &entry(true),
-                observation(START, vec![expired], &[]),
-            )
+            .observe(PROGRAM, &entry(true), unresolved)
             .expect("expired order observation");
         assert!(
             first
