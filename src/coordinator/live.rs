@@ -190,7 +190,7 @@ pub(super) fn collect(
         }
         None => BTreeMap::new(),
     };
-    let lanes = lane_observations(
+    let mut lanes = lane_observations(
         &report,
         &lane_names,
         assignments.as_ref(),
@@ -198,7 +198,7 @@ pub(super) fn collect(
         &mut faults,
         config.activity.recent_build_secs,
     );
-    let inventory = match inventory_result {
+    let mut inventory = match inventory_result {
         Ok(inventory) => inventory,
         Err(error) => Inventory {
             observed_ms: local_now,
@@ -210,6 +210,7 @@ pub(super) fn collect(
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
+    apply_order_ownership(receipts.0.as_ref(), &mut lanes, &mut inventory, &mut faults);
     for reason in &inventory.unavailable {
         faults.insert("scope_inventory".into(), reason.clone());
     }
@@ -222,6 +223,63 @@ pub(super) fn collect(
         inventory,
         faults,
     })
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-4")]
+fn apply_order_ownership(
+    receipts: Result<&crate::fleet::ReceiptRead, &crate::fleet::SourceError>,
+    lanes: &mut [LaneObservation],
+    inventory: &mut Inventory,
+    faults: &mut BTreeMap<String, String>,
+) {
+    let mut unknown = false;
+    let mut reserved = BTreeSet::new();
+    match receipts {
+        Ok(read) => {
+            unknown = read.truncated
+                || read.skipped > 0
+                || read.index_not_started
+                || !read.unread_coverage_limits.is_empty()
+                || !read.unresolved.is_empty();
+            for order in &read.unread_orders {
+                if let Some(ticket) = order
+                    .expect_ticket
+                    .as_ref()
+                    .filter(|ticket| !ticket.is_empty())
+                {
+                    reserved.insert(ticket.to_uppercase());
+                }
+                if let Some(lane) = lanes
+                    .iter_mut()
+                    .find(|lane| lane.lane.eq_ignore_ascii_case(&order.recipient))
+                {
+                    lane.unavailable = Some(
+                        "pending relay order ownership must be reconciled before staffing".into(),
+                    );
+                    faults.entry(format!("relay.receipts:{}", lane.lane)).or_insert_with(||
+                        "pending relay order ownership must be reconciled without replaying work".into());
+                    if order
+                        .expect_ticket
+                        .as_ref()
+                        .is_none_or(|ticket| ticket.is_empty())
+                    {
+                        unknown = true;
+                    }
+                }
+            }
+        }
+        Err(_) => unknown = true,
+    }
+    inventory
+        .ready
+        .retain(|ticket| !reserved.contains(&ticket.to_uppercase()));
+    if unknown {
+        inventory.ready.clear();
+        inventory.complete = false;
+        inventory
+            .unavailable
+            .push("relay pending-order ticket ownership or coverage is unavailable".into());
+    }
 }
 
 #[implements("FR-054-AC-2", "FR-054-AC-10")]
@@ -1063,6 +1121,61 @@ mod rollout_tests {
     use crate::fleet::contract::Fact;
     use crate::reconcile::ReconcileEvidence;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-054-AC-2", "FR-054-AC-4")]
+    fn typed_pending_order_reserves_candidate_and_ticketless_scoped_order_is_unknown() {
+        let mut inventory = Inventory {
+            observed_ms: 1_000_000,
+            ready: vec!["QSL-4034".into(), "QSL-4035".into()],
+            open_tickets: BTreeMap::new(),
+            member_tickets: BTreeSet::new(),
+            terminal_tickets: BTreeMap::new(),
+            complete: true,
+            unavailable: Vec::new(),
+        };
+        let mut lanes = vec![LaneObservation {
+            lane: "draco:qsl:qsl-gate".into(),
+            class: ClassKind::Idle,
+            focus: None,
+            assignments: Some(Vec::new()),
+            unavailable: None,
+            stale_order: false,
+            idle_epoch: Some("native-closed-turn".into()),
+            idle_proven_since_ms: Some(0),
+        }];
+        let mut read = crate::fleet::ReceiptRead::default();
+        read.unread_orders.push(relay_core::receipts::OrderState {
+            receipt_state: Some("delivered".into()),
+            order_id: "native-order".into(),
+            sender: "draco:qsl:arch".into(),
+            recipient: "draco:qsl:qsl-gate".into(),
+            receipt_target: "native-target".into(),
+            expect_ticket: Some("qsl-4034".into()),
+            ack_ms: 60_000,
+            deadline_at: 900_000,
+            enqueued_at_ms: 800_000,
+            delivered_at_ms: Some(800_100),
+            acted_at_ms: None,
+            state: "delivered".into(),
+            expired: true,
+        });
+        let mut faults = BTreeMap::new();
+        apply_order_ownership(Ok(&read), &mut lanes, &mut inventory, &mut faults);
+        assert_eq!(inventory.ready, ["QSL-4035"]);
+        assert!(lanes[0].unavailable.is_some());
+        assert_eq!(lanes[0].assignments, Some(Vec::new()));
+        assert!(faults.contains_key("relay.receipts:draco:qsl:qsl-gate"));
+        read.unread_orders[0].expect_ticket = None;
+        apply_order_ownership(Ok(&read), &mut lanes, &mut inventory, &mut faults);
+        assert!(inventory.ready.is_empty());
+        assert!(!inventory.complete);
+        assert_eq!(
+            faults.len(),
+            1,
+            "one receipt cause must retain one source condition"
+        );
+    }
 
     fn known<T>(value: T) -> FactRead<T> {
         FactRead {

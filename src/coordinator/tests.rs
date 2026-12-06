@@ -229,6 +229,44 @@ fn cooldown_survives_reopen_and_program_switch_without_hiding_obligations() {
 
 #[test]
 #[trace("FR-054-AC-4")]
+fn native_qsl_gate_empty_queue_with_unresolved_receipt_cannot_authorize_staffing() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        let mut gate = lane(ClassKind::Idle, None);
+        gate.lane = "draco:qsl:qsl-gate".into();
+        gate.stale_order = true;
+        let report = store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(at, vec![gate], &["QSL-4034"]),
+            )
+            .expect("native gate receipt ambiguity");
+        assert!(!report.inventory.complete);
+        assert!(report.inventory.ready.is_empty());
+        assert_ne!(report.result, ResultKind::NoReadyWork);
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|finding| finding.kind != ConditionKind::NeedsAssignment || !finding.eligible)
+        );
+        assert_eq!(report.lanes[0].assignments, Some(Vec::new()));
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.kind == ConditionKind::SourceFault)
+        );
+    }
+    let prompt =
+        claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("bounded source investigation");
+    assert!(!prompt.contains("Assign the next"));
+}
+
+#[test]
+#[trace("FR-054-AC-4")]
 fn a_finite_shared_ready_pool_caps_staffing_claims_without_spending_omitted_budgets() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("scratch store");

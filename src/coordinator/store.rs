@@ -216,6 +216,17 @@ impl Store {
                 "scoped inventory expired or is future dated at observation completion".into(),
             );
         }
+        if observation
+            .lanes
+            .iter()
+            .any(|lane| lane.stale_order && lane.assignments.as_ref().is_some_and(Vec::is_empty))
+        {
+            observation.inventory.ready.clear();
+            observation.inventory.complete = false;
+            observation.inventory.unavailable.push(
+                "unattributed relay orders may own scoped ready candidates despite empty fleet queues".into(),
+            );
+        }
         for lane in &mut observation.lanes {
             if !inventory_fresh {
                 lane.unavailable = Some("scoped ownership snapshot is not fresh".into());
@@ -223,6 +234,10 @@ impl Store {
             if lane.stale_order {
                 let source = format!("relay.receipts:{}", lane.lane);
                 observation.faults.entry(source).or_insert_with(|| "expired receipt lacks an attributable current scoped order; investigate attribution without replaying work".into());
+                if lane.assignments.as_ref().is_some_and(Vec::is_empty) {
+                    lane.unavailable =
+                        Some("empty fleet queue does not resolve relay order ownership".into());
+                }
             }
             if lane.assignments.is_none() {
                 let reason = "lane assignment ownership is unavailable".to_owned();
@@ -571,12 +586,17 @@ impl Store {
         }
         let mut lines = Vec::new();
         let mut staffing_claims = 0;
+        let ambiguous_empty_queue = report
+            .lanes
+            .iter()
+            .any(|lane| lane.stale_order && lane.assignments.as_ref().is_some_and(Vec::is_empty));
         for finding in &mut report.findings {
             if lines.len() >= 5 {
                 break;
             }
             if finding.kind == ConditionKind::NeedsAssignment
-                && (staffing_claims >= report.inventory.ready.len()
+                && (ambiguous_empty_queue
+                    || staffing_claims >= report.inventory.ready.len()
                     || report.inventory.observed_ms > now
                     || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)
             {
