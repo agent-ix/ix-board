@@ -5,6 +5,7 @@
 
 pub mod cli;
 mod live;
+mod roster;
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
