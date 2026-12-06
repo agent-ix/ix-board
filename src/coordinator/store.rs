@@ -832,7 +832,7 @@ impl Store {
         save(&transaction, &report)?;
         transaction.commit().map_err(error)?;
         let mut prompt = format!(
-            "Coordinator obligations for {program}:\n{}\nTake one bounded action for these findings within the configured scope. The ready pool is shared and finite: assign each ticket at most once through the existing workflow, then refresh the check after a committed assignment. Excess lanes may remain idle when the pool is exhausted. Verify uptake with the next scheduled coordinator check. Do not create another loop or repeat this reminder.",
+            "Coordinator obligations for {program}:\n{}\nTake one bounded action for these findings within the configured scope. The ready pool is shared and finite: assign each ticket at most once through the existing workflow, then refresh the check after a committed assignment. Excess lanes may remain idle when the pool is exhausted. Verify uptake with the next scheduled coordinator check.",
             lines.join("\n")
         );
         truncate(&mut prompt, 12_000);
