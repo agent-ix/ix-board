@@ -42,7 +42,7 @@ impl HerdrState {
 #[derive(Clone, Debug, Deserialize)]
 pub struct HerdrAgent {
     /// Harness kind reported by herdr, for example `claude` or `codex`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "nullable_harness")]
     pub agent: String,
     #[serde(default)]
     agent_session: Option<AgentSession>,
@@ -78,6 +78,11 @@ pub struct HerdrTab {
 #[derive(Clone, Debug, Deserialize)]
 struct AgentSession {
     value: String,
+}
+
+#[implements("FR-034-AC-17", "FR-053-AC-5")]
+fn nullable_harness<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Ok(Option::<String>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 impl HerdrAgent {

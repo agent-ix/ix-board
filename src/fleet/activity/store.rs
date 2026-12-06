@@ -183,6 +183,21 @@ mod lock_tests {
 
     #[test]
     #[trace("FR-034-AC-24", "FR-053-AC-3")]
+    fn remote_control_setup_does_not_supply_idle_or_worker_evidence() {
+        let pane = parse(
+            include_str!("../../../tests/fixtures/contracts/herdr_pane/claude-2.1.187/remote-control-setup.txt"),
+            crate::agents::HarnessKind::Claude,
+        ).unwrap();
+        assert_eq!(pane.dialog.as_deref(), Some("Choose [1/2] (default: 1):"));
+        assert!(!pane.prompt);
+        assert!(!pane.execution_output);
+        assert!(!pane.background_work);
+        assert!(!pane.waiting);
+        assert_eq!(pane.working_secs, None);
+    }
+
+    #[test]
+    #[trace("FR-034-AC-24", "FR-053-AC-3")]
     fn contract_dialog_is_preserved_as_pane_evidence() {
         let dir = tempfile::tempdir().unwrap();
         let mut db = Store::open(&dir.path().join("activity.sqlite3")).unwrap();

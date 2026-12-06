@@ -206,6 +206,172 @@ fn claude_spinner_footer_and_background_rows_are_reported() {
 }
 
 #[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-034-AC-24")]
+fn new_activity_hints_keep_the_model_line_out_of_the_prompt_draft() {
+    for text in [
+        fixture!("contracts/herdr_pane/codex-0.171.0/new-activity-footer.txt"),
+        fixture!("contracts/herdr_pane/codex-0.174.0/new-activity-footer.txt"),
+        fixture!("contracts/herdr_pane/codex-0.171.0/scrolled-footer.txt"),
+    ] {
+        let facts = pane(text, HarnessKind::Codex);
+        assert_eq!(facts.codex_status, None);
+        assert_eq!(facts.dialog, None);
+        assert!(
+            facts
+                .region
+                .iter()
+                .any(|line| line.kind == LineKind::ModelLine)
+        );
+        assert!(
+            facts
+                .region
+                .iter()
+                .any(|line| line.kind == LineKind::ComposerHint)
+        );
+        assert!(
+            !facts
+                .region
+                .iter()
+                .any(|line| line.kind == LineKind::PromptInput)
+        );
+    }
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-034-AC-24")]
+fn model_footer_remains_chrome_when_a_typed_draft_hides_the_shortcut_hint() {
+    let text = fixture!("contracts/herdr_pane/codex-0.171.0/model-without-hint.txt");
+    let facts = pane(text, HarnessKind::Codex);
+    assert_eq!(facts.codex_status, None);
+    assert!(
+        facts
+            .region
+            .iter()
+            .any(|line| line.kind == LineKind::ModelLine)
+    );
+    assert!(
+        !facts
+            .region
+            .iter()
+            .any(|line| line.kind == LineKind::ComposerHint)
+    );
+    let bad = text.replace(
+        "  GPT-6-Sol medium · ~/dev · Complete finished FSL projects",
+        "  unknown new footer",
+    );
+    assert_eq!(
+        pane::facts(&bad, HarnessKind::Codex).unwrap_err().rule,
+        Rule::PaneGrammarViolation
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-053-AC-7")]
+fn clipped_terminal_display_hints_preserve_only_fully_read_status_facts() {
+    let text = fixture!("contracts/herdr_pane/codex-0.174.0/clipped-terminal-hint.txt");
+    let status = pane(text, HarnessKind::Codex).codex_status.unwrap();
+    assert_eq!(status.kind, CodexStatusKind::WaitingTerminal);
+    assert_eq!(status.elapsed_secs, 3653);
+    assert_eq!(status.background_terminals, Some(2));
+    for (from, to) in [
+        ("/stop to …", "/stop to eject…"),
+        ("1h 00m 53s", "1h 00m …"),
+        ("2 background terminals", "many background terminals"),
+    ] {
+        assert_eq!(
+            pane::facts(&text.replace(from, to), HarnessKind::Codex)
+                .unwrap_err()
+                .rule,
+            Rule::PaneGrammarViolation,
+            "{to}"
+        );
+    }
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-053-AC-7")]
+fn resized_claude_sidebar_is_not_spinner_content() {
+    let text = fixture!("contracts/herdr_pane/claude-2.1.337/done-with-sidebar.txt");
+    let facts = pane(text, HarnessKind::Claude);
+    let spinner = facts.claude_spinner.unwrap();
+    assert_eq!(spinner.text, "Churned for 7s · done 7:00 PM");
+    assert!(!spinner.active);
+    assert_eq!(spinner.still_running, None);
+    assert_eq!(facts.background_rows, 0);
+    let bad = text.replace("for 7s", "for many seconds");
+    assert_eq!(
+        pane::facts(&bad, HarnessKind::Claude).unwrap_err().rule,
+        Rule::PaneGrammarViolation
+    );
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3")]
+fn claude_active_spinners_preserve_hyphenated_and_configured_labels() {
+    for label in ["Razzle-dazzling", "Checking step 2", "Custom-label!"] {
+        let text = CLAUDE_PANES[1]
+            .1
+            .replace("✻ Brewed for 7s · done 7:24 AM", &format!("✻ {label}…"));
+        let spinner = pane(&text, HarnessKind::Claude).claude_spinner.unwrap();
+        assert!(spinner.active, "{label}");
+        assert_eq!(spinner.text, format!("{label}…"));
+    }
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-053-AC-7")]
+fn collapsed_rows_are_chrome_without_inventing_background_workers() {
+    // Reconstruct the historical SWM-674 marker below a captured Claude footer.
+    let text = format!("{}\n  ↓ 2 more", CLAUDE_PANES[1].1.trim_end());
+    let facts = pane(&text, HarnessKind::Claude);
+    assert_eq!(facts.background_rows, 0);
+    assert!(
+        facts
+            .region
+            .iter()
+            .any(|line| line.text == "  ↓ 2 more" && line.kind == LineKind::Notice)
+    );
+    for marker in ["↓ many more", "↓ 0 more", "↓ +2 more", "↓ 2 more injected"] {
+        let bad = text.replace("↓ 2 more", marker);
+        assert_eq!(
+            pane::facts(&bad, HarnessKind::Claude).unwrap_err().rule,
+            Rule::PaneGrammarViolation
+        );
+    }
+}
+
+#[test]
+#[trace("FR-053-AC-2", "FR-053-AC-3", "FR-053-AC-7", "FR-034-AC-24")]
+fn remote_control_setup_is_a_dialog_without_an_agent_prompt_or_work_facts() {
+    let text = fixture!("contracts/herdr_pane/claude-2.1.187/remote-control-setup.txt");
+    let facts = pane(text, HarnessKind::Claude);
+    assert_eq!(facts.dialog.as_deref(), Some("Choose [1/2] (default: 1):"));
+    assert_eq!(facts.claude_spinner, None);
+    assert_eq!(facts.background_tasks, None);
+    assert_eq!(facts.background_rows, 0);
+    assert!(
+        !facts
+            .region
+            .iter()
+            .any(|line| line.kind == LineKind::Prompt)
+    );
+    let bad = text.replace(
+        "  [2] worktree — each session gets an isolated git worktree",
+        "  [2] arbitrary command",
+    );
+    assert_eq!(
+        pane::facts(&bad, HarnessKind::Claude).unwrap_err().rule,
+        Rule::PaneGrammarViolation
+    );
+    assert_eq!(
+        pane::facts("Choose [1/2] (default: 1):", HarnessKind::Claude)
+            .unwrap_err()
+            .rule,
+        Rule::PaneAnchorMissing
+    );
+}
+
+#[test]
 #[trace("FR-053-AC-3")]
 fn only_the_whole_herdr_error_object_is_an_error_and_json_looking_text_is_text() {
     let refused = fixture!("contracts/herdr_pane/herdr-0.9.1/agent-not-idle.json");
@@ -311,6 +477,39 @@ fn herdr_lists_parse_and_mutations_are_named() {
     .unwrap_err();
     assert_eq!(missing.rule, Rule::HerdrListDecode);
     assert!(missing.sample.contains("pane_id"));
+}
+
+#[test]
+#[trace("FR-053-AC-5", "FR-034-AC-17")]
+fn complete_pane_inventory_accepts_shells_but_agent_inventory_requires_a_harness() {
+    let text = fixture!("contracts/herdr_list/0.9.1/pane-list-shell.json");
+    let panes = herdr::panes(text).unwrap();
+    assert_eq!(panes.len(), 1);
+    assert_eq!(panes[0].pane_id, "w1T:p7");
+    assert!(panes[0].agent.is_empty());
+    let agent_list = text.replace("\"panes\"", "\"agents\"");
+    assert_eq!(
+        herdr::agents(&agent_list).unwrap_err().rule,
+        Rule::HerdrListDecode
+    );
+    let null = text.replace("\"agent_status\"", "\"agent\":null,\"agent_status\"");
+    assert!(herdr::panes(&null).unwrap()[0].agent.is_empty());
+    assert_eq!(
+        herdr::agents(&null.replace("\"panes\"", "\"agents\""))
+            .unwrap_err()
+            .rule,
+        Rule::HerdrListDecode
+    );
+    let missing = text.replace("\"pane_id\":\"w1T:p7\",", "");
+    assert_eq!(
+        herdr::panes(&missing).unwrap_err().rule,
+        Rule::HerdrListDecode
+    );
+    let invalid = text.replace("\"agent_status\"", "\"agent\":42,\"agent_status\"");
+    assert_eq!(
+        herdr::panes(&invalid).unwrap_err().rule,
+        Rule::HerdrListDecode
+    );
 }
 
 #[test]
