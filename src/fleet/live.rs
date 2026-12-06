@@ -6,6 +6,7 @@
 
 use super::SourceError;
 use super::ledger::{Ledger, resolve_path};
+use super::order_history::{OrderSnapshot, read_order_snapshot};
 use super::report::{
     ExpiredOrder, HostSeries, OrderReceipts, ProbeReading, ReceiptRead, RegInfo, RelayConfig,
     RelaySnapshot, SeriesSource, UnresolvedOrder, parse_event,
@@ -186,7 +187,7 @@ pub fn read_relay_on(
             );
             ReadReceipts(Ok(ReceiptRead::default()))
         }
-        Ok(s) => ReadReceipts(read_receipts(relay, &s.registrations)),
+        Ok(s) => ReadReceipts(read_receipts(relay, &s.registrations, s.now_ms)),
         Err(error) => ReadReceipts(Err(error.clone())),
     };
     if let Ok(snapshot) = &mut snapshot {
@@ -1043,35 +1044,50 @@ pub fn collect_receipts(
 }
 
 #[implements("FR-034-AC-22", "FR-034-AC-23", "FR-034-AC-32")]
-fn read_receipts(relay: &mut Relay, registrations: &[RegInfo]) -> Result<ReceiptRead, SourceError> {
+fn read_receipts(
+    relay: &mut Relay,
+    registrations: &[RegInfo],
+    now_ms: i64,
+) -> Result<ReceiptRead, SourceError> {
     let listed = relay
         .expired_orders()
         .map_err(|e| SourceError(format!("relay expired orders: {e}")))?;
     let addrs: Vec<String> = registrations.iter().map(|reg| reg.addr.clone()).collect();
     let mut read = receipt_read_from(&listed, &addrs);
-    let mut cursor = None;
-    for _ in 0..RECEIPT_MAX_PAGES {
-        let request =
-            relay_core::receipts::OrderListRequest::new(0, 9_999_999_999_998, 500, cursor)
-                .map_err(SourceError)?;
-        let page = relay
-            .orders(&request)
-            .map_err(|e| SourceError(format!("relay unread orders: {e}")))?;
-        append_unread_orders(&mut read, &page);
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => return Ok(read),
-        }
-    }
-    read.truncated = true;
+    let snapshot = read_order_snapshot(relay, now_ms);
+    append_order_snapshot(&mut read, &snapshot, &listed);
     Ok(read)
 }
 
 #[implements("FR-034-AC-32", "FR-054-AC-2", "FR-054-AC-4")]
-fn append_unread_orders(read: &mut ReceiptRead, page: &relay_core::receipts::OrderPage) {
-    read.retained_orders.extend(page.orders.iter().cloned());
-    if !page.complete {
-        let reason = page.incomplete_reason.as_deref().unwrap_or("incomplete");
+fn append_order_snapshot(
+    read: &mut ReceiptRead,
+    snapshot: &OrderSnapshot,
+    expired: &ExpiredOrders,
+) {
+    if snapshot.available {
+        for order in &expired.orders {
+            if !snapshot
+                .orders
+                .iter()
+                .any(|retained| retained.order_id == order.original_id)
+            {
+                read.unread_coverage_limits.push(format!(
+                    "outstanding order {} for {} is absent from retained window {}..={}",
+                    order.original_id,
+                    order.recipient,
+                    snapshot.window_since,
+                    snapshot.window_until
+                ));
+            }
+        }
+    }
+    read.retained_orders.extend(snapshot.orders.iter().cloned());
+    if !snapshot.available {
+        let reason = snapshot
+            .unavailable_reason
+            .as_deref()
+            .unwrap_or("incomplete");
         let repair = match reason {
             "index_not_started" => {
                 "; no all-orders index exists: restore or initialize the relay order index; confirming a boundary alone does not create it"
@@ -1088,9 +1104,10 @@ fn append_unread_orders(read: &mut ReceiptRead, page: &relay_core::receipts::Ord
     }
     read.skipped = read
         .skipped
-        .saturating_add(u64::try_from(page.skipped).unwrap_or(u64::MAX));
+        .saturating_add(u64::try_from(snapshot.skipped).unwrap_or(u64::MAX));
     read.unread_orders.extend(
-        page.orders
+        snapshot
+            .orders
             .iter()
             .filter(|order| {
                 order.acted_at_ms.is_none()
@@ -1175,7 +1192,75 @@ pub fn caller_lane(relay: &mut Relay, machine: &relay_core::MachineName) -> Opti
 mod unread_order_tests {
     use super::*;
     use ix_trace_rs::trace;
-    use relay_core::receipts::{OrderPage, OrderState, OrderWindow};
+    use relay_core::receipts::OrderState;
+
+    #[test]
+    #[trace("FR-034-AC-32", "FR-054-AC-2", "FR-054-AC-4")]
+    fn newer_retained_row_cannot_hide_an_older_outstanding_order_for_the_same_lane() {
+        let expired = ExpiredOrders {
+            orders: vec![relay_core::receipts::ExpiredOrderState {
+                original_id: "older".into(),
+                recipient: "host-a:team:lane".into(),
+                expect_ticket: Some("SWM-1".into()),
+                enqueued_at_ms: 10,
+                deadline_ms: 20,
+                expired_at_ms: 20,
+                delivered_before_expiry: true,
+                last_state: "delivered".into(),
+                escalation: relay_core::receipts::OrderEscalationState::Pending,
+            }],
+            indexed_since_ms: Some(0),
+            ..ExpiredOrders::default()
+        };
+        let mut snapshot = OrderSnapshot {
+            available: true,
+            unavailable_reason: None,
+            oldest_available_at: Some(100),
+            window_since: 100,
+            window_until: 200,
+            skipped: 0,
+            orders: vec![OrderState {
+                order_id: "newer".into(),
+                sender: "host-a:team:sender".into(),
+                recipient: "host-a:team:lane".into(),
+                receipt_target: "fixture-queue".into(),
+                expect_ticket: Some("SWM-2".into()),
+                ack_ms: 10,
+                deadline_at: 120,
+                enqueued_at_ms: 110,
+                delivered_at_ms: Some(111),
+                acted_at_ms: Some(112),
+                state: "acted".into(),
+                receipt_state: Some("acted".into()),
+                expired: false,
+            }],
+        };
+        let mut read = receipt_read_from(&expired, &["host-a:team:lane".into()]);
+        append_order_snapshot(&mut read, &snapshot, &expired);
+        assert_eq!(read.retained_orders.len(), 1);
+        assert_eq!(
+            read.orders.len(),
+            1,
+            "outstanding expired evidence survives"
+        );
+        assert_eq!(
+            read.unread_coverage_limits,
+            [
+                "outstanding order older for host-a:team:lane is absent from retained window 100..=200"
+            ]
+        );
+
+        // A source that includes the exact outstanding identity needs no residual gap.
+        snapshot.window_since = 0;
+        snapshot.oldest_available_at = Some(0);
+        snapshot.orders[0].order_id = "older".into();
+        snapshot.orders[0].enqueued_at_ms = 10;
+        snapshot.orders[0].deadline_at = 20;
+        snapshot.orders[0].expect_ticket = Some("SWM-1".into());
+        let mut matched = receipt_read_from(&expired, &["host-a:team:lane".into()]);
+        append_order_snapshot(&mut matched, &snapshot, &expired);
+        assert!(matched.unread_coverage_limits.is_empty());
+    }
 
     #[test]
     #[trace("FR-034-AC-32", "FR-054-AC-2", "FR-054-AC-4")]
@@ -1200,30 +1285,23 @@ mod unread_order_tests {
             "unindexed_open_orders",
             "unreadable_order_records",
         ] {
-            let page = OrderPage {
+            let snapshot = OrderSnapshot {
                 orders: vec![
                     order("dead", Some("dead_lettered")),
                     order("removed", Some("removed")),
                     order("queued", Some("queued")),
                 ],
-                truncated: false,
-                next_cursor: None,
-                window: OrderWindow {
-                    since: 0,
-                    until: 100_000,
-                    filter: "enqueued_at",
-                    order: "newest_first",
-                },
-                limit: 500,
+                window_since: 0,
+                window_until: 100_000,
                 oldest_available_at: Some(10_000),
-                complete: false,
-                incomplete_reason: Some(reason.into()),
+                available: false,
+                unavailable_reason: Some(reason.into()),
                 skipped: 2,
             };
             let mut read = ReceiptRead::default();
-            append_unread_orders(&mut read, &page);
+            append_order_snapshot(&mut read, &snapshot, &ExpiredOrders::default());
             assert_eq!(
-                read.retained_orders, page.orders,
+                read.retained_orders, snapshot.orders,
                 "ownership retains acted orders too"
             );
             assert_eq!(
@@ -1244,12 +1322,12 @@ mod unread_order_tests {
                     format!("unread order coverage: {reason}")
                 }]
             );
-            let empty = OrderPage {
+            let empty = OrderSnapshot {
                 orders: vec![],
-                ..page
+                ..snapshot
             };
             let mut read = ReceiptRead::default();
-            append_unread_orders(&mut read, &empty);
+            append_order_snapshot(&mut read, &empty, &ExpiredOrders::default());
             assert!(read.unread_orders.is_empty());
             assert_eq!(read.unread_coverage_limits.len(), 1);
         }
