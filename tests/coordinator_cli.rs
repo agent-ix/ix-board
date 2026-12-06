@@ -58,6 +58,32 @@ fn explicit_adoption_rejects_invalid_roster_before_any_assignment_or_guard_state
         !state.exists(),
         "invalid input must not create guard state or reach plan writes"
     );
+    let draft = command(&config)
+        .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
+        .args([
+            "coordinator",
+            "adopt",
+            "--program",
+            "demo",
+            "--draft",
+            "--status-request",
+            "draft-request",
+            "--timeout",
+            "2s",
+            "--json",
+        ])
+        .assert()
+        .code(1)
+        .get_output()
+        .clone();
+    let failed_draft: serde_json::Value = serde_json::from_slice(&draft.stdout)
+        .expect("read-only draft failure is typed JSON, not an unsupported flag");
+    assert_eq!(failed_draft["adopted"], false);
+    assert_eq!(failed_draft["written_lanes"], serde_json::json!([]));
+    assert!(
+        !state.exists(),
+        "failed read-only draft cannot create a cache, baseline or budget store"
+    );
 }
 
 #[test]
