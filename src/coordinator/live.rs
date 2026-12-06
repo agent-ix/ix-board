@@ -358,11 +358,21 @@ fn idle_evidence(
     let native = closed_epoch(turn)?;
     let ended = *turn.turn_ended_at.value()?.as_ref()?;
     let last_record = *turn.last_record_at.value()?.as_ref()?;
-    if !input.worker_partial.is_empty() || !turn.live_children.value()?.is_empty() {
+    if !input.worker_partial.is_empty()
+        || turn
+            .live_children
+            .value()?
+            .iter()
+            .any(|worker| worker.role != crate::agents::WorkerRole::Internal)
+        || !turn.open_tool_calls.value()?.is_empty()
+    {
         return None;
     }
     let mut watermark = ended.max(last_record);
     for worker in input.workers.value.as_ref()? {
+        if worker.role == crate::agents::WorkerRole::Internal {
+            continue;
+        }
         if !worker.descendants_complete
             || matches!(
                 worker.state,
@@ -410,23 +420,22 @@ fn inventory(
     timeout: Duration,
 ) -> Result<Inventory, GuardError> {
     let started = Instant::now();
-    let source =
-        LinearGraphQlSource::from_env().map_err(|error| GuardError::Source(error.to_string()))?;
-    let mut service =
-        ReadService::open_default(source).map_err(|error| GuardError::Source(error.to_string()))?;
-    let snapshot = service
-        .workspace_snapshot_bounded(&ReadPolicy {
-            max_age: Duration::from_secs(120),
-            deadline: timeout,
-        })
-        .map_err(|error| GuardError::Source(error.to_string()))?;
-    timing("workspace", started.elapsed());
-    let github_started = Instant::now();
-    let github = crate::reconcile::collect_open_github_evidence(
-        scope.repos.iter().map(|repo| repo.name.clone()),
-    )
-    .map_err(|error| error.to_string());
-    timing("github", github_started.elapsed());
+    let (snapshot, github) = std::thread::scope(|workers| {
+        let github_read = workers.spawn(|| {
+            let result = crate::reconcile::collect_open_github_evidence(
+                scope.repos.iter().map(|repo| repo.name.clone()),
+            )
+            .map_err(|error| error.to_string());
+            timing("github", started.elapsed());
+            result
+        });
+        let workspace = read_workspace(timeout);
+        timing("workspace", started.elapsed());
+        let github = github_read
+            .join()
+            .map_err(|_| GuardError::Source("GitHub inventory worker failed".into()))?;
+        Ok::<_, GuardError>((workspace?, github))
+    })?;
     evaluate_inventory(
         scope,
         &snapshot,
@@ -434,6 +443,20 @@ fn inventory(
         github.as_ref().map_err(String::as_str),
         super::now_ms(),
     )
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-8")]
+fn read_workspace(timeout: Duration) -> Result<crate::WorkspaceSnapshot, GuardError> {
+    let source =
+        LinearGraphQlSource::from_env().map_err(|error| GuardError::Source(error.to_string()))?;
+    let mut service =
+        ReadService::open_default(source).map_err(|error| GuardError::Source(error.to_string()))?;
+    service
+        .workspace_snapshot_bounded(&ReadPolicy {
+            max_age: Duration::from_secs(120),
+            deadline: timeout,
+        })
+        .map_err(|error| GuardError::Source(error.to_string()))
 }
 
 #[implements("FR-054-AC-2", "FR-054-AC-4")]
@@ -1105,6 +1128,22 @@ mod rollout_tests {
         assert!(
             idle_evidence(&input, 10_000_000, 1800).is_none(),
             "missing child history cannot prove old idle"
+        );
+        let internal = &mut input.workers.value.as_mut().expect("known workers")[0];
+        internal.role = crate::agents::WorkerRole::Internal;
+        internal.state = crate::agents::WorkerState::Unknown;
+        internal.state_changed_at = None;
+        assert!(
+            idle_evidence(&input, 10_000_000, 1800)
+                .expect("explicit internal rows do not own user work")
+                .1
+                .is_some()
+        );
+        input.workers.value.as_mut().expect("known workers")[0].role =
+            crate::agents::WorkerRole::Unknown;
+        assert!(
+            idle_evidence(&input, 10_000_000, 1800).is_none(),
+            "unknown roles cannot be silently discarded"
         );
     }
 

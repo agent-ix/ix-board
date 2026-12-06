@@ -273,6 +273,13 @@ impl Store {
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
+        if let Some(attempt) = attempt
+            && current_generation(&self.1, &entry.coordinator, program)?.as_deref() != Some(attempt)
+        {
+            return Err(error(
+                "collection superseded while waiting for state transaction",
+            ));
+        }
         let previous = read_report(&transaction, &entry.coordinator, program)?;
         if let Some(binding) = observation
             .binding
@@ -838,4 +845,121 @@ fn remaining_assignments(
             .cloned()
             .collect()
     })
+}
+
+#[cfg(test)]
+mod generation_race_tests {
+    use super::*;
+    use crate::coordinator::{Inventory, SCHEMA_VERSION};
+    use ix_trace_rs::trace;
+    use std::cell::RefCell;
+    use std::sync::mpsc::{self, Receiver, Sender};
+
+    thread_local! {
+        static SQL_WAIT: RefCell<Option<(Sender<()>, Receiver<()>)>> = const { RefCell::new(None) };
+    }
+
+    fn wait_for_release(_attempt: i32) -> bool {
+        SQL_WAIT.with(|slot| {
+            if let Some((entered, release)) = slot.borrow_mut().take() {
+                entered.send(()).expect("signal real SQLite contention");
+                release.recv().expect("wait for newer committed refresh");
+            }
+        });
+        true
+    }
+
+    #[test]
+    #[trace("FR-054-AC-5", "FR-054-AC-8")]
+    fn superseded_writer_rechecks_generation_after_the_sql_transaction_wait() {
+        let directory = tempfile::tempdir().expect("scratch state");
+        let path = directory.path().join("guard.sqlite3");
+        let entry = Program {
+            coordinator: "draco:qsl:plan".into(),
+            scope: "/tmp/scope.toml".into(),
+            enforce: false,
+        };
+        let mut older = Store::open(&path).expect("older connection");
+        let first = Store::begin_refresh(&path, &entry.coordinator, "qsl").expect("first attempt");
+        let lock = Connection::open(&path).expect("external transaction");
+        lock.execute_batch("BEGIN IMMEDIATE")
+            .expect("hold SQL write gate");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let older_entry = entry.clone();
+        let older_write = std::thread::spawn(move || {
+            SQL_WAIT.with(|slot| *slot.borrow_mut() = Some((entered_tx, release_rx)));
+            older
+                .0
+                .busy_handler(Some(wait_for_release))
+                .expect("observe native SQL wait");
+            older.observe_attempt(
+                "qsl",
+                &older_entry,
+                Observation {
+                    observed_ms: 1_000,
+                    scope_revision: "older".into(),
+                    binding: None,
+                    lanes: Vec::new(),
+                    inventory: Inventory {
+                        observed_ms: 1_000,
+                        ready: Vec::new(),
+                        open_tickets: BTreeMap::new(),
+                        member_tickets: Default::default(),
+                        terminal_tickets: BTreeMap::new(),
+                        complete: false,
+                        unavailable: Vec::new(),
+                    },
+                    faults: BTreeMap::new(),
+                },
+                &first,
+            )
+        });
+        entered_rx
+            .recv()
+            .expect("older writer passed initial marker check and hit real SQL lock");
+        let second = Store::begin_refresh(&path, &entry.coordinator, "qsl")
+            .expect("superseding attempt independent of SQL");
+        let newer = Report {
+            schema_version: SCHEMA_VERSION,
+            generation: Some(second.clone()),
+            program: "qsl".into(),
+            coordinator: entry.coordinator.clone(),
+            scope_revision: "newer".into(),
+            observed_ms: 2_000,
+            complete: false,
+            result: ResultKind::Unknown,
+            binding: None,
+            lanes: Vec::new(),
+            findings: Vec::new(),
+            inventory: Inventory {
+                observed_ms: 2_000,
+                ready: Vec::new(),
+                open_tickets: BTreeMap::new(),
+                member_tickets: Default::default(),
+                terminal_tickets: BTreeMap::new(),
+                complete: false,
+                unavailable: Vec::new(),
+            },
+        };
+        lock.execute(
+            "INSERT INTO guard_reports(coordinator,program,report) VALUES(?1,?2,?3)",
+            params![
+                entry.coordinator,
+                "qsl",
+                serde_json::to_string(&newer).expect("typed newest cache")
+            ],
+        )
+        .expect("newer writer owns gate first");
+        lock.execute_batch("COMMIT").expect("publish newer cache");
+        release_tx.send(()).expect("release older SQL waiter");
+        assert!(older_write.join().expect("older writer thread").is_err());
+        let cached = Store::open(&path)
+            .expect("reopen")
+            .read(&entry.coordinator, "qsl")
+            .expect("read")
+            .expect("newest cache remains");
+        assert_eq!(cached.scope_revision, "newer");
+        assert_eq!(cached.generation.as_deref(), Some(second.as_str()));
+    }
 }
