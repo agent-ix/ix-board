@@ -338,7 +338,7 @@ fn evaluate_inventory(
         .projects
         .iter()
         .map(|placement| {
-            crate::reconcile::resolve_project(&snapshot, &placement.name)
+            crate::reconcile::resolve_project(snapshot, &placement.name)
                 .map(|project| project.id.clone())
                 .map_err(|error| GuardError::Source(error.to_string()))
         })

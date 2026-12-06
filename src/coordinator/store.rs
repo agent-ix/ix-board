@@ -199,11 +199,10 @@ impl Store {
                     .insert(format!("scope:{}", lane.lane), reason);
             }
         }
-        if let Some(attempt) = attempt {
-            if current_generation(&self.1, &entry.coordinator, program)?.as_deref() != Some(attempt)
-            {
-                return Err(error("collection superseded by a newer refresh"));
-            }
+        if let Some(attempt) = attempt
+            && current_generation(&self.1, &entry.coordinator, program)?.as_deref() != Some(attempt)
+        {
+            return Err(error("collection superseded by a newer refresh"));
         }
         let transaction = self
             .0
