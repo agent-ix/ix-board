@@ -306,3 +306,7 @@ fn evidence(values: &[String]) -> Result<(), GuardError> {
 fn invalid(reason: &str) -> GuardError {
     GuardError::Configuration(format!("roster adoption: {reason}"))
 }
+
+#[cfg(test)]
+#[path = "roster_tests.rs"]
+mod tests;

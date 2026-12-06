@@ -166,8 +166,29 @@ fn execute(
     // All historical associations are reconciled before any plan is replaced.
     deadline.step(&mut relay)?;
     let orders = crate::fleet::read_order_snapshot(&mut relay, now);
-    validate_orders(&roster, &orders.orders, None)?;
-    validate_reply_extras(&roster, &replies, &orders.orders)?;
+    validate_orders(&roster, &orders.orders, &orders.coverage, None)?;
+    for lane in &roster.lanes {
+        if let Some(Some(plan)) = plans.get(&lane.lane.to_lowercase()) {
+            for ticket in &plan.tickets {
+                if !lane
+                    .tickets()
+                    .any(|held| held.eq_ignore_ascii_case(&ticket.id))
+                    && !release_covers_ticket(
+                        &roster,
+                        &lane.lane,
+                        &ticket.id,
+                        &orders.orders,
+                        &orders.coverage,
+                    )
+                {
+                    return Err(source(
+                        "current plan holds omitted work; preserve every queued ticket or reconcile an exact evidenced release before adoption",
+                    ));
+                }
+            }
+        }
+    }
+    validate_reply_extras(&roster, &replies, &orders.orders, &orders.coverage)?;
     if !orders.coverage.is_complete() {
         return Err(source(
             "complete retained order window is required for adoption",
@@ -177,7 +198,7 @@ fn execute(
         .map_err(|error| source(&error.to_string()))?;
     let file = relay_core::config::load_file()
         .map_err(|error| source(&error.to_string()))?
-        .unwrap_or_default();
+        .unwrap_or(relay_core::config::FileConfig::default());
     let writer = AssignWriter::from_config(
         &file.assign,
         &settings.machine.value,
@@ -218,6 +239,16 @@ fn execute(
             .assign(&writer, &lane.lane, &AssignWrite::Set(tickets), None)
             .map_err(|error| source(&error.to_string()))?;
         written.push(lane.lane.to_lowercase());
+        if plan.version
+            != current
+                .as_ref()
+                .map_or(0, |plan| plan.version)
+                .saturating_add(1)
+        {
+            return Err(source(
+                "concurrent plan write detected at SET; partial writes reported and no baseline saved",
+            ));
+        }
         adopted_plans.insert(lane.lane.to_lowercase(), saved(&plan));
     }
     deadline.step(&mut relay)?;
@@ -239,7 +270,12 @@ fn execute(
     {
         return Err(source("post-adoption retained window is incomplete"));
     }
-    validate_orders(&roster, &post_orders.orders, Some(epoch))?;
+    validate_orders(
+        &roster,
+        &post_orders.orders,
+        &post_orders.coverage,
+        Some(epoch),
+    )?;
     deadline.step(&mut relay)?;
     let final_agents = relay.agents().map_err(|error| source(&error.to_string()))?;
     let final_coordinator =
@@ -385,31 +421,47 @@ fn source(reason: &str) -> GuardError {
 fn validate_orders(
     roster: &Roster,
     orders: &[relay_core::receipts::OrderState],
+    coverage: &crate::fleet::RetainedOrderCoverage,
     epoch: Option<i64>,
 ) -> Result<(), GuardError> {
     let mut releases = BTreeSet::new();
-    for order in orders {
+    let retained = orders.iter().map(|order| {
+        (
+            order.order_id.as_str(),
+            order.recipient.as_str(),
+            order.expect_ticket.as_deref(),
+            order.enqueued_at_ms,
+        )
+    });
+    let outstanding = coverage.historical_gaps.iter().filter_map(|gap| match gap {
+        crate::fleet::RetainedOrderHistoricalGap::BeforeRetainedWindow { .. } => None,
+        crate::fleet::RetainedOrderHistoricalGap::OutstandingOrderMissing { order } => Some((
+            order.original_id.as_str(),
+            order.recipient.as_str(),
+            order.expect_ticket.as_deref(),
+            order.enqueued_at_ms,
+        )),
+    });
+    for (order_id, recipient, expected, enqueued_ms) in retained.chain(outstanding) {
         let Some(lane) = roster
             .lanes
             .iter()
-            .find(|lane| lane.lane.eq_ignore_ascii_case(&order.recipient))
+            .find(|lane| lane.lane.eq_ignore_ascii_case(recipient))
         else {
             continue;
         };
-        let expected = order
-            .expect_ticket
-            .as_deref()
-            .ok_or_else(|| source("scoped ticketless order cannot be adopted in v1"))?;
+        let expected =
+            expected.ok_or_else(|| source("scoped ticketless order cannot be adopted in v1"))?;
         let held = lane
             .tickets()
             .any(|ticket| ticket.eq_ignore_ascii_case(expected));
         let released = roster.released_orders.iter().find(|released| {
-            released.order_id == order.order_id
+            released.order_id == order_id
                 && released.lane.eq_ignore_ascii_case(&lane.lane)
                 && released.worker_session_id == lane.worker_session_id
         });
         if let Some(released) = released {
-            if epoch.is_some_and(|epoch| order.enqueued_at_ms > epoch)
+            if epoch.is_some_and(|epoch| enqueued_ms > epoch)
                 || lane
                     .tickets()
                     .any(|ticket| ticket.eq_ignore_ascii_case(expected))
@@ -489,6 +541,7 @@ fn validate_reply_extras(
     roster: &Roster,
     replies: &[relay_core::StatusReply],
     orders: &[relay_core::receipts::OrderState],
+    coverage: &crate::fleet::RetainedOrderCoverage,
 ) -> Result<(), GuardError> {
     for lane in &roster.lanes {
         let reply = replies
@@ -499,15 +552,7 @@ fn validate_reply_extras(
             if !lane
                 .tickets()
                 .any(|held| held.eq_ignore_ascii_case(ticket.as_str()))
-                && !roster.released_orders.iter().any(|released| {
-                    released.lane.eq_ignore_ascii_case(&lane.lane)
-                        && orders.iter().any(|order| {
-                            order.order_id == released.order_id
-                                && order.expect_ticket.as_deref().is_some_and(|expected| {
-                                    expected.eq_ignore_ascii_case(ticket.as_str())
-                                })
-                        })
-                })
+                && !release_covers_ticket(roster, &lane.lane, ticket.as_str(), orders, coverage)
             {
                 return Err(source(
                     "reply extra ticket requires exact released-order evidence; recently completed prose is not disposition",
@@ -516,4 +561,106 @@ fn validate_reply_extras(
         }
     }
     Ok(())
+}
+
+#[implements("FR-054-AC-11")]
+fn release_covers_ticket(
+    roster: &Roster,
+    lane: &str,
+    ticket: &str,
+    orders: &[relay_core::receipts::OrderState],
+    coverage: &crate::fleet::RetainedOrderCoverage,
+) -> bool {
+    roster.released_orders.iter().any(|released| {
+        released.lane.eq_ignore_ascii_case(lane)
+            && (orders.iter().any(|order| {
+                order.order_id == released.order_id
+                    && order
+                        .expect_ticket
+                        .as_deref()
+                        .is_some_and(|expected| expected.eq_ignore_ascii_case(ticket))
+            }) || coverage.historical_gaps.iter().any(|gap| match gap {
+                crate::fleet::RetainedOrderHistoricalGap::BeforeRetainedWindow { .. } => false,
+                crate::fleet::RetainedOrderHistoricalGap::OutstandingOrderMissing { order } => {
+                    order.original_id == released.order_id
+                        && order
+                            .expect_ticket
+                            .as_deref()
+                            .is_some_and(|expected| expected.eq_ignore_ascii_case(ticket))
+                }
+            }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn exact_released_association_allows_transfer_without_releasing_new_owner_or_later_order() {
+        let mut roster: Roster = serde_json::from_value(serde_json::json!({
+            "schema_version":1,"status_request_id":"current-1","complete_held_and_queued":true,"staffing_paused":true,
+            "lanes":[
+                {"lane":"draco:qsl:old","worker_session_id":"old-sid","status_agent":"old","held_tickets":[],"queued_tickets":[],"evidence_refs":["reply:old"],"expected_plan_version":{"state":"version","version":1}},
+                {"lane":"draco:qsl:new","worker_session_id":"new-sid","status_agent":"new","held_tickets":["QSL-1"],"queued_tickets":[],"evidence_refs":["reply:new"],"expected_plan_version":{"state":"never_written"}}
+            ],
+            "released_orders":[{"order_id":"old-order","lane":"draco:qsl:old","worker_session_id":"old-sid","evidence_refs":["transfer:old-to-new"]}]
+        })).expect("coordinator assertion");
+        roster.validate().expect("complete transferred roster");
+        let order = relay_core::receipts::OrderState {
+            receipt_state: Some("acted".into()),
+            order_id: "old-order".into(),
+            sender: "draco:qsl:arch".into(),
+            recipient: "draco:qsl:old".into(),
+            receipt_target: "old".into(),
+            expect_ticket: Some("QSL-1".into()),
+            ack_ms: 1000,
+            deadline_at: 900,
+            enqueued_at_ms: 800,
+            delivered_at_ms: Some(810),
+            acted_at_ms: Some(820),
+            state: "acted".into(),
+            expired: false,
+        };
+        let coverage = crate::fleet::RetainedOrderCoverage {
+            available: true,
+            since_ms: 100,
+            until_ms: 1000,
+            oldest_available_ms: Some(100),
+            skipped: 0,
+            unavailable_reason: None,
+            historical_gaps: Vec::new(),
+        };
+        validate_orders(&roster, std::slice::from_ref(&order), &coverage, Some(1000))
+            .expect("exact old association released; new owner still holds ticket");
+        let mut later = order.clone();
+        later.order_id = "later-order".into();
+        later.enqueued_at_ms = 1100;
+        assert!(
+            validate_orders(&roster, &[order.clone(), later], &coverage, Some(1000)).is_err(),
+            "later same-ticket order is not silently released"
+        );
+        roster.lanes[0].held_tickets.push("QSL-1".into());
+        assert!(
+            validate_orders(&roster, &[order], &coverage, Some(1000)).is_err(),
+            "same old association cannot remain held and released"
+        );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn saved_plan_uses_exact_ticket_id_instead_of_url_reference() {
+        let plan = AssignmentList {
+            lane: "draco:qsl:code".into(),
+            version: 4,
+            written_at_ms: 1000,
+            tickets: vec![AssignedTicket {
+                id: "QSL-42".into(),
+                reference: "https://linear.app/agent-ix/issue/QSL-42/name".into(),
+            }],
+        };
+        assert_eq!(saved(&plan).tickets, ["QSL-42"]);
+    }
 }
