@@ -61,6 +61,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Check scoped coordinator obligations and bounded Claude Stop reminders.
+    Coordinator {
+        #[command(subcommand)]
+        command: ix_board::coordinator::cli::Command,
+    },
     /// Propose human-reviewed clusters for failed tests from stdin.
     Failures {
         #[command(subcommand)]
@@ -818,22 +823,36 @@ fn parse_positive_size(value: &str) -> Result<NonZeroUsize, String> {
         .map_err(|_| "size must be a positive whole number".to_owned())
 }
 
-#[implements("FR-052-AC-1", "FR-052-AC-3", "FR-018-AC-20")]
+#[implements(
+    "FR-052-AC-1",
+    "FR-052-AC-3",
+    "FR-018-AC-20",
+    "FR-054-AC-1",
+    "FR-054-AC-7"
+)]
 fn main() -> std::process::ExitCode {
     let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
             let args: Vec<_> = std::env::args_os().collect();
-            let hook = args
+            let coordinator_hook = args
                 .iter()
-                .position(|arg| arg == "lane-event")
-                .is_some_and(|index| args.iter().skip(index + 1).any(|arg| arg == "emit"));
+                .position(|arg| arg == "coordinator")
+                .is_some_and(|index| args.iter().skip(index + 1).any(|arg| arg == "hook"));
+            let hook = coordinator_hook
+                || args
+                    .iter()
+                    .position(|arg| arg == "lane-event")
+                    .is_some_and(|index| args.iter().skip(index + 1).any(|arg| arg == "emit"));
             let code = if hook {
                 0
             } else {
                 u8::try_from(error.exit_code()).unwrap_or(2)
             };
             let _ = error.print();
+            if coordinator_hook {
+                println!("{{}}");
+            }
             return std::process::ExitCode::from(code);
         }
     };
@@ -849,6 +868,9 @@ fn main() -> std::process::ExitCode {
         return tick_supervisor::run(std::time::Duration::from_secs(*timeout), cli.json);
     }
     match cli.command {
+        Command::Coordinator { command } => {
+            return ix_board::coordinator::cli::run(command, cli.json);
+        }
         Command::LaneEvent { command } => return ix_board::lane_event::run_emit(command),
         Command::LaneEvents { command } => return ix_board::lane_event::run_collect(command),
         command => cli.command = command,
@@ -3618,6 +3640,9 @@ fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
     let result = match command {
+        Command::Coordinator { .. } => {
+            unreachable!("coordinator is handled before network dispatch")
+        }
         Command::LaneEvent { .. } | Command::LaneEvents { .. } => {
             unreachable!("local activity commands are handled before normal dispatch")
         }

@@ -10,6 +10,7 @@ mod cache;
 pub mod cache_status;
 pub mod cadence;
 pub mod chain;
+pub mod coordinator;
 mod drift;
 pub mod failure_clusters;
 pub mod fleet;
