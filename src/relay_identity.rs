@@ -88,9 +88,8 @@ mod tests {
         assert!(identity.matches(genuine, "draco:qsl:arch", Some("w1:p1")));
         assert!(!identity.matches(genuine, "draco:qsl:arch", Some("w1:p9")));
         let writer = relay_core::assignment::AssignWriter::from_config(
-            &relay_core::config::AssignFile {
-                orchestrator: Some(toml::Value::Boolean(true)),
-            },
+            &serde_json::from_value(serde_json::json!({"orchestrator":true}))
+                .expect("configured role"),
             &"draco".parse().expect("machine"),
             genuine.full_address(),
         )
@@ -111,9 +110,8 @@ mod tests {
         let alias: NativeIdentity = serde_json::from_value(serde_json::json!({"name":"native-coordinator","address":"draco:qsl:arch","source":"alias"})).expect("alias wire");
         assert!(!alias.matches(genuine, "draco:qsl:arch", Some("w1:p1")));
         let generic = relay_core::assignment::AssignWriter::from_config(
-            &relay_core::config::AssignFile {
-                orchestrator: Some(toml::Value::Boolean(true)),
-            },
+            &serde_json::from_value(serde_json::json!({"orchestrator":true}))
+                .expect("configured role"),
             &"draco".parse().expect("machine"),
             None,
         )
