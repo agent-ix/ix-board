@@ -47,6 +47,7 @@ owns = "Compiler and runtime tickets"
 
 The collector resolves projects against a complete bounded Linear snapshot.
 It checks current lane assignments, open pull requests, branches and blocker references before identifying unowned ready work.
+An empty fleet queue does not establish availability when relay order ownership is unresolved; typed expected tickets reserve candidates, while missing attribution or coverage suppresses staffing without replaying orders.
 A shared human assignee alone does not establish worker ownership. Branch-only ownership remains uncertain until reconciled.
 Missing projects, lanes, references or source coverage produce `UNKNOWN`.
 
