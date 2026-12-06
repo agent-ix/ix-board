@@ -12,9 +12,9 @@ use crate::fleet::assign::{
     AssignBus, AssignLedger, AssignReport, AssignResult, OrderEvidence, Timing, decide, focus_keys,
 };
 use crate::fleet::focus;
-#[cfg(test)]
-use crate::fleet::order_history::unavailable_order_snapshot;
 use crate::fleet::order_history::{OrderSnapshot, read_order_snapshot};
+#[cfg(test)]
+use crate::fleet::order_history::{RetainedOrderCoverage, unavailable_order_snapshot};
 use crate::fleet::{FleetConfig, tick::TickSettings};
 use ix_trace_rs::implements;
 use rusqlite::{OptionalExtension, params};
@@ -589,16 +589,16 @@ impl Ledger {
              VALUES(?1,?2,?3,?4,?5,?6,?7)",
             rusqlite::params![
                 observed_at,
-                snapshot.window_since,
-                snapshot.window_until,
-                snapshot.oldest_available_at,
-                snapshot.available,
-                snapshot.unavailable_reason,
-                snapshot.skipped,
+                snapshot.coverage.since_ms,
+                snapshot.coverage.until_ms,
+                snapshot.coverage.oldest_available_ms,
+                snapshot.coverage.available,
+                snapshot.coverage.unavailable_reason,
+                snapshot.coverage.skipped,
             ],
         )?;
         let snapshot_id = tx.last_insert_rowid();
-        if snapshot.available {
+        if snapshot.coverage.available {
             let mut insert = tx.prepare(
                 "INSERT INTO relay_order(snapshot_id,order_id,sender,recipient,receipt_target,
                    expect_ticket,ack_ms,deadline_at,enqueued_at,delivered_at,acted_at,state,expired)
@@ -1131,7 +1131,7 @@ mod tests {
             ),
         ];
         let snapshot = read_order_snapshot(&mut bus, 1_200);
-        assert!(snapshot.available);
+        assert!(snapshot.coverage.available);
         assert_eq!(snapshot.orders.len(), 2);
         assert_eq!(snapshot.orders[0].state, "expired");
         assert!(snapshot.orders[0].expired);
@@ -1154,12 +1154,12 @@ mod tests {
             1,
         )];
         let snapshot = read_order_snapshot(&mut bus, 1_200);
-        assert!(!snapshot.available);
+        assert!(!snapshot.coverage.available);
         assert_eq!(
-            snapshot.unavailable_reason.as_deref(),
+            snapshot.coverage.unavailable_reason.as_deref(),
             Some("unreadable_order_records")
         );
-        assert_eq!(snapshot.skipped, 1);
+        assert_eq!(snapshot.coverage.skipped, 1);
         assert!(snapshot.orders.is_empty());
     }
 
@@ -1177,7 +1177,7 @@ mod tests {
                 order_page(1_000, 1_200, Vec::new(), None, false, Some(reason), 0);
             before_boundary.oldest_available_at = Some(1_100);
             bus.order_pages = vec![
-                before_boundary,
+                before_boundary.clone(),
                 order_page(
                     1_100,
                     1_200,
@@ -1189,10 +1189,25 @@ mod tests {
                 ),
             ];
             let snapshot = read_order_snapshot(&mut bus, 1_200);
-            assert!(snapshot.available);
-            assert_eq!(snapshot.window_since, 1_100);
-            assert_eq!(snapshot.oldest_available_at, Some(1_100));
+            assert!(snapshot.coverage.available);
+            assert!(snapshot.coverage.is_complete());
+            assert_eq!(
+                snapshot.coverage.historical_gaps,
+                [
+                    crate::fleet::RetainedOrderHistoricalGap::BeforeRetainedWindow {
+                        until_exclusive_ms: 1_100,
+                    }
+                ]
+            );
+            assert_eq!(snapshot.coverage.since_ms, 1_100);
+            assert_eq!(snapshot.coverage.oldest_available_ms, Some(1_100));
             assert_eq!(snapshot.orders.len(), 1);
+            bus.order_pages = vec![before_boundary];
+            let failed_retry = read_order_snapshot(&mut bus, 1_200);
+            assert!(!failed_retry.coverage.is_complete());
+            assert_eq!(failed_retry.coverage.oldest_available_ms, Some(1_100));
+            assert_eq!(failed_retry.coverage.since_ms, 1_100);
+            assert!(failed_retry.orders.is_empty());
         }
     }
 
@@ -1201,9 +1216,9 @@ mod tests {
     fn no_operator_coverage_confirmation_keeps_order_metrics_unavailable() {
         let mut bus = expired_bus(false);
         let snapshot = read_order_snapshot(&mut bus, 1_200);
-        assert!(!snapshot.available);
+        assert!(!snapshot.coverage.available);
         assert_eq!(
-            snapshot.unavailable_reason.as_deref(),
+            snapshot.coverage.unavailable_reason.as_deref(),
             Some("coverage_unconfirmed")
         );
         assert!(snapshot.orders.is_empty());
@@ -1226,12 +1241,45 @@ mod tests {
         page.oldest_available_at = None;
         bus.order_pages = vec![page];
         let snapshot = read_order_snapshot(&mut bus, 1_200);
-        assert!(!snapshot.available);
+        assert!(!snapshot.coverage.available);
         assert_eq!(
-            snapshot.unavailable_reason.as_deref(),
+            snapshot.coverage.unavailable_reason.as_deref(),
             Some("coverage_unconfirmed")
         );
-        assert!(snapshot.oldest_available_at.is_none());
+        assert!(snapshot.coverage.oldest_available_ms.is_none());
+    }
+
+    #[trace("FR-039-AC-12", "FR-034-AC-32")]
+    #[test]
+    fn later_order_page_failure_retains_validated_window_boundary() {
+        let mut malformed = order_page(999, 1_200, Vec::new(), None, true, None, 0);
+        malformed.oldest_available_at = Some(1_150);
+        for later_page in [None, Some(malformed)] {
+            let mut bus = expired_bus(false);
+            bus.coverage_since = Some(1_000);
+            bus.order_pages = vec![order_page(
+                1_000,
+                1_200,
+                vec![order_state("z", 1_100, "open", false)],
+                Some(OrderCursor {
+                    enqueued_at_ms: 1_100,
+                    order_id: "z".into(),
+                }),
+                true,
+                None,
+                0,
+            )];
+            bus.order_pages.extend(later_page);
+            let snapshot = read_order_snapshot(&mut bus, 1_200);
+            assert!(!snapshot.coverage.is_complete());
+            assert_eq!(snapshot.coverage.oldest_available_ms, Some(1_000));
+            assert_eq!(
+                (snapshot.coverage.since_ms, snapshot.coverage.until_ms),
+                (1_000, 1_200)
+            );
+            assert!(snapshot.coverage.unavailable_reason.is_some());
+            assert!(snapshot.orders.is_empty());
+        }
     }
 
     #[trace("FR-039-AC-12")]
@@ -1263,8 +1311,10 @@ mod tests {
             ),
         ];
         let snapshot = read_order_snapshot(&mut bus, 1_200);
-        assert!(!snapshot.available);
-        assert_eq!(snapshot.skipped, 1);
+        assert!(!snapshot.coverage.available);
+        assert_eq!(snapshot.coverage.skipped, 1);
+        assert_eq!(snapshot.coverage.oldest_available_ms, Some(0));
+        assert!(!snapshot.coverage.is_complete());
         assert!(snapshot.orders.is_empty());
     }
 
@@ -1274,12 +1324,15 @@ mod tests {
         let (_directory, config, path) = test_ledger();
         let ledger = Ledger::open(&path, &config).unwrap();
         let snapshot = OrderSnapshot {
-            available: true,
-            unavailable_reason: None,
-            oldest_available_at: Some(0),
-            window_since: 0,
-            window_until: 1_200,
-            skipped: 0,
+            coverage: RetainedOrderCoverage {
+                available: true,
+                unavailable_reason: None,
+                oldest_available_ms: Some(0),
+                since_ms: 0,
+                until_ms: 1_200,
+                skipped: 0,
+                historical_gaps: Vec::new(),
+            },
             orders: vec![order_state("external", 100, "expired", true)],
         };
         ledger.record_order_snapshot(1_200, &snapshot).unwrap();
@@ -1306,18 +1359,21 @@ mod tests {
         let (_directory, config, path) = test_ledger();
         let ledger = Ledger::open(&path, &config).unwrap();
         let complete = OrderSnapshot {
-            available: true,
-            unavailable_reason: None,
-            oldest_available_at: Some(0),
-            window_since: 0,
-            window_until: 1_199,
-            skipped: 0,
+            coverage: RetainedOrderCoverage {
+                available: true,
+                unavailable_reason: None,
+                oldest_available_ms: Some(0),
+                since_ms: 0,
+                until_ms: 1_199,
+                skipped: 0,
+                historical_gaps: Vec::new(),
+            },
             orders: vec![order_state("older", 100, "expired", true)],
         };
         ledger.record_order_snapshot(1_199, &complete).unwrap();
         let mut incomplete =
             unavailable_order_snapshot(0, 1_200, "unreadable_order_records".to_owned());
-        incomplete.skipped = 1;
+        incomplete.coverage.skipped = 1;
         ledger.record_order_snapshot(1_200, &incomplete).unwrap();
         let connection = rusqlite::Connection::open(&path).unwrap();
         let sentinel: (Option<String>, i64, String) = connection
@@ -1344,12 +1400,15 @@ mod tests {
         let (_directory, config, path) = test_ledger();
         let ledger = Ledger::open(&path, &config).unwrap();
         let snapshot = OrderSnapshot {
-            available: true,
-            unavailable_reason: None,
-            oldest_available_at: Some(0),
-            window_since: 0,
-            window_until: 1_200,
-            skipped: 0,
+            coverage: RetainedOrderCoverage {
+                available: true,
+                unavailable_reason: None,
+                oldest_available_ms: Some(0),
+                since_ms: 0,
+                until_ms: 1_200,
+                skipped: 0,
+                historical_gaps: Vec::new(),
+            },
             orders: vec![
                 order_state("old", 100, "expired", true),
                 order_state("new", 500, "open", false),
