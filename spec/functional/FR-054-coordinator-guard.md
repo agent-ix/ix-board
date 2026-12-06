@@ -9,6 +9,8 @@ relationships:
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-037"
     type: depends_on
+  - target: "ix://agent-ix/ix-relay/FR-072"
+    type: depends_on
 ---
 # FR-054: Check coordinator obligations and bound Claude stop reminders
 
@@ -20,7 +22,12 @@ completing assignments or sending messages. It MAY persist its own observations 
 `coordinator hook --program NAME` SHALL adapt that cache to Claude's Stop protocol. Its explicit
 `--refresh` mode SHALL validate the main coordinator's exact native session/pane hint before a
 bounded refresh, then require a new fresh binding for the same caller before any reminder claim.
-The last verified hint survives failed checks but never authorizes a claim. Installation SHALL
+When that hint is absent or mismatched, refresh mode MAY perform one bounded leased-directory
+lookup of the configured coordinator's genuine native session and pane. Only an exact current
+caller match authorizes the full supervised refresh; it never authorizes a reminder claim.
+Non-Stop, subagent, continuation and observation-mode inputs SHALL skip that lookup. The directory
+preflight and full refresh share the configured deadline. No inherited, focused or guessed pane
+association is accepted. The last verified hint survives failed checks but never authorizes a claim. Installation SHALL
 default to observation mode and preserve existing hooks and the configured check-in cadence.
 
 A program config names a coordinator's three-part relay address, a ProgramScope TOML file and
@@ -33,6 +40,30 @@ inventory; it is scoped absence of unowned ready work, never permission to widen
 An empty fleet queue alone SHALL NOT establish free worker ownership when unresolved relay
 orders or receipts exist. Typed pending expected tickets reserve candidates without fabricating
 queue entries; missing order attribution or coverage SHALL suppress uncertain staffing.
+
+`coordinator adopt --program NAME --roster FILE --timeout 30s --json` SHALL establish an explicit
+current ownership baseline only for the genuine configured coordinator. Its bounded version-one
+JSON names a fresh status request and attests `complete_held_and_queued: true` and
+`staffing_paused: true`. Every configured lane explicitly names its current worker session,
+status-reply agent, all held and queued ticket IDs, evidence references and expected plan version.
+The required plan-version value is tagged `never_written` or `version` with its numeric version;
+missing or null values never imply emptiness. A status reply alone does not establish native
+identity or complete held work. Preserve foreign held/queued work when reconciling the current
+record. New staffing writes remain paused during adoption; current workers keep working.
+
+Adoption SHALL preflight every lane, recheck versions, write explicit FR-072 SET records including
+verified empty lists, and verify their server-written version and time. A partial write failure
+names written lanes and saves no baseline. Explicit releases associate exact pre-baseline order
+IDs with the lane, worker session and evidence; they neither complete a ticket nor suppress later
+orders. Known conflicts and scoped ticketless orders SHALL be refused.
+
+The persisted baseline binds an immutable server epoch, scope identity, coordinator and worker
+session IDs, plan versions and evidence hash. Checks SHALL require a complete post-epoch order
+window and complete known-coordinator SET/append/remove/reorder transition history. A move,
+foreign writer, missing history, scope or identity change, or retention lower bound beyond the
+epoch invalidates that authority. Checks and Stop bootstrap SHALL NOT adopt or renew an epoch,
+clear notification budgets or infer old-ticket completion. An earlier retention gap remains
+observable without invalidating a complete new current-authority baseline.
 
 Continuous idle is the run of fresh IDLE observations sharing the same native session and
 known turn-close identity, not the newest relay event's age. A gap
@@ -66,6 +97,8 @@ emit a diagnostic. Retry is an explicit operator command; acknowledgements are n
 | FR-054-AC-8 | Check source refresh and hook input/output/state lock waits are bounded. A timed-out check publishes UNKNOWN and cannot leave fresh actionable cache. Unknown fields at owned config/persistence boundaries are refused; additive Claude common input fields are accepted. | Test |
 | FR-054-AC-9 | Plugin documentation supplies opt-in bounded-refresh Stop configuration, preserves the program's configured cadence including a 30-minute check-in, creates no duplicate job, distinguishes heartbeat supervision from Stop enforcement, and explains observe/enforce, cooldown, no-work, escalation and retry. Existing relay hooks are preserved. | Inspection |
 | FR-054-AC-10 | Default 30-second collection overlaps independent scoped inventory and lane evidence, batches GitHub branches at 100 records per page with at most four repository readers, and retains explicit unknown coverage on relevant failures. Timings identify slow stages. Closed irrelevant ticket attachments and unrelated lane defects do not suppress scoped actions; expired receipt flags without an attributable scoped obligation cannot request work retry. Native idle age rejects recent owned-child/build activity and missing history. | Test |
+| FR-054-AC-11 | Explicit coordinator adoption validates a bounded complete current roster against fresh status replies and genuine worker sessions, reconciles version-checked FR-072 SET records including explicit empty lists, and persists one immutable scope/session-bound epoch only after complete readback. Missing/null plan versions, conflicts, scoped ticketless orders and partial writes refuse a baseline. Exact evidenced pre-epoch releases never imply completion or suppress later orders. Complete post-epoch order and known-coordinator transition coverage remains required; retention, scope, identity or history changes invalidate authority without resetting notification budgets or auto-renewing the epoch. | Test |
+| FR-054-AC-12 | A missing or mismatched cached hint permits at most one bounded genuine leased-directory lookup. Only the exact configured coordinator/native session/pane match authorizes a full refresh within the remaining deadline; a fresh same-caller post-refresh binding remains mandatory for a claim. Wrong, unavailable, ambiguous, inherited or focused-pane associations cannot authorize that refresh. Non-main/continuation/observation-mode inputs skip the lookup; bootstrap neither adopts ownership nor resets budgets. | Test |
 
 ## Operational Limits
 
@@ -83,3 +116,4 @@ creating repeated staffing prompts or owner requests.
 - [FR-001](FR-001-ready-queue.md): structured readiness and queue ordering.
 - [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
 - [FR-037](FR-037-fleet-focus-and-drift.md): shared hook-derived ticket focus for uptake verification.
+- [ix-relay FR-072](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-072-ordered-lane-assignment-list.md): versioned current assignment records.
