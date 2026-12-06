@@ -10,6 +10,76 @@ use relay_core::Relay;
 use std::time::Duration;
 
 #[test]
+#[trace("FR-035-AC-16")]
+fn current_codex_queue_receipts_remain_readable_without_implying_recipient_action() {
+    // Sanitized relay 0.6.11 export: queue acceptance is transport evidence only.
+    let export: relay_core::receipts::ReceiptExport = serde_json::from_str(include_str!(
+        "fixtures/contracts/relay/codex-receipt-export.json"
+    ))
+    .expect("the current producer receipt contract must decode");
+    let (events, gaps) = ix_board::fleet::live::collect_receipts(|_| Ok(export.clone())).unwrap();
+    assert!(gaps.is_empty());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].original_id, "1000-0/1");
+    assert_eq!(
+        events[0].outcome,
+        relay_core::receipts::ReceiptOutcome::Delivered
+    );
+    assert_eq!(
+        serde_json::to_value(events[0].evidence).unwrap(),
+        "codex_queued"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.outcome == relay_core::receipts::ReceiptOutcome::Acted)
+    );
+}
+
+#[test]
+#[ignore = "read-only live receipt acceptance; requires IX_BOARD_LIVE_RECEIPT_READ=1"]
+#[trace("FR-035-AC-16")]
+fn installed_producer_history_is_readable_with_the_pinned_consumer() {
+    assert_eq!(
+        std::env::var("IX_BOARD_LIVE_RECEIPT_READ").as_deref(),
+        Ok("1")
+    );
+    let settings = relay_core::config::load_core(relay_core::config::CoreFlags::default()).unwrap();
+    let mut relay = Relay::connect(&settings.url.value, Duration::from_secs(5))
+        .unwrap()
+        .with_prefix(settings.prefix.value);
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let report = relay
+        .receipt_export(&relay_core::receipts::ReceiptRequest {
+            since_ms: now_ms - 60_000,
+            until_ms: now_ms,
+            now_ms,
+            page_size: relay_core::receipts::RECEIPT_PAGE_CAP,
+            after: None,
+        })
+        .unwrap();
+    assert!(
+        !report
+            .reasons
+            .contains(&relay_core::receipts::ReceiptCoverageReason::SourceUnavailable),
+        "the pinned consumer cannot decode the installed producer history"
+    );
+    println!(
+        "read-only receipt source: complete={}, reasons={:?}, events={}, pending={}",
+        report.complete,
+        report.reasons,
+        report.events.len(),
+        report.pending_observations
+    );
+}
+
+#[test]
 #[trace("FR-034-AC-17", "FR-034-AC-19")]
 fn unplaced_and_corrupt_registrations_remain_distinct_and_read_only() {
     let Ok(url) = std::env::var("IX_RELAY_TEST_URL") else {

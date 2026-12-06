@@ -1,0 +1,32 @@
+{
+  "requested_since_ms": 1000,
+  "requested_until_ms": 2000,
+  "covered_since_ms": 1000,
+  "covered_until_ms": 2000,
+  "instrumentation_start_ms": 1000,
+  "retention_boundary_ms": 0,
+  "recording_gap_start_ms": null,
+  "recording_gap_end_ms": null,
+  "pending_observations": 0,
+  "complete": true,
+  "reasons": [],
+  "events": [
+    {
+      "cursor": "1001-0",
+      "event": {
+        "event_id": "1000-0/1/claim/fixture/1/delivered",
+        "original_id": "1000-0/1",
+        "attempt_id": "claim/fixture/1",
+        "outcome": "delivered",
+        "sender": "fixture:QSL:coordinator",
+        "target": "session/fixture",
+        "event_time_ms": null,
+        "observed_at_ms": 1001,
+        "evidence": "codex_queued",
+        "reason": null
+      }
+    }
+  ],
+  "next_cursor": null,
+  "has_more": false
+}
