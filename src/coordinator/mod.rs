@@ -154,6 +154,9 @@ pub struct LaneObservation {
     /// Typed relay order coverage and unresolved ownership; old caches lack proof.
     #[serde(default)]
     pub order_ownership: OrderOwnership,
+    /// Exact nonterminal expected tickets from complete typed order evidence.
+    #[serde(default)]
+    pub pending_order_tickets: BTreeSet<String>,
 }
 
 /// Whether complete relay order evidence permits treating this lane as unassigned.

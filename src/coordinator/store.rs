@@ -227,8 +227,20 @@ impl Store {
                 "unattributed relay orders may own scoped ready candidates despite empty fleet queues".into(),
             );
         }
+        let heads = observation
+            .lanes
+            .iter()
+            .map(|lane| {
+                (
+                    lane.lane.clone(),
+                    remaining_assignments(&observation, lane)
+                        .and_then(|tickets| tickets.into_iter().next()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
         for lane in &mut observation.lanes {
-            if lane.order_ownership != super::OrderOwnership::Clear {
+            if !order_permits_existing(lane, heads.get(&lane.lane).and_then(|head| head.as_deref()))
+            {
                 lane.unavailable =
                     Some("relay order ownership is not clear; preserve existing work".into());
                 observation
@@ -613,6 +625,18 @@ impl Store {
             {
                 continue;
             }
+            if finding.kind == ConditionKind::AssignedIdle
+                && report
+                    .lanes
+                    .iter()
+                    .find(|lane| lane.lane == finding.lane)
+                    .is_none_or(|lane| {
+                        lane.unavailable.is_some()
+                            || !order_permits_existing(lane, finding.ticket.as_deref())
+                    })
+            {
+                continue;
+            }
             apply_suppression(finding, now);
             if !finding.eligible
                 || finding.suppressed.is_some()
@@ -858,6 +882,21 @@ fn expected_work(lane: &super::LaneObservation, ticket: &str) -> bool {
             .focus
             .as_deref()
             .is_some_and(|focus| focus.eq_ignore_ascii_case(ticket))
+}
+
+#[implements("FR-054-AC-4", "FR-054-AC-6")]
+fn order_permits_existing(lane: &super::LaneObservation, head: Option<&str>) -> bool {
+    match lane.order_ownership {
+        super::OrderOwnership::Clear => true,
+        super::OrderOwnership::Unknown => false,
+        super::OrderOwnership::Pending => head.is_some_and(|head| {
+            !lane.pending_order_tickets.is_empty()
+                && lane
+                    .pending_order_tickets
+                    .iter()
+                    .all(|ticket| ticket.eq_ignore_ascii_case(head))
+        }),
+    }
 }
 
 fn finding_priority(kind: ConditionKind) -> u8 {

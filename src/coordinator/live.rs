@@ -242,6 +242,7 @@ fn apply_order_ownership(
                 || !read.unread_coverage_limits.is_empty()
                 || !read.unresolved.is_empty();
             for lane in lanes.iter_mut() {
+                lane.pending_order_tickets.clear();
                 lane.order_ownership = if unknown
                     || (lane.stale_order
                         && !read
@@ -273,6 +274,13 @@ fn apply_order_ownership(
                     .iter_mut()
                     .find(|lane| lane.lane.eq_ignore_ascii_case(&order.recipient))
                 {
+                    if let Some(ticket) = order
+                        .expect_ticket
+                        .as_ref()
+                        .filter(|ticket| !ticket.is_empty())
+                    {
+                        lane.pending_order_tickets.insert(ticket.to_uppercase());
+                    }
                     lane.order_ownership = if order
                         .expect_ticket
                         .as_ref()
@@ -284,11 +292,10 @@ fn apply_order_ownership(
                     } else {
                         lane.order_ownership
                     };
-                    lane.unavailable = Some(
-                        "pending relay order ownership must be reconciled before staffing".into(),
-                    );
-                    faults.entry(format!("relay.receipts:{}", lane.lane)).or_insert_with(||
-                        "pending relay order ownership must be reconciled without replaying work".into());
+                    if lane.order_ownership == super::OrderOwnership::Unknown {
+                        faults.entry(format!("relay.receipts:{}", lane.lane)).or_insert_with(||
+                            "pending relay order ownership must be reconciled without replaying work".into());
+                    }
                     if order
                         .expect_ticket
                         .as_ref()
@@ -417,6 +424,7 @@ fn lane_observations(
                 idle_epoch: idle.as_ref().map(|(epoch, _)| epoch.clone()),
                 idle_proven_since_ms: idle.and_then(|(_, since)| since),
                 order_ownership: super::OrderOwnership::Unknown,
+                pending_order_tickets: BTreeSet::new(),
             }
         })
         .collect()
@@ -1056,6 +1064,7 @@ mod tests {
                 idle_epoch: Some("native-closed-turn".into()),
                 idle_proven_since_ms: None,
                 order_ownership: super::super::OrderOwnership::Clear,
+                pending_order_tickets: BTreeSet::new(),
             };
             last = Some(
                 store
@@ -1187,6 +1196,7 @@ mod rollout_tests {
             idle_epoch: Some("native-closed-turn".into()),
             idle_proven_since_ms: Some(0),
             order_ownership: super::super::OrderOwnership::Unknown,
+            pending_order_tickets: BTreeSet::new(),
         }];
         let mut read = crate::fleet::ReceiptRead::default();
         read.retained_orders.push(relay_core::receipts::OrderState {
@@ -1211,9 +1221,81 @@ mod rollout_tests {
             lanes[0].order_ownership,
             super::super::OrderOwnership::Pending
         );
-        assert!(lanes[0].unavailable.is_some());
+        assert!(
+            lanes[0].unavailable.is_none(),
+            "Store evaluates the known obligation against its effective head"
+        );
         assert_eq!(lanes[0].assignments, Some(Vec::new()));
-        assert!(faults.contains_key("relay.receipts:draco:qsl:qsl-gate"));
+        assert!(
+            faults.is_empty(),
+            "known order association alone is not a source failure"
+        );
+        for (expected, class, actionable) in [
+            (Some("QSL-4034"), ClassKind::Idle, true),
+            (Some("QSL-4035"), ClassKind::Idle, false),
+            (None, ClassKind::Idle, false),
+            (Some("QSL-4034"), ClassKind::Working, false),
+        ] {
+            let mut scoped_read = read.clone();
+            scoped_read.retained_orders[0].expect_ticket = expected.map(str::to_owned);
+            let mut scoped_lanes = lanes.clone();
+            scoped_lanes[0].class = class;
+            scoped_lanes[0].assignments = Some(vec!["QSL-4034".into()]);
+            scoped_lanes[0].focus = Some("QSL-4034".into());
+            let mut scoped_inventory = inventory.clone();
+            scoped_inventory.ready.clear();
+            scoped_inventory.member_tickets.insert("QSL-4034".into());
+            let mut scoped_faults = BTreeMap::new();
+            apply_order_ownership(
+                Ok(&scoped_read),
+                &mut scoped_lanes,
+                &mut scoped_inventory,
+                &mut scoped_faults,
+            );
+            let directory = tempfile::tempdir().expect("store directory");
+            let mut store =
+                super::super::store::Store::open(&directory.path().join("guard.sqlite3"))
+                    .expect("store");
+            let result = store
+                .observe(
+                    "qsl",
+                    &Program {
+                        coordinator: "draco:qsl:arch".into(),
+                        scope: "/tmp/unit-scope".into(),
+                        enforce: true,
+                    },
+                    Observation {
+                        observed_ms: 1_000_000,
+                        scope_revision: "unit".into(),
+                        binding: Some(Binding {
+                            session_id: "native-coordinator".into(),
+                            pane: "native-pane".into(),
+                            verified_at_ms: 1_000_000,
+                        }),
+                        lanes: scoped_lanes,
+                        inventory: scoped_inventory,
+                        faults: scoped_faults,
+                    },
+                )
+                .expect("source-backed ownership observation");
+            assert_eq!(
+                result.findings.iter().any(|finding| finding.kind
+                    == super::super::ConditionKind::AssignedIdle
+                    && finding.eligible),
+                actionable,
+                "{expected:?} {class:?}"
+            );
+            assert!(
+                result
+                    .findings
+                    .iter()
+                    .all(|finding| finding.kind != super::super::ConditionKind::NeedsAssignment)
+            );
+            if class == ClassKind::Working {
+                assert_eq!(result.result, super::super::ResultKind::Waiting);
+                assert!(result.findings.is_empty());
+            }
+        }
         let mut terminal_inventory = inventory.clone();
         terminal_inventory
             .terminal_tickets

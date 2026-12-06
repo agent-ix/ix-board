@@ -64,6 +64,7 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
             idle_epoch: None,
             idle_proven_since_ms: None,
             order_ownership: super::super::OrderOwnership::Clear,
+            pending_order_tickets: BTreeSet::new(),
         }],
         inventory: Inventory {
             observed_ms: at,

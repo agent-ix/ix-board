@@ -50,6 +50,7 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
         idle_epoch: Some("closed-turn-1".into()),
         idle_proven_since_ms: None,
         order_ownership: super::OrderOwnership::Clear,
+        pending_order_tickets: BTreeSet::new(),
     }
 }
 
