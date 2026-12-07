@@ -2611,51 +2611,6 @@ fn retro_defects_are_written_as_individual_fleet_ledger_rows() {
     );
 }
 
-#[trace("FR-027-AC-12")]
-#[test]
-fn delta_notification_is_opt_in_and_uses_the_configured_minder() {
-    let records = vec![
-        snap("2026-11-05T12:00:00Z", &[("prs_idle", Some(2.0), QUERY)]),
-        snap("2026-11-06T12:00:00Z", &[("prs_idle", Some(3.0), QUERY)]),
-    ];
-    let report = delta(&records, "{}").unwrap();
-    let mut sent = Vec::new();
-    ix_board::retro::notify_defects(&report, false, Some("host-c:QSL:minder"), |to, message| {
-        sent.push((to.to_owned(), message.to_owned()));
-        Ok(())
-    })
-    .unwrap();
-    assert!(sent.is_empty(), "without --notify the sender is not called");
-    ix_board::retro::notify_defects(&report, true, Some("host-c:QSL:minder"), |to, message| {
-        sent.push((to.to_owned(), message.to_owned()));
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "host-c:QSL:minder");
-    assert!(sent[0].1.contains("prs_idle"));
-
-    let mut sent_without_route = 0;
-    assert!(
-        ix_board::retro::notify_defects(&report, true, None, |_, _| {
-            sent_without_route += 1;
-            Ok(())
-        })
-        .is_err()
-    );
-    assert_eq!(sent_without_route, 0);
-
-    let mut sent_to_invalid_route = 0;
-    assert!(
-        ix_board::retro::notify_defects(&report, true, Some("QSL:minder"), |_, _| {
-            sent_to_invalid_route += 1;
-            Ok(())
-        })
-        .is_err()
-    );
-    assert_eq!(sent_to_invalid_route, 0);
-}
-
 /// Trace: FR-027-AC-3
 #[test]
 fn unavailable_and_query_changed_metrics_report_no_numeric_change() {
@@ -4043,28 +3998,5 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
         stability_defects
             .iter()
             .all(|defect| defect.class == "retro_metric_rising" && defect.previous == Some(0.0))
-    );
-    let mut delivered = Vec::new();
-    ix_board::retro::notify_defects(&delta, false, None, |recipient, message| {
-        delivered.push((recipient.to_owned(), message.to_owned()));
-        Ok(())
-    })
-    .unwrap();
-    assert!(delivered.is_empty());
-    ix_board::retro::notify_defects(
-        &delta,
-        true,
-        Some("host-a:tooling:minder"),
-        |recipient, message| {
-            delivered.push((recipient.to_owned(), message.to_owned()));
-            Ok(())
-        },
-    )
-    .unwrap();
-    assert!(
-        delivered
-            .iter()
-            .any(|(recipient, message)| recipient == "host-a:tooling:minder"
-                && message.contains("build_queue_wait_p95_seconds_host-a"))
     );
 }

@@ -4,13 +4,11 @@
 //! Evidence verification supplements the hook classifier without treating labels as execution.
 
 pub(super) mod live;
-mod self_test;
 mod store;
 use ix_trace_rs::implements;
 #[cfg(test)]
 pub(crate) use live::refresh_state_defects;
 pub use live::{Reader, SystemReader, builds as parse_builds, collect, enrich};
-pub use self_test::{SelfTest, compare};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -36,8 +34,6 @@ pub struct Policy {
     pub owners: BTreeMap<String, Vec<String>>,
     /// Lane-exclusive native Linear author IDs. Shared accounts cannot establish attribution.
     pub linear_users: BTreeMap<String, String>,
-    /// Single configured relay recipient for verification failures.
-    pub recipient: Option<String>,
 }
 impl Default for Policy {
     #[implements("FR-034-AC-29")]
@@ -52,7 +48,6 @@ impl Default for Policy {
             hosts: BTreeMap::new(),
             owners: BTreeMap::new(),
             linear_users: BTreeMap::new(),
-            recipient: None,
         }
     }
 }
@@ -85,10 +80,6 @@ impl Policy {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == self.linear_users.len()
-            && self
-                .recipient
-                .as_deref()
-                .is_none_or(crate::relay_address::is_valid)
     }
 }
 

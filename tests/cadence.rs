@@ -71,7 +71,6 @@ fn manifest(path: &Path, interval_secs: u64) {
 fn cadence_accepts_check_and_applied_clean_jobs_and_rejects_check_apply() {
     use ix_board::cadence::{Job, JobKind, Manifest, validate_manifest};
     let mut manifest = Manifest {
-        alert_recipient: None,
         jobs: vec![Job {
             program: "QSL".into(),
             team: "qsl".into(),
@@ -144,23 +143,19 @@ fn cadence_hygiene_check_resolves_local_host_and_records_the_check() {
 
 #[test]
 #[trace("FR-049-AC-11")]
-fn alert_dry_run_names_one_recipient_without_starting_transport() {
+fn alert_is_reported_without_any_transport_and_a_recipient_is_refused() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("cadence.json");
     let ledger = directory.path().join("ledger.sqlite3");
-    std::fs::write(
-        &path,
-        br#"{"alert_recipient":"host-a:tooling:minder","jobs":[]}"#,
-    )
-    .unwrap();
+    std::fs::write(&path, br#"{"jobs":[]}"#).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
         .args([
+            "--json",
             "cadence",
             "due",
             "--program",
             "QSL",
             "--alert",
-            "--dry-run",
             "--manifest",
         ])
         .arg(&path)
@@ -170,11 +165,14 @@ fn alert_dry_run_names_one_recipient_without_starting_transport() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr),
-        "dry-run: cadence alert to host-a:tooling:minder; no notification sent\n"
-    );
-    std::fs::write(&path, br#"{"alert_recipient":"all","jobs":[]}"#).unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["alert"], true);
+    assert!(output.stderr.is_empty());
+    std::fs::write(
+        &path,
+        br#"{"alert_recipient":"host-a:tooling:minder","jobs":[]}"#,
+    )
+    .unwrap();
     assert_eq!(due_command(&path, &ledger).status.code(), Some(3));
 }
 
@@ -203,7 +201,7 @@ fn default_retro_manifest_generation_is_idempotent_and_never_clobbers() {
         "SWM",
     )
     .unwrap();
-    assert_eq!(generated.jobs.len(), 4);
+    assert_eq!(generated.jobs.len(), 3);
     assert_eq!(generated.jobs[0].interval_secs, 1800);
     assert_eq!(
         generated.jobs[0].command,
@@ -443,7 +441,7 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
             "interval_secs": 1800,
             "kind": "retro_snapshot",
             "command": ["retro", "snapshot", "--config", invalid_snapshot_config],
-            "after_success": ["retro", "delta", "--config", config_path, "--notify"],
+            "after_success": ["retro", "delta", "--config", config_path],
             "owner_role": "minder"
         }]
     });
@@ -484,7 +482,7 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
             "interval_secs": 1800,
             "kind": "retro_snapshot",
             "command": ["retro", "snapshot", "--help"],
-            "after_success": ["retro", "delta", "--config", invalid_snapshot_config, "--notify"],
+            "after_success": ["retro", "delta", "--config", invalid_snapshot_config],
             "owner_role": "minder"
         }]
     });
@@ -524,7 +522,7 @@ fn generated_cadence_manifest_uses_the_auto_detected_team_sources() {
         "QSL",
     )
     .unwrap();
-    assert_eq!(manifest.jobs.len(), 4);
+    assert_eq!(manifest.jobs.len(), 3);
     assert_eq!(manifest.jobs[0].interval_secs, 1800);
     assert_eq!(manifest.jobs[0].owner_role, "minder");
     assert_eq!(
@@ -667,35 +665,6 @@ fn stability_default_cadence_needs_no_flags_and_schedules_no_notifications() {
             "--program".to_owned(),
             "SWM".to_owned()
         ])));
-    for job in manifest.jobs {
-        assert!(
-            !job.command
-                .iter()
-                .chain(job.after_success.iter().flatten())
-                .any(|arg| arg == "--notify")
-        );
-    }
-}
-
-#[test]
-#[trace("FR-034-AC-30")]
-fn generated_hourly_fleet_self_test_uses_validated_cadence_route() {
-    let directory = tempfile::tempdir().unwrap();
-    let manifest = ix_board::cadence::generate_default_manifest(
-        &directory.path().join("cadence.json"),
-        Some(&settings(directory.path())),
-        "program",
-    )
-    .unwrap();
-    let job = manifest
-        .jobs
-        .iter()
-        .find(|job| job.id == "fleet-self-test")
-        .unwrap();
-    assert_eq!(job.interval_secs, 3600);
-    assert_eq!(job.kind, ix_board::cadence::JobKind::FleetSelfTest);
-    assert_eq!(job.command, ["fleet", "self-test"]);
-    ix_board::cadence::validate_manifest(&manifest).unwrap();
 }
 
 #[test]

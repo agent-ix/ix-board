@@ -71,16 +71,6 @@ enum Command {
         #[command(subcommand)]
         command: FailuresCommand,
     },
-    /// Append a local agent hook event.
-    LaneEvent {
-        #[command(subcommand)]
-        command: ix_board::lane_event::EmitCommand,
-    },
-    /// Collect local lane events for node_exporter.
-    LaneEvents {
-        #[command(subcommand)]
-        command: ix_board::lane_event::CollectCommand,
-    },
     /// Inspect shared cache and quota state without resolving credentials.
     Cache {
         #[command(subcommand)]
@@ -296,8 +286,6 @@ fn default_worktree_root() -> PathBuf {
 
 #[derive(Subcommand, Debug)]
 enum FleetCommand {
-    /// Compare fleet status against fresh per-lane evidence (hourly cadence job).
-    SelfTest,
     /// Classify every registered agent lane from relay, Prometheus and order evidence.
     Status,
     /// Check every outside source the fleet reads against its contract, per host.
@@ -357,12 +345,9 @@ enum CadenceCommand {
         /// Registered program; its team comes from the program registry.
         #[arg(long)]
         program: String,
-        /// Emit an alert when the cadence checker job is overdue.
+        /// Mark the report when the cadence checker job is missing or due.
         #[arg(long)]
         alert: bool,
-        /// Describe an alert's single recipient without sending a notification.
-        #[arg(long, requires = "alert")]
-        dry_run: bool,
         /// Override the configured cadence manifest.
         #[arg(long)]
         manifest: Option<PathBuf>,
@@ -508,12 +493,6 @@ enum RetroCommand {
         /// Registered program, read with no retro file from the program registry.
         #[arg(long, required_unless_present = "config")]
         program: Option<String>,
-        /// Send stored delta defects to the cadence manifest alert_recipient.
-        #[arg(long)]
-        notify: bool,
-        /// Cadence manifest carrying the single alert_recipient.
-        #[arg(long)]
-        manifest: Option<PathBuf>,
     },
     /// Append one record per UTC day from Linear and GitHub history.
     Backfill {
@@ -752,7 +731,6 @@ enum Output {
     Drift(DriftReport),
     Agents(AgentsReport),
     Fleet(ix_board::fleet::FleetReport),
-    FleetSelfTest(ix_board::fleet::activity::SelfTest),
     FleetContracts(ix_board::fleet::contract::check::ContractsReport),
     FleetLedger(ix_board::fleet::ledger::LedgerRows),
     FleetDefectRoute {
@@ -836,8 +814,6 @@ fn parse_positive_size(value: &str) -> Result<NonZeroUsize, String> {
 }
 
 #[implements(
-    "FR-052-AC-1",
-    "FR-052-AC-3",
     "FR-018-AC-20",
     "FR-054-AC-1",
     "FR-054-AC-7"
@@ -851,12 +827,7 @@ fn main() -> std::process::ExitCode {
                 .iter()
                 .position(|arg| arg == "coordinator")
                 .is_some_and(|index| args.iter().skip(index + 1).any(|arg| arg == "hook"));
-            let hook = coordinator_hook
-                || args
-                    .iter()
-                    .position(|arg| arg == "lane-event")
-                    .is_some_and(|index| args.iter().skip(index + 1).any(|arg| arg == "emit"));
-            let code = if hook {
+            let code = if coordinator_hook {
                 0
             } else {
                 u8::try_from(error.exit_code()).unwrap_or(2)
@@ -883,8 +854,6 @@ fn main() -> std::process::ExitCode {
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
-        Command::LaneEvent { command } => return ix_board::lane_event::run_emit(command),
-        Command::LaneEvents { command } => return ix_board::lane_event::run_collect(command),
         command => cli.command = command,
     }
     let diagnostics = Diagnostics::resolved(cli.diagnostics_format, cli.color);
@@ -1042,20 +1011,6 @@ fn output_outcome(output: &Output) -> Outcome {
         // `unavailable` list, not in the exit status.
         Output::CadenceDue(report) if report.exit_code() == 1 => Outcome::Partial,
         Output::CadenceDue(report) if report.exit_code() == 2 => Outcome::Refused,
-        Output::FleetSelfTest(report) if report.exit_code == 1 => Outcome::Partial,
-        Output::FleetSelfTest(report) if report.exit_code == 2 => Outcome::Refused,
-        Output::CadenceRun(report)
-            if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest)
-                && report.exit_status == Some(1) =>
-        {
-            Outcome::Partial
-        }
-        Output::CadenceRun(report)
-            if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest)
-                && report.exit_status == Some(2) =>
-        {
-            Outcome::Refused
-        }
         Output::CadenceRun(report) if !report.succeeded => Outcome::Internal,
         Output::FleetSaturation(report) if !report.complete => Outcome::Partial,
         Output::Agents(report) => match report.coverage() {
@@ -1213,9 +1168,6 @@ fn run(command: Command) -> Result<Output, Error> {
                 },
         } => run_build_status(&metrics_url, &policies).map(Output::BuildStatus),
         Command::Fleet {
-            command: FleetCommand::SelfTest,
-        } => run_fleet_self_test().map(Output::FleetSelfTest),
-        Command::Fleet {
             command: FleetCommand::Status,
         } => run_fleet_status().map(Output::Fleet),
         Command::Fleet {
@@ -1355,15 +1307,8 @@ fn run(command: Command) -> Result<Output, Error> {
                 RetroCommand::Delta {
                     config,
                     program,
-                    notify,
-                    manifest,
                 },
-        } => run_retro_delta(
-            config.as_deref(),
-            program.as_deref(),
-            notify,
-            manifest.as_deref(),
-        )
+        } => run_retro_delta(config.as_deref(), program.as_deref())
         .map(Output::RetroDelta),
         Command::Retro {
             command:
@@ -2211,8 +2156,6 @@ fn run_retro_snapshot(
 fn run_retro_delta(
     config_path: Option<&std::path::Path>,
     program: Option<&str>,
-    notify: bool,
-    cadence_manifest: Option<&std::path::Path>,
 ) -> Result<retro::DeltaReport, Error> {
     let config = retro_config(config_path, program)?;
     let store = retro::Store::from_env(&config.team).map_err(retro::RetroError::from)?;
@@ -2225,38 +2168,7 @@ fn run_retro_delta(
             .record_retro_defects(&config.team, &report.defects, cadence_now_ms())
             .map_err(|error| Error::Cadence(error.to_string()))?;
     }
-    if notify && !report.defects.is_empty() {
-        let path = ix_board::cadence::manifest_path(cadence_manifest)
-            .map_err(|error| Error::Cadence(error.to_string()))?;
-        let manifest = ix_board::cadence::load_manifest(&path)
-            .map_err(|error| Error::Cadence(error.to_string()))?;
-        retro::notify_defects(
-            &report,
-            true,
-            manifest.alert_recipient.as_deref(),
-            send_relay_message,
-        )
-        .map_err(|message| Error::Retro(retro::RetroError::Evaluation(message)))?;
-    }
     Ok(report)
-}
-
-#[implements("FR-049-AC-5")]
-#[implements("FR-027-AC-12")]
-fn send_relay_message(recipient: &str, message: &str) -> Result<(), String> {
-    let output = std::process::Command::new("agent-msg")
-        .args(["send", recipient, message])
-        .output()
-        .map_err(|error| format!("could not run agent-msg: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "agent-msg send {recipient} exited {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
 }
 
 fn run_retro_backfill(
@@ -3630,7 +3542,6 @@ fn run_cadence(command: CadenceCommand) -> Result<Output, Error> {
         CadenceCommand::Due {
             program,
             alert,
-            dry_run,
             ..
         } => {
             let ledger = ix_board::cadence::open_ledger(settings.as_ref())
@@ -3646,25 +3557,11 @@ fn run_cadence(command: CadenceCommand) -> Result<Output, Error> {
                 alert,
             )
             .map_err(|error| Error::Cadence(error.to_string()))?;
-            ix_board::cadence::notify_if_alert(
-                &report,
-                manifest.alert_recipient.as_deref(),
-                |recipient, message| {
-                    if dry_run {
-                        eprintln!("dry-run: cadence alert to {recipient}; no notification sent");
-                        Ok(())
-                    } else {
-                        send_relay_message(recipient, message)
-                    }
-                },
-            )
-            .map_err(|error| Error::Cadence(error.to_string()))?;
             Ok(Output::CadenceDue(report))
         }
         CadenceCommand::Run { job, .. } => {
-            let report = ix_board::cadence::run_job_with_manifest_path(
+            let report = ix_board::cadence::run_job(
                 &manifest,
-                Some(&path),
                 || ix_board::cadence::open_ledger(settings.as_ref()),
                 &job,
                 cadence_now_ms(),
@@ -3689,9 +3586,6 @@ fn run_linear(command: Command) -> Result<Output, Error> {
     let result = match command {
         Command::Coordinator { .. } => {
             unreachable!("coordinator is handled before network dispatch")
-        }
-        Command::LaneEvent { .. } | Command::LaneEvents { .. } => {
-            unreachable!("local activity commands are handled before normal dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),
         Command::Auth { .. } => unreachable!("auth commands are handled before Linear dispatch"),
@@ -4571,7 +4465,6 @@ fn render_human(output: &Output) -> String {
         Output::Agents(report) => render_text(report),
         Output::Fleet(report) => ix_board::fleet::render_text(report),
         Output::FleetContracts(report) => ix_board::fleet::contract::check::render_text(report),
-        Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
                 "{} hygiene: free={} floor={} targets={} process_evidence_complete={} uninspectable={} foreign_namespace={} lsof_unstatable_mounts={} process_evidence_scope={:?} unsupported={}",
@@ -7270,25 +7163,3 @@ fn run_fleet_contracts(
     }
 }
 
-fn run_fleet_self_test() -> Result<ix_board::fleet::activity::SelfTest, Error> {
-    let report = run_fleet_status()?;
-    let settings = ix_board::settings_value()?;
-    let config = ix_board::fleet::FleetConfig::from_toml(settings.as_ref(), None)?;
-    let truth = ix_board::fleet::activity::collect(&config, &report);
-    Ok(ix_board::fleet::activity::compare(
-        &report,
-        truth,
-        &config.activity,
-        |recipient, message| {
-            let output = std::process::Command::new("agent-msg")
-                .args(["send", recipient, message])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-            }
-        },
-    ))
-}
