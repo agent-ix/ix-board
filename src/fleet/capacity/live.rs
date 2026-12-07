@@ -15,7 +15,7 @@ use ix_trace_rs::implements;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Real host measurements from Prometheus and ix-relay, with Linear issue/PR output.
@@ -421,15 +421,19 @@ pub(crate) fn github_token() -> Option<String> {
         .ok()
         .filter(|token| !token.trim().is_empty())
         .or_else(|| {
-            let output = Command::new("gh")
-                .args(["auth", "token"])
-                .stdin(Stdio::null())
-                .output()
-                .ok()?;
+            // Bounded: a hung `gh` (for example a keyring prompt) must not stall a tick.
+            let mut command = Command::new("gh");
+            command.args(["auth", "token"]);
+            let output = crate::team_metrics::history::command_output(
+                &mut command,
+                std::time::Duration::from_secs(3),
+                16 * 1024,
+            )
+            .ok()?;
             if !output.status.success() {
                 return None;
             }
-            let token = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+            let token = String::from_utf8(output.bytes).ok()?.trim().to_owned();
             (!token.is_empty()).then_some(token)
         })
 }

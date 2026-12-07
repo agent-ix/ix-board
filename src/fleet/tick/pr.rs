@@ -102,13 +102,13 @@ impl PullRequestFacts for LivePullRequestFacts {
     #[implements("FR-041-AC-25")]
     fn activity(&self, url: &str) -> Result<PullRequestActivity, String> {
         let api_url = github_api_url_at(url, "https://api.github.com")?;
-        let token = crate::fleet::capacity::github_token();
+        let token = self.github_token.as_deref();
         let client = reqwest::blocking::Client::builder()
             .timeout(self.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| error.to_string())?;
-        github_activity(&client, &api_url, token.as_deref())
+        github_activity(&client, &api_url, token)
     }
 
     #[implements("FR-041-AC-25")]
