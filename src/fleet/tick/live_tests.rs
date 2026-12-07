@@ -6,7 +6,7 @@ use super::*;
 use crate::fleet::live::{PromQuery, PrometheusSeries};
 use crate::fleet::report::{RegInfo, Sources};
 use crate::fleet::tick::plan::{Capacity, PlanInput, plan};
-use crate::fleet::{RelaySnapshot, SourceError};
+use crate::fleet::{RelaySnapshot, SourceError, build_report};
 use ix_trace_rs::trace;
 use relay_core::fleet::HostLaneList;
 use std::collections::BTreeSet;
@@ -59,6 +59,7 @@ fn live_ready_buffer_requires_configured_projects() {
         settings: TickSettings::default(),
         host_busy: BTreeMap::new(),
         lanes: Vec::new(),
+        classes: BTreeMap::new(),
         host_lane_counts: BTreeMap::new(),
     };
     let error = sources.need_ready_tickets().unwrap_err();
@@ -158,6 +159,7 @@ fn live_tick_hosts_come_from_registry_lanes_without_fleet_hosts() {
         settings: TickSettings::default(),
         host_busy: BTreeMap::new(),
         lanes: Vec::new(),
+        classes: BTreeMap::new(),
         host_lane_counts: BTreeMap::from([("host-a".to_owned(), 2), ("host-c".to_owned(), 1)]),
     };
     assert_eq!(sources.hosts(), ["host-a", "host-c"]);

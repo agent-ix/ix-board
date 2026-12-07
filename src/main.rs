@@ -2103,7 +2103,7 @@ fn run_retro_snapshot(
         github: &retro::live::LiveGithub,
         agents: &agents,
         gate_log: &retro::live::FileGateLog,
-        relay: &retro::live::RedisCliRelay,
+        relay: &retro::live::LiveRelay,
         local: &retro::live::SystemLocal,
     };
     let now = std::time::SystemTime::now()
@@ -3292,7 +3292,7 @@ fn collect_eval_retro_record(
         github: &github,
         agents: &agents,
         gate_log: &retro::live::FileGateLog,
-        relay: &retro::live::RedisCliRelay,
+        relay: &retro::live::LiveRelay,
         local: &retro::live::SystemLocal,
     };
     let metrics = retro::metrics::collect_selected(config, frame, &sources, &requested);

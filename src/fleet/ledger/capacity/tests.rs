@@ -1098,64 +1098,6 @@ fn capacity_events_keep_verified_evidence() {
     assert_eq!(status(&path).unwrap().events[0].evidence_kind, None);
 }
 
-#[trace("FR-041-AC-14")]
-#[test]
-fn marking_a_lane_draining_requires_live_watcher_evidence() {
-    let (_dir, path) = path();
-    let config = capacity_config();
-    let error = mark_draining(
-        &path,
-        &config,
-        "host-a",
-        "host-a:workspace:a",
-        "memory_below_reserve",
-        START,
-        Duration::from_secs(4 * 60 * 60),
-    )
-    .unwrap_err();
-    assert!(error.to_string().contains("live lane-state evidence"));
-    let status = status(&path).unwrap();
-    assert!(status.events.is_empty());
-}
-
-struct TimestampedLaneState(f64);
-
-impl crate::fleet::live::PromQuery for TimestampedLaneState {
-    fn query(&self, _: &str) -> Result<String, crate::fleet::SourceError> {
-        unreachable!("lane-state freshness uses a timestamped query")
-    }
-
-    fn query_at(&self, expression: &str, _: i64) -> Result<String, crate::fleet::SourceError> {
-        assert!(expression.starts_with("max(timestamp(ix_fleet_lane_state_ratio{"));
-        Ok(serde_json::json!({
-            "data": {"result": [{"value": ["1700000060", self.0.to_string()]}]}
-        })
-        .to_string())
-    }
-}
-
-#[trace("FR-041-AC-14")]
-#[test]
-fn drain_freshness_uses_the_sample_timestamp_not_the_query_timestamp() {
-    let at_ms = 1_700_000_060_000;
-    let current = TimestampedLaneState(1_700_000_000.0);
-    let stale = TimestampedLaneState(1_699_999_999.0);
-    assert!(live_lane_current(
-        &current,
-        "host-a",
-        "host-a:workspace:a",
-        at_ms,
-        Duration::from_secs(30),
-    ));
-    assert!(!live_lane_current(
-        &stale,
-        "host-a",
-        "host-a:workspace:a",
-        at_ms,
-        Duration::from_secs(30),
-    ));
-}
-
 #[trace("FR-041-AC-14", "FR-041-AC-20")]
 #[test]
 fn live_drain_records_missing_evidence_idempotently_and_knee_has_no_ceiling() {
@@ -1188,7 +1130,7 @@ fn live_drain_records_missing_evidence_idempotently_and_knee_has_no_ceiling() {
     let address = listener.local_addr().unwrap();
     let sample_ts = now_ms / 1000;
     let server = thread::spawn(move || {
-        for _ in 0..18 {
+        for _ in 0..15 {
             let (mut stream, _) = listener.accept().unwrap();
             let mut request = Vec::new();
             let mut chunk = [0_u8; 1024];
@@ -1396,4 +1338,39 @@ fn cool_off_view_uses_the_captured_lane_ceiling_with_or_without_a_recorded_level
             .len(),
         1
     );
+}
+
+#[trace("FR-041-AC-14")]
+#[test]
+fn marking_a_lane_draining_requires_the_lane_in_the_newest_engine_run() {
+    let (_dir, path) = path();
+    let config = capacity_config();
+    drop(Ledger::open(&path, &config).unwrap());
+    let drain = |lane: &str, at_ms: i64| {
+        mark_draining(
+            &path,
+            &config,
+            "host-a",
+            lane,
+            "memory_below_reserve",
+            at_ms,
+            Duration::from_secs(4 * 60 * 60),
+        )
+    };
+    let error = drain("host-a:workspace:a", START).unwrap_err();
+    assert!(error.to_string().contains("newest fleet engine run"));
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "INSERT INTO run(kind,relay_ms,tick_interval_s) VALUES('status',{START},300);
+             INSERT INTO lane_tick(run_seq,lane,host,class,observed_ms,evidence) VALUES
+               (1,'host-a:workspace:a','host-a','IDLE',{START},'{{}}'),
+               (1,'host-a:workspace:b','host-a','DEAD',{START},'{{}}');"
+        ))
+        .unwrap();
+    let stale = START + 2 * 300_000 + 1;
+    assert!(drain("host-a:workspace:a", stale).is_err());
+    assert!(drain("host-a:workspace:b", START + 1).is_err());
+    drain("host-a:workspace:a", START + 1).unwrap();
+    assert!(!status(&path).unwrap().events.is_empty());
 }

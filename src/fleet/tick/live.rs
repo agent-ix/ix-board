@@ -7,8 +7,8 @@
 use super::{ReadyWork, StandingOrders, TickFacts, TickOutput, TickSettings, TickSources, Unread};
 use crate::fleet::ledger::{self, Ledger, TickCommit};
 use crate::fleet::{
-    Coverage, FleetConfig, FleetError, FleetReport, SeriesSource, SourceError, Sources,
-    build_report, live,
+    Coverage, FleetConfig, FleetError, FleetReport, SeriesSource, SourceError, Sources, live,
+    status_report,
 };
 use ix_trace_rs::implements;
 use relay_core::Relay;
@@ -25,6 +25,7 @@ struct LiveSources {
     settings: super::TickSettings,
     host_busy: BTreeMap<String, f64>,
     lanes: Vec<(String, String)>,
+    classes: BTreeMap<String, crate::fleet::classify::ClassKind>,
     host_lane_counts: BTreeMap<String, u32>,
 }
 
@@ -43,6 +44,11 @@ fn live_sources(
             .rows
             .iter()
             .map(|row| (row.host.to_lowercase(), row.lane.to_lowercase()))
+            .collect(),
+        classes: report
+            .rows
+            .iter()
+            .map(|row| (row.lane.to_lowercase(), row.class))
             .collect(),
         host_lane_counts: report
             .hosts
@@ -260,7 +266,7 @@ impl TickSources for LiveSources {
                 &query,
                 &host,
                 &lane,
-                self.config.push_interval.as_secs(),
+                self.classes.get(&lane.to_lowercase()).copied(),
                 self.settings.drain_build_window.as_secs(),
             );
             match evidence.value {
@@ -268,7 +274,7 @@ impl TickSources for LiveSources {
                     host,
                     lane,
                     source_basis: format!(
-                        "ix_fleet_lane_state_ratio;increase(ix_fleet_lane_compile_seconds_total[{}s])",
+                        "fleet_engine.lane_class;increase(ix_fleet_lane_compile_seconds_total[{}s])",
                         self.settings.drain_build_window.as_secs()
                     ),
                     lane_lost: false,
@@ -486,7 +492,7 @@ pub fn run_with_timeout(
         relay,
         series: series.clone(),
     };
-    let mut report = build_report(&config, &sources, host_now_ms());
+    let mut report = status_report(&config, &sources, host_now_ms());
     if report.relay_unavailable || report.coverage() == Coverage::Failed {
         let why = report
             .defects
@@ -495,8 +501,6 @@ pub fn run_with_timeout(
         return Err(FleetError::Tick(why));
     }
     live::record_session_turn_page(&config, &settings, &role_observations, &mut report);
-    let observations = crate::fleet::activity::collect(&config, &report);
-    crate::fleet::activity::enrich(&mut report, &config, observations);
     let facts = TickFacts::read_bounded(
         Arc::new(live_sources(
             &report,

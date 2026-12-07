@@ -451,18 +451,20 @@ pub fn mark_draining(
             "drain requires a configured host, non-empty lane and supported reason".into(),
         ));
     }
+    if !lane_current(
+        &Ledger::open(path, config)?.connection,
+        lane,
+        at_ms,
+        config.tick_interval,
+    )? {
+        return Err(LedgerError::Capacity(
+            "drain lane is not in the newest fleet engine run".to_owned(),
+        ));
+    }
     let prometheus = config
         .prometheus_url
         .as_deref()
         .and_then(|url| crate::fleet::live::PromHttp::new(url, config.host_timeout).ok());
-    let query = prometheus
-        .as_ref()
-        .ok_or_else(|| LedgerError::Capacity("drain needs live lane-state evidence".to_owned()))?;
-    if !live_lane_current(query, &host, lane, at_ms, config.push_interval) {
-        return Err(LedgerError::Capacity(
-            "drain lane is not present in current watcher state".to_owned(),
-        ));
-    }
     let live = crate::fleet::capacity::LiveMeasurementSource {
         config,
         prometheus: prometheus
@@ -548,38 +550,27 @@ pub fn mark_draining(
     Ok(())
 }
 
+/// Whether the fleet engine's newest recorded run evaluated `lane` as present (neither DEAD nor
+/// UNREACHABLE) within two tick intervals of `at_ms`.
 #[implements("FR-041-AC-14")]
-fn live_lane_current(
-    query: &dyn crate::fleet::live::PromQuery,
-    host: &str,
+fn lane_current(
+    connection: &Connection,
     lane: &str,
     at_ms: i64,
-    push_interval: Duration,
-) -> bool {
-    let expression = format!(
-        "max(timestamp(ix_fleet_lane_state_ratio{{host=\"{}\",lane=\"{}\",job=\"ix-relay-watcher\"}}))",
-        host.replace('"', "\\\""),
-        lane.replace('"', "\\\"")
-    );
-    let Ok(body) = query.query_at(&expression, at_ms) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
-        return false;
-    };
-    let Some(samples) = value["data"]["result"].as_array() else {
-        return false;
-    };
-    let max_age = push_interval.as_millis().saturating_mul(2) as f64 / 1000.0;
-    samples.iter().any(|sample| {
-        sample["value"][1]
-            .as_str()
-            .and_then(|value| value.parse::<f64>().ok())
-            .is_some_and(|timestamp| {
-                let age = at_ms as f64 / 1000.0 - timestamp;
-                (0.0..=max_age).contains(&age)
-            })
-    })
+    tick_interval: Duration,
+) -> Result<bool, LedgerError> {
+    let max_age = i64::try_from(tick_interval.as_millis().saturating_mul(2)).unwrap_or(i64::MAX);
+    let found: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM lane_tick t JOIN run r ON r.sequence = t.run_seq
+              WHERE r.sequence = (SELECT MAX(sequence) FROM run)
+                AND lower(t.lane) = lower(?1) AND t.class NOT IN ('DEAD','UNREACHABLE')
+                AND ?2 - r.relay_ms BETWEEN 0 AND ?3 LIMIT 1",
+            params![lane, at_ms, max_age],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
 }
 
 /// Persists one saturation run's per-host deficits.

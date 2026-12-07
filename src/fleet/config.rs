@@ -21,7 +21,7 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, ten minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 600;
-const KNOWN: [&str; 22] = [
+const KNOWN: [&str; 21] = [
     "command_output_limit_bytes",
     "activity",
     "program",
@@ -42,7 +42,6 @@ const KNOWN: [&str; 22] = [
     "capacity_rampup_secs",
     "capacity_window_min_secs",
     "saturation_window_secs",
-    "min_duty_observation_secs",
     "saturation_queue_depth",
 ];
 
@@ -140,8 +139,6 @@ pub struct FleetConfig {
     pub capacity_window_min: Duration,
     /// Trailing window for fleet saturation duty evidence.
     pub saturation_window: Duration,
-    /// Minimum watcher/compiler observation interval for a usable duty estimate.
-    pub min_duty_observation: Duration,
     /// Ready-ticket target per needed lane.
     pub saturation_queue_depth: u32,
     /// Linear projects whose ready tickets feed fleet buffer demand: the program's projects.
@@ -178,7 +175,6 @@ impl Default for FleetConfig {
             capacity_rampup: Duration::from_secs(30 * 60),
             capacity_window_min: Duration::from_secs(60 * 60),
             saturation_window: Duration::from_secs(24 * 60 * 60),
-            min_duty_observation: Duration::from_secs(60 * 60),
             saturation_queue_depth: 2,
             saturation_projects: Vec::new(),
             github_repositories: Vec::new(),
@@ -303,11 +299,6 @@ impl FleetConfig {
                 table,
                 "saturation_window_secs",
                 &mut config.saturation_window,
-            )?;
-            secs(
-                table,
-                "min_duty_observation_secs",
-                &mut config.min_duty_observation,
             )?;
             let mut unique_repositories = config.github_repositories.clone();
             unique_repositories.sort();

@@ -1058,29 +1058,9 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
             }
             _ => unavailable("prometheus.ix_build_running", "slot_count_unavailable"),
         };
-        let lane_selector =
-            format!("ix_fleet_lane_state_ratio{{host=\"{label}\",job=\"ix-relay-watcher\"}}");
-        let lane_count_expression = format!(
-            "count(count by (lane) (last_over_time({lane_selector}[{}s])))",
-            self.config.push_interval.as_secs().saturating_mul(2).max(1)
-        );
-        let lane_count = source_observation(
-            self.prometheus,
-            &host,
-            lane_count_expression,
-            "vector(1)".to_owned(),
-            "prometheus.ix_fleet_lane_state_ratio.distinct_lanes",
-            at,
-        );
-        let lanes = match lane_count.value {
-            Some(value) if value >= 0.0 && value.fract() == 0.0 && value <= f64::from(u32::MAX) => {
-                Observation::available(value as u32, &lane_count.source, at)
-            }
-            _ => unavailable(
-                "prometheus.ix_fleet_lane_state_ratio.distinct_lanes",
-                "lane_count_unavailable",
-            ),
-        };
+        // The lane count is the one the fleet engine evaluated for the host when the window was
+        // requested; no watcher state series is read.
+        let lanes = Observation::available(request.lanes, "fleet_engine.evaluated_lanes", at);
         Ok(WindowMeasurements {
             lanes,
             build_slots_busy,

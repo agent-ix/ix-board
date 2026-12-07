@@ -472,7 +472,7 @@ impl Collector {
                         github: &github,
                         agents: &agents,
                         gate_log: &retro::live::FileGateLog,
-                        relay: &retro::live::RedisCliRelay,
+                        relay: &retro::live::LiveRelay,
                         local: &retro::live::SystemLocal,
                     };
                     use sha2::Digest;

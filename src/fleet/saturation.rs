@@ -263,6 +263,19 @@ fn fr001_ready_candidate(
         && !reachable_assignment
 }
 
+/// The host's lanes the engine classes WORKING or WAITING, lower-cased.
+#[implements("FR-041-AC-5")]
+fn engaged_lanes(report: &crate::fleet::FleetReport, host: &str) -> Vec<String> {
+    use crate::fleet::classify::ClassKind;
+    report
+        .rows
+        .iter()
+        .filter(|row| row.host.eq_ignore_ascii_case(host))
+        .filter(|row| matches!(row.class, ClassKind::Working | ClassKind::Waiting))
+        .map(|row| row.lane.to_lowercase())
+        .collect()
+}
+
 /// Lanes that count as capacity: every row except DEAD, UNREACHABLE and PAUSED, lower-cased.
 #[implements("FR-041-AC-8", "FR-034-AC-45")]
 fn capacity_lanes(report: &crate::fleet::FleetReport) -> BTreeSet<String> {
@@ -347,133 +360,115 @@ fn slot_count(value: f64) -> Option<u32> {
         .then_some(value as u32)
 }
 
-/// Reads watcher compiler duty from its live counters and lane-presence samples.
+/// Reads compiler duty for the lanes the fleet engine classes as engaged on `host`.
 ///
-/// The denominator counts only observed non-idle lane-state samples times the configured push
-/// interval, capped at the requested window for each lane. Lanes below 90% state coverage or the
-/// minimum engaged time are excluded; the arithmetic mean uses the remaining lanes.
+/// Each engaged lane's duty is its compile seconds over the window divided by the window; a lane
+/// with no compiler series built nothing. A lane whose compiler series covers less than 90% of
+/// the window is excluded. The arithmetic mean covers the remaining engaged lanes. The engaged
+/// set comes from the engine's lane classes, never from a watcher state series.
 #[implements("FR-041-AC-5")]
 pub fn live_duty(
     query: &dyn PromQuery,
     host: &str,
-    lanes: &[String],
+    engaged_lanes: &[String],
     window_secs: u64,
     push_interval_secs: u64,
-    min_observation_secs: u64,
 ) -> Evidence<f64> {
-    let compile_source = "prometheus.ix_fleet_lane_compile_seconds_total{job=ix-relay-watcher}/ix_fleet_lane_state_ratio{state!=idle}_engaged_time";
-    if lanes.is_empty() || window_secs == 0 || push_interval_secs == 0 {
-        return unavailable(compile_source, "no_lane_or_invalid_window");
+    let source = "prometheus.ix_fleet_lane_compile_seconds_total{job=ix-relay-watcher}/fleet_engine_engaged_lanes";
+    if engaged_lanes.is_empty() || window_secs == 0 || push_interval_secs == 0 {
+        return unavailable(source, "no_engaged_lane_or_invalid_window");
     }
     let span = format!("{window_secs}s");
-    let mut lane_duties = Vec::new();
-    let mut coverage = 1.0_f64;
-    let mut under_minimum = 0usize;
-    let mut excluded = 0usize;
-    let host_label = escape_label(host);
-    let compiler_selector = format!(
-        "ix_fleet_lane_compile_seconds_total{{host=\"{host_label}\",job=\"ix-relay-watcher\"}}"
+    let selector = format!(
+        "ix_fleet_lane_compile_seconds_total{{host=\"{}\",job=\"ix-relay-watcher\"}}",
+        escape_label(host)
     );
-    let state_selector =
-        format!("ix_fleet_lane_state_ratio{{host=\"{host_label}\",job=\"ix-relay-watcher\"}}");
-    let engaged_state_selector = format!(
-        "ix_fleet_lane_state_ratio{{host=\"{host_label}\",job=\"ix-relay-watcher\",state!=\"idle\"}}"
-    );
-    // Four vectors per host, independent of its lane count. Preserve each lane's
-    // missing-series and coverage semantics; never sum lanes before calculating duty.
-    let readings = [
-        format!("sum by (host,lane) (increase({compiler_selector}[{span}]))"),
-        format!("sum by (host,lane) (count_over_time({compiler_selector}[{span}]))"),
-        format!("count_over_time((max by (host,lane) ({state_selector}))[{span}:{push_interval_secs}s])"),
-        format!("count_over_time((max by (host,lane) ({engaged_state_selector}))[{span}:{push_interval_secs}s])"),
-    ]
-    .map(|expression| query_lane_values(query, &expression, host));
-    let [
-        Ok(compiler),
-        Ok(compiler_samples),
-        Ok(state_samples),
-        Ok(engaged_samples),
-    ] = readings
-    else {
-        return unavailable(compile_source, "watcher_duty_vector_unavailable");
+    let lower = |values: BTreeMap<String, Option<f64>>| {
+        values
+            .into_iter()
+            .map(|(lane, value)| (lane.to_lowercase(), value))
+            .collect::<BTreeMap<_, _>>()
     };
-    for lane in lanes {
-        let read = || -> Result<(f64, f64, f64, f64), String> {
-            let lane_value = |values: &BTreeMap<String, Option<f64>>| match values.get(lane) {
-                Some(None) => Err("invalid or duplicate duty lane".to_owned()),
-                value => Ok(value.copied().flatten()),
-            };
-            let compiler = lane_value(&compiler)?;
-            let compiler_samples = lane_value(&compiler_samples)?;
-            let state_samples = lane_value(&state_samples)?
-                .ok_or_else(|| "lane_presence_series_missing".to_owned())?;
-            let engaged_samples = lane_value(&engaged_samples)?.unwrap_or(0.0);
-            let expected_samples = window_secs as f64 / push_interval_secs as f64;
-            let lane_coverage =
-                (state_samples * push_interval_secs as f64 / window_secs as f64).min(1.0);
-            if lane_coverage < 0.9 {
-                return Err(format!(
-                    "watcher_lane_coverage_below_90_percent:lane={lane_coverage:.3},expected_samples={expected_samples:.0}"
-                ));
-            }
-            // Current watcher presence with no compiler series is evidence of zero build time.
-            // If a compiler counter exists but is sparse, its increment does not cover this window.
-            let (compiler, compiler_coverage) = match (compiler, compiler_samples) {
-                (None, None) => (0.0, lane_coverage),
-                (Some(compiler), Some(samples)) => {
-                    let coverage =
-                        (samples * push_interval_secs as f64 / window_secs as f64).min(1.0);
-                    if coverage < 0.9 {
-                        return Err(format!(
-                            "watcher_compiler_coverage_below_90_percent:{coverage:.3}"
-                        ));
-                    }
-                    (compiler, coverage)
-                }
-                (None, Some(_)) => (0.0, lane_coverage),
-                (Some(_), None) => {
-                    return Err("compiler_seconds_coverage_missing".to_owned());
-                }
-            };
-            let observed = (state_samples * push_interval_secs as f64).min(window_secs as f64);
-            let engaged = (engaged_samples * push_interval_secs as f64).min(window_secs as f64);
-            Ok((
-                compiler,
-                observed,
-                engaged,
-                lane_coverage.min(compiler_coverage),
-            ))
-        };
-        match read() {
-            Ok((compiler, _observed, engaged, lane_coverage)) => {
-                if engaged < min_observation_secs as f64 {
-                    under_minimum += 1;
+    let readings = [
+        format!("sum by (host,lane) (increase({selector}[{span}]))"),
+        format!("sum by (host,lane) (count_over_time({selector}[{span}]))"),
+    ]
+    .map(|expression| query_lane_values(query, &expression, host).map(lower));
+    let [Ok(compiler), Ok(samples)] = readings else {
+        return unavailable(source, "compiler_duty_vector_unavailable");
+    };
+    let mut duties = Vec::new();
+    let mut coverage = 1.0_f64;
+    let mut excluded = 0usize;
+    for lane in engaged_lanes {
+        let lane = lane.to_lowercase();
+        match (compiler.get(&lane), samples.get(&lane)) {
+            (None, None) => duties.push(0.0),
+            (Some(Some(seconds)), Some(Some(count))) => {
+                let lane_coverage =
+                    (count * push_interval_secs as f64 / window_secs as f64).min(1.0);
+                if lane_coverage < 0.9 {
                     excluded += 1;
                     continue;
                 }
-                lane_duties.push((compiler / engaged).clamp(0.0, 1.0));
                 coverage = coverage.min(lane_coverage);
+                duties.push((seconds / window_secs as f64).clamp(0.0, 1.0));
             }
-            Err(_) => excluded += 1,
+            _ => excluded += 1,
         }
     }
-    if lane_duties.is_empty() {
-        let reason = if under_minimum > 0 {
-            format!("no_lane_meets_minimum_observation:{min_observation_secs}s")
-        } else {
-            "no_lane_with_usable_watcher_coverage".to_owned()
-        };
-        return Evidence::unavailable(compile_source, reason, None);
+    if duties.is_empty() {
+        return unavailable(source, "no_engaged_lane_with_usable_compiler_coverage");
     }
-    let mean_duty = lane_duties.iter().sum::<f64>() / lane_duties.len() as f64;
-    let mut evidence = Evidence::available(mean_duty, compile_source, coverage);
+    let mut evidence = Evidence::available(
+        duties.iter().sum::<f64>() / duties.len() as f64,
+        source,
+        coverage,
+    );
     if excluded > 0 {
         evidence.reason = Some(format!(
-            "excluded_{excluded}_of_{}_lanes_for_coverage_or_minimum_observation",
-            lanes.len()
+            "excluded_{excluded}_of_{}_lanes_for_compiler_coverage",
+            engaged_lanes.len()
         ));
     }
     evidence
+}
+
+/// Determines whether a drain is complete from the lane's engine class and its compiler activity:
+/// the lane is not WORKING and built nothing during the window. A lane the engine did not
+/// classify, or classified UNKNOWN, leaves the drain undecided.
+#[implements("FR-041-AC-15")]
+pub fn live_drain_done(
+    query: &dyn PromQuery,
+    host: &str,
+    lane: &str,
+    class: Option<crate::fleet::classify::ClassKind>,
+    window_secs: u64,
+) -> Evidence<bool> {
+    use crate::fleet::classify::ClassKind;
+    let source = "fleet_engine.lane_class+ix_fleet_lane_compile_seconds_total";
+    if window_secs == 0 {
+        return Evidence::unavailable(source, "invalid_interval", None);
+    }
+    let Some(class) = class.filter(|class| *class != ClassKind::Unknown) else {
+        return Evidence::unavailable(source, "lane_class_unknown", None);
+    };
+    let compile_selector = format!(
+        "ix_fleet_lane_compile_seconds_total{{host=\"{}\",lane=\"{}\",job=\"ix-relay-watcher\"}}",
+        escape_label(host),
+        escape_label(lane)
+    );
+    match query_sum(
+        query,
+        &format!("sum(increase({compile_selector}[{window_secs}s]))"),
+    ) {
+        Ok(compile) => Evidence::available(
+            class != ClassKind::Working && compile.unwrap_or(0.0) <= 0.0,
+            source,
+            1.0,
+        ),
+        Err(error) => Evidence::unavailable(source, error, None),
+    }
 }
 
 /// Reads admission-blocked share for one complete tick interval.
@@ -513,63 +508,6 @@ pub fn live_admission_blocked_share(
         }
         (Err(error), _) | (_, Err(error)) => Evidence::unavailable(source, error, coverage),
         _ => Evidence::unavailable(source, "series_missing", coverage),
-    }
-}
-
-/// Determines whether a drain is complete from fresh watcher state and lane compiler activity.
-#[implements("FR-041-AC-15")]
-pub fn live_drain_done(
-    query: &dyn PromQuery,
-    host: &str,
-    lane: &str,
-    push_interval_secs: u64,
-    window_secs: u64,
-) -> Evidence<bool> {
-    let source = "relay_watcher.ix_fleet_lane_state_ratio+ix_fleet_lane_compile_seconds_total";
-    if push_interval_secs == 0 || window_secs == 0 {
-        return Evidence::unavailable(source, "invalid_interval", None);
-    }
-    let selector = format!(
-        "ix_fleet_lane_state_ratio{{host=\"{}\",lane=\"{}\"}}",
-        escape_label(host),
-        escape_label(lane)
-    );
-    let freshness = query_sum(query, &format!("min(time() - timestamp({selector}))"));
-    let non_working_selector = format!(
-        "ix_fleet_lane_state_ratio{{host=\"{}\",lane=\"{}\",state!=\"working\"}}",
-        escape_label(host),
-        escape_label(lane)
-    );
-    let newest_non_working = format!(
-        "({non_working_selector}) and on(host,lane,state) \
-         (timestamp({non_working_selector}) == on(host,lane) group_left \
-         max by(host,lane)(timestamp({selector})))"
-    );
-    let non_working = query_sum(query, &format!("sum({newest_non_working})"));
-    let compile_selector = format!(
-        "ix_fleet_lane_compile_seconds_total{{host=\"{}\",lane=\"{}\",job=\"ix-relay-watcher\"}}",
-        escape_label(host),
-        escape_label(lane)
-    );
-    let compile = query_sum(
-        query,
-        &format!("sum(increase({compile_selector}[{window_secs}s]))"),
-    );
-    match (freshness, non_working, compile) {
-        (Ok(Some(age)), Ok(state), Ok(compile))
-            if age >= 0.0 && age <= (2 * push_interval_secs) as f64 =>
-        {
-            Evidence::available(
-                state.is_some_and(|value| value > 0.0) && compile.unwrap_or(0.0) <= 0.0,
-                source,
-                1.0,
-            )
-        }
-        (Ok(None), _, _) => Evidence::unavailable(source, "watcher_state_missing_or_stale", None),
-        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => {
-            Evidence::unavailable(source, error, None)
-        }
-        _ => Evidence::unavailable(source, "watcher_state_stale", None),
     }
 }
 
@@ -1026,7 +964,7 @@ pub fn read_live(
     settings: &crate::fleet::tick::TickSettings,
 ) -> Result<SaturationReport, crate::fleet::FleetError> {
     use crate::fleet::live::{self, PromHttp};
-    use crate::fleet::{Coverage, SeriesSource, Sources, build_report};
+    use crate::fleet::{Coverage, SeriesSource, Sources};
     use crate::{LinearGraphQlSource, ReadService, WorkflowStateType};
     use relay_core::Relay;
     use relay_core::config::{CoreFlags, load_core};
@@ -1051,26 +989,24 @@ pub fn read_live(
         }) as Arc<dyn SeriesSource>
     });
     let relay_snapshot = live::read_relay(config.host_timeout);
-    let lease_current: HashMap<String, bool> = relay_snapshot
-        .as_ref()
-        .ok()
+    let leases = relay_snapshot.as_ref().ok().cloned();
+    let sources = Sources {
+        relay: relay_snapshot,
+        series,
+    };
+    // Saturation reads lane classes from the one fleet engine.
+    let report = crate::fleet::status_report(config, &sources, now_ms());
+    let lease_current: HashMap<String, bool> = leases
         .map(|relay| {
-            config
-                .hosts
+            crate::fleet::covered_hosts(&report)
                 .iter()
                 .map(|host| {
-                    let current = host_has_current_registry_lease(relay, host);
+                    let current = host_has_current_registry_lease(&relay, host);
                     (host.to_lowercase(), current)
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let sources = Sources {
-        relay: relay_snapshot,
-        series,
-    };
-    // Saturation intentionally reads only relay DEAD/UNREACHABLE and stale-host evidence.
-    let report = build_report(config, &sources, now_ms());
     if report.relay_unavailable || report.coverage() == Coverage::Failed {
         return Err(crate::fleet::FleetError::Tick(
             "relay lane registry unavailable for saturation".to_owned(),
@@ -1360,10 +1296,9 @@ pub fn read_live(
                 live_duty(
                     query,
                     &host_key,
-                    &lanes,
+                    &engaged_lanes(&report, &host_key),
                     window,
                     config.push_interval.as_secs(),
-                    config.min_duty_observation.as_secs(),
                 )
             })
             .unwrap_or_else(|| {
@@ -1517,69 +1452,6 @@ mod tests {
         }
     }
 
-    struct DutyPrometheus {
-        queries: Mutex<Vec<String>>,
-        compiler_samples: f64,
-    }
-
-    fn duty_vector(values: &[(&str, f64)]) -> String {
-        serde_json::json!({"status":"success","data":{"result":values.iter().map(|(lane,value)|
-            serde_json::json!({"metric":{"host":"host-a","lane":lane},"value":[0,value.to_string()]}))
-            .collect::<Vec<_>>()}}).to_string()
-    }
-
-    impl PromQuery for DutyPrometheus {
-        fn query(&self, expression: &str) -> Result<String, SourceError> {
-            self.queries.lock().unwrap().push(expression.to_owned());
-            let value = if expression.contains("increase(ix_fleet_lane_compile_seconds_total") {
-                360.0
-            } else if expression.contains("count_over_time(ix_fleet_lane_compile_seconds_total") {
-                self.compiler_samples
-            } else {
-                108.0
-            };
-            if value == 0.0 {
-                return Ok(r#"{"status":"success","data":{"result":[]}}"#.to_owned());
-            }
-            Ok(duty_vector(&[
-                ("host-a:ix-relay:builder", value),
-                ("host-a:workspace:unselected", value * 2.0),
-            ]))
-        }
-    }
-
-    struct LaneCoveragePrometheus;
-
-    impl PromQuery for LaneCoveragePrometheus {
-        fn query(&self, expression: &str) -> Result<String, SourceError> {
-            let (good, short) =
-                if expression.contains("increase(ix_fleet_lane_compile_seconds_total") {
-                    (324.0, 0.0)
-                } else if expression.contains("count_over_time(ix_fleet_lane_compile_seconds_total")
-                    || expression.contains("count_over_time((max by (host,lane)")
-                {
-                    (108.0, 80.0)
-                } else {
-                    return Err(SourceError(format!("unexpected query: {expression}")));
-                };
-            Ok(duty_vector(&[
-                ("host-a:workspace:good", good),
-                ("host-a:workspace:short", short),
-            ]))
-        }
-    }
-
-    struct NoCompileSeries;
-
-    impl PromQuery for NoCompileSeries {
-        fn query(&self, expression: &str) -> Result<String, SourceError> {
-            if expression.contains("ix_fleet_lane_compile_seconds_total") {
-                return Ok(r#"{"status":"success","data":{"result":[]}}"#.to_owned());
-            }
-            Ok(duty_vector(&[("host-a:workspace:idle", 108.0)]))
-        }
-    }
-
     struct AdmissionPrometheus {
         blocked: Option<f64>,
         samples: Option<f64>,
@@ -1602,61 +1474,6 @@ mod tests {
                 None => r#"{"status":"success","data":{"result":[]}}"#.to_owned(),
             })
         }
-    }
-
-    struct DrainPrometheus {
-        fresh_age: Option<f64>,
-        non_working: Option<f64>,
-        compile: Option<f64>,
-    }
-
-    impl PromQuery for DrainPrometheus {
-        fn query(&self, expression: &str) -> Result<String, SourceError> {
-            let value = if expression.contains("timestamp(ix_fleet_lane_state_ratio") {
-                self.fresh_age
-            } else if expression.contains("state!=\"working\"") {
-                self.non_working
-            } else {
-                self.compile
-            };
-            Ok(match value {
-                Some(value) => format!(
-                    r#"{{"status":"success","data":{{"result":[{{"value":[0,"{value}"]}}]}}}}"#
-                ),
-                None => r#"{"status":"success","data":{"result":[]}}"#.to_owned(),
-            })
-        }
-    }
-
-    #[trace("FR-041-AC-15")]
-    #[test]
-    fn drain_done_requires_fresh_non_working_state_and_no_compile_increase() {
-        let source = DrainPrometheus {
-            fresh_age: Some(10.0),
-            non_working: Some(1.0),
-            compile: None,
-        };
-        assert_eq!(
-            live_drain_done(&source, "host-a", "host-a:workspace:build", 30, 300).value,
-            Some(true)
-        );
-        let building = DrainPrometheus {
-            compile: Some(1.0),
-            ..source
-        };
-        assert_eq!(
-            live_drain_done(&building, "host-a", "host-a:workspace:build", 30, 300).value,
-            Some(false)
-        );
-        let stale = DrainPrometheus {
-            fresh_age: Some(90.0),
-            non_working: Some(1.0),
-            compile: None,
-        };
-        assert_eq!(
-            live_drain_done(&stale, "host-a", "host-a:workspace:build", 30, 300).value,
-            None
-        );
     }
 
     #[trace("FR-041-AC-16")]
@@ -1697,217 +1514,6 @@ mod tests {
             evidence.reason.as_deref(),
             Some("coverage_below_90_percent")
         );
-    }
-
-    #[trace("FR-041-AC-5")]
-    #[test]
-    fn live_watcher_duty_uses_real_metrics_and_deduplicates_state_series() {
-        let source = DutyPrometheus {
-            queries: Mutex::new(Vec::new()),
-            compiler_samples: 108.0,
-        };
-        let duty = live_duty(
-            &source,
-            "host-a",
-            &["host-a:ix-relay:builder".to_owned()],
-            3_600,
-            30,
-            3_000,
-        );
-        assert_eq!(duty.value, Some(360.0 / 3_240.0));
-        assert_eq!(duty.coverage, Some(0.9));
-        let queries = source.queries.lock().unwrap();
-        assert!(queries.iter().any(|query| {
-            query.contains("ix_fleet_lane_compile_seconds_total")
-                && query.contains("job=\"ix-relay-watcher\"")
-                && query.contains("increase(")
-        }));
-        assert!(queries.iter().any(|query| {
-            query.contains("ix_fleet_lane_state_ratio")
-                && query.contains("count_over_time(")
-                && query.contains("host=\"host-a\"")
-                && !query.contains("lane=")
-                && query.contains("job=\"ix-relay-watcher\"")
-                && query.contains("max by (host,lane)")
-        }));
-        assert!(
-            queries
-                .iter()
-                .any(|query| query.contains("state!=\"idle\""))
-        );
-    }
-
-    struct StarvedLanePrometheus;
-
-    impl PromQuery for StarvedLanePrometheus {
-        fn query(&self, expression: &str) -> Result<String, SourceError> {
-            let value = if expression.contains("increase(ix_fleet_lane_compile_seconds_total") {
-                90.0
-            } else if expression.contains("count_over_time(ix_fleet_lane_compile_seconds_total") {
-                108.0
-            } else if expression.contains("state!=\"idle\"") {
-                36.0
-            } else {
-                108.0
-            };
-            Ok(duty_vector(&[("host-a:workspace:builder", value)]))
-        }
-    }
-
-    #[trace("FR-041-AC-5")]
-    #[test]
-    fn duty_vectors_use_four_queries_and_preserve_missing_lane_evidence() {
-        let source = DutyPrometheus {
-            queries: Mutex::new(Vec::new()),
-            compiler_samples: 108.0,
-        };
-        let lanes = vec![
-            "host-a:ix-relay:builder".to_owned(),
-            "host-a:workspace:missing".to_owned(),
-        ];
-        let duty = live_duty(&source, "host-a", &lanes, 3_600, 30, 3_000);
-        assert_eq!(source.queries.lock().unwrap().len(), 4);
-        assert_eq!(duty.value, Some(360.0 / 3_240.0));
-        assert_eq!(duty.coverage, Some(0.9));
-        assert_eq!(
-            duty.reason.as_deref(),
-            Some("excluded_1_of_2_lanes_for_coverage_or_minimum_observation")
-        );
-    }
-
-    #[trace("FR-041-AC-5")]
-    #[test]
-    fn duty_vector_rejects_duplicate_cross_host_and_nonfinite_rows() {
-        struct Rows(String);
-        impl PromQuery for Rows {
-            fn query(&self, _: &str) -> Result<String, SourceError> {
-                Ok(self.0.clone())
-            }
-        }
-        let lane = "host-a:workspace:builder";
-        let duplicate = duty_vector(&[(lane, 108.0), (lane, 108.0)]);
-        let wrong_host = duty_vector(&[(lane, 108.0)]).replace("\"host-a\"", "\"host-b\"");
-        let nonfinite = duty_vector(&[(lane, f64::NAN)]);
-        for body in [duplicate, wrong_host, nonfinite] {
-            let duty = live_duty(&Rows(body), "host-a", &[lane.to_owned()], 3_600, 30, 3_000);
-            assert_eq!(duty.value, None);
-            assert!(duty.reason.is_some());
-        }
-        let valid = "host-a:workspace:good";
-        let body = duty_vector(&[(lane, f64::NAN), (valid, 108.0)]);
-        let duty = live_duty(
-            &Rows(body),
-            "host-a",
-            &[lane.to_owned(), valid.to_owned()],
-            3_600,
-            30,
-            3_000,
-        );
-        assert_eq!(duty.value, Some(108.0 / 3240.0));
-        assert_eq!(
-            duty.reason.as_deref(),
-            Some("excluded_1_of_2_lanes_for_coverage_or_minimum_observation")
-        );
-    }
-
-    #[trace("FR-041-AC-5")]
-    #[test]
-    fn lane_duty_uses_engaged_time_and_excludes_idle_samples() {
-        let duty = live_duty(
-            &StarvedLanePrometheus,
-            "host-a",
-            &["host-a:workspace:builder".to_owned()],
-            3_600,
-            30,
-            1_000,
-        );
-        assert_eq!(duty.value, Some(90.0 / 1_080.0));
-    }
-
-    #[trace("FR-041-AC-5")]
-    #[test]
-    fn missing_watcher_coverage_never_becomes_zero_duty() {
-        let source = DutyPrometheus {
-            queries: Mutex::new(Vec::new()),
-            compiler_samples: 0.0,
-        };
-        let duty = live_duty(
-            &source,
-            "host-a",
-            &["host-a:ix-relay:builder".to_owned()],
-            3_600,
-            30,
-            3_000,
-        );
-        assert_eq!(duty.value, None);
-        assert!(duty.reason.unwrap().contains("coverage"));
-    }
-
-    #[trace("FR-041-AC-5")]
-    #[test]
-    fn live_duty_excludes_undercovered_lanes_and_applies_minimum_observation() {
-        let lanes = vec![
-            "host-a:workspace:good".to_owned(),
-            "host-a:workspace:short".to_owned(),
-        ];
-        let duty = live_duty(&LaneCoveragePrometheus, "host-a", &lanes, 3_600, 30, 3_000);
-        assert_eq!(duty.value, Some(0.1));
-
-        let minimum_not_met = live_duty(
-            &LaneCoveragePrometheus,
-            "host-a",
-            &lanes[..1],
-            3_600,
-            30,
-            3_300,
-        );
-        assert_eq!(minimum_not_met.value, None);
-        assert_eq!(
-            minimum_not_met.reason.as_deref(),
-            Some("no_lane_meets_minimum_observation:3300s")
-        );
-    }
-
-    #[trace("FR-041-AC-5")]
-    #[test]
-    fn current_watcher_lane_without_compile_series_is_zero_duty() {
-        let duty = live_duty(
-            &NoCompileSeries,
-            "host-a",
-            &["host-a:workspace:idle".to_owned()],
-            3_600,
-            30,
-            3_000,
-        );
-        assert_eq!(duty.value, Some(0.0));
-        let report = evaluate(SaturationInput {
-            observed_at_ms: 1,
-            window_secs: 3_600,
-            queue_depth: 2,
-            hosts: vec![HostInput {
-                host: "host-a".to_owned(),
-                sustainable_slots: Evidence::available(2, "config", 1.0),
-                lane_capacity: Evidence::available(4, "relay", 1.0),
-                build_slots_busy: Evidence::unavailable("broker", "missing", None),
-                build_slots_configured: Evidence::unavailable("broker", "missing", None),
-                duty,
-                active_lanes: 1,
-                supplied_lanes: 0,
-                unsupplied_lanes: 1,
-                assignment_evidence_available: true,
-                stale_host: false,
-            }],
-            project_ready: Some(BTreeMap::from([("QSL".to_owned(), 0)])),
-            queued_behind_first: Some(0),
-            planners: BTreeMap::new(),
-            project_lanes: BTreeMap::from([("QSL".to_owned(), 1)]),
-        });
-        assert_eq!(report.hosts[0].lanes_needed.value, None);
-        assert_eq!(
-            report.hosts[0].lanes_needed.reason.as_deref(),
-            Some("zero_duty")
-        );
-        assert_eq!(report.ready_buffer_deficit.value, None);
     }
 
     #[trace("FR-041-AC-1")]
@@ -2478,5 +2084,57 @@ mod tests {
         );
         assert_eq!(report.hosts[0].sustainable_slots.value, Some(0));
         assert_eq!(report.hosts[0].lane_capacity.value, Some(0));
+    }
+
+    /// Canned compiler vectors keyed by a substring of the query.
+    struct CompilePrometheus(Vec<(&'static str, &'static str)>);
+
+    impl PromQuery for CompilePrometheus {
+        fn query(&self, expression: &str) -> Result<String, SourceError> {
+            let rows = self
+                .0
+                .iter()
+                .find(|(key, _)| expression.contains(key))
+                .map_or("", |(_, rows)| rows);
+            Ok(format!(
+                r#"{{"status":"success","data":{{"result":[{rows}]}}}}"#
+            ))
+        }
+    }
+
+    #[trace("FR-041-AC-5")]
+    #[test]
+    fn duty_averages_compile_time_over_the_engine_engaged_lanes_only() {
+        let source = CompilePrometheus(vec![
+            (
+                "increase(",
+                r#"{"metric":{"host":"host-a","lane":"host-a:w:one"},"value":[1,"1800"]},{"metric":{"host":"host-a","lane":"host-a:w:idle"},"value":[1,"3600"]}"#,
+            ),
+            (
+                "count_over_time(",
+                r#"{"metric":{"host":"host-a","lane":"host-a:w:one"},"value":[1,"120"]},{"metric":{"host":"host-a","lane":"host-a:w:idle"},"value":[1,"120"]}"#,
+            ),
+        ]);
+        // `idle` is not engaged; `two` has no compiler series and built nothing.
+        let lanes = ["host-a:w:one".to_owned(), "host-a:w:two".to_owned()];
+        let duty = live_duty(&source, "host-a", &lanes, 3_600, 30);
+        assert_eq!(duty.value, Some(0.25));
+        assert!(live_duty(&source, "host-a", &[], 3_600, 30).value.is_none());
+    }
+
+    #[trace("FR-041-AC-15")]
+    #[test]
+    fn drain_is_done_when_the_engine_class_is_not_working_and_nothing_compiled() {
+        use crate::fleet::classify::ClassKind;
+        let quiet = CompilePrometheus(Vec::new());
+        let building = CompilePrometheus(vec![("increase(", r#"{"metric":{},"value":[1,"5"]}"#)]);
+        let lane = "host-a:w:build";
+        let done =
+            |query: &dyn PromQuery, class| live_drain_done(query, "host-a", lane, class, 300);
+        assert_eq!(done(&quiet, Some(ClassKind::Idle)).value, Some(true));
+        assert_eq!(done(&quiet, Some(ClassKind::Working)).value, Some(false));
+        assert_eq!(done(&building, Some(ClassKind::Idle)).value, Some(false));
+        assert_eq!(done(&quiet, Some(ClassKind::Unknown)).value, None);
+        assert_eq!(done(&quiet, None).value, None);
     }
 }
