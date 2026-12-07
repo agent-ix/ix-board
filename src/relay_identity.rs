@@ -62,10 +62,11 @@ impl NativeIdentity {
                 .address
                 .as_deref()
                 .is_some_and(|found| found.eq_ignore_ascii_case(address))
+            // `agent-msg whoami --json` names a verified lead by its location address.
+            && self.name.eq_ignore_ascii_case(address)
             && registration
                 .full_address()
                 .is_some_and(|found| found.to_string().eq_ignore_ascii_case(address))
-            && self.name == registration.name.as_str()
             && pane.is_some()
             && registration.herdr_pane.as_ref().map(|found| found.as_str()) == pane
     }
@@ -82,11 +83,15 @@ mod tests {
         let registration: relay_core::Registration = serde_json::from_value(serde_json::json!({"name":"native-coordinator","machine":"draco","kind":"claude","session_id":"native-sid","herdr_pane":"w1:p1","last_seen_ms":1000,
             "place":{"workspace":"qsl","tab":"arch","herdr_ids":{"workspace":"w1","tab":"t1","pane":"w1:p1","session_id":"native-sid","verified_at_ms":1000}}})).expect("genuine registration");
         let registrations = [registration.clone()];
-        let identity: NativeIdentity = serde_json::from_value(serde_json::json!({"name":"native-coordinator","address":"draco:qsl:arch","source":"location"})).expect("shared resolver wire");
+        // `agent-msg whoami --json` reports the lane address as `name`, never the session name.
+        let identity: NativeIdentity = serde_json::from_value(serde_json::json!({"name":"draco:qsl:arch","address":"draco:qsl:arch","source":"location"})).expect("shared resolver wire");
         let genuine = verified_registration(&registrations, "draco:qsl:arch", 1000)
             .expect("unique fresh native caller");
         assert!(identity.matches(genuine, "draco:qsl:arch", Some("w1:p1")));
         assert!(!identity.matches(genuine, "draco:qsl:arch", Some("w1:p9")));
+        assert!(!identity.matches(genuine, "draco:qsl:arch", None));
+        let other: NativeIdentity = serde_json::from_value(serde_json::json!({"name":"draco:qsl:lane","address":"draco:qsl:lane","source":"location"})).expect("other lane wire");
+        assert!(!other.matches(genuine, "draco:qsl:arch", Some("w1:p1")));
         let writer = relay_core::assignment::AssignWriter::from_config(
             &serde_json::from_value(serde_json::json!({"orchestrator":true}))
                 .expect("configured role"),
