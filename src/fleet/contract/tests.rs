@@ -917,6 +917,18 @@ fn relay_focus_records_use_the_checked_adapter() {
 }
 
 #[test]
+#[trace("FR-054-AC-14")]
+fn relay_focus_records_carry_the_writing_session() {
+    let with = "{\"addr\":\"host-a:team:lane\",\"server_ms\":7,\"kind\":\"pre_tool\",\"session\":\"codex-a\",\"cwd\":\"/tmp/work\",\"branch\":\"SWM-638\"}";
+    let (_, focus) = relay::focus_event(with, 0).unwrap().unwrap();
+    assert_eq!(focus.session, "codex-a");
+
+    let without = "{\"addr\":\"host-a:team:lane\",\"server_ms\":7,\"kind\":\"pre_tool\",\"cwd\":\"/tmp/work\",\"branch\":\"SWM-638\"}";
+    let (_, focus) = relay::focus_event(without, 0).unwrap().unwrap();
+    assert!(focus.session.is_empty());
+}
+
+#[test]
 #[trace("FR-053-AC-7", "FR-053-AC-8")]
 fn samples_are_bounded_and_redacted_and_versions_are_listed() {
     let violation = Violation::new(

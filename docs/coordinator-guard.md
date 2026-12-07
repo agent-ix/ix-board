@@ -124,13 +124,14 @@ The relay confirms that a worker read an order only from a Claude transcript.
 A Codex lane never confirms one, so its orders stay unread.
 The check settles such an order with later evidence from the lane's current session:
 
-- a status reply that session submitted after the order was sent, or
+- a status reply that session submitted after the order was sent, to a status request created after the order, or
 - a hook event of that session, after the order, in a worktree of the order's expected ticket.
 
 A settled order counts as acted. It adds no unread-order fault and no stale-order flag.
 It still reserves its expected ticket.
 The lane's `settled_orders` lists each one, for example `order m-1 superseded by status reply status-1-1 at 1764990000000`.
-Evidence from before the order or from another session settles nothing.
+A reply to a request created before the order settles nothing. Neither does evidence from before the order or from another session.
+A lane lists at most 20 settled orders, newest first, and counts the rest.
 
 The check reads status replies only for requests you record:
 

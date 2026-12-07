@@ -23,12 +23,21 @@ pub struct LaneSession<'a> {
     pub agent: &'a relay_core::AgentName,
     /// Native harness session ID of the current verified registration.
     pub session_id: &'a str,
-    /// Structured status replies read from the relay, from any agent.
-    pub replies: &'a [relay_core::StatusReply],
+    /// Structured status replies read from the relay, from any agent, with their requests.
+    pub replies: &'a [RequestReply],
     /// The lane's hook events, from any session.
     pub events: &'a [FocusEvent],
     /// Configured team keys used to read a ticket from an event's worktree.
     pub team_keys: &'a [String],
+}
+
+/// One status reply together with the time its request was created.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequestReply {
+    /// Relay-assigned creation time of the answered request, Unix milliseconds.
+    pub request_created_at_ms: u64,
+    /// The reply.
+    pub reply: relay_core::StatusReply,
 }
 
 /// The evidence that settled one order.
@@ -62,6 +71,18 @@ pub struct Settled {
 }
 
 impl Settled {
+    /// Relay time of the settling evidence, Unix milliseconds.
+    #[must_use]
+    #[implements("FR-054-AC-14")]
+    pub fn at_ms(&self) -> i64 {
+        match &self.disposition {
+            Disposition::StatusReply {
+                submitted_at_ms, ..
+            } => i64::try_from(*submitted_at_ms).unwrap_or(i64::MAX),
+            Disposition::ExpectedWork { at_ms, .. } => *at_ms,
+        }
+    }
+
     /// One line naming the order and the evidence, for reports.
     #[must_use]
     #[implements("FR-054-AC-14")]
@@ -93,10 +114,13 @@ pub fn disposition(
     let reply = session
         .replies
         .iter()
-        .filter(|reply| {
-            reply.agent == *session.agent
-                && i64::try_from(reply.submitted_at_ms).is_ok_and(|at| at > enqueued_at_ms)
+        .filter(|answered| {
+            let after = |at: u64| i64::try_from(at).is_ok_and(|at| at > enqueued_at_ms);
+            answered.reply.agent == *session.agent
+                && after(answered.request_created_at_ms)
+                && after(answered.reply.submitted_at_ms)
         })
+        .map(|answered| &answered.reply)
         .min_by_key(|reply| reply.submitted_at_ms);
     if let Some(reply) = reply {
         return Some(Disposition::StatusReply {
@@ -199,17 +223,20 @@ mod tests {
         )
     }
 
-    fn reply(agent: &relay_core::AgentName, at_ms: u64) -> relay_core::StatusReply {
-        relay_core::StatusReply {
-            request_id: "status-1-1".parse().expect("request id"),
-            agent: agent.clone(),
-            tickets: Vec::new(),
-            pull_requests: Vec::new(),
-            blocker_ticket_ids: Vec::new(),
-            lane_state: relay_core::LaneState::Active,
-            spare_coder_slots: 0,
-            owner_decisions: Vec::new(),
-            submitted_at_ms: at_ms,
+    fn reply(agent: &relay_core::AgentName, requested_ms: u64, at_ms: u64) -> RequestReply {
+        RequestReply {
+            request_created_at_ms: requested_ms,
+            reply: relay_core::StatusReply {
+                request_id: "status-1-1".parse().expect("request id"),
+                agent: agent.clone(),
+                tickets: Vec::new(),
+                pull_requests: Vec::new(),
+                blocker_ticket_ids: Vec::new(),
+                lane_state: relay_core::LaneState::Active,
+                spare_coder_slots: 0,
+                owner_decisions: Vec::new(),
+                submitted_at_ms: at_ms,
+            },
         }
     }
 
@@ -253,7 +280,7 @@ mod tests {
     fn session<'a>(
         agent: &'a relay_core::AgentName,
         session_id: &'a str,
-        replies: &'a [relay_core::StatusReply],
+        replies: &'a [RequestReply],
         events: &'a [FocusEvent],
     ) -> LaneSession<'a> {
         LaneSession {
@@ -270,7 +297,7 @@ mod tests {
     #[trace("FR-054-AC-14")]
     fn status_reply_from_the_current_session_after_the_order_settles_it() {
         let current = agent("codex-a");
-        let replies = [reply(&current, 2_000)];
+        let replies = [reply(&current, 1_500, 2_000)];
         let mut read = unread("m-1", 1_000, None);
 
         let settled = settle(&mut read, &[session(&current, "codex-a", &replies, &[])]);
@@ -288,7 +315,21 @@ mod tests {
     #[trace("FR-054-AC-14")]
     fn status_reply_before_the_order_settles_nothing() {
         let current = agent("codex-a");
-        let replies = [reply(&current, 999), reply(&current, 1_000)];
+        let replies = [reply(&current, 500, 999), reply(&current, 500, 1_000)];
+        let mut read = unread("m-1", 1_000, None);
+
+        let settled = settle(&mut read, &[session(&current, "codex-a", &replies, &[])]);
+
+        assert!(settled.is_empty());
+        assert_eq!(read.unread_orders.len(), 1);
+        assert_eq!(read.orders.len(), 1);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-14")]
+    fn a_late_reply_to_a_request_created_before_the_order_settles_nothing() {
+        let current = agent("codex-a");
+        let replies = [reply(&current, 900, 2_000), reply(&current, 1_000, 2_500)];
         let mut read = unread("m-1", 1_000, None);
 
         let settled = settle(&mut read, &[session(&current, "codex-a", &replies, &[])]);
@@ -303,7 +344,7 @@ mod tests {
     fn evidence_from_another_session_settles_nothing() {
         let current = agent("codex-b");
         let previous = agent("codex-a");
-        let replies = [reply(&previous, 2_000)];
+        let replies = [reply(&previous, 1_500, 2_000)];
         let events = [event("codex-a", 2_000, "swm-762-codex-receipts")];
         let mut read = unread("m-1", 1_000, Some("SWM-762"));
 
