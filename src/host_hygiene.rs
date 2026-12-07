@@ -998,7 +998,7 @@ const FEDERATE_SERIES: &str = "ix_build_(running|units_used|units_capacity|polic
 /// Builds the Prometheus federate URL that selects the host and build series.
 ///
 /// `prometheus_url` is the Prometheus HTTP API base. A `host` made only of letters,
-/// digits, `-`, `_` and `.` narrows the selection to that host label, ignoring case.
+/// digits, `-` and `_` narrows the selection to that host label, ignoring case.
 #[implements("FR-048-AC-14")]
 pub fn federate_metrics_url(prometheus_url: &str, host: Option<&str>) -> Result<String, String> {
     let base = prometheus_url.trim_end_matches('/');
@@ -1179,12 +1179,16 @@ pub fn parse_build_metrics(text: &str) -> BTreeMap<String, BuildHostMetrics> {
     result
 }
 
-/// Reduces an ix-build owner `user@host:lane` to the lowercase `host:lane` join key.
+/// Reduces an ix-build owner to its lowercase lane address.
+///
+/// Both forms ix-build owners take are accepted: `user@host:tab` gives `host:tab` and
+/// `user@host:workspace:tab` gives `host:workspace:tab`.
 #[implements("FR-018-AC-30")]
 pub fn owner_lane(owner: &str) -> Option<String> {
     let (_, address) = owner.split_once('@')?;
-    let (host, lane) = address.split_once(':')?;
-    (!host.is_empty() && !lane.is_empty()).then(|| format!("{host}:{lane}").to_lowercase())
+    let parts = address.split(':').collect::<Vec<_>>();
+    (matches!(parts.len(), 2 | 3) && parts.iter().all(|part| !part.is_empty()))
+        .then(|| address.to_lowercase())
 }
 
 /// Normalizes host labels for case-insensitive policy and metrics joins.
@@ -2133,6 +2137,7 @@ mod tests {
         assert_eq!(linux.units_capacity, Some(8.0));
         assert_eq!(linux.leases_by_lane["host-b:lane-two"], 1);
         assert_eq!(linux.leases_by_lane["host-b:lane-three"], 1);
+        assert_eq!(linux.leases_by_lane["host-b:ws-one:lane-four"], 1);
         assert_eq!(linux.observed_at_epoch_secs, Some(1_796_621_069));
 
         let mac = &rows["host-a"];
@@ -2222,7 +2227,12 @@ mod tests {
 
     #[test]
     #[trace("FR-018-AC-30")]
-    fn owner_lane_drops_the_user_and_lowercases_the_host() {
+    fn owner_lane_accepts_tab_and_workspace_tab_forms_case_insensitively() {
+        assert_eq!(
+            owner_lane("user@Host-A:WS:Lane-One").as_deref(),
+            Some("host-a:ws:lane-one")
+        );
+        assert_eq!(owner_lane("user@host-a:a:b:c"), None);
         assert_eq!(
             owner_lane("user@Host-A:lane-one").as_deref(),
             Some("host-a:lane-one")

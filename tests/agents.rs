@@ -704,7 +704,7 @@ fn report(machines: Vec<Machine>) -> AgentsReport {
 
 #[trace("FR-018-AC-30", "FR-048-AC-9")]
 #[test]
-fn live_ix_build_lease_matches_canonical_herdr_workspace_and_tab_labels() {
+fn live_ix_build_lease_matches_machine_tab_and_machine_workspace_tab_owners() {
     let host: Vec<Arc<dyn Host>> = vec![Arc::new(machine())];
     let leases = BTreeSet::from(["local:coder".to_owned()]);
     let report = build_report_with_leases(
@@ -721,6 +721,24 @@ fn live_ix_build_lease_matches_canonical_herdr_workspace_and_tab_labels() {
             .processes
             .contains(&"ix-build lease".to_owned())
     );
+
+    for (owner, active) in [("local:team:coder", true), ("local:other:coder", false)] {
+        let report = build_report_with_leases(
+            &host,
+            &["team".into()],
+            IDLE,
+            HOST_TIMEOUT,
+            &mut |_| Ok(None),
+            &BTreeSet::from([owner.to_owned()]),
+        );
+        assert_eq!(
+            report.agents[0]
+                .processes
+                .contains(&"ix-build lease".to_owned()),
+            active,
+            "{owner}"
+        );
+    }
 
     let pane_id_owner = BTreeSet::from(["local:w:p".to_owned()]);
     let report = build_report_with_leases(

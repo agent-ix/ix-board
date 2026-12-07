@@ -47,7 +47,7 @@ The command SHALL collect supported process evidence for build or gate commands
 (`cargo`, `rustc`, `make`, `gh`, `flock`, `pytest`, `npm`, `pnpm`) whose environment
 attributes them to the pane's `HERDR_PANE_ID`. A `ix-build.sh` command name alone SHALL NOT
 establish build activity. For ix-build leases, the command SHALL match the current
-`ix_build_owner_running` lease owner (`user@machine:lane`) against the machine and tab label
+`ix_build_owner_running` lease owner (`user@machine:tab` or `user@machine:workspace:tab`) against the machine, workspace and tab label
 returned by Herdr. Missing or unreadable lease metrics SHALL be reported as unavailable. The command SHALL
 report process collection as unavailable on unsupported platforms or permission failure, rather
 than an empty process list.
@@ -254,7 +254,7 @@ instead of treating a partial or failed command as a complete zero-worker report
 | FR-018-AC-27 | A herdr `done` pane whose session shows no open turn, with no prompt, question, worker or attributed process, is IDLE (RECENT within idle-after) and not UNKNOWN; with a pending prompt or question PROMPT/ASKING still take precedence; a herdr `done` pane whose session shows an open turn is not IDLE and records the contradiction. | Test |
 | FR-018-AC-28 | A Codex rollout larger than the byte limit yields the latest lifecycle state from its tail; when no lifecycle record is found within the limit the evidence is unavailable with a reason and the row is partial. | Test |
 | FR-018-AC-29 | With one machine timing out and others healthy, the healthy machines' rows are returned unchanged within the per-machine timeout, `missing_hosts` lists the failed machine with reason and elapsed time, and the exit status is non-zero. | Test |
-| FR-018-AC-30 | An `ix_build_owner_running` owner of the form `user@machine:lane` whose machine and lane match the current Herdr machine and tab label (case-insensitively) is reported as active process evidence independently of process-name collection; only known work-command executables enter process evidence, `ix-build.sh` text alone and a pane id used as a tab label do not establish a lease, and missing metrics are explicit. Without an explicit metrics URL the command reads the Prometheus federate endpoint. | Test |
+| FR-018-AC-30 | An `ix_build_owner_running` owner of the form `user@machine:tab` or `user@machine:workspace:tab` whose machine and tab (and, in the three-part form, workspace) match the current Herdr machine, workspace label and tab label (case-insensitively) is reported as active process evidence independently of process-name collection; only known work-command executables enter process evidence, `ix-build.sh` text alone and a pane id used as a tab label do not establish a lease, and missing metrics are explicit. Without an explicit metrics URL the command reads the Prometheus federate endpoint. | Test |
 | FR-018-AC-31 | A forked Codex rollout (first header carries `forked_from_id`) skips the copied parent records (compacted window, tool calls and the parent's own turn close) until its first own `task_started` or `turn_started`, so the copied history adds no lifecycle issue and no state. A `spawn_agent`, `list_agents` or `followup_task` result whose output is a Codex failed-call string (`failed to parse function arguments`, `collab spawn failed:`, `collab tool failed:`, `live agent path … not found`, or `agent path … already exists`) changes no state and adds no issue; any other non-JSON result is still `unsupported_lifecycle_tool_result`. | Test |
 
 ## Dependencies

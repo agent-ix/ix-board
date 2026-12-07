@@ -113,7 +113,7 @@ fn sample(request: &WindowRequest) -> WindowMeasurements {
     let output_basis = value("tickets_prs".to_owned(), "ix-board.capacity", at);
     WindowMeasurements {
         lanes: value(request.lanes, "ledger.capacity_window", at),
-        build_slots_busy: value(2, "prometheus.ix_build_units_used", at),
+        build_slots_busy: value(2, "prometheus.ix_build_running", at),
         build_slots_sustainable: value(
             2,
             "ix_board_config:fleet.capacity_limits.host-a.build_slots",
@@ -181,9 +181,12 @@ impl MeasurementSource for UnavailableSlotsSource {
     fn measure(&self, request: &WindowRequest) -> Result<WindowMeasurements, CapacityError> {
         let mut measurement = sample(request);
         measurement.build_slots_busy =
-            Observation::unavailable("ix_build_units_used", "series_missing", None);
-        measurement.build_slots_sustainable =
-            Observation::unavailable("ix_build_units_capacity", "series_missing", None);
+            Observation::unavailable("ix_build_running", "series_missing", None);
+        measurement.build_slots_sustainable = Observation::unavailable(
+            "ix_board_config:fleet.capacity_limits.host-a.build_slots",
+            "series_missing",
+            None,
+        );
         measurement.slots_busy_equals_sustainable = Observation::unavailable(
             "ix-board.derived:build_slots_busy==build_slots_sustainable",
             "slot_values_unavailable",
@@ -379,7 +382,7 @@ fn saturation_coverage_controls_window_validity_when_metrics_are_unavailable() {
         rampup_end_ms: rampup_end,
     });
     measurement.build_slots_busy =
-        Observation::unavailable("ix_build_units_used", "series_missing", None);
+        Observation::unavailable("ix_build_running", "series_missing", None);
     measurement.build_slots_sustainable =
         Observation::unavailable("config", "not_configured", None);
     measurement.host_output_per_hour = Observation::unavailable("output", "source_missing", None);

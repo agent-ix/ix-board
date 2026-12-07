@@ -1,6 +1,7 @@
 ix_build_owner_running{host="host-a",owner="user@Host-A:lane-one"} 1 1796621070350
 ix_build_owner_running{host="host-b",owner="user@host-b:lane-three"} 1 1796621069255
 ix_build_owner_running{host="host-b",owner="user@host-b:lane-two"} 1 1796621069255
+ix_build_owner_running{host="host-b",owner="user@Host-B:ws-one:lane-four"} 1 1796621069255
 ix_build_policy_maximum_load{host="host-a"} 36 1796621070350
 ix_build_policy_maximum_load{host="host-b"} 16 1796621069255
 ix_build_queue_depth_by_reason{class="point",host="host-a",reason="ready"} 0 1796621070350
