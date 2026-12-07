@@ -58,7 +58,12 @@ fn series(window: u64, blocked: &[(&str, &str)]) -> HostSeries {
             .iter()
             .map(|(lane, reason)| (lane.to_lowercase(), (*reason).to_owned()))
             .collect(),
-        blocked_observed_at: BTreeMap::new(),
+        // The relay samples each blocked report at relay time; a report without its own sample
+        // time is unavailable evidence (FR-053).
+        blocked_observed_at: blocked
+            .iter()
+            .map(|(lane, _)| (lane.to_lowercase(), u64::try_from(NOW / 1000).unwrap()))
+            .collect(),
         probes: vec![ProbeReading {
             source: "cpu".to_owned(),
             ok: true,
@@ -292,6 +297,14 @@ impl World {
             receipts: &receipts,
         };
         build_report(&self.cfg, &sources, local_now_ms)
+    }
+
+    /// The report as `fleet status` finishes it: completeness is settled when host evidence
+    /// enriches the rows. No host observation is collected here, so the relay evidence stands.
+    fn run_final(&self) -> FleetReport {
+        let mut report = self.run();
+        ix_board::fleet::activity::enrich(&mut report, &self.cfg, BTreeMap::new());
+        report
     }
 }
 
@@ -930,6 +943,10 @@ fn prometheus_responses_become_host_series_with_relay_thresholds() {
         "time() - timestamp",
         vector(r#"{"metric":{},"value":[1,"12"]}"#),
     );
+    canned.insert(
+        "timestamp(ix_fleet_lane_blocked",
+        vector(r#"{"metric":{"lane":"Host-d:wB:pJ","host":"host-d"},"value":[1,"1700"]}"#),
+    );
     let source = PrometheusSeries {
         query: CannedProm(canned),
     };
@@ -938,6 +955,7 @@ fn prometheus_responses_become_host_series_with_relay_thresholds() {
         read.blocked.get("host-d:wb:pj").map(String::as_str),
         Some("permission")
     );
+    assert_eq!(read.blocked_observed_at.get("host-d:wb:pj"), Some(&1700));
     assert!(!read.blocked.contains_key("host-d:wb:pm"));
     assert_eq!(read.config.working_window, Some(Duration::from_secs(300)));
     assert_eq!(read.compile_seconds.get("host-d:wb:pn"), Some(&42.5));
@@ -982,6 +1000,7 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
                     "time() - timestamp",
                     vector(r#"{"metric":{},"value":[1,"12"]}"#),
                 ),
+                ("timestamp(ix_fleet_lane_blocked", vector("")),
             ])),
         }
         .host_series("host-a")
@@ -1288,7 +1307,7 @@ fn an_unreadable_prometheus_keeps_hook_evidence_with_marked_default_thresholds()
         "h".to_owned(),
         Err(SourceError("client build failed: tls".to_owned())),
     );
-    let report = world.run();
+    let report = world.run_final();
     assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Working);
     assert!(report.rows.iter().all(|r| r.thresholds_defaulted));
     assert!(
@@ -1339,6 +1358,7 @@ fn empty_prometheus_results_mark_the_required_series_absent_under_one_set_of_nam
             ("ix_fleet_lane_compile_seconds_total", empty),
             ("ix_fleet_host_busy_ratio", empty),
             ("time() - timestamp", empty),
+            ("timestamp(ix_fleet_lane_blocked", empty),
         ])),
     };
     let read = source.host_series("h").unwrap();
@@ -1519,7 +1539,7 @@ fn the_relays_expired_orders_become_expired_orders_per_lane_address() {
     assert!(!source.contains("ack_deadline") && !source.contains("deadline_ms"));
 }
 
-#[trace("FR-034-AC-12", "FR-034-AC-17", "FR-034-AC-22")]
+#[trace("FR-034-AC-12", "FR-034-AC-17", "FR-034-AC-22", "FR-034-AC-38")]
 #[test]
 fn an_expired_order_to_an_unregistered_recipient_is_a_defect_row() {
     let read = live::receipt_read_from(
@@ -1535,10 +1555,16 @@ fn an_expired_order_to_an_unregistered_recipient_is_a_defect_row() {
             target: "s:gone:9".to_owned()
         }]
     );
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
+    // A determined lane on a host with a usable busy ratio: only the notice is left to judge.
+    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)], &[]);
+    if let Some(Ok(series)) = world.series.hosts.get_mut("h") {
+        series.busy_ratio = Some(0.5);
+        series.busy_sample_age = Some(Duration::from_secs(10));
+    }
     world.read_extra = read;
-    let report = world.run();
-    assert!(report.complete);
+    let report = world.run_final();
+    assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Working);
+    assert!(report.complete, "{:?}", report.defects);
     let notice = report
         .notices
         .iter()
@@ -1857,6 +1883,7 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
             "time() - timestamp",
             vector(r#"{"metric":{},"value":[1,"1"]}"#),
         ),
+        ("timestamp(ix_fleet_lane_blocked", vector("")),
         (
             "ix_fleet_probe_ok",
             vector(r#"{"metric":{"source":"capacity"},"value":[1,"0"]}"#),
@@ -1865,7 +1892,7 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
     query.insert("ix_fleet_probe_failure", vector(r#"{"metric":{"source":"capacity","error_class":"wrong_type","error_message":"capacity store key must be a Redis hash"},"value":[1,"1"]},{"metric":{"source":"capacity","error_class":"parse","error_message":"capacity record does not match the stored JSON schema"},"value":[1,"0"]}"#));
     let mut world = World::one_host(
         &["h:QSL:code"],
-        vec![raw("h:QSL:code", HookKind::Stop, 1)],
+        vec![raw("h:QSL:code", HookKind::Prompt, 1)],
         &[],
     );
     let read = PrometheusSeries {
@@ -1878,7 +1905,7 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
         Some("ix_fleet_probe_ok is 0 (wrong_type): capacity store key must be a Redis hash")
     );
     world.series.hosts.insert("h".into(), Ok(read));
-    let report = world.run();
+    let report = world.run_final();
     assert_eq!(report.rows.len(), 1);
     assert!(!report.complete);
     let defect = report
@@ -1904,7 +1931,7 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
         .host_series("h")
         .unwrap()),
     );
-    let recovered = world.run();
+    let recovered = world.run_final();
     assert_eq!(recovered.rows.len(), 1);
     assert!(recovered.complete, "{:?}", recovered.defects);
     query.insert("ix_fleet_probe_failure", vector(""));
@@ -1951,6 +1978,7 @@ fn probe_diagnostic_labels_are_bounded_and_neutralised() {
         ("ix_fleet_config", vector("")),
         ("ix_fleet_lane_compile_seconds_total", vector("")),
         ("time() - timestamp", vector("")),
+        ("timestamp(ix_fleet_lane_blocked", vector("")),
     ]));
     let read = PrometheusSeries { query }.host_series("h").unwrap();
     let failure = read.probes[0].failure.as_deref().unwrap();
