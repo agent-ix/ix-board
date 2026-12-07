@@ -108,11 +108,19 @@ impl PullRequestFacts for LivePullRequestFacts<'_> {
             .into_iter()
             .map(|(url, snapshot)| {
                 let activity = snapshot.and_then(|snapshot| {
+                    // A merged or closed PR is not open work: its activity time is not needed,
+                    // so a failed activity read must not become a source gap.
+                    if !snapshot.is_open() {
+                        return Ok(PullRequestActivity {
+                            last_activity_ms: 0,
+                            open: false,
+                        });
+                    }
                     snapshot
                         .last_activity_ms()
                         .map(|last_activity_ms| PullRequestActivity {
                             last_activity_ms,
-                            open: snapshot.is_open(),
+                            open: true,
                         })
                 });
                 (url, activity)
@@ -1088,6 +1096,43 @@ mod tests {
             read.unavailable[0].reason,
             "GitHub GraphQL response omitted the pull request"
         );
+    }
+
+    #[trace("FR-041-AC-25")]
+    #[test]
+    fn merged_pull_request_with_unreadable_activity_is_not_a_source_gap() {
+        let scan = serde_json::json!({"data": {"r0": {"pullRequests": {
+            "pageInfo": {"hasNextPage": false, "endCursor": null},
+            "nodes": []
+        }}}})
+        .to_string();
+        let mut merged = pr_node("ccc", "2026-11-25T10:00:00Z");
+        merged["state"] = "MERGED".into();
+        // More reviews than the query reads: the activity time of an open PR is unavailable.
+        merged["reviews"] = serde_json::json!({"totalCount": 30, "nodes": []});
+        let activity = serde_json::json!({"data": {"r0": {"p0": merged}}}).to_string();
+        let (address, server) = crate::fleet::github::fixture::serve(vec![scan, activity]);
+        let reads = PullRequestReads::new(
+            &format!("http://{address}/graphql"),
+            Some("test-token".to_owned()),
+            Duration::from_secs(5),
+        );
+        let mut facts = LinearFixture {
+            issues: vec![open_issue(
+                "SWM-254",
+                &["https://github.com/agent-ix/ix-board/pull/105"],
+            )],
+            live: LivePullRequestFacts {
+                repositories: vec!["agent-ix/ix-board".to_owned()],
+                reads: &reads,
+            },
+        };
+        let assignments =
+            BTreeMap::from([("SWM-254".to_owned(), vec!["host-a:qsl:build".to_owned()])]);
+        let read = read_lane_prs(&assignments, &mut facts).unwrap();
+        server.join().unwrap();
+        assert!(read.items.is_empty());
+        assert!(read.unavailable.is_empty(), "{:?}", read.unavailable);
     }
 
     #[trace("FR-041-AC-25")]
