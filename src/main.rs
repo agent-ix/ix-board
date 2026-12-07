@@ -2129,36 +2129,8 @@ fn prometheus_federate_url(settings: Option<&toml::Value>, host: Option<&str>) -
 
 #[implements("FR-048-AC-7", "FR-048-AC-9")]
 fn fetch_metrics_text(url: &str) -> Result<String, Error> {
-    const MAX_METRICS_BYTES: u64 = 8 * 1024 * 1024;
-    let mut response = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?
-        .get(url)
-        .send()
-        .map_err(|error| Error::ProgramReview {
-            message: format!("metrics request failed: {}", error.without_url()),
-        })?
-        .error_for_status()
-        .map_err(|error| Error::ProgramReview {
-            message: format!("metrics response failed: {}", error.without_url()),
-        })?;
-    let mut bytes = Vec::new();
-    response
-        .by_ref()
-        .take(MAX_METRICS_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| Error::ProgramReview {
-            message: format!("cannot read metrics exposition: {error}"),
-        })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_METRICS_BYTES {
-        return Err(Error::ProgramReview {
-            message: "metrics exposition exceeds 8 MiB".to_owned(),
-        });
-    }
-    String::from_utf8(bytes).map_err(|error| Error::ProgramReview {
-        message: format!("metrics exposition is not UTF-8: {error}"),
-    })
+    ix_board::http_text::fetch_text(url, std::time::Duration::from_secs(15))
+        .map_err(|message| Error::ProgramReview { message })
 }
 
 /// Compares a registered program's lanes with the relay registry.
@@ -4241,15 +4213,25 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
 
     let mut metrics = None;
     let mut admission = Eligibility::Unknown;
-    if let Some(host) = host.as_deref()
-        && let Some(url) = prometheus_federate_url(settings.as_ref(), Some(host))
-        && let Ok(text) = fetch_metrics_text(&url)
-    {
-        let rows = parse_build_metrics(&text);
-        if let Some(row) = rows.get(&normalize_host_label(host)) {
-            admission = eligibility(row, None);
-            metrics = Some(row.clone());
-        }
+    let mut telemetry_error = None;
+    match host.as_deref() {
+        None => telemetry_error = Some("host label unresolved".to_owned()),
+        Some(host) => match prometheus_federate_url(settings.as_ref(), Some(host)) {
+            None => telemetry_error = Some("prometheus url not configured".to_owned()),
+            Some(url) => match fetch_metrics_text(&url) {
+                Err(Error::ProgramReview { message }) => telemetry_error = Some(message),
+                Err(error) => telemetry_error = Some(error.to_string()),
+                Ok(text) => {
+                    let rows = parse_build_metrics(&text);
+                    if let Some(row) = rows.get(&normalize_host_label(host)) {
+                        admission = eligibility(row, None);
+                        metrics = Some(row.clone());
+                    } else {
+                        telemetry_error = Some("no series for this host".to_owned());
+                    }
+                }
+            },
+        },
     }
 
     let (process_table, uninspectable) = system_process_table_scoped().unwrap_or_default();
@@ -4274,6 +4256,7 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         dev_processes,
         process_table_complete: process_table.complete,
         uninspectable_processes: uninspectable,
+        telemetry_error,
         exit_code,
     }
 }
@@ -4441,7 +4424,7 @@ fn run_build_status(
         .collect())
 }
 
-#[implements("FR-050-AC-1")]
+#[implements("FR-050-AC-1", "FR-050-AC-8")]
 #[implements("FR-048-AC-12")]
 #[implements("FR-019-AC-6", "FR-019-AC-9")]
 #[implements("FR-051-AC-1", "FR-051-AC-3")]
@@ -4604,7 +4587,11 @@ fn render_human(output: &Output) -> String {
                     report.admission,
                 ));
             } else {
-                lines.push(format!("build telemetry unavailable admission={:?}", report.admission));
+                lines.push(format!(
+                    "build telemetry unavailable reason={} admission={:?}",
+                    report.telemetry_error.as_deref().unwrap_or("unknown"),
+                    report.admission
+                ));
             }
             lines.push(format!(
                 "process_evidence_complete={} uninspectable={}",
@@ -5913,7 +5900,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-050-AC-1", "FR-050-AC-2")]
+    #[trace("FR-050-AC-1", "FR-050-AC-2", "FR-050-AC-8")]
     #[trace("FR-051-AC-1", "FR-051-AC-3")]
     fn host_check_text_contains_safe_statuses_without_credential_material() {
         let report = ix_board::host_check::HostCheckReport {
@@ -5936,6 +5923,7 @@ mod tests {
             dev_processes: Vec::new(),
             process_table_complete: true,
             uninspectable_processes: 0,
+            telemetry_error: Some("fixture failure".to_owned()),
             exit_code: 1,
         };
         let text = render_human(&Output::HostCheck(report));
@@ -5944,6 +5932,9 @@ mod tests {
         assert!(!text.contains("LINEAR_API_KEY"));
         assert!(text.contains("stability host-a 1h requests=0 completed=0"));
         assert!(text.contains("queue host-a 24h class=all"));
+        assert!(
+            text.contains("build telemetry unavailable reason=fixture failure admission=Unknown")
+        );
     }
 
     #[trace("FR-047-AC-7")]

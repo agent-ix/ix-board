@@ -72,6 +72,9 @@ pub struct HostCheckReport {
     /// Sampled processes outside the invoking user's inspectable scope.
     #[serde(default)]
     pub uninspectable_processes: u32,
+    /// Why host telemetry is unavailable, when it is.
+    #[serde(default)]
+    pub telemetry_error: Option<String>,
     /// Stable process status: 0 complete and healthy, 1 any failed/unknown item.
     pub exit_code: u8,
 }

@@ -186,7 +186,7 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
-    #[trace("FR-049-AC-12")]
+    #[trace("FR-049-AC-12", "FR-048-AC-20")]
     fn templates_render_user_paths_identity_and_xml_values() {
         for (home, escaped_home) in [
             ("/home/a & b", "/home/a &amp; b"),
@@ -204,6 +204,12 @@ mod tests {
                 assert!(text.contains("/opt/ix-board"));
                 assert!(text.contains(&format!("{escaped_home}/Library/Logs")));
                 assert!(text.contains("<string>host-a</string>"));
+                if text.contains("<key>PATH</key>") {
+                    assert!(
+                        text.contains(":/usr/sbin:/sbin<"),
+                        "{name}: lsof needs /usr/sbin"
+                    );
+                }
                 assert!(!text.contains('@'));
                 let parsed = plist::Value::from_reader_xml(text.as_bytes()).unwrap();
                 let fields = parsed.as_dictionary().unwrap();

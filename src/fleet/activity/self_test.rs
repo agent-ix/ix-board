@@ -43,7 +43,7 @@ pub struct SelfTest {
 pub fn compare(
     report: &FleetReport,
     mut ground_truth: BTreeMap<String, Input>,
-    _policy: &Policy,
+    policy: &Policy,
     notify: impl FnOnce(&str, &str) -> Result<(), String>,
 ) -> SelfTest {
     let mut result = SelfTest {
@@ -135,10 +135,82 @@ pub fn compare(
             .chain(result.unknown.iter().cloned())
             .collect::<Vec<_>>()
             .join("; ");
-        if let Err(error) = notify("Fleet activity self-test", &body) {
-            result.exit_code = 2;
-            result.unknown.push(format!("notification failed: {error}"));
+        match policy.recipient.as_deref() {
+            None => {
+                result.exit_code = 2;
+                result.unknown.push(
+                    "notification failed: no [fleet.activity] recipient configured".to_owned(),
+                );
+            }
+            Some(recipient) => {
+                if let Err(error) = notify(recipient, &format!("Fleet activity self-test: {body}"))
+                {
+                    result.exit_code = 2;
+                    result.unknown.push(format!("notification failed: {error}"));
+                }
+            }
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ix_trace_rs::trace;
+    use std::cell::RefCell;
+
+    fn empty_report() -> FleetReport {
+        FleetReport {
+            schema_version: 1,
+            complete: true,
+            run_ms: 0,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-30")]
+    fn findings_go_to_the_configured_recipient_and_a_missing_one_exits_two() {
+        let sent = RefCell::new(Vec::new());
+        let policy = Policy {
+            recipient: Some("host-a:team:lead".to_owned()),
+            ..Policy::default()
+        };
+        let configured = compare(&empty_report(), BTreeMap::new(), &policy, |to, body| {
+            sent.borrow_mut().push((to.to_owned(), body.to_owned()));
+            Ok(())
+        });
+        assert_eq!(configured.exit_code, 2);
+        assert_eq!(
+            sent.into_inner(),
+            [(
+                "host-a:team:lead".to_owned(),
+                "Fleet activity self-test: no lanes to verify".to_owned()
+            )]
+        );
+
+        let calls = RefCell::new(0);
+        let missing = compare(
+            &empty_report(),
+            BTreeMap::new(),
+            &Policy::default(),
+            |_, _| {
+                *calls.borrow_mut() += 1;
+                Ok(())
+            },
+        );
+        assert_eq!(missing.exit_code, 2);
+        assert_eq!(*calls.borrow(), 0);
+        assert!(
+            missing.unknown.contains(
+                &"notification failed: no [fleet.activity] recipient configured".to_owned()
+            )
+        );
+    }
 }

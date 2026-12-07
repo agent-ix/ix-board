@@ -56,6 +56,7 @@ admission is Eligible or Ineligible, and 1 otherwise.
 | FR-050-AC-5 | A cadence manifest accepts and runs the no-argument host-check job, recording its exit outcome. | Test |
 | FR-050-AC-6 | The exit code is 0 when both authentication checks are ready, metrics are present, process evidence is complete, no dev-directory process is found and admission is Eligible or Ineligible; it is 1 for Unknown admission, missing metrics, failed authentication, incomplete process evidence or a dev-directory process. | Test |
 | FR-050-AC-7 | The host label is the first non-empty candidate in the order `IX_BOARD_HOST`, `HERDR_SERVER`, Herdr identity, `HOSTNAME`, operating-system node name, trimmed and lowercased; the node name is used when no other source exists. | Test |
+| FR-050-AC-8 | When telemetry cannot be read, the report carries the reason (unresolved host label, unconfigured Prometheus URL, fetch error or no series for the host) and the human output prints `build telemetry unavailable reason=<reason> admission=Unknown`. | Test |
 
 ## Traceability
 
