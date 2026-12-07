@@ -362,6 +362,12 @@ pub struct ExpiredOrder {
     pub addr: String,
     /// Whether a `Delivered` receipt exists; `false` is `timed_out`.
     pub delivered: bool,
+    /// The order's original message identity.
+    pub order_id: String,
+    /// Relay enqueue time, Unix milliseconds.
+    pub enqueued_at_ms: i64,
+    /// The ticket the order expected its recipient to take up.
+    pub expect_ticket: Option<String>,
 }
 
 /// An `AckExpired` receipt whose recipient queue has no registered lane address.

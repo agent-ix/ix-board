@@ -23,6 +23,9 @@ use crate::fleet::ClassKind;
 
 pub(super) struct Store(Connection, PathBuf);
 
+/// Recorded status requests kept per program; relay requests expire after seven days anyway.
+const STATUS_REQUESTS_KEPT: i64 = 8;
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RefreshAttempt {
@@ -64,7 +67,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS guard_conditions(coordinator TEXT NOT NULL,program TEXT NOT NULL,id TEXT NOT NULL,finding TEXT NOT NULL,PRIMARY KEY(coordinator,program,id));
             CREATE TABLE IF NOT EXISTS guard_binding_hints(coordinator TEXT NOT NULL,program TEXT NOT NULL,binding TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_rosters(coordinator TEXT NOT NULL,program TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(coordinator,program));
-            CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);")
+            CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS guard_status_requests(coordinator TEXT NOT NULL,program TEXT NOT NULL,request_id TEXT NOT NULL,recorded_ms INTEGER NOT NULL,PRIMARY KEY(coordinator,program,request_id));")
             .map_err(error)?;
         let version: u32 = connection
             .query_row("SELECT version FROM guard_meta", [], |row| row.get(0))
@@ -73,6 +77,60 @@ impl Store {
             return Err(error("unsupported coordinator store version"));
         }
         Ok(Self(connection, path.to_owned()))
+    }
+
+    /// Records status requests whose replies may settle unconfirmed orders. Only the newest
+    /// [`STATUS_REQUESTS_KEPT`] per program are kept.
+    #[implements("FR-054-AC-14")]
+    pub(super) fn record_status_requests(
+        &mut self,
+        coordinator: &str,
+        program: &str,
+        requests: &[relay_core::StatusRequestId],
+        now_ms: i64,
+    ) -> Result<(), GuardError> {
+        let transaction = self
+            .0
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(error)?;
+        for request in requests {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO guard_status_requests(coordinator,program,request_id,recorded_ms) VALUES(?1,?2,?3,?4)",
+                    params![coordinator, program, request.as_str(), now_ms],
+                )
+                .map_err(error)?;
+        }
+        transaction
+            .execute(
+                "DELETE FROM guard_status_requests WHERE coordinator=?1 AND program=?2 AND request_id NOT IN (SELECT request_id FROM guard_status_requests WHERE coordinator=?1 AND program=?2 ORDER BY recorded_ms DESC, request_id DESC LIMIT ?3)",
+                params![coordinator, program, STATUS_REQUESTS_KEPT],
+            )
+            .map_err(error)?;
+        transaction.commit().map_err(error)
+    }
+
+    /// The recorded status requests of a program, newest first.
+    #[implements("FR-054-AC-14")]
+    pub(super) fn status_requests(
+        &self,
+        coordinator: &str,
+        program: &str,
+    ) -> Result<Vec<relay_core::StatusRequestId>, GuardError> {
+        let mut statement = self
+            .0
+            .prepare(
+                "SELECT request_id FROM guard_status_requests WHERE coordinator=?1 AND program=?2 ORDER BY recorded_ms DESC, request_id DESC",
+            )
+            .map_err(error)?;
+        let rows = statement
+            .query_map(params![coordinator, program], |row| row.get::<_, String>(0))
+            .map_err(error)?;
+        let mut requests = Vec::new();
+        for row in rows {
+            requests.push(row.map_err(error)?.parse().map_err(error)?);
+        }
+        Ok(requests)
     }
 
     #[implements("FR-054-AC-11")]
@@ -1378,5 +1436,40 @@ mod generation_race_tests {
             .expect("newest cache remains");
         assert_eq!(cached.scope_revision, "newer");
         assert_eq!(cached.generation.as_deref(), Some(second.as_str()));
+    }
+}
+
+#[cfg(test)]
+mod status_request_tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    #[test]
+    #[trace("FR-054-AC-14")]
+    fn recorded_status_requests_are_read_back_newest_first_and_bounded() {
+        let directory = tempfile::tempdir().expect("scratch state");
+        let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+        for at in 0..10_i64 {
+            let id: relay_core::StatusRequestId =
+                format!("status-{at}-1").parse().expect("request id");
+            store
+                .record_status_requests("draco:qsl:arch", "qsl", &[id], at)
+                .expect("record");
+        }
+
+        let requests = store
+            .status_requests("draco:qsl:arch", "qsl")
+            .expect("read");
+
+        assert_eq!(requests.len(), 8);
+        assert_eq!(requests[0].as_str(), "status-9-1");
+        assert_eq!(requests[7].as_str(), "status-2-1");
+        assert!(
+            store
+                .status_requests("draco:qsl:arch", "other")
+                .expect("read")
+                .is_empty()
+        );
     }
 }

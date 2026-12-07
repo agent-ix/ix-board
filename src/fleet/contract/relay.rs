@@ -82,6 +82,11 @@ pub fn focus_event(
             server_ms: raw.event.server_ms,
             cwd: cwd.unwrap_or_default().to_owned(),
             branch: branch.unwrap_or_default().to_owned(),
+            session: value
+                .get("session")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
         },
     )))
 }

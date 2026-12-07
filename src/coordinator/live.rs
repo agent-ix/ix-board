@@ -75,11 +75,12 @@ pub(super) fn verified_coordinator_binding(
     )
 }
 
-#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8")]
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8", "FR-054-AC-14")]
 pub(super) fn collect(
     program: &str,
     entry: &Program,
     timeout: Duration,
+    status_requests: &[relay_core::StatusRequestId],
 ) -> Result<Observation, GuardError> {
     let started = Instant::now();
     let scope = ProgramScope::load(&entry.scope)
@@ -112,7 +113,7 @@ pub(super) fn collect(
         FleetConfig::from_toml(settings.as_ref(), std::env::var("IX_PROMETHEUS_URL").ok())
             .map_err(|error| GuardError::Configuration(error.to_string()))?;
     config.host_timeout = config.host_timeout.min(timeout);
-    let (relay_snapshot, receipts) = live::read_relay(config.host_timeout);
+    let (relay_snapshot, mut receipts) = live::read_relay(config.host_timeout);
     timing("relay", started.elapsed());
     let relay_now = relay_snapshot
         .as_ref()
@@ -124,6 +125,27 @@ pub(super) fn collect(
             "relay/local clock skew exceeds two minutes".into(),
         ));
     }
+    let mut relay = connect(config.host_timeout)?;
+    let agents = relay
+        .agents()
+        .map_err(|error| GuardError::Source(format!("coordinator binding: {error}")))?;
+    let lane_list: Vec<String> = lane_names.iter().cloned().collect();
+    let lane_events = crate::fleet::assign::AssignBus::lane_events_for(&mut relay, &lane_list);
+    let replies = status_replies(&mut relay, status_requests);
+    let no_events = BTreeMap::new();
+    let settled = match &mut receipts.0 {
+        Ok(read) => settle_orders(
+            read,
+            &lane_names,
+            &agents.registrations,
+            relay_now,
+            &replies,
+            lane_events.as_ref().unwrap_or(&no_events),
+            &config.team_keys,
+        ),
+        Err(_) => Vec::new(),
+    };
+    timing("order_settlement", started.elapsed());
     let series: Option<Arc<dyn crate::fleet::SeriesSource>> =
         config.prometheus_url.as_ref().map(|url| {
             match live::PromHttp::new(url, config.host_timeout) {
@@ -159,10 +181,6 @@ pub(super) fn collect(
         .activity
         .linear_users
         .retain(|lane, _| lane_names.contains(&lane.to_lowercase()));
-    let mut relay = connect(config.host_timeout)?;
-    let agents = relay
-        .agents()
-        .map_err(|error| GuardError::Source(format!("coordinator binding: {error}")))?;
     let bindings: Vec<_> = agents
         .registrations
         .iter()
@@ -235,17 +253,15 @@ pub(super) fn collect(
     report
         .rows
         .retain(|row| lane_names.contains(&row.lane.to_lowercase()));
-    let focus_states = match assignments.as_ref() {
-        Some(assignments) => {
-            match crate::fleet::focus::read_states(&config, &report, assignments, &mut relay) {
-                Ok(states) => states,
-                Err(reason) => {
-                    faults.insert("lane_focus".into(), bounded(&reason, 1000));
-                    BTreeMap::new()
-                }
-            }
+    let focus_states = match (assignments.as_ref(), &lane_events) {
+        (Some(assignments), Ok(events)) => {
+            crate::fleet::focus::derive_states(&config, &report, assignments, events)
         }
-        None => BTreeMap::new(),
+        (Some(_), Err(reason)) => {
+            faults.insert("lane_focus".into(), bounded(reason, 1000));
+            BTreeMap::new()
+        }
+        (None, _) => BTreeMap::new(),
     };
     let mut lanes = lane_observations(
         &report,
@@ -255,6 +271,7 @@ pub(super) fn collect(
         &mut faults,
         config.activity.recent_build_secs,
     );
+    attach_settled(&mut lanes, &settled);
     let mut inventory = match inventory_result {
         Ok(inventory) => inventory,
         Err(error) => Inventory {
@@ -304,6 +321,89 @@ pub(super) fn collect(
         inventory,
         faults,
     })
+}
+
+/// Replies to the recorded status requests. An expired or unreadable request contributes none,
+/// so its lanes' orders keep their unread state.
+#[implements("FR-054-AC-14")]
+fn status_replies(
+    relay: &mut Relay,
+    requests: &[relay_core::StatusRequestId],
+) -> Vec<crate::fleet::settle::RequestReply> {
+    requests
+        .iter()
+        .filter_map(|id| relay.status_snapshot(id).ok().flatten())
+        .flat_map(|(request, replies)| {
+            replies
+                .into_iter()
+                .map(move |reply| crate::fleet::settle::RequestReply {
+                    request_created_at_ms: request.created_at_ms,
+                    reply,
+                })
+        })
+        .collect()
+}
+
+/// Most settled orders listed on one lane; older ones are counted, not listed.
+const SETTLED_ORDERS_LISTED: usize = 20;
+
+/// Lists each lane's settled orders, newest evidence first, at most [`SETTLED_ORDERS_LISTED`]
+/// plus one line counting the omitted older ones.
+#[implements("FR-054-AC-14")]
+fn attach_settled(lanes: &mut [LaneObservation], settled: &[crate::fleet::settle::Settled]) {
+    for lane in lanes {
+        let mut own: Vec<&crate::fleet::settle::Settled> = settled
+            .iter()
+            .filter(|settled| settled.lane.eq_ignore_ascii_case(&lane.lane))
+            .collect();
+        own.sort_by_key(|settled| std::cmp::Reverse(settled.at_ms()));
+        lane.settled_orders = own
+            .iter()
+            .take(SETTLED_ORDERS_LISTED)
+            .map(|settled| bounded(&settled.reason(), 1000))
+            .collect();
+        if own.len() > SETTLED_ORDERS_LISTED {
+            lane.settled_orders.push(format!(
+                "{} older settled orders omitted",
+                own.len() - SETTLED_ORDERS_LISTED
+            ));
+        }
+    }
+}
+
+/// Settles each lane's unconfirmed orders with later evidence from its current verified session.
+/// A lane without a verified registration and session ID settles nothing.
+#[implements("FR-054-AC-14")]
+fn settle_orders(
+    read: &mut crate::fleet::ReceiptRead,
+    lane_names: &BTreeSet<String>,
+    registrations: &[relay_core::Registration],
+    relay_now: i64,
+    replies: &[crate::fleet::settle::RequestReply],
+    events: &BTreeMap<String, Vec<crate::fleet::focus::FocusEvent>>,
+    team_keys: &[String],
+) -> Vec<crate::fleet::settle::Settled> {
+    let lanes: Vec<(String, &relay_core::Registration)> = lane_names
+        .iter()
+        .filter_map(|lane| {
+            verified_registration(registrations, lane, relay_now)
+                .map(|registration| (lane.clone(), registration))
+        })
+        .collect();
+    let sessions: Vec<crate::fleet::settle::LaneSession<'_>> = lanes
+        .iter()
+        .filter_map(|(lane, registration)| {
+            Some(crate::fleet::settle::LaneSession {
+                lane,
+                agent: &registration.name,
+                session_id: registration.session_id.as_ref()?.as_str(),
+                replies,
+                events: events.get(lane).map_or(&[][..], Vec::as_slice),
+                team_keys,
+            })
+        })
+        .collect();
+    crate::fleet::settle::settle(read, &sessions)
 }
 
 #[implements("FR-054-AC-4", "FR-054-AC-11")]
@@ -656,6 +756,7 @@ fn lane_observations(
                 idle_proven_since_ms: idle.and_then(|(_, since)| since),
                 order_ownership: super::OrderOwnership::Unknown,
                 pending_order_tickets: BTreeSet::new(),
+                settled_orders: Vec::new(),
             }
         })
         .collect()
@@ -1302,6 +1403,7 @@ mod tests {
                 idle_proven_since_ms: None,
                 order_ownership: super::super::OrderOwnership::Clear,
                 pending_order_tickets: BTreeSet::new(),
+                settled_orders: Vec::new(),
             };
             last = Some(
                 store
@@ -1323,6 +1425,7 @@ mod tests {
             server_ms: at - 1,
             cwd: "/work/SWM-999".into(),
             branch: "swm-101-implementation".into(),
+            session: String::new(),
         }]);
         let states = crate::fleet::focus::read_states(
             &FleetConfig::default(),
@@ -1372,11 +1475,13 @@ mod tests {
                     server_ms: 1_899_000,
                     cwd: "/work".into(),
                     branch: "swm-101-first".into(),
+                    session: String::new(),
                 },
                 crate::fleet::focus::FocusEvent {
                     server_ms: 1_899_500,
                     cwd: "/work".into(),
                     branch: "swm-102-second".into(),
+                    session: String::new(),
                 },
             ],
         ] {
@@ -1448,6 +1553,7 @@ mod rollout_tests {
             idle_proven_since_ms: Some(0),
             order_ownership: super::super::OrderOwnership::Unknown,
             pending_order_tickets: BTreeSet::new(),
+            settled_orders: Vec::new(),
         }];
         let mut inventory = Inventory {
             ownership_baseline_epoch_ms: None,
@@ -1599,6 +1705,7 @@ mod rollout_tests {
             idle_proven_since_ms: Some(0),
             order_ownership: super::super::OrderOwnership::Unknown,
             pending_order_tickets: BTreeSet::new(),
+            settled_orders: Vec::new(),
         }];
         let mut read = crate::fleet::ReceiptRead::default();
         read.retained_orders.push(relay_core::receipts::OrderState {
@@ -1977,5 +2084,173 @@ mod rollout_tests {
                 .iter()
                 .any(|reason| reason.contains("SWM-101") && reason.contains("attachment"))
         );
+    }
+}
+
+#[cfg(test)]
+mod settlement_tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+    use crate::fleet::focus::FocusEvent;
+    use crate::fleet::settle::{Disposition, RequestReply, Settled};
+
+    const NOW: i64 = 2_000_000;
+
+    fn registration(tab: &str, sid: Option<&str>, verified_sid: &str) -> relay_core::Registration {
+        serde_json::from_value(serde_json::json!({
+            "name": format!("agent-{tab}"), "machine": "draco", "kind": "codex",
+            "session_id": sid, "herdr_pane": "w1:p1", "last_seen_ms": NOW,
+            "place": {"workspace": "qsl", "tab": tab, "herdr_ids": {
+                "workspace": "w1", "tab": "t1", "pane": "w1:p1",
+                "session_id": verified_sid, "verified_at_ms": NOW}}
+        }))
+        .expect("registration fixture")
+    }
+
+    fn order(id: &str, lane: &str, ticket: Option<&str>) -> relay_core::receipts::OrderState {
+        relay_core::receipts::OrderState {
+            receipt_state: Some("transport_acknowledged".into()),
+            order_id: id.into(),
+            sender: "draco:qsl:arch".into(),
+            recipient: lane.into(),
+            receipt_target: lane.into(),
+            expect_ticket: ticket.map(str::to_owned),
+            ack_ms: 60_000,
+            deadline_at: 1_060_000,
+            enqueued_at_ms: 1_000_000,
+            delivered_at_ms: Some(1_000_010),
+            acted_at_ms: None,
+            state: "delivered".into(),
+            expired: true,
+        }
+    }
+
+    fn work(session: &str, at: i64, branch: &str) -> FocusEvent {
+        FocusEvent {
+            server_ms: at,
+            cwd: format!("/work/{branch}"),
+            branch: branch.into(),
+            session: session.into(),
+        }
+    }
+
+    fn observation(lane: &str) -> LaneObservation {
+        LaneObservation {
+            lane: lane.into(),
+            class: ClassKind::Working,
+            focus: None,
+            assignments: Some(Vec::new()),
+            unavailable: None,
+            stale_order: false,
+            idle_epoch: None,
+            idle_proven_since_ms: None,
+            order_ownership: super::super::OrderOwnership::Clear,
+            pending_order_tickets: BTreeSet::new(),
+            settled_orders: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[trace("FR-054-AC-14")]
+    fn only_a_verified_session_settles_and_only_with_its_own_lane_events() {
+        let registrations = [
+            registration("a", Some("sid-a"), "sid-a"),
+            registration("b", Some("sid-b"), "sid-other"),
+            registration("c", None, "sid-c"),
+            registration("d", Some("sid-a"), "sid-a"),
+        ];
+        let lane_names: BTreeSet<String> = ["draco:qsl:a", "draco:qsl:b", "draco:qsl:c"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let late_reply = |agent: &str| RequestReply {
+            request_created_at_ms: 1_500_000,
+            reply: relay_core::StatusReply {
+                request_id: "status-1500000-1".parse().expect("request id"),
+                agent: agent.parse().expect("agent"),
+                tickets: Vec::new(),
+                pull_requests: Vec::new(),
+                blocker_ticket_ids: Vec::new(),
+                lane_state: relay_core::LaneState::Active,
+                spare_coder_slots: 0,
+                owner_decisions: Vec::new(),
+                submitted_at_ms: 1_600_000,
+            },
+        };
+        let replies = [late_reply("agent-b"), late_reply("agent-c")];
+        let events = BTreeMap::from([
+            (
+                "draco:qsl:a".to_owned(),
+                vec![work("sid-a", 1_100_000, "swm-1-first")],
+            ),
+            (
+                "draco:qsl:d".to_owned(),
+                vec![work("sid-a", 1_200_000, "swm-2-second")],
+            ),
+            (
+                "draco:qsl:c".to_owned(),
+                vec![work("sid-c", 1_200_000, "swm-3-third")],
+            ),
+        ]);
+        let mut read = crate::fleet::ReceiptRead {
+            unread_orders: vec![
+                order("m-a1", "draco:qsl:a", Some("SWM-1")),
+                order("m-a2", "draco:qsl:a", Some("SWM-2")),
+                order("m-b", "draco:qsl:b", None),
+                order("m-c", "draco:qsl:c", Some("SWM-3")),
+            ],
+            ..crate::fleet::ReceiptRead::default()
+        };
+
+        let settled = settle_orders(
+            &mut read,
+            &lane_names,
+            &registrations,
+            NOW,
+            &replies,
+            &events,
+            &[],
+        );
+
+        let ids: Vec<&str> = settled.iter().map(|s| s.order_id.as_str()).collect();
+        assert_eq!(ids, vec!["m-a1"]);
+        let left: Vec<&str> = read
+            .unread_orders
+            .iter()
+            .map(|order| order.order_id.as_str())
+            .collect();
+        assert_eq!(left, vec!["m-a2", "m-b", "m-c"]);
+        let mut lanes = vec![observation("draco:qsl:a"), observation("draco:qsl:b")];
+        attach_settled(&mut lanes, &settled);
+        assert_eq!(
+            lanes[0].settled_orders,
+            vec!["order m-a1 superseded by work on SWM-1 at 1100000".to_owned()]
+        );
+        assert!(lanes[1].settled_orders.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-054-AC-14")]
+    fn a_lane_lists_its_newest_twenty_settled_orders_and_counts_the_rest() {
+        let settled: Vec<Settled> = (0..25_i64)
+            .map(|n| Settled {
+                lane: "draco:qsl:a".into(),
+                order_id: format!("m-{n}"),
+                disposition: Disposition::ExpectedWork {
+                    ticket: "SWM-1".into(),
+                    at_ms: 1_000 + n,
+                },
+            })
+            .collect();
+        let mut lanes = vec![observation("draco:qsl:a")];
+
+        attach_settled(&mut lanes, &settled);
+
+        let listed = &lanes[0].settled_orders;
+        assert_eq!(listed.len(), 21);
+        assert_eq!(listed[0], "order m-24 superseded by work on SWM-1 at 1024");
+        assert_eq!(listed[19], "order m-5 superseded by work on SWM-1 at 1005");
+        assert_eq!(listed[20], "5 older settled orders omitted");
     }
 }

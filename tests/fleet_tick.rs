@@ -1508,6 +1508,7 @@ fn a_tick_completes_pending_assignments_and_reads_focus_through_the_shared_commi
             server_ms: T0 + 200_000,
             cwd: "/w/ix-board-swm-1".to_owned(),
             branch: "swm-1-thing".to_owned(),
+            session: String::new(),
         }],
     };
     let mut status = report(T0 + 300_000, vec![working(LANE)], vec![]);

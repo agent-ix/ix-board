@@ -47,6 +47,9 @@ pub enum Command {
         /// Total refresh deadline, including source processes and state writes.
         #[arg(long, default_value = "30s", value_parser = parse_timeout)]
         timeout: u64,
+        /// Record a status request whose replies may settle unconfirmed orders (repeatable).
+        #[arg(long = "status-request", value_name = "ID")]
+        status_requests: Vec<relay_core::StatusRequestId>,
         /// Internal process boundary used by the total-deadline supervisor.
         #[arg(long, hide = true)]
         deadline_worker: bool,
@@ -168,6 +171,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::Check {
             program,
             timeout,
+            status_requests,
             deadline_worker,
         } => {
             let timeout = Duration::from_secs(timeout);
@@ -175,7 +179,8 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 refresh(&program, timeout)
                     .unwrap_or_else(|error| failure_report(&program, &error.to_string()))
             } else {
-                supervise(&program, timeout)
+                record_status_requests(&program, &status_requests)
+                    .and_then(|()| supervise(&program, timeout))
                     .unwrap_or_else(|error| failure_report(&program, &error.to_string()))
             };
             emit_report(&report, json);
@@ -201,8 +206,27 @@ fn refresh(program: &str, timeout: Duration) -> Result<Report, GuardError> {
     let (config, name, entry) = super::load(program)?;
     let attempt = std::env::var("IX_BOARD_COORDINATOR_ATTEMPT")
         .map_err(|_| GuardError::Source("check worker has no refresh generation".into()))?;
-    let observation = super::live::collect(&name, &entry, timeout)?;
+    let status_requests =
+        Store::open(&config.state_path)?.status_requests(&entry.coordinator, &name)?;
+    let observation = super::live::collect(&name, &entry, timeout, &status_requests)?;
     Store::open(&config.state_path)?.observe_attempt(&name, &entry, observation, &attempt)
+}
+
+#[implements("FR-054-AC-14")]
+fn record_status_requests(
+    program: &str,
+    requests: &[relay_core::StatusRequestId],
+) -> Result<(), GuardError> {
+    if requests.is_empty() {
+        return Ok(());
+    }
+    let (config, name, entry) = super::load(program)?;
+    Store::open(&config.state_path)?.record_status_requests(
+        &entry.coordinator,
+        &name,
+        requests,
+        super::now_ms(),
+    )
 }
 
 #[implements("FR-054-AC-6")]

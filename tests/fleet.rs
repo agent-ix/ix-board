@@ -299,6 +299,9 @@ fn order(addr: &str, delivered: bool) -> ExpiredOrder {
     ExpiredOrder {
         addr: addr.to_owned(),
         delivered,
+        order_id: format!("order-{addr}"),
+        enqueued_at_ms: 0,
+        expect_ticket: None,
     }
 }
 fn class_of(report: &FleetReport, lane: &str) -> (ClassKind, Option<String>) {
@@ -1494,9 +1497,21 @@ fn the_relays_expired_orders_become_expired_orders_per_lane_address() {
         &listed(vec![state("a", "H:W:1", true), state("b", "h:w:2", false)]),
         &lane_addrs(&["h:w:1", "h:w:2"]),
     );
+    let mapped: Vec<(&str, bool, &str, i64)> = read
+        .orders
+        .iter()
+        .map(|order| {
+            (
+                order.addr.as_str(),
+                order.delivered,
+                order.order_id.as_str(),
+                order.enqueued_at_ms,
+            )
+        })
+        .collect();
     assert_eq!(
-        read.orders,
-        vec![order("h:w:1", true), order("h:w:2", false)]
+        mapped,
+        vec![("h:w:1", true, "a", 1), ("h:w:2", false, "b", 1)]
     );
     assert!(read.unresolved.is_empty() && !read.truncated && read.skipped == 0);
     assert!(!read.index_not_started);
@@ -1645,7 +1660,15 @@ fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_notice_and_keeps_the
     list.truncated = true;
     list.indexed_since_ms = None;
     let read = live::receipt_read_from(&list, &lane_addrs(&["h:w:1"]));
-    assert_eq!(read.orders, vec![order("h:w:1", true)]);
+    assert_eq!(read.orders.len(), 1);
+    assert_eq!(
+        (
+            read.orders[0].addr.as_str(),
+            read.orders[0].delivered,
+            read.orders[0].order_id.as_str()
+        ),
+        ("h:w:1", true, "o1")
+    );
     assert_eq!(read.unresolved.len(), 1);
     assert!(read.truncated && read.skipped == 2 && read.index_not_started);
     let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
