@@ -393,32 +393,84 @@ pub fn system_process_table_scoped(
     }
 }
 
-/// A protected root's device and its path within that device's filesystem.
+/// A protected location: where it lies on the host and which filesystem path reaches it.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ProtectedFilesystemPath {
+    /// Mount device, as `major:minor`.
     device: String,
+    /// Path within that device's filesystem.
     path: PathBuf,
+    /// Path on the host.
+    host_path: PathBuf,
 }
 
-/// One mountinfo row reduced to its device and the root of the mount within its filesystem.
+/// One mountinfo row.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn mountinfo_row(line: &str) -> Option<(&str, PathBuf, PathBuf)> {
-    let fields = line.split_whitespace().collect::<Vec<_>>();
-    let (device, root, mount_point) = (*fields.get(2)?, *fields.get(3)?, *fields.get(4)?);
-    (device.contains(':') && root.starts_with('/') && mount_point.starts_with('/')).then(|| {
-        (
-            device,
-            PathBuf::from(unescape_mount_field(root)),
-            PathBuf::from(unescape_mount_field(mount_point)),
-        )
-    })
+struct MountinfoRow {
+    device: String,
+    root: PathBuf,
+    mount_point: PathBuf,
+    fstype: String,
+    super_options: String,
 }
 
-/// Resolves each protected root to its device and its path inside that filesystem.
+/// Parses mountinfo. `None` when a row is malformed; rows whose root is not a path (namespace
+/// files such as `net:[…]`) cannot expose a directory and are skipped.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn parse_mountinfo(table: &str) -> Option<Vec<MountinfoRow>> {
+    let mut rows = Vec::new();
+    for line in table.lines().filter(|line| !line.trim().is_empty()) {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        let separator = fields.iter().position(|field| *field == "-")?;
+        if separator < 6 || fields.len() < separator + 4 {
+            return None;
+        }
+        let (device, root, mount_point) = (fields[2], fields[3], fields[4]);
+        if !device.contains(':') || !mount_point.starts_with('/') {
+            return None;
+        }
+        if !root.starts_with('/') {
+            continue;
+        }
+        rows.push(MountinfoRow {
+            device: device.to_owned(),
+            root: PathBuf::from(unescape_octal(root)),
+            mount_point: PathBuf::from(unescape_octal(mount_point)),
+            fstype: fields[separator + 1].to_owned(),
+            super_options: fields[separator + 3].to_owned(),
+        });
+    }
+    Some(rows)
+}
+
+/// Decodes the `\NNN` octal escapes mountinfo uses for spaces and other bytes.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn unescape_octal(field: &str) -> String {
+    let bytes = field.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let code = (bytes[index] == b'\\' && index + 3 < bytes.len())
+            .then(|| std::str::from_utf8(&bytes[index + 1..index + 4]).ok())
+            .flatten()
+            .and_then(|digits| u8::from_str_radix(digits, 8).ok());
+        if let Some(code) = code {
+            decoded.push(code);
+            index += 4;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
+}
+
+/// Resolves the host locations a container mount could use to reach a protected root.
 ///
-/// `None` when a root is covered by no mount or the table has a malformed row, so the caller
-/// cannot judge container mounts and keeps every process in scope.
+/// For each root: the covering mount, plus every host mount whose mount point lies under the
+/// root (same-device binds and subvolumes included). `None` when a root is covered by no mount
+/// or the table is malformed, so the caller cannot judge container mounts.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 #[implements("FR-048-AC-23")]
@@ -426,31 +478,70 @@ fn protected_filesystem_paths(
     host_mountinfo: &str,
     protected: &[PathBuf],
 ) -> Option<Vec<ProtectedFilesystemPath>> {
-    let rows = host_mountinfo
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(mountinfo_row)
-        .collect::<Option<Vec<_>>>()?;
-    protected
-        .iter()
-        .map(|root| {
-            let root = canonical_or_original(root);
-            let (device, mount_root, mount_point) = rows
-                .iter()
-                .filter(|(_, _, mount_point)| root.starts_with(mount_point))
-                .max_by_key(|(_, _, mount_point)| mount_point.components().count())?;
-            let relative = root.strip_prefix(mount_point).ok()?;
-            Some(ProtectedFilesystemPath {
-                device: (*device).to_owned(),
-                path: mount_root.join(relative),
-            })
-        })
-        .collect()
+    let rows = parse_mountinfo(host_mountinfo)?;
+    let mut paths = Vec::new();
+    for root in protected {
+        let root = canonical_or_original(root);
+        let covering = rows
+            .iter()
+            .filter(|row| root.starts_with(&row.mount_point))
+            .max_by_key(|row| row.mount_point.components().count())?;
+        let relative = root.strip_prefix(&covering.mount_point).ok()?;
+        paths.push(ProtectedFilesystemPath {
+            device: covering.device.clone(),
+            path: covering.root.join(relative),
+            host_path: root.clone(),
+        });
+        paths.extend(
+            rows.iter()
+                .filter(|row| row.mount_point.starts_with(&root))
+                .map(|row| ProtectedFilesystemPath {
+                    device: row.device.clone(),
+                    path: row.root.clone(),
+                    host_path: row.mount_point.clone(),
+                }),
+        );
+    }
+    paths.sort_by(|left, right| {
+        (&left.device, &left.path, &left.host_path).cmp(&(
+            &right.device,
+            &right.path,
+            &right.host_path,
+        ))
+    });
+    paths.dedup();
+    Some(paths)
 }
 
-/// Whether a process's mountinfo exposes any protected root: `Some(true)` when a mount on a
-/// protected device has a filesystem root under, or above, the protected path; `None` when the
-/// table is empty or malformed.
+/// Host paths an overlay-style mount reads from (`lowerdir`, `upperdir`, `workdir`).
+///
+/// `None` when the mount is not overlay-like; `Some(vec![])` when it is but carries no parsable
+/// directory, which the caller treats as ambiguous.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn overlay_directories(row: &MountinfoRow) -> Option<Vec<PathBuf>> {
+    if !matches!(row.fstype.as_str(), "overlay" | "fuse.fuse-overlayfs") {
+        return None;
+    }
+    let mut directories = Vec::new();
+    for option in row.super_options.split(',') {
+        if let Some((key, value)) = option.split_once('=')
+            && matches!(key, "lowerdir" | "upperdir" | "workdir")
+        {
+            directories.extend(
+                unescape_octal(value)
+                    .split(':')
+                    .filter(|path| path.starts_with('/'))
+                    .map(PathBuf::from),
+            );
+        }
+    }
+    Some(directories)
+}
+
+/// Whether a process's mountinfo exposes any protected location: `Some(true)` when a mount on a
+/// protected device has a filesystem root under, or above, a protected path, or an overlay mount
+/// reads from a directory under, or above, a protected host path (or carries no parsable
+/// directory); `None` when the table is empty or malformed.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 #[implements("FR-048-AC-23")]
@@ -458,26 +549,36 @@ fn mountinfo_exposes_protected(
     mountinfo: &str,
     protected: &[ProtectedFilesystemPath],
 ) -> Option<bool> {
-    let rows = mountinfo
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(mountinfo_row)
-        .collect::<Option<Vec<_>>>()?;
+    let rows = parse_mountinfo(mountinfo)?;
     if rows.is_empty() {
         return None;
     }
-    Some(rows.iter().any(|(device, root, _)| {
-        protected.iter().any(|item| {
-            item.device == *device && (root.starts_with(&item.path) || item.path.starts_with(root))
-        })
+    Some(rows.iter().any(|row| {
+        let by_device = protected.iter().any(|item| {
+            item.device == row.device
+                && (row.root.starts_with(&item.path) || item.path.starts_with(&row.root))
+        });
+        let by_overlay = overlay_directories(row).is_some_and(|directories| {
+            directories.is_empty()
+                || directories.iter().any(|directory| {
+                    protected.iter().any(|item| {
+                        directory.starts_with(&item.host_path)
+                            || item.host_path.starts_with(directory)
+                    })
+                })
+        });
+        by_device || by_overlay
     }))
 }
 
 /// Selects processes in another mount namespace that cannot reach any protected root.
 ///
 /// A process qualifies only if it is not a build command, names no relative or protected path,
-/// has a mount-namespace link differing from `own_namespace`, and has a readable mountinfo with
-/// no mount exposing a protected root. Every unreadable step keeps the process in scope.
+/// has a mount-namespace link differing from `own_namespace`, has a readable mountinfo with no
+/// mount exposing a protected root, and its working directory and root directory are on no
+/// device that holds a protected root (`read_devices` returns those two devices). A container
+/// whose root filesystem is on the same disk as a protected root therefore stays in scope. Every
+/// unreadable step keeps the process in scope.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 #[implements("FR-048-AC-23")]
@@ -485,9 +586,11 @@ fn foreign_namespace_pids(
     commands: &BTreeMap<u32, Vec<u8>>,
     protected: &[PathBuf],
     protected_filesystems: &[ProtectedFilesystemPath],
+    protected_devices: &[u64],
     own_namespace: &Path,
     mut read_namespace: impl FnMut(u32) -> io::Result<PathBuf>,
     mut read_mountinfo: impl FnMut(u32) -> io::Result<String>,
+    mut read_devices: impl FnMut(u32) -> io::Result<[u64; 2]>,
 ) -> BTreeSet<u32> {
     commands
         .iter()
@@ -501,9 +604,26 @@ fn foreign_namespace_pids(
                 && read_mountinfo(**pid).is_ok_and(|mountinfo| {
                     mountinfo_exposes_protected(&mountinfo, protected_filesystems) == Some(false)
                 })
+                && read_devices(**pid)
+                    .is_ok_and(|devices| devices.iter().all(|d| !protected_devices.contains(d)))
         })
         .map(|(pid, _)| *pid)
         .collect()
+}
+
+/// Resolves `.` and `..` components without touching the filesystem.
+fn normalize_lexically(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
 }
 
 /// Reports whether a command line holds a relative path or a path under a protected directory.
@@ -540,9 +660,10 @@ pub fn lsof_stderr_tolerance(stderr: &[u8], protected: &[PathBuf]) -> Option<u32
         if fstype.is_empty()
             || fstype.contains(char::is_whitespace)
             || !path.is_absolute()
-            || protected
-                .iter()
-                .any(|root| path.starts_with(root) || root.starts_with(path))
+            || protected.iter().any(|root| {
+                let (path, root) = (normalize_lexically(path), normalize_lexically(root));
+                path.starts_with(&root) || root.starts_with(&path)
+            })
         {
             return None;
         }
@@ -778,14 +899,29 @@ fn native_process_table(protected: &[PathBuf]) -> io::Result<(ProcessTable, Scop
         let filesystems = std::fs::read_to_string("/proc/self/mountinfo")
             .ok()
             .and_then(|table| protected_filesystem_paths(&table, protected));
-        match (own, filesystems) {
-            (Ok(own), Some(filesystems)) => foreign_namespace_pids(
+        let devices = protected
+            .iter()
+            .map(|root| {
+                use std::os::unix::fs::MetadataExt;
+                std::fs::metadata(root).map(|metadata| metadata.dev())
+            })
+            .collect::<io::Result<Vec<u64>>>();
+        match (own, filesystems, devices) {
+            (Ok(own), Some(filesystems), Ok(devices)) => foreign_namespace_pids(
                 &commands,
                 protected,
                 &filesystems,
+                &devices,
                 &own,
                 |pid| std::fs::read_link(format!("/proc/{pid}/ns/mnt")),
                 |pid| std::fs::read_to_string(format!("/proc/{pid}/mountinfo")),
+                |pid| {
+                    use std::os::unix::fs::MetadataExt;
+                    Ok([
+                        std::fs::metadata(format!("/proc/{pid}/cwd"))?.dev(),
+                        std::fs::metadata(format!("/proc/{pid}/root"))?.dev(),
+                    ])
+                },
             ),
             _ => BTreeSet::new(),
         }
@@ -1689,6 +1825,8 @@ mod tests {
             "lsof: can't read /proc: denied\n",
             "lsof: WARNING: can't stat() fuse file system relative/path\n",
             "lsof: WARNING: can't stat()  file system /run/x\n",
+            "lsof: WARNING: can't stat() fuse file system /run/../work/root/x\n",
+            "lsof: WARNING: can't stat() fuse file system /work/other/../root\n",
         ] {
             assert_eq!(
                 lsof_stderr_tolerance(rejected.as_bytes(), &protected),
@@ -1702,8 +1840,7 @@ mod tests {
     #[test]
     #[trace("FR-048-AC-23")]
     fn container_namespaces_leave_scope_only_when_no_mount_reaches_a_protected_root() {
-        let host =
-            "20 1 8:1 / / rw - ext4 /dev/root rw\n21 20 8:2 /data /work rw - ext4 /dev/data rw\n";
+        let host = "20 1 8:1 / / rw - ext4 /dev/root rw\n21 20 8:2 /data /work rw - ext4 /dev/data rw\n22 20 0:4 net:[4026531840] /run/netns/x rw - nsfs nsfs rw\n";
         let protected = [PathBuf::from("/work/root")];
         let filesystems = protected_filesystem_paths(host, &protected).unwrap();
         assert_eq!(
@@ -1711,34 +1848,38 @@ mod tests {
             [ProtectedFilesystemPath {
                 device: "8:2".to_owned(),
                 path: PathBuf::from("/data/root"),
+                host_path: PathBuf::from("/work/root"),
             }]
         );
         assert!(protected_filesystem_paths("garbage", &protected).is_none());
         assert!(protected_filesystem_paths(host, &[PathBuf::from("/elsewhere")]).is_some());
 
-        let overlay_only =
-            "50 40 0:90 / / rw - overlay overlay rw\n51 50 0:91 / /proc rw - proc proc rw\n";
-        let bind_under = "50 40 0:90 / / rw - overlay overlay rw\n52 50 8:2 /data/root/x /app rw - ext4 /dev/data rw\n";
+        let overlay_only = "50 40 0:90 / / rw - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A:/var/lib/docker/overlay2/l/B,upperdir=/var/lib/docker/overlay2/u,workdir=/var/lib/docker/overlay2/w\n51 50 0:91 / /proc rw - proc proc rw\n52 50 0:4 net:[4026532000] /run/netns/y rw - nsfs nsfs rw\n";
+        let bind_under = "50 40 0:90 / / rw - overlay overlay rw,lowerdir=/var/lib/docker/overlay2/l/A\n52 50 8:2 /data/root/x /app rw - ext4 /dev/data rw\n";
         let bind_above = "52 50 8:2 /data /mnt rw - ext4 /dev/data rw\n";
         let other_dir = "52 50 8:2 /other /mnt rw - ext4 /dev/data rw\n";
-        assert_eq!(
-            mountinfo_exposes_protected(overlay_only, &filesystems),
-            Some(false)
-        );
-        assert_eq!(
-            mountinfo_exposes_protected(bind_under, &filesystems),
-            Some(true)
-        );
-        assert_eq!(
-            mountinfo_exposes_protected(bind_above, &filesystems),
-            Some(true)
-        );
-        assert_eq!(
-            mountinfo_exposes_protected(other_dir, &filesystems),
-            Some(false)
-        );
-        assert_eq!(mountinfo_exposes_protected("", &filesystems), None);
-        assert_eq!(mountinfo_exposes_protected("bad row", &filesystems), None);
+        let overlay_on_root =
+            "50 40 0:90 / / rw - overlay overlay rw,lowerdir=/work/root/images/l1:/var/lib/x\n";
+        let overlay_workdir =
+            "50 40 0:90 / / rw - overlay overlay rw,lowerdir=/a,upperdir=/b,workdir=/work/root/w\n";
+        let fuse_ambiguous = "50 40 0:90 / / rw - fuse.fuse-overlayfs fuse-overlayfs rw\n";
+        for (table, expected) in [
+            (overlay_only, Some(false)),
+            (bind_under, Some(true)),
+            (bind_above, Some(true)),
+            (other_dir, Some(false)),
+            (overlay_on_root, Some(true)),
+            (overlay_workdir, Some(true)),
+            (fuse_ambiguous, Some(true)),
+            ("", None),
+            ("bad row", None),
+        ] {
+            assert_eq!(
+                mountinfo_exposes_protected(table, &filesystems),
+                expected,
+                "{table}"
+            );
+        }
 
         let commands = BTreeMap::from([
             (1, b"node server.js".to_vec()),
@@ -1748,26 +1889,52 @@ mod tests {
             (5, b"node ./server.js".to_vec()),
             (6, b"node server.js".to_vec()),
             (7, b"node server.js".to_vec()),
+            (8, b"node server.js".to_vec()),
         ]);
         let own = PathBuf::from("mnt:[1]");
         let selected = foreign_namespace_pids(
             &commands,
             &protected,
             &filesystems,
+            &[70],
             &own,
             |pid| Ok(PathBuf::from(if pid == 6 { "mnt:[1]" } else { "mnt:[2]" })),
             |pid| match pid {
-                1 => Ok(overlay_only.to_owned()),
                 2 => Ok(bind_under.to_owned()),
                 3 => Err(io::ErrorKind::PermissionDenied.into()),
                 7 => Ok(String::new()),
                 _ => Ok(overlay_only.to_owned()),
             },
+            |pid| if pid == 8 { Ok([70, 71]) } else { Ok([80, 81]) },
         );
         assert_eq!(
             selected,
             BTreeSet::from([1]),
-            "bind mount, unreadable table, build, relative path, own namespace and empty table stay"
+            "bind mount, unreadable table, build, relative path, own namespace, empty table and a root on the protected disk stay"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[trace("FR-048-AC-23")]
+    fn nested_binds_and_subvolumes_on_the_protected_device_keep_containers_in_scope() {
+        let host = "20 1 8:2 / /data rw - btrfs /dev/data rw,subvolid=5\n21 20 8:2 /repo /data/root/repo rw - btrfs /dev/data rw,subvolid=256\n";
+        let protected = [PathBuf::from("/data/root")];
+        let filesystems = protected_filesystem_paths(host, &protected).unwrap();
+        assert!(
+            filesystems
+                .iter()
+                .any(|item| item.path == Path::new("/repo"))
+        );
+        let container_bind = "50 40 0:90 / / rw - overlay overlay rw,lowerdir=/x\n52 50 8:2 /repo /srv rw - btrfs /dev/data rw\n";
+        let container_sub = "52 50 8:2 /repo/sub /srv rw - btrfs /dev/data rw\n";
+        assert_eq!(
+            mountinfo_exposes_protected(container_bind, &filesystems),
+            Some(true)
+        );
+        assert_eq!(
+            mountinfo_exposes_protected(container_sub, &filesystems),
+            Some(true)
         );
     }
 

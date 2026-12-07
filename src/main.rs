@@ -4252,6 +4252,7 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
     let dev_root = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join("dev"))
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
         .unwrap_or_else(|| PathBuf::from("/dev-root-unavailable"));
     let (process_table, scope) =
         system_process_table_scoped(std::slice::from_ref(&dev_root)).unwrap_or_default();
@@ -4340,7 +4341,7 @@ fn first_host_label(candidates: impl IntoIterator<Item = Option<String>>) -> Opt
 fn prunable_by_repository(
     root: &std::path::Path,
     mounts: &[ix_board::host_hygiene::MountEntry],
-) -> Vec<(PathBuf, std::collections::BTreeSet<PathBuf>)> {
+) -> Vec<(PathBuf, std::collections::BTreeSet<PathBuf>, bool)> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
@@ -4360,10 +4361,14 @@ fn prunable_by_repository(
         if !output.status.success() {
             continue;
         }
-        let found =
-            prunable_paths_from_git_output(root, mounts, &String::from_utf8_lossy(&output.stdout));
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let found = prunable_paths_from_git_output(root, mounts, &listing);
+        let raw = listing
+            .lines()
+            .filter(|line| line.starts_with("prunable"))
+            .count();
         if !found.is_empty() {
-            repositories.push((entry.path(), found));
+            repositories.push((entry.path(), found.clone(), found.len() == raw));
         }
     }
     repositories
@@ -4376,7 +4381,7 @@ fn find_prunable_worktrees(
 ) -> Vec<PathBuf> {
     prunable_by_repository(root, mounts)
         .into_iter()
-        .flat_map(|(_, paths)| paths)
+        .flat_map(|(_, paths, _)| paths)
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect()
@@ -4384,7 +4389,8 @@ fn find_prunable_worktrees(
 
 /// Removes the administrative records of worktrees whose directories are gone.
 ///
-/// Runs `git worktree prune` in each repository with prunable records; branches and objects are
+/// Runs `git worktree prune` only in a repository whose every prunable record is in scope and on a
+/// safe mount, since git prunes the whole repository; branches and objects are
 /// untouched. Returns the paths whose repository prune succeeded.
 #[implements("FR-048-AC-22")]
 fn prune_worktrees(
@@ -4392,7 +4398,10 @@ fn prune_worktrees(
     mounts: &[ix_board::host_hygiene::MountEntry],
 ) -> Vec<PathBuf> {
     let mut pruned = std::collections::BTreeSet::new();
-    for (repository, paths) in prunable_by_repository(root, mounts) {
+    for (repository, paths, complete) in prunable_by_repository(root, mounts) {
+        if !complete {
+            continue;
+        }
         let succeeded = std::process::Command::new("git")
             .arg("-C")
             .arg(&repository)
@@ -6009,6 +6018,39 @@ mod tests {
             super::find_prunable_worktrees(&root, &mounts),
             std::slice::from_ref(&linked)
         );
+        // A record outside the root keeps the whole repository from being pruned.
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = outside.path().canonicalize().unwrap().join("away");
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "away",
+                elsewhere.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+        assert!(super::prune_worktrees(&root, &mounts).is_empty());
+        assert_eq!(
+            super::find_prunable_worktrees(&root, &mounts),
+            std::slice::from_ref(&linked)
+        );
+        git(&repository, &["worktree", "prune"]);
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side2",
+                linked.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(&linked).unwrap();
         assert_eq!(super::prune_worktrees(&root, &mounts), [linked]);
         assert!(super::find_prunable_worktrees(&root, &mounts).is_empty());
         assert!(git(&repository, &["branch", "--list", "side"]).contains("side"));
