@@ -1485,7 +1485,7 @@ mod tests {
                     registered("b", "worker-b", "sid-b"),
                 ],
                 lanes: vec!["draco:qsl:a".into(), "draco:qsl:b".into()],
-                caller: native("coordinator", "draco:qsl:arch"),
+                caller: native("draco:qsl:arch", "draco:qsl:arch"),
             }
         }
 
@@ -1512,7 +1512,7 @@ mod tests {
     #[trace("FR-054-AC-15")]
     fn request_status_refuses_a_caller_other_than_the_coordinator() {
         let mut fixture = Fixture::new();
-        fixture.caller = native("worker-a", "draco:qsl:a");
+        fixture.caller = native("draco:qsl:a", "draco:qsl:a");
         let mut sink = FakeSink::default();
         assert!(send_status_request(&fixture.call(&[], false), &mut sink).is_err());
         let fixture = Fixture::new();
