@@ -9,7 +9,7 @@
 use ix_trace_rs::implements;
 
 /// The schema version this build writes.
-pub const VERSION: i64 = 11;
+pub const VERSION: i64 = 12;
 
 pub const V1: &str = "
 CREATE TABLE run(
@@ -253,18 +253,21 @@ pub const V10: &[&str] = &["CREATE TABLE IF NOT EXISTS cadence_job_run(
        outcome TEXT NOT NULL CHECK(outcome IN ('running','succeeded','failed')),
        detail TEXT, PRIMARY KEY(program, team, job_id))"];
 
-/// Version 11 adds pane-first investigation views to the tick ledger.
-pub const V11: &[&str] = &[
-    "DROP VIEW IF EXISTS investigate_lane_actions",
-    "DROP VIEW IF EXISTS investigate_lane_unexecuted_ticks",
-    "DROP VIEW IF EXISTS ladder_rungs_emitted",
-    "CREATE VIEW ladder_rungs_emitted AS
+/// Rung-0 conditions and rungs 1 to 3 of the in-fleet ladder (FR-038).
+pub const LADDER_RUNGS_EMITTED: &str = "CREATE VIEW ladder_rungs_emitted AS
        SELECT a.id AS action_id,a.tick_id,a.kind,a.lane,a.emitted_at,a.resolved_at,
               a.due_by,a.rung,a.target_role,a.target_addr,a.condition_started_at,
               a.emitted_at AS at_ms
        FROM action a
        WHERE a.rung BETWEEN 1 AND 3 OR (a.rung=0 AND a.kind IN
-         ('act_on_undetermined','investigate_lane','push_next_ticket','answer_dialog','escalate_block','resend_order'))",
+         ('investigate_lane','push_next_ticket','answer_dialog','escalate_block','resend_order'))";
+
+/// Version 11 adds pane-first investigation views to the tick ledger.
+pub const V11: &[&str] = &[
+    "DROP VIEW IF EXISTS investigate_lane_actions",
+    "DROP VIEW IF EXISTS investigate_lane_unexecuted_ticks",
+    "DROP VIEW IF EXISTS ladder_rungs_emitted",
+    LADDER_RUNGS_EMITTED,
     "CREATE VIEW investigate_lane_actions AS
        SELECT *,emitted_at AS at_ms FROM action WHERE kind='investigate_lane'",
     "CREATE VIEW investigate_lane_unexecuted_ticks AS
@@ -274,6 +277,15 @@ pub const V11: &[&str] = &[
          AND later.executed_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM action_send s WHERE s.action_id=later.id)
        WHERE a.kind='investigate_lane' GROUP BY a.id",
+];
+
+/// Version 12 drops the views of the removed `act_on_undetermined` kind; its metrics are the
+/// `investigate_lane` views.
+pub const V12: &[&str] = &[
+    "DROP VIEW IF EXISTS act_on_undetermined_actions",
+    "DROP VIEW IF EXISTS act_on_undetermined_unexecuted_ticks",
+    "DROP VIEW IF EXISTS ladder_rungs_emitted",
+    LADDER_RUNGS_EMITTED,
 ];
 
 /// Views replaced when installing the version 7 definitions.
@@ -317,13 +329,11 @@ pub const V7_DROP_VIEWS: &[&str] = &[
     "escalation_rung_send_latency_max",
     "escalation_rungs_suppressed",
     "add_lane_action_open_cycles_max",
-    "act_on_undetermined_actions",
     "investigate_lane_actions",
     "push_next_ticket_actions",
     "answer_dialog_actions",
     "escalate_block_actions",
     "add_lane_actions",
-    "act_on_undetermined_unexecuted_ticks",
     "investigate_lane_unexecuted_ticks",
     "minder_addressed_actions",
     "tick_actions_unexecuted_by_minder",
@@ -1055,14 +1065,7 @@ pub fn views() -> Vec<String> {
                   MAX(at_ms) AS at_ms
            FROM population"
             .to_owned(),
-        "CREATE VIEW ladder_rungs_emitted AS
-           SELECT a.id AS action_id,a.tick_id,a.kind,a.lane,a.emitted_at,a.resolved_at,
-                  a.due_by,a.rung,a.target_role,a.target_addr,a.condition_started_at,
-                  a.emitted_at AS at_ms
-           FROM action a
-           WHERE a.rung BETWEEN 1 AND 3 OR (a.rung=0 AND a.kind IN
-             ('act_on_undetermined','investigate_lane','push_next_ticket','answer_dialog','escalate_block','resend_order'))"
-            .to_owned(),
+        LADDER_RUNGS_EMITTED.to_owned(),
         "CREATE VIEW escalation_rung AS
            SELECT a.*,s.sent_at,s.sender_addr AS send_sender_addr,
                   COALESCE(s.sent_at,a.emitted_at) AS at_ms
@@ -1101,9 +1104,6 @@ pub fn views() -> Vec<String> {
              AS open_cycles,MAX(COALESCE(resolved_at,emitted_at)) AS at_ms
            FROM action WHERE kind='add_lane'"
             .to_owned(),
-        "CREATE VIEW act_on_undetermined_actions AS
-           SELECT *,emitted_at AS at_ms FROM action WHERE kind='act_on_undetermined'"
-            .to_owned(),
         "CREATE VIEW push_next_ticket_actions AS
            SELECT *,emitted_at AS at_ms FROM action WHERE kind='push_next_ticket'"
             .to_owned(),
@@ -1115,14 +1115,6 @@ pub fn views() -> Vec<String> {
             .to_owned(),
         "CREATE VIEW add_lane_actions AS
            SELECT *,emitted_at AS at_ms FROM action WHERE kind='add_lane'"
-            .to_owned(),
-        "CREATE VIEW act_on_undetermined_unexecuted_ticks AS
-           SELECT a.id AS action_id,a.lane,a.emitted_at AS at_ms,COUNT(later.id) AS unexecuted_ticks
-           FROM action a LEFT JOIN action later ON later.kind=a.kind AND later.lane=a.lane
-             AND later.condition_started_at=a.condition_started_at AND later.id>a.id
-             AND later.executed_at IS NULL
-             AND NOT EXISTS (SELECT 1 FROM action_send s WHERE s.action_id=later.id)
-           WHERE a.kind='act_on_undetermined' GROUP BY a.id"
             .to_owned(),
         "CREATE VIEW minder_addressed_actions AS
            SELECT *,emitted_at AS at_ms FROM action WHERE target_role IN ('lane','lead')"
@@ -1252,13 +1244,11 @@ pub const QUERYABLE: &[&str] = &[
     "escalation_rung_send_latency_max",
     "escalation_rungs_suppressed",
     "add_lane_action_open_cycles_max",
-    "act_on_undetermined_actions",
     "investigate_lane_actions",
     "push_next_ticket_actions",
     "answer_dialog_actions",
     "escalate_block_actions",
     "add_lane_actions",
-    "act_on_undetermined_unexecuted_ticks",
     "investigate_lane_unexecuted_ticks",
     "minder_addressed_actions",
     "tick_actions_unexecuted_by_minder",
