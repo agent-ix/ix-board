@@ -3956,7 +3956,7 @@ fn run_hygiene(
         apply_clean_decision, canonicalize_worktree_root, clean_decision,
         cleanup_owned_by_current_user, discover_targets, free_disk_bytes, is_build_command,
         mount_safety, mount_table_covers, newest_mtime_under, recheck_clean_decision,
-        system_mount_table, system_process_table,
+        system_mount_table, system_process_table, system_process_table_scoped,
     };
     use std::time::{Duration, SystemTime};
 
@@ -3978,6 +3978,7 @@ fn run_hygiene(
             prunable_worktrees: Vec::new(),
             orphan_build_processes: Vec::new(),
             process_table_complete: false,
+            uninspectable_processes: 0,
             process_evidence_scope: ProcessEvidenceScope::Unknown,
             mount_table_complete: false,
             unsupported: true,
@@ -4021,7 +4022,7 @@ fn run_hygiene(
     let mtime_scan_entries = config.mtime_scan_entries.unwrap_or(100_000);
     let mtime_scan_duration = Duration::from_millis(config.mtime_scan_duration_ms.unwrap_or(2_000));
     let free_bytes = free_disk_bytes(&root).ok();
-    let processes = system_process_table().unwrap_or_default();
+    let (processes, uninspectable) = system_process_table_scoped().unwrap_or_default();
     let mounts = system_mount_table().ok();
     let root_mount_safety = if mounts
         .as_ref()
@@ -4128,6 +4129,7 @@ fn run_hygiene(
         prunable_worktrees,
         orphan_build_processes,
         process_table_complete: processes.complete,
+        uninspectable_processes: uninspectable,
         process_evidence_scope: ProcessEvidenceScope::CurrentUser,
         mount_table_complete,
         unsupported: false,
@@ -4147,7 +4149,8 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         AuthCheck, AuthState, auth_state, dev_process_findings, find_executable, host_exit_code,
     };
     use ix_board::host_hygiene::{
-        Eligibility, eligibility, normalize_host_label, parse_build_metrics, system_process_table,
+        Eligibility, eligibility, normalize_host_label, parse_build_metrics,
+        system_process_table_scoped,
     };
     use std::process::Command;
 
@@ -4249,7 +4252,7 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         }
     }
 
-    let process_table = system_process_table().unwrap_or_default();
+    let (process_table, uninspectable) = system_process_table_scoped().unwrap_or_default();
     let dev_root = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join("dev"))
@@ -4270,6 +4273,7 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         admission,
         dev_processes,
         process_table_complete: process_table.complete,
+        uninspectable_processes: uninspectable,
         exit_code,
     }
 }
@@ -4307,16 +4311,25 @@ fn resolve_host_label() -> Option<String> {
                     .and_then(serde_json::Value::as_str)
                     .map(|value| value.split(':').next().unwrap_or(value).to_owned())
             }),
-        std::env::var("HOSTNAME")
-            .ok()
-            .map(|name| name.split('.').next().unwrap_or(&name).to_owned()),
+        std::env::var("HOSTNAME").ok().map(|name| short_name(&name)),
+        Some(short_name(
+            &rustix::system::uname().nodename().to_string_lossy(),
+        )),
     ];
+    first_host_label(candidates)
+}
+
+/// First dot-separated label of a node name.
+fn short_name(name: &str) -> String {
+    name.split('.').next().unwrap_or_default().to_owned()
+}
+
+/// Picks the first non-empty candidate, trimmed and lowercased.
+#[implements("FR-050-AC-1", "FR-050-AC-7")]
+fn first_host_label(candidates: impl IntoIterator<Item = Option<String>>) -> Option<String> {
     candidates.into_iter().flatten().find_map(|candidate| {
-        let normalized = candidate.trim().to_lowercase();
-        if normalized.is_empty() {
-            return None;
-        }
-        Some(normalized)
+        let label = candidate.trim().to_lowercase();
+        (!label.is_empty()).then_some(label)
     })
 }
 
@@ -4512,7 +4525,7 @@ fn render_human(output: &Output) -> String {
         Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
-                "{} hygiene: free={} floor={} targets={} process_evidence_complete={} process_evidence_scope={:?} unsupported={}",
+                "{} hygiene: free={} floor={} targets={} process_evidence_complete={} uninspectable={} process_evidence_scope={:?} unsupported={}",
                 report.host,
                 report
                     .free_bytes
@@ -4520,6 +4533,7 @@ fn render_human(output: &Output) -> String {
                 report.free_floor_bytes,
                 report.targets.len(),
                 report.process_table_complete,
+                report.uninspectable_processes,
                 report.process_evidence_scope,
                 report.unsupported,
             ) + &report
@@ -4592,7 +4606,10 @@ fn render_human(output: &Output) -> String {
             } else {
                 lines.push(format!("build telemetry unavailable admission={:?}", report.admission));
             }
-            lines.push(format!("process_evidence_complete={}", report.process_table_complete));
+            lines.push(format!(
+                "process_evidence_complete={} uninspectable={}",
+                report.process_table_complete, report.uninspectable_processes
+            ));
             lines.extend(report.dev_processes.iter().map(|finding| {
                 format!("dev_process pid={} executable={} cwd={}", finding.pid, finding.executable, finding.cwd.display())
             }));
@@ -5574,6 +5591,38 @@ fn render_chunk(chunk: &ProjectChunk) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[trace("FR-050-AC-7")]
+    fn host_label_prefers_explicit_sources_and_falls_back_to_the_node_name() {
+        let order = [
+            Some("  Explicit-Host ".to_owned()),
+            Some("server".to_owned()),
+            None,
+            Some("shell".to_owned()),
+            Some("node".to_owned()),
+        ];
+        assert_eq!(
+            crate::first_host_label(order).as_deref(),
+            Some("explicit-host")
+        );
+        assert_eq!(
+            crate::first_host_label([
+                None,
+                Some(" ".to_owned()),
+                None,
+                None,
+                Some("node".to_owned())
+            ])
+            .as_deref(),
+            Some("node")
+        );
+        assert_eq!(crate::first_host_label([None, None]), None);
+        assert_eq!(crate::short_name("node-1.example.test"), "node-1");
+        assert!(
+            !crate::short_name(&rustix::system::uname().nodename().to_string_lossy()).is_empty()
+        );
+    }
+
     #[trace("FR-041-AC-7")]
     #[test]
     fn saturation_writer_retains_registry_hosts_even_when_their_lease_is_unavailable() {
@@ -5886,6 +5935,7 @@ mod tests {
             admission: ix_board::host_hygiene::Eligibility::Unknown,
             dev_processes: Vec::new(),
             process_table_complete: true,
+            uninspectable_processes: 0,
             exit_code: 1,
         };
         let text = render_human(&Output::HostCheck(report));

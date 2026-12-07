@@ -25,8 +25,11 @@ admission is Eligible or Ineligible, and 1 otherwise.
 
 ## Behavior
 
-- The host label is resolved from explicit ix-board host configuration or the
-  current Herdr server label; an unresolved identity is an unknown finding.
+- The host label is resolved from, in order, `IX_BOARD_HOST`, `HERDR_SERVER`, the Herdr
+  identity, the `HOSTNAME` variable and finally the operating-system node name, each reduced to
+  its first dot-separated label and lowercased. The node name keeps the label available in a
+  cadence or service context with no shell variables or Herdr session; an unresolved identity is
+  an unknown finding.
 - The check runs GitHub's authenticated status probe and validates the Linear
   API credential with a minimal authenticated request. Missing credentials,
   locked credential stores, HTTP 401 responses, failed probes, and commands
@@ -52,6 +55,7 @@ admission is Eligible or Ineligible, and 1 otherwise.
 | FR-050-AC-4 | An injected process table reports quire, quoin or rg with cwd under `~/dev` and does not flag other commands or directories. | Test |
 | FR-050-AC-5 | A cadence manifest accepts and runs the no-argument host-check job, recording its exit outcome. | Test |
 | FR-050-AC-6 | The exit code is 0 when both authentication checks are ready, metrics are present, process evidence is complete, no dev-directory process is found and admission is Eligible or Ineligible; it is 1 for Unknown admission, missing metrics, failed authentication, incomplete process evidence or a dev-directory process. | Test |
+| FR-050-AC-7 | The host label is the first non-empty candidate in the order `IX_BOARD_HOST`, `HERDR_SERVER`, Herdr identity, `HOSTNAME`, operating-system node name, trimmed and lowercased; the node name is used when no other source exists. | Test |
 
 ## Traceability
 
