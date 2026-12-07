@@ -482,7 +482,6 @@ fn agent_row(verdict: Verdict, last_turn: Option<u64>) -> AgentRow {
         processes: Vec::new(),
         git: GitAges::default(),
         excerpt: None,
-        pane_tail: None,
         next_ready: None,
         notes: Vec::new(),
     }
@@ -492,7 +491,6 @@ fn agents_report(rows: Vec<AgentRow>) -> AgentsReport {
     AgentsReport {
         schema_version: ix_board::agents::AGENTS_SCHEMA_VERSION,
         teams: vec!["SWM".to_owned()],
-        idle_after_secs: 1200,
         agents: rows,
         missing_teams: Vec::new(),
         errors: Vec::new(),
@@ -1703,10 +1701,15 @@ fn a_stale_issue_reads_its_attached_pull_request_from_that_pull_requests_reposit
 
 /// Trace: FR-024-AC-9
 #[test]
-fn herdr_metric_queries_record_the_idle_threshold() {
+fn herdr_metric_queries_name_the_fleet_engine_verdict_and_no_idle_threshold() {
     let record = snapshot(&base_rig());
+    assert!(
+        record.metrics["agents_working_share"]
+            .query
+            .contains("fleet engine class")
+    );
     for id in ["agents_working_share", "agents_idle_minutes_max"] {
-        assert!(record.metrics[id].query.contains("idle_after=20m"), "{id}");
+        assert!(!record.metrics[id].query.contains("idle_after"), "{id}");
     }
 }
 
@@ -3305,17 +3308,17 @@ fn the_snapshot_window_excludes_its_start_and_includes_the_snapshot_instant() {
 
 #[trace("FR-018-AC-24")]
 #[test]
-fn lifecycle_working_share_excludes_waiting_recent_and_refuses_unresolved_population() {
+fn lifecycle_working_share_excludes_waiting_idle_and_refuses_unresolved_population() {
     let mut rig = base_rig();
     rig.agents = Some(Ok(agents_report(vec![
         agent_row(Verdict::Working, Some(0)),
         agent_row(Verdict::Waiting, Some(0)),
-        agent_row(Verdict::Recent, Some(0)),
+        agent_row(Verdict::Idle, Some(0)),
     ])));
     let record = snapshot(&rig);
     assert_eq!(value(&record, "agents_working_share"), Some(1.0 / 3.0));
     let query = &record.metrics["agents_working_share"].query;
-    assert!(query.starts_with("lifecycle-v2:"));
+    assert!(query.starts_with("lifecycle-v3:"));
     let mut old = record.clone();
     old.taken_at = "2026-11-01T00:00:00Z".into();
     old.metrics.get_mut("agents_working_share").unwrap().query = "old age-based definition".into();
@@ -3603,7 +3606,6 @@ fn categorical_lifecycle_keeps_partial_source_counts_and_provenance_without_tran
     source.partial = true;
     source.active_direct_workers = None;
     source.excerpt = Some("private transcript body".into());
-    source.pane_tail = Some("private pane body".into());
     source.processes = vec!["secret command line".into()];
     let lifecycle = LifecycleFact::from_agent_row("agents-1", &source);
     let row = Observation {

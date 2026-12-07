@@ -49,6 +49,27 @@ pub fn status_report(config: &FleetConfig, sources: &Sources, now_ms: i64) -> Fl
     report
 }
 
+/// Runs the engine once against the live relay and the Prometheus series `config` names, at the
+/// local clock.
+#[implements("FR-034-AC-17")]
+pub fn live_status_report(config: &FleetConfig) -> FleetReport {
+    let series: Option<std::sync::Arc<dyn SeriesSource>> =
+        config.prometheus_url.as_ref().map(|url| {
+            match live::PromHttp::new(url, config.host_timeout) {
+                Ok(query) => std::sync::Arc::new(live::PrometheusSeries { query })
+                    as std::sync::Arc<dyn SeriesSource>,
+                Err(error) => std::sync::Arc::new(live::UnavailablePrometheus(error.to_string())),
+            }
+        });
+    let relay = live::read_relay(config.host_timeout);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        });
+    status_report(config, &Sources { relay, series }, now_ms)
+}
+
 use thiserror::Error as ThisError;
 
 /// A fleet-status configuration error.

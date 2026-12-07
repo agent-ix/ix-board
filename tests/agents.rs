@@ -3,6 +3,7 @@
 
 //! Lifecycle collection, reduction, protocol and report acceptance tests.
 use ix_board::agents::*;
+use ix_board::fleet::ClassKind;
 use ix_trace_rs::trace;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -50,19 +51,6 @@ fn ended(at: u64) -> Lifecycle {
         execution_ended_at: Some(at),
         ..Lifecycle::default()
     }
-}
-fn verdict(life: &Lifecycle, workers: &WorkerCounts, herdr: HerdrState, now: u64) -> Verdict {
-    decide(&Evidence {
-        herdr,
-        tail: Some("❯"),
-        lifecycle: life,
-        workers,
-        active_processes: 0,
-        processes_complete: true,
-        transcript_complete: true,
-        now,
-        idle_after: IDLE,
-    })
 }
 
 #[trace("FR-018-AC-8", "FR-018-AC-9", "FR-018-AC-13", "FR-018-AC-14")]
@@ -119,95 +107,6 @@ fn uncertainty_is_scoped_to_proven_depth_and_conflicting_duplicates_are_not_chos
         ),
         (None, Some(0))
     );
-}
-#[trace("FR-018-AC-17", "FR-018-AC-18", "FR-018-AC-19")]
-#[test]
-fn shared_classifier_thresholds_and_pending_wait_precedence() {
-    for harness in ["claude", "codex"] {
-        let records = match harness {
-            "claude" => include_str!("fixtures/agents/claude_done.jsonl"),
-            _ => include_str!("fixtures/agents/codex_done.jsonl"),
-        };
-        let ended = life(harness, records);
-        let at = ended.last_activity_at.unwrap();
-        let empty = counts(&[]);
-        assert_eq!(
-            verdict(&ended, &empty, HerdrState::Done, at + 1199),
-            Verdict::Recent,
-            "{harness}"
-        );
-        assert_eq!(
-            verdict(&ended, &empty, HerdrState::Done, at + 1200),
-            Verdict::Idle,
-            "{harness}"
-        );
-        assert_eq!(
-            verdict(&ended, &empty, HerdrState::Working, at + 1),
-            Verdict::Unknown,
-            "{harness}"
-        );
-        assert_eq!(
-            verdict(&ended, &empty, HerdrState::Blocked, at + 1),
-            Verdict::Prompt,
-            "{harness}"
-        );
-        let asking = life(
-            harness,
-            match harness {
-                "claude" => include_str!("fixtures/agents/claude_asking.jsonl"),
-                _ => include_str!("fixtures/agents/codex_asking.jsonl"),
-            },
-        );
-        assert_eq!(
-            verdict(&asking, &empty, HerdrState::Done, at + 1),
-            Verdict::Asking,
-            "{harness}"
-        );
-        let mut running = Lifecycle {
-            state: WorkerState::Running,
-            last_activity_at: Some(at),
-            ..Lifecycle::default()
-        };
-        assert_eq!(
-            verdict(&running, &empty, HerdrState::Working, at + 1),
-            Verdict::Working,
-            "{harness}"
-        );
-        assert_eq!(
-            verdict(&running, &empty, HerdrState::Done, at + 3600),
-            Verdict::Idle,
-            "{harness}"
-        );
-        let active = counts(&[worker("child", "root", WorkerState::Running)]);
-        assert_eq!(
-            verdict(&running, &active, HerdrState::Done, at + 3600),
-            Verdict::Waiting,
-            "{harness}"
-        );
-        running.state = WorkerState::Waiting;
-        running.state_changed_at = Some(at);
-        assert_eq!(
-            verdict(&running, &active, HerdrState::Working, at + 3600),
-            Verdict::Waiting,
-            "{harness}"
-        );
-        assert_eq!(
-            verdict(&running, &empty, HerdrState::Working, at + 899),
-            Verdict::Unknown,
-            "{harness}"
-        );
-        assert_eq!(
-            verdict(&running, &empty, HerdrState::Working, at + 900),
-            Verdict::WaitingStuck,
-            "{harness}"
-        );
-        let incomplete = count_workers(&AgentId("root".into()), &[], Availability::default());
-        assert_eq!(
-            verdict(&running, &incomplete, HerdrState::Working, at + 900),
-            Verdict::Unknown,
-            "{harness}"
-        );
-    }
 }
 #[trace("FR-018-AC-31")]
 #[test]
@@ -590,7 +489,6 @@ struct Machine {
     status: &'static str,
     harness: &'static str,
     probe: Probe,
-    tail: Result<String, &'static str>,
     fail: bool,
     fail_tabs: bool,
 }
@@ -610,7 +508,6 @@ impl Host for Machine {
             ["agent","list"]=>Ok(json!({"result":{"agents":[{"pane_id":"w:p","workspace_id":"w","tab_id":"t","agent":self.harness,"agent_status":self.status,"agent_session":{"value":"root"},"cwd":"/work"}]}}).to_string()),
             ["tab","list"] if self.fail_tabs => Err(AgentsError::Timeout { command: "tab list".into(), secs: 60 }),
             ["tab","list"]=>Ok(json!({"result":{"tabs":[{"workspace_id":"w","tab_id":"t","label":"coder"}]}}).to_string()),
-            ["agent","read",_,"--lines","30"]=>self.tail.clone().map_err(|e| AgentsError::ProbeFormat(e.into())),
             _=>panic!("unexpected {args:?}")
         }
     }
@@ -646,7 +543,6 @@ fn machine() -> Machine {
             process_availability: Availability::available(),
             ..Probe::default()
         },
-        tail: Ok("❯".into()),
         fail: false,
         fail_tabs: false,
     }
@@ -661,8 +557,8 @@ fn failed_tab_list_preserves_host_agent_rows_with_error_note() {
     let report = build_report_with_leases(
         &hosts,
         &["team".into()],
-        IDLE,
         HOST_TIMEOUT,
+        &LaneClasses::new(),
         &mut |_| Ok(None),
         &BTreeSet::from(["local:coder".to_owned()]),
     );
@@ -685,6 +581,14 @@ fn failed_tab_list_preserves_host_agent_rows_with_error_note() {
             .any(|error| error.contains("tab list unavailable"))
     );
 }
+/// Every fixture lane, classed IDLE by the fleet engine.
+fn idle_classes() -> LaneClasses {
+    ["local", "remote", "host-b"]
+        .into_iter()
+        .map(|host| (format!("{host}:team:coder"), (ClassKind::Idle, None)))
+        .collect()
+}
+
 fn report(machines: Vec<Machine>) -> AgentsReport {
     build_report(
         &machines
@@ -692,7 +596,7 @@ fn report(machines: Vec<Machine>) -> AgentsReport {
             .map(|h| Arc::new(h) as Arc<dyn Host>)
             .collect::<Vec<_>>(),
         &["team".into(), "missing".into()],
-        IDLE,
+        &idle_classes(),
         &mut |_| {
             Ok(Some(ReadyTicket {
                 identifier: "T-1".into(),
@@ -710,8 +614,8 @@ fn live_ix_build_lease_matches_machine_tab_and_machine_workspace_tab_owners() {
     let report = build_report_with_leases(
         &host,
         &["team".into()],
-        IDLE,
         HOST_TIMEOUT,
+        &LaneClasses::new(),
         &mut |_| Ok(None),
         &leases,
     );
@@ -726,8 +630,8 @@ fn live_ix_build_lease_matches_machine_tab_and_machine_workspace_tab_owners() {
         let report = build_report_with_leases(
             &host,
             &["team".into()],
-            IDLE,
             HOST_TIMEOUT,
+            &LaneClasses::new(),
             &mut |_| Ok(None),
             &BTreeSet::from([owner.to_owned()]),
         );
@@ -744,8 +648,8 @@ fn live_ix_build_lease_matches_machine_tab_and_machine_workspace_tab_owners() {
     let report = build_report_with_leases(
         &host,
         &["team".into()],
-        IDLE,
         HOST_TIMEOUT,
+        &LaneClasses::new(),
         &mut |_| Ok(None),
         &pane_id_owner,
     );
@@ -771,8 +675,8 @@ fn legacy_lease_marker_is_active_and_is_not_duplicated_by_the_new_marker() {
     let report = build_report_with_leases(
         &hosts,
         &["team".into()],
-        IDLE,
         HOST_TIMEOUT,
+        &LaneClasses::new(),
         &mut |_| Ok(None),
         &BTreeSet::from(["local:coder".into()]),
     );
@@ -815,7 +719,7 @@ fn healthy_rows_survive_machine_failure_and_report_host_clock_counts_schema_and_
         assert_eq!(row.next_ready.as_ref().unwrap().identifier, "T-1");
     }
     let json = serde_json::to_value(&r).unwrap();
-    assert_eq!(json["schema_version"], 2);
+    assert_eq!(json["schema_version"], 3);
     assert_eq!(json["agents"][0]["active_nested_workers"], 0);
     let text = render_text(&r);
     assert!(text.contains("direct 0 / nested 0"));
@@ -824,7 +728,6 @@ fn healthy_rows_survive_machine_failure_and_report_host_clock_counts_schema_and_
     let mut skew = machine();
     skew.probe.finished_at = NOW - 1;
     let row = report(vec![skew]).agents.remove(0);
-    assert_eq!(row.verdict, Verdict::Unknown);
     assert_eq!(row.last_turn_age_secs, None);
 }
 #[trace("FR-018-AC-4", "FR-018-AC-7", "FR-018-AC-19", "FR-018-AC-23")]
@@ -837,18 +740,15 @@ fn unavailable_sources_are_partial_nullable_and_do_not_fabricate_zero() {
     let row = report(vec![m.clone()]).agents.remove(0);
     assert!(row.partial);
     assert_eq!(row.live_subagents, None);
-    assert_eq!(row.verdict, Verdict::Working);
     assert!(render_text(&report(vec![m.clone()])).contains("direct unknown"));
     assert!(serde_json::to_value(&row).unwrap()["live_subagents"].is_null());
-    m.tail = Err("pane_permission_denied");
-    assert_eq!(report(vec![m]).agents[0].verdict, Verdict::Unknown);
 }
 #[trace("FR-018-AC-6")]
 #[test]
 fn unreadable_queue_is_reported_once_and_does_not_change_idle() {
     let hosts: Vec<Arc<dyn Host>> = vec![Arc::new(machine()), Arc::new(machine())];
     let mut calls = 0;
-    let r = build_report(&hosts, &["Team".into()], IDLE, &mut |_| {
+    let r = build_report(&hosts, &["Team".into()], &idle_classes(), &mut |_| {
         calls += 1;
         Err("denied".into())
     });
@@ -938,27 +838,6 @@ fn hidden_probe_round_trip_refuses_version_truncation_unknown_fields_and_input_l
     assert_eq!(parse_duration("90s"), Ok(90));
     assert_eq!(parse_duration("2h"), Ok(7200));
 }
-struct Third;
-impl Harness for Third {
-    fn kind(&self) -> HarnessKind {
-        HarnessKind::Other
-    }
-    fn evidence_source(&self) -> EvidenceSource {
-        EvidenceSource::Adapter
-    }
-    fn observe_record(&self, _: &Value, s: &mut Lifecycle) {
-        s.state = WorkerState::Waiting;
-        s.last_activity_at = Some(NOW);
-    }
-}
-#[trace("FR-018-AC-16", "FR-018-AC-17")]
-#[test]
-fn third_adapter_uses_unchanged_classifier_and_counts() {
-    let mut s = Lifecycle::default();
-    Third.observe_record(&json!({}), &mut s);
-    let c = counts(&[worker("child", "root", WorkerState::Waiting)]);
-    assert_eq!(verdict(&s, &c, HerdrState::Working, NOW), Verdict::Waiting);
-}
 
 #[trace("FR-018-AC-10", "FR-018-AC-12")]
 #[test]
@@ -1024,23 +903,6 @@ fn oversized_records_and_permission_sources_never_become_complete_empty_graphs()
             .reasons
             .contains(&"source_directory_missing".into())
     );
-}
-#[trace("FR-018-AC-19", "FR-018-AC-22")]
-#[test]
-fn writes_do_not_prove_execution_and_active_worker_waits_do_not_become_stuck() {
-    let mut m = machine();
-    m.probe.sessions.get_mut("root").unwrap().parent_lifecycle = Lifecycle::default();
-    // A done pane with no lifecycle record is idle, not unknown.
-    assert_eq!(report(vec![m.clone()]).agents[0].verdict, Verdict::Idle);
-    m.probe
-        .sessions
-        .get_mut("root")
-        .unwrap()
-        .workers
-        .push(worker("child", "root", WorkerState::Waiting));
-    m.tail = Ok("waiting for background agents".into());
-    m.status = "working";
-    assert_eq!(report(vec![m]).agents[0].verdict, Verdict::Waiting);
 }
 
 #[trace("FR-018-AC-10", "FR-018-AC-12", "FR-018-AC-15")]
@@ -1169,7 +1031,6 @@ fn verified_gate_survives_missing_transcripts_and_report_counts_alias_active_ass
         }],
     );
     let row = report(vec![m]).agents.remove(0);
-    assert_eq!(row.verdict, Verdict::Working);
     assert!(row.partial);
     assert_eq!(row.live_subagents, None);
     let mut m = machine();
@@ -1178,7 +1039,6 @@ fn verified_gate_survives_missing_transcripts_and_report_counts_alias_active_ass
         worker("b", "root", WorkerState::Waiting),
     ];
     let row = report(vec![m]).agents.remove(0);
-    assert_eq!(row.verdict, Verdict::Waiting);
     assert_eq!(
         (
             row.active_direct_workers,
@@ -1200,14 +1060,8 @@ fn verified_gate_survives_missing_transcripts_and_report_counts_alias_active_ass
     );
 }
 
-#[derive(Clone, Copy)]
-enum FixtureChildren {
-    Empty,
-    Running,
-    Completed,
-    MissingMetadata,
-}
-fn collected_scenario(harness: &str, mode: &str, children: FixtureChildren) -> Machine {
+/// A machine whose root session has one running child.
+fn collected_scenario(harness: &str, mode: &str) -> Machine {
     let home = tempfile::tempdir().unwrap();
     let (kind, records) = match (harness, mode) {
         ("claude", "running") => (
@@ -1250,20 +1104,11 @@ fn collected_scenario(harness: &str, mode: &str, children: FixtureChildren) -> M
     };
     if kind == HarnessKind::Claude {
         write(home.path(), ".claude/projects/test/root.jsonl", records);
-        if !matches!(children, FixtureChildren::Empty) {
-            claude_child(
-                home.path(),
-                "child",
-                json!({"agentType":"general-purpose","spawnDepth":1,"finished":matches!(children,FixtureChildren::Completed)}),
-            );
-            if matches!(children, FixtureChildren::MissingMetadata) {
-                fs::remove_file(
-                    home.path()
-                        .join(".claude/projects/test/root/subagents/agent-child.meta.json"),
-                )
-                .unwrap();
-            }
-        }
+        claude_child(
+            home.path(),
+            "child",
+            json!({"agentType":"general-purpose","spawnDepth":1,"finished":false}),
+        );
     } else {
         codex_file(
             home.path(),
@@ -1271,35 +1116,13 @@ fn collected_scenario(harness: &str, mode: &str, children: FixtureChildren) -> M
             codex_header("root", None, "/root"),
             &records.lines().skip(1).collect::<Vec<_>>().join("\n"),
         );
-        if !matches!(children, FixtureChildren::Empty) {
-            let start = json!({"type":"event_msg","timestamp":"2026-10-18T10:00:00Z","payload":{"type":"task_started","turn_id":"child-turn"}});
-            let terminal = if matches!(children, FixtureChildren::Completed) {
-                format!(
-                    "\n{}",
-                    json!({"type":"event_msg","timestamp":"2026-10-18T10:00:01Z","payload":{"type":"task_complete","turn_id":"child-turn"}})
-                )
-            } else {
-                String::new()
-            };
-            codex_file(
-                home.path(),
-                "child",
-                codex_header("child", Some("root"), "/root/child"),
-                &format!("{start}{terminal}"),
-            );
-            if matches!(children, FixtureChildren::MissingMetadata) {
-                fs::remove_file(home.path().join(".codex/sessions/rollout-test-child.jsonl"))
-                    .unwrap();
-                let mut parent = records.lines().skip(1).collect::<Vec<_>>().join("\n");
-                parent.push_str(&format!("\n{}\n{}",json!({"type":"response_item","timestamp":"2026-10-18T10:00:01Z","payload":{"type":"function_call","name":"spawn_agent","call_id":"spawn","arguments":"{}"}}),json!({"type":"response_item","timestamp":"2026-10-18T10:00:01Z","payload":{"type":"function_call_output","call_id":"spawn","output":"{\"task_name\":\"/root/child\"}"}})));
-                codex_file(
-                    home.path(),
-                    "root",
-                    codex_header("root", None, "/root"),
-                    &parent,
-                );
-            }
-        }
+        let start = json!({"type":"event_msg","timestamp":"2026-10-18T10:00:00Z","payload":{"type":"task_started","turn_id":"child-turn"}});
+        codex_file(
+            home.path(),
+            "child",
+            codex_header("child", Some("root"), "/root/child"),
+            &start.to_string(),
+        );
     }
     let mut host = machine();
     host.harness = if kind == HarnessKind::Claude {
@@ -1337,60 +1160,6 @@ fn host_age(host: &mut Machine, age: u64) {
     "FR-018-AC-18",
     "FR-018-AC-19"
 )]
-#[test]
-fn both_harnesses_decode_all_eight_verdicts_thresholds_and_wait_precedence_from_records() {
-    use FixtureChildren::{Completed, Empty, MissingMetadata, Running};
-    let cases = [
-        ("running", Empty, "working", 1, Verdict::Working),
-        ("waiting", Running, "blocked", 3600, Verdict::Prompt),
-        ("asking", Empty, "done", 1, Verdict::Asking),
-        ("done", Empty, "working", 1, Verdict::Unknown),
-        ("done", Running, "done", 3600, Verdict::Waiting),
-        ("waiting", Running, "working", 3600, Verdict::Waiting),
-        ("waiting", Completed, "working", 899, Verdict::Unknown),
-        ("waiting", Completed, "working", 900, Verdict::WaitingStuck),
-        ("waiting", MissingMetadata, "working", 900, Verdict::Unknown),
-        ("done", Empty, "done", 1199, Verdict::Recent),
-        ("done", Empty, "done", 1200, Verdict::Idle),
-        ("running", Empty, "done", 3600, Verdict::Idle),
-    ];
-    for harness in ["claude", "codex"] {
-        let mut seen = Vec::new();
-        for (mode, children, status, age, expected) in cases {
-            let mut host = collected_scenario(harness, mode, children);
-            if mode == "waiting" {
-                assert_eq!(
-                    host.probe.sessions["root"].parent_lifecycle.state,
-                    WorkerState::Waiting,
-                    "{harness}: decoder must establish pending wait"
-                );
-            }
-            if mode == "running" {
-                assert_eq!(
-                    host.probe.sessions["root"].parent_lifecycle.state,
-                    WorkerState::Running,
-                    "{harness}: decoder must establish assignment"
-                );
-            }
-            host_age(&mut host, age);
-            host.status = status;
-            let row = report(vec![host]).agents.remove(0);
-            assert_eq!(
-                row.verdict, expected,
-                "{harness}/{mode}/{status}/{age}: {row:?}"
-            );
-            if !seen.contains(&row.verdict) {
-                seen.push(row.verdict);
-            }
-        }
-        assert_eq!(
-            seen.len(),
-            8,
-            "{harness} fixtures must exercise every verdict"
-        );
-    }
-}
-
 #[trace("FR-018-AC-10", "FR-018-AC-11", "FR-018-AC-14")]
 #[test]
 fn claude_injected_user_context_preserves_terminal_metadata_but_real_assignments_remain_uncertain()
@@ -1455,13 +1224,12 @@ fn claude_injected_user_context_preserves_terminal_metadata_but_real_assignments
 #[trace("FR-018-AC-3", "FR-018-AC-12", "FR-018-AC-17", "FR-018-AC-19")]
 #[test]
 fn codex_correlated_wait_return_resumes_execution_while_unresolved_waits_remain_pending() {
-    let mut host = collected_scenario("codex", "returned_wait", FixtureChildren::Running);
+    let mut host = collected_scenario("codex", "returned_wait");
     host_age(&mut host, 1);
     host.status = "working";
     let state = &host.probe.sessions["root"].parent_lifecycle;
     assert_eq!(state.state, WorkerState::Running);
     assert!(state.issues.is_empty(), "{state:?}");
-    assert_eq!(report(vec![host]).agents[0].verdict, Verdict::Working);
     let adapter = adapter_for("codex").unwrap();
     let mut state = life("codex", include_str!("fixtures/agents/codex_waiting.jsonl"));
     adapter.observe_record(&json!({"type":"response_item","timestamp":"2026-10-18T10:00:03Z","payload":{"type":"function_call","name":"functions.exec","call_id":"parallel-exec","arguments":"{}"}}),&mut state);
@@ -1508,63 +1276,6 @@ fn codex_late_wait_events_cannot_reopen_completed_or_stopped_generations() {
             .issues
             .contains(&"execution_after_terminal_without_assignment".into())
     );
-}
-
-#[trace("FR-018-AC-27")]
-#[test]
-fn herdr_done_without_prompt_question_or_work_is_idle_or_recent() {
-    let none = counts(&[]);
-    let blank = Lifecycle::default();
-    assert_eq!(verdict(&blank, &none, HerdrState::Done, NOW), Verdict::Idle);
-    let recent = Lifecycle {
-        last_activity_at: Some(NOW - 10),
-        ..Lifecycle::default()
-    };
-    assert_eq!(
-        verdict(&recent, &none, HerdrState::Done, NOW),
-        Verdict::Recent
-    );
-    let open_turn = Lifecycle {
-        state: WorkerState::Running,
-        state_changed_at: Some(NOW - 10),
-        last_activity_at: Some(NOW - 1),
-        execution_started_at: Some(NOW - 10),
-        ..Lifecycle::default()
-    };
-    assert_eq!(
-        verdict(&open_turn, &none, HerdrState::Done, NOW),
-        Verdict::Unknown
-    );
-    let old = Lifecycle {
-        last_activity_at: Some(NOW - IDLE - 1),
-        ..Lifecycle::default()
-    };
-    assert_eq!(verdict(&old, &none, HerdrState::Done, NOW), Verdict::Idle);
-    let asking = Lifecycle {
-        assistant: Some("Should I merge this?".into()),
-        ..Lifecycle::default()
-    };
-    assert_eq!(
-        verdict(&asking, &none, HerdrState::Done, NOW),
-        Verdict::Asking
-    );
-    let prompt = decide(&Evidence {
-        herdr: HerdrState::Done,
-        tail: Some("Allow once\nesc to cancel"),
-        lifecycle: &blank,
-        workers: &none,
-        active_processes: 0,
-        processes_complete: true,
-        transcript_complete: true,
-        now: NOW,
-        idle_after: IDLE,
-    });
-    assert_eq!(prompt, Verdict::Prompt);
-    let pane: HerdrAgent = serde_json::from_value(json!({
-        "pane_id":"w:p","agent":"codex","agent_status":"done"
-    }))
-    .unwrap();
-    assert_eq!(pane.state(), HerdrState::Done);
 }
 
 fn codex_rollout(filler_bytes: usize, events: &str) -> String {
@@ -1651,8 +1362,8 @@ fn a_slow_machine_is_listed_missing_while_healthy_machines_still_report() {
     let r = build_report_with_timeout(
         &hosts,
         &["team".into()],
-        IDLE,
         Duration::from_millis(300),
+        &idle_classes(),
         &mut |_| Ok(None),
     );
     assert!(started.elapsed() < Duration::from_secs(2));
@@ -1672,29 +1383,6 @@ fn a_slow_machine_is_listed_missing_while_healthy_machines_still_report() {
     down.fail = true;
     let r = report(vec![machine(), down]);
     assert_eq!(r.missing_hosts[0].machine, "down");
-}
-
-#[trace("FR-018-AC-27")]
-#[test]
-fn herdr_done_is_not_idle_with_an_active_worker_or_attributed_process() {
-    let blank = Lifecycle::default();
-    let active = counts(&[worker("child", "root", WorkerState::Running)]);
-    assert_eq!(
-        verdict(&blank, &active, HerdrState::Done, NOW),
-        Verdict::Waiting
-    );
-    let running_build = decide(&Evidence {
-        herdr: HerdrState::Done,
-        tail: Some("❯"),
-        lifecycle: &blank,
-        workers: &counts(&[]),
-        active_processes: 1,
-        processes_complete: true,
-        transcript_complete: true,
-        now: NOW,
-        idle_after: IDLE,
-    });
-    assert_eq!(running_build, Verdict::Working);
 }
 
 /// Larger than the 64 MiB limit under which a rollout is read whole.
@@ -1892,4 +1580,42 @@ fn forked_codex_rollout_keeps_child_identity_past_copied_parent_header() {
     assert_eq!(workers[0].agent_path.as_deref(), Some("/root/review"));
     assert_eq!(workers[0].state, WorkerState::Completed);
     assert!(workers[0].issues.is_empty(), "{:?}", workers[0]);
+}
+
+#[trace("FR-018-AC-31")]
+#[test]
+fn the_row_verdict_is_the_fleet_engine_class_of_the_lane_and_no_pane_text_is_read() {
+    let cases = [
+        (ClassKind::Working, None, Verdict::Working),
+        (ClassKind::Waiting, None, Verdict::Waiting),
+        (ClassKind::Idle, None, Verdict::Idle),
+        (ClassKind::Paused, None, Verdict::Idle),
+        (ClassKind::Blocked, Some("question"), Verdict::Asking),
+        (ClassKind::Blocked, Some("dialog"), Verdict::Prompt),
+        (ClassKind::Stuck, None, Verdict::WaitingStuck),
+        (ClassKind::Loop, None, Verdict::WaitingStuck),
+        (ClassKind::Dead, None, Verdict::Unknown),
+        (ClassKind::Unreachable, None, Verdict::Unknown),
+        (ClassKind::Unknown, None, Verdict::Unknown),
+    ];
+    for (class, reason, expected) in cases {
+        let classes = LaneClasses::from([(
+            "local:team:coder".to_owned(),
+            (class, reason.map(str::to_owned)),
+        )]);
+        let hosts: Vec<Arc<dyn Host>> = vec![Arc::new(machine())];
+        // The fixture host panics on any herdr call it does not list, including a pane read.
+        let report = build_report(&hosts, &["team".into()], &classes, &mut |_| Ok(None));
+        assert_eq!(report.agents[0].verdict, expected, "{class:?} {reason:?}");
+    }
+    let hosts: Vec<Arc<dyn Host>> = vec![Arc::new(machine())];
+    let unclassified = build_report(&hosts, &["team".into()], &LaneClasses::new(), &mut |_| {
+        Ok(None)
+    });
+    assert_eq!(unclassified.agents[0].verdict, Verdict::Unknown);
+    assert!(
+        unclassified.agents[0]
+            .notes
+            .contains(&"fleet_engine_class_unavailable".to_owned())
+    );
 }

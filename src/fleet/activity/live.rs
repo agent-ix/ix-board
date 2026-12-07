@@ -77,7 +77,6 @@ impl Reader for SystemReader {
     ) -> Result<String, String> {
         self.execute(target, argv, timeout).map_err(|error| {
             let command = match argv {
-                ["herdr", "agent", "read", ..] => "herdr agent read",
                 ["herdr", "agent", "list"] => "herdr agent list",
                 ["herdr", "tab", "list"] => "herdr tab list",
                 ["herdr", "workspace", "list"] => "herdr workspace list",

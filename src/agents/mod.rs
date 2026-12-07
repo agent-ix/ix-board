@@ -6,8 +6,9 @@
 //!
 //! A team is a herdr workspace label. For every agent pane in a named team on
 //! every machine this module gathers herdr state, lifecycle assignments,
-//! file ages, child processes, pane text and git ages, and decides one
-//! [`Verdict`] with [`decide`]. All machine access goes through [`Host`].
+//! file ages, child processes and git ages. The [`Verdict`] is the fleet
+//! engine class of the pane's lane ([`verdict_from_class`]); no pane text is
+//! read. All machine access goes through [`Host`].
 
 mod collect;
 mod harness;
@@ -42,17 +43,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Lifecycle report schema.
-pub const AGENTS_SCHEMA_VERSION: u32 = 2;
+pub const AGENTS_SCHEMA_VERSION: u32 = 3;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use thiserror::Error as ThisError;
 
-/// A background wait with no activity for this many seconds is stuck.
-const STUCK_AFTER_SECS: u64 = 15 * 60;
-/// Lines of pane tail read from herdr.
-const TAIL_LINES: &str = "30";
 /// Characters kept in an excerpt.
 const EXCERPT_CHARS: usize = 600;
 /// Commands whose presence in a pane means a build or gate is running.
@@ -103,6 +100,9 @@ pub enum AgentsError {
         /// Limit in seconds.
         secs: u64,
     },
+    /// The fleet engine could not classify the lanes.
+    #[error("fleet engine: {0}")]
+    Fleet(String),
     /// herdr returned JSON of an unexpected shape.
     #[error("could not decode {what}: {source}")]
     Decode {
@@ -125,9 +125,6 @@ pub enum Verdict {
     /// The lead awaits unfinished worker assignments.
     #[serde(rename = "WAITING")]
     Waiting,
-    /// Execution ended recently; no assigned workers remain.
-    #[serde(rename = "RECENT")]
-    Recent,
     /// Confirmed pending wait with complete evidence of no viable work.
     #[serde(rename = "WAITING-STUCK")]
     WaitingStuck,
@@ -150,7 +147,6 @@ impl Verdict {
         match self {
             Self::Working => "WORKING",
             Self::Waiting => "WAITING",
-            Self::Recent => "RECENT",
             Self::WaitingStuck => "WAITING-STUCK",
             Self::Prompt => "PROMPT",
             Self::Asking => "ASKING",
@@ -160,152 +156,64 @@ impl Verdict {
     }
 }
 
-/// Normalized evidence consumed by the harness-independent classifier.
-#[derive(Clone, Debug)]
-pub struct Evidence<'a> {
-    /// Current Herdr observation.
-    pub herdr: HerdrState,
-    /// Pane text, read even when Herdr reports working.
-    pub tail: Option<&'a str>,
-    /// Shared parent lifecycle facts.
-    pub lifecycle: &'a Lifecycle,
-    /// Deduplicated worker graph and independent exact counts.
-    pub workers: &'a WorkerCounts,
-    /// Attributed executing build/gate commands.
-    pub active_processes: usize,
-    /// Whether process absence is established.
-    pub processes_complete: bool,
-    /// Whether the parent transcript was fully understood.
-    pub transcript_complete: bool,
-    /// Host clock at observation.
-    pub now: u64,
-    /// Quiet threshold in seconds.
-    pub idle_after: u64,
+/// The fleet engine's class and reason for each lane address, lower-cased (FR-034).
+pub type LaneClasses = BTreeMap<String, (crate::fleet::ClassKind, Option<String>)>;
+
+/// The fleet engine's lane classes from one report.
+#[must_use]
+#[implements("FR-018-AC-31")]
+pub fn lane_classes(report: &crate::fleet::FleetReport) -> LaneClasses {
+    report
+        .rows
+        .iter()
+        .map(|row| (row.lane.to_lowercase(), (row.class, row.reason.clone())))
+        .collect()
 }
 
-/// Applies lifecycle verdict precedence, without using file ages as execution.
-pub fn decide(e: &Evidence<'_>) -> Verdict {
-    let life = e.lifecycle;
-    if e.herdr == HerdrState::Blocked
-        || e.tail.is_some_and(|tail| {
-            let text = tail.to_lowercase();
-            text.contains("esc to cancel")
-                && (text.contains("allow once") || text.contains("yes, proceed"))
-        })
-    {
-        return Verdict::Prompt;
+/// The engine's lane classes from one live fleet run, with the fleet settings the user
+/// configured.
+///
+/// # Errors
+///
+/// The settings could not be read, or the relay lane registry was unavailable.
+#[implements("FR-018-AC-31")]
+pub fn live_lane_classes() -> Result<LaneClasses, String> {
+    let settings = crate::settings_value().map_err(|error| error.to_string())?;
+    let config = crate::fleet::FleetConfig::from_toml(
+        settings.as_ref(),
+        std::env::var("IX_PROMETHEUS_URL").ok(),
+    )
+    .map_err(|error| error.to_string())?;
+    let report = crate::fleet::live_status_report(&config);
+    if report.relay_unavailable {
+        return Err("fleet engine: relay lane registry unavailable".to_owned());
     }
-    let terminal = life.execution_ended_at.is_some();
-    let finished = e.herdr == HerdrState::Done;
-    let awaiting = life.state == WorkerState::Waiting
-        || e.tail
-            .is_some_and(|tail| tail.to_lowercase().contains("waiting for background agent"));
-    if life.assistant.as_deref().is_some_and(asks_for_input)
-        && (terminal || matches!(e.herdr, HerdrState::Idle | HerdrState::Done))
-        && e.active_processes == 0
-    {
-        return Verdict::Asking;
-    }
-    if e.herdr == HerdrState::Done && open_turn(life) {
-        return Verdict::Unknown;
-    }
-    let clock_bad = life.last_activity_at.is_some_and(|at| at > e.now)
-        || life.state_changed_at.is_some_and(|at| at > e.now);
-    if clock_bad
-        || !life.issues.is_empty()
-        || (terminal && e.herdr == HerdrState::Working && !awaiting)
-        || (terminal && e.active_processes > 0)
-    {
-        return Verdict::Unknown;
-    }
-    let any_workers = e.workers.known_direct_active > 0 || e.workers.known_nested_active > 0;
-    let direct_active = e.workers.known_direct_active > 0;
-    if awaiting {
-        if any_workers {
-            return Verdict::Waiting;
+    Ok(lane_classes(&report))
+}
+
+/// The agent verdict for a lane's fleet engine class; a lane the engine did not classify is
+/// UNKNOWN. The engine is the only classifier: no pane text is read.
+#[must_use]
+#[implements("FR-018-AC-31")]
+pub fn verdict_from_class(class: Option<&(crate::fleet::ClassKind, Option<String>)>) -> Verdict {
+    use crate::fleet::ClassKind;
+    match class {
+        Some((ClassKind::Working, _)) => Verdict::Working,
+        Some((ClassKind::Waiting, _)) => Verdict::Waiting,
+        Some((ClassKind::Idle | ClassKind::Paused, _)) => Verdict::Idle,
+        Some((ClassKind::Blocked, reason)) if reason.as_deref() == Some("question") => {
+            Verdict::Asking
         }
-        if e.workers.direct == Some(0)
-            && e.workers.nested == Some(0)
-            && e.processes_complete
-            && e.active_processes == 0
-            && e.transcript_complete
-            && life.state == WorkerState::Waiting
-            && life
-                .state_changed_at
-                .zip(life.last_activity_at)
-                .is_some_and(|(wait, activity)| {
-                    e.now.saturating_sub(wait.max(activity)) >= STUCK_AFTER_SECS
-                })
-        {
-            return Verdict::WaitingStuck;
-        }
-        return Verdict::Unknown;
+        Some((ClassKind::Blocked, _)) => Verdict::Prompt,
+        Some((ClassKind::Stuck | ClassKind::Loop, _)) => Verdict::WaitingStuck,
+        _ => Verdict::Unknown,
     }
-    let current = e.herdr == HerdrState::Working || e.active_processes > 0;
-    if !current && direct_active {
-        return Verdict::Waiting;
-    }
-    // Reading pane evidence is necessary to rule out a pending explicit wait.
-    if current && e.tail.is_some() {
-        return Verdict::Working;
-    }
-    if e.herdr == HerdrState::Unknown
-        || !e.transcript_complete
-        || e.tail.is_none()
-        || e.workers.direct != Some(0)
-        || e.workers.nested != Some(0)
-    {
-        return Verdict::Unknown;
-    }
-    // An old open task is not proof of live execution or established quiet.
-    if (terminal || finished)
-        && let Some(age) = life.last_activity_at.and_then(|at| e.now.checked_sub(at))
-    {
-        return if age < e.idle_after {
-            Verdict::Recent
-        } else {
-            Verdict::Idle
-        };
-    }
-    if finished {
-        return Verdict::Idle;
-    }
-    Verdict::Unknown
 }
 
 #[implements("FR-018-AC-27")]
 fn open_turn(life: &Lifecycle) -> bool {
     life.execution_started_at
         .is_some_and(|started| life.execution_ended_at.is_none_or(|ended| started > ended))
-}
-
-/// Whether an assistant message ends by asking the human something.
-pub fn asks_for_input(message: &str) -> bool {
-    const PHRASES: [&str; 8] = [
-        "should i",
-        "shall i",
-        "want me to",
-        "do you want",
-        "ok to proceed",
-        "please confirm",
-        "your call",
-        "need your approval",
-    ];
-    let trimmed = message.trim_end();
-    let last_line = trimmed.lines().next_back().unwrap_or("").trim_end();
-    if last_line
-        .trim_end_matches(['*', '_', '`', ')', '"'])
-        .ends_with('?')
-    {
-        return true;
-    }
-    let tail_start = trimmed
-        .char_indices()
-        .rev()
-        .nth(300)
-        .map_or(0, |(index, _)| index);
-    let recent = trimmed[tail_start..].to_lowercase();
-    PHRASES.iter().any(|phrase| recent.contains(phrase))
 }
 
 /// The next ready ticket of a team.
@@ -381,8 +289,6 @@ pub struct AgentRow {
     pub git: GitAges,
     /// Evidence text for `PROMPT`, `ASKING` and `UNKNOWN`.
     pub excerpt: Option<String>,
-    /// Last lines of the pane, read for every state.
-    pub pane_tail: Option<String>,
     /// The team's next ready ticket, on `IDLE` rows.
     pub next_ready: Option<ReadyTicket>,
     /// Degradations that affected this row.
@@ -397,8 +303,6 @@ pub struct AgentsReport {
     pub schema_version: u32,
     /// Teams asked for.
     pub teams: Vec<String>,
-    /// Idle threshold in seconds.
-    pub idle_after_secs: u64,
     /// One row per agent pane.
     pub agents: Vec<AgentRow>,
     /// Teams that matched no workspace on any machine.
@@ -520,10 +424,10 @@ fn inventory_hosts(local_name: Option<&str>, machines: Vec<HerdrMachine>) -> Vec
 pub fn build_report(
     hosts: &[Arc<dyn Host>],
     teams: &[String],
-    idle_after_secs: u64,
+    classes: &LaneClasses,
     ready: &mut ReadyLookup<'_>,
 ) -> AgentsReport {
-    build_report_with_timeout(hosts, teams, idle_after_secs, HOST_TIMEOUT, ready)
+    build_report_with_timeout(hosts, teams, HOST_TIMEOUT, classes, ready)
 }
 
 /// [`build_report`] with an explicit per-machine timeout.
@@ -533,18 +437,11 @@ pub fn build_report(
 pub fn build_report_with_timeout(
     hosts: &[Arc<dyn Host>],
     teams: &[String],
-    idle_after_secs: u64,
     host_timeout: Duration,
+    classes: &LaneClasses,
     ready: &mut ReadyLookup<'_>,
 ) -> AgentsReport {
-    build_report_with_leases(
-        hosts,
-        teams,
-        idle_after_secs,
-        host_timeout,
-        ready,
-        &BTreeSet::new(),
-    )
+    build_report_with_leases(hosts, teams, host_timeout, classes, ready, &BTreeSet::new())
 }
 
 /// Builds the report with live ix-build owners matched to canonical Herdr labels.
@@ -552,8 +449,8 @@ pub fn build_report_with_timeout(
 pub fn build_report_with_leases(
     hosts: &[Arc<dyn Host>],
     teams: &[String],
-    idle_after_secs: u64,
     host_timeout: Duration,
+    classes: &LaneClasses,
     ready: &mut ReadyLookup<'_>,
     leases: &BTreeSet<String>,
 ) -> AgentsReport {
@@ -565,9 +462,10 @@ pub fn build_report_with_leases(
             let host = Arc::clone(host);
             let teams = teams.to_vec();
             let leases = leases.clone();
+            let classes = classes.clone();
             std::thread::spawn(move || {
                 let began = Instant::now();
-                let result = gather_host(host.as_ref(), &teams, idle_after_secs, &leases);
+                let result = gather_host(host.as_ref(), &teams, &classes, &leases);
                 let _ = sender.send((result, began.elapsed()));
             });
             receiver
@@ -623,7 +521,6 @@ pub fn build_report_with_leases(
     AgentsReport {
         schema_version: AGENTS_SCHEMA_VERSION,
         teams: teams.to_vec(),
-        idle_after_secs,
         agents,
         missing_teams,
         errors,
@@ -653,7 +550,7 @@ fn attach_next_ready(agents: &mut [AgentRow], ready: &mut ReadyLookup<'_>) -> Op
 fn gather_host(
     host: &dyn Host,
     teams: &[String],
-    idle_after: u64,
+    classes: &LaneClasses,
     leases: &BTreeSet<String>,
 ) -> HostResult {
     let mut result = HostResult {
@@ -758,7 +655,12 @@ fn gather_host(
                     || canonical_lane_address(host.label(), Some(workspace), tab)
                         .is_some_and(|address| leases.contains(&address))
             });
-        let mut row = build_row(host, agent, &probe, idle_after, team, lease_active);
+        let lane_class = workspace_labels
+            .get(agent.workspace_id.as_str())
+            .zip(tab_labels.get(&(agent.workspace_id.as_str(), agent.tab_id.as_str())))
+            .and_then(|(workspace, tab)| canonical_lane_address(host.label(), Some(workspace), tab))
+            .and_then(|address| classes.get(&address));
+        let mut row = build_row(host, agent, &probe, team, lease_active, lane_class);
         row.notes.extend(probe_note.clone());
         row.notes.extend(tab_error.clone());
         result.rows.push(row);
@@ -788,25 +690,17 @@ fn canonical_lane_address(server: &str, workspace: Option<&str>, tab: &str) -> O
 }
 
 #[implements("FR-018-AC-30")]
+#[implements("FR-018-AC-31")]
 fn build_row(
     host: &dyn Host,
     agent: &HerdrAgent,
     probe: &Probe,
-    idle_after: u64,
     team: String,
     lease_active: bool,
+    lane_class: Option<&(crate::fleet::ClassKind, Option<String>)>,
 ) -> AgentRow {
     let mut notes = Vec::new();
     let state = agent.state();
-    let mut pane_availability = Availability::available();
-    let pane_tail = match host.herdr(&["agent", "read", &agent.pane_id, "--lines", TAIL_LINES]) {
-        Ok(text) => Some(last_chars(&text, 8192)),
-        Err(error) => {
-            notes.push(format!("pane tail unreadable: {error}"));
-            pane_availability.missing("pane_tail_unreadable");
-            None
-        }
-    };
     let unavailable = SessionFiles::default();
     let files = agent
         .session_id()
@@ -857,22 +751,14 @@ fn build_row(
     if lease_active && !processes.iter().any(|process| is_lease_marker(process)) {
         processes.push("ix-build lease".to_owned());
     }
-    let verdict = decide(&Evidence {
-        herdr: state,
-        tail: pane_tail.as_deref(),
-        lifecycle: &life,
-        workers: &counts,
-        active_processes: processes.len(),
-        processes_complete: probe.process_availability.complete,
-        transcript_complete: transcript_availability.complete,
-        now: probe.now,
-        idle_after,
-    });
+    let verdict = verdict_from_class(lane_class);
+    if lane_class.is_none() {
+        notes.push("fleet_engine_class_unavailable".into());
+    }
     let availability = AgentAvailability {
         lifecycle: counts.availability,
         transcript: transcript_availability,
         processes: probe.process_availability.clone(),
-        pane: pane_availability,
         git: probe
             .git_availability
             .get(&agent.cwd)
@@ -887,14 +773,13 @@ fn build_row(
         &availability.lifecycle,
         &availability.transcript,
         &availability.processes,
-        &availability.pane,
         &availability.git,
     ] {
         notes.extend(source.reasons.clone());
     }
     notes.extend(life.issues.clone());
     let excerpt = match verdict {
-        Verdict::Prompt => pane_tail.as_deref().map(|t| last_chars(t, EXCERPT_CHARS)),
+        Verdict::Prompt => lane_class.and_then(|(_, reason)| reason.clone()),
         Verdict::Asking => life
             .assistant
             .as_deref()
@@ -934,7 +819,6 @@ fn build_row(
             &availability.lifecycle,
             &availability.transcript,
             &availability.processes,
-            &availability.pane,
             &availability.git,
         ]
         .iter()
@@ -953,7 +837,6 @@ fn build_row(
         processes,
         git,
         excerpt,
-        pane_tail,
         next_ready: None,
         notes,
     }
@@ -978,7 +861,7 @@ fn last_chars(text: &str, count: usize) -> String {
     text[start..].trim().to_owned()
 }
 
-/// Parses `--idle-after`: a number followed by `s`, `m` or `h`.
+/// Parses a duration flag: a number followed by `s`, `m` or `h`.
 pub fn parse_duration(text: &str) -> Result<u64, String> {
     let text = text.trim();
     let split = text
@@ -1097,17 +980,6 @@ mod tests {
         assert!(parse_duration("20").is_err());
         assert!(parse_duration("m").is_err());
         assert!(parse_duration("5d").is_err());
-    }
-
-    #[test]
-    fn question_detection_reads_the_end_of_the_message() {
-        assert!(asks_for_input("Done.\n\nWhich option do you prefer?"));
-        assert!(asks_for_input("Plan ready. Want me to start coding?\n"));
-        assert!(asks_for_input("I can do A or B. Should I proceed with A."));
-        assert!(!asks_for_input(
-            "Is this ok? I checked it myself.\nPR opened."
-        ));
-        assert!(!asks_for_input("All gates are green and the PR is open."));
     }
 
     #[test]

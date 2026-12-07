@@ -16,9 +16,9 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::sources::{
-    AGENTS_IDLE_AFTER_SECS, AgentSource, CheckState, GateLine, GateLogSource, GithubSource,
-    LabeledIssue, LinearSource, LocalSource, MainCommit, Page, ProcessRow, PullRequest,
-    PullRequestInfo, RelaySource, StateChange, WaitActivity, read_all_pages,
+    AgentSource, CheckState, GateLine, GateLogSource, GithubSource, LabeledIssue, LinearSource,
+    LocalSource, MainCommit, Page, ProcessRow, PullRequest, PullRequestInfo, RelaySource,
+    StateChange, WaitActivity, read_all_pages,
 };
 use crate::agents::{AgentsReport, build_report, system_hosts};
 use crate::{LinearGraphQlSource, ReadService, WorkspaceSnapshot};
@@ -775,9 +775,11 @@ impl LiveAgents {
             };
         }
         std::thread::spawn(move || {
-            let report = system_hosts()
-                .map_err(|error| error.to_string())
-                .map(|hosts| {
+            let report = crate::agents::live_lane_classes()
+                .and_then(|classes| {
+                    Ok((classes, system_hosts().map_err(|error| error.to_string())?))
+                })
+                .map(|(classes, hosts)| {
                     let hosts: Vec<_> = hosts
                         .into_iter()
                         .filter(|host| {
@@ -789,7 +791,7 @@ impl LiveAgents {
                         })
                         .collect();
                     let mut no_queue = |_: &str| Ok(None);
-                    build_report(&hosts, &teams, AGENTS_IDLE_AFTER_SECS, &mut no_queue)
+                    build_report(&hosts, &teams, &classes, &mut no_queue)
                 });
             let _ = sender.send(report);
         });

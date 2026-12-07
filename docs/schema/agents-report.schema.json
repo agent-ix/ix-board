@@ -18,12 +18,6 @@
         "type": "string"
       }
     },
-    "idle_after_secs": {
-      "description": "Idle threshold in seconds.",
-      "type": "integer",
-      "format": "uint64",
-      "minimum": 0
-    },
     "missing_hosts": {
       "description": "Enabled machines whose rows could not be read, with reason and elapsed time.",
       "type": "array",
@@ -71,7 +65,6 @@
   "required": [
     "schema_version",
     "teams",
-    "idle_after_secs",
     "agents",
     "missing_teams",
     "errors"
@@ -89,10 +82,6 @@
           "description": "Child discovery, identity, ancestry and lifecycle evidence.",
           "$ref": "#/$defs/Availability"
         },
-        "pane": {
-          "description": "Pane tail used to distinguish approvals and pending waits.",
-          "$ref": "#/$defs/Availability"
-        },
         "processes": {
           "description": "Host process evidence; unsupported platforms are explicit.",
           "$ref": "#/$defs/Availability"
@@ -107,7 +96,6 @@
         "lifecycle",
         "transcript",
         "processes",
-        "pane",
         "git"
       ]
     },
@@ -225,13 +213,6 @@
         "pane_id": {
           "description": "Pane id within the machine's herdr server.",
           "type": "string"
-        },
-        "pane_tail": {
-          "description": "Last lines of the pane, read for every state.",
-          "type": [
-            "string",
-            "null"
-          ]
         },
         "partial": {
           "description": "True when any relevant evidence source is unavailable or incomplete.",
@@ -542,11 +523,6 @@
           "description": "The lead awaits unfinished worker assignments.",
           "type": "string",
           "const": "WAITING"
-        },
-        {
-          "description": "Execution ended recently; no assigned workers remain.",
-          "type": "string",
-          "const": "RECENT"
         },
         {
           "description": "Confirmed pending wait with complete evidence of no viable work.",

@@ -12,8 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::catalog::{CATALOG, Metric, Status, definition};
 use super::config::{RetroConfig, format_window};
 use super::sources::{
-    AGENTS_IDLE_AFTER_SECS, CheckState, GateLine, GithubSource, LinearSource, MainCommit,
-    PullRequest, Sources, StateChange,
+    CheckState, GateLine, GithubSource, LinearSource, MainCommit, PullRequest, Sources, StateChange,
 };
 use crate::chain::evaluate_chain;
 use crate::model::issue_is_open;
@@ -454,8 +453,8 @@ impl Out<'_> {
             "issues_without_milestone" => ("linear", format!("open issues of linear_teams={} lacking a milestone", self.config.linear_teams.join(","))),
             "in_progress_stale" => ("linear+github", format!("started issues with no state change and no attached pull request update for in_progress_stale_hours={}", threshold(t.in_progress_stale_hours))),
             "source_count_disagreement" => ("linear", "absolute difference between the open-issue count of the configured projects from the issue snapshot and the project-chunk read".to_owned()),
-            "agents_working_share" => ("herdr", format!("lifecycle-v2: agents with verdict WORKING (idle_after={}m) over agents reported for herdr_teams={}", AGENTS_IDLE_AFTER_SECS / 60, self.config.herdr_teams.join(","))),
-            "agents_idle_minutes_max" => ("herdr", format!("largest minutes since the last turn among agents of herdr_teams={} (idle_after={}m)", self.config.herdr_teams.join(","), AGENTS_IDLE_AFTER_SECS / 60)),
+            "agents_working_share" => ("herdr", format!("lifecycle-v3: agents whose fleet engine class gives verdict WORKING over agents reported for herdr_teams={}", self.config.herdr_teams.join(","))),
+            "agents_idle_minutes_max" => ("herdr", format!("largest minutes since the last turn among agents of herdr_teams={}", self.config.herdr_teams.join(","))),
             "worktrees_prunable" => ("local git", "prunable worktrees git reports for each directory of local_paths".to_owned()),
             "disk_bytes" => ("local disk", "total bytes below each directory of local_paths".to_owned()),
             "orphan_slots" => ("local processes", format!("processes whose command contains slot_process={:?}, whose parent exited, older than orphan_slot_hours={}", self.config.slot_process.clone().unwrap_or_default(), threshold(self.config.orphan_slot_hours))),
@@ -1839,7 +1838,6 @@ mod selected_tests {
             Ok(AgentsReport {
                 schema_version: 1,
                 teams: Vec::new(),
-                idle_after_secs: 0,
                 agents: Vec::new(),
                 missing_teams: Vec::new(),
                 errors: Vec::new(),

@@ -115,9 +115,6 @@ enum Command {
         /// Team names: herdr workspace labels, on any machine.
         #[arg(required = true, num_args = 1..)]
         teams: Vec<String>,
-        /// Quiet time after which a ready agent counts as idle (for example 90s, 20m, 2h).
-        #[arg(long, default_value = "20m", value_parser = parse_duration)]
-        idle_after: u64,
         /// Prometheus text exposition URL containing ix-build running-owner metrics.
         #[arg(long)]
         lease_metrics_url: Option<String>,
@@ -1142,9 +1139,8 @@ fn run(command: Command) -> Result<Output, Error> {
         } => run_drift(&config, evidence.as_ref(), live),
         Command::Agents {
             teams,
-            idle_after,
             lease_metrics_url,
-        } => run_agents(&teams, idle_after, lease_metrics_url.as_deref()).map(Output::Agents),
+        } => run_agents(&teams, lease_metrics_url.as_deref()).map(Output::Agents),
         Command::Hygiene { command } => match command {
             HygieneCommand::Check(args) => run_hygiene(&args, false).map(Output::Hygiene),
             HygieneCommand::Clean { args, apply } => run_hygiene(&args, apply).map(Output::Hygiene),
@@ -1972,11 +1968,7 @@ fn run_fleet_assign(
 }
 
 #[implements("FR-018-AC-30")]
-fn run_agents(
-    teams: &[String],
-    idle_after: u64,
-    lease_metrics_url: Option<&str>,
-) -> Result<AgentsReport, Error> {
+fn run_agents(teams: &[String], lease_metrics_url: Option<&str>) -> Result<AgentsReport, Error> {
     let hosts = ix_board::agents::system_hosts()?;
     let metrics_url = lease_metrics_url
         .map(str::to_owned)
@@ -2019,11 +2011,13 @@ fn run_agents(
             .map_err(|error| error.to_string())?;
         Ok(first_ready(read, &mut warnings))
     };
+    let classes =
+        ix_board::agents::live_lane_classes().map_err(ix_board::agents::AgentsError::Fleet)?;
     let mut report = ix_board::agents::build_report_with_leases(
         &hosts,
         teams,
-        idle_after,
         ix_board::agents::HOST_TIMEOUT,
+        &classes,
         &mut next_ready,
         &leases,
     );
