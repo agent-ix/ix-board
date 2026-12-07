@@ -143,7 +143,7 @@ See [program review](docs/program-review.md) for the file format.
 ## Agents and drift
 
 `agents` reports whether each agent in a team's Herdr workspaces is working,
-waiting, asking, idle or at a prompt. `drift` evaluates lead activity against
+waiting, asking, idle or at a prompt, from the same fleet engine as `fleet status`. `drift` evaluates lead activity against
 configured thresholds from a versioned evidence file or live Linear data. See
 [agents and drift](docs/agents-and-drift.md).
 

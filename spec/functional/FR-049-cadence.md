@@ -18,27 +18,26 @@ overdue, or not due. A job without a successful or failed run record is due
 immediately. A job is due when its interval has elapsed since its last
 completed run, and overdue when at least one additional interval has elapsed.
 The command exits 0 when no job is due, 1 when at least one job is due, and 2
-when at least one job is overdue. `--alert` SHALL send a relay notification to
-the single `alert_recipient` address in the manifest when the configured
-cadence checker is missing or due/overdue. That job is the manifest entry whose
-id is `cadence-checker`.
+when at least one job is overdue. `--alert` SHALL mark the report when the
+configured cadence checker is missing or due/overdue. It sends nothing. That job
+is the manifest entry whose id is `cadence-checker`.
 
 `ix-board cadence run <job>` SHALL run exactly the argv sequence declared by
 the matching manifest job, without a shell, and SHALL persist the start time,
 completion time and outcome in the existing fleet ledger whether the command
 succeeds or fails. A snapshot job MAY declare `after_success`.
 
+Cadence sends no relay message. A failed run is pulled, not pushed: the newest failed
+run of a job (`cadence_job_run` outcome `failed`) appears in `fleet tick` as a
+`cadence_failed` defect and a `fix_source` action ([FR-038](./FR-038-fleet-tick.md)).
+The minder or program manager reads stored snapshot defects through `retro delta`
+and job outcomes through `cadence due` and `fleet tick`.
+
 When declared, `after_success` SHALL be exactly a `retro delta --config <file>`
-or `retro delta --program <P>` argv, optionally followed by `--notify` for
-interactive harness callers. Scheduled jobs SHALL NOT notify: a scheduler has
-no genuine harness identity. The default follow-up SHALL omit `--notify`;
-the minder/program-manager reads stored snapshot defects through `retro delta`
-and job outcomes through `cadence due`. Cadence SHALL run the follow-up only
-after the snapshot exits successfully, passing the selected manifest path
-when notification is explicitly requested. A failed
-follow-up SHALL make the cadence run fail. Supported
-job kinds are `retro_snapshot`, `fleet_tick`, `hygiene` and `host_check`. A
-`host_check` job SHALL use exactly the argv `["host", "check"]` and run on the
+or `retro delta --program <P>` argv. Cadence SHALL run the follow-up only
+after the snapshot exits successfully. A failed follow-up SHALL make the cadence
+run fail. Supported job kinds are `retro_snapshot`, `fleet_tick`, `hygiene` and
+`host_check`. A `host_check` job SHALL use exactly the argv `["host", "check"]` and run on the
 machine where cadence is invoked. Jobs are configured
 by registered program and declare a stable job id, positive interval, kind, argv
 sequence and owner role. The cadence loader SHALL reject an invalid or
@@ -59,20 +58,15 @@ own manifest and ledger. A failed check still records its outcome and time;
 cadence freshness is distinct from check health.
 
 Existing manifests are preserved. To adopt the new defaults, move an existing
-manifest to an operator-selected backup path, then run `due` again. Set its
-single `alert_recipient` to the owning minder's full relay address before
-using interactive notifications. `due --alert --dry-run` exercises the same alert
-decision and address validation, prints the intended recipient on stderr, and
-does not invoke the relay. `all` is invalid even for dry runs.
+manifest to an operator-selected backup path, then run `due` again.
 
 The cadence manifest is JSON, selected by `IX_BOARD_CADENCE_MANIFEST` or the
 default `cadence.json` in ix-board's user configuration directory. Its job
-entries use `program`, `team`, `id`, `interval_secs`, `kind`, `command`, and
+entries use `program`, `id`, `interval_secs`, `kind`, `command`, and
 `owner_role`. A snapshot job may also name an `after_success` argv for its
-stored delta notification. The optional top-level `alert_recipient` is one complete
-`server:workspace:tab` relay address; `--alert` requires it when an alert is
-sent. `command` is an argv array; shell expansion is not performed. The
-manifest is shared configuration and is not stored in the fleet ledger.
+stored delta. A manifest with an `alert_recipient` key is refused. `command` is an
+argv array; shell expansion is not performed. The manifest is shared configuration
+and is not stored in the fleet ledger.
 
 ## Acceptance Criteria
 
@@ -82,14 +76,14 @@ manifest is shared configuration and is not stored in the fleet ledger.
 | FR-049-AC-2 | A completed run's outcome and timestamps survive reopening the fleet ledger, and a stopped job becomes overdue as its recorded completion ages. | Test |
 | FR-049-AC-3 | A run executes the declared argv without shell interpretation and records both success and failure outcomes. | Test |
 | FR-049-AC-4 | Program/team selection, unknown jobs, duplicate jobs, invalid intervals and malformed manifest fields are handled deterministically before running a job. | Test |
-| FR-049-AC-5 | `--alert` emits an alert only when the configured cadence checker job is overdue. | Test |
+| FR-049-AC-5 | `--alert` marks the report only when the configured cadence checker job is missing or due/overdue. | Test |
 | FR-049-AC-6 | Cadence uses the existing fleet ledger and does not create a scheduler or write state into a repository. | Test |
-| FR-049-AC-7 | A valid snapshot job runs its configured delta only after snapshot success; snapshot failure skips the delta, and a delta failure is recorded as a failed cadence run. Non-notifying delta and explicit interactive --notify argv are accepted. Cadence tests cover both failure transitions. Delta tests use hand-written retro records and an injected sender; no test sends a real notification. | Test |
-| FR-049-AC-8 | First `cadence due` without an explicit or environment manifest creates a default 30-minute retro snapshot job for the requested program, `retro snapshot --program <P>`, followed by `retro delta --program <P>` without notifications; reruns are byte-for-byte no-ops and existing manifests are never replaced. | Test |
+| FR-049-AC-7 | A valid snapshot job runs its configured delta only after snapshot success; snapshot failure skips the delta, and a delta failure is recorded as a failed cadence run. A delta argv other than `retro delta --config <file>` or `retro delta --program <P>` is refused before the snapshot runs. Cadence tests cover both failure transitions. | Test |
+| FR-049-AC-8 | First `cadence due` without an explicit or environment manifest creates a default 30-minute retro snapshot job for the requested program, `retro snapshot --program <P>`, followed by `retro delta --program <P>`; reruns are byte-for-byte no-ops and existing manifests are never replaced. | Test |
 | FR-049-AC-9 | A host-check job accepts only `host check`, runs that argv as a child without shell expansion, and records its success or failure in the cadence ledger. | Test |
 | FR-049-AC-10 | Default generation adds a 300-second local host-check heartbeat and a 300-second local `hygiene clean --apply` job (id `hygiene-check`). The job runs without host flags using local identity; cadence rejects `hygiene check --apply`. Existing manifests remain unchanged. | Test |
 | FR-049-AC-12 | The launchd installer renders four templates using HOME and the detected host label, supports host/binary/output directory overrides and program selection, escapes XML values, and stages units without loading them. Equal existing files are unchanged; differing files are refused unless --force is set. Installation reports each outcome. | Test |
-| FR-049-AC-11 | An alert dry run validates and names one full relay recipient without starting notification transport; broadcast addresses are rejected. | Test |
+| FR-049-AC-11 | `cadence due --alert` reports the alert in its output without starting any transport, and a manifest that names an `alert_recipient` is refused. | Test |
 | FR-049-AC-13 | A cadence job names only its registered `program`; loading the manifest sets each job's ledger team key to the lower-case registered program name, whatever the program's `linear_team`, and the ledger keys runs by program, that key and job id, so runs recorded under the lower-case name stay current. A job with `team` or an unregistered program is refused before any job runs. `cadence due` takes `--program` only, and generated retro jobs use `--program`. | Test |
 | FR-049-AC-14 | A hygiene job accepts `hygiene clean` with or without `--apply`, and still refuses `hygiene check --apply`. | Test |
 
@@ -98,7 +92,7 @@ manifest is shared configuration and is not stored in the fleet ledger.
 The templates under `deploy/` invoke the
 Rust CLI directly; no script or shell loop is needed. They schedule CHECK
 only and never delete targets. Install the binary at `~/.local/bin/ix-board`
-on each host. Ensure non-login PATH contains `gh`, `agent-msg`, and any source
+on each host. Ensure non-login PATH contains `gh` and any source
 tools required by retro. Supply host identity and telemetry through the host's
 existing ix-board setup. Never copy credential values into unit files.
 
@@ -108,11 +102,9 @@ using `HOME` and `IX_BOARD_HOST` (or the local hostname). Override `--host`,
 `--binary` or `--output-dir` when needed. It creates the log directory but does
 not load jobs. Bootstrap each rendered plist into `gui/<uid>`. There are separate 30-minute snapshot,
 5-minute host-check and hygiene-check jobs, plus a one-minute `due`
-checker without `--alert`. All scheduled jobs omit `--notify` and `--alert`;
-`alert_recipient` remains available for interactive harness-run commands only.
+checker without `--alert`.
 Use `launchctl bootout` / `bootstrap` on one job to demonstrate aging
 without altering ledger timestamps; a job is overdue after two full intervals.
-
 On Linux, copy `deploy/systemd-user/` contents to `~/.config/systemd/user/`.
 Run `systemctl --user daemon-reload`, then enable and start
 `ix-board-cadence@cadence-checker.timer`,

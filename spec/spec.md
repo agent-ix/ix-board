@@ -60,7 +60,7 @@ with the last successful report for that focus.
 - A versioned JSON focus record with canonical selectors and status facts for
   clients that choose their own storage or transport (FR-016).
 - `agents` reports lifecycle activity verdicts (working, waiting, waiting-stuck,
-  recent, prompt, asking, idle, unknown), nullable direct/nested active-worker
+  prompt, asking, idle, unknown) mapped from the fleet engine class, nullable direct/nested active-worker
   counts and source uncertainty for named herdr workspaces on every machine
   ([FR-018](./functional/FR-018-agent-activity-verdicts.md), SWM-158).
 - `orphans` reports unprojected open and completed issues for the teams
@@ -90,7 +90,7 @@ with the last successful report for that focus.
   records in a schema-versioned append-only store outside every git work tree,
   and compare them with the previous snapshot and a baseline. Unreadable
   metrics are reported unavailable, never zero (FR-024 through FR-028).
-- `fleet status`, `assign`, `plan-coverage`, `tick`, `saturation`, `calibrate`, `replay` and the fleet ledger classify every registered agent lane from fused hook, host, git and relay evidence, keep lanes fed, and measure detector accuracy against hook ground truth (FR-034 through FR-044, SWM-208, SWM-252, SWM-255 to SWM-258); `agents` UNKNOWN causes are fixed in FR-018 (SWM-210).
+- `fleet status`, `assign`, `plan-coverage`, `tick`, `saturation`, `calibrate`, `replay` and the fleet ledger classify every evaluated agent lane through one fleet engine from fused hook, host, git and relay evidence, keep lanes fed, and measure detector accuracy against hook ground truth (FR-034 through FR-044, SWM-208, SWM-252, SWM-255 to SWM-258); `agents` UNKNOWN causes are fixed in FR-018 (SWM-210).
 
 ### Out of Scope
 
@@ -100,7 +100,7 @@ with the last successful report for that focus.
   GitHub data. The retro store (FR-025) is local state outside every repository,
   not Linear or GitHub data.
 - Writing Linear or relay data from `fleet tick`, `plan-coverage`, `saturation` and `calibrate`; only `fleet assign` writes (the ix-relay FR-072 ordered assignment list, orchestrator role), and defect tickets are emitted for the caller to file.
-- Collecting hook events and host probes, and the relay `Delivered`, `Acted` and `AckExpired` receipts: owned by ix-relay (PR #52). The build scheduler that supplies sustainable slots is a separate tool.
+- Collecting hook events, host probes and relay receipts: owned by ix-relay (PR #52). The build scheduler that supplies sustainable slots is a separate tool.
 
 - Combining retro metrics into a single health score, and scoring subjective
   qualities such as brief clarity or role discipline; the retro commands report
@@ -191,7 +191,7 @@ Functional acceptance criteria include fixture checks for each drift signal,
 queue rules, and cache behavior; NFR-001 specifies a lightweight warm-cache
 fixture benchmark.
 
-SWM-208 adds US-011 and FR-034 through FR-043: FR-034 lane classes and source defects, FR-035 assign, FR-036 plan coverage, FR-037 hook-derived focus and drift inputs (constraining FR-008), FR-038 tick actions, FR-039 ledger, FR-040 calibration, FR-041 saturation, FR-042 replay, FR-043 script replacement. SWM-637 rebuilds FR-034 lane classes on the session's own turn lifecycle and adds FR-053 for the source adapters and their contracts check. SWM-252, SWM-255, SWM-256, SWM-257 and SWM-258 extend FR-035 to FR-039 and FR-041 with the evidence the dev-team orchestrator and minder role specs evaluate (ledger version 6, capacity discovery history and measurement-source provenance, tick ladder and undetermined action, assign order id) and add FR-044 for cycle events and the dialog answer log. FR-018 gains the SWM-210 evidence-completeness rules and FR-033 serves the fleet gauges.
+SWM-208 adds US-011 and FR-034 through FR-043: FR-034 lane classes and source defects, FR-035 assign, FR-036 plan coverage, FR-037 hook-derived focus and drift inputs (constraining FR-008), FR-038 tick actions, FR-039 ledger, FR-040 calibration, FR-041 saturation, FR-042 replay, FR-043 script replacement. SWM-637 rebuilds FR-034 lane classes on the session's own turn lifecycle and adds FR-053 for the source adapters and their contracts check. SWM-252, SWM-255, SWM-256, SWM-257 and SWM-258 extend FR-035 to FR-039 and FR-041 with the evidence the dev-team orchestrator and minder role specs evaluate (capacity discovery history and measurement-source provenance, tick ladder and undetermined action) and add FR-044 for cycle events and the dialog answer log. FR-018 gains the SWM-210 evidence-completeness rules and FR-033 serves the fleet gauges.
 
 ## References
 

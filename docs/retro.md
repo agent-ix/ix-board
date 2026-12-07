@@ -84,12 +84,7 @@ pending or no check-runs are skipped, and minutes run from the first failing com
 passing one, or to the snapshot time. `agents_idle_minutes_max` is the largest time since an
 agent's last turn. `net_closed_minus_new` counts path completions minus new issues.
 
-A relay address must be `server:workspace:tab`; anything else, or an address with no registration, makes the metric unavailable. The ix-relay queues are keyed by registered session name, so each relay address is resolved
-read-only through the bus registry (`HGETALL <prefix>agents`) by machine, workspace and tab, and
-the inbox lists of every matching registration are read with `LRANGE`. The bus URL and prefix
-come from `IX_RELAY_URL` and `IX_RELAY_PREFIX`, then `~/.ix/relay/config.toml`, then the relay
-defaults (`redis://127.0.0.1:6379`, `ixr:v3:`). `redis-cli` must be installed; the password is
-passed in `REDISCLI_AUTH`, never on the command line.
+A relay address must be `server:workspace:tab`; anything else, or an address with no registration, makes the metric unavailable. Pending inbox entries are read through the relay library, without dequeuing. The relay URL and prefix come from the standard ix-relay settings (`IX_RELAY_URL`, `IX_RELAY_PREFIX`, then `~/.ix/relay/config.toml`). Lane wait activity comes from the fleet engine, the same classifier as `fleet status`.
 
 Speed: the Linear workspace comes from the shared read cache (five-minute TTL) only when a fresh read of the recently updated issues proves it current, otherwise it is refetched; issue histories
 are read only for issues updated inside the window and concurrently, reviewer markers are read
@@ -117,9 +112,8 @@ queries); `neutral` metrics never regress. There is no combined score.
 Delta also emits a `defects` array. Increases in `prs_idle`, `fix_rounds_max` and
 `agents_idle_minutes_max` become `retro_metric_rising` defects; an
 `unnamed_wait_minutes_max` above 20 becomes `lead_wait_without_named_wait`.
-Delta records each finding in the fleet ledger. `--notify` sends findings through
-the cadence manifest's single `alert_recipient`; no per-team recipient is stored
-in retro configuration.
+Delta records each finding in the fleet ledger. It sends nothing; read the findings
+with `retro delta`. A failed scheduled run shows in `fleet tick` as a `cadence_failed` defect.
 
 The first `ix-board cadence due --program P` creates a default manifest
 with one 30-minute retro snapshot job. The job uses `retro snapshot --program P`;
