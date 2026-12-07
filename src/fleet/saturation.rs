@@ -73,6 +73,9 @@ pub struct HostInput {
     pub assignment_evidence_available: bool,
     /// Whether the host's registry lease is stale.
     pub stale_host: bool,
+    /// Whether the window is valid and the engine classes no lane on this host WORKING or WAITING,
+    /// so duty is unavailable by definition rather than by a source failure.
+    pub no_engaged_lanes: bool,
 }
 
 /// Saturation values for one host.
@@ -92,6 +95,9 @@ pub struct HostSaturation {
     pub duty: Evidence<f64>,
     /// Number of lanes needed to occupy sustainable slots.
     pub lanes_needed: Evidence<u32>,
+    /// Whether `lanes_needed` is unavailable only because no lane on the host is engaged; the
+    /// idle lanes are routed as idle lanes, not reported as a source defect.
+    pub no_engaged_lanes: bool,
     /// Active reachable lanes counted from the relay.
     pub active_lanes: u32,
     /// Reachable lanes with at least one unfinished assigned ticket.
@@ -375,8 +381,11 @@ pub fn live_duty(
     push_interval_secs: u64,
 ) -> Evidence<f64> {
     let source = "prometheus.ix_fleet_lane_compile_seconds_total{job=ix-relay-watcher}/fleet_engine_engaged_lanes";
-    if engaged_lanes.is_empty() || window_secs == 0 || push_interval_secs == 0 {
-        return unavailable(source, "no_engaged_lane_or_invalid_window");
+    if window_secs == 0 || push_interval_secs == 0 {
+        return unavailable(source, "invalid_window");
+    }
+    if engaged_lanes.is_empty() {
+        return unavailable(source, "no_engaged_lane");
     }
     let span = format!("{window_secs}s");
     let selector = format!(
@@ -687,6 +696,7 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
                     "no_current_reachable_lanes",
                     None,
                 ),
+                no_engaged_lanes: false,
                 active_lanes: 0,
                 supplied_lanes: source.assignment_evidence_available.then_some(0),
                 unsupplied_lanes: source.assignment_evidence_available.then_some(0),
@@ -777,6 +787,7 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
             lane_capacity: source.lane_capacity,
             build_slots_busy: source.build_slots_busy,
             build_slots_configured: source.build_slots_configured,
+            no_engaged_lanes: source.no_engaged_lanes && lanes_needed.value.is_none(),
             duty,
             lanes_needed,
             active_lanes: source.active_lanes,
@@ -1322,13 +1333,16 @@ pub fn read_with_report(
                     },
                 )
         };
+        let engaged = engaged_lanes(report, &host_key);
+        let no_engaged_lanes =
+            engaged.is_empty() && window > 0 && config.push_interval.as_secs() > 0;
         let duty = prometheus
             .as_ref()
             .map(|query| {
                 live_duty(
                     query,
                     &host_key,
-                    &engaged_lanes(report, &host_key),
+                    &engaged,
                     window,
                     config.push_interval.as_secs(),
                 )
@@ -1394,6 +1408,7 @@ pub fn read_with_report(
             unsupplied_lanes: active_lanes.saturating_sub(supplied_count),
             assignment_evidence_available,
             stale_host,
+            no_engaged_lanes,
         });
     }
     Ok(evaluate(SaturationInput {
@@ -1445,6 +1460,7 @@ mod tests {
                 unsupplied_lanes: 0,
                 assignment_evidence_available: true,
                 stale_host: true,
+                no_engaged_lanes: false,
             }],
             project_ready: Some(BTreeMap::new()),
             queued_behind_first: Some(0),
@@ -1571,6 +1587,7 @@ mod tests {
                 unsupplied_lanes: 1,
                 assignment_evidence_available: true,
                 stale_host: false,
+                no_engaged_lanes: false,
             }],
             project_ready: Some(BTreeMap::from([("QSL".to_owned(), 2)])),
             queued_behind_first: Some(0),
@@ -1602,6 +1619,7 @@ mod tests {
             unsupplied_lanes: 0,
             assignment_evidence_available: true,
             stale_host,
+            no_engaged_lanes: false,
         };
         let mut assigned = make_host("host-d", false);
         assigned.active_lanes = 4;
@@ -1673,6 +1691,7 @@ mod tests {
             unsupplied_lanes: 1,
             assignment_evidence_available: true,
             stale_host: false,
+            no_engaged_lanes: false,
         };
         let report = evaluate(SaturationInput {
             observed_at_ms: 1,
@@ -1715,6 +1734,7 @@ mod tests {
                 unsupplied_lanes: 1,
                 assignment_evidence_available: true,
                 stale_host: false,
+                no_engaged_lanes: false,
             })
             .collect();
         let report = evaluate(SaturationInput {
@@ -1770,6 +1790,7 @@ mod tests {
                 unsupplied_lanes: 1,
                 assignment_evidence_available: false,
                 stale_host: false,
+                no_engaged_lanes: false,
             }],
             project_ready: Some(BTreeMap::from([("QSL".to_owned(), 2)])),
             queued_behind_first: Some(0),
@@ -1804,6 +1825,7 @@ mod tests {
                 unsupplied_lanes: 1,
                 assignment_evidence_available: true,
                 stale_host: false,
+                no_engaged_lanes: false,
             }],
             project_ready: Some(BTreeMap::from([("QSL".to_owned(), 2)])),
             queued_behind_first: Some(0),
@@ -1995,6 +2017,7 @@ mod tests {
                 unsupplied_lanes: 3,
                 assignment_evidence_available: true,
                 stale_host: false,
+                no_engaged_lanes: false,
             }],
             project_ready: Some(BTreeMap::from([("p1".to_owned(), 1), ("p2".to_owned(), 2)])),
             queued_behind_first: Some(0),
@@ -2035,6 +2058,7 @@ mod tests {
             unsupplied_lanes: 2,
             assignment_evidence_available: true,
             stale_host: false,
+            no_engaged_lanes: false,
         };
         let report = evaluate(SaturationInput {
             observed_at_ms: 1_000,
@@ -2088,6 +2112,7 @@ mod tests {
                     unsupplied_lanes: 0,
                     assignment_evidence_available: true,
                     stale_host: true,
+                    no_engaged_lanes: false,
                 },
                 HostInput {
                     host: "host-a".to_owned(),
@@ -2101,6 +2126,7 @@ mod tests {
                     unsupplied_lanes: 1,
                     assignment_evidence_available: true,
                     stale_host: false,
+                    no_engaged_lanes: false,
                 },
             ],
             project_ready: Some(BTreeMap::from([("QSL".to_owned(), 0)])),
@@ -2132,6 +2158,29 @@ mod tests {
                 r#"{{"status":"success","data":{{"result":[{rows}]}}}}"#
             ))
         }
+    }
+
+    #[trace("FR-041-AC-5")]
+    #[test]
+    fn duty_separates_no_engaged_lane_from_an_invalid_window() {
+        let source = CompilePrometheus(Vec::new());
+        let lanes = ["host-a:qsl:one".to_owned()];
+        assert_eq!(
+            live_duty(&source, "host-a", &[], 3_600, 30)
+                .reason
+                .as_deref(),
+            Some("no_engaged_lane")
+        );
+        assert_eq!(
+            live_duty(&source, "host-a", &[], 0, 30).reason.as_deref(),
+            Some("invalid_window")
+        );
+        assert_eq!(
+            live_duty(&source, "host-a", &lanes, 3_600, 0)
+                .reason
+                .as_deref(),
+            Some("invalid_window")
+        );
     }
 
     #[trace("FR-041-AC-5")]

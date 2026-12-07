@@ -157,39 +157,10 @@ impl TickSources for LiveSources {
                 lanes: project.lanes,
             });
         }
-        let unavailable = if report.complete {
-            Vec::new()
-        } else {
-            let mut reasons = report
-                .hosts
-                .iter()
-                .filter_map(|host| {
-                    host.lanes_needed.reason.as_ref().map(|reason| {
-                        format!("host {} duty/supply unavailable: {reason}", host.host)
-                    })
-                })
-                .collect::<Vec<_>>();
-            reasons.extend(
-                report
-                    .projects
-                    .iter()
-                    .filter(|project| project.need > 0 && project.planner.is_none())
-                    .map(|project| {
-                        format!(
-                            "project {} has ready deficit {} but no configured planner",
-                            project.project, project.need
-                        )
-                    }),
-            );
-            if reasons.is_empty() {
-                reasons.push("saturation inputs incomplete; known host deficits only".to_owned());
-            }
-            reasons
-        };
         Ok(super::NeedReadyTicketsRead {
             projects: needs,
             complete: report.complete,
-            unavailable,
+            unavailable: need_ready_unavailable(&report),
         })
     }
 
@@ -389,6 +360,51 @@ impl TickSources for LiveSources {
             at_ms,
         )
     }
+}
+
+/// Source gaps behind an incomplete ready-buffer deficit. A host whose lanes are all idle has no
+/// duty by definition; its idle lanes are routed as idle lanes, so it is not a source gap.
+#[implements("FR-041-AC-5")]
+#[implements("FR-038-AC-9")]
+fn need_ready_unavailable(report: &crate::fleet::saturation::SaturationReport) -> Vec<String> {
+    if report.complete {
+        return Vec::new();
+    }
+    let mut reasons = report
+        .hosts
+        .iter()
+        .filter(|host| !host.no_engaged_lanes)
+        .filter_map(|host| {
+            host.lanes_needed
+                .reason
+                .as_ref()
+                .map(|reason| format!("host {} duty/supply unavailable: {reason}", host.host))
+        })
+        .collect::<Vec<_>>();
+    reasons.extend(
+        report
+            .projects
+            .iter()
+            .filter(|project| project.need > 0 && project.planner.is_none())
+            .map(|project| {
+                format!(
+                    "project {} has ready deficit {} but no configured planner",
+                    project.project, project.need
+                )
+            }),
+    );
+    // Without idle hosts an incomplete report always has a gap to name. With them, the report is
+    // still incomplete for a source reason when the ready count or assignment lists are missing.
+    let idle_hosts = report.hosts.iter().any(|host| host.no_engaged_lanes);
+    let other_gap = report.ready_buffer.value.is_none()
+        || report
+            .hosts
+            .iter()
+            .any(|host| host.supplied_lanes.is_none());
+    if reasons.is_empty() && (!idle_hosts || other_gap) {
+        reasons.push("saturation inputs incomplete; known host deficits only".to_owned());
+    }
+    reasons
 }
 
 /// Overload events from each host's memory and thermal headroom over the last five minutes. Only

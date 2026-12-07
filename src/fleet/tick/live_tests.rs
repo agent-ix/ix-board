@@ -283,3 +283,81 @@ fn engine_keeps_configured_host_budget_and_sources_fit_the_deadline() {
     assert_eq!(budget.sources(late), Duration::from_millis(1));
     assert_eq!(budget.commit(late), Duration::from_millis(1));
 }
+
+fn saturation_host(
+    host: &str,
+    duty: crate::fleet::saturation::Evidence<f64>,
+    no_engaged_lanes: bool,
+) -> crate::fleet::saturation::HostInput {
+    use crate::fleet::saturation::{Evidence, HostInput};
+    HostInput {
+        host: host.to_owned(),
+        sustainable_slots: Evidence::available(2, "config.build_slots", 1.0),
+        lane_capacity: Evidence::unavailable("config.lane_capacity", "not_configured", None),
+        build_slots_busy: Evidence::unavailable("broker", "missing", None),
+        build_slots_configured: Evidence::unavailable("broker", "missing", None),
+        duty,
+        active_lanes: 2,
+        supplied_lanes: 0,
+        unsupplied_lanes: 2,
+        assignment_evidence_available: true,
+        stale_host: false,
+        no_engaged_lanes,
+    }
+}
+
+fn saturation_with(
+    hosts: Vec<crate::fleet::saturation::HostInput>,
+) -> crate::fleet::saturation::SaturationReport {
+    crate::fleet::saturation::evaluate(crate::fleet::saturation::SaturationInput {
+        observed_at_ms: 1_000,
+        window_secs: 3_600,
+        queue_depth: 2,
+        hosts,
+        project_ready: Some(BTreeMap::from([("QSL".to_owned(), 0)])),
+        queued_behind_first: Some(0),
+        planners: BTreeMap::from([("qsl".to_owned(), "host-a:QSL:plan".to_owned())]),
+        project_lanes: BTreeMap::from([("QSL".to_owned(), 4)]),
+    })
+}
+
+#[trace("FR-041-AC-5", "FR-038-AC-9")]
+#[test]
+fn all_idle_host_is_not_a_ready_buffer_source_gap() {
+    use crate::fleet::saturation::Evidence;
+    let report = saturation_with(vec![
+        saturation_host(
+            "idle-host",
+            Evidence::unavailable("watcher", "no_engaged_lane", None),
+            true,
+        ),
+        saturation_host("host-a", Evidence::available(0.5, "watcher", 1.0), false),
+    ]);
+    assert!(!report.complete, "duty stays unavailable for the idle host");
+    assert!(report.hosts[0].no_engaged_lanes);
+    assert_eq!(
+        report.hosts[0].lanes_needed.reason.as_deref(),
+        Some("no_engaged_lane")
+    );
+    assert!(report.projects.iter().any(|project| project.need > 0));
+    assert_eq!(need_ready_unavailable(&report), Vec::<String>::new());
+}
+
+#[trace("FR-041-AC-5", "FR-038-AC-9")]
+#[test]
+fn invalid_duty_window_is_still_a_ready_buffer_source_gap() {
+    use crate::fleet::saturation::Evidence;
+    let report = saturation_with(vec![
+        saturation_host(
+            "host-c",
+            Evidence::unavailable("watcher", "invalid_window", None),
+            false,
+        ),
+        saturation_host("host-a", Evidence::available(0.5, "watcher", 1.0), false),
+    ]);
+    assert!(!report.hosts[0].no_engaged_lanes);
+    assert_eq!(
+        need_ready_unavailable(&report),
+        ["host host-c duty/supply unavailable: invalid_window"]
+    );
+}
