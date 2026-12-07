@@ -72,6 +72,9 @@ pub struct HostCheckReport {
     /// Sampled processes outside the invoking user's inspectable scope.
     #[serde(default)]
     pub uninspectable_processes: u32,
+    /// Unstatable mounts lsof warned about, none overlapping a protected root.
+    #[serde(default)]
+    pub lsof_unstatable_mounts: u32,
     /// Why host telemetry is unavailable, when it is.
     #[serde(default)]
     pub telemetry_error: Option<String>,

@@ -287,6 +287,9 @@ pub struct HygieneReport {
     pub targets: Vec<CleanDecision>,
     /// Worktree paths that `git worktree list` marks prunable.
     pub prunable_worktrees: Vec<PathBuf>,
+    /// Worktree records removed by `clean --apply`.
+    #[serde(default)]
+    pub pruned_worktrees: Vec<PathBuf>,
     /// Build processes under the worktree root without a Herdr pane association.
     pub orphan_build_processes: Vec<u32>,
     /// Whether process inspection was complete within `process_evidence_scope`.
@@ -294,6 +297,9 @@ pub struct HygieneReport {
     /// Sampled processes outside the invoking user's inspectable scope.
     #[serde(default)]
     pub uninspectable_processes: u32,
+    /// Unstatable mounts lsof warned about, none overlapping a protected root.
+    #[serde(default)]
+    pub lsof_unstatable_mounts: u32,
     /// User boundary of the process inventory; legacy reports have unknown scope.
     #[serde(default)]
     pub process_evidence_scope: ProcessEvidenceScope,
@@ -346,6 +352,15 @@ pub fn system_process_table(protected: &[PathBuf]) -> io::Result<ProcessTable> {
     system_process_table_scoped(protected).map(|(table, _)| table)
 }
 
+/// Counts that qualify a process table's scope, reported beside it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ScopeCounts {
+    /// Same-user processes excluded because the user cannot inspect them.
+    pub uninspectable: u32,
+    /// Unstatable mounts lsof warned about that do not overlap a protected root.
+    pub lsof_unstatable_mounts: u32,
+}
+
 /// Collects the invoking user's process table and the count of processes excluded from it.
 ///
 /// On Linux a sampled process whose `/proc/<pid>/cwd` link cannot be read by the invoking user
@@ -353,7 +368,9 @@ pub fn system_process_table(protected: &[PathBuf]) -> io::Result<ProcessTable> {
 /// scope. A process running a build command, or whose command line names a relative path or a
 /// path under one of `protected`, is never excluded.
 #[implements("FR-048-AC-2", "FR-048-AC-3", "FR-048-AC-12", "FR-048-AC-18")]
-pub fn system_process_table_scoped(protected: &[PathBuf]) -> io::Result<(ProcessTable, u32)> {
+pub fn system_process_table_scoped(
+    protected: &[PathBuf],
+) -> io::Result<(ProcessTable, ScopeCounts)> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         native_process_table(protected)
@@ -366,7 +383,7 @@ pub fn system_process_table_scoped(protected: &[PathBuf]) -> io::Result<(Process
                 processes: Vec::new(),
                 complete: false,
             },
-            0,
+            ScopeCounts::default(),
         ))
     }
 }
@@ -386,6 +403,34 @@ fn names_protected_path(command: &[u8], protected: &[PathBuf]) -> bool {
                     .iter()
                     .any(|root| Path::new(word).starts_with(root))
         })
+}
+
+/// Judges lsof's standard error: `Some(mounts)` when every line is a warning that lsof could not
+/// stat a mount disjoint from every protected root (or its continuation line), else `None`.
+///
+/// Disjoint means the mount path is neither under a protected root nor an ancestor of one.
+#[implements("FR-048-AC-21")]
+pub fn lsof_stderr_tolerance(stderr: &[u8], protected: &[PathBuf]) -> Option<u32> {
+    let mut mounts = 0_u32;
+    for line in String::from_utf8_lossy(stderr).lines().map(str::trim) {
+        if line.is_empty() || line == "Output information may be incomplete." {
+            continue;
+        }
+        let rest = line.strip_prefix("lsof: WARNING: can't stat() ")?;
+        let (fstype, path) = rest.split_once(" file system ")?;
+        let path = Path::new(path);
+        if fstype.is_empty()
+            || fstype.contains(char::is_whitespace)
+            || !path.is_absolute()
+            || protected
+                .iter()
+                .any(|root| path.starts_with(root) || root.starts_with(path))
+        {
+            return None;
+        }
+        mounts = mounts.saturating_add(1);
+    }
+    Some(mounts)
 }
 
 /// Selects sampled processes the invoking user cannot inspect, which fall outside its scope.
@@ -562,7 +607,7 @@ pub fn mount_filesystem_matches(left: &Path, right: &Path, mounts: &[MountEntry]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[implements("FR-048-AC-3")]
 #[implements("FR-048-AC-12")]
-fn native_process_table(protected: &[PathBuf]) -> io::Result<(ProcessTable, u32)> {
+fn native_process_table(protected: &[PathBuf]) -> io::Result<(ProcessTable, ScopeCounts)> {
     let uid = rustix::process::geteuid().as_raw();
     // Metadata has no command arguments, so embedded argument newlines cannot
     // masquerade as missing or malformed process records.
@@ -570,11 +615,11 @@ fn native_process_table(protected: &[PathBuf]) -> io::Result<(ProcessTable, u32)
         .args(["-axo", "pid=,uid=,stat="])
         .output()?;
     if !inventory.status.success() {
-        return Ok((ProcessTable::default(), 0));
+        return Ok((ProcessTable::default(), ScopeCounts::default()));
     }
     let sampled = owner_process_ids(&inventory.stdout, uid)?;
     if sampled.is_empty() {
-        return Ok((ProcessTable::default(), 0));
+        return Ok((ProcessTable::default(), ScopeCounts::default()));
     }
     let pids = sampled
         .iter()
@@ -630,15 +675,20 @@ fn native_process_table(protected: &[PathBuf]) -> io::Result<(ProcessTable, u32)
             }
         }
     }
-    let table = parse_native_process_output(
-        &output.stdout,
-        &commands,
-        &environments,
-        remaining.status.success()
-            && matches!(output.status.code(), Some(0 | 1))
-            && output.stderr.is_empty(),
-    );
-    Ok((table, u32::try_from(excluded.len()).unwrap_or(u32::MAX)))
+    let tolerated = lsof_stderr_tolerance(&output.stderr, protected);
+    let lsof_mounts = tolerated.unwrap_or(0);
+    let sources_complete = remaining.status.success()
+        && matches!(output.status.code(), Some(0 | 1))
+        && tolerated.is_some();
+    let table =
+        parse_native_process_output(&output.stdout, &commands, &environments, sources_complete);
+    Ok((
+        table,
+        ScopeCounts {
+            uninspectable: u32::try_from(excluded.len()).unwrap_or(u32::MAX),
+            lsof_unstatable_mounts: lsof_mounts,
+        },
+    ))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1473,6 +1523,39 @@ mod tests {
         );
         assert!(table.complete);
         assert_eq!(table.processes[0].cmdline, commands[&13]);
+    }
+
+    #[test]
+    #[trace("FR-048-AC-21")]
+    fn lsof_warnings_for_disjoint_mounts_are_tolerated_and_counted() {
+        let protected = [PathBuf::from("/work/root")];
+        let accepted = concat!(
+            "lsof: WARNING: can't stat() overlay file system /var/lib/c/rootfs/overlayfs/id\n",
+            "      Output information may be incomplete.\n",
+            "lsof: WARNING: can't stat() nsfs file system /run/c/netns/id\n",
+            "lsof: WARNING: can't stat() fuse.gvfsd-fuse file system /run/user/1000/gvfs\n",
+            "lsof: WARNING: can't stat() fuse.portal file system /run/user/1000/doc\n",
+        );
+        assert_eq!(
+            lsof_stderr_tolerance(accepted.as_bytes(), &protected),
+            Some(4)
+        );
+        assert_eq!(lsof_stderr_tolerance(b"", &protected), Some(0));
+        for rejected in [
+            "lsof: WARNING: can't stat() fuse file system /work/root/x\n",
+            "lsof: WARNING: can't stat() fuse file system /work\n",
+            "lsof: WARNING: can't stat() fuse file system /work/root\n",
+            "lsof: WARNING: something else happened\n",
+            "lsof: can't read /proc: denied\n",
+            "lsof: WARNING: can't stat() fuse file system relative/path\n",
+            "lsof: WARNING: can't stat()  file system /run/x\n",
+        ] {
+            assert_eq!(
+                lsof_stderr_tolerance(rejected.as_bytes(), &protected),
+                None,
+                "{rejected}"
+            );
+        }
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2547,9 +2630,11 @@ mod tests {
             free_floor_bytes: 100,
             targets: Vec::new(),
             prunable_worktrees: Vec::new(),
+            pruned_worktrees: Vec::new(),
             orphan_build_processes: Vec::new(),
             process_table_complete: true,
             uninspectable_processes: 0,
+            lsof_unstatable_mounts: 0,
             process_evidence_scope: ProcessEvidenceScope::CurrentUser,
             mount_table_complete: true,
             unsupported: false,
@@ -2615,6 +2700,7 @@ mod tests {
         assert_eq!(
             HygieneReport {
                 prunable_worktrees: vec!["/wt/dead".into()],
+                pruned_worktrees: Vec::new(),
                 ..report(Some(100))
             }
             .exit_code(),

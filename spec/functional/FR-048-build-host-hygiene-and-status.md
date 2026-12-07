@@ -39,9 +39,11 @@ use ix-build lease evidence instead of identifying a shell wrapper by its name.
   `/proc/<pid>/cwd` is unreadable, and exited processes) fall outside that scope like other
   users' processes; the report counts them as `uninspectable`, and a build-command process is
   never excluded.
+  lsof warnings that it could not stat a mount are tolerated when the mount is disjoint from the
+  hygiene root; the report counts them as `lsof_unstatable_mounts`.
   The report labels this evidence `current_user`; cleanup requires targets and
   containing worktrees owned by that user, in a root reserved for that account.
-- **Clean.** `hygiene clean --host H` is a dry run unless `--apply` is passed. A target directory
+- **Clean.** `hygiene clean --host H` is a dry run unless `--apply` is passed. Apply also prunes the git records of worktrees whose directories are gone (`git worktree prune`), so they do not fail the check forever. A target directory
   is eligible only if it is older than configured idle age, belongs to a worktree, is not in use by
   any process, and is not under a source, `.git`, `dev_bak`, or `dev_archive` path. Apply removes
   only eligible target directories. The decision logic accepts an injected process table.
@@ -90,6 +92,8 @@ use ix-build lease evidence instead of identifying a shell wrapper by its name.
 | FR-048-AC-18 | On Linux, a sampled same-user process whose `/proc/<pid>/cwd` link cannot be read (permission denied) or no longer exists (not found) is outside the `current_user` evidence scope and is excluded from the table, and its count is reported as `uninspectable`. A process running a build command, whose command is unknown, or whose command line names a relative path or a path under the hygiene root (or, for host check, the development directory) is never excluded; any other read failure, or a readable cwd missing from lsof, leaves the evidence incomplete. | Test |
 | FR-048-AC-19 | Prometheus reads (the host-check federate read, `build status`, `agents` lease reads and every Prometheus API query) go through one bounded text GET. On macOS it runs `/usr/bin/curl` as a child process without a shell, with `-q` first (so no `.curlrc` applies), then `-sS --max-time --max-redirs 0 --proto =http,https --max-filesize`, `-w` to read the status code, and the URL after `--`, and a capped stdout read, because Local Network privacy blocks LAN requests from an unbundled executable run by a LaunchAgent; a non-zero exit renders as `metrics request failed: curl exit N: <first stderr line>`. On both transports only a 2xx status is accepted; a redirect or other status is an error (`prometheus: HTTP <status>` for the API client), and a URL carrying userinfo is refused. Other platforms use the in-process client. | Test |
 | FR-048-AC-20 | The launchd templates' `PATH` includes `/usr/sbin:/sbin` so `lsof` resolves from a launchd job. | Test |
+| FR-048-AC-21 | lsof standard error keeps process evidence complete only when every non-empty line is `lsof: WARNING: can't stat() <fstype> file system <path>` or the `Output information may be incomplete.` continuation and every warned absolute `<path>` is disjoint from every protected root (neither under a root nor an ancestor of one). Any other line, or a warned mount overlapping a root, leaves the evidence incomplete. The tolerated mounts are reported as `lsof_unstatable_mounts`. | Test |
+| FR-048-AC-22 | `hygiene clean --apply` runs `git worktree prune` in each repository under the root that has prunable worktree records, only when the root mount is safe, and reports each removed record as `pruned <path>`; only administrative records of missing directories are removed, never branches or objects. `hygiene check` and a dry-run `clean` stay read-only, and the exit code reflects the records that remain. | Test |
 
 ## Traceability
 
