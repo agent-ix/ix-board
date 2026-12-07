@@ -608,7 +608,7 @@ fn millis(d: std::time::Duration) -> i64 {
 }
 
 /// Plans one tick.
-#[implements("FR-038-AC-24", "FR-038-AC-10")]
+#[implements("FR-038-AC-24", "FR-038-AC-10", "FR-034-AC-45")]
 #[implements("FR-041-AC-24")]
 pub fn plan(input: &PlanInput<'_>) -> Plan {
     let mut ctx = Ctx {
@@ -617,7 +617,8 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
     };
     let mut out = Plan::default();
     for row in &input.report.rows {
-        if row.stale_order {
+        // A paused lane is unavailable: an expired order to it is not resent.
+        if row.stale_order && row.class != ClassKind::Paused {
             let reason = row
                 .evidence
                 .iter()
@@ -901,6 +902,8 @@ mod tests {
             evidence: Vec::new(),
             compile_seconds: None,
             focus: None,
+            lane_focus: None,
+            pause: None,
             thresholds_defaulted: false,
             schema_version: 3,
         };

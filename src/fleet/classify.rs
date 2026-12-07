@@ -144,6 +144,9 @@ pub enum ClassKind {
     /// Host probe failed without fresh positive evidence.
     #[serde(rename = "UNREACHABLE")]
     Unreachable,
+    /// An operator pause of the lane is in force at relay time.
+    #[serde(rename = "PAUSED")]
+    Paused,
 }
 
 /// Age of a relay event at `now_ms`, never negative.

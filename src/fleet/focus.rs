@@ -256,6 +256,8 @@ mod tests {
                     evidence: Vec::new(),
                     compile_seconds: None,
                     focus: Some("SWM-999".into()),
+                    lane_focus: None,
+                    pause: None,
                     thresholds_defaulted: false,
                     schema_version: 3,
                 })

@@ -19,6 +19,35 @@ fn class_text(row: &LaneRow) -> String {
     }
 }
 
+/// The operator pause and the lane focus of a row, as text appended to its line.
+#[implements("FR-034-AC-45", "FR-037-AC-9")]
+fn lane_notes(row: &LaneRow) -> String {
+    let mut notes = String::new();
+    if let Some(pause) = &row.pause {
+        let _ = write!(
+            notes,
+            "  paused until_ms={} by={}: {}",
+            pause
+                .until_ms
+                .map_or_else(|| "-".to_owned(), |until| until.to_string()),
+            pause.by,
+            pause.reason.as_deref().unwrap_or("-")
+        );
+    }
+    if let Some(focus) = &row.lane_focus {
+        let _ = write!(
+            notes,
+            "  focus={}:{}",
+            focus.target.kind.as_str(),
+            focus.target.id
+        );
+    }
+    if let Some(derived) = &row.focus {
+        let _ = write!(notes, "  branch_focus={derived}");
+    }
+    notes
+}
+
 fn defect_text(defect: &Defect) -> String {
     let kind = match serde_json::to_value(defect.kind) {
         Ok(serde_json::Value::String(kind)) => kind,
@@ -47,10 +76,11 @@ pub fn render_text(report: &FleetReport) -> String {
         if let Some(activity) = &row.activity {
             let _ = writeln!(
                 out,
-                "{}  {}  {}{}{}  {}",
+                "{}  {}  {}{}{}{}  {}",
                 row.lane,
                 row.host,
                 class_text(row),
+                lane_notes(row),
                 if row.stale_order { " stale_order" } else { "" },
                 if activity.long_wait { " long-wait" } else { "" },
                 activity
@@ -70,10 +100,11 @@ pub fn render_text(report: &FleetReport) -> String {
             .map_or_else(|| "-".to_owned(), |ms| ms.to_string());
         let _ = writeln!(
             out,
-            "{}  {}  {}  age={}  last_event_ms={}{}",
+            "{}  {}  {}{}  age={}  last_event_ms={}{}",
             row.lane,
             row.host,
             class_text(row),
+            lane_notes(row),
             age,
             last,
             if row.thresholds_defaulted {

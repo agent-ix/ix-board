@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
-use super::wire::AssignmentStatus;
+use super::wire::{AssignmentStatus, FocusTargetKind, LaneFocus};
 use super::{Assignment, Binding, Change, Config, Error, Event, Selectors};
 use crate::retro::Record;
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +26,8 @@ pub struct State {
 #[serde(deny_unknown_fields)]
 pub struct ScopeState {
     pub(crate) bindings: BTreeMap<String, Binding>,
-    pub(crate) scope_compatible: BTreeMap<String, bool>,
+    /// Lead address to whether its current lane focus lies inside this scope.
+    pub(crate) focus_compatible: BTreeMap<String, bool>,
     pub(crate) resolved_selectors: Option<Selectors>,
     pub(crate) selectors: Option<Selectors>,
     pub(crate) query_identity: Option<String>,
@@ -42,7 +44,8 @@ pub struct ScopeState {
     pub(crate) github_observed_at_ms: i64,
     pub(crate) assignments: BTreeMap<String, Active>,
     pub(crate) pauses: BTreeMap<String, bool>,
-    pub(crate) reported_scope: BTreeMap<String, String>,
+    /// Lead incarnation to the `kind:id` of the lane focus its last snapshot carried.
+    pub(crate) focus_targets: BTreeMap<String, String>,
     pub(crate) totals: BTreeMap<String, f64>,
     pub(crate) samples: BTreeMap<String, Sample>,
     pub(crate) stages: BTreeMap<String, Vec<(i64, f64)>>,
@@ -116,13 +119,28 @@ fn state_label(status: AssignmentStatus) -> &'static str {
 fn add(totals: &mut BTreeMap<String, f64>, key: &str, value: f64) {
     *totals.entry(key.into()).or_default() += value;
 }
-fn scope_matches(selected: &Selectors, reported: &relay_work_wire::ReportedScope) -> bool {
-    let same = |a: &[String], b: &[String]| {
-        a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
-    };
-    same(&selected.initiatives, &reported.initiatives)
-        && same(&selected.projects, &reported.projects)
-        && same(&selected.tickets, &reported.tickets)
+/// Whether a lead's lane focus lies inside a scope: a ticket among the selected tickets or the
+/// resolved scope population, or a selected project or initiative. A named focus carries its
+/// own selection, which the exporter does not resolve, so it never matches.
+#[implements("FR-033-AC-15")]
+fn focus_in_scope(
+    selected: &Selectors,
+    members: &BTreeMap<String, Member>,
+    focus: &LaneFocus,
+) -> bool {
+    let id = focus.target.id.as_str();
+    let listed = |ids: &[String]| ids.iter().any(|selected| selected.eq_ignore_ascii_case(id));
+    match focus.target.kind {
+        FocusTargetKind::Ticket => {
+            listed(&selected.tickets)
+                || members
+                    .values()
+                    .any(|member| member.ticket.eq_ignore_ascii_case(id))
+        }
+        FocusTargetKind::Project => listed(&selected.projects),
+        FocusTargetKind::Initiative => listed(&selected.initiatives),
+        FocusTargetKind::Named => false,
+    }
 }
 pub(super) fn numeric_cursor(id: &str) -> Result<(u64, u64), Error> {
     let (a, b) = id.split_once('-').ok_or(Error::Invalid("stream cursor"))?;
@@ -133,6 +151,9 @@ pub(super) fn numeric_cursor(id: &str) -> Result<(u64, u64), Error> {
 }
 
 impl State {
+    /// Applies one version-2 work snapshot: current bindings, assignments, the lane focus and
+    /// the pause in force, without inventing historical stage starts.
+    #[implements("FR-033-AC-7", "FR-033-AC-15")]
     pub(crate) fn bootstrap(&mut self, config: &Config, snapshot: &relay_work_wire::Snapshot) {
         for scope in config
             .scopes
@@ -145,13 +166,24 @@ impl State {
                 .resolved_selectors
                 .as_ref()
                 .unwrap_or(&scope.selectors);
-            state.scope_compatible.insert(
-                snapshot.binding.address.to_lowercase(),
-                snapshot
-                    .scope
-                    .as_ref()
-                    .is_some_and(|reported| scope_matches(selectors, reported)),
-            );
+            let compatible = snapshot
+                .focus
+                .as_ref()
+                .is_some_and(|focus| focus_in_scope(selectors, &state.members, focus));
+            state
+                .focus_compatible
+                .insert(snapshot.binding.address.to_lowercase(), compatible);
+            if let Some(focus) = &snapshot.focus {
+                let target = format!("{}:{}", focus.target.kind.as_str(), focus.target.id);
+                if state
+                    .focus_targets
+                    .get(&incarnation)
+                    .is_some_and(|old| old != &target)
+                {
+                    add(&mut state.totals, "focus_revisions", 1.0);
+                }
+                state.focus_targets.insert(incarnation.clone(), target);
+            }
             if state
                 .bindings
                 .get(&snapshot.binding.address.to_lowercase())
@@ -171,11 +203,16 @@ impl State {
                 snapshot.binding.address.to_lowercase(),
                 snapshot.binding.clone(),
             );
-            if let Some(paused) = snapshot.paused {
-                state
-                    .pauses
-                    .insert(snapshot.binding.address.to_lowercase(), paused);
-            }
+            let live: BTreeSet<String> = state.bindings.values().map(Binding::key).collect();
+            state.focus_targets.retain(|key, _| live.contains(key));
+            // A version-2 snapshot states the pause in force: absent means not paused.
+            state.pauses.insert(
+                snapshot.binding.address.to_lowercase(),
+                snapshot
+                    .paused
+                    .as_ref()
+                    .is_some_and(|pause| pause.in_force(snapshot.observed_at_ms)),
+            );
             for agent in snapshot.assignments.iter().filter(|a| pending(a.status)) {
                 let key = format!("{incarnation}:{}", agent.agent_id);
                 if state.assignments.len() < 4096 {
@@ -244,29 +281,6 @@ impl State {
                     || a.binding.key() == incarnation
             });
             match &event.change {
-                Change::Scope { scope: reported } => {
-                    let selectors = state
-                        .resolved_selectors
-                        .as_ref()
-                        .unwrap_or(&scope.selectors);
-                    state.scope_compatible.insert(
-                        event.binding.address.to_lowercase(),
-                        scope_matches(selectors, reported),
-                    );
-                    let digest = serde_json::to_string(&(
-                        reported.initiatives.clone(),
-                        reported.projects.clone(),
-                        reported.tickets.clone(),
-                    ))?;
-                    if state
-                        .reported_scope
-                        .get(&incarnation)
-                        .is_some_and(|old| old != &digest)
-                    {
-                        add(&mut state.totals, "reported_scope_revisions", 1.0);
-                    }
-                    state.reported_scope.insert(incarnation, digest);
-                }
                 Change::Agent { agent } => {
                     if agent.agent_id.len() > 128
                         || agent.ticket.len() > 128
@@ -356,6 +370,7 @@ impl State {
         self.cursor = event.id.clone();
         Ok(true)
     }
+    #[implements("FR-033-AC-15")]
     pub(crate) fn observe(
         &mut self,
         config: &Config,
@@ -384,15 +399,15 @@ impl State {
                     let key = format!("{}:{session}", a.binding.machine);
                     attribution.entry(key).or_default().push(scope.key());
                 }
-                // Lead orchestration counts as effort only when its native
-                // session is established by a retained report for this scope.
+                // Lead orchestration counts as effort only when its native session is
+                // established by a retained report and its lane focus lies in this scope.
                 for binding in state.bindings.values() {
                     let key = format!("{}:{}", binding.machine, binding.session);
                     bound_roots
                         .entry(key.clone())
                         .or_default()
                         .push(scope.key());
-                    if state.scope_compatible.get(&binding.address.to_lowercase()) == Some(&true) {
+                    if state.focus_compatible.get(&binding.address.to_lowercase()) == Some(&true) {
                         attribution.entry(key).or_default().push(scope.key());
                     }
                 }

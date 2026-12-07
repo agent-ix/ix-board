@@ -67,6 +67,9 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
         order_ownership: super::OrderOwnership::Clear,
         pending_order_tickets: BTreeSet::new(),
         settled_orders: Vec::new(),
+        pause: None,
+        lane_focus: None,
+        focus_check: None,
     }
 }
 
@@ -2033,4 +2036,175 @@ fn an_escalated_lane_group_survives_changing_member_sources() {
     )));
     assert!(!group.action.contains("lane requires investigation"));
     assert!(claim(&mut store, PROGRAM, later).is_none());
+}
+
+const OTHER_LANE: &str = "draco:qsl:review";
+
+fn pause(lane: &str) -> relay_work_wire::LanePauseRecord {
+    relay_work_wire::LanePauseRecord {
+        lane: lane.into(),
+        until_ms: Some(START + 600 * MINUTE),
+        reason: Some("quota resets at 18:00".into()),
+        by: COORDINATOR.into(),
+        at_ms: START,
+    }
+}
+
+fn paused_lane(ticket: Option<&str>) -> LaneObservation {
+    LaneObservation {
+        class: ClassKind::Paused,
+        pause: Some(pause(LANE)),
+        stale_order: true,
+        idle_epoch: None,
+        ..lane(ClassKind::Paused, ticket)
+    }
+}
+
+fn working_other() -> LaneObservation {
+    LaneObservation {
+        lane: OTHER_LANE.into(),
+        ..lane(ClassKind::Working, Some("SWM-2"))
+    }
+}
+
+#[test]
+#[trace("FR-054-AC-16")]
+fn a_paused_lane_is_parked_with_no_findings_and_left_out_of_completeness_and_waiting() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut sample = observation(
+        START,
+        vec![paused_lane(Some("SWM-1")), working_other()],
+        &[],
+    );
+    for source in ["lane", "relay.receipts", "probe:turn"] {
+        sample
+            .faults
+            .insert(format!("{source}:{LANE}"), "paused lane evidence".into());
+    }
+    let report = store
+        .observe(PROGRAM, &entry(true), sample)
+        .expect("paused observation");
+    assert!(report.findings.is_empty(), "{:?}", report.findings);
+    assert!(report.complete);
+    assert_eq!(report.result, ResultKind::Waiting);
+    assert_eq!(report.parked, vec![pause(LANE)]);
+    assert_eq!(
+        report.scope_revision, REVISION,
+        "pausing does not change the scope"
+    );
+    let parked = report
+        .lanes
+        .iter()
+        .find(|observed| observed.lane == LANE)
+        .expect("parked lane still listed");
+    assert_eq!(parked.assignments, Some(vec!["SWM-1".to_owned()]));
+    assert!(parked.unavailable.is_none());
+}
+
+#[test]
+#[trace("FR-054-AC-16")]
+fn unknown_order_ownership_of_a_paused_lane_still_withholds_ready_work() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut paused = paused_lane(None);
+    paused.order_ownership = super::OrderOwnership::Unknown;
+    let report = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(START, vec![paused, working_other()], &["SWM-99"]),
+        )
+        .expect("paused observation");
+    assert!(report.inventory.ready.is_empty());
+    assert!(!report.inventory.complete);
+    assert!(!report.complete);
+    assert!(report.findings.iter().all(|finding| finding.lane != LANE));
+}
+
+#[test]
+#[trace("FR-054-AC-16")]
+fn a_finding_held_while_its_lane_is_paused_keeps_its_reminder_budget() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let matured = mature(&mut store, PROGRAM, Some("SWM-1"));
+    let id = matured.findings[0].id.clone();
+    let at = START + 10 * MINUTE;
+    assert!(claim(&mut store, PROGRAM, at).is_some());
+    let paused = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(
+                at + 5 * MINUTE,
+                vec![paused_lane(Some("SWM-1"))],
+                &["SWM-99"],
+            ),
+        )
+        .expect("paused observation");
+    assert!(paused.findings.is_empty());
+    assert!(claim(&mut store, PROGRAM, at + 30 * MINUTE).is_none());
+    let resumed = observe_idle(&mut store, PROGRAM, at + 35 * MINUTE, Some("SWM-1"));
+    let finding = resumed
+        .findings
+        .iter()
+        .find(|finding| finding.id == id)
+        .expect("held finding returns after the pause");
+    assert_eq!(finding.reminders, 1);
+}
+
+#[test]
+#[trace("FR-054-AC-17")]
+fn lane_focus_on_another_ticket_is_named_in_the_finding_without_new_blocking() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let focused = |at: i64, id: &str| {
+        let mut idle = lane(ClassKind::Idle, Some("SWM-1"));
+        idle.lane_focus = Some(relay_work_wire::FocusTarget {
+            kind: relay_work_wire::FocusTargetKind::Ticket,
+            id: id.into(),
+            label: None,
+        });
+        observation(at, vec![idle], &["SWM-99"])
+    };
+    store
+        .observe(PROGRAM, &entry(true), focused(START, "SWM-7"))
+        .expect("first");
+    let report = store
+        .observe(PROGRAM, &entry(true), focused(START + 10 * MINUTE, "SWM-7"))
+        .expect("mature");
+    let check = "lane focus ticket:SWM-7 is not its assigned ticket SWM-1";
+    assert_eq!(report.lanes[0].focus_check.as_deref(), Some(check));
+    assert_eq!(report.findings.len(), 1);
+    assert!(report.findings[0].action.ends_with(check));
+    assert_eq!(report.result, ResultKind::ActionRequired);
+
+    let matching = store
+        .observe(PROGRAM, &entry(true), focused(START + 15 * MINUTE, "swm-1"))
+        .expect("same ticket");
+    assert_eq!(matching.lanes[0].focus_check, None);
+    assert!(!matching.findings[0].action.contains("lane focus"));
+
+    let mut working = lane(ClassKind::Working, Some("SWM-1"));
+    working.lane_focus = Some(relay_work_wire::FocusTarget {
+        kind: relay_work_wire::FocusTargetKind::Project,
+        id: "project-uuid".into(),
+        label: None,
+    });
+    let waiting = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(START + 20 * MINUTE, vec![working], &[]),
+        )
+        .expect("working lane");
+    assert_eq!(
+        waiting.lanes[0].focus_check.as_deref(),
+        Some("lane focus project:project-uuid is not its assigned ticket SWM-1")
+    );
+    assert_eq!(waiting.result, ResultKind::Waiting);
 }

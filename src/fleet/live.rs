@@ -198,6 +198,79 @@ pub fn read_relay_on(
     (snapshot, receipts)
 }
 
+/// Reads the operator pauses in force at relay time and the lane focus records of the sessions
+/// now registered at their lanes. A failed read is a named source error, never an empty map
+/// treated as known. Returns whether a timeout made the connection unsafe to reuse.
+#[implements("FR-034-AC-45", "FR-037-AC-9")]
+fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
+    match relay.lane_pauses(snapshot.now_ms) {
+        Ok(pauses) => {
+            snapshot.lane_pauses = pauses
+                .into_iter()
+                .map(|(lane, pause)| {
+                    (
+                        lane.to_lowercase(),
+                        relay_work_wire::LanePauseRecord::new(lane, pause),
+                    )
+                })
+                .collect();
+        }
+        Err(error) => {
+            snapshot.source_errors.insert(
+                "relay.lane_pause".into(),
+                format!("relay lane pauses: {error}"),
+            );
+            if error.is_timeout() {
+                snapshot.connection_untrusted = true;
+                return true;
+            }
+        }
+    }
+    match relay.lane_focuses() {
+        Ok(focuses) => {
+            snapshot.lane_focuses = current_focuses(focuses, &snapshot.registrations);
+            false
+        }
+        Err(error) => {
+            snapshot.source_errors.insert(
+                "relay.lane_focus".into(),
+                format!("relay lane focus: {error}"),
+            );
+            snapshot.connection_untrusted = error.is_timeout();
+            snapshot.connection_untrusted
+        }
+    }
+}
+
+/// The focus records whose setting session is the session registered at the lane now, keyed by
+/// lower-case lane, with the private summary dropped.
+#[implements("FR-037-AC-9")]
+fn current_focuses(
+    focuses: Vec<relay_work_wire::LaneFocus>,
+    registrations: &[RegInfo],
+) -> std::collections::BTreeMap<String, relay_work_wire::LaneFocus> {
+    focuses
+        .into_iter()
+        .filter(|focus| {
+            let session = registrations
+                .iter()
+                .find(|reg| reg.addr.eq_ignore_ascii_case(&focus.lane))
+                .and_then(|reg| reg.session_id.as_deref())
+                .and_then(|id| id.parse::<relay_core::SessionId>().ok());
+            relay_core::focus_is_current(focus, session.as_ref())
+        })
+        .map(|focus| {
+            (
+                focus.lane.to_lowercase(),
+                relay_work_wire::LaneFocus {
+                    summary: None,
+                    ..focus
+                },
+            )
+        })
+        .collect()
+}
+
 #[implements("FR-034-AC-17", "FR-034-AC-19", "FR-034-AC-43")]
 fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
     let fail = |what: &str, e: relay_core::Error| SourceError(format!("relay {what}: {e}"));
@@ -257,6 +330,9 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
         }
     };
     snapshot.registrations = registrations;
+    if !connection_untrusted {
+        connection_untrusted = read_lane_records(relay, &mut snapshot);
+    }
     let activity_len = if connection_untrusted {
         snapshot.source_errors.insert(
             "relay.activity".into(),
@@ -284,7 +360,16 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
     if activity_len.is_some() && !connection_untrusted {
         match relay.activity_events(ACTIVITY_MAX_EVENTS) {
             Ok(stream) => {
-                for line in &stream {
+                for (position, line) in stream.iter().enumerate() {
+                    if let Ok(Some((addr, event))) =
+                        super::assign::parse_focus_event(line, position)
+                    {
+                        snapshot
+                            .focus_events
+                            .entry(addr.to_lowercase())
+                            .or_default()
+                            .push(event);
+                    }
                     match parse_event(line) {
                         Some(raw) => snapshot.events.push(raw),
                         None => snapshot.unreadable_events += 1,
@@ -1374,5 +1459,58 @@ mod unread_order_tests {
             assert!(read.unread_orders.is_empty());
             assert_eq!(read.unread_coverage_limits.len(), 1);
         }
+    }
+}
+
+#[cfg(test)]
+mod lane_record_tests {
+    use ix_trace_rs::trace;
+
+    use super::*;
+
+    fn focus(lane: &str, session: &str) -> relay_work_wire::LaneFocus {
+        relay_work_wire::LaneFocus {
+            lane: lane.into(),
+            session: session.into(),
+            target: relay_work_wire::FocusTarget {
+                kind: relay_work_wire::FocusTargetKind::Ticket,
+                id: "SWM-756".into(),
+                label: Some("focus record".into()),
+            },
+            summary: Some("private summary".into()),
+            set_at_ms: 1,
+        }
+    }
+
+    fn registration(addr: &str, session: Option<&str>) -> RegInfo {
+        RegInfo {
+            addr: addr.into(),
+            queue: "queue".into(),
+            session_id: session.map(str::to_owned),
+            last_seen_ms: 1,
+            has_pane: true,
+        }
+    }
+
+    #[trace("FR-037-AC-9")]
+    #[test]
+    fn only_the_current_sessions_focus_is_kept_and_its_summary_is_dropped() {
+        let registrations = [
+            registration("h:w:current", Some("sid-now")),
+            registration("h:w:replaced", Some("sid-new")),
+            registration("h:w:unbound", None),
+        ];
+        let kept = current_focuses(
+            vec![
+                focus("h:w:current", "sid-now"),
+                focus("h:w:replaced", "sid-old"),
+                focus("h:w:unbound", "sid-any"),
+                focus("h:w:gone", "sid-any"),
+            ],
+            &registrations,
+        );
+        assert_eq!(kept.keys().collect::<Vec<_>>(), ["h:w:current"]);
+        assert_eq!(kept["h:w:current"].summary, None);
+        assert_eq!(kept["h:w:current"].target.id, "SWM-756");
     }
 }

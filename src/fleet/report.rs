@@ -96,6 +96,8 @@ mod tests {
             evidence: Vec::new(),
             compile_seconds: None,
             focus: None,
+            lane_focus: None,
+            pause: None,
             thresholds_defaulted: false,
             schema_version: SCHEMA_VERSION,
         }
@@ -282,6 +284,14 @@ pub struct RelaySnapshot {
     pub activity_stream_capped: bool,
     /// No host lane list exists.
     pub lane_registry_absent: bool,
+    /// Operator pauses in force at `now_ms`, keyed by lower-case lane address (FR-076).
+    pub lane_pauses: BTreeMap<String, relay_work_wire::LanePauseRecord>,
+    /// Lane focus records set by the session now registered at the lane, keyed by lower-case
+    /// lane address; the private summary is dropped (FR-057).
+    pub lane_focuses: BTreeMap<String, relay_work_wire::LaneFocus>,
+    /// Hook events with working directory and branch, from the same activity stream read, keyed
+    /// by lower-case lane address (FR-037).
+    pub focus_events: BTreeMap<String, Vec<super::focus::FocusEvent>>,
 }
 
 /// The relay `ix.fleet.config` values of one host.
@@ -485,6 +495,8 @@ pub enum DefectKind {
     Contradiction,
     /// A lane is known to have only closed-pane history.
     ClosedPaneHistory,
+    /// The lane focus record names one ticket and the lane's branch names another.
+    FocusMismatch,
 }
 
 /// A source-defect row.
@@ -539,8 +551,12 @@ pub struct LaneRow {
     pub evidence: Vec<Evidence>,
     /// Cumulative compile seconds, when the series reported it.
     pub compile_seconds: Option<f64>,
-    /// The lane focus (FR-037); not derived by this command.
+    /// The focus derived from the lane's hook events (FR-037), when the lane has any.
     pub focus: Option<String>,
+    /// The relay lane focus record of the session now at the lane, without its summary.
+    pub lane_focus: Option<relay_work_wire::LaneFocus>,
+    /// The operator pause in force, when the row is `PAUSED`.
+    pub pause: Option<relay_work_wire::LanePauseRecord>,
     /// The class used the documented relay defaults because the relay thresholds were not read.
     pub thresholds_defaulted: bool,
     /// Evidence schema version.
@@ -1390,7 +1406,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
                 ),
             );
         }
-        rows.push(LaneRow {
+        let mut row = LaneRow {
             activity: None,
             lane: lane.address.clone(),
             session_id: relay
@@ -1412,9 +1428,16 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             evidence,
             compile_seconds: series.and_then(|s| s.compile_seconds.get(&key).copied()),
             focus: None,
+            lane_focus: relay.lane_focuses.get(&key).cloned(),
+            pause: relay.lane_pauses.get(&key).cloned(),
             thresholds_defaulted: defaulted,
             schema_version: SCHEMA_VERSION,
-        });
+        };
+        apply_pause(&mut row);
+        if let Some(events) = relay.focus_events.get(&key) {
+            lane_focus_check(&mut ctx, &mut row, events);
+        }
+        rows.push(row);
     }
     let mut report = finish(relay.now_ms, rows, ctx.defects);
     for (host, reading) in &reads {
@@ -1425,6 +1448,65 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
         }
     }
     report
+}
+
+/// Classes a row with an operator pause in force `PAUSED`. The class the evidence gave stays in
+/// the evidence list; the pause decides the class whatever that evidence says.
+#[implements("FR-034-AC-45")]
+pub(crate) fn apply_pause(row: &mut LaneRow) {
+    let Some(pause) = &row.pause else {
+        return;
+    };
+    let evidence_class = match serde_json::to_value(row.class) {
+        Ok(serde_json::Value::String(name)) => name,
+        _ => format!("{:?}", row.class),
+    };
+    row.evidence.push(Evidence {
+        item: format!(
+            "operator pause until_ms={} by={} reason={}; evidence class {evidence_class}{}",
+            pause
+                .until_ms
+                .map_or_else(|| "-".to_owned(), |until| until.to_string()),
+            pause.by,
+            pause.reason.as_deref().unwrap_or("-"),
+            row.reason
+                .as_deref()
+                .map_or_else(String::new, |reason| format!("({reason})")),
+        ),
+        ts_ms: Some(pause.at_ms),
+        source: "relay.lane_pause".into(),
+    });
+    row.class = ClassKind::Paused;
+    row.reason = None;
+}
+
+/// Sets the row's focus to the one ticket its hook events name, else none, and compares
+/// it with the relay lane focus.
+/// When the focus record names a ticket and the branch names another, the row gets a
+/// `focus_mismatch` notice naming both; neither one is chosen over the other.
+#[implements("FR-037-AC-1", "FR-037-AC-9")]
+fn lane_focus_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::focus::FocusEvent]) {
+    let window_ms = i64::try_from(ctx.cfg.focus_window.as_millis()).unwrap_or(i64::MAX);
+    let target = row
+        .lane_focus
+        .as_ref()
+        .filter(|focus| focus.target.kind == relay_work_wire::FocusTargetKind::Ticket)
+        .map(|focus| focus.target.id.clone());
+    let keys = super::assign::focus_keys(&ctx.cfg.team_keys, target.as_slice());
+    let derived = super::focus::derive(events, ctx.now_ms, window_ms, None, &keys);
+    row.focus = derived.ticket().map(str::to_owned);
+    if let (Some(target), Some(branch)) = (target, derived.ticket())
+        && !branch.eq_ignore_ascii_case(&target)
+    {
+        let (host, lane) = (row.host.clone(), row.lane.clone());
+        ctx.defect(
+            DefectKind::FocusMismatch,
+            "relay.lane_focus",
+            Some(&host),
+            Some(&lane),
+            format!("focus_mismatch: lane focus record names {target}; branch names {branch}"),
+        );
+    }
 }
 
 fn summarize(rows: &[LaneRow]) -> Vec<HostSummary> {
@@ -1457,6 +1539,7 @@ fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> Flee
                 | DefectKind::DestinationGone
                 | DefectKind::PartialHistory
                 | DefectKind::RelayMetricsUnavailable
+                | DefectKind::FocusMismatch
         );
         if informational {
             notices.push(defect.clone());

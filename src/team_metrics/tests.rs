@@ -514,11 +514,11 @@ fn bootstrap_never_invents_historical_stage_starts() {
     state.bootstrap(
         &config,
         &relay_work_wire::Snapshot {
-            version: 1,
+            version: relay_work_wire::SNAPSHOT_VERSION,
             observed_at_ms: 5000,
             binding: binding(),
-            scope: None,
             assignments: vec![assignment("coder", AssignmentStatus::Running)],
+            focus: None,
             paused: None,
         },
     );
@@ -610,47 +610,145 @@ fn completed_stages_do_not_leak_into_a_disjoint_scope_with_the_same_lead() {
     assert!(state.scopes["factory:disjoint"].stages.is_empty());
 }
 
-#[trace("FR-033-AC-2", "FR-033-AC-7")]
-#[test]
-fn a_lead_working_a_different_reported_scope_has_unknown_parent_attribution() {
-    let dir = tempfile::tempdir().unwrap();
-    let config = config(dir.path());
-    let mut state = state(&config);
-    let different = relay_work_wire::ReportedScope {
-        initiatives: vec![],
-        projects: vec!["another-project".into()],
-        tickets: vec![],
-        reported_at_ms: 1000,
-    };
-    state.bootstrap(
-        &config,
-        &relay_work_wire::Snapshot {
-            version: 1,
-            observed_at_ms: 1000,
-            binding: binding(),
-            scope: Some(different),
-            assignments: vec![],
-            paused: None,
+fn lane_focus(kind: relay_work_wire::FocusTargetKind, id: &str) -> relay_work_wire::LaneFocus {
+    relay_work_wire::LaneFocus {
+        lane: "host-a:QSL:code".into(),
+        session: "parent".into(),
+        target: relay_work_wire::FocusTarget {
+            kind,
+            id: id.into(),
+            label: None,
         },
-    );
-    let samples = vec![ExecutionSample {
+        summary: None,
+        set_at_ms: 900,
+    }
+}
+
+fn focus_snapshot(
+    at: i64,
+    focus: Option<relay_work_wire::LaneFocus>,
+    paused: Option<relay_work_wire::Pause>,
+) -> relay_work_wire::Snapshot {
+    relay_work_wire::Snapshot {
+        version: relay_work_wire::SNAPSHOT_VERSION,
+        observed_at_ms: at,
+        binding: binding(),
+        assignments: vec![],
+        focus,
+        paused,
+    }
+}
+
+fn parent_working(at: i64) -> Vec<ExecutionSample> {
+    vec![ExecutionSample {
         machine: "host-a".into(),
         session: "parent".into(),
         parent_session: None,
         working: true,
-        at_ms: 1000,
-    }];
-    state.observe(&config, &samples, 1000, true);
-    assert_eq!(
-        state.scopes["factory:completion"].unattributed_executing_agents,
-        1
+        at_ms: at,
+    }]
+}
+
+#[trace("FR-033-AC-2", "FR-033-AC-7", "FR-033-AC-15")]
+#[test]
+fn a_lead_focused_outside_the_scope_has_unknown_parent_attribution() {
+    use relay_work_wire::FocusTargetKind;
+    for focus in [
+        None,
+        Some(lane_focus(FocusTargetKind::Project, "another-project")),
+        Some(lane_focus(FocusTargetKind::Ticket, "QSL-99")),
+        Some(lane_focus(FocusTargetKind::Named, "QSL-12")),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = config(dir.path());
+        let mut state = state(&config);
+        state.bootstrap(&config, &focus_snapshot(1000, focus.clone(), None));
+        state.observe(&config, &parent_working(1000), 1000, true);
+        let scope = &state.scopes["factory:completion"];
+        assert_eq!(scope.unattributed_executing_agents, 1, "{focus:?}");
+        assert!(!scope.lifecycle_ok, "{focus:?}");
+        assert!(!scope.totals.contains_key("execution_seconds"), "{focus:?}");
+    }
+}
+
+#[trace("FR-033-AC-2", "FR-033-AC-15")]
+#[test]
+fn a_lead_focused_on_a_scope_ticket_or_selected_project_is_attributed() {
+    use relay_work_wire::FocusTargetKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config(dir.path());
+    config.scopes[0].selectors.projects = vec!["project-a".into()];
+    for focus in [
+        lane_focus(FocusTargetKind::Ticket, "qsl-12"),
+        lane_focus(FocusTargetKind::Project, "project-a"),
+    ] {
+        let mut state = state(&config);
+        state.bootstrap(&config, &focus_snapshot(1000, Some(focus.clone()), None));
+        state.observe(&config, &parent_working(1000), 1000, true);
+        assert_eq!(
+            state.scopes["factory:completion"].unattributed_executing_agents, 0,
+            "{focus:?}"
+        );
+    }
+}
+
+#[trace("FR-033-AC-15")]
+#[test]
+fn snapshot_v2_pause_object_and_focus_changes_are_counted_per_session() {
+    use relay_work_wire::FocusTargetKind;
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let mut state = state(&config);
+    let pause = relay_work_wire::Pause {
+        until_ms: Some(5000),
+        reason: Some("quota reset".into()),
+        by: "host-a:QSL:plan".into(),
+        at_ms: 900,
+    };
+    let first = lane_focus(FocusTargetKind::Ticket, "QSL-12");
+    state.bootstrap(
+        &config,
+        &focus_snapshot(1000, Some(first.clone()), Some(pause.clone())),
     );
-    assert!(!state.scopes["factory:completion"].lifecycle_ok);
+    let scope = &state.scopes["factory:completion"];
+    assert!(scope.pauses["host-a:qsl:code"]);
+    assert!(!scope.totals.contains_key("focus_revisions"));
+
+    state.bootstrap(
+        &config,
+        &focus_snapshot(2000, Some(first), Some(pause.clone())),
+    );
     assert!(
         !state.scopes["factory:completion"]
             .totals
-            .contains_key("execution_seconds")
+            .contains_key("focus_revisions")
     );
+
+    let second = lane_focus(FocusTargetKind::Ticket, "QSL-13");
+    state.bootstrap(&config, &focus_snapshot(6000, Some(second), Some(pause)));
+    let scope = &state.scopes["factory:completion"];
+    assert_eq!(scope.totals["focus_revisions"], 1.0);
+    assert!(
+        !scope.pauses["host-a:qsl:code"],
+        "a pause at or past until_ms has ended"
+    );
+
+    state.bootstrap(&config, &focus_snapshot(7000, None, None));
+    assert!(!state.scopes["factory:completion"].pauses["host-a:qsl:code"]);
+}
+
+#[trace("FR-033-AC-15")]
+#[test]
+fn a_version_one_snapshot_with_scope_does_not_decode() {
+    let v1 = serde_json::json!({
+        "version": 1,
+        "observed_at_ms": 1000,
+        "binding": binding(),
+        "scope": null,
+        "assignments": [],
+        "paused": false,
+    });
+    assert!(serde_json::from_value::<relay_work_wire::Snapshot>(v1).is_err());
 }
 
 #[trace("FR-033-AC-5", "FR-033-AC-13")]

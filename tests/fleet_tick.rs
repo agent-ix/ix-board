@@ -48,6 +48,8 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>, relay: Option<&str>) 
             .collect(),
         compile_seconds: None,
         focus: None,
+        lane_focus: None,
+        pause: None,
         thresholds_defaulted: false,
         schema_version: 1,
     }
@@ -1622,4 +1624,22 @@ fn classified_states_do_not_emit_fix_source_but_failed_sources_do() {
     ];
     let out = rig.tick(&report(T0, vec![], defects));
     assert_eq!(of(&out, ActionKind::FixSource).len(), 2);
+}
+
+#[trace("FR-034-AC-45", "FR-038-AC-1")]
+#[test]
+fn an_expired_order_to_a_paused_lane_is_not_resent() {
+    let rig = Rig::new(300);
+    let mut paused = row(LANE, ClassKind::Paused, None, None);
+    paused.stale_order = true;
+    let out = rig.tick(&report(T0, vec![paused], vec![]));
+    assert!(
+        of(&out, ActionKind::ResendOrder).is_empty(),
+        "{:?}",
+        out.actions
+    );
+    let mut idle = row(LANE, ClassKind::Idle, None, None);
+    idle.stale_order = true;
+    let out = rig.tick(&report(T0 + 1000, vec![idle], vec![]));
+    assert_eq!(of(&out, ActionKind::ResendOrder).len(), 1);
 }

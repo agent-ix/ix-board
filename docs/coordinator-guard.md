@@ -127,6 +127,38 @@ Guard outcomes and scope or ownership conflicts override unconditional staffing 
 `WAITING`, `UNKNOWN` and `NO_READY_WORK` do not authorize an idle push or repeated task creation.
 Notification cooldown never consumes the initial delivery of a distinct committed fleet action.
 
+### Paused lanes
+
+An operator can pause a lane, for example one whose quota is spent, with `agent-msg work pause --lane <lane> --until <time> --reason <text>`. The lane stays in the scope.
+While the pause is in force, the check parks the lane:
+
+- its class is `PAUSED`, even when the lane has no registration;
+- it gets no finding and no source fault;
+- it does not count against `complete` or `WAITING`;
+- it is listed under `parked` with the end time, reason and who paused it.
+
+The lane keeps its queue and its order reservations. Unknown order ownership on it still holds back ready work.
+Findings it had before the pause are kept with their reminder counts and come back when the pause ends.
+A pause does not change the scope revision.
+
+### Lane focus and assignment
+
+When a lane has an assigned ticket and its `agent-msg focus` names something else, the lane carries `focus_check`, for example `lane focus ticket:SWM-7 is not its assigned ticket SWM-1`.
+An assigned-idle finding for the lane adds that line to its action.
+The check adds no finding, fault or prompt of its own.
+
+### Upgrading to a release with paused lanes
+
+The check caches its last report per coordinator and program in the `guard_reports` table of the state database at `[coordinator] state_path`, for example `/Users/peter/.local/state/ix-board/coordinator.sqlite3`.
+Reports cached by an older binary have no `parked` field and do not load. `check`, `claim` and the Stop hook then fail until the cache is cleared.
+After installing the new binary, clear the cache once:
+
+```sh
+sqlite3 /Users/peter/.local/state/ix-board/coordinator.sqlite3 'DELETE FROM guard_reports;'
+```
+
+Use the `state_path` from your own configuration. Findings, cooldowns and order reservations live in other tables and are kept. The next `check` writes a new report.
+
 ### Orders the relay cannot confirm
 
 The relay confirms that a worker read an order only from a Claude transcript.

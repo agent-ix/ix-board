@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use ix_trace_rs::implements;
 use relay_core::Relay;
 use relay_core::config::{CoreFlags, load_core};
+use relay_work_wire::{LaneFocus, LanePauseRecord};
 
 use crate::fleet::focus::Focus;
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, Sources, live};
@@ -154,6 +155,10 @@ pub(super) fn collect(
                 Err(error) => Arc::new(live::UnavailablePrometheus(error.to_string())),
             }
         });
+    let (pauses, focuses) = relay_snapshot.as_ref().map_or_else(
+        |_| (BTreeMap::new(), BTreeMap::new()),
+        |snapshot| (snapshot.lane_pauses.clone(), snapshot.lane_focuses.clone()),
+    );
     let sources = Sources {
         relay: relay_snapshot,
         series,
@@ -249,7 +254,7 @@ pub(super) fn collect(
         Ok::<_, GuardError>((observations, inventory))
     })?;
     crate::fleet::activity::enrich(&mut report, &config, observations);
-    faults.extend(scoped_faults(&report, &lane_names));
+    faults.extend(scoped_faults(&report, &lane_names, &pauses));
     report
         .rows
         .retain(|row| lane_names.contains(&row.lane.to_lowercase()));
@@ -268,6 +273,7 @@ pub(super) fn collect(
         &lane_names,
         assignments.as_ref(),
         &focus_states,
+        (&pauses, &focuses),
         &mut faults,
         config.activity.recent_build_secs,
     );
@@ -654,9 +660,19 @@ fn apply_order_ownership_verified(
     }
 }
 
-#[implements("FR-054-AC-2", "FR-054-AC-10")]
-fn scoped_faults(report: &FleetReport, lanes: &BTreeSet<String>) -> BTreeMap<String, String> {
-    let hosts = lanes
+/// Fleet defects that concern the scoped lanes. A paused lane is parked: its own defects, and
+/// host defects of a host whose scoped lanes are all paused, are left out.
+#[implements("FR-054-AC-2", "FR-054-AC-10", "FR-054-AC-16")]
+fn scoped_faults(
+    report: &FleetReport,
+    lanes: &BTreeSet<String>,
+    pauses: &BTreeMap<String, LanePauseRecord>,
+) -> BTreeMap<String, String> {
+    let active = lanes
+        .iter()
+        .filter(|lane| !pauses.contains_key(lane.as_str()))
+        .collect::<BTreeSet<_>>();
+    let hosts = active
         .iter()
         .filter_map(|lane| lane.split(':').next())
         .collect::<BTreeSet<_>>();
@@ -664,7 +680,7 @@ fn scoped_faults(report: &FleetReport, lanes: &BTreeSet<String>) -> BTreeMap<Str
         .defects
         .iter()
         .filter(|defect| match (&defect.lane, &defect.host) {
-            (Some(lane), _) => lanes.contains(&lane.to_lowercase()),
+            (Some(lane), _) => active.contains(&lane.to_lowercase()),
             (None, Some(host)) => hosts.contains(host.to_lowercase().as_str()),
             (None, None) => true,
         })
@@ -695,12 +711,22 @@ fn timing(stage: &str, elapsed: Duration) {
     }
 }
 
-#[implements("FR-054-AC-2", "FR-054-AC-3", "FR-054-AC-6")]
+#[implements(
+    "FR-054-AC-2",
+    "FR-054-AC-3",
+    "FR-054-AC-6",
+    "FR-054-AC-16",
+    "FR-054-AC-17"
+)]
 fn lane_observations(
     report: &FleetReport,
     lane_names: &BTreeSet<String>,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     focus_states: &BTreeMap<String, Focus>,
+    (pauses, focuses): (
+        &BTreeMap<String, LanePauseRecord>,
+        &BTreeMap<String, LaneFocus>,
+    ),
     faults: &mut BTreeMap<String, String>,
     recent_build_secs: u64,
 ) -> Vec<LaneObservation> {
@@ -711,7 +737,10 @@ fn lane_observations(
                 .rows
                 .iter()
                 .find(|row| row.lane.eq_ignore_ascii_case(name));
+            let pause = pauses.get(name.as_str()).cloned();
             let unavailable = match row {
+                // An operator pause parks the lane whatever its evidence says, even unregistered.
+                _ if pause.is_some() => None,
                 None => Some("configured worker lane absent from fleet evidence".into()),
                 Some(row)
                     if matches!(
@@ -742,7 +771,11 @@ fn lane_observations(
                 });
             LaneObservation {
                 lane: name.clone(),
-                class: row.map_or(ClassKind::Unknown, |row| row.class),
+                class: if pause.is_some() {
+                    ClassKind::Paused
+                } else {
+                    row.map_or(ClassKind::Unknown, |row| row.class)
+                },
                 focus: focus_states
                     .get(name)
                     .and_then(|focus| focus.ticket())
@@ -757,6 +790,9 @@ fn lane_observations(
                 order_ownership: super::OrderOwnership::Unknown,
                 pending_order_tickets: BTreeSet::new(),
                 settled_orders: Vec::new(),
+                pause,
+                lane_focus: focuses.get(name.as_str()).map(|focus| focus.target.clone()),
+                focus_check: None,
             }
         })
         .collect()
@@ -1154,6 +1190,8 @@ mod tests {
                 evidence: Vec::new(),
                 compile_seconds: None,
                 focus: None,
+                lane_focus: None,
+                pause: None,
                 thresholds_defaulted: false,
                 schema_version: crate::fleet::SCHEMA_VERSION,
             }],
@@ -1404,6 +1442,9 @@ mod tests {
                 order_ownership: super::super::OrderOwnership::Clear,
                 pending_order_tickets: BTreeSet::new(),
                 settled_orders: Vec::new(),
+                pause: None,
+                lane_focus: None,
+                focus_check: None,
             };
             last = Some(
                 store
@@ -1440,6 +1481,7 @@ mod tests {
             &names,
             Some(&assignments),
             &states,
+            (&BTreeMap::new(), &BTreeMap::new()),
             &mut faults,
             1800,
         );
@@ -1497,6 +1539,7 @@ mod tests {
                 &names,
                 Some(&assignments),
                 &states,
+                (&BTreeMap::new(), &BTreeMap::new()),
                 &mut BTreeMap::new(),
                 1800,
             );
@@ -1554,6 +1597,9 @@ mod rollout_tests {
             order_ownership: super::super::OrderOwnership::Unknown,
             pending_order_tickets: BTreeSet::new(),
             settled_orders: Vec::new(),
+            pause: None,
+            lane_focus: None,
+            focus_check: None,
         }];
         let mut inventory = Inventory {
             ownership_baseline_epoch_ms: None,
@@ -1706,6 +1752,9 @@ mod rollout_tests {
             order_ownership: super::super::OrderOwnership::Unknown,
             pending_order_tickets: BTreeSet::new(),
             settled_orders: Vec::new(),
+            pause: None,
+            lane_focus: None,
+            focus_check: None,
         }];
         let mut read = crate::fleet::ReceiptRead::default();
         read.retained_orders.push(relay_core::receipts::OrderState {
@@ -2031,9 +2080,98 @@ mod rollout_tests {
         );
         report.add_unreadable_source("relay.coverage", "global source read incomplete".into());
         let lanes = BTreeSet::from(["draco:qsl:code".into()]);
-        let faults = scoped_faults(&report, &lanes);
+        let faults = scoped_faults(&report, &lanes, &BTreeMap::new());
         assert!(!faults.keys().any(|key| key.contains("ea")));
         assert!(faults.contains_key("relay.coverage:program"));
+    }
+
+    fn pause_record(lane: &str) -> LanePauseRecord {
+        LanePauseRecord {
+            lane: lane.into(),
+            until_ms: Some(2_000_000),
+            reason: Some("quota resets at 18:00".into()),
+            by: "draco:qsl:plan".into(),
+            at_ms: 900_000,
+        }
+    }
+
+    #[test]
+    #[trace("FR-054-AC-16")]
+    fn a_paused_lane_raises_no_fault_and_its_host_faults_only_count_for_active_lanes() {
+        let mut report = tests::lane_report(ClassKind::Paused, 1_000_000);
+        report.add_unreadable_lane_source("probe:turn", "draco:qsl:code", "no session".into());
+        report.defects.push(crate::fleet::Defect {
+            kind: crate::fleet::DefectKind::StaleSource,
+            source: "prometheus".into(),
+            host: Some("draco".into()),
+            lane: None,
+            reason: "stale".into(),
+            observed_ms: 1_000_000,
+            first_seen_ms: None,
+        });
+        report.add_unreadable_source("relay", "relay lane pauses: timeout".into());
+        let lanes = BTreeSet::from(["draco:qsl:code".to_owned()]);
+        let pauses =
+            BTreeMap::from([("draco:qsl:code".to_owned(), pause_record("draco:qsl:code"))]);
+        let faults = scoped_faults(&report, &lanes, &pauses);
+        assert_eq!(
+            faults.keys().collect::<Vec<_>>(),
+            ["relay:program"],
+            "only the global source fault remains"
+        );
+
+        let lanes = BTreeSet::from(["draco:qsl:code".to_owned(), "draco:qsl:review".to_owned()]);
+        let faults = scoped_faults(&report, &lanes, &pauses);
+        assert!(faults.contains_key("prometheus:draco"));
+        assert!(!faults.contains_key("probe:turn:draco:qsl:code"));
+    }
+
+    #[test]
+    #[trace("FR-054-AC-16", "FR-054-AC-17")]
+    fn a_paused_lane_is_observed_paused_even_without_fleet_evidence() {
+        let report = tests::lane_report(ClassKind::Working, 1_000_000);
+        let names = BTreeSet::from(["draco:qsl:code".to_owned(), "titan:qsl:code".to_owned()]);
+        let pauses =
+            BTreeMap::from([("titan:qsl:code".to_owned(), pause_record("titan:qsl:code"))]);
+        let focus = LaneFocus {
+            lane: "draco:qsl:code".into(),
+            session: "sid".into(),
+            target: relay_work_wire::FocusTarget {
+                kind: relay_work_wire::FocusTargetKind::Ticket,
+                id: "QSL-7".into(),
+                label: None,
+            },
+            summary: None,
+            set_at_ms: 1,
+        };
+        let focuses = BTreeMap::from([("draco:qsl:code".to_owned(), focus)]);
+        let mut faults = BTreeMap::new();
+        let lanes = lane_observations(
+            &report,
+            &names,
+            None,
+            &BTreeMap::new(),
+            (&pauses, &focuses),
+            &mut faults,
+            1800,
+        );
+        assert!(faults.is_empty(), "{faults:?}");
+        let paused = lanes
+            .iter()
+            .find(|lane| lane.lane == "titan:qsl:code")
+            .expect("lane");
+        assert_eq!(paused.class, ClassKind::Paused);
+        assert!(paused.unavailable.is_none());
+        assert_eq!(paused.pause, Some(pause_record("titan:qsl:code")));
+        let working = lanes
+            .iter()
+            .find(|lane| lane.lane == "draco:qsl:code")
+            .expect("lane");
+        assert_eq!(working.class, ClassKind::Working);
+        assert_eq!(
+            working.lane_focus.as_ref().map(|target| target.id.as_str()),
+            Some("QSL-7")
+        );
     }
 
     #[test]
@@ -2148,6 +2286,9 @@ mod settlement_tests {
             order_ownership: super::super::OrderOwnership::Clear,
             pending_order_tickets: BTreeSet::new(),
             settled_orders: Vec::new(),
+            pause: None,
+            lane_focus: None,
+            focus_check: None,
         }
     }
 

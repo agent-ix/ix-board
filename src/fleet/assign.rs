@@ -479,7 +479,7 @@ impl AssignBus for Relay {
 }
 
 #[implements("FR-053-AC-1", "FR-053-AC-10")]
-fn parse_focus_event(
+pub(crate) fn parse_focus_event(
     line: &str,
     position: usize,
 ) -> Result<Option<(String, FocusEvent)>, crate::fleet::contract::Violation> {
