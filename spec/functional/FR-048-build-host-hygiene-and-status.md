@@ -46,11 +46,18 @@ use ix-build lease evidence instead of identifying a shell wrapper by its name.
   containing a nested mount point is reported as ineligible and is never counted or removed across
   that boundary. An unreadable mount table makes the affected result unknown and prevents cleanup.
 - **Build status.** The all-host table reports one-minute load per core, memory and swap use,
-  `ix_build_queue_depth`, active `ix_build_lane_running` leases and an eligibility verdict from
-  explicit per-host policy. A host with missing or stale evidence is ineligible. A heavy gate is
-  eligible on host-b only when fewer than one heavy gate is running and one-minute system load is
-  below 8;
-  policy may set different limits for other hosts.
+  the `ix_build_queue_depth_by_reason` total, `ix_build_running` leases and an eligibility verdict.
+  Metrics for the local host come from the Prometheus federate endpoint derived from the configured
+  Prometheus API base, selecting only the needed series; `build status --metrics-url` and
+  `agents --lease-metrics-url` accept a raw text exposition URL. Memory is read from the Linux
+  node-exporter names or the macOS names (available = free + inactive + purgeable; swap free =
+  swap total - swap used).
+- **Admission policy.** The policy comes from ix-build's own series: raw one-minute load must be
+  below `ix_build_policy_maximum_load` and `ix_build_units_used` below `ix_build_units_capacity`.
+  Capacity is measured in units, not running leases, because leases consume differing units.
+  A host with missing or stale evidence, or an unset (zero) policy value, is Unknown. The
+  `[hygiene.hosts.<host>]` keys `max_load1` and `heavy_gate_slots` were removed and are refused;
+  only the per-host disk floor remains. `build status --policy` stays as an explicit override.
 - **Lease detection.** Agent activity reports a build as active when the current owner has a
   running ix-build lease. The process name or command text `ix-build.sh` does not establish
   a lease.
@@ -65,13 +72,17 @@ use ix-build lease evidence instead of identifying a shell wrapper by its name.
 | FR-048-AC-4 | Check reports target worktrees, prunable worktrees and orphan processes deterministically. | Test |
 | FR-048-AC-5 | Clean is dry-run by default, removes only eligible idle targets under `--apply`, and preserves active targets, source, `.git`, `dev_bak` and `dev_archive`. | Test |
 | FR-048-AC-6 | An injected process table produces the same cleanup decisions independent of the host's live process list. | Test |
-| FR-048-AC-7 | Build status parses Prometheus text exposition and reports per-host load per core, memory, swap, queue depth and running leases in one deterministic table. | Test |
-| FR-048-AC-8 | Eligibility uses the host policy and missing or stale telemetry is ineligible; host-b is eligible for one heavy gate only when no heavy gate is running and system load is below 8. | Test |
+| FR-048-AC-7 | Build status parses Prometheus text exposition (the current ix-build series) and reports per-host load per core, memory, swap, queue depth and running leases in one deterministic table. | Test |
+| FR-048-AC-8 | Eligibility uses the policy override when one is given, else the ix-build policy series; missing or stale telemetry is Unknown; with an override of 8 load and one lease, a host is eligible only when no heavy gate is running and system load is below 8. | Test |
 | FR-048-AC-9 | Agent activity recognizes ix-build ownership from lease evidence and does not infer it from `ix-build.sh` command text. | Test |
 | FR-048-AC-10 | An injected mount table proves hygiene ignores worktrees on an unexpected filesystem and refuses to scan or clean a target containing a nested mount point; unreadable mount evidence prevents cleanup. | Test |
 | FR-048-AC-11 | Target discovery includes worktree targets at depths one through three under the configured root, deterministically, without following symlinks, traversing backups, or crossing filesystem boundaries; directories without a containing worktree are excluded. | Test |
 | FR-048-AC-12 | Unprivileged lsof and ps reconcile cwd evidence for the invoking user's live processes on macOS and Linux. A missing live process cwd, failed inventory, or missing build environment leaves evidence incomplete; exited processes do not. Cleanup is restricted to worktrees owned by that user, preserves live references, and rechecks process evidence and the configured idle age (default one hour) before applying. | Test |
 | FR-048-AC-13 | Both --root and hygiene.worktree_root accept any directory name, including a flat clone layout. Targets directly below Git clones or worktrees are discovered through depth three under that root, including grouped checkouts; source subtrees and targets beyond the depth limit are preserved. | Test |
+| FR-048-AC-14 | The host metrics URL is the Prometheus federate endpoint derived from the configured Prometheus API base, with one `match[]` selector for the ix-build and node-exporter memory series, one for idle CPU and one for root filesystem space, narrowed to the host label when the label is plain. An invalid base is an error. | Test |
+| FR-048-AC-15 | Settings that carry `hygiene.hosts.<host>.max_load1` or `heavy_gate_slots` are refused with a message naming the key and the ix-build series that replaced it; no compatibility reading remains. | Test |
+| FR-048-AC-16 | The parser reads `ix_build_running`, the sum of `ix_build_queue_depth_by_reason`, `ix_build_owner_running` owners, `ix_build_units_used`, `ix_build_units_capacity` and `ix_build_policy_maximum_load`, and both Linux and macOS node-exporter memory names, from a fixture captured from real federate output. | Test |
+| FR-048-AC-17 | Admission is Eligible when load is below `ix_build_policy_maximum_load` and `ix_build_units_used` is below `ix_build_units_capacity`, Ineligible when either limit is reached, and Unknown when a series is missing, unset (zero) or stale. | Test |
 
 ## Traceability
 

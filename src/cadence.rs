@@ -463,7 +463,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
     Ok(())
 }
 
-#[implements("FR-034-AC-30", "FR-049-AC-9", "FR-049-AC-10")]
+#[implements("FR-034-AC-30", "FR-049-AC-9", "FR-049-AC-10", "FR-049-AC-14")]
 #[implements("FR-052-AC-5")]
 fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
     match (kind, command) {
@@ -473,6 +473,7 @@ fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
         (JobKind::Hygiene, [root, sub, rest @ ..]) => {
             (root == "focus" && sub == "hygiene")
                 || (root == "hygiene" && sub == "check" && !rest.iter().any(|arg| arg == "--apply"))
+                || (root == "hygiene" && sub == "clean")
         }
         (JobKind::HostCheck, [root, sub]) => root == "host" && sub == "check",
         (JobKind::LaneEvents, [root, sub, ..]) => root == "lane-events" && sub == "collect",

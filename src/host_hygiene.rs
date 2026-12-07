@@ -119,6 +119,12 @@ pub struct BuildHostMetrics {
     pub queue_depth: u64,
     /// Whether the exposition contained a queue depth sample for this host.
     pub queue_depth_available: bool,
+    /// Effective maximum one-minute load published by ix-build (`ix_build_policy_maximum_load`).
+    pub policy_max_load: Option<f64>,
+    /// ix-build capacity units in use (`ix_build_units_used`).
+    pub units_used: Option<f64>,
+    /// ix-build capacity units available in total (`ix_build_units_capacity`).
+    pub units_capacity: Option<f64>,
     /// Running ix-build lease count.
     pub running_leases: u64,
     /// Whether the exposition contained a running lease sample for this host.
@@ -142,10 +148,6 @@ pub struct BuildPolicy {
 pub struct HostPolicyConfig {
     /// Free-space floor in GiB.
     pub free_floor_gb: Option<u64>,
-    /// Maximum raw one-minute load average for a heavy gate.
-    pub max_load1: Option<f64>,
-    /// Maximum simultaneous heavy gates including the proposed gate.
-    pub heavy_gate_slots: Option<u64>,
 }
 
 /// The `[hygiene]` policy table from ix-board settings.
@@ -183,11 +185,24 @@ impl Default for HygieneConfig {
 
 impl HygieneConfig {
     /// Parses and validates the `[hygiene]` settings table.
-    #[implements("FR-048-AC-1", "FR-048-AC-8")]
+    #[implements("FR-048-AC-1", "FR-048-AC-8", "FR-048-AC-15")]
     pub fn from_settings(settings: Option<&toml::Value>) -> Result<Self, String> {
         let Some(value) = settings.and_then(|settings| settings.get("hygiene")) else {
             return Ok(Self::default());
         };
+        if let Some(hosts) = value.get("hosts").and_then(toml::Value::as_table) {
+            for (host, policy) in hosts {
+                for key in ["max_load1", "heavy_gate_slots"] {
+                    if policy.get(key).is_some() {
+                        return Err(format!(
+                            "hygiene.hosts.{host}.{key} was removed: admission policy comes from the \
+                             ix-build series ix_build_policy_maximum_load, ix_build_units_used and \
+                             ix_build_units_capacity; delete the key"
+                        ));
+                    }
+                }
+            }
+        }
         let overrides: Self = value
             .clone()
             .try_into()
@@ -207,8 +222,6 @@ impl HygieneConfig {
                 .remove(&key)
                 .map_or(policy.clone(), |defaults| HostPolicyConfig {
                     free_floor_gb: policy.free_floor_gb.or(defaults.free_floor_gb),
-                    max_load1: policy.max_load1.or(defaults.max_load1),
-                    heavy_gate_slots: policy.heavy_gate_slots.or(defaults.heavy_gate_slots),
                 });
             config.hosts.insert(host, merged);
         }
@@ -220,12 +233,7 @@ impl HygieneConfig {
             if host.trim().is_empty() {
                 return Err("hygiene host labels must not be empty".to_owned());
             }
-            if policy.free_floor_gb.is_some_and(|value| value == 0)
-                || policy.heavy_gate_slots.is_some_and(|value| value == 0)
-                || policy
-                    .max_load1
-                    .is_some_and(|value| !value.is_finite() || value <= 0.0)
-            {
+            if policy.free_floor_gb.is_some_and(|value| value == 0) {
                 return Err(format!("invalid hygiene policy for host {host:?}"));
             }
             if normalized.insert(host.to_lowercase(), policy).is_some() {
@@ -240,16 +248,6 @@ impl HygieneConfig {
             return Err("hygiene mtime scan limits must be positive".to_owned());
         }
         Ok(config)
-    }
-
-    /// Resolves a complete heavy-gate policy for one configured host.
-    #[implements("FR-048-AC-8")]
-    pub fn build_policy(&self, host: &str) -> Option<BuildPolicy> {
-        let policy = self.hosts.get(&host.to_lowercase())?;
-        Some(BuildPolicy {
-            max_load1: policy.max_load1?,
-            heavy_gate_slots: policy.heavy_gate_slots?,
-        })
     }
 }
 
@@ -994,12 +992,52 @@ pub fn recheck_clean_decision(
     )
 }
 
+/// Series name prefixes selected from Prometheus for the host check (FR-048-AC-14).
+const FEDERATE_SERIES: &str = "ix_build_(running|units_used|units_capacity|policy_maximum_load|queue_depth_by_reason|owner_running)|node_load1|node_memory_(MemTotal|MemAvailable|SwapTotal|SwapFree|total|free|inactive|purgeable|swap_total|swap_used)_bytes";
+
+/// Builds the Prometheus federate URL that selects the host and build series.
+///
+/// `prometheus_url` is the Prometheus HTTP API base. A `host` made only of letters,
+/// digits, `-`, `_` and `.` narrows the selection to that host label, ignoring case.
+#[implements("FR-048-AC-14")]
+pub fn federate_metrics_url(prometheus_url: &str, host: Option<&str>) -> Result<String, String> {
+    let base = prometheus_url.trim_end_matches('/');
+    let host_filter = host
+        .filter(|host| {
+            !host.is_empty()
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        })
+        .map(|host| format!(",host=~\"(?i:{host})\""))
+        .unwrap_or_default();
+    let series = format!("{{__name__=~\"{FEDERATE_SERIES}\"{host_filter}}}");
+    let cpus = format!("node_cpu_seconds_total{{mode=\"idle\"{host_filter}}}");
+    let disk = format!("node_filesystem_avail_bytes{{mountpoint=\"/\"{host_filter}}}");
+    let url = reqwest::Url::parse_with_params(
+        &format!("{base}/federate"),
+        [("match[]", series), ("match[]", cpus), ("match[]", disk)],
+    )
+    .map_err(|error| format!("invalid prometheus_url: {error}"))?;
+    Ok(url.into())
+}
+
 /// Parses the Prometheus text exposition emitted by ix-build and node-exporter.
-#[implements("FR-048-AC-7", "FR-050-AC-3")]
+///
+/// Linux and macOS node-exporter memory series are both read; macOS available memory is
+/// free + inactive + purgeable bytes and swap free is swap total - swap used.
+#[implements("FR-048-AC-7", "FR-048-AC-16", "FR-050-AC-3")]
 pub fn parse_build_metrics(text: &str) -> BTreeMap<String, BuildHostMetrics> {
+    #[derive(Default)]
+    struct MacMemory {
+        free: Option<u64>,
+        inactive: Option<u64>,
+        purgeable: Option<u64>,
+        swap_used: Option<u64>,
+    }
     let mut result = BTreeMap::<String, BuildHostMetrics>::new();
     let mut cpus = BTreeMap::<String, std::collections::BTreeSet<String>>::new();
-    let mut busy_leases = BTreeMap::<String, u64>::new();
+    let mut mac = BTreeMap::<String, MacMemory>::new();
     for line in text.lines().filter(|line| !line.starts_with('#')) {
         let mut fields = line.split_whitespace();
         let Some(sample) = fields.next() else {
@@ -1038,9 +1076,17 @@ pub fn parse_build_metrics(text: &str) -> BTreeMap<String, BuildHostMetrics> {
                 | "node_memory_MemAvailable_bytes"
                 | "node_memory_SwapTotal_bytes"
                 | "node_memory_SwapFree_bytes"
-                | "ix_build_queue_depth"
-                | "ix_build_slots_busy"
-                | "ix_build_lane_running"
+                | "node_memory_total_bytes"
+                | "node_memory_free_bytes"
+                | "node_memory_inactive_bytes"
+                | "node_memory_purgeable_bytes"
+                | "node_memory_swap_total_bytes"
+                | "node_memory_swap_used_bytes"
+                | "ix_build_queue_depth_by_reason"
+                | "ix_build_running"
+                | "ix_build_units_used"
+                | "ix_build_units_capacity"
+                | "ix_build_policy_maximum_load"
         ) && let Some(timestamp) = raw_timestamp
             .and_then(|value| value.parse::<f64>().ok())
             .and_then(value_u64)
@@ -1058,34 +1104,49 @@ pub fn parse_build_metrics(text: &str) -> BTreeMap<String, BuildHostMetrics> {
         }
         match name {
             "node_load1" => row.load1 = Some(value),
-            "node_memory_MemTotal_bytes" => row.memory_total_bytes = value_u64(value),
+            "node_memory_MemTotal_bytes" | "node_memory_total_bytes" => {
+                row.memory_total_bytes = value_u64(value)
+            }
             "node_memory_MemAvailable_bytes" => row.memory_available_bytes = value_u64(value),
-            "node_memory_SwapTotal_bytes" => row.swap_total_bytes = value_u64(value),
+            "node_memory_SwapTotal_bytes" | "node_memory_swap_total_bytes" => {
+                row.swap_total_bytes = value_u64(value)
+            }
             "node_memory_SwapFree_bytes" => row.swap_free_bytes = value_u64(value),
+            "node_memory_free_bytes" => mac.entry(host).or_default().free = value_u64(value),
+            "node_memory_inactive_bytes" => {
+                mac.entry(host).or_default().inactive = value_u64(value)
+            }
+            "node_memory_purgeable_bytes" => {
+                mac.entry(host).or_default().purgeable = value_u64(value)
+            }
+            "node_memory_swap_used_bytes" => {
+                mac.entry(host).or_default().swap_used = value_u64(value)
+            }
             "node_filesystem_avail_bytes"
                 if label(labels, "mountpoint") == Some("/")
                     && !matches!(label(labels, "fstype"), Some("tmpfs" | "overlay")) =>
             {
                 row.disk_available_bytes = value_u64(value)
             }
-            "ix_build_queue_depth" => {
+            "ix_build_queue_depth_by_reason" => {
                 row.queue_depth_available = true;
                 row.queue_depth = row
                     .queue_depth
                     .saturating_add(value_u64(value).unwrap_or(0))
             }
-            "ix_build_slots_busy" => {
+            "ix_build_running" => {
                 row.running_leases_available = true;
-                busy_leases.insert(host, value_u64(value).unwrap_or(0));
+                row.running_leases = value_u64(value).unwrap_or(0);
             }
-            "ix_build_lane_running" => {
-                row.running_leases_available = true;
+            "ix_build_units_used" => row.units_used = Some(value),
+            "ix_build_units_capacity" => row.units_capacity = Some(value),
+            "ix_build_policy_maximum_load" => row.policy_max_load = Some(value),
+            "ix_build_owner_running" => {
                 let count = value_u64(value).unwrap_or(0);
-                row.running_leases = row.running_leases.saturating_add(count);
                 if count > 0
-                    && let Some(lane) = label(labels, "lane")
+                    && let Some(lane) = label(labels, "owner").and_then(owner_lane)
                 {
-                    let entry = row.leases_by_lane.entry(lane.to_owned()).or_default();
+                    let entry = row.leases_by_lane.entry(lane).or_default();
                     *entry = entry.saturating_add(count);
                 }
             }
@@ -1097,12 +1158,33 @@ pub fn parse_build_metrics(text: &str) -> BTreeMap<String, BuildHostMetrics> {
             row.cores = u32::try_from(values.len()).ok().map(f64::from);
         }
     }
-    for (host, count) in busy_leases {
-        if let Some(row) = result.get_mut(&host) {
-            row.running_leases = count;
+    for (host, memory) in mac {
+        let Some(row) = result.get_mut(&host) else {
+            continue;
+        };
+        if row.memory_available_bytes.is_none()
+            && let (Some(free), Some(inactive), Some(purgeable)) =
+                (memory.free, memory.inactive, memory.purgeable)
+        {
+            row.memory_available_bytes = free
+                .checked_add(inactive)
+                .and_then(|sum| sum.checked_add(purgeable));
+        }
+        if row.swap_free_bytes.is_none()
+            && let (Some(total), Some(used)) = (row.swap_total_bytes, memory.swap_used)
+        {
+            row.swap_free_bytes = Some(total.saturating_sub(used));
         }
     }
     result
+}
+
+/// Reduces an ix-build owner `user@host:lane` to the lowercase `host:lane` join key.
+#[implements("FR-018-AC-30")]
+pub fn owner_lane(owner: &str) -> Option<String> {
+    let (_, address) = owner.split_once('@')?;
+    let (host, lane) = address.split_once(':')?;
+    (!host.is_empty() && !lane.is_empty()).then(|| format!("{host}:{lane}").to_lowercase())
 }
 
 /// Normalizes host labels for case-insensitive policy and metrics joins.
@@ -1151,9 +1233,9 @@ fn label<'a>(labels: &'a str, wanted: &str) -> Option<&'a str> {
     })
 }
 
-/// Evaluates host telemetry against a configured heavy-gate policy.
+/// Evaluates host telemetry against the CLI policy override, or ix-build's published policy when `None`.
 #[implements("FR-048-AC-8", "FR-050-AC-3")]
-pub fn eligibility(metrics: &BuildHostMetrics, policy: BuildPolicy) -> Eligibility {
+pub fn eligibility(metrics: &BuildHostMetrics, policy: Option<BuildPolicy>) -> Eligibility {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs());
@@ -1161,10 +1243,10 @@ pub fn eligibility(metrics: &BuildHostMetrics, policy: BuildPolicy) -> Eligibili
 }
 
 /// Evaluates host telemetry with a deterministic current timestamp.
-#[implements("FR-048-AC-8", "FR-050-AC-3")]
+#[implements("FR-048-AC-8", "FR-048-AC-17", "FR-050-AC-3")]
 pub fn eligibility_at(
     metrics: &BuildHostMetrics,
-    policy: BuildPolicy,
+    policy: Option<BuildPolicy>,
     now_epoch_secs: u64,
 ) -> Eligibility {
     let (Some(load1), Some(cores)) = (metrics.load1, metrics.cores) else {
@@ -1185,7 +1267,27 @@ pub fn eligibility_at(
     {
         return Eligibility::Unknown;
     }
-    if load1 >= policy.max_load1 || metrics.running_leases >= policy.heavy_gate_slots {
+    let (max_load, full) = match policy {
+        Some(policy) => (
+            policy.max_load1,
+            metrics.running_leases >= policy.heavy_gate_slots,
+        ),
+        None => {
+            let (Some(max_load), Some(used), Some(capacity)) = (
+                metrics
+                    .policy_max_load
+                    .filter(|value| value.is_finite() && *value > 0.0),
+                metrics.units_used.filter(|value| value.is_finite()),
+                metrics
+                    .units_capacity
+                    .filter(|value| value.is_finite() && *value > 0.0),
+            ) else {
+                return Eligibility::Unknown;
+            };
+            (max_load, used >= capacity)
+        }
+    };
+    if load1 >= max_load || full {
         Eligibility::Ineligible
     } else {
         Eligibility::Eligible
@@ -1575,13 +1677,9 @@ mod tests {
 
             [hygiene.hosts.host-c]
             free_floor_gb = 150
-            max_load1 = 32.0
-            heavy_gate_slots = 2
 
             [hygiene.hosts.host-b]
             free_floor_gb = 100
-            max_load1 = 8.0
-            heavy_gate_slots = 1
             "#,
         )
         .expect("valid settings");
@@ -1595,13 +1693,6 @@ mod tests {
         assert_eq!(config.mtime_scan_duration_ms, Some(150));
         assert_eq!(config.hosts["host-c"].free_floor_gb, Some(150));
         assert_eq!(config.hosts["host-b"].free_floor_gb, Some(100));
-        assert_eq!(
-            config.build_policy("HOST-B"),
-            Some(BuildPolicy {
-                max_load1: 8.0,
-                heavy_gate_slots: 1,
-            })
-        );
         assert_eq!(normalize_host_label("Host-b"), "host-b");
         assert_eq!(
             parse_build_policy("Host-b:8:1").expect("case-insensitive CLI policy"),
@@ -2019,40 +2110,125 @@ mod tests {
         assert!(!target.exists());
     }
 
+    const FEDERATE_FIXTURE: &str = include_str!("../tests/fixtures/host-metrics/federate.txt");
+
     #[test]
-    #[trace("FR-048-AC-7")]
-    fn ix_build_metrics_aggregate_priorities_and_owner_leases() {
-        let rows = parse_build_metrics(concat!(
-            "node_load1{host=\"host-b\"} 6.5\n",
-            "node_cpu_seconds_total{host=\"host-b\",cpu=\"0\",mode=\"idle\"} 1\n",
-            "node_cpu_seconds_total{host=\"host-b\",cpu=\"1\",mode=\"idle\"} 1\n",
-            "node_memory_MemTotal_bytes{host=\"host-b\"} 1000\n",
-            "node_memory_MemAvailable_bytes{host=\"host-b\"} 400\n",
-            "node_memory_SwapTotal_bytes{host=\"host-b\"} 200\n",
-            "node_memory_SwapFree_bytes{host=\"host-b\"} 10\n",
-            "node_filesystem_avail_bytes{host=\"host-b\",mountpoint=\"/\",fstype=\"ext4\"} 700\n",
-            "ix_build_queue_depth{host=\"host-b\",priority=\"must-fix\"} 2\n",
-            "ix_build_queue_depth{host=\"host-b\",priority=\"periodic\"} 3\n",
-            "ix_build_slots_busy{host=\"host-b\"} 1\n",
-            "ix_build_lane_running{host=\"host-b\",lane=\"host-b:team:coder\"} 1\n",
-            "ix_build_lane_running{host=\"host-b\",lane=\"host-b:team:idle\"} 0\n",
-            "node_load1{host=\"HOST-B\"} 7.6 1700000000\n",
-        ));
-        let row = &rows["host-b"];
-        assert_eq!(rows.len(), 1);
-        assert_eq!(row.load1, Some(7.6));
-        assert_eq!(row.cores, Some(2.0));
-        assert_eq!(row.memory_available_bytes, Some(400));
-        assert_eq!(row.swap_free_bytes, Some(10));
-        assert_eq!(row.disk_available_bytes, Some(700));
-        assert_eq!(row.queue_depth, 5);
-        assert!(row.queue_depth_available);
-        assert_eq!(row.running_leases, 1);
-        assert!(row.running_leases_available);
-        assert_eq!(row.leases_by_lane["host-b:team:coder"], 1);
-        assert!(!row.leases_by_lane.contains_key("host-b:team:idle"));
-        assert_eq!(row.load1, Some(7.6));
-        assert_eq!(row.host, "host-b");
+    #[trace("FR-048-AC-7", "FR-048-AC-16")]
+    fn federate_fixture_parses_linux_and_macos_hosts_with_current_ix_build_series() {
+        let rows = parse_build_metrics(FEDERATE_FIXTURE);
+        assert_eq!(rows.len(), 2);
+        let linux = &rows["host-b"];
+        assert_eq!(linux.load1, Some(6.53));
+        assert_eq!(linux.cores, Some(4.0));
+        assert_eq!(linux.memory_total_bytes, Some(67_383_029_760));
+        assert_eq!(linux.memory_available_bytes, Some(52_882_202_624));
+        assert_eq!(linux.swap_total_bytes, Some(8_589_930_496));
+        assert_eq!(linux.swap_free_bytes, Some(5_910_433_792));
+        assert_eq!(linux.disk_available_bytes, Some(635_876_786_176));
+        assert_eq!(linux.running_leases, 2);
+        assert!(linux.running_leases_available && linux.queue_depth_available);
+        assert_eq!(linux.queue_depth, 0);
+        assert_eq!(linux.policy_max_load, Some(16.0));
+        assert_eq!(linux.units_used, Some(2.0));
+        assert_eq!(linux.units_capacity, Some(8.0));
+        assert_eq!(linux.leases_by_lane["host-b:lane-two"], 1);
+        assert_eq!(linux.leases_by_lane["host-b:lane-three"], 1);
+        assert_eq!(linux.observed_at_epoch_secs, Some(1_796_621_069));
+
+        let mac = &rows["host-a"];
+        assert_eq!(mac.memory_total_bytes, Some(68_719_476_736));
+        assert_eq!(
+            mac.memory_available_bytes,
+            Some(2_354_642_944 + 24_502_419_456 + 231_587_840)
+        );
+        assert_eq!(mac.swap_total_bytes, Some(4_294_967_296));
+        assert_eq!(mac.swap_free_bytes, Some(4_294_967_296 - 3_173_384_192));
+        assert_eq!(mac.queue_depth, 2);
+        assert_eq!(mac.leases_by_lane["host-a:lane-one"], 1);
+    }
+
+    #[test]
+    #[trace("FR-048-AC-17", "FR-050-AC-3")]
+    fn admission_uses_ix_build_policy_series_and_units() {
+        let rows = parse_build_metrics(FEDERATE_FIXTURE);
+        let now = 1_796_621_100;
+        assert_eq!(
+            eligibility_at(&rows["host-a"], None, now),
+            Eligibility::Eligible
+        );
+        assert_eq!(
+            eligibility_at(&rows["host-b"], None, now),
+            Eligibility::Eligible
+        );
+        let mut full = rows["host-b"].clone();
+        full.units_used = full.units_capacity;
+        assert_eq!(eligibility_at(&full, None, now), Eligibility::Ineligible);
+        let mut loaded = rows["host-b"].clone();
+        loaded.load1 = Some(16.0);
+        assert_eq!(eligibility_at(&loaded, None, now), Eligibility::Ineligible);
+        let mut unset = rows["host-b"].clone();
+        unset.policy_max_load = Some(0.0);
+        assert_eq!(eligibility_at(&unset, None, now), Eligibility::Unknown);
+        let mut missing = rows["host-b"].clone();
+        missing.units_capacity = None;
+        assert_eq!(eligibility_at(&missing, None, now), Eligibility::Unknown);
+        assert_eq!(
+            eligibility_at(&rows["host-b"], None, now + 1000),
+            Eligibility::Unknown
+        );
+    }
+
+    #[test]
+    #[trace("FR-048-AC-14")]
+    fn federate_url_selects_series_for_the_host_from_the_prometheus_base() {
+        let url = federate_metrics_url("http://prometheus.example/", Some("Host-A")).unwrap();
+        let parsed = reqwest::Url::parse(&url).unwrap();
+        assert_eq!(parsed.path(), "/federate");
+        let matches = parsed
+            .query_pairs()
+            .filter(|(key, _)| key == "match[]")
+            .map(|(_, value)| value.into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 3);
+        assert!(matches[0].contains("units_capacity"));
+        assert!(matches[0].contains("host=~\"(?i:Host-A)\""));
+        assert!(matches[1].starts_with("node_cpu_seconds_total{mode=\"idle\""));
+        assert!(matches[2].starts_with("node_filesystem_avail_bytes{mountpoint=\"/\""));
+        let unfiltered = federate_metrics_url("http://prometheus.example/p", Some("a\"b")).unwrap();
+        assert!(
+            !reqwest::Url::parse(&unfiltered)
+                .unwrap()
+                .query()
+                .unwrap()
+                .contains("host%3D")
+        );
+        assert!(federate_metrics_url("not a url", None).is_err());
+    }
+
+    #[test]
+    #[trace("FR-048-AC-15")]
+    fn removed_host_policy_keys_are_refused_with_a_clear_message() {
+        for key in ["max_load1 = 8.0", "heavy_gate_slots = 1"] {
+            let settings = toml::from_str::<toml::Value>(&format!(
+                "[hygiene.hosts.host-b]\nfree_floor_gb = 100\n{key}\n"
+            ))
+            .unwrap();
+            let error = HygieneConfig::from_settings(Some(&settings)).unwrap_err();
+            let name = key.split(' ').next().unwrap();
+            assert!(error.contains(&format!("hygiene.hosts.host-b.{name} was removed")));
+            assert!(error.contains("ix_build_policy_maximum_load"));
+        }
+    }
+
+    #[test]
+    #[trace("FR-018-AC-30")]
+    fn owner_lane_drops_the_user_and_lowercases_the_host() {
+        assert_eq!(
+            owner_lane("user@Host-A:lane-one").as_deref(),
+            Some("host-a:lane-one")
+        );
+        assert_eq!(owner_lane("no-user:lane"), None);
+        assert_eq!(owner_lane("user@host-a"), None);
     }
 
     #[test]
@@ -2073,22 +2249,25 @@ mod tests {
             running_leases_available: true,
             ..Default::default()
         };
-        assert_eq!(eligibility(&metrics, policy), Eligibility::Eligible);
+        assert_eq!(eligibility(&metrics, Some(policy)), Eligibility::Eligible);
         metrics.load1 = Some(8.0);
-        assert_eq!(eligibility(&metrics, policy), Eligibility::Ineligible);
+        assert_eq!(eligibility(&metrics, Some(policy)), Eligibility::Ineligible);
         metrics.memory_available_bytes = None;
-        assert_eq!(eligibility(&metrics, policy), Eligibility::Unknown);
+        assert_eq!(eligibility(&metrics, Some(policy)), Eligibility::Unknown);
         metrics.memory_available_bytes = Some(500);
         metrics.load1 = Some(7.9);
         metrics.running_leases = 1;
-        assert_eq!(eligibility(&metrics, policy), Eligibility::Ineligible);
+        assert_eq!(eligibility(&metrics, Some(policy)), Eligibility::Ineligible);
         metrics.running_leases = 0;
         metrics.observed_at_epoch_secs = Some(1000);
         assert_eq!(
-            eligibility_at(&metrics, policy, 1120),
+            eligibility_at(&metrics, Some(policy), 1120),
             Eligibility::Eligible
         );
-        assert_eq!(eligibility_at(&metrics, policy, 1121), Eligibility::Unknown);
+        assert_eq!(
+            eligibility_at(&metrics, Some(policy), 1121),
+            Eligibility::Unknown
+        );
     }
 
     #[test]
@@ -2101,18 +2280,18 @@ mod tests {
             "node_memory_MemAvailable_bytes{host=\"host-b\"} 800 1700000000000\n",
             "node_memory_SwapTotal_bytes{host=\"host-b\"} 0 1700000000000\n",
             "node_memory_SwapFree_bytes{host=\"host-b\"} 0 1699999000000\n",
-            "ix_build_queue_depth{host=\"host-b\",class=\"must-fix\"} 0 1700000000000\n",
-            "ix_build_slots_busy{host=\"host-b\"} 0 1700000000000\n",
+            "ix_build_queue_depth_by_reason{host=\"host-b\",class=\"must-fix\",reason=\"ready\"} 0 1700000000000\n",
+            "ix_build_running{host=\"host-b\"} 0 1700000000000\n",
         ));
         let metrics = &rows["host-b"];
         assert_eq!(metrics.observed_at_epoch_secs, Some(1_699_999_000));
         assert_eq!(
             eligibility_at(
                 metrics,
-                BuildPolicy {
+                Some(BuildPolicy {
                     max_load1: 8.0,
                     heavy_gate_slots: 1,
-                },
+                }),
                 1_700_000_000,
             ),
             Eligibility::Unknown
@@ -2129,11 +2308,11 @@ mod tests {
             "node_memory_MemAvailable_bytes{host=\"host-b\"} 800\n",
             "node_memory_SwapTotal_bytes{host=\"host-b\"} 0\n",
             "node_memory_SwapFree_bytes{host=\"host-b\"} 0\n",
-            "ix_build_queue_depth{host=\"host-b\",class=\"must-fix\"} 0\n",
-            "ix_build_queue_depth{host=\"host-b\",class=\"point\"} 0\n",
-            "ix_build_queue_depth{host=\"host-b\",class=\"block\"} 0\n",
-            "ix_build_queue_depth{host=\"host-b\",class=\"periodic\"} 0\n",
-            "ix_build_slots_busy{host=\"host-b\"} 0\n",
+            "ix_build_queue_depth_by_reason{host=\"host-b\",class=\"must-fix\",reason=\"ready\"} 0\n",
+            "ix_build_queue_depth_by_reason{host=\"host-b\",class=\"point\",reason=\"ready\"} 0\n",
+            "ix_build_queue_depth_by_reason{host=\"host-b\",class=\"block\",reason=\"ready\"} 0\n",
+            "ix_build_queue_depth_by_reason{host=\"host-b\",class=\"periodic\",reason=\"ready\"} 0\n",
+            "ix_build_running{host=\"host-b\"} 0\n",
         ));
         let metrics = &rows["host-b"];
         assert!(metrics.queue_depth_available);
@@ -2143,10 +2322,10 @@ mod tests {
         assert_eq!(
             eligibility(
                 metrics,
-                BuildPolicy {
+                Some(BuildPolicy {
                     max_load1: 8.0,
                     heavy_gate_slots: 1,
-                },
+                }),
             ),
             Eligibility::Eligible
         );

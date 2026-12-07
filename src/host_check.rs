@@ -146,7 +146,7 @@ fn canonical_or_original(path: &Path) -> PathBuf {
 }
 
 /// Evaluates whether every required host check is healthy.
-#[implements("FR-050-AC-1", "FR-050-AC-3", "FR-050-AC-4")]
+#[implements("FR-050-AC-1", "FR-050-AC-3", "FR-050-AC-4", "FR-050-AC-6")]
 pub fn host_exit_code(
     auth: &[AuthCheck],
     metrics: Option<&BuildHostMetrics>,
@@ -157,7 +157,7 @@ pub fn host_exit_code(
     if auth.len() != 2
         || auth.iter().any(|check| check.state != AuthState::Ready)
         || metrics.is_none()
-        || admission != Eligibility::Eligible
+        || admission == Eligibility::Unknown
         || !dev_processes.is_empty()
         || !process_table_complete
     {
@@ -239,7 +239,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-050-AC-1", "FR-050-AC-3", "FR-050-AC-4")]
+    #[trace("FR-050-AC-1", "FR-050-AC-3", "FR-050-AC-4", "FR-050-AC-6")]
     fn host_exit_requires_two_healthy_auth_checks_metrics_and_no_dev_processes() {
         let auth = [
             super::AuthCheck {
@@ -263,6 +263,18 @@ mod tests {
         );
         assert_eq!(
             host_exit_code(&auth, None, Eligibility::Unknown, &[], false),
+            1
+        );
+        assert_eq!(
+            host_exit_code(&auth, Some(&metrics), Eligibility::Ineligible, &[], true),
+            0
+        );
+        assert_eq!(
+            host_exit_code(&auth, Some(&metrics), Eligibility::Unknown, &[], true),
+            1
+        );
+        assert_eq!(
+            host_exit_code(&auth, Some(&metrics), Eligibility::Eligible, &[], false),
             1
         );
         assert_eq!(

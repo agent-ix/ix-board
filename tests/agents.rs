@@ -664,7 +664,7 @@ fn failed_tab_list_preserves_host_agent_rows_with_error_note() {
         IDLE,
         HOST_TIMEOUT,
         &mut |_| Ok(None),
-        &BTreeSet::from(["local:team:coder".to_owned()]),
+        &BTreeSet::from(["local:coder".to_owned()]),
     );
     assert_eq!(report.agents.len(), 1);
     assert!(
@@ -706,7 +706,7 @@ fn report(machines: Vec<Machine>) -> AgentsReport {
 #[test]
 fn live_ix_build_lease_matches_canonical_herdr_workspace_and_tab_labels() {
     let host: Vec<Arc<dyn Host>> = vec![Arc::new(machine())];
-    let leases = BTreeSet::from(["local:team:coder".to_owned()]);
+    let leases = BTreeSet::from(["local:coder".to_owned()]);
     let report = build_report_with_leases(
         &host,
         &["team".into()],
@@ -722,7 +722,7 @@ fn live_ix_build_lease_matches_canonical_herdr_workspace_and_tab_labels() {
             .contains(&"ix-build lease".to_owned())
     );
 
-    let pane_id_owner = BTreeSet::from(["local:team:w:p".to_owned()]);
+    let pane_id_owner = BTreeSet::from(["local:w:p".to_owned()]);
     let report = build_report_with_leases(
         &host,
         &["team".into()],
@@ -756,7 +756,7 @@ fn legacy_lease_marker_is_active_and_is_not_duplicated_by_the_new_marker() {
         IDLE,
         HOST_TIMEOUT,
         &mut |_| Ok(None),
-        &BTreeSet::from(["local:team:coder".into()]),
+        &BTreeSet::from(["local:coder".into()]),
     );
     assert_eq!(report.agents[0].processes, ["locked-build lease"]);
 }
