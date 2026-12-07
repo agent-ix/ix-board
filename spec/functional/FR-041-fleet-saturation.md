@@ -57,10 +57,10 @@ The command family `ix-board fleet capacity` SHALL also record capacity discover
   less than 90% window coverage, ix-board SHALL serialize it as `null` with its
   reason, never as zero. Interim sustainable slots use the explicit
   `fleet.capacity_limits.<host>.build_slots` value. Relay
-  SWM-242 supplies `ix_build_slots_busy`, `ix_build_slots_configured`,
+  SWM-242 supplies `ix_build_units_used`, `ix_build_units_capacity`,
   `ix_build_queue_wait_seconds`, `ix_build_admission_blocked_seconds_total`
   and `ix_build_builds_total{outcome}`. Queue-wait p90 is computed from the
-  histogram buckets. `ix_build_slots_configured` is the configured slot count;
+  histogram buckets. `ix_build_units_capacity` is the capacity in units;
   interim `sustainable_slots` comes from `fleet.capacity_limits.<host>.build_slots`.
   Queue-wait p90 aggregates all priority classes into one histogram before
   quantile calculation. Memory uses node-exporter `node_memory_MemAvailable_bytes`
@@ -291,6 +291,6 @@ watcher behavior.
 ## Dependencies
 
 - Final supply and duty: ix-build scheduler (W6). Interim supply: explicit per-host `fleet.capacity_limits.<host>.build_slots`; interim duty: the ix-relay watcher per-lane compiler seconds divided by observed non-idle lane-state seconds (ix-relay PR #52, target contract). An optional lane-demand bound comes only from explicit `fleet.capacity_limits.<host>.lane_capacity`. Lane build evidence also uses [FR-034](./FR-034-fleet-lane-status.md).
-- Capacity discovery reads `ix_build_queue_wait_seconds`, `ix_build_slots_busy`, `ix_build_slots_configured`, `ix_build_admission_blocked_seconds_total` and `ix_build_builds_total{outcome}` from dev-team FR-010/FR-015; interim sustainable slots from explicit per-host configuration; memory and thermal readings and explicit per-host limits as described above; Linear/GitHub for host output; [FR-037](./FR-037-fleet-focus-and-drift.md) focus for per-lane attribution; and the [FR-039](./FR-039-fleet-ledger.md) ledger. `fleet tick` ([FR-038](./FR-038-fleet-tick.md)) writes `drain_done`, `overload_event`, `lane_added`, `lane_removed` and `host_output_sample`. These producers are enablement owned by their respective projects; this requirement adds none.
+- Capacity discovery reads `ix_build_queue_wait_seconds`, `ix_build_units_used`, `ix_build_units_capacity`, `ix_build_admission_blocked_seconds_total` and `ix_build_builds_total{outcome}` from dev-team FR-010/FR-015; interim sustainable slots from explicit per-host configuration; memory and thermal readings and explicit per-host limits as described above; Linear/GitHub for host output; [FR-037](./FR-037-fleet-focus-and-drift.md) focus for per-lane attribution; and the [FR-039](./FR-039-fleet-ledger.md) ledger. `fleet tick` ([FR-038](./FR-038-fleet-tick.md)) writes `drain_done`, `overload_event`, `lane_added`, `lane_removed` and `host_output_sample`. These producers are enablement owned by their respective projects; this requirement adds none.
 - `ix_build_builds_total{outcome}` uses the closed outcome set `ok`, `failed`, `cancelled`, `timed_out`, `aborted_memory`, `aborted_thermal`, `aborted_rss_cap` and `aborted_pause_exceeded` from dev-team FR-015. FR-010 termination reason values already include the `aborted_` prefix; producers and consumers use each value once, without adding a second prefix.
-- The dev-team orchestrator role spec still names `ix_build_slots_sustainable`, `ix_build_pause_seconds_total` and `ix_build_probe_value`; SWM-317 replaces them with `ix_build_slots_configured` and the admission-blocked share.
+- The dev-team orchestrator role spec still names `ix_build_slots_sustainable`, `ix_build_pause_seconds_total` and `ix_build_probe_value`; SWM-317 replaces them with `ix_build_units_capacity` and the admission-blocked share.

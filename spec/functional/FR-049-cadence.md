@@ -50,7 +50,7 @@ with an error naming the registry. Cadence does not start a host scheduler. A se
 
 First `cadence due --program QSL` on each host generates three local
 jobs without extra flags: `retro-qsl` (1800 seconds), `cadence-checker` (host
-check, 300 seconds), and `hygiene-check` (300 seconds). The checker host check
+check, 300 seconds), and `hygiene-check` (300 seconds, running `hygiene clean --apply`). The checker host check
 also records the scheduler heartbeat. Hygiene uses the local identity when
 `--host` is omitted. Cadence accepts `hygiene check` (never with `--apply`) and
 `hygiene clean`, with or without `--apply`, which removes only targets proven idle by complete
@@ -87,7 +87,7 @@ manifest is shared configuration and is not stored in the fleet ledger.
 | FR-049-AC-7 | A valid snapshot job runs its configured delta only after snapshot success; snapshot failure skips the delta, and a delta failure is recorded as a failed cadence run. Non-notifying delta and explicit interactive --notify argv are accepted. Cadence tests cover both failure transitions. Delta tests use hand-written retro records and an injected sender; no test sends a real notification. | Test |
 | FR-049-AC-8 | First `cadence due` without an explicit or environment manifest creates a default 30-minute retro snapshot job for the requested program, `retro snapshot --program <P>`, followed by `retro delta --program <P>` without notifications; reruns are byte-for-byte no-ops and existing manifests are never replaced. | Test |
 | FR-049-AC-9 | A host-check job accepts only `host check`, runs that argv as a child without shell expansion, and records its success or failure in the cadence ledger. | Test |
-| FR-049-AC-10 | Default generation adds a 300-second local host-check heartbeat and a 300-second local hygiene check. Check runs without host flags using local identity; cadence rejects `hygiene check --apply`. Existing manifests remain unchanged. | Test |
+| FR-049-AC-10 | Default generation adds a 300-second local host-check heartbeat and a 300-second local `hygiene clean --apply` job (id `hygiene-check`). The job runs without host flags using local identity; cadence rejects `hygiene check --apply`. Existing manifests remain unchanged. | Test |
 | FR-049-AC-12 | The launchd installer renders four templates using HOME and the detected host label, supports host/binary/output directory overrides and program selection, escapes XML values, and stages units without loading them. Equal existing files are unchanged; differing files are refused unless --force is set. Installation reports each outcome. | Test |
 | FR-049-AC-11 | An alert dry run validates and names one full relay recipient without starting notification transport; broadcast addresses are rejected. | Test |
 | FR-049-AC-13 | A cadence job names only its registered `program`; loading the manifest sets each job's ledger team key to the lower-case registered program name, whatever the program's `linear_team`, and the ledger keys runs by program, that key and job id, so runs recorded under the lower-case name stay current. A job with `team` or an unregistered program is refused before any job runs. `cadence due` takes `--program` only, and generated retro jobs use `--program`. | Test |

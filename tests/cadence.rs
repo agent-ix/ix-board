@@ -218,7 +218,7 @@ fn default_retro_manifest_generation_is_idempotent_and_never_clobbers() {
     assert_eq!(generated.jobs[1].command, ["host", "check"]);
     assert_eq!(generated.jobs[2].id, "hygiene-check");
     assert_eq!(generated.jobs[2].interval_secs, 300);
-    assert_eq!(generated.jobs[2].command, ["hygiene", "check"]);
+    assert_eq!(generated.jobs[2].command, ["hygiene", "clean", "--apply"]);
     assert!(generated.jobs[1].after_success.is_none());
     assert!(generated.jobs[2].after_success.is_none());
     let bytes = std::fs::read(&path).unwrap();

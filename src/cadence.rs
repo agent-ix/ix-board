@@ -345,7 +345,7 @@ pub fn generate_default_manifest(
                 id: "hygiene-check".to_owned(),
                 interval_secs: 300,
                 kind: JobKind::Hygiene,
-                command: vec!["hygiene".into(), "check".into()],
+                command: vec!["hygiene".into(), "clean".into(), "--apply".into()],
                 after_success: None,
                 owner_role: "minder".into(),
             },
