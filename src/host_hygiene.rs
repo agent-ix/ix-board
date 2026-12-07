@@ -418,6 +418,7 @@ struct MountinfoRow {
 /// Parses mountinfo. `None` when a row is malformed; rows whose root is not a path (namespace
 /// files such as `net:[…]`) cannot expose a directory and are skipped.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[implements("FR-048-AC-23")]
 fn parse_mountinfo(table: &str) -> Option<Vec<MountinfoRow>> {
     let mut rows = Vec::new();
     for line in table.lines().filter(|line| !line.trim().is_empty()) {
@@ -446,6 +447,7 @@ fn parse_mountinfo(table: &str) -> Option<Vec<MountinfoRow>> {
 
 /// Decodes the `\NNN` octal escapes mountinfo uses for spaces and other bytes.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[implements("FR-048-AC-23")]
 fn unescape_octal(field: &str) -> String {
     let bytes = field.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
@@ -513,19 +515,24 @@ fn protected_filesystem_paths(
     Some(paths)
 }
 
-/// Host paths an overlay-style mount reads from (`lowerdir`, `upperdir`, `workdir`).
+/// Host paths an overlay-style mount reads from (`lowerdir`, `upperdir`, `workdir`, `datadir`, including their `+=` forms).
 ///
 /// `None` when the mount is not overlay-like; `Some(vec![])` when it is but carries no parsable
 /// directory, which the caller treats as ambiguous.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
+#[implements("FR-048-AC-23")]
 fn overlay_directories(row: &MountinfoRow) -> Option<Vec<PathBuf>> {
     if !matches!(row.fstype.as_str(), "overlay" | "fuse.fuse-overlayfs") {
         return None;
     }
     let mut directories = Vec::new();
     for option in row.super_options.split(',') {
+        // Kernels that mount layers through `lowerdir+`/`datadir+` may show them that way.
         if let Some((key, value)) = option.split_once('=')
-            && matches!(key, "lowerdir" | "upperdir" | "workdir")
+            && matches!(
+                key.trim_end_matches('+'),
+                "lowerdir" | "upperdir" | "workdir" | "datadir"
+            )
         {
             directories.extend(
                 unescape_octal(value)
@@ -1911,6 +1918,29 @@ mod tests {
             selected,
             BTreeSet::from([1]),
             "bind mount, unreadable table, build, relative path, own namespace, empty table and a root on the protected disk stay"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[trace("FR-048-AC-23")]
+    fn overlay_layers_in_append_and_data_forms_are_read() {
+        let row = MountinfoRow {
+            device: "0:50".into(),
+            root: PathBuf::from("/"),
+            mount_point: PathBuf::from("/"),
+            fstype: "overlay".into(),
+            super_options:
+                "rw,lowerdir+=/data/l1,datadir+=/data/d1,upperdir=/data/u,workdir=/data/w".into(),
+        };
+        assert_eq!(
+            overlay_directories(&row),
+            Some(
+                ["/data/l1", "/data/d1", "/data/u", "/data/w"]
+                    .into_iter()
+                    .map(PathBuf::from)
+                    .collect()
+            )
         );
     }
 
