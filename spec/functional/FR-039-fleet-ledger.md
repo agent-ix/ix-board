@@ -247,8 +247,8 @@ in [FR-041](./FR-041-fleet-saturation.md); `answer_dialog_latency_max` and
 | `lane_span` | each `lane_tick_rows` row with the relay time of the lane's next row, the span `idle_minutes` sums; a span longer than twice the run's tick interval is a gap and yields no minutes |
 | `add_lane_action_open_cycles_max` | maximum `open_cycles` between `emitted_at` and `resolved_at` of `add_lane` actions |
 | `cycle_missed` | `cycle_missed` rows |
-| `act_on_undetermined_actions`, `push_next_ticket_actions`, `answer_dialog_actions`, `escalate_block_actions`, `add_lane_actions` | `action` rows of that `kind` |
-| `act_on_undetermined_unexecuted_ticks` | per action, the number of later committed ticks that emit it again with no `action_send` row and no `executed_at` |
+| `investigate_lane_actions`, `push_next_ticket_actions`, `answer_dialog_actions`, `escalate_block_actions`, `add_lane_actions` | `action` rows of that `kind` |
+| `investigate_lane_unexecuted_ticks` | per action, the number of later committed ticks that emit it again with no `action_send` row and no `executed_at` |
 | `minder_addressed_actions` | `action` rows with `target_role` `lane` or `lead` |
 | `tick_actions_unexecuted_by_minder` | `minder_addressed_actions` past `due_by` with no `action_send` row and, for `answer_dialog`, no `dialog_answer` row |
 | `minder_turns_without_committed_tick` | `session_turn` rows of role `minder` with no `tick` row of the same `session_addr` committed from the turn start to one tick interval later |
