@@ -401,6 +401,60 @@ fn an_unsupported_schema_version_is_refused_without_a_change() {
 }
 
 #[test]
+#[trace("FR-039-AC-15", "FR-038-AC-10")]
+fn version_eleven_ledger_drops_the_removed_kind_views_and_keeps_investigate_lane_metrics() {
+    let (_dir, path) = path();
+    drop(open(&path));
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO action(kind, lane, emitted_at, rung) VALUES('investigate_lane','h:w:1',5,0);
+             DROP VIEW ladder_rungs_emitted;
+             CREATE VIEW ladder_rungs_emitted AS SELECT * FROM action
+               WHERE kind IN ('act_on_undetermined','investigate_lane');
+             CREATE VIEW act_on_undetermined_actions AS
+               SELECT *,emitted_at AS at_ms FROM action WHERE kind='act_on_undetermined';
+             CREATE VIEW act_on_undetermined_unexecuted_ticks AS
+               SELECT id AS action_id FROM action WHERE kind='act_on_undetermined';
+             PRAGMA user_version=11;",
+        )
+        .unwrap();
+    drop(open(&path));
+    assert_eq!(count(&path, "PRAGMA user_version"), VERSION);
+    assert_eq!(
+        count(
+            &path,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'act_on_undetermined%'"
+        ),
+        0
+    );
+    assert_eq!(
+        count(
+            &path,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name='ladder_rungs_emitted'
+               AND sql LIKE '%act_on_undetermined%'"
+        ),
+        0
+    );
+    for view in [
+        "investigate_lane_actions",
+        "investigate_lane_unexecuted_ticks",
+        "ladder_rungs_emitted",
+    ] {
+        assert_eq!(
+            count(&path, &format!("SELECT COUNT(*) FROM {view}")),
+            1,
+            "{view}"
+        );
+    }
+    assert!(
+        !QUERYABLE
+            .iter()
+            .any(|name| name.starts_with("act_on_undetermined"))
+    );
+}
+
+#[test]
 #[trace("FR-049-AC-2")]
 fn version_nine_ledger_migrates_additively_to_cadence_storage() {
     let (_dir, path) = path();

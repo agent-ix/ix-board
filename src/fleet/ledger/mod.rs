@@ -344,6 +344,15 @@ fn apply_v11(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
     for statement in schema::V11 {
         tx.execute_batch(statement)?;
     }
+    tx.pragma_update(None, "user_version", 11)?;
+    apply_v12(tx)
+}
+
+#[implements("FR-039-AC-15")]
+fn apply_v12(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
+    for statement in schema::V12 {
+        tx.execute_batch(statement)?;
+    }
     tx.pragma_update(None, "user_version", schema::VERSION)?;
     Ok(())
 }
@@ -783,7 +792,12 @@ impl Ledger {
                 apply_v11(&tx)?;
                 tx.commit()?;
             }
-            11 => {}
+            11 => {
+                let tx = connection.transaction()?;
+                apply_v12(&tx)?;
+                tx.commit()?;
+            }
+            12 => {}
             found => {
                 return Err(LedgerError::UnsupportedVersion {
                     path: path.to_owned(),

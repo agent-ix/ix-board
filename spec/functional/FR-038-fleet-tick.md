@@ -32,11 +32,11 @@ its condition persists. Kinds and rules:
 
 | Kind | Condition | Target |
 |------|-----------|--------|
-| `push_next_ticket` | lane is IDLE with a remaining assigned ticket; carries the first ticket of the lane's ix-relay FR-072 list and a reference to that list, leaving the list unchanged (the minder sends a plain order, not `fleet assign`) | the lane |
+| `push_next_ticket` | lane is IDLE with a remaining assigned ticket and its row does not carry the `stale_order` flag; carries the first ticket of the lane's ix-relay FR-072 list and a reference to that list, leaving the list unchanged (the minder sends a plain order, not `fleet assign`) | the lane |
 | `answer_dialog` | lane is BLOCKED(dialog), or BLOCKED(question) with relay reason `queued_question`, and a standing order in the SWM-226 configuration file matches it; carries the relay reason, and the order id and answer once the file format specifies them | the lane |
 | `escalate_block` | lane is BLOCKED(login), BLOCKED(usage_limit) or BLOCKED(question); or BLOCKED(dialog) with no matching standing order; or the SWM-226 file is missing or unreadable. Severity high; carries the block reason | the lane's lead |
 | `escalate_stuck` | lane is STUCK or LOOP | the lane's lead |
-| `resend_order` | the lane's row carries the `stale_order` flag | the lane |
+| `resend_order` | the lane's row carries the `stale_order` flag. While the flag is set the lane gets `resend_order` and no `push_next_ticket`; pushes resume in the first tick after the flag clears | the lane |
 | `add_lane` | a host's fresh busy ratio is below its target busy ratio (per-host configuration, default 0.85), ready unassigned tickets exist and a lane slot is free. Busy ratio comes from `ix_fleet_host_busy_ratio{host}` in the bounded per-host FR-034 read. Missing, invalid, duplicate or stale readings create a host-scoped `prometheus.host_busy` defect and make only that host ineligible. Ready-work reading is owned by SWM-212. | the host |
 | `escalate_stale_pr` | a lane-owned pull request has had no head or review activity longer than `stale_pr_after` (configurable, default 3h); the live reader maps relay assignment tickets to Linear PR links and queries GitHub `updated_at` | the lane's lead |
 | `need_ready_tickets` | ready-buffer deficit greater than zero ([FR-041](./FR-041-fleet-saturation.md)) | the owning planner project |
@@ -116,6 +116,7 @@ The public tick command SHALL default to a 30-second total wall-clock deadline, 
 | FR-038-AC-23 | The tick reuses bounded status host-series reads for busy ratios; missing, invalid, duplicate or older-than-two-push-interval ratios produce a defect for that host and do not discard another host's valid ratio or status evidence. | Test |
 | FR-038-AC-24 | A positive ready-buffer deficit emits one `need_ready_tickets` action per owning planner project and writes its requested ticket count, project, `emitted_at` and eventual `resolved_at` to the action ledger row; the action is resolved only when that project's deficit clears. | Test |
 | FR-038-AC-25 | A slow source cannot hide completed facts; incomplete sources are named and generate source defects. A nonresponsive worker is cancelled at the command deadline; fleet tick --json returns valid JSON on timeout and early source failure, with exit 1 for a deadline, an unreadable relay or no readable lane, or the defined worker error code; a committed tick whose fleet status was partial exits 0 and reports `complete: false`. WAITING lanes receive no idle or stuck action solely from parent hook silence. | Test |
+| FR-038-AC-26 | An IDLE lane with a remaining assigned ticket whose row carries the `stale_order` flag gets `resend_order` and no `push_next_ticket` in that tick; in the next tick without the flag it gets `push_next_ticket` and no `resend_order`. | Test |
 
 ## Dependencies
 

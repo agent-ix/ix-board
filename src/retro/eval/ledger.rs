@@ -184,8 +184,8 @@ pub(super) fn time_column(query: &str) -> &'static str {
 
 /// Reads one event-time slice through SQLite's read-only API. The fleet writer
 /// changes its exact schema version as migrations land; retro evaluation only
-/// needs stable views and therefore accepts the v3-v9 stack range without
-/// opening the ledger for migration or write access.
+/// needs stable views and therefore accepts versions 3 through the one this build
+/// writes without opening the ledger for migration or write access.
 #[implements("FR-047-AC-6")]
 pub(super) fn read_view_rows(
     path: &std::path::Path,
@@ -205,6 +205,24 @@ pub(super) fn read_coverage(path: &std::path::Path, window: &EvalWindow) -> Resu
     }
 }
 
+/// The oldest fleet ledger schema version the retro evaluator reads.
+const OLDEST_LEDGER_VERSION: i64 = 3;
+
+/// Refuses a ledger schema version outside the oldest readable one and the version this build
+/// writes: a later ledger may have changed the views it reads.
+#[implements("FR-047-AC-6")]
+fn supported_version(path: &std::path::Path, version: i64) -> Result<(), String> {
+    let current = crate::fleet::ledger::VERSION;
+    if (OLDEST_LEDGER_VERSION..=current).contains(&version) {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: unsupported ledger schema version {version}; retro evaluator supports \
+         {OLDEST_LEDGER_VERSION} through {current}",
+        path.display()
+    ))
+}
+
 /// Checks whether a read-only fleet ledger exposes the explicit transcript identity field.
 #[implements("FR-047-AC-5")]
 pub(super) fn session_turn_has_transcript_id(path: &std::path::Path) -> Result<bool, String> {
@@ -221,12 +239,7 @@ pub(super) fn session_turn_has_transcript_id(path: &std::path::Path) -> Result<b
                 path.display()
             )
         })?;
-    if !(3..=10).contains(&version) {
-        return Err(format!(
-            "{}: unsupported ledger schema version {version}; retro evaluator supports 3 through 10",
-            path.display()
-        ));
-    }
+    supported_version(path, version)?;
     let columns = connection
         .prepare("PRAGMA table_info(\"session_turn\")")
         .and_then(|mut statement| {
@@ -283,12 +296,7 @@ fn read_rows(
                 path.display()
             )
         })?;
-    if !(3..=10).contains(&version) {
-        return Err(format!(
-            "{}: unsupported ledger schema version {version}; retro evaluator supports 3 through 10",
-            path.display()
-        ));
-    }
+    supported_version(path, version)?;
     let object_type = connection
         .query_row(
             "SELECT type FROM sqlite_master WHERE name = ?1 AND type IN ('view', 'table')",
@@ -491,12 +499,12 @@ fn view_for(query: &str) -> ViewSpec<'_> {
         | "escalation_rungs_suppressed"
         | "escalation_rung"
         | "orchestrator_rungs_emitted"
-        | "act_on_undetermined_actions"
+        | "investigate_lane_actions"
         | "push_next_ticket_actions"
         | "answer_dialog_actions"
         | "escalate_block_actions"
         | "add_lane_actions"
-        | "act_on_undetermined_unexecuted_ticks"
+        | "investigate_lane_unexecuted_ticks"
         | "minder_addressed_actions"
         | "tick_actions_unexecuted_by_minder"
         | "minder_turns_without_committed_tick"
@@ -960,7 +968,7 @@ mod tests {
         let path = directory.path().join("ledger.sqlite3");
         let connection = rusqlite::Connection::open(&path).expect("create ledger fixture");
         connection
-            .pragma_update(None, "user_version", 11)
+            .pragma_update(None, "user_version", crate::fleet::ledger::VERSION + 1)
             .expect("set future version");
         drop(connection);
         let error = read_view_rows(
@@ -973,7 +981,44 @@ mod tests {
             },
         )
         .expect_err("future schema must fail closed");
-        assert!(error.contains("supports 3 through 10"));
+        assert!(error.contains(&format!(
+            "supports 3 through {}",
+            crate::fleet::ledger::VERSION
+        )));
+    }
+
+    #[test]
+    #[trace("FR-047-AC-6", "FR-039-AC-15")]
+    fn investigate_lane_metrics_read_a_current_ledger() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("ledger.sqlite3");
+        let ledger =
+            crate::fleet::ledger::Ledger::open(&path, &crate::fleet::FleetConfig::default())
+                .expect("create a current ledger");
+        drop(ledger);
+        let connection = rusqlite::Connection::open(&path).expect("open ledger fixture");
+        connection
+            .execute_batch(
+                "INSERT INTO action(kind, lane, emitted_at) VALUES
+                   ('investigate_lane', 'h:w:1', 5), ('push_next_ticket', 'h:w:1', 6)",
+            )
+            .expect("insert actions");
+        drop(connection);
+        let window = EvalWindow {
+            start_ms: 0,
+            end_ms: 10,
+        };
+        for view in [
+            "investigate_lane_actions",
+            "investigate_lane_unexecuted_ticks",
+        ] {
+            assert!(matches!(
+                view_for(&format!("ledger.{view}")).reduction,
+                Reduction::Count
+            ));
+            let rows = read_view_rows(&path, view, "at_ms", &window).expect(view);
+            assert_eq!(rows.len(), 1, "{view}");
+        }
     }
 
     #[test]

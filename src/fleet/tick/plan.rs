@@ -115,7 +115,6 @@ fn severity_of(kind: ActionKind) -> Severity {
         | ActionKind::EscalateStalePr
         | ActionKind::EscalateDrain => Severity::High,
         ActionKind::FixSource
-        | ActionKind::ActOnUndetermined
         | ActionKind::InvestigateLane
         | ActionKind::ResendOrder
         | ActionKind::RouteDeadLane
@@ -283,13 +282,7 @@ impl Ctx<'_> {
             lanes.insert(row.lane.clone(), (Some(row), evidence));
         }
         for (index, defect) in report.defects.iter().enumerate() {
-            if !matches!(
-                defect.kind,
-                DefectKind::NoEvents
-                    | DefectKind::MissingLane
-                    | DefectKind::StaleSource
-                    | DefectKind::UnreadableSource
-            ) {
+            if !defect.kind.is_lane_evidence() {
                 continue;
             }
             let Some(lane) = defect.lane.as_ref() else {
@@ -372,14 +365,7 @@ impl Ctx<'_> {
     fn fix_source(&mut self) {
         let input = self.input;
         for (defect, seen) in input.report.defects.iter().zip(input.first_seen) {
-            let lane_scoped = defect.lane.is_some()
-                && matches!(
-                    defect.kind,
-                    DefectKind::NoEvents
-                        | DefectKind::MissingLane
-                        | DefectKind::StaleSource
-                        | DefectKind::UnreadableSource
-                );
+            let lane_scoped = defect.lane.is_some() && defect.kind.is_lane_evidence();
             if matches!(
                 defect.kind,
                 DefectKind::StaleRegistration
@@ -608,7 +594,7 @@ fn millis(d: std::time::Duration) -> i64 {
 }
 
 /// Plans one tick.
-#[implements("FR-038-AC-24", "FR-038-AC-10", "FR-034-AC-45")]
+#[implements("FR-038-AC-24", "FR-038-AC-10", "FR-034-AC-45", "FR-038-AC-26")]
 #[implements("FR-041-AC-24")]
 pub fn plan(input: &PlanInput<'_>) -> Plan {
     let mut ctx = Ctx {
@@ -629,18 +615,11 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
         }
         match row.class {
             ClassKind::Idle => {
-                let investigation_pending = input.report.defects.iter().any(|defect| {
-                    defect.lane.as_deref().is_some_and(|lane| {
-                        lane.eq_ignore_ascii_case(&row.lane)
-                            && matches!(
-                                defect.kind,
-                                DefectKind::NoEvents
-                                    | DefectKind::MissingLane
-                                    | DefectKind::StaleSource
-                                    | DefectKind::UnreadableSource
-                            )
-                    })
-                });
+                let investigation_pending = input
+                    .report
+                    .defects
+                    .iter()
+                    .any(|defect| defect.is_lane_evidence_for(&row.lane));
                 if investigation_pending {
                     continue;
                 }
@@ -651,6 +630,8 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
                     .and_then(|a| a.get(&row.lane.to_lowercase()))
                     .and_then(|t| t.first().cloned());
                 match (ticket, &input.facts.assignments) {
+                    // The expired order is resent first; pushes resume once the flag clears.
+                    (Some(_), _) if row.stale_order => {}
                     (Some(ticket), _) => ctx.lane_cond(
                         ActionKind::PushNextTicket,
                         row,

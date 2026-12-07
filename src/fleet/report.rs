@@ -499,6 +499,19 @@ pub enum DefectKind {
     FocusMismatch,
 }
 
+impl DefectKind {
+    /// Whether a defect of this kind, naming a lane, is missing evidence for that lane: the
+    /// lane is investigated and is never pushed work on its account.
+    #[must_use]
+    #[implements("FR-038-AC-10")]
+    pub const fn is_lane_evidence(self) -> bool {
+        matches!(
+            self,
+            Self::NoEvents | Self::MissingLane | Self::StaleSource | Self::UnreadableSource
+        )
+    }
+}
+
 /// A source-defect row.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 pub struct Defect {
@@ -518,6 +531,19 @@ pub struct Defect {
     /// ledger could not be written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_seen_ms: Option<i64>,
+}
+
+impl Defect {
+    /// Whether this is a lane-scoped evidence defect naming `lane` (case-insensitive).
+    #[must_use]
+    #[implements("FR-038-AC-10")]
+    pub fn is_lane_evidence_for(&self, lane: &str) -> bool {
+        self.kind.is_lane_evidence()
+            && self
+                .lane
+                .as_deref()
+                .is_some_and(|named| named.eq_ignore_ascii_case(lane))
+    }
 }
 
 /// One lane row.
