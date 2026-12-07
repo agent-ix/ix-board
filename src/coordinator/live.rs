@@ -1521,7 +1521,7 @@ mod rollout_tests {
     fn verified_current_roster_keeps_historical_gaps_visible_without_poisoning_current_staffing() {
         let baseline: super::super::roster::Baseline = serde_json::from_value(serde_json::json!({
             "schema_version":1,"coordinator":"draco:qsl:arch","coordinator_session_id":"coor","scope_revision":"scope","adopted_at_ms":1000,"retained_lower_ms":500,
-            "roster":{"schema_version":1,"status_request_id":"fresh-status","complete_held_and_queued":true,"staffing_paused":true,
+            "roster":{"schema_version":1,"status_request_ids":["fresh-status"],"complete_held_and_queued":true,"staffing_paused":true,
                 "lanes":[{"lane":"draco:qsl:qsl-gate","worker_session_id":"worker","status_agent":"worker","held_tickets":[],"queued_tickets":[],"evidence_refs":["reply:fresh-status/worker"],"expected_plan_version":{"state":"never_written"}}],"released_orders":[]},
             "plans":{},"assignment_cursor":"1000-0","proof_hash":"already-verified-by-current-baseline"
         })).expect("verified baseline boundary fixture");

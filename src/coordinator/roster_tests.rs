@@ -11,7 +11,7 @@ const NOW: i64 = 1_000_000;
 
 fn roster() -> Roster {
     serde_json::from_value(serde_json::json!({
-        "schema_version":1,"status_request_id":"request-1",
+        "schema_version":1,"status_request_ids":["request-1"],
         "complete_held_and_queued":true,"staffing_paused":true,
         "lanes":[{"lane":LANE,"worker_session_id":"worker-session","status_agent":"worker",
             "held_tickets":["OTHER-12"],"queued_tickets":["QSL-34"],
@@ -333,4 +333,31 @@ fn current_plans_advance_through_owned_history_without_renewing_baseline() {
         )
         .is_err()
     );
+}
+
+#[test]
+#[trace("FR-054-AC-11")]
+fn roster_with_the_single_status_request_id_field_is_refused() {
+    let mut value = serde_json::to_value(roster()).expect("roster json");
+    let object = value.as_object_mut().expect("roster object");
+    object.remove("status_request_ids");
+    object.insert("status_request_id".into(), "request-1".into());
+    assert!(serde_json::from_value::<Roster>(value).is_err());
+}
+
+#[test]
+#[trace("FR-054-AC-11")]
+fn roster_requires_one_or_more_unique_status_requests() {
+    let mut empty = roster();
+    empty.status_request_ids.clear();
+    assert!(empty.validate().is_err());
+    let mut repeated = roster();
+    repeated
+        .status_request_ids
+        .push("request-1".parse().expect("request id"));
+    assert!(repeated.validate().is_err());
+    let mut two = roster();
+    two.status_request_ids
+        .push("request-2".parse().expect("request id"));
+    two.validate().expect("two distinct requests");
 }

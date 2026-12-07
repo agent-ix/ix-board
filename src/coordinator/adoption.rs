@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use crate::relay_identity::NativeIdentity;
 use ix_trace_rs::implements;
 use relay_core::assignment::{AssignWrite, AssignWriter, AssignedTicket, AssignmentList};
+use serde::{Deserialize, Serialize};
 
 use super::GuardError;
 use super::roster::{
@@ -55,19 +56,158 @@ pub(super) fn adopt(program: &str, path: &Path, timeout: Duration) -> AdoptionRe
     report
 }
 
+/// One status request and the replies collected for it so far.
+pub(super) type RequestSnapshot = (relay_core::StatusRequest, Vec<relay_core::StatusReply>);
+
+/// For each lane, the freshest reply that the lane's current session agent gave to a fresh
+/// request created by the coordinator, submitted after that request. Requests by anyone else,
+/// stale requests and replies, and replies from other agents are ignored.
+#[implements("FR-054-AC-11")]
+pub(super) fn lane_replies<'a>(
+    coordinator: &relay_core::AgentName,
+    lanes: &BTreeMap<String, relay_core::AgentName>,
+    snapshots: &'a [RequestSnapshot],
+    now: i64,
+) -> BTreeMap<String, &'a relay_core::StatusReply> {
+    let mut selected: BTreeMap<String, &relay_core::StatusReply> = BTreeMap::new();
+    for (request, replies) in snapshots {
+        if request.requester != *coordinator || !fresh(request.created_at_ms, now) {
+            continue;
+        }
+        for reply in replies {
+            if reply.request_id != request.id
+                || !request.expected_agents.contains(&reply.agent)
+                || !fresh(reply.submitted_at_ms, now)
+                || reply.submitted_at_ms < request.created_at_ms
+            {
+                continue;
+            }
+            for (lane, agent) in lanes {
+                if *agent != reply.agent {
+                    continue;
+                }
+                let newer = selected
+                    .get(lane)
+                    .is_none_or(|current| reply.submitted_at_ms > current.submitted_at_ms);
+                if newer {
+                    selected.insert(lane.clone(), reply);
+                }
+            }
+        }
+    }
+    selected
+}
+
+/// The lanes a new status request asks: every lane, or with `missing_only` only the lanes
+/// without a usable reply.
+#[implements("FR-054-AC-11")]
+pub(super) fn status_targets(
+    lanes: &BTreeMap<String, relay_core::AgentName>,
+    answered: &BTreeMap<String, &relay_core::StatusReply>,
+    missing_only: bool,
+) -> Vec<String> {
+    lanes
+        .keys()
+        .filter(|lane| !missing_only || !answered.contains_key(*lane))
+        .cloned()
+        .collect()
+}
+
+/// The reply used for each roster lane. Every lane needs one; together the requests may cover
+/// the roster in parts.
+#[implements("FR-054-AC-11")]
+pub(super) fn complete_replies<'a>(
+    coordinator: &relay_core::AgentName,
+    roster: &Roster,
+    snapshots: &'a [RequestSnapshot],
+    now: i64,
+) -> Result<BTreeMap<String, &'a relay_core::StatusReply>, GuardError> {
+    let agents = roster
+        .lanes
+        .iter()
+        .map(|lane| (lane.lane.to_lowercase(), lane.status_agent.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let replies = lane_replies(coordinator, &agents, snapshots, now);
+    let missing = status_targets(&agents, &replies, true);
+    if !missing.is_empty() {
+        return Err(source(&format!(
+            "each roster lane needs a fresh reply from its current session to a fresh coordinator status request; missing: {}",
+            missing.join(", ")
+        )));
+    }
+    Ok(replies)
+}
+
+/// Reads each request once; an expired or unknown request contributes nothing.
+#[implements("FR-054-AC-11")]
+fn read_snapshots(
+    relay: &mut relay_core::Relay,
+    deadline: &Deadline,
+    ids: &[relay_core::StatusRequestId],
+) -> Result<Vec<RequestSnapshot>, GuardError> {
+    let mut snapshots = Vec::new();
+    for id in ids {
+        deadline.step(relay)?;
+        if let Some(snapshot) = relay
+            .status_snapshot(id)
+            .map_err(|error| source(&error.to_string()))?
+        {
+            snapshots.push(snapshot);
+        }
+    }
+    Ok(snapshots)
+}
+
+/// The given requests followed by the program's recorded ones, without repeats.
+#[implements("FR-054-AC-11")]
+fn request_ids(
+    state_path: &Path,
+    coordinator: &str,
+    program: &str,
+    given: &[relay_core::StatusRequestId],
+) -> Result<Vec<relay_core::StatusRequestId>, GuardError> {
+    let recorded = super::store::Store::open(state_path)?.status_requests(coordinator, program)?;
+    let mut ids = Vec::new();
+    for id in given.iter().chain(&recorded) {
+        if !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    Ok(ids)
+}
+
+/// Current verified status agent of each scoped lane; lanes without one are returned apart.
+#[implements("FR-054-AC-11")]
+fn scoped_agents(
+    scope: &crate::program_review::ProgramScope,
+    registrations: &[relay_core::Registration],
+    now: i64,
+) -> (BTreeMap<String, relay_core::AgentName>, Vec<String>) {
+    let mut agents = BTreeMap::new();
+    let mut unbound = Vec::new();
+    for lane in &scope.lanes {
+        let address = lane.address.to_lowercase();
+        match super::live::verified_registration(registrations, &address, now) {
+            Some(registration) => {
+                agents.insert(address, registration.name.clone());
+            }
+            None => unbound.push(address),
+        }
+    }
+    (agents, unbound)
+}
+
 #[implements("FR-054-AC-11")]
 pub(super) fn draft(
     program: &str,
-    request_id: &str,
+    given: &[relay_core::StatusRequestId],
     timeout: Duration,
 ) -> Result<Roster, GuardError> {
     let deadline = Deadline::new(timeout);
-    let (_, _, entry) = super::load(program)?;
+    let (config, name, entry) = super::load(program)?;
     let scope = crate::program_review::ProgramScope::load(&entry.scope)
         .map_err(|error| source(&error.to_string()))?;
-    let id: relay_core::StatusRequestId = request_id
-        .parse()
-        .map_err(|error: relay_core::StatusError| source(&error.to_string()))?;
+    let ids = request_ids(&config.state_path, &entry.coordinator, &name, given)?;
     let mut relay = super::live::connect(timeout)?;
     let agents = relay.agents().map_err(|error| source(&error.to_string()))?;
     deadline.step(&mut relay)?;
@@ -75,26 +215,39 @@ pub(super) fn draft(
         .lane_lists()
         .map_err(|error| source(&error.to_string()))?
         .now_ms;
-    deadline.step(&mut relay)?;
-    let status = relay
-        .status_snapshot(&id)
-        .map_err(|error| source(&error.to_string()))?;
+    let snapshots = read_snapshots(&mut relay, &deadline, &ids)?;
     let mut evidence = DraftEvidence {
-        worker_status: Vec::new(),
+        lane_replies: BTreeMap::new(),
         current_plans: BTreeMap::new(),
         retained_orders: Vec::new(),
         historical_order_gaps: Vec::new(),
         missing: Vec::new(),
     };
-    if let Some((request, replies)) = status {
-        if !fresh(request.created_at_ms, now) {
-            evidence
-                .missing
-                .push("status request is stale or future dated".into());
+    let (lane_agents, _) = scoped_agents(&scope, &agents.registrations, now);
+    let coordinator =
+        super::live::verified_registration(&agents.registrations, &entry.coordinator, now);
+    let mut status_request_ids = Vec::new();
+    match coordinator {
+        Some(coordinator) => {
+            let used = lane_replies(&coordinator.name, &lane_agents, &snapshots, now);
+            for (request, _) in &snapshots {
+                if request.requester == coordinator.name && fresh(request.created_at_ms, now) {
+                    status_request_ids.push(request.id.clone());
+                }
+            }
+            evidence.lane_replies = used
+                .into_iter()
+                .map(|(lane, reply)| (lane, reply.clone()))
+                .collect();
         }
-        evidence.worker_status = replies;
-    } else {
-        evidence.missing.push("status request is missing".into());
+        None => evidence.missing.push(
+            "coordinator has no genuine current native binding; no status replies used".into(),
+        ),
+    }
+    if status_request_ids.is_empty() {
+        evidence
+            .missing
+            .push("no fresh status request by the coordinator is recorded or given".into());
     }
     let mut lanes = Vec::new();
     for scoped in &scope.lanes {
@@ -119,13 +272,9 @@ pub(super) fn draft(
             evidence.missing.push(format!("{address}: genuine current native identity is unavailable; no lane or empty ownership inferred"));
             continue;
         };
-        if !evidence
-            .worker_status
-            .iter()
-            .any(|reply| reply.agent == registration.name && fresh(reply.submitted_at_ms, now))
-        {
+        if !evidence.lane_replies.contains_key(&address) {
             evidence.missing.push(format!(
-                "{address}: fresh structured status reply is missing"
+                "{address}: fresh structured status reply from the current session is missing"
             ));
         }
         lanes.push(RosterLane {
@@ -169,7 +318,7 @@ pub(super) fn draft(
     }
     let roster = Roster {
         schema_version: 1,
-        status_request_id: id,
+        status_request_ids,
         complete_held_and_queued: false,
         staffing_paused: false,
         lanes,
@@ -186,6 +335,115 @@ pub(super) fn draft(
         ));
     }
     Ok(roster)
+}
+
+/// Outcome of `coordinator adopt --request-status`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StatusRequestReport {
+    pub schema_version: u32,
+    pub program: String,
+    /// The recorded request, or none when no lane needed asking.
+    pub request_id: Option<relay_core::StatusRequestId>,
+    /// Lanes the request asked.
+    pub asked: Vec<String>,
+    /// Lanes whose notice was not queued, with the reason.
+    pub undelivered: Vec<String>,
+    /// Scoped lanes without a genuine current binding; they cannot be asked.
+    pub unbound: Vec<String>,
+}
+
+/// Sends a status request from the genuine coordinator session to the scoped lanes, or with
+/// `missing_only` to the lanes without a usable reply among recorded requests, and records it.
+#[implements("FR-054-AC-11", "FR-054-AC-15")]
+pub(super) fn request_status(
+    program: &str,
+    missing_only: bool,
+    timeout: Duration,
+) -> Result<StatusRequestReport, GuardError> {
+    let deadline = Deadline::new(timeout);
+    let (config, name, entry) = super::load(program)?;
+    let scope = crate::program_review::ProgramScope::load(&entry.scope)
+        .map_err(|error| source(&error.to_string()))?;
+    if !scope.program.eq_ignore_ascii_case(program) {
+        return Err(source("scope file names another program"));
+    }
+    let mut relay = super::live::connect(timeout)?;
+    deadline.step(&mut relay)?;
+    let native = native_identity()?;
+    deadline.step(&mut relay)?;
+    let agents = relay.agents().map_err(|error| source(&error.to_string()))?;
+    deadline.step(&mut relay)?;
+    let now = relay
+        .lane_lists()
+        .map_err(|error| source(&error.to_string()))?
+        .now_ms;
+    let coordinator =
+        super::live::verified_registration(&agents.registrations, &entry.coordinator, now)
+            .ok_or_else(|| source("configured coordinator has no unique genuine native binding"))?;
+    require_native_caller(coordinator, &entry.coordinator, &native)?;
+    let sender: relay_core::AgentName = coordinator
+        .full_address()
+        .ok_or_else(|| source("coordinator has no verified tab address"))?
+        .to_string()
+        .parse()
+        .map_err(|error: relay_core::Error| source(&error.to_string()))?;
+    let (lane_agents, unbound) = scoped_agents(&scope, &agents.registrations, now);
+    let ids = request_ids(&config.state_path, &entry.coordinator, &name, &[])?;
+    let snapshots = if missing_only {
+        read_snapshots(&mut relay, &deadline, &ids)?
+    } else {
+        Vec::new()
+    };
+    let answered = lane_replies(&coordinator.name, &lane_agents, &snapshots, now);
+    let asked = status_targets(&lane_agents, &answered, missing_only);
+    let mut report = StatusRequestReport {
+        schema_version: 1,
+        program: program.to_lowercase(),
+        request_id: None,
+        asked: Vec::new(),
+        undelivered: Vec::new(),
+        unbound,
+    };
+    if asked.is_empty() {
+        return Ok(report);
+    }
+    let expected = asked
+        .iter()
+        .filter_map(|lane| lane_agents.get(lane).cloned())
+        .collect::<Vec<_>>();
+    deadline.step(&mut relay)?;
+    let request = relay
+        .create_status_request(coordinator.name.clone(), expected)
+        .map_err(|error| source(&error.to_string()))?;
+    super::store::Store::open(&config.state_path)?.record_status_requests(
+        &entry.coordinator,
+        &name,
+        std::slice::from_ref(&request.id),
+        now,
+    )?;
+    for lane in &asked {
+        let Some(agent) = lane_agents.get(lane) else {
+            continue;
+        };
+        deadline.step(&mut relay)?;
+        let message = relay_core::Message {
+            from: sender.clone(),
+            to: relay_core::Target::Agent(agent.clone()),
+            text: format!(
+                "Program review status request {}. Reply with `agent-msg status-reply {}` and the fixed form: tickets, pull requests, blocker ticket IDs, lane state, spare coder slots, and owner decisions.",
+                request.id, request.id
+            ),
+            sent_at_ms: super::now_ms(),
+            forwarded: false,
+        };
+        if let Err(error) = relay.send(&message) {
+            report.undelivered.push(format!("{lane}: {error}"));
+        }
+    }
+    report.request_id = Some(request.id);
+    report.asked = asked;
+    Ok(report)
 }
 
 #[implements("FR-054-AC-11")]
@@ -237,29 +495,14 @@ fn execute(
             "complete roster must cover exactly the configured program lanes",
         ));
     }
-    deadline.step(&mut relay)?;
-    let (request, replies) = relay
-        .status_snapshot(&roster.status_request_id)
-        .map_err(|error| source(&error.to_string()))?
-        .ok_or_else(|| source("status request is missing or expired"))?;
-    if request.requester != coordinator.name
-        || !fresh(request.created_at_ms, now)
-        || request
-            .expected_agents
-            .iter()
-            .map(|agent| agent.as_str())
-            .collect::<BTreeSet<_>>()
-            .len()
-            != roster.lanes.len()
-        || request
-            .expected_agents
-            .iter()
-            .any(|agent| !roster.lanes.iter().any(|lane| &lane.status_agent == agent))
-    {
-        return Err(source(
-            "fresh status request must be owned by the genuine coordinator and cover the exact roster",
-        ));
-    }
+    let ids = request_ids(
+        &config.state_path,
+        &entry.coordinator,
+        &name,
+        &roster.status_request_ids,
+    )?;
+    let snapshots = read_snapshots(&mut relay, &deadline, &ids)?;
+    let replies = complete_replies(&coordinator.name, &roster, &snapshots, now)?;
     let mut plans = BTreeMap::new();
     for lane in &roster.lanes {
         let worker = super::live::verified_registration(&agents.registrations, &lane.lane, now)
@@ -273,12 +516,8 @@ fn execute(
             ));
         }
         let reply = replies
-            .iter()
-            .find(|reply| reply.agent == lane.status_agent)
+            .get(&lane.lane.to_lowercase())
             .ok_or_else(|| source("complete fresh worker status replies are required"))?;
-        if !fresh(reply.submitted_at_ms, now) || reply.submitted_at_ms < request.created_at_ms {
-            return Err(source("worker status reply is stale or precedes request"));
-        }
         let held = lane
             .tickets()
             .map(str::to_uppercase)
@@ -696,14 +935,13 @@ pub(super) fn current_baseline(
 #[implements("FR-054-AC-11")]
 fn validate_reply_extras(
     roster: &Roster,
-    replies: &[relay_core::StatusReply],
+    replies: &BTreeMap<String, &relay_core::StatusReply>,
     orders: &[relay_core::receipts::OrderState],
     coverage: &crate::fleet::RetainedOrderCoverage,
 ) -> Result<(), GuardError> {
     for lane in &roster.lanes {
         let reply = replies
-            .iter()
-            .find(|reply| reply.agent == lane.status_agent)
+            .get(&lane.lane.to_lowercase())
             .ok_or_else(|| source("worker reply absent"))?;
         for ticket in &reply.tickets {
             if !lane
@@ -773,7 +1011,7 @@ mod tests {
     #[trace("FR-054-AC-11")]
     fn exact_released_association_allows_transfer_without_releasing_new_owner_or_later_order() {
         let mut roster: Roster = serde_json::from_value(serde_json::json!({
-            "schema_version":1,"status_request_id":"current-1","complete_held_and_queued":true,"staffing_paused":true,
+            "schema_version":1,"status_request_ids":["current-1"],"complete_held_and_queued":true,"staffing_paused":true,
             "lanes":[
                 {"lane":"draco:qsl:old","worker_session_id":"old-sid","status_agent":"old","held_tickets":[],"queued_tickets":[],"evidence_refs":["reply:old"],"expected_plan_version":{"state":"version","version":1}},
                 {"lane":"draco:qsl:new","worker_session_id":"new-sid","status_agent":"new","held_tickets":["QSL-1"],"queued_tickets":[],"evidence_refs":["reply:new"],"expected_plan_version":{"state":"never_written"}}
@@ -834,5 +1072,188 @@ mod tests {
             }],
         };
         assert_eq!(saved(&plan).tickets, ["QSL-42"]);
+    }
+
+    const NOW: i64 = 10_000_000;
+
+    fn agent(session: &str) -> relay_core::AgentName {
+        relay_core::AgentName::for_session(
+            &"draco".parse().expect("machine"),
+            &session.parse().expect("session"),
+        )
+    }
+
+    fn at(offset_minutes: i64) -> u64 {
+        u64::try_from(NOW - offset_minutes * 60_000).expect("timestamp")
+    }
+
+    fn reply(request: &str, agent: &relay_core::AgentName, at_ms: u64) -> relay_core::StatusReply {
+        relay_core::StatusReply {
+            request_id: request.parse().expect("request id"),
+            agent: agent.clone(),
+            tickets: Vec::new(),
+            pull_requests: Vec::new(),
+            blocker_ticket_ids: Vec::new(),
+            lane_state: relay_core::LaneState::Active,
+            spare_coder_slots: 0,
+            owner_decisions: Vec::new(),
+            submitted_at_ms: at_ms,
+        }
+    }
+
+    fn snapshot(
+        id: &str,
+        requester: &relay_core::AgentName,
+        created_ms: u64,
+        replies: &[(&relay_core::AgentName, u64)],
+    ) -> RequestSnapshot {
+        (
+            relay_core::StatusRequest {
+                id: id.parse().expect("request id"),
+                requester: requester.clone(),
+                expected_agents: replies.iter().map(|(agent, _)| (*agent).clone()).collect(),
+                created_at_ms: created_ms,
+            },
+            replies
+                .iter()
+                .map(|(agent, at_ms)| reply(id, agent, *at_ms))
+                .collect(),
+        )
+    }
+
+    fn two_lane_roster(a: &relay_core::AgentName, b: &relay_core::AgentName) -> Roster {
+        serde_json::from_value(serde_json::json!({
+            "schema_version":1,"status_request_ids":["request-a","request-b"],
+            "complete_held_and_queued":true,"staffing_paused":true,
+            "lanes":[
+                {"lane":"draco:qsl:a","worker_session_id":"sid-a","status_agent":a,"held_tickets":[],"queued_tickets":[],"evidence_refs":["reply:a"],"expected_plan_version":{"state":"never_written"}},
+                {"lane":"draco:qsl:b","worker_session_id":"sid-b","status_agent":b,"held_tickets":[],"queued_tickets":[],"evidence_refs":["reply:b"],"expected_plan_version":{"state":"never_written"}}
+            ],
+            "released_orders":[]
+        }))
+        .expect("roster")
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn two_coordinator_requests_covering_disjoint_lanes_complete_the_roster() {
+        let coordinator = agent("coordinator");
+        let (a, b) = (agent("lane-a"), agent("lane-b"));
+        let snapshots = [
+            snapshot("request-a", &coordinator, at(40), &[(&a, at(30))]),
+            snapshot("request-b", &coordinator, at(10), &[(&b, at(5))]),
+        ];
+        let replies = complete_replies(&coordinator, &two_lane_roster(&a, &b), &snapshots, NOW)
+            .expect("each lane answered one of the requests");
+        assert_eq!(replies["draco:qsl:a"].request_id.as_str(), "request-a");
+        assert_eq!(replies["draco:qsl:b"].request_id.as_str(), "request-b");
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn the_freshest_reply_of_a_lane_is_used() {
+        let coordinator = agent("coordinator");
+        let a = agent("lane-a");
+        let snapshots = [
+            snapshot("request-a", &coordinator, at(40), &[(&a, at(30))]),
+            snapshot("request-b", &coordinator, at(10), &[(&a, at(5))]),
+        ];
+        let lanes = BTreeMap::from([("draco:qsl:a".to_owned(), a)]);
+        let replies = lane_replies(&coordinator, &lanes, &snapshots, NOW);
+        assert_eq!(replies["draco:qsl:a"].request_id.as_str(), "request-b");
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn a_lane_with_only_a_stale_reply_refuses_adoption() {
+        let coordinator = agent("coordinator");
+        let (a, b) = (agent("lane-a"), agent("lane-b"));
+        let snapshots = [
+            snapshot("request-a", &coordinator, at(50), &[(&a, at(46))]),
+            snapshot("request-b", &coordinator, at(10), &[(&b, at(5))]),
+        ];
+        let error = complete_replies(&coordinator, &two_lane_roster(&a, &b), &snapshots, NOW)
+            .expect_err("stale reply is not usable");
+        assert!(
+            error.to_string().contains("missing: draco:qsl:a"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn a_reply_from_an_old_session_of_the_lane_refuses_adoption() {
+        let coordinator = agent("coordinator");
+        let (old, current, b) = (agent("lane-a-old"), agent("lane-a"), agent("lane-b"));
+        let snapshots = [snapshot(
+            "request-a",
+            &coordinator,
+            at(10),
+            &[(&old, at(5)), (&b, at(5))],
+        )];
+        let error = complete_replies(
+            &coordinator,
+            &two_lane_roster(&current, &b),
+            &snapshots,
+            NOW,
+        )
+        .expect_err("old session reply is not the current session's");
+        assert!(
+            error.to_string().contains("missing: draco:qsl:a"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn a_request_not_created_by_the_coordinator_is_ignored() {
+        let coordinator = agent("coordinator");
+        let (a, b) = (agent("lane-a"), agent("lane-b"));
+        let snapshots = [
+            snapshot("request-a", &agent("someone-else"), at(10), &[(&a, at(5))]),
+            snapshot("request-b", &coordinator, at(10), &[(&b, at(5))]),
+        ];
+        let error = complete_replies(&coordinator, &two_lane_roster(&a, &b), &snapshots, NOW)
+            .expect_err("foreign request supplies no reply");
+        assert!(
+            error.to_string().contains("missing: draco:qsl:a"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn a_reply_before_its_request_or_to_a_stale_request_is_ignored() {
+        let coordinator = agent("coordinator");
+        let a = agent("lane-a");
+        let lanes = BTreeMap::from([("draco:qsl:a".to_owned(), a.clone())]);
+        let early = [snapshot("request-a", &coordinator, at(10), &[(&a, at(11))])];
+        assert!(lane_replies(&coordinator, &lanes, &early, NOW).is_empty());
+        let stale = [snapshot("request-a", &coordinator, at(46), &[(&a, at(5))])];
+        assert!(lane_replies(&coordinator, &lanes, &stale, NOW).is_empty());
+    }
+
+    #[test]
+    #[trace("FR-054-AC-15")]
+    fn missing_only_targets_only_lanes_without_a_fresh_reply() {
+        let coordinator = agent("coordinator");
+        let (a, b, c) = (agent("lane-a"), agent("lane-b"), agent("lane-c"));
+        let lanes = BTreeMap::from([
+            ("draco:qsl:a".to_owned(), a.clone()),
+            ("draco:qsl:b".to_owned(), b.clone()),
+            ("draco:qsl:c".to_owned(), c.clone()),
+        ]);
+        let snapshots = [snapshot(
+            "request-a",
+            &coordinator,
+            at(20),
+            &[(&a, at(10)), (&b, at(15))],
+        )];
+        let answered = lane_replies(&coordinator, &lanes, &snapshots, NOW);
+        assert_eq!(status_targets(&lanes, &answered, true), ["draco:qsl:c"]);
+        assert_eq!(
+            status_targets(&lanes, &answered, false),
+            ["draco:qsl:a", "draco:qsl:b", "draco:qsl:c"]
+        );
     }
 }
