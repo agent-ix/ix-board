@@ -532,6 +532,8 @@ fn result(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
             .any(|prefix| output.starts_with(prefix))
             || (output.starts_with("live agent path ") && output.ends_with(" not found"))
             || (output.starts_with("agent path ") && output.ends_with(" already exists"))
+            // Observed 2026-12-06..07 on list_agents: the call was cancelled before it ran.
+            || output == "aborted before dispatch"
     }) {
         activity(state, at);
         return;
