@@ -208,14 +208,13 @@ fn first_error<'a>(lines: &'a [&str]) -> Option<&'a str> {
                     .chars()
                     .all(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '`' | ')' | ','))
             });
-            if location_only {
-                if let Some(message) = lines[index + 1..]
+            if location_only
+                && let Some(message) = lines[index + 1..]
                     .iter()
                     .map(|line| line.trim())
                     .find(|line| !line.is_empty())
-                {
-                    return Some(message);
-                }
+            {
+                return Some(message);
             }
             return Some(trimmed);
         }
@@ -230,13 +229,11 @@ fn normalize(line: &str) -> String {
     let mut output = String::new();
     let mut digits = false;
     let normalized_input = line
-        .trim()
         .split_whitespace()
         .filter(|word| !word.contains(".rs"))
         .collect::<Vec<_>>()
         .join(" ");
-    let mut chars = normalized_input.chars().peekable();
-    while let Some(ch) = chars.next() {
+    for ch in normalized_input.chars() {
         if ch.is_ascii_digit() {
             if !digits {
                 output.push('#');
