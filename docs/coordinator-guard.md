@@ -9,28 +9,31 @@ Run these commands on the coordinator's host with ix-board, ix-relay, Herdr, aut
 
 ## Configure the program
 
-Add a shared state path and named program to `~/.config/ix-board/config.toml`.
-Use absolute paths, the coordinator's verified three-part relay address, and an explicit program scope file.
+Add a shared state path and register the program in `~/.config/ix-board/config.toml`.
+Use absolute paths. [Program registry](program-review.md#program-registry) describes the entry.
 
 ```toml
 [coordinator]
-state_path = "/Users/peter/.local/state/ix-board/coordinator.sqlite3"
+state_path = "/home/user/.local/state/ix-board/coordinator.sqlite3"
 
-[coordinator.programs.QSL]
-coordinator = "draco:QSL:plan"
-scope = "/Users/peter/dev/qsl-program.toml"
+[programs.QSL]
+scope = "/home/user/programs/QSL.toml"
 enforce = false
 ```
+
+`[coordinator]` holds only `state_path`. The guard refuses `[coordinator.programs]`.
 
 Every program uses the same state database. The coordinator-wide cooldown applies across programs and session restarts.
 Program keys and relay addresses ignore case. Label spaces are preserved.
 
-The scope file uses the existing [program scope format](cli-reference.md).
+The scope file uses the [program scope format](program-review.md#scope-file).
+It names the coordinator's verified three-part relay address.
 List the exact projects, repositories and worker lanes that this coordinator owns.
 Exclude the coordinator itself from worker lanes.
 
 ```toml
 program = "QSL"
+coordinator = "host-a:QSL:plan"
 
 [[projects]]
 name = "QSL Compiler, Runtime & Tooling"

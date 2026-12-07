@@ -53,9 +53,11 @@ pub enum CadenceError {
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Job {
-    /// Program identifier.
+    /// Registered program name.
     pub program: String,
-    /// Team identifier.
+    /// Ledger team key: the registered program name in lower case, resolved when the manifest is
+    /// loaded; never read from or written to the manifest.
+    #[serde(skip)]
     pub team: String,
     /// Stable job identifier.
     pub id: String,
@@ -230,47 +232,100 @@ pub fn manifest_path(override_path: Option<&Path>) -> Result<PathBuf, CadenceErr
     Ok(base.join("ix-board").join("cadence.json"))
 }
 
-/// Loads and validates a cadence manifest.
-#[implements("FR-049-AC-4")]
+/// Loads and validates a cadence manifest, resolving each job's team from the program registry
+/// of the ix-board configuration.
+#[implements("FR-049-AC-4", "FR-049-AC-13")]
 pub fn load_manifest(path: &Path) -> Result<Manifest, CadenceError> {
+    let settings =
+        crate::settings_value().map_err(|error| CadenceError::Manifest(error.to_string()))?;
+    load_manifest_from(path, settings.as_ref())
+}
+
+/// Loads and validates a cadence manifest against a parsed ix-board configuration.
+#[implements("FR-049-AC-4", "FR-049-AC-13")]
+pub fn load_manifest_from(
+    path: &Path,
+    settings: Option<&toml::Value>,
+) -> Result<Manifest, CadenceError> {
     let content = std::fs::read_to_string(path).map_err(|source| CadenceError::Read {
         path: path.to_owned(),
         source,
     })?;
-    let manifest: Manifest = serde_json::from_str(&content)
+    let value: serde_json::Value = serde_json::from_str(&content)
         .map_err(|error| CadenceError::Manifest(error.to_string()))?;
+    for job in value
+        .get("jobs")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_object)
+    {
+        crate::program_registry::refuse_moved(
+            job.keys().map(String::as_str),
+            "jobs[].",
+            &[(
+                "team",
+                "the team is the job's registered program name in lower case",
+            )],
+        )
+        .map_err(CadenceError::Manifest)?;
+    }
+    let mut manifest: Manifest =
+        serde_json::from_value(value).map_err(|error| CadenceError::Manifest(error.to_string()))?;
+    let mut teams = std::collections::BTreeMap::new();
+    for job in &mut manifest.jobs {
+        if !teams.contains_key(&job.program) {
+            teams.insert(job.program.clone(), program_team(settings, &job.program)?);
+        }
+        job.team.clone_from(&teams[&job.program]);
+    }
     validate_manifest(&manifest)?;
     Ok(manifest)
 }
 
-/// Creates the local team jobs once, without replacing an existing manifest.
+/// The ledger team key of a registered program's cadence jobs: the program name in lower case,
+/// so a job's run history does not depend on how the program name is spelled.
+///
+/// # Errors
+///
+/// The program is not registered.
+#[implements("FR-049-AC-13")]
+pub fn program_team(settings: Option<&toml::Value>, program: &str) -> Result<String, CadenceError> {
+    crate::program_registry::resolve(settings, program)
+        .map(|definition| definition.name().to_lowercase())
+        .map_err(|error| CadenceError::Manifest(error.to_string()))
+}
+
+/// Creates the local program jobs once, without replacing an existing manifest.
 #[implements("FR-034-AC-30", "FR-049-AC-4", "FR-049-AC-8", "FR-049-AC-10")]
 #[implements("FR-051-AC-5")]
 pub fn generate_default_manifest(
     path: &Path,
+    settings: Option<&toml::Value>,
     program: &str,
-    team: &str,
 ) -> Result<Manifest, CadenceError> {
+    let team = program_team(settings, program)?;
+    let team = team.as_str();
     let manifest = Manifest {
         alert_recipient: None,
         jobs: vec![
             Job {
                 program: program.to_owned(),
                 team: team.to_owned(),
-                id: format!("retro-{}", team.to_ascii_lowercase()),
+                id: format!("retro-{}", program.to_ascii_lowercase()),
                 interval_secs: 30 * 60,
                 kind: JobKind::RetroSnapshot,
                 command: vec![
                     "retro".into(),
                     "snapshot".into(),
-                    "--team".into(),
-                    team.to_owned(),
+                    "--program".into(),
+                    program.to_owned(),
                 ],
                 after_success: Some(vec![
                     "retro".into(),
                     "delta".into(),
-                    "--team".into(),
-                    team.to_owned(),
+                    "--program".into(),
+                    program.to_owned(),
                 ]),
                 owner_role: "minder".into(),
             },
@@ -339,7 +394,7 @@ pub fn generate_default_manifest(
             });
         }
     }
-    load_manifest(path)
+    load_manifest_from(path, settings)
 }
 
 /// Validates cadence job identity, interval and supported argv shape.
@@ -392,7 +447,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
                 [root, sub, scope, value, options @ ..]
                     if root == "retro"
                         && sub == "delta"
-                        && (scope == "--config" || scope == "--team")
+                        && (scope == "--config" || scope == "--program")
                         && !value.is_empty()
                         && !value.starts_with("--")
                         && (options.is_empty() || options == ["--notify"])
@@ -400,7 +455,7 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
         });
         if job.after_success.is_some() && (job.kind != JobKind::RetroSnapshot || !valid_delta) {
             return Err(CadenceError::Manifest(format!(
-                "job {} after_success must be retro delta with --config or --team and optional --notify",
+                "job {} after_success must be retro delta with --config or --program and optional --notify",
                 job.id
             )));
         }
@@ -752,7 +807,6 @@ mod tests {
                 "alert_recipient": "host-a:SWM:minder",
                 "jobs": [{
                     "program": "QSL",
-                    "team": "qsl",
                     "id": "cadence-checker",
                     "interval_secs": 1800,
                     "kind": "retro_snapshot",
@@ -763,7 +817,15 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        let manifest = super::load_manifest(&manifest_path).unwrap();
+        let scope = directory.path().join("QSL.toml");
+        std::fs::write(&scope, "program = \"QSL\"\nlinear_team = \"qsl\"\n").unwrap();
+        let settings: toml::Value = toml::from_str(&format!(
+            "[programs.QSL]\nscope = {:?}\n",
+            scope.display().to_string()
+        ))
+        .unwrap();
+        let manifest = super::load_manifest_from(&manifest_path, Some(&settings)).unwrap();
+        assert_eq!(manifest.jobs[0].team, "qsl");
         let checker = &manifest.jobs[0];
         ledger
             .cadence_start(&checker.program, &checker.team, &checker.id, 0)

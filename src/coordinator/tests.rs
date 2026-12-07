@@ -2208,3 +2208,106 @@ fn lane_focus_on_another_ticket_is_named_in_the_finding_without_new_blocking() {
     );
     assert_eq!(waiting.result, ResultKind::Waiting);
 }
+
+#[test]
+#[trace("FR-054-AC-19", "FR-019-AC-8")]
+fn guard_reads_its_program_from_the_registry_and_refuses_coordinator_programs() {
+    let directory = tempfile::tempdir().unwrap();
+    let scope = directory.path().join("QSL.toml");
+    std::fs::write(
+        &scope,
+        "program = \"QSL\"\ncoordinator = \"host-a:QSL:Arch\"\n\
+         [[lanes]]\naddress = \"host-b:QSL:lane-1\"\nowns = \"worker\"\n",
+    )
+    .unwrap();
+    let state = directory.path().join("guard.sqlite3");
+    let text = format!(
+        "[coordinator]\nstate_path = {:?}\n[programs.QSL]\nscope = {:?}\nenforce = true\n",
+        state.display().to_string(),
+        scope.display().to_string()
+    );
+    let file: toml::Value = toml::from_str(&text).unwrap();
+    let (config, name, entry) = super::load_from(Some(&file), "qsl").unwrap();
+    assert_eq!(config.state_path, state);
+    assert_eq!(name, "qsl");
+    assert_eq!(entry.coordinator, "host-a:qsl:arch");
+    assert_eq!(entry.scope, scope);
+    assert!(entry.enforce);
+    let old: toml::Value = toml::from_str(&format!(
+        "{text}[coordinator.programs.QSL]\ncoordinator = \"host-a:QSL:arch\"\nscope = \"/x\"\n"
+    ))
+    .unwrap();
+    let message = super::load_from(Some(&old), "QSL").unwrap_err().to_string();
+    assert!(
+        message.contains("[coordinator.programs.<P>] was removed")
+            && message.contains("[programs.<P>]"),
+        "{message}"
+    );
+    std::fs::write(&scope, "program = \"QSL\"\n").unwrap();
+    let message = super::load_from(Some(&file), "QSL")
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("`coordinator`"), "{message}");
+}
+
+#[test]
+#[trace("FR-054-AC-20", "FR-054-AC-18")]
+fn membership_edits_reset_the_cached_report_and_idle_runs_but_not_the_adoption_revision() {
+    use crate::program_review::ProgramScope;
+    let scope = |extra: &str| -> ProgramScope {
+        toml::from_str(&format!(
+            "program = \"EXAMPLE\"\nlinear_team = \"EX\"\ncoordinator = \"host-a:team:lead\"\n\
+             {extra}\n[[projects]]\nname = \"Example project\"\nprimary_initiative = \"Example\"\n\n[[repos]]\n\
+             name = \"example-org/example\"\npurpose = \"example\"\n\n[[lanes]]\n\
+             address = \"host-b:team:lane-1\"\nowns = \"worker\"\n"
+        ))
+        .expect("example scope")
+    };
+    let before = scope("");
+    let after =
+        scope("\n[[projects]]\nname = \"Another project\"\nprimary_initiative = \"Example\"\n");
+    assert_eq!(before.guard_revision(), after.guard_revision());
+    assert_ne!(before.report_revision(), after.report_revision());
+
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let at_revision = |at: i64, revision: &str| {
+        let mut observed = observation(at, vec![lane(ClassKind::Idle, Some("SWM-1"))], &[]);
+        observed.scope_revision = revision.to_owned();
+        observed
+    };
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                at_revision(at, &before.report_revision()),
+            )
+            .expect("scoped observation");
+    }
+    let at = START + 15 * MINUTE;
+    let report = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            at_revision(at, &after.report_revision()),
+        )
+        .expect("observation after a membership edit");
+    let finding = &report.findings[0];
+    assert_eq!(finding.idle_since_ms, Some(at));
+    assert!(!finding.eligible, "a membership edit restarts the idle run");
+    assert!(
+        store
+            .claim(
+                PROGRAM,
+                &entry(true),
+                &binding(at),
+                &before.report_revision(),
+                at
+            )
+            .expect("claim check")
+            .is_none(),
+        "a report cached under the old membership is not valid for the new one"
+    );
+}

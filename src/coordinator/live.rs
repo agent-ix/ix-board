@@ -114,6 +114,8 @@ pub(super) fn collect(
         FleetConfig::from_toml(settings.as_ref(), std::env::var("IX_PROMETHEUS_URL").ok())
             .map_err(|error| GuardError::Configuration(error.to_string()))?;
     config.host_timeout = config.host_timeout.min(timeout);
+    // Ticket keys come from this program's own Linear team, not the fleet's program.
+    config.team_keys = scope.linear_team.iter().cloned().collect();
     let (relay_snapshot, mut receipts) = live::read_relay(config.host_timeout);
     timing("relay", started.elapsed());
     let relay_now = relay_snapshot
@@ -321,7 +323,7 @@ pub(super) fn collect(
     timing("total", started.elapsed());
     Ok(Observation {
         observed_ms: super::now_ms(),
-        scope_revision: super::digest(&scope)?,
+        scope_revision: scope.report_revision(),
         binding,
         lanes,
         inventory,
@@ -1265,6 +1267,12 @@ mod tests {
         };
         let scope = ProgramScope {
             program: "qsl".into(),
+            linear_team: None,
+            herdr_workspace: None,
+            coordinator: None,
+            orchestrator: None,
+            planner: None,
+            plan: None,
             initiatives: Vec::new(),
             projects: vec![ProjectPlacement {
                 name: project.name.clone(),

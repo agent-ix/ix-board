@@ -232,10 +232,19 @@ fn status_with_an_unwritable_ledger_reports_ledger_unwritable() {
 #[trace("FR-034-AC-30")]
 fn fleet_self_test_and_custom_cadence_job_preserve_incomplete_exit_two() {
     let dir = tempfile::tempdir().unwrap();
+    let scope = dir.path().join("Example.toml");
+    std::fs::write(&scope, "program = \"Example\"\nlinear_team = \"DEV\"\n").unwrap();
     let config = dir.path().join("config.toml");
-    std::fs::write(&config, "").unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "[programs.Example]\nscope = {:?}\n",
+            scope.display().to_string()
+        ),
+    )
+    .unwrap();
     let manifest = dir.path().join("cadence.json");
-    std::fs::write(&manifest, r#"{"jobs":[{"program":"Example","team":"DEV","id":"custom-self-check","kind":"fleet_self_test","interval_secs":3600,"command":["fleet","self-test"],"owner_role":"minder"}]}"#).unwrap();
+    std::fs::write(&manifest, r#"{"jobs":[{"program":"Example","id":"custom-self-check","kind":"fleet_self_test","interval_secs":3600,"command":["fleet","self-test"],"owner_role":"minder"}]}"#).unwrap();
     for args in [
         vec!["--json", "fleet", "self-test"],
         vec![

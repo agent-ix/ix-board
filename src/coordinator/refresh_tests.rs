@@ -27,7 +27,6 @@ fn setup(directory: &std::path::Path) -> (Config, Program) {
     (
         Config {
             state_path: directory.join("guard.sqlite3"),
-            programs: BTreeMap::from([(PROGRAM.into(), entry.clone())]),
         },
         entry,
     )

@@ -21,8 +21,12 @@ fn explicit_adoption_rejects_invalid_roster_before_any_assignment_or_guard_state
     let scope = directory.path().join("scope.toml");
     let roster = directory.path().join("roster.json");
     let state = directory.path().join("guard.sqlite3");
-    std::fs::write(&scope, "program='demo'\n[[projects]]\nname='Demo'\nprimary_initiative='Demo'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='draco:demo:code'\nowns='demo'\n").expect("scope");
-    std::fs::write(&config, format!("[coordinator]\nstate_path={state:?}\n[coordinator.programs.demo]\ncoordinator='draco:demo:plan'\nscope={scope:?}\n")).expect("configuration");
+    std::fs::write(&scope, "program='demo'\ncoordinator='host-a:demo:plan'\n[[projects]]\nname='Demo'\nprimary_initiative='Demo'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\nowns='demo'\n").expect("scope");
+    std::fs::write(
+        &config,
+        format!("[coordinator]\nstate_path={state:?}\n[programs.demo]\nscope={scope:?}\n"),
+    )
+    .expect("configuration");
     std::fs::write(&roster, "{malformed").expect("invalid roster");
     let output = command(&config)
         .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
@@ -142,9 +146,9 @@ fn failed_live_source_persists_unknown_and_refresh_attempt_without_consuming_fle
     let config = directory.path().join("config.toml");
     let scope = directory.path().join("scope.toml");
     let state = directory.path().join("guard.sqlite3");
-    std::fs::write(&scope, "program='demo'\n[[projects]]\nname='Demo'\nprimary_initiative='Demo'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='draco:demo:code'\nowns='demo'\n").expect("explicit scope");
+    std::fs::write(&scope, "program='demo'\ncoordinator='host-a:demo:plan'\n[[projects]]\nname='Demo'\nprimary_initiative='Demo'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\nowns='demo'\n").expect("explicit scope");
     let config_text = format!(
-        "[coordinator]\nstate_path={:?}\n[coordinator.programs.demo]\ncoordinator='draco:demo:plan'\nscope={:?}\n",
+        "[coordinator]\nstate_path={:?}\n[programs.demo]\nscope={:?}\n",
         state, scope
     );
     std::fs::write(&config, config_text).expect("scratch guard config");

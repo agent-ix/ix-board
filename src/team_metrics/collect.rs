@@ -839,7 +839,19 @@ mod tests {
     #[test]
     fn provider_receipt_and_cached_provenance_do_not_inherit_linear_poll_times() {
         let dir = tempfile::tempdir().unwrap();
-        let config: Config = serde_json::from_value(serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":dir.path().join("state.sqlite"),"scopes":[{"team_id":"fixture","scope_id":"work","selectors":{"team":"SWM"},"leads":["host-a:SWM:code"],"herdr_teams":[],"retro_config":"unused"}]})).unwrap();
+        let mut config: Config = serde_json::from_value(serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":dir.path().join("state.sqlite")})).unwrap();
+        config.scopes.push(super::super::ScopeConfig {
+            team_id: "fixture".into(),
+            scope_id: "work".into(),
+            program: "SWM".into(),
+            selectors: super::super::Selectors {
+                team: Some("SWM".into()),
+                ..Default::default()
+            },
+            leads: vec!["host-a:SWM:code".into()],
+            herdr_teams: Vec::new(),
+            retro_config: "unused".into(),
+        });
         let mut collector = Collector::open(config.clone()).unwrap();
         let batch = |linear_at: i64, github_at: i64, available: bool| {
             let record = serde_json::from_value(serde_json::json!({

@@ -12,7 +12,7 @@ relationships:
 
 ## Description
 
-`ix-board cadence due --program P --team T` SHALL read a configured cadence
+`ix-board cadence due --program P` SHALL read a configured cadence
 manifest and the existing fleet ledger, and report every matching job as due,
 overdue, or not due. A job without a successful or failed run record is due
 immediately. A job is due when its interval has elapsed since its last
@@ -29,7 +29,7 @@ completion time and outcome in the existing fleet ledger whether the command
 succeeds or fails. A snapshot job MAY declare `after_success`.
 
 When declared, `after_success` SHALL be exactly a `retro delta --config <file>`
-or `retro delta --team <team>` argv, optionally followed by `--notify` for
+or `retro delta --program <P>` argv, optionally followed by `--notify` for
 interactive harness callers. Scheduled jobs SHALL NOT notify: a scheduler has
 no genuine harness identity. The default follow-up SHALL omit `--notify`;
 the minder/program-manager reads stored snapshot defects through `retro delta`
@@ -40,13 +40,15 @@ follow-up SHALL make the cadence run fail. Supported
 job kinds are `retro_snapshot`, `fleet_tick`, `hygiene` and `host_check`. A
 `host_check` job SHALL use exactly the argv `["host", "check"]` and run on the
 machine where cadence is invoked. Jobs are configured
-by program and team and declare a stable job id, positive interval, kind, argv
+by registered program and declare a stable job id, positive interval, kind, argv
 sequence and owner role. The cadence loader SHALL reject an invalid or
-ambiguous manifest entry before execution. Cadence does not start a host scheduler. A separate installer stages rendered launchd units.
+ambiguous manifest entry before execution. A job's ledger team key is the lower-case name of its registered program in the program registry
+([FR-019](FR-019-program-scope-check.md)); a manifest job that still carries `team` is refused
+with an error naming the registry. Cadence does not start a host scheduler. A separate installer stages rendered launchd units.
 
 ## Configuration
 
-First `cadence due --program QSL --team qsl` on each host generates three local
+First `cadence due --program QSL` on each host generates three local
 jobs without extra flags: `retro-qsl` (1800 seconds), `cadence-checker` (host
 check, 300 seconds), and `hygiene-check` (300 seconds). The checker host check
 also records the scheduler heartbeat. Hygiene uses the local identity when
@@ -82,11 +84,12 @@ manifest is shared configuration and is not stored in the fleet ledger.
 | FR-049-AC-5 | `--alert` emits an alert only when the configured cadence checker job is overdue. | Test |
 | FR-049-AC-6 | Cadence uses the existing fleet ledger and does not create a scheduler or write state into a repository. | Test |
 | FR-049-AC-7 | A valid snapshot job runs its configured delta only after snapshot success; snapshot failure skips the delta, and a delta failure is recorded as a failed cadence run. Non-notifying delta and explicit interactive --notify argv are accepted. Cadence tests cover both failure transitions. Delta tests use hand-written retro records and an injected sender; no test sends a real notification. | Test |
-| FR-049-AC-8 | First `cadence due` without an explicit or environment manifest creates a default 30-minute retro snapshot job for the requested program/team, followed by `retro delta --team <team>` without notifications; reruns are byte-for-byte no-ops and existing manifests are never replaced. | Test |
+| FR-049-AC-8 | First `cadence due` without an explicit or environment manifest creates a default 30-minute retro snapshot job for the requested program, `retro snapshot --program <P>`, followed by `retro delta --program <P>` without notifications; reruns are byte-for-byte no-ops and existing manifests are never replaced. | Test |
 | FR-049-AC-9 | A host-check job accepts only `host check`, runs that argv as a child without shell expansion, and records its success or failure in the cadence ledger. | Test |
 | FR-049-AC-10 | Default generation adds a 300-second local host-check heartbeat and a 300-second local hygiene check. Check runs without host flags using local identity; cadence rejects hygiene clean and apply argv. Existing manifests remain unchanged. | Test |
-| FR-049-AC-12 | The launchd installer renders four templates using HOME and the detected host label, supports host/binary/output directory overrides and program/team selection, escapes XML values, and stages units without loading them. Equal existing files are unchanged; differing files are refused unless --force is set. Installation reports each outcome. | Test |
+| FR-049-AC-12 | The launchd installer renders four templates using HOME and the detected host label, supports host/binary/output directory overrides and program selection, escapes XML values, and stages units without loading them. Equal existing files are unchanged; differing files are refused unless --force is set. Installation reports each outcome. | Test |
 | FR-049-AC-11 | An alert dry run validates and names one full relay recipient without starting notification transport; broadcast addresses are rejected. | Test |
+| FR-049-AC-13 | A cadence job names only its registered `program`; loading the manifest sets each job's ledger team key to the lower-case registered program name, whatever the program's `linear_team`, and the ledger keys runs by program, that key and job id, so runs recorded under the lower-case name stay current. A job with `team` or an unregistered program is refused before any job runs. `cadence due` takes `--program` only, and generated retro jobs use `--program`. | Test |
 
 ## Deployment
 
@@ -97,7 +100,7 @@ on each host. Ensure non-login PATH contains `gh`, `agent-msg`, and any source
 tools required by retro. Supply host identity and telemetry through the host's
 existing ix-board setup. Never copy credential values into unit files.
 
-On macOS, run `ix-board-install-launchd --program QSL --team qsl`. The
+On macOS, run `ix-board-install-launchd --program QSL`. The
 installer renders `deploy/launchd/*.plist.in` into `~/Library/LaunchAgents/`,
 using `HOME` and `IX_BOARD_HOST` (or the local hostname). Override `--host`,
 `--binary` or `--output-dir` when needed. It creates the log directory but does
@@ -122,7 +125,7 @@ timers require a persistent user manager (login lingering or an active login).
 For an overdue drill, stop one check timer, wait until two intervals have
 elapsed since its last completed run, observe `due` exit 2 naming it, and
 restart the timer. Do not backdate ledger records. After 24 hours rerun
-`ix-board cadence due --program QSL --team qsl --json` on every host and retain
+`ix-board cadence due --program QSL --json` on every host and retain
 the output and exit status. Exit 1 can occur between a job becoming due and
 its scheduler starting it; exit 2 means overdue and needs investigation.
 

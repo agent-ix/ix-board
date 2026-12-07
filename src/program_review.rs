@@ -5,6 +5,7 @@
 
 use crate::scope::classify_leaves;
 use crate::{Error, Initiative, Issue, Project, WorkflowStateType, WorkspaceSnapshot};
+use ix_trace_rs::implements;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,10 +14,29 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use thiserror::Error as ThisError;
 
+/// One program's definition: membership, lanes, Linear team and roles (FR-019).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramScope {
     pub program: String,
+    /// Linear team key of the program's tickets, such as `QSL`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear_team: Option<String>,
+    /// Herdr workspace of the program's sessions; the program name when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub herdr_workspace: Option<String>,
+    /// Relay address of the coordinator (the minder), in `server:workspace:tab` form.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator: Option<String>,
+    /// Relay address of the fleet orchestrator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestrator: Option<String>,
+    /// Relay address of the planner that supplies the program's projects.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<String>,
+    /// Location of the program's plan document.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     #[serde(default)]
     pub initiatives: Vec<NamedRef>,
     #[serde(default)]
@@ -69,6 +89,9 @@ pub struct LaneRef {
     pub address: String,
     /// What this lane owns in the program.
     pub owns: String,
+    /// Number of tickets the lane works at once; one when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u32>,
 }
 
 #[derive(Debug, ThisError)]
@@ -135,20 +158,147 @@ impl ProgramScope {
                 )));
             }
         }
+        let mut seen_lanes = BTreeSet::new();
         for lane in &self.lanes {
-            let parts: Vec<&str> = lane.address.split(':').collect();
-            if parts.len() != 3
-                || parts.iter().any(|part| part.trim().is_empty())
-                || lane.owns.trim().is_empty()
-            {
+            if !crate::relay_address::is_valid(&lane.address) || lane.owns.trim().is_empty() {
                 return Err(ProgramReviewError::InvalidScope(format!(
                     "lane {:?} needs server:workspace:tab and an ownership description",
                     lane.address
                 )));
             }
+            if lane.slots == Some(0) {
+                return Err(ProgramReviewError::InvalidScope(format!(
+                    "lane {:?} slots must be a positive whole number",
+                    lane.address
+                )));
+            }
+            if !seen_lanes.insert(lane.address.to_lowercase()) {
+                return Err(ProgramReviewError::InvalidScope(format!(
+                    "lane {:?} is listed more than once",
+                    lane.address
+                )));
+            }
+        }
+        for (field, value) in [
+            ("linear_team", &self.linear_team),
+            ("herdr_workspace", &self.herdr_workspace),
+            ("plan", &self.plan),
+        ] {
+            if value.as_ref().is_some_and(|value| value.trim().is_empty()) {
+                return Err(ProgramReviewError::InvalidScope(format!(
+                    "{field} must not be empty"
+                )));
+            }
+        }
+        for (field, value) in self.roles() {
+            if !crate::relay_address::is_valid(value) {
+                return Err(ProgramReviewError::InvalidScope(format!(
+                    "{field} {value:?} must be a server:workspace:tab address"
+                )));
+            }
+            if seen_lanes.contains(&value.to_lowercase()) {
+                return Err(ProgramReviewError::InvalidScope(format!(
+                    "{field} {value:?} is also listed as a worker lane"
+                )));
+            }
         }
         Ok(())
     }
+
+    /// The configured role addresses as `(field, address)` pairs, in a fixed order.
+    #[implements("FR-019-AC-6")]
+    pub fn roles(&self) -> impl Iterator<Item = (&'static str, &str)> {
+        [
+            ("coordinator", &self.coordinator),
+            ("orchestrator", &self.orchestrator),
+            ("planner", &self.planner),
+        ]
+        .into_iter()
+        .filter_map(|(field, value)| value.as_deref().map(|value| (field, value)))
+    }
+
+    /// The Herdr workspace that holds the program's sessions.
+    #[implements("FR-019-AC-6")]
+    pub fn workspace(&self) -> &str {
+        self.herdr_workspace.as_deref().unwrap_or(&self.program)
+    }
+
+    /// Hash of the parts the coordinator guard and its adoption baseline depend on: the program
+    /// name, the coordinator and the worker lane addresses. Projects, repositories, lane
+    /// descriptions, slots and comments do not change it.
+    #[implements("FR-054-AC-18")]
+    pub fn guard_revision(&self) -> String {
+        let lanes: BTreeSet<String> = self
+            .lanes
+            .iter()
+            .map(|lane| lane.address.to_lowercase())
+            .collect();
+        hash_parts(
+            b"program-guard-v1\0",
+            [
+                self.program.to_lowercase(),
+                self.coordinator
+                    .as_deref()
+                    .map(str::to_lowercase)
+                    .unwrap_or_default(),
+            ]
+            .into_iter()
+            .chain(lanes),
+        )
+    }
+
+    /// Hash of the program's membership: its Linear team, project names and repositories. Lane
+    /// descriptions, slots, roles and comments do not change it.
+    #[implements("FR-054-AC-20")]
+    pub fn membership_revision(&self) -> String {
+        let projects: BTreeSet<String> = self
+            .projects
+            .iter()
+            .map(|project| project.name.to_lowercase())
+            .collect();
+        let repos: BTreeSet<String> = self
+            .repos
+            .iter()
+            .map(|repo| repo.name.to_lowercase())
+            .collect();
+        // Counts separate the two name lists so a name cannot move between them unnoticed.
+        hash_parts(
+            b"program-membership-v1\0",
+            [
+                self.linear_team
+                    .as_deref()
+                    .map(str::to_lowercase)
+                    .unwrap_or_default(),
+                projects.len().to_string(),
+            ]
+            .into_iter()
+            .chain(projects)
+            .chain(std::iter::once(repos.len().to_string()))
+            .chain(repos),
+        )
+    }
+
+    /// The revision a cached coordinator report and its idle runs are valid for: the guard
+    /// revision and the membership revision together, so either change resets them.
+    #[implements("FR-054-AC-20")]
+    pub fn report_revision(&self) -> String {
+        hash_parts(
+            b"program-report-v1\0",
+            [self.guard_revision(), self.membership_revision()],
+        )
+    }
+}
+
+/// SHA-256 of a domain tag and length-prefixed parts, so distinct part lists never hash alike.
+fn hash_parts(tag: &[u8], parts: impl IntoIterator<Item = String>) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(tag);
+    for part in parts {
+        hasher.update(part.len().to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    format!("{:x}", hasher.finalize())
 }
 
 fn valid_repo_path(path: &str) -> bool {
@@ -175,6 +325,9 @@ pub struct ScopeCheckReport {
     pub missing_projects: Vec<String>,
     pub missing_repositories: Vec<String>,
     pub unplaced_projects: Vec<String>,
+    /// The scope file's `plan`, shown for reference; it does not affect validity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
 }
 
 impl ScopeCheckReport {
@@ -286,6 +439,7 @@ fn github_cli_token() -> Option<String> {
 }
 
 /// Deterministic catalog validation, used for both live checks and recorded fixtures.
+#[implements("FR-019-AC-2", "FR-019-AC-6")]
 pub fn validate_scope_catalog(
     scope: &ProgramScope,
     initiatives: &[Initiative],
@@ -341,6 +495,7 @@ pub fn validate_scope_catalog(
         missing_projects,
         missing_repositories: Vec::new(),
         unplaced_projects,
+        plan: scope.plan.clone(),
     };
     report.unplaced_projects.sort();
     report

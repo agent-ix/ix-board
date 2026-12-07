@@ -23,7 +23,9 @@ relationships:
 When operational scopes are configured, ix-board SHALL export cached flow and
 effort measurements using the existing retro calculations and native work
 history. Each scope has a stable operational team/scope identity, explicit
-Linear selectors and verified lead addresses. The exporter SHALL preserve
+Linear selectors and verified lead addresses. The scope names its program in the program
+registry ([FR-019](FR-019-program-scope-check.md)), which supplies its Linear team, leads and
+Herdr workspace. The exporter SHALL preserve
 unavailable evidence and independent assignment, execution and pause facts.
 
 ## Behavior
@@ -69,6 +71,7 @@ evidence is retained for at most seven days within a 64 MiB SQLite file limit.
 | FR-033-AC-13 | A complete selected population of at most 50 linked PR identities per repository is read directly in batches of at most 25, with every requested identity present and validated. Larger selections use repository state with at most four 50-row pages per open/recent cohort; incomplete, malformed, absent or stale evidence cannot certify an empty, clean or unmerged population. Required nullable native fields must be present and PR state/timestamps consistent. Cache representations bind the provider and effective credential; unknown credentials cannot reuse private bodies. Cache hits retain source observation times, conditional 304 responses require an existing valid representation, and cached metric values expire after the configured GitHub collection interval plus a 15-minute allowance. Response-cache reuse remains limited to 15 minutes; source age and last-success timestamps remain explicit, and failed refreshes never re-date evidence. Query/output/time and shared SQLite storage limits are enforced: 16 KiB requests, 1 MiB response bodies, 20-second transport deadlines and a 45-second collection admission deadline; response storage is at most one eighth of the journal ceiling capped at 4 MiB and 128 entries, retained at most seven days. | Test |
 | FR-033-AC-14 | The exporter serves the fleet tick gauges from the last committed tick in the fleet ledger, omits them when it is older than twice the tick interval, serves the ready-buffer deficit with bounded labels, and omits each value whose source is unavailable. | Test |
 | FR-033-AC-15 | The exporter decodes only version-2 work snapshots and refuses a version-1 snapshot with `scope`. A lead's orchestration counts as scope effort only when its snapshot lane focus is a ticket among the selected tickets or the scope population, or a selected project or initiative; no focus, a named focus or a focus outside the scope leaves it unattributed. A snapshot `paused` object in force at its observation time marks the lead paused and an absent or ended one marks it not paused. A change of focus target within one session counts one `focus_revisions` change. | Test |
+| FR-033-AC-16 | Each exporter scope names a registered `program`. Its Linear team selector is the program's `linear_team`, its leads are the program's coordinator, orchestrator and planner, and its Herdr workspace is the program's `herdr_workspace` (or the program name); `selectors` may narrow it by initiatives, projects and tickets only. A scope with `leads`, `herdr_teams` or `selectors.team`, an unregistered program, or a program without `linear_team` is refused before the exporter binds or reads a source. | Test |
 
 ## Dependencies
 

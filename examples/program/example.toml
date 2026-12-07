@@ -1,0 +1,37 @@
+# An example program definition. `[programs.EXAMPLE]` in the ix-board configuration names this file.
+program = "EXAMPLE"
+linear_team = "EX"
+herdr_workspace = "example"
+coordinator = "host-a:example:lead"
+orchestrator = "host-a:example:orchestrator"
+planner = "host-a:example:plan"
+plan = "/home/user/plans/example.md"
+out_of_scope = ["Example work kept for later"]
+
+[[initiatives]]
+name = "Example initiative"
+
+[[projects]]
+name = "Example project one"
+primary_initiative = "Example initiative"
+
+[[projects]]
+name = "Example project two"
+primary_initiative = "Example initiative"
+
+[[repos]]
+name = "example-org/example-service"
+purpose = "Service code"
+
+[[repos]]
+name = "example-org/example-spec"
+purpose = "Specification"
+
+[[lanes]]
+address = "host-b:example:lane-1"
+owns = "Worker lane"
+slots = 2
+
+[[lanes]]
+address = "host-c:example:lane-2"
+owns = "Worker lane"

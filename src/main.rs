@@ -352,12 +352,11 @@ enum FleetCommand {
 
 #[derive(Subcommand, Debug)]
 enum CadenceCommand {
-    /// Report due and overdue jobs for one program and team.
+    /// Report due and overdue jobs for one registered program.
     Due {
+        /// Registered program; its team comes from the program registry.
         #[arg(long)]
         program: String,
-        #[arg(long)]
-        team: String,
         /// Emit an alert when the cadence checker job is overdue.
         #[arg(long)]
         alert: bool,
@@ -492,11 +491,11 @@ enum RetroCommand {
     /// Append one record of the metric catalog to the team's retro store.
     Snapshot {
         /// JSON retro configuration file.
-        #[arg(long, required_unless_present = "team", conflicts_with = "team")]
+        #[arg(long, required_unless_present = "program", conflicts_with = "program")]
         config: Option<PathBuf>,
-        /// Team using automatically discovered Herdr and gate log sources.
+        /// Registered program, read with no retro file from the program registry.
         #[arg(long, required_unless_present = "config")]
-        team: Option<String>,
+        program: Option<String>,
         /// Trailing window for window metrics: seconds, minutes, hours or days (90s, 20m, 4h, 2d).
         #[arg(long, default_value = retro::DEFAULT_WINDOW)]
         window: String,
@@ -504,11 +503,11 @@ enum RetroCommand {
     /// Compare the latest snapshot with the previous one and the baseline, reading only the store.
     Delta {
         /// JSON retro configuration file.
-        #[arg(long, required_unless_present = "team", conflicts_with = "team")]
+        #[arg(long, required_unless_present = "program", conflicts_with = "program")]
         config: Option<PathBuf>,
-        /// Team using automatically discovered Herdr and gate log sources.
+        /// Registered program, read with no retro file from the program registry.
         #[arg(long, required_unless_present = "config")]
-        team: Option<String>,
+        program: Option<String>,
         /// Send stored delta defects to the cadence manifest alert_recipient.
         #[arg(long)]
         notify: bool,
@@ -556,8 +555,20 @@ enum ProgramScopeCommand {
     /// Check listed records and report unplaced projects.
     Check {
         /// TOML program scope file.
-        #[arg(long, required = true)]
-        scope: PathBuf,
+        #[arg(long, required_unless_present = "program", conflicts_with = "program")]
+        scope: Option<PathBuf>,
+        /// Registered program whose scope file to check.
+        #[arg(long)]
+        program: Option<String>,
+    },
+    /// Compare a program's [[lanes]] with the sessions registered in its Herdr workspace.
+    Lanes {
+        /// Registered program.
+        #[arg(long)]
+        program: String,
+        /// Relay read deadline.
+        #[arg(long, default_value = "20s", value_parser = parse_duration)]
+        timeout: u64,
     },
 }
 
@@ -784,6 +795,7 @@ enum Output {
         label: String,
     },
     ProgramScopeCheck(ScopeCheckReport),
+    ProgramLaneDrift(ix_board::program_registry::LaneDrift),
     #[cfg(test)]
     ProgramRoadmap(ProgramRoadmap),
     Reconcile(ReconcileReport),
@@ -1059,6 +1071,7 @@ fn output_outcome(output: &Output) -> Outcome {
             Outcome::Partial
         }
         Output::ProgramScopeCheck(report) if !report.is_valid() => Outcome::Partial,
+        Output::ProgramLaneDrift(report) if !report.is_clean() => Outcome::Partial,
         _ => Outcome::Ok,
     }
 }
@@ -1333,21 +1346,21 @@ fn run(command: Command) -> Result<Output, Error> {
             command:
                 RetroCommand::Snapshot {
                     config,
-                    team,
+                    program,
                     window,
                 },
-        } => run_retro_snapshot(config.as_deref(), team.as_deref(), &window),
+        } => run_retro_snapshot(config.as_deref(), program.as_deref(), &window),
         Command::Retro {
             command:
                 RetroCommand::Delta {
                     config,
-                    team,
+                    program,
                     notify,
                     manifest,
                 },
         } => run_retro_delta(
             config.as_deref(),
-            team.as_deref(),
+            program.as_deref(),
             notify,
             manifest.as_deref(),
         )
@@ -1380,11 +1393,26 @@ fn run(command: Command) -> Result<Output, Error> {
         )
         .map(Output::RetroEval),
         Command::Scope {
-            command: ProgramScopeCommand::Check { scope },
+            command: ProgramScopeCommand::Lanes { program, timeout },
+        } => run_scope_lanes(&program, std::time::Duration::from_secs(timeout))
+            .map(Output::ProgramLaneDrift),
+        Command::Scope {
+            command: ProgramScopeCommand::Check { scope, program },
         } => {
-            let scope = ProgramScope::load(scope).map_err(|error| Error::ProgramReview {
-                message: error.to_string(),
-            })?;
+            let scope = match (scope, program) {
+                (Some(path), None) => {
+                    ProgramScope::load(path).map_err(|error| Error::ProgramReview {
+                        message: error.to_string(),
+                    })?
+                }
+                (None, Some(program)) => ix_board::program_registry::resolve_configured(&program)
+                    .map_err(|error| Error::ProgramReview {
+                        message: error.to_string(),
+                    })?
+                    .scope()
+                    .clone(),
+                _ => unreachable!("clap requires exactly one of --scope and --program"),
+            };
             let source = LinearGraphQlSource::from_env()?;
             let read = source.summary_snapshot_cached()?;
             let report = ix_board::program_review::check_summary_scope(&scope, &read.data)?;
@@ -2117,17 +2145,48 @@ fn fetch_metrics_text(url: &str) -> Result<String, Error> {
     })
 }
 
+/// Compares a registered program's lanes with the relay registry.
+#[implements("FR-019-AC-9")]
+fn run_scope_lanes(
+    program: &str,
+    timeout: std::time::Duration,
+) -> Result<ix_board::program_registry::LaneDrift, Error> {
+    let error = |message: String| Error::ProgramReview { message };
+    let program = ix_board::program_registry::resolve_configured(program)
+        .map_err(|failure| error(failure.to_string()))?;
+    ix_board::program_registry::registered_lane_drift(&program, timeout).map_err(error)
+}
+
+/// The retro configuration from a file, or from the program registry alone.
+#[implements("FR-024-AC-24", "FR-024-AC-26")]
+fn retro_config(
+    config_path: Option<&std::path::Path>,
+    program: Option<&str>,
+) -> Result<retro::RetroConfig, Error> {
+    match (config_path, program) {
+        (Some(path), None) => Ok(retro::RetroConfig::load(path).map_err(retro::RetroError::from)?),
+        (None, Some(program)) => {
+            let program =
+                ix_board::program_registry::resolve_configured(program).map_err(|error| {
+                    Error::ProgramReview {
+                        message: error.to_string(),
+                    }
+                })?;
+            retro::RetroConfig::for_program(&program).map_err(|error| Error::ProgramReview {
+                message: error.to_string(),
+            })
+        }
+        _ => unreachable!("clap requires exactly one of --config and --program"),
+    }
+}
+
 #[implements("FR-024-AC-24")]
 fn run_retro_snapshot(
     config_path: Option<&std::path::Path>,
-    team: Option<&str>,
+    program: Option<&str>,
     window: &str,
 ) -> Result<Output, Error> {
-    let config = match (config_path, team) {
-        (Some(path), None) => retro::RetroConfig::load(path).map_err(retro::RetroError::from)?,
-        (None, Some(team)) => retro::RetroConfig::for_team(team.to_owned()),
-        _ => unreachable!("clap requires exactly one of --config and --team"),
-    };
+    let config = retro_config(config_path, program)?;
     let window_secs = retro::parse_window(window).map_err(retro::RetroError::from)?;
     let store = retro::Store::from_env(&config.team).map_err(retro::RetroError::from)?;
     // A refused store path must cost no reads, so check it before any source is started.
@@ -2160,15 +2219,11 @@ fn run_retro_snapshot(
 #[implements("FR-027-AC-14")]
 fn run_retro_delta(
     config_path: Option<&std::path::Path>,
-    team: Option<&str>,
+    program: Option<&str>,
     notify: bool,
     cadence_manifest: Option<&std::path::Path>,
 ) -> Result<retro::DeltaReport, Error> {
-    let config = match (config_path, team) {
-        (Some(path), None) => retro::RetroConfig::load(path).map_err(retro::RetroError::from)?,
-        (None, Some(team)) => retro::RetroConfig::for_team(team.to_owned()),
-        _ => unreachable!("clap requires exactly one of --config and --team"),
-    };
+    let config = retro_config(config_path, program)?;
     let store = retro::Store::from_env(&config.team).map_err(retro::RetroError::from)?;
     let report = retro::run_delta(&config, &store)?;
     if !report.defects.is_empty() {
@@ -3568,27 +3623,28 @@ fn run_cadence(command: CadenceCommand) -> Result<Output, Error> {
     };
     let path = ix_board::cadence::manifest_path(manifest_override)
         .map_err(|error| Error::Cadence(error.to_string()))?;
+    let settings = ix_board::settings_value()?;
     let manifest = match &command {
-        CadenceCommand::Due { program, team, .. }
+        CadenceCommand::Due { program, .. }
             if manifest_override.is_none()
                 && std::env::var_os("IX_BOARD_CADENCE_MANIFEST").is_none()
                 && !path.exists() =>
         {
-            ix_board::cadence::generate_default_manifest(&path, program, team)
+            ix_board::cadence::generate_default_manifest(&path, settings.as_ref(), program)
         }
-        _ => ix_board::cadence::load_manifest(&path),
+        _ => ix_board::cadence::load_manifest_from(&path, settings.as_ref()),
     }
     .map_err(|error| Error::Cadence(error.to_string()))?;
-    let settings = ix_board::settings_value()?;
     match command {
         CadenceCommand::Due {
             program,
-            team,
             alert,
             dry_run,
             ..
         } => {
             let ledger = ix_board::cadence::open_ledger(settings.as_ref())
+                .map_err(|error| Error::Cadence(error.to_string()))?;
+            let team = ix_board::cadence::program_team(settings.as_ref(), &program)
                 .map_err(|error| Error::Cadence(error.to_string()))?;
             let report = ix_board::cadence::due(
                 &manifest,
@@ -4379,6 +4435,7 @@ fn run_build_status(
 
 #[implements("FR-050-AC-1")]
 #[implements("FR-048-AC-12")]
+#[implements("FR-019-AC-6", "FR-019-AC-9")]
 #[implements("FR-051-AC-1", "FR-051-AC-3")]
 fn render_human(output: &Output) -> String {
     match output {
@@ -4680,6 +4737,22 @@ fn render_human(output: &Output) -> String {
         Output::RetroDelta(report) => retro::render_delta_text(report),
         Output::RetroBackfill(report) => retro::render_backfill_text(report),
         Output::RetroEval(report) => retro::eval::render_text(report),
+        Output::ProgramLaneDrift(report) => {
+            let mut lines = vec![format!(
+                "program {} workspace {}",
+                report.program, report.workspace
+            )];
+            for lane in &report.unlisted {
+                lines.push(format!("registered but not in [[lanes]]: {lane}"));
+            }
+            for lane in &report.unregistered {
+                lines.push(format!("in [[lanes]] but not registered: {lane}"));
+            }
+            if report.is_clean() {
+                lines.push("lanes match the registry".to_owned());
+            }
+            lines.join("\n")
+        }
         Output::ProgramScopeCheck(report) => {
             let mut lines = Vec::new();
             for name in &report.missing_initiatives {
@@ -4696,6 +4769,9 @@ fn render_human(output: &Output) -> String {
             }
             if lines.is_empty() {
                 lines.push("scope valid".to_owned());
+            }
+            if let Some(plan) = &report.plan {
+                lines.push(format!("plan: {plan}"));
             }
             lines.join("\n")
         }
@@ -6349,6 +6425,73 @@ mod tests {
         );
     }
 
+    #[test]
+    #[trace("FR-019-AC-9")]
+    fn lane_drift_exits_non_zero_and_matching_lanes_exit_zero() {
+        let drift = |unlisted: &[&str], unregistered: &[&str]| {
+            Output::ProgramLaneDrift(ix_board::program_registry::LaneDrift {
+                program: "EXAMPLE".into(),
+                workspace: "EXAMPLE".into(),
+                unlisted: unlisted.iter().map(|lane| (*lane).to_owned()).collect(),
+                unregistered: unregistered.iter().map(|lane| (*lane).to_owned()).collect(),
+            })
+        };
+        assert_eq!(output_outcome(&drift(&[], &[])), Outcome::Ok);
+        for drifted in [
+            drift(&["host-a:example:lane-9"], &[]),
+            drift(&[], &["host-b:example:lane-1"]),
+        ] {
+            assert_eq!(output_outcome(&drifted), Outcome::Partial);
+            assert_ne!(output_outcome(&drifted).code(), 0);
+        }
+    }
+
+    #[test]
+    #[trace("FR-019-AC-9", "FR-024-AC-26", "FR-049-AC-13")]
+    fn program_commands_take_a_registered_program_name() {
+        let check = Cli::try_parse_from(["ix-board", "scope", "check", "--program", "QSL"])
+            .expect("parse scope check --program");
+        assert!(matches!(
+            check.command,
+            Command::Scope { command: ProgramScopeCommand::Check { scope: None, program: Some(program) } }
+                if program == "QSL"
+        ));
+        assert!(
+            Cli::try_parse_from([
+                "ix-board",
+                "scope",
+                "check",
+                "--program",
+                "QSL",
+                "--scope",
+                "x.toml"
+            ])
+            .is_err()
+        );
+        let lanes = Cli::try_parse_from(["ix-board", "scope", "lanes", "--program", "QSL"])
+            .expect("parse scope lanes");
+        assert!(matches!(
+            lanes.command,
+            Command::Scope { command: ProgramScopeCommand::Lanes { program, timeout: 20 } }
+                if program == "QSL"
+        ));
+        assert!(Cli::try_parse_from(["ix-board", "retro", "snapshot", "--program", "QSL"]).is_ok());
+        assert!(Cli::try_parse_from(["ix-board", "retro", "snapshot", "--team", "qsl"]).is_err());
+        assert!(Cli::try_parse_from(["ix-board", "cadence", "due", "--program", "QSL"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "ix-board",
+                "cadence",
+                "due",
+                "--program",
+                "QSL",
+                "--team",
+                "q"
+            ])
+            .is_err()
+        );
+    }
+
     /// Trace: FR-021-AC-3, FR-023-AC-1
     #[test]
     fn program_review_commands_accept_the_scope_file_option() {
@@ -6356,7 +6499,7 @@ mod tests {
             Cli::try_parse_from(["ix-board", "scope", "check", "--scope", "sample-team.toml"])
                 .expect("parse scope check");
         assert!(
-            matches!(scope.command, Command::Scope { command: ProgramScopeCommand::Check { scope } } if scope.to_str() == Some("sample-team.toml"))
+            matches!(scope.command, Command::Scope { command: ProgramScopeCommand::Check { scope: Some(scope), program: None } } if scope.to_str() == Some("sample-team.toml"))
         );
 
         let roadmap = Cli::try_parse_from(["ix-board", "roadmap", "--scope", "sample-team.toml"])
@@ -6568,6 +6711,25 @@ mod tests {
         );
         assert_eq!(json["missing_scope_initiatives"][0], "Missing Initiative");
         assert_eq!(json["missing_scope_projects"][0], "Missing Project");
+    }
+
+    #[test]
+    #[trace("FR-019-AC-6")]
+    fn scope_check_shows_the_plan_without_affecting_validity() {
+        let report = ScopeCheckReport {
+            plan: Some("/plans/example.md".to_owned()),
+            ..Default::default()
+        };
+        assert!(report.is_valid());
+        let output = Output::ProgramScopeCheck(report);
+        assert_eq!(output_outcome(&output), Outcome::Ok);
+        assert_eq!(
+            render_human(&output),
+            "scope valid\nplan: /plans/example.md"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(&encode_output_json(&output).unwrap()).unwrap();
+        assert_eq!(json["plan"], "/plans/example.md");
     }
 
     #[test]

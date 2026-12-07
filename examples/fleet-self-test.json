@@ -2,7 +2,6 @@
   "jobs": [
     {
       "program": "Example",
-      "team": "DEV",
       "id": "fleet-self-test",
       "interval_secs": 3600,
       "kind": "fleet_self_test",

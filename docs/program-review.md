@@ -39,6 +39,9 @@ owns = "cross-lane QSL review"
 | `[[repos]]` | GitHub repositories as `owner/name`, with a one-line `purpose` |
 | `[[lanes]]` | Relay addresses in `server:workspace:tab` form and what each lane owns |
 
+The scope file can also name the program's Linear team, Herdr workspace and
+roles. See [Program registry](#program-registry).
+
 Unknown keys are rejected. A project appears once, under its primary
 initiative, and its other memberships are shown beside it. Every project in a
 reviewed initiative should be in the file, and every in-scope ticket should
@@ -48,13 +51,150 @@ belong to a project.
 
 ```bash
 ix-board scope check --scope program.toml
+ix-board scope check --program EXAMPLE
 ```
 
 `scope check` confirms that each listed initiative and project exists in Linear
-and each repository exists on GitHub. It reports projects in the program's
+and each repository exists on GitHub. `--program` reads the scope file from the
+[program registry](#program-registry). It reports projects in the program's
 initiatives that the file has not placed. GitHub probes time out after 20
 seconds and the error names the repository. The command exits non-zero when the
 scope is invalid.
+
+## Program registry
+
+One scope file defines a program. The ix-board configuration lists each program
+once, under `[programs.<P>]`, and points at its scope file. Retro, fleet, fleet
+tick, cadence, the team metrics exporter and the coordinator guard take a
+program name. They read the program's projects, repositories, lanes, Linear team
+and roles from the scope file. They keep only their own settings.
+
+Register the program in `~/.config/ix-board/config.toml`:
+
+```toml
+[programs.EXAMPLE]
+scope = "/home/user/programs/example.toml"   # absolute path
+enforce = true                              # coordinator guard; default false
+```
+
+An entry holds only `scope` and `enforce`. Program names ignore case. The scope
+file must name the same program.
+
+A full scope file, also in
+[examples/program/example.toml](../examples/program/example.toml):
+
+```toml
+program = "EXAMPLE"
+linear_team = "EX"
+herdr_workspace = "example"      # default: the program name
+coordinator = "host-a:example:lead"
+orchestrator = "host-a:example:orchestrator"
+planner = "host-a:example:plan"
+plan = "/home/user/plans/example.md"
+out_of_scope = ["Example work kept for later"]
+
+[[initiatives]]
+name = "Example initiative"
+
+[[projects]]
+name = "Example project one"
+primary_initiative = "Example initiative"
+
+[[repos]]
+name = "example-org/example-service"
+purpose = "Service code"
+
+[[lanes]]
+address = "host-b:example:lane-1"
+owns = "Worker lane"
+slots = 2
+```
+
+Roles are `server:workspace:tab` addresses. A role is not a worker lane, so do
+not list it under `[[lanes]]`. A lane may appear only once. `slots` must be at
+least 1; it is checked, and nothing schedules from it yet. `scope check` prints
+`plan`; no tool reads it.
+
+### Which tool reads which field
+
+| Field | Read by |
+| --- | --- |
+| `program` | Every tool; it must match the registry entry. Retro stores and cadence runs are kept under the name in lower case |
+| `linear_team` | Retro (Linear team), fleet (team keys), coordinator guard (team keys), exporter (team selector) |
+| `herdr_workspace` | Retro (utilization), exporter (workspace), `scope lanes` |
+| `coordinator` | Coordinator guard, fleet tick (minder and lane lead), retro and exporter leads |
+| `orchestrator` | Fleet tick (orchestrator), retro and exporter leads |
+| `planner` | Fleet tick (planner of every project), retro and exporter leads |
+| `[[projects]]` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `scope check` |
+| `[[repos]]` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `scope check` |
+| `[[lanes]]` | Coordinator guard, fleet tick leads, `scope lanes` |
+| `[[initiatives]]`, `out_of_scope` | `scope check`, `roadmap` |
+| `plan` | `scope check` prints it |
+
+Each tool names the program:
+
+| Tool | Where |
+| --- | --- |
+| Coordinator guard | `coordinator check --program P`; `[coordinator]` keeps only `state_path` |
+| Fleet and fleet tick | `[fleet].program = "P"` |
+| Retro | `"program": "P"` in the retro file, or `retro snapshot --program P` |
+| Cadence | `"program": "P"` on each job; `cadence due --program P` |
+| Team metrics exporter | `"program": "P"` on each scope |
+
+The coordinator guard keeps two revisions of the scope file. The adoption
+revision covers the program name, the coordinator and the set of lane
+addresses; changing it ends the adoption baseline. The membership revision
+covers `linear_team`, the projects and the repositories. Changing either one
+discards the cached report and restarts idle runs. A membership edit keeps the
+adoption baseline.
+
+### Check lanes against the relay
+
+```bash
+ix-board scope lanes --program EXAMPLE
+```
+
+`scope lanes` reads the relay registry. It lists sessions registered in the
+program's Herdr workspace that are neither a lane nor a role. It also lists
+lanes that have no registration. It exits zero only when both lists are empty.
+If the relay registry cannot be read in full, it reports an error.
+
+### Move from the old keys
+
+The tools refuse the old keys. Each error names the key and its new place.
+Move them by hand on every host that runs ix-board, and install the new binary
+in the same step:
+
+1. Write the scope file, or add the new fields to the existing one. Each host
+   needs the scope file at the path its registry entry names.
+2. Replace `[coordinator.programs.P]` with `[programs.P]`. Keep `scope` and
+   `enforce`. Move `coordinator` to the scope file.
+3. In `[fleet]`, remove `team_keys`, `saturation_projects` and
+   `github_repositories`. Add `program = "P"`. Put missing projects under
+   `[[projects]]` and missing repositories under `[[repos]]`.
+4. In `[fleet_tick]`, remove `orchestrator`, `minder`, `leads` and `planners`.
+   Set `orchestrator`, `coordinator` and `planner` in the scope file. The
+   coordinator is the minder and the lead of every lane.
+5. In each retro file, replace `team`, `linear_teams`, `projects`, `repos`,
+   `herdr_teams` and `relay_leads` with `"program": "P"`. The store stays under
+   the program name in lower case, so existing history carries over.
+6. In the cadence manifest, remove `team` from each job. Change
+   `retro snapshot --team T` and `retro delta --team T` to `--program P`. Runs
+   are kept under the program name in lower case, so job history carries over.
+7. In the exporter configuration, add `"program": "P"` to each scope. Remove
+   `leads`, `herdr_teams` and `selectors.team`.
+8. Re-render the scheduler units, because `cadence due` no longer takes
+   `--team`. On macOS run `ix-board-install-launchd --program P --force`, then
+   reload each changed job with `launchctl bootout` and `launchctl bootstrap`.
+   On Linux copy `deploy/systemd-user/` again and run
+   `systemctl --user daemon-reload`. Edit or remove any unit you wrote by hand
+   that passes `--team`.
+9. Restart the team metrics exporter so it loads the new configuration.
+10. Re-adopt each enforcing program with `ix-board coordinator adopt --program P`,
+    as in [Establish current ownership](coordinator-guard.md#establish-current-ownership).
+    The adoption revision is computed differently now, so an earlier baseline
+    no longer matches, and the guard does not enforce until you adopt again.
+11. Run `ix-board scope check --program P` and `ix-board scope lanes --program P`.
 
 ## roadmap
 

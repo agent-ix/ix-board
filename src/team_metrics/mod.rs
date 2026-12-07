@@ -16,7 +16,7 @@ pub(crate) use github::guarded_graphql;
 pub(crate) use relay_work_wire as wire;
 
 pub use collect::Collector;
-pub use config::{Config, ScopeConfig, Selectors};
+pub use config::{Config, ScopeConfig, ScopeFile, ScopeSelectors, Selectors};
 pub use history::{History, read_history};
 pub use journal::Journal;
 pub use render::render;
@@ -27,6 +27,9 @@ pub use wire::{Assignment, Binding, Change, Event, EventPage};
 /// Typed exporter boundary failures; callers never branch on diagnostic prose.
 #[derive(Debug, ThisError)]
 pub enum Error {
+    /// A scope's program cannot be resolved, or the file carries a key the registry replaced.
+    #[error("team metrics program: {0}")]
+    Program(String),
     /// Invalid or unsupported configuration/evidence.
     #[error("invalid team metrics input: {0}")]
     Invalid(&'static str),

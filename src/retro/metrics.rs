@@ -1505,7 +1505,7 @@ fn utilization(out: &mut Out<'_>, sources: &Sources<'_>) {
         }
     }
     if out.wants("unnamed_wait_minutes_max") {
-        let teams = [out.config.team.clone()];
+        let teams = out.config.herdr_teams.clone();
         let wait = sources.agents.wait_activity(&teams).and_then(|rows| {
             rows.into_iter()
                 .filter(|row| row.wait_loop && !row.named_wait)
@@ -1874,12 +1874,24 @@ mod selected_tests {
         }
     }
 
+    fn test_program(extra: &str) -> crate::program_registry::ProgramDefinition {
+        crate::program_registry::ProgramDefinition::new(
+            std::path::PathBuf::from("/TEST.toml"),
+            false,
+            toml::from_str(&format!(
+                "program = \"TEST\"\nlinear_team = \"TEST\"\n{extra}"
+            ))
+            .unwrap(),
+        )
+    }
+
     #[test]
     #[trace("FR-024-AC-19")]
     fn tickets_closed_per_hour_requires_a_completed_issue_with_a_merged_attached_pr() {
         let config = RetroConfig::parse(
             std::path::Path::new("eval.json"),
-            r#"{"team":"TEST","gate_tickets":[],"projects":["P"],"repos":[]}"#,
+            r#"{"program":"TEST","gate_tickets":[]}"#,
+            &test_program("[[projects]]\nname = \"P\"\nprimary_initiative = \"I\"\n"),
         )
         .expect("parse retro config");
         let issue = |id: &str, number: u64| Issue {
@@ -1961,7 +1973,8 @@ mod selected_tests {
     fn selected_collection_skips_unrequested_source_families_and_returns_only_requested_ids() {
         let config = RetroConfig::parse(
             std::path::Path::new("eval.json"),
-            r#"{"team":"TEST","gate_tickets":[],"projects":[],"repos":[]}"#,
+            r#"{"program":"TEST","gate_tickets":[]}"#,
+            &test_program(""),
         )
         .unwrap();
         let no_reads = NoReads;
