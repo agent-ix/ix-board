@@ -130,11 +130,12 @@ fn record_lane_leads(
 }
 
 /// Whether positive evidence says an action was executed when its condition cleared.
-/// `answer_dialog` expects the lane out of BLOCKED; `investigate_lane` expects UNKNOWN to clear;
+/// `answer_dialog` expects the lane out of BLOCKED; `investigate_lane` expects a determined
+/// class (neither UNKNOWN nor UNREACHABLE) with no lane-scoped evidence defect;
 /// `push_next_ticket` expects the lane WORKING with its FR-037 focus on the pushed ticket,
 /// the head of its FR-072 list (the tick leaves the list unchanged). `resend_order` needs an
 /// `Acted` receipt join, deferred to SWM-255, so it has no `executed_at`.
-#[implements("FR-038-AC-10")]
+#[implements("FR-038-AC-10", "FR-039-AC-6")]
 fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
     let report = commit.report;
     let Some(row) = report
@@ -148,7 +149,7 @@ fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
         ActionKind::AnswerDialog => row.class != ClassKind::Blocked,
         ActionKind::ActOnUndetermined => row.class != ClassKind::Unreachable,
         ActionKind::InvestigateLane => {
-            row.class != ClassKind::Unknown
+            !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable)
                 && !report.defects.iter().any(|defect| {
                     defect.lane.as_deref().is_some_and(|lane| {
                         lane.eq_ignore_ascii_case(subject)

@@ -204,7 +204,8 @@ fn each_action_kind_is_emitted_by_its_condition_and_not_by_its_negation() {
     assert_eq!(push.detail["ticket"], "SWM-1");
     assert_eq!(push.detail["assignment_list"]["source"], "ix-relay FR-072");
     assert_eq!(push.target.role, "lane");
-    // resend_order only for STALE-ORDER.
+    assert!(of(&out, ActionKind::ResendOrder).is_empty());
+    // resend_order only for the stale_order flag, which leaves the IDLE class and its push.
     let mut stale = row(LANE, ClassKind::Idle, None, None);
     stale.stale_order = true;
     let out = rig.tick(&report(T0 + 2000, vec![stale], vec![]));
@@ -212,7 +213,7 @@ fn each_action_kind_is_emitted_by_its_condition_and_not_by_its_negation() {
         one(&out, ActionKind::ResendOrder).target.addr.as_deref(),
         Some(LANE)
     );
-    assert!(of(&out, ActionKind::PushNextTicket).is_empty());
+    assert_eq!(of(&out, ActionKind::PushNextTicket).len(), 1);
     // escalate_stuck for STUCK, nothing for WORKING.
     let out = rig.tick(&report(T0 + 3000, vec![stuck_lane()], vec![]));
     assert_eq!(of(&out, ActionKind::EscalateStuck).len(), 1);
@@ -553,14 +554,17 @@ fn source_defects_become_fix_source_in_the_tick_they_appear_and_a_stale_host_nev
         ]
     };
     let out = rig.tick(&report(T0, rows(), defects(T0)));
-    let undetermined = one(&out, ActionKind::ActOnUndetermined);
-    assert_eq!(undetermined.subject, LANE);
-    assert_eq!(undetermined.detail["treat_as"], "idle");
+    let investigate = one(&out, ActionKind::InvestigateLane);
+    assert_eq!(investigate.subject, LANE);
     assert_eq!(
-        undetermined.detail["class"], "IDLE",
+        (investigate.target.role, investigate.target.addr.as_deref()),
+        ("lane", Some(LANE))
+    );
+    assert!(investigate.detail.get("treat_as").is_none());
+    assert_eq!(
+        investigate.detail["class"], "IDLE",
         "the FR-034 class is kept"
     );
-    assert_eq!(undetermined.detail["remaining_ticket"], "SWM-1");
     let fixes = of(&out, ActionKind::FixSource);
     let first_ids: Vec<_> = fixes.iter().map(|f| f.id).collect();
     let again = rig.tick(&report(T0 + 1000, rows(), defects(T0 + 1000)));
@@ -582,11 +586,13 @@ fn source_defects_become_fix_source_in_the_tick_they_appear_and_a_stale_host_nev
             .iter()
             .all(|f| (f.target.role, f.target.addr.as_deref()) == ("orchestrator", Some(ORCH)))
     );
-    // The lane's other actions are still emitted, and the stale host's lane has no undetermined.
-    assert_eq!(of(&out, ActionKind::PushNextTicket).len(), 1);
-    assert_eq!(of(&out, ActionKind::ActOnUndetermined).len(), 1);
+    // A lane under investigation is never pushed work, and the stale host's lane is not
+    // investigated.
+    assert!(of(&out, ActionKind::PushNextTicket).is_empty());
+    assert!(of(&out, ActionKind::RouteIdleLane).is_empty());
+    assert_eq!(of(&out, ActionKind::InvestigateLane).len(), 1);
     assert!(
-        of(&out, ActionKind::ActOnUndetermined)
+        of(&out, ActionKind::InvestigateLane)
             .iter()
             .all(|a| a.subject == LANE)
     );
@@ -988,12 +994,12 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
         executed_of(&rig, ActionKind::EscalateBlock),
         vec![(None, Some(T0 + 4000))]
     );
-    // act_on_undetermined: executed once the lane's evidence is determined again.
+    // investigate_lane: executed once the lane has a determined class and no lane defect.
     let flawed = || vec![defect(DefectKind::NoEvents, Some("h"), Some(LANE), T0)];
     rig.tick(&report(T0 + 5000, vec![idle(LANE)], flawed()));
     rig.tick(&report(T0 + 6000, vec![working(LANE)], vec![]));
     assert_eq!(
-        executed_of(&rig, ActionKind::ActOnUndetermined),
+        executed_of(&rig, ActionKind::InvestigateLane),
         vec![(Some(T0 + 6000), Some(T0 + 6000))]
     );
     // ... but not when the lane merely became unreachable.
@@ -1004,7 +1010,7 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
         vec![],
     ));
     assert_eq!(
-        executed_of(&rig, ActionKind::ActOnUndetermined)[1],
+        executed_of(&rig, ActionKind::InvestigateLane)[1],
         (None, Some(T0 + 8000))
     );
     // push_next_ticket: executed when the lane WORKS with its focus on the pushed ticket, never
@@ -1247,18 +1253,15 @@ fn act_on_undetermined_never_goes_to_a_blocked_lane_but_to_its_lead() {
         vec![blocked("dialog", "permission")],
         flawed(T0),
     ));
-    let undetermined = one(&out, ActionKind::ActOnUndetermined);
+    let investigate = one(&out, ActionKind::InvestigateLane);
     assert_eq!(
-        (
-            undetermined.target.role,
-            undetermined.target.addr.as_deref()
-        ),
+        (investigate.target.role, investigate.target.addr.as_deref()),
         ("lead", Some(LEAD))
     );
-    assert_eq!(undetermined.reason, "lane_blocked_route_to_lead");
+    assert_eq!(investigate.reason, "lane_blocked_route_to_lead");
     let idle_out = rig.tick(&report(T0 + 1000, vec![idle(LANE)], flawed(T0 + 1000)));
     assert_eq!(
-        one(&idle_out, ActionKind::ActOnUndetermined).target.role,
+        one(&idle_out, ActionKind::InvestigateLane).target.role,
         "lane"
     );
 }
@@ -1374,7 +1377,7 @@ fn every_other_action_kind_is_emitted_by_its_condition_and_not_by_its_negation()
     let out = rig.tick(&report(T0 + 2000, vec![blocked("login", "login")], flawed));
     for kind in [
         ActionKind::EscalateBlock,
-        ActionKind::ActOnUndetermined,
+        ActionKind::InvestigateLane,
         ActionKind::FixSource,
     ] {
         assert!(

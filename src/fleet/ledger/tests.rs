@@ -75,6 +75,14 @@ fn path() -> (tempfile::TempDir, PathBuf) {
     (dir, path)
 }
 
+/// Makes `root` a git work tree root: a `.git` directory holding repository metadata. An empty
+/// `.git` directory alone is not a repository (FR-025-AC-3).
+fn work_tree(root: &Path) {
+    let git = root.join(".git");
+    std::fs::create_dir(&git).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+}
+
 fn open(path: &Path) -> Ledger {
     Ledger::open(path, &FleetConfig::default()).unwrap()
 }
@@ -304,7 +312,7 @@ fn a_crash_before_commit_leaves_the_previous_committed_state() {
 #[test]
 fn a_ledger_path_inside_a_git_work_tree_is_refused_and_reported() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::create_dir(dir.path().join(".git")).unwrap();
+    work_tree(dir.path());
     let inside = dir.path().join("sub").join("ledger.sqlite3");
     let error = Ledger::open(&inside, &FleetConfig::default())
         .err()
@@ -1058,7 +1066,7 @@ fn the_default_path_is_under_the_state_directory_and_outside_any_work_tree() {
     }
     // A state directory inside a work tree is refused as a ledger location.
     let tree = tempfile::tempdir().unwrap();
-    std::fs::create_dir(tree.path().join(".git")).unwrap();
+    work_tree(tree.path());
     let inside = default_path_from(Some(tree.path().to_owned()), None).unwrap();
     assert!(matches!(
         refuse_inside_git(&inside),
