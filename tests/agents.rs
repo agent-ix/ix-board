@@ -172,6 +172,7 @@ fn codex_fork_skips_copied_parent_history_and_failed_calls_add_no_issue() {
             "spawn_agent",
             "agent path `/root/qsl3756_pair_coder` already exists",
         ),
+        ("list_agents", "aborted before dispatch"),
     ]
     .into_iter()
     .enumerate()
