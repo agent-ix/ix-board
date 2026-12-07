@@ -161,7 +161,7 @@ pub type LaneClasses = BTreeMap<String, (crate::fleet::ClassKind, Option<String>
 
 /// The fleet engine's lane classes from one report.
 #[must_use]
-#[implements("FR-018-AC-31")]
+#[implements("FR-018-AC-32")]
 pub fn lane_classes(report: &crate::fleet::FleetReport) -> LaneClasses {
     report
         .rows
@@ -176,7 +176,7 @@ pub fn lane_classes(report: &crate::fleet::FleetReport) -> LaneClasses {
 /// # Errors
 ///
 /// The settings could not be read, or the relay lane registry was unavailable.
-#[implements("FR-018-AC-31")]
+#[implements("FR-018-AC-32")]
 pub fn live_lane_classes() -> Result<LaneClasses, String> {
     let settings = crate::settings_value().map_err(|error| error.to_string())?;
     let config = crate::fleet::FleetConfig::from_toml(
@@ -194,7 +194,7 @@ pub fn live_lane_classes() -> Result<LaneClasses, String> {
 /// The agent verdict for a lane's fleet engine class; a lane the engine did not classify is
 /// UNKNOWN. The engine is the only classifier: no pane text is read.
 #[must_use]
-#[implements("FR-018-AC-31")]
+#[implements("FR-018-AC-32")]
 pub fn verdict_from_class(class: Option<&(crate::fleet::ClassKind, Option<String>)>) -> Verdict {
     use crate::fleet::ClassKind;
     match class {
@@ -210,7 +210,6 @@ pub fn verdict_from_class(class: Option<&(crate::fleet::ClassKind, Option<String
     }
 }
 
-#[implements("FR-018-AC-27")]
 fn open_turn(life: &Lifecycle) -> bool {
     life.execution_started_at
         .is_some_and(|started| life.execution_ended_at.is_none_or(|ended| started > ended))
@@ -690,7 +689,7 @@ fn canonical_lane_address(server: &str, workspace: Option<&str>, tab: &str) -> O
 }
 
 #[implements("FR-018-AC-30")]
-#[implements("FR-018-AC-31")]
+#[implements("FR-018-AC-32")]
 fn build_row(
     host: &dyn Host,
     agent: &HerdrAgent,

@@ -283,7 +283,7 @@ fn default_worktree_root() -> PathBuf {
 
 #[derive(Subcommand, Debug)]
 enum FleetCommand {
-    /// Classify every registered agent lane from relay, Prometheus and order evidence.
+    /// Classify every evaluated agent lane from session, relay and Prometheus evidence.
     Status,
     /// Check every outside source the fleet reads against its contract, per host.
     Contracts {

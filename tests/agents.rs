@@ -225,7 +225,7 @@ fn codex_fork_skips_copied_parent_history_and_failed_calls_add_no_issue() {
     );
 }
 
-#[trace("FR-018-AC-10", "FR-018-AC-12", "FR-018-AC-19")]
+#[trace("FR-018-AC-10", "FR-018-AC-12")]
 #[test]
 fn codex_generations_and_correlated_snapshots_reject_incidental_outputs() {
     let adapter = adapter_for("codex").unwrap();
@@ -459,7 +459,7 @@ fn codex_discovers_quiet_nested_and_internal_threads_and_missing_referenced_chil
             .any(|worker| worker.issues.contains(&"child_unknown".into()))
     );
 }
-#[trace("FR-018-AC-12", "FR-018-AC-14", "FR-018-AC-19")]
+#[trace("FR-018-AC-12", "FR-018-AC-14")]
 #[test]
 fn header_parent_disagreement_unknown_events_and_unconfirmed_followups_are_explicit() {
     let adapter = adapter_for("codex").unwrap();
@@ -730,7 +730,7 @@ fn healthy_rows_survive_machine_failure_and_report_host_clock_counts_schema_and_
     let row = report(vec![skew]).agents.remove(0);
     assert_eq!(row.last_turn_age_secs, None);
 }
-#[trace("FR-018-AC-4", "FR-018-AC-7", "FR-018-AC-19", "FR-018-AC-23")]
+#[trace("FR-018-AC-4", "FR-018-AC-7", "FR-018-AC-23")]
 #[test]
 fn unavailable_sources_are_partial_nullable_and_do_not_fabricate_zero() {
     let mut m = machine();
@@ -1011,13 +1011,7 @@ fn conflicting_declared_depth_role_duplicates_and_unorderable_claude_metadata_ar
     );
 }
 
-#[trace(
-    "FR-018-AC-4",
-    "FR-018-AC-7",
-    "FR-018-AC-8",
-    "FR-018-AC-19",
-    "FR-018-AC-20"
-)]
+#[trace("FR-018-AC-4", "FR-018-AC-7", "FR-018-AC-8", "FR-018-AC-20")]
 #[test]
 fn verified_gate_survives_missing_transcripts_and_report_counts_alias_active_assignments() {
     let mut m = machine();
@@ -1153,13 +1147,6 @@ fn host_age(host: &mut Machine, age: u64) {
     }
 }
 
-#[trace(
-    "FR-018-AC-2",
-    "FR-018-AC-3",
-    "FR-018-AC-17",
-    "FR-018-AC-18",
-    "FR-018-AC-19"
-)]
 #[trace("FR-018-AC-10", "FR-018-AC-11", "FR-018-AC-14")]
 #[test]
 fn claude_injected_user_context_preserves_terminal_metadata_but_real_assignments_remain_uncertain()
@@ -1221,7 +1208,7 @@ fn claude_injected_user_context_preserves_terminal_metadata_but_real_assignments
     }
 }
 
-#[trace("FR-018-AC-3", "FR-018-AC-12", "FR-018-AC-17", "FR-018-AC-19")]
+#[trace("FR-018-AC-3", "FR-018-AC-12")]
 #[test]
 fn codex_correlated_wait_return_resumes_execution_while_unresolved_waits_remain_pending() {
     let mut host = collected_scenario("codex", "returned_wait");
@@ -1246,7 +1233,7 @@ fn codex_correlated_wait_return_resumes_execution_while_unresolved_waits_remain_
     assert!(!state.calls.contains_key("wait1"));
 }
 
-#[trace("FR-018-AC-10", "FR-018-AC-12", "FR-018-AC-19")]
+#[trace("FR-018-AC-10", "FR-018-AC-12")]
 #[test]
 fn codex_late_wait_events_cannot_reopen_completed_or_stopped_generations() {
     let adapter = adapter_for("codex").unwrap();
@@ -1582,7 +1569,7 @@ fn forked_codex_rollout_keeps_child_identity_past_copied_parent_header() {
     assert!(workers[0].issues.is_empty(), "{:?}", workers[0]);
 }
 
-#[trace("FR-018-AC-31")]
+#[trace("FR-018-AC-32")]
 #[test]
 fn the_row_verdict_is_the_fleet_engine_class_of_the_lane_and_no_pane_text_is_read() {
     let cases = [
