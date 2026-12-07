@@ -19,9 +19,6 @@ pub type LedgerViews = BTreeMap<String, LedgerViewRows>;
 /// Truncated, skipped, or otherwise partial reads must be passed as `Err`, never as a partial
 /// successful slice.
 pub struct RelayEvidence<'a> {
-    /// FR-071 order rows. The adapter accepts source field names (`sender`, `recipient`,
-    /// `enqueued_at`) and normalized aliases (`sender_addr`, `recipient_addr`, `enqueued_at_ms`).
-    pub orders: Result<&'a [Map<String, Value>], &'a str>,
     /// ReceiptEvent rows. The adapter accepts source field names (`original_id`, `sender`,
     /// `target`, `event_time_ms`) and normalized aliases. Non-Queued lifecycle events are ignored.
     pub receipts: Result<&'a [Map<String, Value>], &'a str>,
@@ -31,9 +28,6 @@ pub struct RelayEvidence<'a> {
     /// Ledger view rows keyed by the view name. Views required by an evaluated query must be
     /// present and complete; a missing or partial view is unavailable.
     pub views: &'a LedgerViews,
-    /// Assignment order ids recorded by fleet assign. Needed to distinguish ORCH orders sent
-    /// through fleet assign from direct relay orders.
-    pub fleet_assign_order_ids: Result<&'a BTreeSet<String>, &'a str>,
     /// Verified role addresses from the fleet configuration.
     pub minder_addr: Option<&'a str>,
     /// Verified orchestrator address from the fleet configuration.
@@ -42,9 +36,6 @@ pub struct RelayEvidence<'a> {
     pub tick_interval_ms: Option<i64>,
 }
 
-const ORDER_WITHOUT_TICKET: &str = "relay.minder_orders_without_expect_ticket";
-const ORCH_ORDER_WITHOUT_TICKET: &str = "relay.orchestrator_orders_without_expect_ticket";
-const ORCH_ORDER_NOT_ASSIGNED: &str = "relay.orchestrator_orders_not_via_fleet_assign";
 const PUSH_UNSENT: &str = "relay.push_next_ticket_unsent_in_tick";
 const ESCALATE_BLOCK_UNSENT: &str = "relay.escalate_block_without_lead_message";
 const DEAD_UNROUTED: &str = "relay.dead_lane_without_orchestrator_message";
@@ -69,13 +60,6 @@ pub fn adapters(
     let mut values = BTreeMap::new();
     for query in requested_queries(specs) {
         let value = match query.as_str() {
-            ORDER_WITHOUT_TICKET => {
-                orders_without_ticket(&query, evidence.orders, evidence.minder_addr, window)
-            }
-            ORCH_ORDER_WITHOUT_TICKET => {
-                orders_without_ticket(&query, evidence.orders, evidence.orchestrator_addr, window)
-            }
-            ORCH_ORDER_NOT_ASSIGNED => orchestrator_orders_not_assigned(evidence, window),
             PUSH_UNSENT => action_send_violations(
                 &query,
                 evidence,
@@ -120,10 +104,7 @@ pub fn requested_queries(specs: &[RoleSpec]) -> BTreeSet<String> {
         .filter(|query| {
             matches!(
                 query.as_str(),
-                ORDER_WITHOUT_TICKET
-                    | ORCH_ORDER_WITHOUT_TICKET
-                    | ORCH_ORDER_NOT_ASSIGNED
-                    | PUSH_UNSENT
+                PUSH_UNSENT
                     | ESCALATE_BLOCK_UNSENT
                     | DEAD_UNROUTED
                     | IDLE_UNROUTED
@@ -170,16 +151,6 @@ pub fn live_adapters(
     let tick_ms = tick_interval.and_then(|interval| i64::try_from(interval.as_millis()).ok());
     let minder_addr = tick_settings.and_then(|settings| settings.minder.as_deref());
     let orchestrator_addr = tick_settings.and_then(|settings| settings.orchestrator.as_deref());
-    let wants_orders = requested.iter().any(|query| {
-        matches!(
-            query.as_str(),
-            ORDER_WITHOUT_TICKET
-                | ORCH_ORDER_WITHOUT_TICKET
-                | ORCH_ORDER_NOT_ASSIGNED
-                | NEED_READY_UNSENT
-        )
-    });
-    let wants_assigned = requested.contains(ORCH_ORDER_NOT_ASSIGNED);
     let wants_receipts = requested.iter().any(|query| {
         matches!(
             query.as_str(),
@@ -190,6 +161,7 @@ pub fn live_adapters(
                 | BLOCKED_SEND
                 | ESCALATE_DRAIN_UNSENT
                 | ORCH_ACTION_UNSENT
+                | NEED_READY_UNSENT
         )
     });
     let wants_action_sends = requested.iter().any(|query| {
@@ -218,16 +190,6 @@ pub fn live_adapters(
     let wants_blocked_intervals = requested.contains(BLOCKED_SEND);
 
     let bounded_end = window.end_ms.saturating_sub(1);
-    let orders = if wants_orders {
-        match (relay_url, relay_prefix) {
-            (Some(url), Some(prefix)) => {
-                read_orders(url, prefix, timeout, window.start_ms, bounded_end)
-            }
-            _ => Err("verified relay connection settings are unavailable".to_owned()),
-        }
-    } else {
-        Ok(Vec::new())
-    };
     let receipts = if wants_receipts {
         match (relay_url, relay_prefix) {
             (Some(url), Some(prefix)) => {
@@ -244,8 +206,8 @@ pub fn live_adapters(
         start_ms: window.start_ms,
         end_ms: window.end_ms,
     };
-    let (action_sends, views, assigned) = match ledger_path {
-        Some(path) if wants_actions || wants_assigned || wants_blocked_intervals => {
+    let (action_sends, views) = match ledger_path {
+        Some(path) if wants_actions || wants_blocked_intervals => {
             let coverage = if wants_actions || wants_blocked_intervals {
                 action_coverage(path, window)
             } else {
@@ -266,12 +228,6 @@ pub fn live_adapters(
                     .and_then(|rows| require_sender_role(rows, path))
             } else {
                 Ok(Vec::new())
-            };
-            let assigned = if wants_assigned {
-                read_ledger_rows(path, "assignment_history", "sent_at", window)
-                    .and_then(normalize_assigned_order_ids)
-            } else {
-                Ok(BTreeSet::new())
             };
             let mut views = LedgerViews::new();
             if wants_actions {
@@ -308,9 +264,9 @@ pub fn live_adapters(
                 for rows in views.values_mut() {
                     *rows = Err(reason.clone());
                 }
-                (Err(reason.clone()), views, Err(reason))
+                (Err(reason), views)
             } else {
-                (sends, views, assigned)
+                (sends, views)
             }
         }
         Some(_) => (
@@ -320,90 +276,22 @@ pub fn live_adapters(
                 Ok(Vec::new())
             },
             LedgerViews::new(),
-            if wants_assigned {
-                Err("fleet assignment history is unavailable".to_owned())
-            } else {
-                Ok(BTreeSet::new())
-            },
         ),
         None => (
             Err("fleet ledger path is unavailable".to_owned()),
             LedgerViews::new(),
-            Err("fleet ledger path is unavailable".to_owned()),
         ),
     };
 
-    let assigned = assigned.as_ref().map_err(String::as_str);
     let evidence = RelayEvidence {
-        orders: orders.as_deref().map_err(String::as_str),
         receipts: receipts.as_deref().map_err(String::as_str),
         action_sends: action_sends.as_deref().map_err(String::as_str),
         views: &views,
-        fleet_assign_order_ids: assigned,
         minder_addr,
         orchestrator_addr,
         tick_interval_ms: tick_ms,
     };
     adapters(specs, &evidence, window)
-}
-
-#[implements("FR-047-AC-1")]
-#[implements("FR-047-AC-6")]
-fn read_orders(
-    url: &str,
-    prefix: &str,
-    timeout: Duration,
-    since_ms: i64,
-    until_ms: i64,
-) -> Result<Vec<Map<String, Value>>, String> {
-    if since_ms < 0 || until_ms < since_ms {
-        return Err("relay order window is invalid".to_owned());
-    }
-    let mut relay = relay_core::Relay::connect(url, timeout)
-        .map_err(|_| "relay order source is unavailable".to_owned())?
-        .with_prefix(prefix.to_owned());
-    let mut cursor = None;
-    let mut rows = Vec::new();
-    let mut seen = BTreeSet::new();
-    for _ in 0..MAX_RELAY_PAGES {
-        let request = relay_core::receipts::OrderListRequest::new(
-            since_ms,
-            until_ms,
-            relay_core::receipts::ORDERS_PAGE_CAP,
-            cursor.clone(),
-        )
-        .map_err(|_| "relay order request is invalid".to_owned())?;
-        let page = relay
-            .orders(&request)
-            .map_err(|_| "relay order source is unavailable".to_owned())?;
-        validate_order_page(&page, since_ms, until_ms, cursor.as_ref())?;
-        for order in page.orders {
-            if !seen.insert(order.order_id.clone()) {
-                return Err("relay order pagination repeated an order".to_owned());
-            }
-            let value = serde_json::to_value(order)
-                .map_err(|_| "relay order row could not be normalized".to_owned())?;
-            let mut row = value
-                .as_object()
-                .cloned()
-                .ok_or_else(|| "relay order row has an invalid shape".to_owned())?;
-            if let Some(at) = row.get("enqueued_at_ms").cloned() {
-                row.insert("at_ms".to_owned(), at);
-            }
-            rows.push(row);
-        }
-        if !page.truncated {
-            if page.next_cursor.is_some() {
-                return Err("complete relay order page has an unexpected cursor".to_owned());
-            }
-            return Ok(rows);
-        }
-        let Some(next) = page.next_cursor else {
-            return Err("truncated relay order page has no cursor".to_owned());
-        };
-        cursor = Some(next);
-    }
-    Err("relay order page limit was exceeded".to_owned())
 }
 
 #[implements("FR-047-AC-1")]
@@ -475,43 +363,6 @@ fn read_receipts(
 }
 
 const MAX_RELAY_PAGES: usize = 100;
-
-fn validate_order_page(
-    page: &relay_core::receipts::OrderPage,
-    since_ms: i64,
-    until_ms: i64,
-    previous_cursor: Option<&relay_core::receipts::OrderCursor>,
-) -> Result<(), String> {
-    if !page.complete
-        || page.skipped != 0
-        || page
-            .oldest_available_at
-            .is_none_or(|oldest| oldest > since_ms)
-        || page.window.since != since_ms
-        || page.window.until != until_ms
-        || page.window.filter != "enqueued_at"
-        || page.window.order != "newest_first"
-        || page.limit != relay_core::receipts::ORDERS_PAGE_CAP
-    {
-        return Err("relay order window is incomplete".to_owned());
-    }
-    if page.truncated {
-        let Some(next) = page.next_cursor.as_ref() else {
-            return Err("truncated relay order page has no cursor".to_owned());
-        };
-        if previous_cursor == Some(next) {
-            return Err("relay order cursor did not advance".to_owned());
-        }
-        if page.orders.last().is_none_or(|order| {
-            order.order_id != next.order_id || order.enqueued_at_ms != next.enqueued_at_ms
-        }) {
-            return Err("relay order cursor does not match the last returned order".to_owned());
-        }
-    } else if page.next_cursor.is_some() {
-        return Err("complete relay order page has an unexpected cursor".to_owned());
-    }
-    Ok(())
-}
 
 fn validate_receipt_page(
     page: &relay_core::receipts::ReceiptExport,
@@ -609,19 +460,6 @@ fn require_sender_role(
         ));
     }
     Ok(rows)
-}
-
-#[implements("FR-047-AC-1")]
-#[implements("FR-047-AC-6")]
-fn normalize_assigned_order_ids(rows: Vec<Map<String, Value>>) -> Result<BTreeSet<String>, String> {
-    let mut ids = BTreeSet::new();
-    for row in rows {
-        let Some(order_id) = row.get("order_id").and_then(Value::as_str) else {
-            return Err("assignment_history row has no stable order id".to_owned());
-        };
-        ids.insert(order_id.to_owned());
-    }
-    Ok(ids)
 }
 
 #[implements("FR-047-AC-1")]
@@ -735,80 +573,6 @@ fn read_blocked_intervals(
         }
     }
     Ok(intervals)
-}
-
-fn orders_without_ticket(
-    query: &str,
-    rows: Result<&[Map<String, Value>], &str>,
-    sender: Option<&str>,
-    window: &EvalWindow,
-) -> QueryValue {
-    let Some(sender) = sender else {
-        return unavailable(query, "verified sender address is unavailable");
-    };
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(reason) => return unavailable(query, reason),
-    };
-    let mut evidence_refs = Vec::new();
-    for row in rows {
-        let (Some(at_ms), Some(row_sender)) = (
-            timestamp(row, &["enqueued_at_ms", "enqueued_at"]),
-            string(row, &["sender_addr", "sender"]),
-        ) else {
-            return unavailable(
-                query,
-                "order population has a row without sender or enqueue time",
-            );
-        };
-        if row_sender.eq_ignore_ascii_case(sender) && in_window(at_ms, window) {
-            let Some(order_id) = string(row, &["order_id", "original_id"]) else {
-                return unavailable(query, "matching order has no stable order id");
-            };
-            if string(row, &["expect_ticket"]).is_none_or(str::is_empty) {
-                evidence_refs.push(format!("relay-order:{order_id}"));
-            }
-        }
-    }
-    value(evidence_refs)
-}
-
-fn orchestrator_orders_not_assigned(
-    evidence: &RelayEvidence<'_>,
-    window: &EvalWindow,
-) -> QueryValue {
-    let query = ORCH_ORDER_NOT_ASSIGNED;
-    let Some(sender) = evidence.orchestrator_addr else {
-        return unavailable(query, "verified orchestrator address is unavailable");
-    };
-    let rows = match evidence.orders {
-        Ok(rows) => rows,
-        Err(reason) => return unavailable(query, reason),
-    };
-    let assigned = match evidence.fleet_assign_order_ids {
-        Ok(ids) => ids,
-        Err(reason) => return unavailable(query, reason),
-    };
-    let mut evidence_refs = Vec::new();
-    for row in rows {
-        let (Some(at_ms), Some(row_sender), Some(order_id)) = (
-            timestamp(row, &["enqueued_at_ms", "enqueued_at"]),
-            string(row, &["sender_addr", "sender"]),
-            string(row, &["order_id", "original_id"]),
-        ) else {
-            return unavailable(
-                query,
-                "order population has a row missing its id, sender, or enqueue time",
-            );
-        };
-        if row_sender.eq_ignore_ascii_case(sender)
-            && in_window(at_ms, window)
-            && !assigned.contains(order_id)
-        {
-            evidence_refs.push(format!("relay-order:{order_id}"));
-        }
-    }
-    value(evidence_refs)
 }
 
 fn action_send_violations(
@@ -1042,16 +806,16 @@ fn need_ready_violations(evidence: &RelayEvidence<'_>, window: &EvalWindow) -> Q
     let Some(orchestrator) = evidence.orchestrator_addr else {
         return unavailable(query, "verified orchestrator address is unavailable");
     };
-    let orders = match evidence.orders {
-        Ok(orders) => orders,
-        Err(reason) => return unavailable(query, reason),
+    let receipts = match queued_receipts(evidence, query) {
+        Ok(rows) => rows,
+        Err(value) => return value,
     };
     let tick_ms = match evidence.tick_interval_ms {
         Some(value) if value > 0 => value,
         _ => return unavailable(query, "fleet tick interval is unavailable"),
     };
     let mut missing = Vec::new();
-    let mut matched_order_ids = BTreeSet::new();
+    let mut matched_sends = BTreeSet::new();
     for row in rows {
         let (Some(at_ms), Some(action_id)) = (
             timestamp(row, &["at_ms", "emitted_at"]),
@@ -1074,22 +838,22 @@ fn need_ready_violations(evidence: &RelayEvidence<'_>, window: &EvalWindow) -> Q
         if at_ms.saturating_add(tick_ms) > window.end_ms {
             continue;
         }
-        let matching_order = orders.iter().find(|order| {
-            string(order, &["sender_addr", "sender"])
-                .is_some_and(|sender| sender.eq_ignore_ascii_case(orchestrator))
-                && string(order, &["recipient_addr", "recipient", "target"])
+        let matching_send = receipts.iter().find(|receipt| {
+            is_queued(receipt)
+                && string(receipt, &["sender_addr", "sender"])
+                    .is_some_and(|sender| sender.eq_ignore_ascii_case(orchestrator))
+                && string(receipt, &["recipient_addr", "recipient", "target"])
                     .is_some_and(|recipient| recipient.eq_ignore_ascii_case(target))
-                && timestamp(order, &["enqueued_at_ms", "enqueued_at"]).is_some_and(|sent_at| {
+                && timestamp(receipt, &["event_time_ms", "observed_at_ms"]).is_some_and(|sent_at| {
                     sent_at >= at_ms && sent_at <= at_ms.saturating_add(tick_ms)
                 })
-                && string(order, &["order_id", "original_id"])
-                    .is_some_and(|order_id| !matched_order_ids.contains(order_id))
+                && string(receipt, &["original_id"]).is_some_and(|id| !matched_sends.contains(id))
         });
-        let sent = matching_order.is_some();
-        if let Some(order) = matching_order
-            && let Some(order_id) = string(order, &["order_id", "original_id"])
+        let sent = matching_send.is_some();
+        if let Some(receipt) = matching_send
+            && let Some(id) = string(receipt, &["original_id"])
         {
-            matched_order_ids.insert(order_id.to_owned());
+            matched_sends.insert(id.to_owned());
         }
         if !sent {
             missing.push(format!("fleet-action:{action_id}"));
@@ -1176,7 +940,7 @@ fn unavailable(query: &str, reason: impl std::fmt::Display) -> QueryValue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::retro::eval::{EvaluationRule, RuleStatus, evaluate_rules};
+    use crate::retro::eval::EvaluationRule;
     use ix_trace_rs::trace;
     use serde_json::json;
 
@@ -1196,25 +960,6 @@ mod tests {
 
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().cloned().expect("object fixture")
-    }
-
-    fn order_page() -> relay_core::receipts::OrderPage {
-        relay_core::receipts::OrderPage {
-            orders: Vec::new(),
-            truncated: false,
-            next_cursor: None,
-            window: relay_core::receipts::OrderWindow {
-                since: 1_000,
-                until: 1_999,
-                filter: "enqueued_at",
-                order: "newest_first",
-            },
-            limit: relay_core::receipts::ORDERS_PAGE_CAP,
-            oldest_available_at: Some(0),
-            complete: true,
-            incomplete_reason: None,
-            skipped: 0,
-        }
     }
 
     fn receipt_export() -> relay_core::receipts::ReceiptExport {
@@ -1258,18 +1003,14 @@ mod tests {
     }
 
     fn evidence<'a>(
-        orders: Result<&'a [Map<String, Value>], &'a str>,
         receipts: Result<&'a [Map<String, Value>], &'a str>,
         action_sends: Result<&'a [Map<String, Value>], &'a str>,
         views: &'a LedgerViews,
-        assigned: Result<&'a BTreeSet<String>, &'a str>,
     ) -> RelayEvidence<'a> {
         RelayEvidence {
-            orders,
             receipts,
             action_sends,
             views,
-            fleet_assign_order_ids: assigned,
             minder_addr: Some("test:workspace:minder"),
             orchestrator_addr: Some("test:workspace:orchestrator"),
             tick_interval_ms: Some(300_000),
@@ -1281,94 +1022,6 @@ mod tests {
             start_ms: 1_000,
             end_ms: 2_000,
         }
-    }
-
-    /// Trace: FR-047-AC-1
-    #[trace("FR-047-AC-1")]
-    #[test]
-    fn incomplete_order_source_is_unavailable_instead_of_zero() {
-        let query = ORCH_ORDER_WITHOUT_TICKET;
-        let specs = [RoleSpec {
-            role: "orchestrator".to_owned(),
-            metrics: Vec::new(),
-            rules: vec![rule(query, "ORCH-R01-E1")],
-        }];
-        let views = BTreeMap::new();
-        let assigned = BTreeSet::new();
-        let source = evidence(
-            Err("order page truncated"),
-            Ok(&[]),
-            Ok(&[]),
-            &views,
-            Ok(&assigned),
-        );
-        let values = adapters(&specs, &source, &window());
-        assert!(
-            matches!(values.get(query), Some(QueryValue::Unavailable { reason, .. }) if reason.contains("order page truncated"))
-        );
-        let report = evaluate_rules(&specs[0].rules, &values);
-        assert_eq!(report[0].status, RuleStatus::Unavailable);
-    }
-
-    /// Trace: FR-047-AC-1
-    #[trace("FR-047-AC-1")]
-    #[test]
-    fn order_rules_count_only_windowed_orders_from_the_configured_sender() {
-        let query = ORCH_ORDER_WITHOUT_TICKET;
-        let specs = [RoleSpec {
-            role: "orchestrator".to_owned(),
-            metrics: Vec::new(),
-            rules: vec![rule(query, "ORCH-R01-E1")],
-        }];
-        let orders = [
-            map(
-                json!({"order_id":"bad-1", "sender":"test:workspace:orchestrator", "recipient":"test:workspace:coder", "receipt_target":"test:workspace:coder", "expect_ticket":null, "ack_ms":30000, "deadline_at":31000, "enqueued_at":1100, "delivered_at":null, "acted_at":null, "state":"queued", "expired":false}),
-            ),
-            map(
-                json!({"order_id":"good-1", "sender":"test:workspace:orchestrator", "recipient":"test:workspace:coder", "receipt_target":"test:workspace:coder", "expect_ticket":"SWM-221", "ack_ms":30000, "deadline_at":31200, "enqueued_at":1200, "delivered_at":null, "acted_at":null, "state":"queued", "expired":false}),
-            ),
-            map(
-                json!({"order_id":"other-1", "sender":"test:workspace:minder", "recipient":"test:workspace:coder", "receipt_target":"test:workspace:coder", "expect_ticket":null, "ack_ms":30000, "deadline_at":31300, "enqueued_at":1300, "delivered_at":null, "acted_at":null, "state":"queued", "expired":false}),
-            ),
-            map(
-                json!({"order_id":"old-1", "sender":"test:workspace:orchestrator", "recipient":"test:workspace:coder", "receipt_target":"test:workspace:coder", "expect_ticket":null, "ack_ms":30000, "deadline_at":30900, "enqueued_at":900, "delivered_at":null, "acted_at":null, "state":"queued", "expired":false}),
-            ),
-        ];
-        let views = BTreeMap::new();
-        let assigned = BTreeSet::new();
-        let source = evidence(Ok(&orders), Ok(&[]), Ok(&[]), &views, Ok(&assigned));
-        let values = adapters(&specs, &source, &window());
-        assert!(
-            matches!(values.get(query), Some(QueryValue::Value { value: 1.0, evidence_refs, .. }) if evidence_refs == &["relay-order:bad-1"])
-        );
-    }
-
-    /// Trace: FR-047-AC-1
-    #[trace("FR-047-AC-1")]
-    #[test]
-    fn orchestrator_direct_order_is_distinguished_from_fleet_assign_order() {
-        let query = ORCH_ORDER_NOT_ASSIGNED;
-        let specs = [RoleSpec {
-            role: "orchestrator".to_owned(),
-            metrics: Vec::new(),
-            rules: vec![rule(query, "ORCH-R02-E1")],
-        }];
-        let orders = [
-            map(
-                json!({"order_id":"assign-1", "sender":"test:workspace:orchestrator", "recipient":"test:workspace:coder", "receipt_target":"test:workspace:coder", "expect_ticket":"SWM-221", "ack_ms":30000, "deadline_at":31100, "enqueued_at":1100, "delivered_at":null, "acted_at":null, "state":"queued", "expired":false}),
-            ),
-            map(
-                json!({"order_id":"direct-1", "sender":"test:workspace:orchestrator", "recipient":"test:workspace:coder", "receipt_target":"test:workspace:coder", "expect_ticket":"SWM-222", "ack_ms":30000, "deadline_at":31200, "enqueued_at":1200, "delivered_at":null, "acted_at":null, "state":"queued", "expired":false}),
-            ),
-        ];
-        let assigned = BTreeSet::from(["assign-1".to_owned()]);
-        let views = BTreeMap::new();
-        let source = evidence(Ok(&orders), Ok(&[]), Ok(&[]), &views, Ok(&assigned));
-        let values = adapters(&specs, &source, &window());
-        assert!(matches!(
-            values.get(query),
-            Some(QueryValue::Value { value: 1.0, evidence_refs, .. }) if evidence_refs == &["relay-order:direct-1"]
-        ));
     }
 
     /// Trace: FR-047-AC-1
@@ -1391,15 +1044,14 @@ mod tests {
         let receipts = [map(
             json!({"event_id":"event-7","original_id":"receipt-7","attempt_id":null,"outcome":"queued","sender":"test:workspace:minder","target":"test:workspace:coder","event_time_ms":1200,"observed_at_ms":1200,"evidence":null,"reason":null,"session":null,"expect_ticket":"SWM-221","delivered_at_ms":null}),
         )];
-        let assigned = BTreeSet::new();
-        let source = evidence(Ok(&[]), Ok(&receipts), Ok(&sends), &views, Ok(&assigned));
+        let source = evidence(Ok(&receipts), Ok(&sends), &views);
         let values = adapters(&specs, &source, &window());
         assert!(matches!(
             values.get(query),
             Some(QueryValue::Value { value: 0.0, .. })
         ));
 
-        let no_receipt = evidence(Ok(&[]), Ok(&[]), Ok(&sends), &views, Ok(&assigned));
+        let no_receipt = evidence(Ok(&[]), Ok(&sends), &views);
         let values = adapters(&specs, &no_receipt, &window());
         assert!(
             matches!(values.get(query), Some(QueryValue::Value { value: 1.0, evidence_refs, .. }) if evidence_refs == &["fleet-action:7"])
@@ -1420,8 +1072,7 @@ mod tests {
             json!({"action_id":8, "at_ms":1900, "due_by":2300, "target_addr":"test:workspace:coder"}),
         )];
         let views = BTreeMap::from([("push_next_ticket_actions".to_owned(), Ok(actions))]);
-        let assigned = BTreeSet::new();
-        let source = evidence(Ok(&[]), Ok(&[]), Ok(&[]), &views, Ok(&assigned));
+        let source = evidence(Ok(&[]), Ok(&[]), &views);
         let values = adapters(&specs, &source, &window());
         assert!(matches!(
             values.get(query),
@@ -1454,8 +1105,7 @@ mod tests {
                 json!({"event_id":"event-outside","original_id":"outside","attempt_id":null,"outcome":"queued","sender":"test:workspace:minder","target":"test:workspace:coder","event_time_ms":1600,"observed_at_ms":1600,"evidence":null,"reason":null,"session":null,"expect_ticket":null,"delivered_at_ms":null}),
             ),
         ];
-        let assigned = BTreeSet::new();
-        let source = evidence(Ok(&[]), Ok(&receipts), Ok(&[]), &views, Ok(&assigned));
+        let source = evidence(Ok(&receipts), Ok(&[]), &views);
         let values = adapters(&specs, &source, &window());
         assert!(
             matches!(values.get(query), Some(QueryValue::Value { value: 1.0, evidence_refs, .. }) if evidence_refs == &["relay-receipt:bad"])
@@ -1465,7 +1115,7 @@ mod tests {
     /// Trace: FR-047-AC-1
     #[trace("FR-047-AC-1")]
     #[test]
-    fn need_ready_actions_require_distinct_orders_to_the_planner_in_the_tick() {
+    fn need_ready_actions_require_distinct_sends_to_the_planner_in_the_tick() {
         let query = NEED_READY_UNSENT;
         let specs = [RoleSpec {
             role: "orchestrator".to_owned(),
@@ -1477,11 +1127,10 @@ mod tests {
             map(json!({"action_id":12, "at_ms":1150, "planner_addr":"test:workspace:planner"})),
         ];
         let views = BTreeMap::from([("need_ready_tickets_actions".to_owned(), Ok(actions))]);
-        let orders = [map(
-            json!({"order_id":"planner-order-1", "sender":"test:workspace:orchestrator", "recipient":"test:workspace:planner", "receipt_target":"test:workspace:planner", "expect_ticket":null, "ack_ms":30000, "deadline_at":31200, "enqueued_at":1200, "delivered_at":null, "acted_at":null, "state":"queued", "expired":false}),
+        let receipts = [map(
+            json!({"event_id":"event-p1","original_id":"planner-send-1","attempt_id":null,"outcome":"queued","sender":"test:workspace:orchestrator","target":"test:workspace:planner","event_time_ms":1200,"observed_at_ms":1200,"evidence":null,"reason":null,"session":null,"expect_ticket":null,"delivered_at_ms":null}),
         )];
-        let assigned = BTreeSet::new();
-        let mut source = evidence(Ok(&orders), Ok(&[]), Ok(&[]), &views, Ok(&assigned));
+        let mut source = evidence(Ok(&receipts), Ok(&[]), &views);
         source.tick_interval_ms = Some(300);
         let values = adapters(&specs, &source, &window());
         assert!(matches!(
@@ -1493,14 +1142,7 @@ mod tests {
     /// Trace: FR-047-AC-6
     #[trace("FR-047-AC-6")]
     #[test]
-    fn complete_empty_relay_pages_are_accepted_but_partial_pages_are_rejected() {
-        let orders = order_page();
-        assert!(validate_order_page(&orders, 1_000, 1_999, None).is_ok());
-
-        let mut incomplete_orders = order_page();
-        incomplete_orders.complete = false;
-        assert!(validate_order_page(&incomplete_orders, 1_000, 1_999, None).is_err());
-
+    fn complete_empty_receipt_pages_are_accepted_but_partial_pages_are_rejected() {
         let receipts = receipt_export();
         assert!(validate_receipt_page(&receipts, 1_000, 1_999, None).is_ok());
 
@@ -1509,38 +1151,6 @@ mod tests {
             .reasons
             .push(relay_core::receipts::ReceiptCoverageReason::RecordingGap);
         assert!(validate_receipt_page(&incomplete_receipts, 1_000, 1_999, None).is_err());
-    }
-
-    /// Trace: FR-047-AC-6
-    #[trace("FR-047-AC-6")]
-    #[test]
-    fn truncated_relay_pages_require_a_matching_advancing_cursor() {
-        let mut page = order_page();
-        let state = relay_core::receipts::OrderState {
-            receipt_state: None,
-            order_id: "order-1".to_owned(),
-            sender: "test:workspace:orchestrator".to_owned(),
-            recipient: "test:workspace:coder".to_owned(),
-            receipt_target: "test:workspace:coder".to_owned(),
-            expect_ticket: Some("SWM-221".to_owned()),
-            ack_ms: 10_000,
-            deadline_at: 11_000,
-            enqueued_at_ms: 1_000,
-            delivered_at_ms: None,
-            acted_at_ms: None,
-            state: "queued".to_owned(),
-            expired: false,
-        };
-        page.orders.push(state);
-        page.truncated = true;
-        page.next_cursor = Some(relay_core::receipts::OrderCursor {
-            enqueued_at_ms: 1_000,
-            order_id: "order-1".to_owned(),
-        });
-        assert!(validate_order_page(&page, 1_000, 1_999, None).is_ok());
-        assert!(validate_order_page(&page, 1_000, 1_999, page.next_cursor.as_ref()).is_err());
-        page.next_cursor.as_mut().expect("cursor fixture").order_id = "wrong".to_owned();
-        assert!(validate_order_page(&page, 1_000, 1_999, None).is_err());
     }
 
     /// Trace: FR-047-AC-6
@@ -1603,14 +1213,6 @@ mod tests {
             )
             .expect("upgrade fixture to v7 action_send shape");
         assert!(require_sender_role(Vec::new(), &path).is_ok());
-    }
-
-    /// Trace: FR-047-AC-6
-    #[trace("FR-047-AC-6")]
-    #[test]
-    fn ledger_assignment_rows_without_order_identity_are_incomplete() {
-        assert!(normalize_assigned_order_ids(vec![map(json!({"assigned_at":1200}))]).is_err());
-        assert!(normalize_assigned_order_ids(Vec::new()).is_ok_and(|ids| ids.is_empty()));
     }
 
     /// Trace: FR-047-AC-1

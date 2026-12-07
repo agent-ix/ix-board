@@ -3,10 +3,8 @@
 
 //! Scoped coordinator obligations and durable, bounded Claude Stop reminders (FR-054).
 
-mod adoption;
 pub mod cli;
 mod live;
-mod roster;
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,7 +16,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Guard schema version shared by the producer, cache and hook.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 const CACHE_MAX_AGE_MS: i64 = 120_000;
 const MAX_GAP_MS: i64 = 600_000;
 const IDLE_AFTER_MS: i64 = 600_000;
@@ -88,17 +86,12 @@ pub enum ConditionKind {
     NeedsAssignment,
     /// Required scoped facts are unavailable.
     SourceFault,
-    /// A previously sent order has expired without verified uptake.
-    StaleOrder,
 }
 
 /// One obligation with persisted notification and escalation state.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Finding {
-    /// Permits only current-owner/status inspection, never work resumption or reassignment.
-    #[serde(default)]
-    pub verification_only: bool,
     /// Opaque stable condition identity.
     pub id: String,
     /// Relay address, or source name for a program-level fault.
@@ -149,22 +142,10 @@ pub struct LaneObservation {
     pub assignments: Option<Vec<String>>,
     /// Source failure prevents this lane from authorizing an idle push.
     pub unavailable: Option<String>,
-    /// Receipt evidence says an order expired without verified uptake.
-    pub stale_order: bool,
     /// Shared native session/turn-close identity; changes restart continuous idle sampling.
     pub idle_epoch: Option<String>,
     /// Fresh authoritative lower bound covering native and owned-work inactivity.
-    #[serde(default)]
     pub idle_proven_since_ms: Option<i64>,
-    /// Typed relay order coverage and unresolved ownership; old caches lack proof.
-    #[serde(default)]
-    pub order_ownership: OrderOwnership,
-    /// Exact nonterminal expected tickets from complete typed order evidence.
-    #[serde(default)]
-    pub pending_order_tickets: BTreeSet<String>,
-    /// Unconfirmed orders settled by later evidence from the current session, one line each.
-    #[serde(default)]
-    pub settled_orders: Vec<String>,
     /// The operator pause in force; a paused lane is parked and gets no finding or fault.
     pub pause: Option<relay_work_wire::LanePauseRecord>,
     /// The target of the relay lane focus record set by the lane's current session.
@@ -173,32 +154,10 @@ pub struct LaneObservation {
     pub focus_check: Option<String>,
 }
 
-/// Whether complete relay order evidence permits treating this lane as unassigned.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OrderOwnership {
-    /// Retained typed coverage and dispositions leave no unresolved order.
-    Clear,
-    /// A known expected ticket remains reserved by an unresolved order.
-    Pending,
-    /// Coverage or the expected-ticket association is unavailable.
-    #[default]
-    Unknown,
-}
-
 /// Current scope inventory. Unavailable fields are never interpreted as empty.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Inventory {
-    /// Immutable epoch of the currently revalidated explicit ownership roster.
-    #[serde(default)]
-    pub ownership_baseline_epoch_ms: Option<i64>,
-    /// Exact immutable proof currently backing this observation; checked again under the claim lock.
-    #[serde(default)]
-    pub ownership_baseline_proof_hash: Option<String>,
-    /// Earlier ownership uncertainty retained for inspection after explicit current-roster adoption.
-    #[serde(default)]
-    pub historical_ownership_gaps: Vec<String>,
     /// Snapshot read start, rather than cache access time.
     pub observed_ms: i64,
     /// Ready tickets with no live ownership.

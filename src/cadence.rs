@@ -615,8 +615,8 @@ pub fn open_ledger(settings: Option<&toml::Value>) -> Result<Ledger, CadenceErro
 #[cfg(test)]
 mod tests {
     use super::{
-        DueState, Job, JobKind, Manifest, RunOutcome, classify_due, due,
-        run_job_with_executor, validate_manifest,
+        DueState, Job, JobKind, Manifest, RunOutcome, classify_due, due, run_job_with_executor,
+        validate_manifest,
     };
     use crate::fleet::FleetConfig;
     use crate::fleet::ledger::Ledger;
@@ -806,7 +806,7 @@ mod tests {
         ];
         for command in malformed {
             let mut manifest = Manifest {
-                    jobs: vec![job("retro")],
+                jobs: vec![job("retro")],
             };
             manifest.jobs[0].after_success = Some(command.into_iter().map(str::to_owned).collect());
             assert!(validate_manifest(&manifest).is_err());

@@ -279,17 +279,6 @@ pub struct EvalWindow {
     pub end_ms: i64,
 }
 
-/// Team-owned session addresses used to scope role-level lane-order evidence.
-/// Addresses must come from the selected team's verified session configuration and
-/// session-turn records; fleet lane names are not inferred from labels or prefixes.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LaneOrderScope {
-    /// Stable id/name of the selected team; required to enable scoped reductions.
-    pub team_id: Option<String>,
-    /// Explicit lane/session addresses owned by this team, grouped by evaluator role.
-    pub sessions_by_role: BTreeMap<String, BTreeSet<String>>,
-}
-
 /// Current and preceding window results for a role.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RoleResult {
@@ -2665,38 +2654,6 @@ pub fn ledger_adapters(
     projects: &[String],
     window: &EvalWindow,
 ) -> BTreeMap<String, QueryValue> {
-    ledger_adapters_impl(specs, ledger_path, ready_state, projects, window, None)
-}
-
-/// Reads Fleet ledger values while restricting lane-order queries to explicit session
-/// addresses belonging to this team.
-#[implements("FR-047-AC-1")]
-pub fn ledger_adapters_scoped(
-    specs: &[RoleSpec],
-    ledger_path: Option<&Path>,
-    ready_state: Option<&str>,
-    projects: &[String],
-    window: &EvalWindow,
-    lane_order_scope: &LaneOrderScope,
-) -> BTreeMap<String, QueryValue> {
-    ledger_adapters_impl(
-        specs,
-        ledger_path,
-        ready_state,
-        projects,
-        window,
-        Some(lane_order_scope),
-    )
-}
-
-fn ledger_adapters_impl(
-    specs: &[RoleSpec],
-    ledger_path: Option<&Path>,
-    ready_state: Option<&str>,
-    projects: &[String],
-    window: &EvalWindow,
-    lane_order_scope: Option<&LaneOrderScope>,
-) -> BTreeMap<String, QueryValue> {
     let path = ledger_path
         .map(Path::to_owned)
         .or_else(|| crate::fleet::ledger::default_path().ok());
@@ -2748,11 +2705,6 @@ fn ledger_adapters_impl(
                     )
                 }),
             (Ok(()), None) => Ok(Vec::new()),
-        };
-        let rows = if matches!(view, "lane_orders_due" | "lane_orders_not_taken_up") {
-            rows.and_then(|rows| ledger::scope_lane_order_rows(specs, view, rows, lane_order_scope))
-        } else {
-            rows
         };
         views.insert(view.to_owned(), rows);
     }
@@ -4194,17 +4146,17 @@ mod tests {
             ("available".into(), serde_json::Value::from(0_i64)),
             (
                 "unavailable_reason".into(),
-                serde_json::Value::String("relay all-orders source is unavailable".into()),
+                serde_json::Value::String("relay source is unavailable".into()),
             ),
         ]);
         assert_eq!(
-            ledger_unavailable_reason("lane_orders_due", &[row]).unwrap(),
-            Some("relay all-orders source is unavailable".into())
+            ledger_unavailable_reason("defect_rows", &[row]).unwrap(),
+            Some("relay source is unavailable".into())
         );
         let available =
             serde_json::Map::from_iter([("available".into(), serde_json::Value::from(1_i64))]);
         assert_eq!(
-            ledger_unavailable_reason("lane_orders_due", &[available]).unwrap(),
+            ledger_unavailable_reason("defect_rows", &[available]).unwrap(),
             None
         );
     }

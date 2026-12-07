@@ -62,7 +62,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn covered_hosts_come_from_the_registry_with_config_hosts_as_optional_extra() {
+    fn covered_hosts_come_from_the_registry() {
         let host = |name: &str, lanes| HostSummary {
             host: name.to_owned(),
             lanes,
@@ -72,12 +72,7 @@ mod tests {
         let mut report = finish(1, Vec::new(), Vec::new());
         report.hosts = vec![host("host-a", 2), host("host-c", 1)];
 
-        assert_eq!(covered_hosts(&report, &[]), ["host-a", "host-c"]);
-        let extra = ["Host-d".to_owned(), "HOST-A".to_owned()];
-        assert_eq!(
-            covered_hosts(&report, &extra),
-            ["host-a", "host-c", "host-d"]
-        );
+        assert_eq!(covered_hosts(&report), ["host-a", "host-c"]);
     }
 
     fn lane_row(class: ClassKind, reason: Option<&str>) -> LaneRow {
@@ -89,7 +84,6 @@ mod tests {
             host: "host-a".to_owned(),
             class,
             reason: reason.map(str::to_owned),
-            stale_order: false,
             contradictions: Vec::new(),
             state_age_secs: Some(10),
             last_event_ms: Some(990),
@@ -128,15 +122,15 @@ mod tests {
 
     #[trace("FR-034-AC-17", "FR-034-AC-38")]
     #[test]
-    fn informational_history_is_a_notice_and_does_not_fail_a_determined_report() {
+    fn informational_defect_is_a_notice_and_does_not_fail_a_determined_report() {
         let mut report = finish(
             1_000,
             vec![lane_row(ClassKind::Idle, Some("turn_closed_no_owned_work"))],
             vec![defect(
-                DefectKind::PartialHistory,
-                "relay.receipts",
+                DefectKind::RelayMetricsUnavailable,
+                "relay.metrics",
                 None,
-                "history expired before the retention boundary",
+                "watcher health unreadable",
             )],
         );
         crate::fleet::activity::refresh_state_defects(&mut report);
@@ -145,7 +139,7 @@ mod tests {
         assert_eq!(report.coverage(), Coverage::Complete);
         assert!(report.defects.is_empty());
         assert_eq!(report.notices.len(), 1);
-        assert_eq!(report.notices[0].kind, DefectKind::PartialHistory);
+        assert_eq!(report.notices[0].kind, DefectKind::RelayMetricsUnavailable);
     }
 
     #[trace("FR-034-AC-17", "FR-034-AC-38", "FR-034-AC-41")]
@@ -325,10 +319,6 @@ pub struct HostSeries {
     pub busy_ratio_error: Option<String>,
     /// Age of the busy ratio sample, independently of the relay configuration series.
     pub busy_sample_age: Option<Duration>,
-    /// Lane (lower case) to relay-resolved blocked reason.
-    pub blocked: BTreeMap<String, String>,
-    /// Lane (lower case) to the blocked gauge's own sample time.
-    pub blocked_observed_at: BTreeMap<String, u64>,
     /// Probe readings.
     pub probes: Vec<ProbeReading>,
     /// Relay thresholds.
@@ -341,82 +331,6 @@ pub struct HostSeries {
     pub absent: Vec<String>,
 }
 
-impl HostSeries {
-    /// Explains conditional blocked-series absence using the always-published watcher series.
-    #[implements("FR-034-AC-20")]
-    pub(crate) fn blocked_telemetry(&self, config: &FleetConfig) -> String {
-        let watcher =
-            if self.probes.is_empty() || self.absent.iter().any(|name| name == series::CONFIG) {
-                "unavailable"
-            } else if self
-                .sample_age
-                .is_some_and(|age| age <= config.push_interval.saturating_mul(2))
-            {
-                "recent"
-            } else {
-                "stale_or_undated"
-            };
-        format!(
-            "{}: blocked_lanes={}; watcher={watcher}; absence is conclusive only with recent watcher telemetry",
-            series::LANE_BLOCKED,
-            self.blocked.len()
-        )
-    }
-}
-
-/// An order whose `AckExpired` receipt the relay recorded (FR-067, FR-071). The relay applies the
-/// order deadline; ix-board recomputes none.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExpiredOrder {
-    /// Recipient lane address.
-    pub addr: String,
-    /// Whether a `Delivered` receipt exists; `false` is `timed_out`.
-    pub delivered: bool,
-    /// The order's original message identity.
-    pub order_id: String,
-    /// Relay enqueue time, Unix milliseconds.
-    pub enqueued_at_ms: i64,
-    /// The ticket the order expected its recipient to take up.
-    pub expect_ticket: Option<String>,
-}
-
-/// An `AckExpired` receipt whose recipient queue has no registered lane address.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct UnresolvedOrder {
-    /// Relay-recorded expiry time.
-    pub expired_at_ms: i64,
-    /// The order's original message identity.
-    pub order_id: String,
-    /// The recipient queue identity the receipt names.
-    pub target: String,
-}
-
-/// What one read of the relay receipt history found.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ReceiptRead {
-    /// Typed retained-window proof; absent in unread or legacy observations.
-    /// Historical gaps are separate from bounded completeness.
-    pub retained_order_coverage: Option<super::RetainedOrderCoverage>,
-    /// Complete retained typed order rows, including acted transport receipts; activity alone
-    /// does not establish expected-ticket uptake or ticket disposition.
-    pub retained_orders: Vec<relay_core::receipts::OrderState>,
-    /// Named coverage limits from the retained order index.
-    pub unread_coverage_limits: Vec<String>,
-    /// Retained orders with no recipient activity recorded after delivery.
-    pub unread_orders: Vec<relay_core::receipts::OrderState>,
-    /// Orders with a recorded `AckExpired` receipt, per lane address.
-    pub orders: Vec<ExpiredOrder>,
-    /// Expired orders whose recipient has no lane address.
-    pub unresolved: Vec<UnresolvedOrder>,
-    /// The relay says qualifying expired orders may be missing from `orders` (more exist than it
-    /// returned, its scan bound was hit or its index dropped live rows).
-    pub truncated: bool,
-    /// Rows the relay could not decode; they are not in `orders`.
-    pub skipped: u64,
-    /// The relay has not run its first expiry scan, so it lists no order yet.
-    pub index_not_started: bool,
-}
-
 /// Watcher series by host (Prometheus HTTP API).
 pub trait SeriesSource: Send + Sync {
     /// Reads one host's series.
@@ -427,34 +341,18 @@ pub trait SeriesSource: Send + Sync {
     fn host_series(&self, host: &str) -> Result<HostSeries, SourceError>;
 }
 
-/// The FR-035 order receipts (`Acted`, `AckExpired`) read from the relay.
-pub trait OrderReceipts {
-    /// The orders with a recorded `AckExpired` receipt and the limits of the history read.
-    ///
-    /// # Errors
-    ///
-    /// The reason the receipts could not be read.
-    fn expired_orders(&self) -> Result<ReceiptRead, SourceError>;
-}
-
 /// Every source a report reads.
-pub struct Sources<'a> {
+pub struct Sources {
     /// The relay read, or why it failed.
     pub relay: Result<RelaySnapshot, SourceError>,
     /// Watcher series; `None` when no Prometheus URL is configured.
     pub series: Option<Arc<dyn SeriesSource>>,
-    /// Order receipts.
-    pub receipts: &'a dyn OrderReceipts,
 }
 
 /// Why a row or source is incomplete.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DefectKind {
-    /// A configured lane has no registry record.
-    MissingLane,
-    /// A configured host has no lanes.
-    MissingHost,
     /// A registered lane whose last state was not quiet emitted no event for `no_events_after`.
     NoEvents,
     /// The relay has no activity stream, so no lane has hook evidence.
@@ -479,12 +377,6 @@ pub enum DefectKind {
     RelayMetricsUnavailable,
     /// A stored registration cannot establish a verified lane identity.
     StaleRegistration,
-    /// An expired order names a destination absent from the verified registry.
-    DestinationGone,
-    /// Receipt history is readable but has named coverage limitations.
-    PartialHistory,
-    /// An order has no recipient activity after the configured age.
-    UnreadOrder,
     /// A lane's host registry lease expired.
     StaleHostRegistry,
     /// The fleet ledger could not be opened or written; the rest of the report stands.
@@ -507,7 +399,7 @@ impl DefectKind {
     pub const fn is_lane_evidence(self) -> bool {
         matches!(
             self,
-            Self::NoEvents | Self::MissingLane | Self::StaleSource | Self::UnreadableSource
+            Self::NoEvents | Self::StaleSource | Self::UnreadableSource
         )
     }
 }
@@ -565,8 +457,6 @@ pub struct LaneRow {
     pub class: ClassKind,
     /// Class reason, for example `dialog` in `BLOCKED(dialog)`.
     pub reason: Option<String>,
-    /// An expired order is a flag and never replaces the lane class.
-    pub stale_order: bool,
     /// Contradictions that downgraded IDLE or STUCK.
     pub contradictions: Vec<Evidence>,
     /// Age of the newest event, seconds on the relay clock.
@@ -728,12 +618,10 @@ impl FleetReport {
     }
 }
 
-/// The hosts a run covers: every host that has lanes in the relay registry, plus the optional
-/// `[fleet] hosts` extras, lower-cased and sorted. `[fleet] hosts` is not required.
+/// The hosts a run covers: every host with an evaluated lane, lower-cased and sorted.
 #[must_use]
-pub fn covered_hosts(report: &FleetReport, extra: &[String]) -> Vec<String> {
-    let mut hosts: BTreeSet<String> = report.hosts.iter().map(|h| h.host.to_lowercase()).collect();
-    hosts.extend(extra.iter().map(|h| h.to_lowercase()));
+pub fn covered_hosts(report: &FleetReport) -> Vec<String> {
+    let hosts: BTreeSet<String> = report.hosts.iter().map(|h| h.host.to_lowercase()).collect();
     hosts.into_iter().collect()
 }
 
@@ -1052,17 +940,17 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
     )
 }
 
-/// Builds the report: one row per registered lane, plus source defects.
+/// Builds the report: one row per evaluated lane (the program's scope lanes, or every registered
+/// lane when no program is configured), plus source defects.
 #[implements(
     "FR-034-AC-9",
     "FR-034-AC-29",
-    "FR-034-AC-22",
-    "FR-034-AC-32",
+    "FR-034-AC-47",
     "FR-034-AC-20",
     "FR-034-AC-42",
     "FR-034-AC-43"
 )]
-pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64) -> FleetReport {
+pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> FleetReport {
     let relay = match &sources.relay {
         Ok(relay) => relay,
         Err(error) => {
@@ -1117,33 +1005,20 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
         );
     }
     let registrations: Vec<String> = relay.registrations.iter().map(|r| r.addr.clone()).collect();
-    let registry = fleet_registry(&relay.lists, &registrations, relay.now_ms);
+    let mut registry = fleet_registry(&relay.lists, &registrations, relay.now_ms);
+    // A configured program evaluates only its scope file's `[[lanes]]`; the registry serves
+    // discovery and liveness. A scope lane the registry does not hold has no live session.
+    let mut unregistered = Vec::new();
+    if let Some(scope) = &cfg.scope_lanes {
+        registry.retain(|lane| scope.iter().any(|s| s.eq_ignore_ascii_case(&lane.address)));
+        unregistered.extend(scope.iter().filter(|s| {
+            !registry
+                .iter()
+                .any(|lane| lane.address.eq_ignore_ascii_case(s))
+        }));
+    }
     let lane_hosts: BTreeSet<String> = registry.iter().map(|l| host_of(&l.address)).collect();
-    for host in cfg.hosts.iter().map(|h| h.to_lowercase()) {
-        if !lane_hosts.contains(&host) {
-            ctx.defect(
-                DefectKind::MissingHost,
-                "relay.registry",
-                Some(&host),
-                None,
-                "configured host has no lanes",
-            );
-        }
-    }
-    let registered: BTreeSet<String> = registry.iter().map(|l| l.address.to_lowercase()).collect();
-    for lane in &cfg.lanes {
-        if !registered.contains(&lane.to_lowercase()) {
-            ctx.defect(
-                DefectKind::MissingLane,
-                "relay.registry",
-                Some(&host_of(lane)),
-                Some(lane),
-                "configured lane has no registry record",
-            );
-        }
-    }
-    let mut hosts = lane_hosts.clone();
-    hosts.extend(cfg.hosts.iter().map(|h| h.to_lowercase()));
+    let hosts = lane_hosts.clone();
     let mut reads = match &sources.series {
         Some(series) => read_hosts(series, &hosts, cfg.host_timeout),
         None => {
@@ -1184,111 +1059,6 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
     reads.retain(|host, _| !relay.metrics_failures.contains_key(host));
     absence_defects(&mut ctx, relay, &reads);
     reads.extend(failed_reads);
-    let read = match sources.receipts.expired_orders() {
-        Ok(read) => read,
-        Err(error) => {
-            ctx.defect(
-                DefectKind::UnreadableSource,
-                "relay.receipts",
-                None,
-                None,
-                error.0,
-            );
-            ReceiptRead::default()
-        }
-    };
-    let orders = &read.orders;
-    for limitation in &read.unread_coverage_limits {
-        ctx.defect(
-            DefectKind::PartialHistory,
-            "relay.receipts",
-            None,
-            None,
-            limitation.clone(),
-        );
-    }
-    for order in &read.unread_orders {
-        let age_ms = relay.now_ms.saturating_sub(order.enqueued_at_ms).max(0);
-        if age_ms >= i64::try_from(cfg.unread_order_age.as_millis()).unwrap_or(i64::MAX) {
-            ctx.defect(
-                DefectKind::UnreadOrder,
-                "relay.receipts",
-                None,
-                Some(&order.recipient),
-                format!(
-                    "order {} unread for {}s; transport={}; recipient activity is not recorded",
-                    order.order_id,
-                    age_ms / 1000,
-                    if order.delivered_at_ms.is_some() {
-                        "delivered"
-                    } else {
-                        "queued"
-                    }
-                ),
-            );
-        }
-    }
-    if read.index_not_started {
-        ctx.defect(
-            DefectKind::PartialHistory,
-            "relay.receipts",
-            None,
-            None,
-            "the relay has not indexed expired orders yet; a STALE-ORDER lane may be missing"
-                .to_owned(),
-        );
-    }
-    if read.truncated {
-        ctx.defect(
-            DefectKind::PartialHistory,
-            "relay.receipts",
-            None,
-            None,
-            "the relay's expired-order list is truncated; a STALE-ORDER lane may be missing"
-                .to_owned(),
-        );
-    }
-    if read.skipped > 0 {
-        ctx.defect(
-            DefectKind::PartialHistory,
-            "relay.receipts",
-            None,
-            None,
-            format!(
-                "{} expired-order rows could not be decoded by the relay; a STALE-ORDER lane may be missing",
-                read.skipped
-            ),
-        );
-    }
-    let mut unresolved: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for order in &read.unresolved {
-        if cfg
-            .acknowledged_gone_orders
-            .get(&order.order_id)
-            .is_some_and(|recipient| recipient.eq_ignore_ascii_case(&order.target))
-            && relay.now_ms.saturating_sub(order.expired_at_ms)
-                >= i64::try_from(cfg.destination_gone_retention.as_millis()).unwrap_or(i64::MAX)
-        {
-            continue;
-        }
-        unresolved
-            .entry(order.target.as_str())
-            .or_default()
-            .push(order.order_id.as_str());
-    }
-    for (target, ids) in &unresolved {
-        ctx.defect(
-            DefectKind::DestinationGone,
-            "relay.receipts",
-            None,
-            Some(*target),
-            format!(
-                "destination_gone: {} AckExpired orders {} to {target}; destination is absent from the verified registry; inspect its session lifecycle before sending new orders",
-                ids.len(),
-                ids.join(", ")
-            ),
-        );
-    }
     let mut events: BTreeMap<String, Vec<HookEvent>> = BTreeMap::new();
     for raw in &relay.events {
         events
@@ -1339,51 +1109,21 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             .registrations
             .iter()
             .find(|r| r.addr.to_lowercase() == key);
-        let blocked = series.and_then(|s| s.blocked.get(&key).cloned());
-        let blocked_unavailable = reads
-            .get(&host)
-            .and_then(|read| read.as_ref().err())
-            .map(|error| format!("blocked gauge unavailable: {}", error.0))
-            .or_else(|| {
-                (!reads.contains_key(&host))
-                    .then(|| "blocked gauge unavailable: host series was not read".to_owned())
-            });
         let input = LaneInput {
             addr: lane.address.clone(),
             stale,
             events: lane_events,
             activity_unavailable: relay.source_errors.get("relay.activity").cloned(),
             registration_unavailable: relay.source_errors.get("relay.registrations").cloned(),
-            blocked_unavailable,
             registered_age: registration.map(|r| age(relay.now_ms, r.last_seen_ms)),
             has_pane: registration.map(|r| r.has_pane),
-            blocked_reason: blocked.clone(),
-            blocked_observed_at: series.and_then(|s| s.blocked_observed_at.get(&key).copied()),
-            expired_order: orders
-                .iter()
-                .filter(|o| o.addr.to_lowercase() == key)
-                .map(|o| o.delivered)
-                .next(),
         };
         let lane_facts = super::state::LaneEvidence::from_relay(
             &input,
             u64::try_from(relay.now_ms.max(0) / 1000).unwrap_or(0),
         );
         let state = super::state::lane_state(&lane_facts, &th, relay.now_ms);
-        let mut evidence = state.evidence.clone();
-        evidence.push(Evidence {
-            item: series.map_or_else(
-                || {
-                    format!(
-                        "{}: blocked_lanes=unknown; watcher=unavailable",
-                        super::live::series::LANE_BLOCKED
-                    )
-                },
-                |series| series.blocked_telemetry(cfg),
-            ),
-            ts_ms: None,
-            source: "prometheus.blocked".into(),
-        });
+        let evidence = state.evidence.clone();
         let last = input.events.last().copied();
         if lapsed {
             ctx.defect(
@@ -1394,22 +1134,14 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
                 "host registry lease expired",
             );
         }
-        if let Some(reason) = blocked.as_deref()
-            && reason != "wait_loop"
-            && super::classify::blocked_class(reason).is_none()
-        {
-            ctx.defect(
-                DefectKind::UnreadableSource,
-                "prometheus",
-                Some(&host),
-                Some(&lane.address),
-                format!("unmapped blocked reason {reason}"),
-            );
-        }
         let quiet = last.is_none_or(|e| {
             matches!(
                 e.kind,
-                HookKind::Stop | HookKind::Idle | HookKind::SessionEnd | HookKind::Blocked
+                HookKind::Stop
+                    | HookKind::Question
+                    | HookKind::Idle
+                    | HookKind::SessionEnd
+                    | HookKind::Blocked
             )
         });
         if !stale
@@ -1447,7 +1179,6 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
             host,
             class: state.class,
             reason: state.reason,
-            stale_order: state.stale_order,
             contradictions: state.contradictions,
             state_age_secs: last.map(|e| age(relay.now_ms, e.server_ms).as_secs()),
             last_event_ms: last.map(|e| e.server_ms),
@@ -1463,6 +1194,34 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources<'_>, local_now_ms: i64)
         if let Some(events) = relay.focus_events.get(&key) {
             lane_focus_check(&mut ctx, &mut row, events);
         }
+        rows.push(row);
+    }
+    for lane in unregistered {
+        let key = lane.to_lowercase();
+        let mut row = LaneRow {
+            activity: None,
+            lane: lane.clone(),
+            session_id: None,
+            state_evidence: None,
+            host: host_of(lane),
+            class: ClassKind::Dead,
+            reason: Some("not_registered".to_owned()),
+            contradictions: Vec::new(),
+            state_age_secs: None,
+            last_event_ms: None,
+            evidence: vec![Evidence {
+                item: "scope lane has no relay registry record".to_owned(),
+                ts_ms: None,
+                source: "relay.registry".to_owned(),
+            }],
+            compile_seconds: None,
+            focus: None,
+            lane_focus: relay.lane_focuses.get(&key).cloned(),
+            pause: relay.lane_pauses.get(&key).cloned(),
+            thresholds_defaulted: false,
+            schema_version: SCHEMA_VERSION,
+        };
+        apply_pause(&mut row);
         rows.push(row);
     }
     let mut report = finish(relay.now_ms, rows, ctx.defects);
@@ -1562,8 +1321,6 @@ fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> Flee
         let informational = matches!(
             defect.kind,
             DefectKind::StaleRegistration
-                | DefectKind::DestinationGone
-                | DefectKind::PartialHistory
                 | DefectKind::RelayMetricsUnavailable
                 | DefectKind::FocusMismatch
         );

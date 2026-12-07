@@ -9,8 +9,7 @@ use ix_board::fleet::*;
 use ix_trace_rs::trace;
 use relay_core::fleet::HostLaneList;
 use relay_core::receipts::{
-    ExpiredOrderState, ExpiredOrders, OrderEscalationState, OrderedReceipt, ReceiptCoverageReason,
-    ReceiptEvent, ReceiptExport, ReceiptOutcome,
+    OrderedReceipt, ReceiptCoverageReason, ReceiptEvent, ReceiptExport, ReceiptOutcome,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -49,21 +48,11 @@ fn list(machine: &str, lanes: &[&str]) -> HostLaneList {
     }
 }
 
-fn series(window: u64, blocked: &[(&str, &str)]) -> HostSeries {
+fn series(window: u64) -> HostSeries {
     HostSeries {
         busy_ratio: None,
         busy_ratio_error: None,
         busy_sample_age: None,
-        blocked: blocked
-            .iter()
-            .map(|(lane, reason)| (lane.to_lowercase(), (*reason).to_owned()))
-            .collect(),
-        // The relay samples each blocked report at relay time; a report without its own sample
-        // time is unavailable evidence (FR-053).
-        blocked_observed_at: blocked
-            .iter()
-            .map(|(lane, _)| (lane.to_lowercase(), u64::try_from(NOW / 1000).unwrap()))
-            .collect(),
         probes: vec![ProbeReading {
             source: "cpu".to_owned(),
             ok: true,
@@ -83,7 +72,6 @@ fn series(window: u64, blocked: &[(&str, &str)]) -> HostSeries {
 #[trace("FR-034-AC-17")]
 #[test]
 fn final_status_entry_point_enriches_before_reporting_completeness() {
-    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
     let fake_series = FakeSeries {
         hosts: BTreeMap::new(),
         slow: None,
@@ -94,7 +82,6 @@ fn final_status_entry_point_enriches_before_reporting_completeness() {
             ..RelaySnapshot::default()
         }),
         series: Some(Arc::new(fake_series)),
-        receipts: &receipts,
     };
     let config = FleetConfig {
         prometheus_url: Some("http://prometheus.test".into()),
@@ -111,7 +98,6 @@ fn final_status_entry_point_enriches_before_reporting_completeness() {
 #[trace("FR-034-AC-43")]
 #[test]
 fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
-    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
     let hosts = BTreeMap::from([(
         "h".to_owned(),
         Err(SourceError("host series timed out".into())),
@@ -127,7 +113,6 @@ fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
             ..RelaySnapshot::default()
         }),
         series: Some(Arc::new(FakeSeries { hosts, slow: None })),
-        receipts: &receipts,
     };
     let mut report = build_report(&FleetConfig::default(), &sources, NOW);
     let known = |open, last_record, ended| ActivityInput {
@@ -206,7 +191,6 @@ fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
 #[trace("FR-034-AC-19", "FR-034-AC-42")]
 #[test]
 fn unavailable_metrics_health_is_a_notice_not_a_lane_defect() {
-    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
     let sources = Sources {
         relay: Ok(RelaySnapshot {
             now_ms: NOW,
@@ -217,7 +201,6 @@ fn unavailable_metrics_health_is_a_notice_not_a_lane_defect() {
             hosts: BTreeMap::new(),
             slow: None,
         })),
-        receipts: &receipts,
     };
     let report = status_report(&FleetConfig::default(), &sources, NOW);
     assert!(report.complete, "{:?}", report.defects);
@@ -248,29 +231,17 @@ impl SeriesSource for FakeSeries {
     }
 }
 
-struct Receipts(Result<Vec<ExpiredOrder>, SourceError>, ReceiptRead);
-impl OrderReceipts for Receipts {
-    fn expired_orders(&self) -> Result<ReceiptRead, SourceError> {
-        self.0.clone().map(|orders| ReceiptRead {
-            orders,
-            ..self.1.clone()
-        })
-    }
-}
-
 struct World {
     relay: RelaySnapshot,
     series: FakeSeries,
-    receipts: Result<Vec<ExpiredOrder>, SourceError>,
-    read_extra: ReceiptRead,
     cfg: FleetConfig,
 }
 
 impl World {
     /// One host `h` with the given lanes, healthy series and the given blocked reasons.
-    fn one_host(lanes: &[&str], events: Vec<RawEvent>, blocked: &[(&str, &str)]) -> Self {
+    fn one_host(lanes: &[&str], events: Vec<RawEvent>) -> Self {
         let mut hosts = BTreeMap::new();
-        hosts.insert("h".to_owned(), Ok(series(WINDOW, blocked)));
+        hosts.insert("h".to_owned(), Ok(series(WINDOW)));
         Self {
             relay: RelaySnapshot {
                 now_ms: NOW,
@@ -279,8 +250,6 @@ impl World {
                 ..RelaySnapshot::default()
             },
             series: FakeSeries { hosts, slow: None },
-            receipts: Ok(Vec::new()),
-            read_extra: ReceiptRead::default(),
             cfg: FleetConfig::default(),
         }
     }
@@ -290,11 +259,9 @@ impl World {
     }
 
     fn run_at(&self, local_now_ms: i64) -> FleetReport {
-        let receipts = Receipts(self.receipts.clone(), self.read_extra.clone());
         let sources = Sources {
             relay: Ok(self.relay.clone()),
             series: Some(Arc::new(self.series.clone())),
-            receipts: &receipts,
         };
         build_report(&self.cfg, &sources, local_now_ms)
     }
@@ -308,15 +275,6 @@ impl World {
     }
 }
 
-fn order(addr: &str, delivered: bool) -> ExpiredOrder {
-    ExpiredOrder {
-        addr: addr.to_owned(),
-        delivered,
-        order_id: format!("order-{addr}"),
-        enqueued_at_ms: 0,
-        expect_ticket: None,
-    }
-}
 fn class_of(report: &FleetReport, lane: &str) -> (ClassKind, Option<String>) {
     let row = report
         .rows
@@ -335,7 +293,7 @@ fn has_defect(report: &FleetReport, kind: DefectKind) -> bool {
 fn n_registered_lanes_across_hosts_give_n_rows_with_a_defined_class() {
     let mut hosts = BTreeMap::new();
     for host in ["a", "b", "c"] {
-        hosts.insert(host.to_owned(), Ok(series(WINDOW, &[("b:w:2", "login")])));
+        hosts.insert(host.to_owned(), Ok(series(WINDOW)));
     }
     let world = World {
         relay: RelaySnapshot {
@@ -353,8 +311,6 @@ fn n_registered_lanes_across_hosts_give_n_rows_with_a_defined_class() {
             ..RelaySnapshot::default()
         },
         series: FakeSeries { hosts, slow: None },
-        receipts: Ok(Vec::new()),
-        read_extra: ReceiptRead::default(),
         cfg: FleetConfig::default(),
     };
     let report = world.run();
@@ -378,7 +334,7 @@ fn hook_evidence_alone_is_working_inside_the_window_and_unknown_one_second_beyon
             if kind == HookKind::PreTool {
                 events.push(raw("h:w:1", HookKind::PostTool, secs));
             }
-            World::one_host(&["h:w:1"], events, &[]).run()
+            World::one_host(&["h:w:1"], events).run()
         };
         assert_eq!(
             class_of(&at(WINDOW), "h:w:1").0,
@@ -395,14 +351,14 @@ fn hook_evidence_alone_is_working_inside_the_window_and_unknown_one_second_beyon
             "{kind:?}"
         );
     }
-    let report = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)], &[]).run();
+    let report = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)]).run();
     assert!(report.rows[0].evidence.iter().all(|e| e.source != "herdr"));
 }
 
 #[trace("FR-034-AC-4", "FR-034-AC-12")]
 #[test]
 fn an_open_pre_tool_is_working_until_max_tool_runtime_then_unknown_without_turn_facts() {
-    let run = |events| class_of(&World::one_host(&["h:w:1"], events, &[]).run(), "h:w:1").0;
+    let run = |events| class_of(&World::one_host(&["h:w:1"], events).run(), "h:w:1").0;
     assert_eq!(
         run(vec![raw("h:w:1", HookKind::PreTool, TOOL)]),
         ClassKind::Working
@@ -422,212 +378,19 @@ fn an_open_pre_tool_is_working_until_max_tool_runtime_then_unknown_without_turn_
 
 #[trace("FR-034-AC-5")]
 #[test]
-fn wait_loop_and_repeated_stops_make_a_loop_but_fewer_or_interleaved_do_not() {
+fn repeated_stops_make_a_loop_but_fewer_or_interleaved_do_not() {
     let stops = |n: u64| -> Vec<RawEvent> {
         (0..n)
             .map(|i| raw("h:w:1", HookKind::Stop, 100 + i * 10))
             .collect()
     };
-    let run = |events, blocked: &[(&str, &str)]| {
-        class_of(&World::one_host(&["h:w:1"], events, blocked).run(), "h:w:1").0
-    };
-    assert_eq!(run(vec![], &[("h:w:1", "wait_loop")]), ClassKind::Waiting);
-    assert_eq!(run(stops(3), &[]), ClassKind::Unknown);
-    assert_eq!(run(stops(2), &[]), ClassKind::Unknown);
+    let run = |events| class_of(&World::one_host(&["h:w:1"], events).run(), "h:w:1").0;
+    assert_eq!(run(stops(3)), ClassKind::Unknown);
+    assert_eq!(run(stops(2)), ClassKind::Unknown);
     let mut interleaved = stops(3);
     interleaved.push(raw("h:w:1", HookKind::PreTool, 115));
     interleaved.push(raw("h:w:1", HookKind::PostTool, 114));
-    assert_eq!(run(interleaved, &[]), ClassKind::Working);
-}
-
-#[trace("FR-034-AC-6")]
-#[test]
-fn relay_blocked_reasons_need_open_turn_facts_and_session_end_is_dead() {
-    let cases = [
-        ("dialog", "dialog"),
-        ("permission", "dialog"),
-        ("question", "question"),
-        ("queued_question", "question"),
-        ("login", "login"),
-        ("usage_limit", "usage_limit"),
-    ];
-    for (relay, _class) in cases {
-        let report = World::one_host(&["h:w:1"], vec![], &[("h:w:1", relay)]).run();
-        assert_eq!(
-            class_of(&report, "h:w:1"),
-            (ClassKind::Unknown, Some("turn".to_owned())),
-            "{relay}"
-        );
-    }
-    let dead = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::SessionEnd, 5)], &[]).run();
-    assert_eq!(class_of(&dead, "h:w:1").0, ClassKind::Dead);
-}
-
-#[trace("FR-034-AC-31")]
-#[test]
-fn relay_block_series_requires_turn_facts_before_classifying_blocked() {
-    for reason in [
-        "usage_limit",
-        "dialog",
-        "permission",
-        "login",
-        "question",
-        "queued_question",
-    ] {
-        for (kind, age, expected) in [
-            (HookKind::Prompt, 5, ClassKind::Working),
-            (HookKind::PreTool, 5, ClassKind::Working),
-            (HookKind::PostTool, 5, ClassKind::Working),
-            (HookKind::PreTool, TOOL, ClassKind::Working),
-            (HookKind::PreTool, TOOL + 1, ClassKind::Unknown),
-            (HookKind::Prompt, WINDOW, ClassKind::Working),
-            (HookKind::PostTool, WINDOW + 1, ClassKind::Unknown),
-            (HookKind::Idle, 5, ClassKind::Unknown),
-            (HookKind::Stop, 5, ClassKind::Unknown),
-            (HookKind::Blocked, 5, ClassKind::Unknown),
-            (HookKind::SessionEnd, 5, ClassKind::Dead),
-        ] {
-            let world = World::one_host(
-                &["h:w:1"],
-                vec![raw("h:w:1", kind, age)],
-                &[("h:w:1", reason)],
-            );
-            let preliminary = world.run();
-            assert_eq!(
-                class_of(&preliminary, "h:w:1").0,
-                match kind {
-                    HookKind::SessionEnd => ClassKind::Dead,
-                    HookKind::Prompt | HookKind::PreTool | HookKind::PostTool
-                        if age <= WINDOW || (kind == HookKind::PreTool && age <= TOOL) =>
-                    {
-                        ClassKind::Working
-                    }
-                    _ => ClassKind::Unknown,
-                }
-            );
-            for (pane_age, result) in [(age + 1, expected), (0, expected)] {
-                let mut report = preliminary.clone();
-                activity::enrich(
-                    &mut report,
-                    &FleetConfig::default(),
-                    BTreeMap::from([(
-                        "h:w:1".into(),
-                        activity::Input {
-                            pane: activity::Observation {
-                                value: Some(activity::Pane {
-                                    prompt: true,
-                                    stale: Some(true),
-                                    unchanged_secs: Some(pane_age),
-                                    ..activity::Pane::default()
-                                }),
-                                unknown: None,
-                            },
-                            ..activity::Input::default()
-                        },
-                    )]),
-                );
-                assert_eq!(
-                    class_of(&report, "h:w:1").0,
-                    result,
-                    "{kind:?} at {age}, pane age {pane_age}"
-                );
-            }
-        }
-    }
-    for reason in [
-        "dialog",
-        "permission",
-        "login",
-        "question",
-        "queued_question",
-    ] {
-        let world = World::one_host(
-            &["h:w:1"],
-            vec![raw("h:w:1", HookKind::PreTool, 1)],
-            &[("h:w:1", reason)],
-        );
-        assert_eq!(
-            class_of(&world.run(), "h:w:1").0,
-            ClassKind::Working,
-            "{reason}"
-        );
-    }
-    let world = World::one_host(
-        &["h:w:1"],
-        vec![
-            raw("h:w:1", HookKind::PostTool, 5),
-            raw("h:w:1", HookKind::Idle, 1),
-        ],
-        &[("h:w:1", "usage_limit")],
-    );
-    assert_eq!(
-        class_of(&world.run(), "h:w:1").0,
-        ClassKind::Working,
-        "a later quiet event ends activity"
-    );
-}
-
-#[trace("FR-034-AC-7")]
-#[test]
-fn the_class_follows_the_relay_series_not_raw_hook_or_pane_evidence() {
-    // A raw `blocked` hook event and a herdr pane signal, with the relay series saying nothing
-    // is blocked: the lane is not BLOCKED.
-    let world = World::one_host(
-        &["h:w:1", "h:w:2"],
-        vec![
-            raw("h:w:1", HookKind::Blocked, 5),
-            raw("h:w:2", HookKind::Prompt, 5),
-        ],
-        &[("h:w:2", "login")],
-    );
-    let report = world.run();
-    assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Unknown);
-    // The series says login while the raw hook says working: the series wins.
-    assert_eq!(class_of(&report, "h:w:2").0, ClassKind::Working);
-    let source = include_str!("../src/fleet/classify.rs");
-    assert!(!source.contains("HookKind::Blocked)") && !source.contains("precedence"));
-}
-
-#[trace("FR-034-AC-8")]
-#[test]
-fn ack_expired_orders_are_stale_with_or_without_a_delivered_receipt() {
-    let mut world = World::one_host(
-        &["h:w:1", "h:w:2"],
-        vec![
-            raw("h:w:1", HookKind::Stop, 5),
-            raw("h:w:2", HookKind::Stop, 5),
-        ],
-        &[],
-    );
-    world.receipts = Ok(vec![order("h:w:1", true), order("h:w:2", false)]);
-    let report = world.run();
-    assert!(
-        report
-            .rows
-            .iter()
-            .find(|row| row.lane == "h:w:1")
-            .unwrap()
-            .stale_order
-    );
-    assert!(
-        report
-            .rows
-            .iter()
-            .find(|row| row.lane == "h:w:2")
-            .unwrap()
-            .stale_order
-    );
-}
-
-#[trace("FR-034-AC-8", "FR-034-AC-9")]
-#[test]
-fn unavailable_order_receipts_are_a_defect_not_an_empty_list() {
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
-    world.receipts = Err(SourceError("relay receipts: connection refused".to_owned()));
-    let report = world.run();
-    assert!(has_defect(&report, DefectKind::UnreadableSource));
-    assert!(!report.complete);
-    assert_eq!(report.rows.len(), 1);
+    assert_eq!(run(interleaved), ClassKind::Working);
 }
 
 #[trace("FR-034-AC-9", "FR-034-AC-15")]
@@ -639,13 +402,12 @@ fn quiet_stale_failed_and_old_sources_add_defects_and_keep_the_lanes() {
             raw("h:w:1", HookKind::Stop, NO_EVENTS + 1),
             raw("h:w:2", HookKind::Prompt, NO_EVENTS + 1),
         ],
-        &[],
     );
     world.relay.lists.push(HostLaneList {
         refreshed_ms: NOW - 90_000,
         ..list("old", &["old:w:1"])
     });
-    let mut bad = series(WINDOW, &[]);
+    let mut bad = series(WINDOW);
     bad.probes[0].ok = false;
     bad.sample_age = Some(Duration::from_secs(61));
     world.series.hosts.insert("old".to_owned(), Ok(bad));
@@ -690,34 +452,14 @@ fn quiet_stale_failed_and_old_sources_add_defects_and_keep_the_lanes() {
     assert_eq!(report.rows.len(), 4);
 }
 
-#[trace("FR-034-AC-10")]
-#[test]
-fn a_missing_lane_or_host_is_a_defect_and_the_report_is_partial() {
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)], &[]);
-    world.cfg.lanes = vec!["h:w:1".to_owned(), "h:w:9".to_owned()];
-    world.cfg.hosts = vec!["h".to_owned(), "ghost".to_owned()];
-    world
-        .series
-        .hosts
-        .insert("ghost".to_owned(), Ok(series(WINDOW, &[])));
-    let report = world.run();
-    assert!(has_defect(&report, DefectKind::MissingLane));
-    assert!(has_defect(&report, DefectKind::MissingHost));
-    assert!(!report.complete);
-    assert_eq!(report.coverage(), Coverage::Partial);
-}
-
 #[trace("FR-034-AC-11")]
 #[test]
 fn the_working_window_is_the_relay_value_and_no_second_constant_exists() {
     let events = vec![raw("h:w:1", HookKind::Prompt, 300)];
-    let mut short = World::one_host(&["h:w:1"], events.clone(), &[]);
-    short
-        .series
-        .hosts
-        .insert("h".to_owned(), Ok(series(200, &[])));
+    let mut short = World::one_host(&["h:w:1"], events.clone());
+    short.series.hosts.insert("h".to_owned(), Ok(series(200)));
     assert_eq!(class_of(&short.run(), "h:w:1").0, ClassKind::Unknown);
-    let long = World::one_host(&["h:w:1"], events, &[]);
+    let long = World::one_host(&["h:w:1"], events);
     assert_eq!(class_of(&long.run(), "h:w:1").0, ClassKind::Working);
     let sources = [
         include_str!("../src/fleet/classify.rs"),
@@ -779,7 +521,7 @@ fn relay_owned_thresholds_are_refused_locally_and_ix_board_ones_override() {
 #[test]
 fn dead_after_and_loop_stops_boundaries_classify_as_specified() {
     let registered = |age_secs: u64| {
-        let mut world = World::one_host(&["h:w:1"], vec![], &[]);
+        let mut world = World::one_host(&["h:w:1"], vec![]);
         world.relay.registrations = vec![RegInfo {
             addr: "h:w:1".to_owned(),
             queue: String::new(),
@@ -798,7 +540,6 @@ fn dead_after_and_loop_stops_boundaries_classify_as_specified() {
             raw("h:w:1", HookKind::Stop, 50),
             raw("h:w:1", HookKind::Stop, 40),
         ],
-        &[],
     );
     world.cfg.loop_stops = 2;
     assert_eq!(class_of(&world.run(), "h:w:1").0, ClassKind::Unknown);
@@ -807,7 +548,7 @@ fn dead_after_and_loop_stops_boundaries_classify_as_specified() {
 #[trace("FR-034-AC-13")]
 #[test]
 fn clock_skew_raises_a_defect_and_ages_stay_on_the_relay_clock() {
-    let world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 100)], &[]);
+    let world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 100)]);
     let baseline = world.run_at(NOW);
     assert!(!has_defect(&baseline, DefectKind::ClockSkew));
     let skewed = world.run_at(NOW + 31_000);
@@ -825,7 +566,7 @@ fn clock_skew_raises_a_defect_and_ages_stay_on_the_relay_clock() {
 fn one_slow_host_is_a_defect_within_the_bound_and_leaves_other_rows_alone() {
     let mut hosts = BTreeMap::new();
     for host in ["a", "b"] {
-        hosts.insert(host.to_owned(), Ok(series(WINDOW, &[])));
+        hosts.insert(host.to_owned(), Ok(series(WINDOW)));
     }
     let mut world = World {
         relay: RelaySnapshot {
@@ -838,8 +579,6 @@ fn one_slow_host_is_a_defect_within_the_bound_and_leaves_other_rows_alone() {
             ..RelaySnapshot::default()
         },
         series: FakeSeries { hosts, slow: None },
-        receipts: Ok(Vec::new()),
-        read_extra: ReceiptRead::default(),
         cfg: FleetConfig::default(),
     };
     let baseline = world.run();
@@ -864,12 +603,8 @@ fn one_slow_host_is_a_defect_within_the_bound_and_leaves_other_rows_alone() {
 #[trace("FR-034-AC-15")]
 #[test]
 fn text_and_json_carry_the_same_report_and_identical_evidence_gives_identical_json() {
-    let mut world = World::one_host(
-        &["h:w:1", "h:w:2"],
-        vec![raw("h:w:1", HookKind::Prompt, 5)],
-        &[("h:w:2", "dialog")],
-    );
-    world.cfg.lanes = vec!["h:w:3".to_owned()];
+    let mut world = World::one_host(&["h:w:1", "h:w:2"], vec![raw("h:w:1", HookKind::Prompt, 5)]);
+    world.cfg.scope_lanes = Some(vec!["h:w:1".into(), "h:w:2".into(), "h:w:3".into()]);
     let report = world.run();
     let text = render_text(&report);
     let json = serde_json::to_value(&report).unwrap();
@@ -951,12 +686,6 @@ fn prometheus_responses_become_host_series_with_relay_thresholds() {
         query: CannedProm(canned),
     };
     let read = source.host_series("host-d").unwrap();
-    assert_eq!(
-        read.blocked.get("host-d:wb:pj").map(String::as_str),
-        Some("permission")
-    );
-    assert_eq!(read.blocked_observed_at.get("host-d:wb:pj"), Some(&1700));
-    assert!(!read.blocked.contains_key("host-d:wb:pm"));
     assert_eq!(read.config.working_window, Some(Duration::from_secs(300)));
     assert_eq!(read.compile_seconds.get("host-d:wb:pn"), Some(&42.5));
     assert_eq!(read.busy_ratio, Some(0.73));
@@ -1011,10 +740,6 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
     assert!(invalid.busy_ratio.is_none());
     assert!(invalid.busy_ratio_error.is_some());
     assert_eq!(
-        invalid.blocked.get("host-a:w:1").map(String::as_str),
-        Some("login")
-    );
-    assert_eq!(
         invalid
             .probes
             .iter()
@@ -1062,7 +787,7 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
 }
 
 fn report_with_busy_reading(reading: HostSeries) -> FleetReport {
-    let mut world = World::one_host(&["host-a:w:1"], vec![], &[]);
+    let mut world = World::one_host(&["host-a:w:1"], vec![]);
     world.series.hosts.insert("host-a".to_owned(), Ok(reading));
     world.run()
 }
@@ -1070,7 +795,7 @@ fn report_with_busy_reading(reading: HostSeries) -> FleetReport {
 #[trace("FR-038-AC-23")]
 #[test]
 fn stale_busy_ratio_is_a_host_defect_and_not_used_by_the_tick() {
-    let mut world = World::one_host(&["h:w:1"], vec![], &[]);
+    let mut world = World::one_host(&["h:w:1"], vec![]);
     world.cfg.push_interval = Duration::from_secs(30);
     let reading = world.series.hosts.get_mut("h").unwrap().as_mut().unwrap();
     reading.busy_ratio = Some(0.2);
@@ -1091,14 +816,12 @@ fn stale_busy_ratio_is_a_host_defect_and_not_used_by_the_tick() {
 #[trace("FR-034-AC-9")]
 #[test]
 fn a_failed_relay_read_is_a_defect_with_no_rows() {
-    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
     let sources = Sources {
         relay: Err(SourceError("connection refused".to_owned())),
         series: Some(Arc::new(FakeSeries {
             hosts: BTreeMap::new(),
             slow: None,
         })),
-        receipts: &receipts,
     };
     let report = build_report(&FleetConfig::default(), &sources, NOW);
     assert!(report.rows.is_empty() && !report.complete);
@@ -1116,36 +839,11 @@ fn stored_relay_events_parse_and_unreadable_ones_are_refused() {
     assert!(parse_event("not json").is_none());
 }
 
-#[trace("FR-034-AC-12", "FR-034-AC-8")]
-#[test]
-fn stale_order_follows_only_the_relay_recorded_ack_expired() {
-    // The relay applies the order deadline. With no recorded AckExpired an order is never
-    // stale, however old; with one recorded it is, and `delivered` picks the reason.
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
-    world.receipts = Ok(Vec::new());
-    assert!(!world.run().rows[0].stale_order);
-    world.receipts = Ok(vec![order("h:w:1", true)]);
-    assert!(world.run().rows[0].stale_order);
-    world.receipts = Ok(vec![order("h:w:1", false)]);
-    assert!(world.run().rows[0].stale_order);
-    let sources = [
-        include_str!("../src/fleet/classify.rs"),
-        include_str!("../src/fleet/report.rs"),
-    ]
-    .concat();
-    let code = sources
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"));
-    assert!(
-        code.into_iter().all(|l| !l.contains("deadline")),
-        "ix-board recomputes no order deadline"
-    );
-}
-
 #[trace("FR-034-AC-4")]
 #[test]
-fn a_later_stop_idle_or_blocked_event_ends_an_open_pre_tool() {
-    for later in [HookKind::Stop, HookKind::Idle, HookKind::Blocked] {
+fn a_later_stop_or_idle_event_ends_an_open_pre_tool() {
+    // A later blocked hook makes the lane BLOCKED instead (FR-034-AC-46, state tests).
+    for later in [HookKind::Stop, HookKind::Idle] {
         // An interrupted tool: the pre_tool is older than max_tool_runtime but not the newest
         // event, so the lane is neither STUCK nor kept WORKING by it.
         let report = World::one_host(
@@ -1154,7 +852,6 @@ fn a_later_stop_idle_or_blocked_event_ends_an_open_pre_tool() {
                 raw("h:w:1", HookKind::PreTool, TOOL + 100),
                 raw("h:w:1", later, TOOL + 50),
             ],
-            &[],
         )
         .run();
         assert_eq!(
@@ -1169,7 +866,6 @@ fn a_later_stop_idle_or_blocked_event_ends_an_open_pre_tool() {
                 raw("h:w:1", HookKind::PreTool, 100),
                 raw("h:w:1", later, 50),
             ],
-            &[],
         )
         .run();
         assert_eq!(
@@ -1179,19 +875,14 @@ fn a_later_stop_idle_or_blocked_event_ends_an_open_pre_tool() {
         );
     }
     // Still open when it is the newest event.
-    let stuck = World::one_host(
-        &["h:w:1"],
-        vec![raw("h:w:1", HookKind::PreTool, TOOL + 1)],
-        &[],
-    )
-    .run();
+    let stuck = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::PreTool, TOOL + 1)]).run();
     assert_eq!(class_of(&stuck, "h:w:1").0, ClassKind::Unknown);
 }
 
 #[trace("FR-034-AC-17")]
 #[test]
 fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
-    let mut world = World::one_host(&["h:w:1"], vec![], &[]);
+    let mut world = World::one_host(&["h:w:1"], vec![]);
     world.relay.activity_absent = true;
     world.relay.lane_registry_absent = true;
     world.relay.registration_defects =
@@ -1225,14 +916,14 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
     assert_eq!(report.coverage(), Coverage::Partial);
 
     // A watcher series absent on every host is one run-level defect; absent on one host is not.
-    let mut world = World::one_host(&["h:w:1", "g:w:1"], vec![], &[]);
-    let mut gone = series(WINDOW, &[]);
+    let mut world = World::one_host(&["h:w:1", "g:w:1"], vec![]);
+    let mut gone = series(WINDOW);
     gone.absent = vec!["ix_fleet_lane_compile_seconds_total".to_owned()];
     world.series.hosts.insert("h".to_owned(), Ok(gone.clone()));
     world
         .series
         .hosts
-        .insert("g".to_owned(), Ok(series(WINDOW, &[])));
+        .insert("g".to_owned(), Ok(series(WINDOW)));
     assert!(!has_defect(&world.run(), DefectKind::SeriesAbsent));
     world.series.hosts.insert("g".to_owned(), Ok(gone));
     let report = world.run();
@@ -1249,11 +940,7 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
 #[trace("FR-034-AC-18", "FR-034-AC-9")]
 #[test]
 fn the_report_carries_per_host_capacity_with_unreachable_as_not_working() {
-    let mut world = World::one_host(
-        &["h:w:1", "h:w:2"],
-        vec![raw("h:w:1", HookKind::Prompt, 5)],
-        &[],
-    );
+    let mut world = World::one_host(&["h:w:1", "h:w:2"], vec![raw("h:w:1", HookKind::Prompt, 5)]);
     world.relay.lists.push(HostLaneList {
         refreshed_ms: NOW - 90_000,
         ..list("old", &["old:w:1"])
@@ -1261,7 +948,7 @@ fn the_report_carries_per_host_capacity_with_unreachable_as_not_working() {
     world
         .series
         .hosts
-        .insert("old".to_owned(), Ok(series(WINDOW, &[])));
+        .insert("old".to_owned(), Ok(series(WINDOW)));
     let report = world.run();
     let summary: Vec<_> = report
         .hosts
@@ -1279,13 +966,11 @@ fn an_unreadable_prometheus_keeps_hook_evidence_with_marked_default_thresholds()
         raw("h:w:1", HookKind::Prompt, 100),
         raw("h:w:2", HookKind::PreTool, TOOL + 1),
     ];
-    let mut world = World::one_host(&["h:w:1", "h:w:2"], events, &[]);
+    let mut world = World::one_host(&["h:w:1", "h:w:2"], events);
     // Unset URL: one run-level defect with the remedy, no per-host defects.
-    let receipts = Receipts(Ok(Vec::new()), ReceiptRead::default());
     let sources = Sources {
         relay: Ok(world.relay.clone()),
         series: None,
-        receipts: &receipts,
     };
     let report = build_report(&world.cfg, &sources, NOW);
     assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Working);
@@ -1317,14 +1002,14 @@ fn an_unreadable_prometheus_keeps_hook_evidence_with_marked_default_thresholds()
             .any(|d| d.reason.contains("client build failed"))
     );
     // A healthy host is not marked.
-    let healthy = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)], &[]).run();
+    let healthy = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)]).run();
     assert!(healthy.rows.iter().all(|r| !r.thresholds_defaulted));
 }
 
 #[trace("FR-034-AC-19", "FR-034-AC-9")]
 #[test]
 fn a_registration_does_not_override_a_lapsed_host_list() {
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)], &[]);
+    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)]);
     world.relay.lists.push(HostLaneList {
         refreshed_ms: NOW - 90_000,
         ..list("old", &["old:w:1"])
@@ -1339,7 +1024,7 @@ fn a_registration_does_not_override_a_lapsed_host_list() {
     world
         .series
         .hosts
-        .insert("old".to_owned(), Ok(series(WINDOW, &[])));
+        .insert("old".to_owned(), Ok(series(WINDOW)));
     let report = world.run();
     assert_eq!(class_of(&report, "old:w:1").0, ClassKind::Unknown);
     assert!(has_defect(&report, DefectKind::StaleHostRegistry));
@@ -1371,7 +1056,6 @@ fn empty_prometheus_results_mark_the_required_series_absent_under_one_set_of_nam
             series::COMPILE_SECONDS
         ]
     );
-    assert_eq!(series::LANE_BLOCKED, "ix_fleet_lane_blocked_ratio");
     assert_eq!(series::PROBE_OK, "ix_fleet_probe_ok_ratio");
     assert_eq!(series::CONFIG, "ix_fleet_config_seconds");
     assert_eq!(
@@ -1385,8 +1069,8 @@ fn empty_prometheus_results_mark_the_required_series_absent_under_one_set_of_nam
 #[test]
 fn a_readable_prometheus_without_the_always_present_series_raises_one_naming_defect() {
     use ix_board::fleet::live::series;
-    let mut world = World::one_host(&["h:w:1", "g:w:1"], vec![], &[]);
-    let mut wrong = series(WINDOW, &[]);
+    let mut world = World::one_host(&["h:w:1", "g:w:1"], vec![]);
+    let mut wrong = series(WINDOW);
     wrong.absent = vec![series::PROBE_OK.to_owned(), series::CONFIG.to_owned()];
     world.series.hosts.insert("h".to_owned(), Ok(wrong.clone()));
     world.series.hosts.insert("g".to_owned(), Ok(wrong));
@@ -1402,7 +1086,7 @@ fn a_readable_prometheus_without_the_always_present_series_raises_one_naming_def
     );
     assert!(!has_defect(&report, DefectKind::SeriesAbsent));
     // One of the two series present on any host: no naming defect.
-    let mut partial = series(WINDOW, &[]);
+    let mut partial = series(WINDOW);
     partial.absent = vec![series::PROBE_OK.to_owned()];
     world.series.hosts.insert("h".to_owned(), Ok(partial));
     assert!(!has_defect(
@@ -1427,11 +1111,7 @@ fn a_readable_prometheus_without_the_always_present_series_raises_one_naming_def
 #[trace("FR-034-AC-21")]
 #[test]
 fn per_host_absence_is_visible_even_when_other_hosts_have_data() {
-    let mut world = World::one_host(
-        &["h:w:1", "g:w:1"],
-        vec![raw("h:w:1", HookKind::Prompt, 5)],
-        &[],
-    );
+    let mut world = World::one_host(&["h:w:1", "g:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)]);
     // Host `n` has a registration and no published lane list; host `g` has a list and lanes
     // with no hook event while `h` has events.
     world.relay.lists.push(list("g", &["g:w:1"]));
@@ -1449,11 +1129,11 @@ fn per_host_absence_is_visible_even_when_other_hosts_have_data() {
     world
         .series
         .hosts
-        .insert("n".to_owned(), Ok(series(WINDOW, &[])));
+        .insert("n".to_owned(), Ok(series(WINDOW)));
     world
         .series
         .hosts
-        .insert("g".to_owned(), Ok(series(WINDOW, &[])));
+        .insert("g".to_owned(), Ok(series(WINDOW)));
     let report = world.run();
     assert_eq!(class_of(&report, "n:w:1").0, ClassKind::Unknown);
     let on = |kind, host: &str| {
@@ -1483,159 +1163,10 @@ fn on_count(report: &FleetReport, kind: DefectKind) -> usize {
         .count()
 }
 
-fn state(id: &str, recipient: &str, delivered: bool) -> ExpiredOrderState {
-    ExpiredOrderState {
-        original_id: id.to_owned(),
-        recipient: recipient.to_owned(),
-        expect_ticket: None,
-        enqueued_at_ms: 1,
-        deadline_ms: 2,
-        expired_at_ms: 3,
-        delivered_before_expiry: delivered,
-        last_state: "Queued".to_owned(),
-        escalation: OrderEscalationState::Pending,
-    }
-}
-
-fn listed(orders: Vec<ExpiredOrderState>) -> ExpiredOrders {
-    ExpiredOrders {
-        orders,
-        skipped: 0,
-        indexed_since_ms: Some(1),
-        truncated: false,
-    }
-}
-
-fn lane_addrs(lanes: &[&str]) -> Vec<String> {
-    lanes.iter().map(|l| (*l).to_owned()).collect()
-}
-
-#[trace("FR-034-AC-12")]
-#[test]
-fn the_relays_expired_orders_become_expired_orders_per_lane_address() {
-    let read = live::receipt_read_from(
-        &listed(vec![state("a", "H:W:1", true), state("b", "h:w:2", false)]),
-        &lane_addrs(&["h:w:1", "h:w:2"]),
-    );
-    let mapped: Vec<(&str, bool, &str, i64)> = read
-        .orders
-        .iter()
-        .map(|order| {
-            (
-                order.addr.as_str(),
-                order.delivered,
-                order.order_id.as_str(),
-                order.enqueued_at_ms,
-            )
-        })
-        .collect();
-    assert_eq!(
-        mapped,
-        vec![("h:w:1", true, "a", 1), ("h:w:2", false, "b", 1)]
-    );
-    assert!(read.unresolved.is_empty() && !read.truncated && read.skipped == 0);
-    assert!(!read.index_not_started);
-    let source = include_str!("../src/fleet/live.rs");
-    assert!(!source.contains("ack_deadline") && !source.contains("deadline_ms"));
-}
-
-#[trace("FR-034-AC-12", "FR-034-AC-17", "FR-034-AC-22", "FR-034-AC-38")]
-#[test]
-fn an_expired_order_to_an_unregistered_recipient_is_a_defect_row() {
-    let read = live::receipt_read_from(
-        &listed(vec![state("d", "s:gone:9", false)]),
-        &lane_addrs(&["h:w:1"]),
-    );
-    assert!(read.orders.is_empty());
-    assert_eq!(
-        read.unresolved,
-        vec![UnresolvedOrder {
-            expired_at_ms: 3,
-            order_id: "d".to_owned(),
-            target: "s:gone:9".to_owned()
-        }]
-    );
-    // A determined lane on a host with a usable busy ratio: only the notice is left to judge.
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Prompt, 5)], &[]);
-    if let Some(Ok(series)) = world.series.hosts.get_mut("h") {
-        series.busy_ratio = Some(0.5);
-        series.busy_sample_age = Some(Duration::from_secs(10));
-    }
-    world.read_extra = read;
-    let report = world.run_final();
-    assert_eq!(class_of(&report, "h:w:1").0, ClassKind::Working);
-    assert!(report.complete, "{:?}", report.defects);
-    let notice = report
-        .notices
-        .iter()
-        .find(|d| d.source == "relay.receipts")
-        .expect("receipts notice");
-    assert_eq!(notice.kind, DefectKind::DestinationGone);
-    assert_eq!(notice.lane.as_deref(), Some("s:gone:9"));
-    assert!(notice.reason.contains('d') && notice.reason.contains("s:gone:9"));
-}
-
-#[trace("FR-034-AC-22")]
-#[test]
-fn unresolved_expired_orders_are_one_notice_per_target_listing_the_order_ids() {
-    let read = live::receipt_read_from(
-        &listed(vec![
-            state("o1", "s:gone:9", false),
-            state("o2", "s:gone:9", false),
-            state("o3", "s:other:9", false),
-        ]),
-        &[],
-    );
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
-    world.read_extra = read;
-    let report = world.run();
-    let defects: Vec<_> = report
-        .notices
-        .iter()
-        .filter(|d| d.source == "relay.receipts")
-        .collect();
-    assert_eq!(defects.len(), 2);
-    let gone = defects
-        .iter()
-        .find(|d| d.reason.contains("s:gone:9"))
-        .unwrap();
-    assert!(gone.reason.contains("o1") && gone.reason.contains("o2"));
-    assert_eq!(gone.kind, DefectKind::DestinationGone);
-    assert!(gone.reason.contains("2 AckExpired orders"));
-}
-
-#[test]
-#[trace("FR-034-AC-22")]
-fn departed_destination_expires_only_after_acknowledgment_and_reporting_window() {
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
-    let mut expired = state("old-order", "s:gone:9", false);
-    expired.expired_at_ms = NOW - 86_400_000;
-    for (acknowledged, age, expected) in [
-        (false, 86_400_000, 1),
-        (true, 86_399_999, 1),
-        (true, 86_400_000, 0),
-    ] {
-        expired.escalation = OrderEscalationState::Filed;
-        world.cfg.acknowledged_gone_orders.clear();
-        if acknowledged {
-            world
-                .cfg
-                .acknowledged_gone_orders
-                .insert(expired.original_id.clone(), expired.recipient.clone());
-        }
-        expired.expired_at_ms = NOW - age;
-        world.read_extra = live::receipt_read_from(&listed(vec![expired.clone()]), &[]);
-        assert_eq!(
-            on_count(&world.run(), DefectKind::DestinationGone),
-            expected
-        );
-    }
-}
-
 #[test]
 #[trace("FR-034-AC-19")]
 fn watcher_publisher_failure_is_one_cause_instead_of_dependent_metric_defects() {
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
+    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)]);
     world.relay.metrics_failures.insert(
         "h".into(),
         "connect_failed: Permission denied; macOS Local Network permission for relay-watcher"
@@ -1675,72 +1206,6 @@ fn watcher_publisher_failure_is_one_cause_instead_of_dependent_metric_defects() 
     );
 }
 
-#[trace("FR-034-AC-22")]
-#[test]
-fn a_truncated_skipped_or_unstarted_expired_order_list_is_a_notice_and_keeps_the_rows() {
-    let mut list = listed(vec![
-        state("o1", "h:w:1", true),
-        state("o2", "H:W:9", false),
-    ]);
-    list.skipped = 2;
-    list.truncated = true;
-    list.indexed_since_ms = None;
-    let read = live::receipt_read_from(&list, &lane_addrs(&["h:w:1"]));
-    assert_eq!(read.orders.len(), 1);
-    assert_eq!(
-        (
-            read.orders[0].addr.as_str(),
-            read.orders[0].delivered,
-            read.orders[0].order_id.as_str()
-        ),
-        ("h:w:1", true, "o1")
-    );
-    assert_eq!(read.unresolved.len(), 1);
-    assert!(read.truncated && read.skipped == 2 && read.index_not_started);
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
-    world.receipts = Ok(read.orders.clone());
-    world.read_extra = read;
-    let report = world.run();
-    assert!(
-        report
-            .rows
-            .iter()
-            .find(|row| row.lane == "h:w:1")
-            .unwrap()
-            .stale_order
-    );
-    let reasons: Vec<_> = report
-        .notices
-        .iter()
-        .filter(|d| d.source == "relay.receipts")
-        .map(|d| d.reason.as_str())
-        .collect();
-    assert!(reasons.iter().any(|r| r.contains("truncated")));
-    assert!(reasons.iter().any(|r| r.contains("2 expired-order rows")));
-    assert!(
-        reasons
-            .iter()
-            .any(|r| r.contains("not indexed expired orders yet"))
-    );
-    assert!(!report.complete);
-    assert!(
-        report
-            .rows
-            .iter()
-            .any(|row| row.class == ClassKind::Unknown)
-    );
-    // A complete list with a started index raises nothing.
-    let clean = live::receipt_read_from(&listed(vec![]), &[]);
-    let mut world = World::one_host(&["h:w:1"], vec![raw("h:w:1", HookKind::Stop, 5)], &[]);
-    world.read_extra = clean;
-    assert!(
-        world
-            .run()
-            .notices
-            .iter()
-            .all(|d| d.source != "relay.receipts")
-    );
-}
 fn receipt(id: &str, outcome: ReceiptOutcome, queue: &str) -> ReceiptEvent {
     ReceiptEvent {
         event_id: format!("{id}/{outcome:?}"),
@@ -1893,7 +1358,6 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
     let mut world = World::one_host(
         &["h:QSL:code"],
         vec![raw("h:QSL:code", HookKind::Prompt, 1)],
-        &[],
     );
     let read = PrometheusSeries {
         query: CannedProm(query.clone()),
@@ -1986,121 +1450,6 @@ fn probe_diagnostic_labels_are_bounded_and_neutralised() {
     assert!(failure.chars().count() < 256);
 }
 
-#[test]
-#[trace("FR-034-AC-32")]
-fn unread_orders_are_reported_at_the_configured_age_without_claiming_they_were_read() {
-    use relay_core::receipts::OrderState;
-    let mut world = World::one_host(&["h:w:1"], vec![], &[]);
-    world.cfg.unread_order_age = Duration::from_secs(60);
-    world.read_extra.unread_orders.push(OrderState {
-        receipt_state: Some("queued".into()),
-        order_id: "fixture-order".into(),
-        sender: "h:w:sender".into(),
-        recipient: "h:w:1".into(),
-        receipt_target: "fixture-queue".into(),
-        expect_ticket: None,
-        ack_ms: 60_000,
-        deadline_at: NOW + 60_000,
-        enqueued_at_ms: NOW - 60_000,
-        delivered_at_ms: None,
-        acted_at_ms: None,
-        state: "queued".into(),
-        expired: false,
-    });
-    let report = world.run();
-    let unread: Vec<_> = report
-        .defects
-        .iter()
-        .filter(|d| d.kind == DefectKind::UnreadOrder)
-        .collect();
-    assert_eq!(unread.len(), 1);
-    assert!(
-        unread[0]
-            .reason
-            .contains("unread for 60s; transport=queued")
-    );
-    world.cfg.unread_order_age = Duration::from_secs(61);
-    assert!(
-        !world
-            .run()
-            .defects
-            .iter()
-            .any(|d| d.kind == DefectKind::UnreadOrder)
-    );
-}
-
-#[test]
-#[trace("FR-034-AC-32")]
-fn unread_order_age_is_configurable_and_rejects_non_duration_values() {
-    assert_eq!(
-        FleetConfig::default().unread_order_age,
-        Duration::from_secs(1800)
-    );
-    let file: toml::Value = toml::from_str("[fleet]\nunread_order_age_secs = 61\n").unwrap();
-    let cfg = FleetConfig::from_toml(Some(&file), None).unwrap();
-    assert_eq!(cfg.unread_order_age, Duration::from_secs(61));
-    let bad: toml::Value = toml::from_str("[fleet]\nunread_order_age_secs = 'later'\n").unwrap();
-    assert!(FleetConfig::from_toml(Some(&bad), None).is_err());
-}
-
-#[test]
-#[trace("FR-034-AC-20", "FR-034-AC-29")]
-fn empty_blocked_series_distinguishes_recent_missing_and_stale_watcher_telemetry() {
-    for (age, probes, expected) in [
-        (Some(Duration::from_secs(1)), true, "watcher=recent"),
-        (
-            Some(Duration::from_secs(61)),
-            true,
-            "watcher=stale_or_undated",
-        ),
-        (Some(Duration::from_secs(1)), false, "watcher=unavailable"),
-        (None, true, "watcher=stale_or_undated"),
-    ] {
-        let mut world = World::one_host(&["h:w:1"], vec![], &[]);
-        let mut reading = series(600, &[]);
-        reading.sample_age = age;
-        if !probes {
-            reading.probes.clear();
-        }
-        world.series.hosts.insert("h".into(), Ok(reading));
-        let report = world.run();
-        let item = report.rows[0]
-            .evidence
-            .iter()
-            .find(|item| item.source == "prometheus.blocked")
-            .unwrap();
-        assert!(item.item.contains(expected), "{}", item.item);
-        assert!(
-            item.item
-                .contains("ix_fleet_lane_blocked_ratio: blocked_lanes=0")
-        );
-        assert!(ix_board::fleet::render_text(&report).contains(expected));
-    }
-}
-
-#[test]
-#[trace("FR-034-AC-29", "FR-039-AC-12")]
-fn receipt_history_acknowledgement_requires_positive_millisecond_boundary() {
-    let file: toml::Value =
-        toml::from_str("[fleet]\nacknowledged_receipt_history_before_ms=1234").unwrap();
-    assert_eq!(
-        FleetConfig::from_toml(Some(&file), None)
-            .unwrap()
-            .acknowledged_receipt_history_before_ms,
-        Some(1234)
-    );
-    for value in ["0", "-1", "true", "'1234'"] {
-        let file = toml::from_str(&format!(
-            "[fleet]\nacknowledged_receipt_history_before_ms={value}"
-        ))
-        .unwrap();
-        assert!(
-            FleetConfig::from_toml(Some(&file), None).is_err(),
-            "{value}"
-        );
-    }
-}
-
 fn lane_pause(lane: &str) -> relay_work_wire::LanePauseRecord {
     relay_work_wire::LanePauseRecord {
         lane: lane.to_owned(),
@@ -2120,7 +1469,6 @@ fn an_operator_pause_classes_the_lane_paused_with_until_reason_and_writer() {
             raw("h:w:paused", HookKind::PostTool, 5),
             raw("h:w:busy", HookKind::PostTool, 5),
         ],
-        &[],
     );
     world.relay.lane_pauses = BTreeMap::from([("h:w:paused".to_owned(), lane_pause("h:w:paused"))]);
     let mut report = world.run();
@@ -2202,7 +1550,6 @@ fn a_focus_record_and_a_branch_naming_different_tickets_raise_focus_mismatch() {
             raw("h:w:right", HookKind::PostTool, 5),
             raw("h:w:none", HookKind::PostTool, 5),
         ],
-        &[],
     );
     world.relay.lane_focuses = BTreeMap::from([
         ("h:w:wrong".to_owned(), focus_record("h:w:wrong", "SWM-1")),

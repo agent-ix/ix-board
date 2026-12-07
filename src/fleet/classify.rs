@@ -18,12 +18,14 @@ pub enum HookKind {
     PreTool,
     /// A tool call finished.
     PostTool,
-    /// The harness waits on a permission.
+    /// The harness waits on a permission prompt.
     Blocked,
     /// The harness reported an idle prompt.
     Idle,
     /// The turn ended.
     Stop,
+    /// The turn ended with a final message that asks the user something.
+    Question,
     /// The session ended.
     SessionEnd,
 }
@@ -88,19 +90,10 @@ pub struct LaneInput {
     pub activity_unavailable: Option<String>,
     /// Failure reading relay registration facts for this report.
     pub registration_unavailable: Option<String>,
-    /// Failure reading the blocked gauge for this lane.
-    pub blocked_unavailable: Option<String>,
     /// Age of the relay registration, when present.
     pub registered_age: Option<Duration>,
     /// Whether Herdr has a pane for the lane, when known.
     pub has_pane: Option<bool>,
-    /// Relay-resolved blocked reason, when present.
-    pub blocked_reason: Option<String>,
-    /// Prometheus scrape time for the gauge; it is not lane event time and never contradicts a
-    /// known closed turn by itself.
-    pub blocked_observed_at: Option<u64>,
-    /// An expired order, with whether a delivery receipt was recorded.
-    pub expired_order: Option<bool>,
 }
 
 /// One evidence item behind the final state.
@@ -152,15 +145,4 @@ pub enum ClassKind {
 /// Age of a relay event at `now_ms`, never negative.
 pub(crate) fn age(now_ms: i64, ts_ms: i64) -> Duration {
     Duration::from_millis(u64::try_from(now_ms.saturating_sub(ts_ms)).unwrap_or(0))
-}
-
-/// Maps a relay blocked reason to its user-facing class reason.
-pub(crate) fn blocked_class(raw: &str) -> Option<&'static str> {
-    match raw {
-        "dialog" | "permission" => Some("dialog"),
-        "question" | "queued_question" => Some("question"),
-        "login" => Some("login"),
-        "usage_limit" => Some("usage_limit"),
-        _ => None,
-    }
 }

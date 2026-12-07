@@ -837,12 +837,8 @@ impl AgentSource for LiveAgents {
                     )),
                 }
             });
-        let (relay, receipts) = crate::fleet::live::read_relay(config.host_timeout);
-        let sources = crate::fleet::Sources {
-            relay,
-            series,
-            receipts: &receipts,
-        };
+        let relay = crate::fleet::live::read_relay(config.host_timeout);
+        let sources = crate::fleet::Sources { relay, series };
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |elapsed| {

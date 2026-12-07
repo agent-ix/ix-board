@@ -1,25 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Live readers: relay Redis through relay-core, Prometheus over its HTTP API, and the order
-//! receipt reader and the weak-signal seam.
+//! Live readers: relay Redis through relay-core, Prometheus over its HTTP API, and the transport
+//! receipt reader.
 
 use super::SourceError;
 use super::ledger::{Ledger, resolve_path};
-#[cfg(test)]
-use super::order_history::RetainedOrderCoverage;
-use super::order_history::{OrderSnapshot, RetainedOrderHistoricalGap, read_order_snapshot};
 use super::report::{
-    ExpiredOrder, HostSeries, OrderReceipts, ProbeReading, ReceiptRead, RegInfo, RelayConfig,
-    RelaySnapshot, SeriesSource, UnresolvedOrder, parse_event,
+    HostSeries, ProbeReading, RegInfo, RelayConfig, RelaySnapshot, SeriesSource, parse_event,
 };
 use super::tick::TickSettings;
 use super::{FleetConfig, FleetReport};
 use ix_trace_rs::implements;
 use relay_core::config::{CoreFlags, load_core};
 use relay_core::receipts::{
-    ExpiredOrders, RECEIPT_EVENT_CAP, RECEIPT_PAGE_CAP, ReceiptCoverageReason, ReceiptEvent,
-    ReceiptExport,
+    RECEIPT_EVENT_CAP, RECEIPT_PAGE_CAP, ReceiptCoverageReason, ReceiptEvent, ReceiptExport,
 };
 use relay_core::{ACTIVITY_MAX_EVENTS, Address, Relay};
 use std::time::Duration;
@@ -156,10 +151,9 @@ pub fn record_session_turn_page(
     }
 }
 
-/// Reads the relay snapshot and the order receipts over one bounded connection. The URL and key
-/// prefix resolve like every ix-relay binary (`IX_RELAY_URL`, then `~/.ix/relay/config.toml`).
-/// The receipts are matched against the snapshot's registrations, so neither is read twice.
-pub fn read_relay(timeout: Duration) -> (Result<RelaySnapshot, SourceError>, ReadReceipts) {
+/// Reads the relay snapshot over one bounded connection. The URL and key prefix resolve like
+/// every ix-relay binary (`IX_RELAY_URL`, then `~/.ix/relay/config.toml`).
+pub fn read_relay(timeout: Duration) -> Result<RelaySnapshot, SourceError> {
     let connected = load_core(CoreFlags::default())
         .map_err(|e| SourceError(e.to_string()))
         .and_then(|settings| {
@@ -167,35 +161,16 @@ pub fn read_relay(timeout: Duration) -> (Result<RelaySnapshot, SourceError>, Rea
                 .map_err(|e| SourceError(format!("relay connect: {e}")))?
                 .with_prefix(settings.prefix.value.clone()))
         });
-    let mut relay = match connected {
-        Ok(relay) => relay,
-        Err(error) => return (Err(error.clone()), ReadReceipts(Err(error))),
-    };
+    let mut relay = connected?;
     read_relay_on(&mut relay, timeout)
 }
 
 /// [`read_relay`] over a connection the caller made.
 #[implements("FR-034-AC-17", "FR-034-AC-42", "FR-034-AC-43")]
-pub fn read_relay_on(
-    relay: &mut Relay,
-    timeout: Duration,
-) -> (Result<RelaySnapshot, SourceError>, ReadReceipts) {
-    let mut snapshot = read_snapshot(relay, timeout);
-    let receipts = match &mut snapshot {
-        Ok(s) if !s.source_errors.is_empty() => {
-            s.source_errors.insert(
-                "relay.receipts".into(),
-                "receipt attribution skipped because a relay source read was unavailable".into(),
-            );
-            ReadReceipts(Ok(ReceiptRead::default()))
-        }
-        Ok(s) => ReadReceipts(read_receipts(relay, &s.registrations, s.now_ms)),
-        Err(error) => ReadReceipts(Err(error.clone())),
-    };
-    if let Ok(snapshot) = &mut snapshot {
-        read_metrics_health(relay, timeout, snapshot);
-    }
-    (snapshot, receipts)
+pub fn read_relay_on(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
+    let mut snapshot = read_snapshot(relay, timeout)?;
+    read_metrics_health(relay, timeout, &mut snapshot);
+    Ok(snapshot)
 }
 
 /// Reads the operator pauses in force at relay time and the lane focus records of the sessions
@@ -852,9 +827,6 @@ mod prom_query_tests {
 /// gauge adds `_ratio`, and a monotonic sum adds `_total`. Live evidence of the rule is
 /// `herdr_pane_status_ratio` for `herdr.pane.status` (gauge, unit `1`).
 pub mod series {
-    /// `ix.fleet.lane.blocked`, gauge, unit `1`. Exported only while a lane is blocked, so an
-    /// empty result is normal and is not a `series_absent` defect.
-    pub const LANE_BLOCKED: &str = "ix_fleet_lane_blocked_ratio";
     /// `ix.fleet.probe_ok`, gauge, unit `1`.
     pub const PROBE_OK: &str = "ix_fleet_probe_ok_ratio";
     /// Safe one-hot failure diagnostics; optional for older watchers.
@@ -950,23 +922,6 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
             .into_iter()
             .filter_map(|(_, value)| secs(value))
             .max();
-        for (labels, value) in read(format!("{}{{host=\"{host}\"}}", series::LANE_BLOCKED))? {
-            if value >= 1.0
-                && let (Some(lane), Some(reason)) = (labels.get("lane"), labels.get("reason"))
-            {
-                series.blocked.insert(lane.to_lowercase(), reason.clone());
-            }
-        }
-        for (labels, value) in read(format!(
-            "timestamp({}{{host=\"{host}\"}})",
-            series::LANE_BLOCKED
-        ))? {
-            if let (Some(lane), Some(sample_time)) = (labels.get("lane"), secs(value)) {
-                series
-                    .blocked_observed_at
-                    .insert(lane.to_lowercase(), sample_time.as_secs());
-            }
-        }
         let probes = read(format!("{}{{host=\"{host}\"}}", series::PROBE_OK))?;
         if probes.is_empty() {
             series.absent.push(series::PROBE_OK.to_owned());
@@ -1054,13 +1009,13 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
 const RECEIPT_MAX_PAGES: usize = RECEIPT_EVENT_CAP / RECEIPT_PAGE_CAP + 1;
 
 /// Reads every retained receipt through `fetch`, which returns the page after a cursor. The
-/// request spans the relay's whole receipt retention. `fleet assign` and the assignment
-/// completion read receipts through it.
+/// request spans the relay's whole receipt retention. The action-send record reads receipts
+/// through it.
 ///
 /// # Errors
 ///
 /// The page could not be read or continued, or the history needs more pages than it can hold.
-#[implements("FR-039-AC-12")]
+#[implements("FR-039-AC-13")]
 pub fn collect_receipts(
     mut fetch: impl FnMut(Option<String>) -> Result<ReceiptExport, SourceError>,
 ) -> Result<(Vec<ReceiptEvent>, Vec<String>), SourceError> {
@@ -1115,137 +1070,6 @@ pub fn collect_receipts(
     )))
 }
 
-#[implements("FR-034-AC-22", "FR-034-AC-23", "FR-034-AC-32")]
-fn read_receipts(
-    relay: &mut Relay,
-    registrations: &[RegInfo],
-    now_ms: i64,
-) -> Result<ReceiptRead, SourceError> {
-    let listed = relay
-        .expired_orders()
-        .map_err(|e| SourceError(format!("relay expired orders: {e}")))?;
-    let addrs: Vec<String> = registrations.iter().map(|reg| reg.addr.clone()).collect();
-    let mut read = receipt_read_from(&listed, &addrs);
-    let snapshot = read_order_snapshot(relay, now_ms);
-    append_order_snapshot(&mut read, &snapshot, &listed);
-    Ok(read)
-}
-
-#[implements("FR-034-AC-32", "FR-054-AC-2", "FR-054-AC-4")]
-fn append_order_snapshot(
-    read: &mut ReceiptRead,
-    snapshot: &OrderSnapshot,
-    expired: &ExpiredOrders,
-) {
-    let mut coverage = snapshot.coverage.clone();
-    if coverage.available {
-        for order in &expired.orders {
-            if !snapshot
-                .orders
-                .iter()
-                .any(|retained| retained.order_id == order.original_id)
-            {
-                coverage.historical_gaps.push(
-                    RetainedOrderHistoricalGap::OutstandingOrderMissing {
-                        order: order.clone(),
-                    },
-                );
-                read.unread_coverage_limits.push(format!(
-                    "outstanding order {} for {} is absent from retained window {}..={}",
-                    order.original_id,
-                    order.recipient,
-                    snapshot.coverage.since_ms,
-                    snapshot.coverage.until_ms
-                ));
-            }
-        }
-    }
-    read.retained_order_coverage = Some(coverage);
-    read.retained_orders.extend(snapshot.orders.iter().cloned());
-    if !snapshot.coverage.available {
-        let reason = snapshot
-            .coverage
-            .unavailable_reason
-            .as_deref()
-            .unwrap_or("incomplete");
-        let repair = match reason {
-            "index_not_started" => {
-                "; no all-orders index exists: restore or initialize the relay order index; confirming a boundary alone does not create it"
-            }
-            "coverage_unconfirmed" => {
-                "; audit retained orders, then confirm their complete-coverage boundary with agent-msg orders coverage"
-            }
-            _ => "",
-        };
-        let limit = format!("unread order coverage: {reason}{repair}");
-        if !read.unread_coverage_limits.contains(&limit) {
-            read.unread_coverage_limits.push(limit);
-        }
-    }
-    read.skipped = read
-        .skipped
-        .saturating_add(u64::try_from(snapshot.coverage.skipped).unwrap_or(u64::MAX));
-    read.unread_orders.extend(
-        snapshot
-            .orders
-            .iter()
-            .filter(|order| {
-                order.acted_at_ms.is_none()
-                    && !matches!(order.state.as_str(), "acted" | "evicted")
-                    && !matches!(
-                        order.receipt_state.as_deref(),
-                        Some("dead_lettered" | "removed")
-                    )
-            })
-            .cloned(),
-    );
-}
-
-/// Maps the relay's read-only expired-order list (`Relay::expired_orders`) to the report's
-/// receipt read. The relay applies the deadline and reports whether a `Delivered` receipt came
-/// before expiry, so `truncated`, `skipped` and an index that has not started are carried to the
-/// report as defects. A recipient that is not a registered lane address is unresolved.
-#[must_use]
-#[implements("FR-034-AC-22")]
-pub fn receipt_read_from(listed: &ExpiredOrders, lanes: &[String]) -> ReceiptRead {
-    let mut read = ReceiptRead {
-        truncated: listed.truncated,
-        skipped: listed.skipped,
-        index_not_started: listed.indexed_since_ms.is_none(),
-        ..ReceiptRead::default()
-    };
-    for order in &listed.orders {
-        let recipient: Option<Address> = order.recipient.parse().ok();
-        let lane = lanes
-            .iter()
-            .find(|lane| lane.parse::<Address>().ok() == recipient && recipient.is_some());
-        match lane {
-            Some(addr) => read.orders.push(ExpiredOrder {
-                addr: addr.clone(),
-                delivered: order.delivered_before_expiry,
-                order_id: order.original_id.clone(),
-                enqueued_at_ms: order.enqueued_at_ms,
-                expect_ticket: order.expect_ticket.clone(),
-            }),
-            None => read.unresolved.push(UnresolvedOrder {
-                expired_at_ms: order.expired_at_ms,
-                order_id: order.original_id.clone(),
-                target: order.recipient.clone(),
-            }),
-        }
-    }
-    read
-}
-
-/// The receipts read together with the relay snapshot, handed to the report as its order source.
-pub struct ReadReceipts(pub Result<ReceiptRead, SourceError>);
-
-impl OrderReceipts for ReadReceipts {
-    fn expired_orders(&self) -> Result<ReceiptRead, SourceError> {
-        self.0.clone()
-    }
-}
-
 /// The genuine process-ancestry caller's lane, revalidated against the fresh native registry.
 /// `None` when the caller is not a registered lane, so the own-lane guard has nothing to compare.
 #[implements("FR-054-AC-11", "FR-054-AC-12")]
@@ -1268,10 +1092,6 @@ pub fn caller_lane(relay: &mut Relay, machine: &relay_core::MachineName) -> Opti
         .then(|| address.parse().ok())
         .flatten()
 }
-
-#[cfg(test)]
-#[path = "live/unread_order_tests.rs"]
-mod unread_order_tests;
 
 #[cfg(test)]
 mod lane_record_tests {

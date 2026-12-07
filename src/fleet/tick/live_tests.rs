@@ -3,7 +3,7 @@
 
 use super::super::LanePrRead;
 use super::*;
-use crate::fleet::live::{PromQuery, PrometheusSeries, ReadReceipts};
+use crate::fleet::live::{PromQuery, PrometheusSeries};
 use crate::fleet::report::{RegInfo, Sources};
 use crate::fleet::tick::plan::{Capacity, PlanInput, plan};
 use crate::fleet::{RelaySnapshot, SourceError};
@@ -69,7 +69,6 @@ fn live_ready_buffer_requires_configured_projects() {
 #[test]
 fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
     let prometheus: Arc<dyn SeriesSource> = Arc::new(PrometheusSeries { query: CannedProm });
-    let receipts = ReadReceipts(Ok(crate::fleet::ReceiptRead::default()));
     let config = FleetConfig {
         push_interval: Duration::from_secs(30),
         ..FleetConfig::default()
@@ -104,7 +103,6 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
                 ..RelaySnapshot::default()
             }),
             series: Some(prometheus),
-            receipts: &receipts,
         },
         1_000,
     );
@@ -154,7 +152,7 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
 #[trace("FR-041-AC-16")]
 #[test]
 fn live_tick_hosts_come_from_registry_lanes_without_fleet_hosts() {
-    let mut sources = LiveSources {
+    let sources = LiveSources {
         timeout: Duration::from_secs(1),
         config: FleetConfig::default(),
         settings: TickSettings::default(),
@@ -162,9 +160,5 @@ fn live_tick_hosts_come_from_registry_lanes_without_fleet_hosts() {
         lanes: Vec::new(),
         host_lane_counts: BTreeMap::from([("host-a".to_owned(), 2), ("host-c".to_owned(), 1)]),
     };
-    assert!(sources.config.hosts.is_empty());
     assert_eq!(sources.hosts(), ["host-a", "host-c"]);
-
-    sources.config.hosts = vec!["Host-d".to_owned()];
-    assert_eq!(sources.hosts(), ["host-a", "host-c", "host-d"]);
 }

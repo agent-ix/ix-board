@@ -9,8 +9,7 @@ use ix_board::fleet::tick::{
     TickFacts, TickOutput, TickSettings, TickSources, Unread, caller_from,
 };
 use ix_board::fleet::{
-    ClassKind, Defect, DefectKind, Evidence, FleetConfig, FleetReport, HostSummary, LaneRow,
-    SourceError,
+    ClassKind, Defect, DefectKind, FleetConfig, FleetReport, HostSummary, LaneRow, SourceError,
 };
 use ix_trace_rs::trace;
 use rusqlite::Connection;
@@ -25,7 +24,7 @@ const LEAD: &str = "lead:w:1";
 const ORCH: &str = "orch:w:0";
 const MINDER: &str = "minder:w:0";
 
-fn row(lane: &str, class: ClassKind, reason: Option<&str>, relay: Option<&str>) -> LaneRow {
+fn row(lane: &str, class: ClassKind, reason: Option<&str>) -> LaneRow {
     LaneRow {
         activity: None,
         lane: lane.to_owned(),
@@ -34,18 +33,10 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>, relay: Option<&str>) 
         host: lane.split(':').next().unwrap().to_owned(),
         class,
         reason: reason.map(str::to_owned),
-        stale_order: false,
         contradictions: Vec::new(),
         state_age_secs: None,
         last_event_ms: None,
-        evidence: relay
-            .map(|r| Evidence {
-                item: format!("ix_fleet_lane_blocked{{reason={r}}}"),
-                ts_ms: None,
-                source: "prometheus".to_owned(),
-            })
-            .into_iter()
-            .collect(),
+        evidence: Vec::new(),
         compile_seconds: None,
         focus: None,
         lane_focus: None,
@@ -56,7 +47,7 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>, relay: Option<&str>) 
 }
 
 fn idle(lane: &str) -> LaneRow {
-    row(lane, ClassKind::Idle, None, None)
+    row(lane, ClassKind::Idle, None)
 }
 
 fn report(now: i64, rows: Vec<LaneRow>, defects: Vec<Defect>) -> FleetReport {
@@ -188,7 +179,7 @@ fn rungs(out: &TickOutput) -> Vec<(u8, Option<String>, String)> {
 }
 
 fn stuck_lane() -> LaneRow {
-    row(LANE, ClassKind::Stuck, None, None)
+    row(LANE, ClassKind::Stuck, None)
 }
 
 #[trace("FR-038-AC-1", "FR-038-AC-26")]
@@ -204,30 +195,18 @@ fn each_action_kind_is_emitted_by_its_condition_and_not_by_its_negation() {
     assert_eq!(push.detail["ticket"], "SWM-1");
     assert_eq!(push.detail["assignment_list"]["source"], "ix-relay FR-072");
     assert_eq!(push.target.role, "lane");
-    assert!(of(&out, ActionKind::ResendOrder).is_empty());
-    // resend_order only for the stale_order flag; the expired order is resent and no ticket is
-    // pushed while the flag is set.
-    let mut stale = row(LANE, ClassKind::Idle, None, None);
-    stale.stale_order = true;
-    let out = rig.tick(&report(T0 + 2000, vec![stale], vec![]));
-    assert_eq!(
-        one(&out, ActionKind::ResendOrder).target.addr.as_deref(),
-        Some(LANE)
-    );
-    assert!(of(&out, ActionKind::PushNextTicket).is_empty());
-    // Once the flag clears, the push resumes and nothing is resent.
+    // The push repeats each tick while the lane stays idle with the assignment.
     let out = rig.tick(&report(T0 + 2500, vec![idle(LANE)], vec![]));
     assert_eq!(
         one(&out, ActionKind::PushNextTicket).detail["ticket"],
         "SWM-1"
     );
-    assert!(of(&out, ActionKind::ResendOrder).is_empty());
     // escalate_stuck for STUCK, nothing for WORKING.
     let out = rig.tick(&report(T0 + 3000, vec![stuck_lane()], vec![]));
     assert_eq!(of(&out, ActionKind::EscalateStuck).len(), 1);
     let out = rig.tick(&report(
         T0 + 4000,
-        vec![row(LANE, ClassKind::Working, None, None)],
+        vec![row(LANE, ClassKind::Working, None)],
         vec![],
     ));
     assert!(out.actions.is_empty());
@@ -247,7 +226,7 @@ fn a_pull_request_is_stale_only_beyond_stale_pr_after_and_goes_to_the_lane_lead(
         ..TickFacts::default()
     };
     let now = T0 + 10 * three_hours;
-    let working = || vec![row(LANE, ClassKind::Working, None, None)];
+    let working = || vec![row(LANE, ClassKind::Working, None)];
     rig.facts = prs(now - three_hours);
     let out = rig.tick(&report(now, working(), vec![]));
     assert!(
@@ -307,20 +286,19 @@ fn identical_inputs_give_identical_lists_and_ids_persist_while_the_condition_per
 }
 
 fn stuck_lane_at(lane: &str) -> LaneRow {
-    row(lane, ClassKind::Stuck, None, None)
+    row(lane, ClassKind::Stuck, None)
 }
 
-fn blocked(reason: &str, relay: &str) -> LaneRow {
-    row(LANE, ClassKind::Blocked, Some(reason), Some(relay))
+fn blocked(reason: &str) -> LaneRow {
+    row(LANE, ClassKind::Blocked, Some(reason))
 }
 
 #[trace("FR-038-AC-3", "FR-038-AC-18")]
 #[test]
-fn answer_dialog_needs_a_readable_standing_order_file_and_a_queued_question_qualifies() {
+fn answer_dialog_needs_a_readable_standing_order_file_and_a_question_never_qualifies() {
     let mut rig = Rig::new(300);
-    let dialog = || vec![blocked("dialog", "permission")];
-    let queued = || vec![blocked("question", "queued_question")];
-    let free = || vec![blocked("question", "question")];
+    let dialog = || vec![blocked("dialog")];
+    let question = || vec![blocked("question")];
     // Missing and unreadable files never answer.
     for orders in [
         StandingOrders::Missing,
@@ -343,15 +321,10 @@ fn answer_dialog_needs_a_readable_standing_order_file_and_a_queued_question_qual
     assert_eq!(rig.orders, StandingOrders::Present);
     let out = rig.tick(&report(T0 + 1000, dialog(), vec![]));
     let answer = one(&out, ActionKind::AnswerDialog);
-    assert_eq!(answer.detail["relay_reason"], "permission");
+    assert_eq!(answer.detail["class"], "dialog");
     assert!(of(&out, ActionKind::EscalateBlock).is_empty());
-    let out = rig.tick(&report(T0 + 2000, queued(), vec![]));
-    assert_eq!(
-        one(&out, ActionKind::AnswerDialog).detail["relay_reason"],
-        "queued_question"
-    );
-    // A free-form question is never answered, whatever the file holds.
-    let out = rig.tick(&report(T0 + 3000, free(), vec![]));
+    // A question is never answered, whatever the file holds.
+    let out = rig.tick(&report(T0 + 3000, question(), vec![]));
     assert!(of(&out, ActionKind::AnswerDialog).is_empty());
     assert_eq!(one(&out, ActionKind::EscalateBlock).reason, "question");
 }
@@ -360,12 +333,8 @@ fn answer_dialog_needs_a_readable_standing_order_file_and_a_queued_question_qual
 #[test]
 fn blocks_go_to_the_lead_with_high_severity_and_stuck_and_loop_escalate_stuck() {
     let rig = Rig::new(300);
-    for (reason, relay) in [
-        ("login", "login"),
-        ("usage_limit", "usage_limit"),
-        ("question", "question"),
-    ] {
-        let out = rig.tick(&report(T0, vec![blocked(reason, relay)], vec![]));
+    for reason in ["login", "usage_limit", "question"] {
+        let out = rig.tick(&report(T0, vec![blocked(reason)], vec![]));
         let block = one(&out, ActionKind::EscalateBlock);
         assert_eq!(
             (block.target.role, block.target.addr.as_deref()),
@@ -375,7 +344,7 @@ fn blocks_go_to_the_lead_with_high_severity_and_stuck_and_loop_escalate_stuck() 
         assert_eq!(block.reason, reason);
     }
     for class in [ClassKind::Stuck, ClassKind::Loop] {
-        let out = rig.tick(&report(T0 + 1, vec![row(LANE, class, None, None)], vec![]));
+        let out = rig.tick(&report(T0 + 1, vec![row(LANE, class, None)], vec![]));
         assert_eq!(
             one(&out, ActionKind::EscalateStuck).target.addr.as_deref(),
             Some(LEAD)
@@ -395,7 +364,7 @@ fn host_facts(busy: f64, unassigned: usize) -> TickFacts {
 }
 
 fn working(lane: &str) -> LaneRow {
-    row(lane, ClassKind::Working, None, None)
+    row(lane, ClassKind::Working, None)
 }
 
 #[trace("FR-038-AC-6")]
@@ -553,7 +522,7 @@ fn source_defects_become_fix_source_in_the_tick_they_appear_and_a_stale_host_nev
  {
     let mut rig = Rig::new(300);
     rig.assign(LANE, &["SWM-1"]);
-    let rows = || vec![idle(LANE), row("u:w:1", ClassKind::Unreachable, None, None)];
+    let rows = || vec![idle(LANE), row("u:w:1", ClassKind::Unreachable, None)];
     let defects = |now| {
         vec![
             defect(DefectKind::NoEvents, Some("h"), Some(LANE), now),
@@ -696,7 +665,7 @@ fn rungs_ignore_earlier_messages_end_with_the_condition_and_never_address_the_ow
             vec![
                 stuck_lane(),
                 stuck_lane_at("h:w:2"),
-                row("h:w:3", ClassKind::Dead, None, None),
+                row("h:w:3", ClassKind::Dead, None),
             ],
             vec![],
         ));
@@ -786,7 +755,7 @@ fn a_lane_with_no_lead_gets_the_orchestrator_as_owner_and_rung_three_falls_throu
 fn a_blocked_lane_skips_rung_one_and_gets_rungs_two_and_three() {
     let mut rig = Rig::new(300);
     rig.settings.leads.insert(LANE.to_owned(), LEAD.to_owned());
-    let lane = || vec![blocked("login", "login")];
+    let lane = || vec![blocked("login")];
     rig.tick(&report(T0, lane(), vec![]));
     let one_interval = rig.tick(&report(T0 + 300_000, lane(), vec![]));
     assert!(
@@ -973,24 +942,16 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
     std::fs::write(&file, "").unwrap();
     rig.orders = StandingOrders::load(Some(&file));
     // answer_dialog: executed when the lane leaves BLOCKED after the answer was emitted.
-    rig.tick(&report(T0, vec![blocked("dialog", "permission")], vec![]));
+    rig.tick(&report(T0, vec![blocked("dialog")], vec![]));
     rig.tick(&report(T0 + 1000, vec![working(LANE)], vec![]));
     assert_eq!(
         executed_of(&rig, ActionKind::AnswerDialog),
         vec![(Some(T0 + 1000), Some(T0 + 1000))]
     );
     // A fallback to escalate_block (the order file vanished) is not execution.
-    rig.tick(&report(
-        T0 + 2000,
-        vec![blocked("dialog", "permission")],
-        vec![],
-    ));
+    rig.tick(&report(T0 + 2000, vec![blocked("dialog")], vec![]));
     rig.orders = StandingOrders::Missing;
-    let out = rig.tick(&report(
-        T0 + 3000,
-        vec![blocked("dialog", "permission")],
-        vec![],
-    ));
+    let out = rig.tick(&report(T0 + 3000, vec![blocked("dialog")], vec![]));
     assert_eq!(of(&out, ActionKind::EscalateBlock).len(), 1);
     assert_eq!(
         executed_of(&rig, ActionKind::AnswerDialog)[1],
@@ -1014,7 +975,7 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
     rig.tick(&report(T0 + 7000, vec![idle(LANE)], flawed()));
     rig.tick(&report(
         T0 + 8000,
-        vec![row(LANE, ClassKind::Unreachable, None, None)],
+        vec![row(LANE, ClassKind::Unreachable, None)],
         vec![],
     ));
     assert_eq!(
@@ -1048,22 +1009,6 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
     assert_eq!(
         executed_of(&rig, ActionKind::PushNextTicket)[1],
         (Some(T0 + 11_000), Some(T0 + 11_000))
-    );
-    // resend_order needs an Acted receipt join (deferred to SWM-255): no executed_at.
-    rig.focus.clear();
-    rig.tick(&report(
-        T0 + 12_000,
-        vec![{
-            let mut stale = row(LANE, ClassKind::Idle, None, None);
-            stale.stale_order = true;
-            stale
-        }],
-        vec![],
-    ));
-    rig.tick(&report(T0 + 13_000, vec![working(LANE)], vec![]));
-    assert_eq!(
-        executed_of(&rig, ActionKind::ResendOrder),
-        vec![(None, Some(T0 + 13_000))]
     );
 }
 
@@ -1212,7 +1157,7 @@ fn a_dead_lane_and_an_idle_lane_with_an_empty_list_route_to_the_orchestrator() {
         vec![
             idle(LANE),
             idle("h:w:2"),
-            row("h:w:3", ClassKind::Dead, None, None),
+            row("h:w:3", ClassKind::Dead, None),
             working("h:w:4"),
         ]
     };
@@ -1256,11 +1201,7 @@ fn a_dead_lane_and_an_idle_lane_with_an_empty_list_route_to_the_orchestrator() {
 fn investigate_lane_never_goes_to_a_blocked_lane_but_to_its_lead() {
     let rig = Rig::new(300);
     let flawed = |now| vec![defect(DefectKind::NoEvents, Some("h"), Some(LANE), now)];
-    let out = rig.tick(&report(
-        T0,
-        vec![blocked("dialog", "permission")],
-        flawed(T0),
-    ));
+    let out = rig.tick(&report(T0, vec![blocked("dialog")], flawed(T0)));
     let investigate = one(&out, ActionKind::InvestigateLane);
     assert_eq!(
         (investigate.target.role, investigate.target.addr.as_deref()),
@@ -1382,7 +1323,7 @@ fn every_other_action_kind_is_emitted_by_its_condition_and_not_by_its_negation()
         defect(DefectKind::NoEvents, Some("h"), Some(LANE), T0),
         defect(DefectKind::UnreadableSource, None, None, T0),
     ];
-    let out = rig.tick(&report(T0 + 2000, vec![blocked("login", "login")], flawed));
+    let out = rig.tick(&report(T0 + 2000, vec![blocked("login")], flawed));
     for kind in [
         ActionKind::EscalateBlock,
         ActionKind::InvestigateLane,
@@ -1394,11 +1335,7 @@ fn every_other_action_kind_is_emitted_by_its_condition_and_not_by_its_negation()
         );
     }
     assert!(of(&out, ActionKind::AnswerDialog).is_empty());
-    let dialog = rig.tick(&report(
-        T0 + 3000,
-        vec![blocked("dialog", "permission")],
-        vec![],
-    ));
+    let dialog = rig.tick(&report(T0 + 3000, vec![blocked("dialog")], vec![]));
     assert_eq!(of(&dialog, ActionKind::AnswerDialog).len(), 1);
     assert!(
         of(&dialog, ActionKind::FixSource).is_empty()
@@ -1475,25 +1412,20 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
     fn assignments(&mut self) -> Result<Vec<relay_core::assignment::AssignmentList>, String> {
         Ok(Vec::new())
     }
-    fn send_order(
-        &mut self,
-        _: &relay_core::Message,
-        _: &relay_core::receipts::OrderSpec,
-    ) -> Result<Vec<relay_core::AgentName>, String> {
+    fn send(&mut self, _: &relay_core::Message) -> Result<Vec<relay_core::AgentName>, String> {
         Err("a tick sends nothing".to_owned())
     }
-    fn receipts_since(
+    fn receipt_history(
         &mut self,
         _: i64,
-    ) -> Result<Vec<relay_core::receipts::ReceiptEvent>, String> {
-        Ok(Vec::new())
+    ) -> Result<(Vec<relay_core::receipts::ReceiptEvent>, Vec<String>), String> {
+        Ok((Vec::new(), Vec::new()))
     }
     fn write_list(
         &mut self,
         _: &relay_core::assignment::AssignWriter,
         _: &str,
         _: Vec<relay_core::assignment::AssignedTicket>,
-        _: &str,
     ) -> Result<relay_core::assignment::AssignmentList, String> {
         Err("a tick writes no list".to_owned())
     }
@@ -1504,18 +1436,10 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
 
 #[trace("FR-039-AC-6")]
 #[test]
-fn a_tick_completes_pending_assignments_and_reads_focus_through_the_shared_commit() {
+fn a_tick_reads_focus_through_the_shared_commit() {
     let mut rig = Rig::new(300);
     rig.assign(LANE, &["SWM-1"]);
     rig.tick(&report(T0, vec![idle(LANE)], vec![]));
-    Connection::open(rig.path())
-        .unwrap()
-        .execute(
-            "INSERT INTO assignment_history(lane, ticket, assigned_at, order_id, expect_ticket,
-               sent_at, deadline_at, result) VALUES(?1, 'SWM-1', ?2, 'o-1', 'SWM-1', ?2, ?3, 'pending')",
-            rusqlite::params![LANE, T0 + 1_000, T0 + 2_000],
-        )
-        .unwrap();
     let mut bus = FakeBus {
         events: vec![ix_board::fleet::focus::FocusEvent {
             server_ms: T0 + 200_000,
@@ -1531,17 +1455,9 @@ fn a_tick_completes_pending_assignments_and_reads_focus_through_the_shared_commi
         orders: &rig.orders,
         session: None,
     };
-    let out = ix_board::fleet::tick::commit_completing(&rig.config, &mut status, &inputs, &mut bus)
+    let out = ix_board::fleet::tick::commit_with_sends(&rig.config, &mut status, &inputs, &mut bus)
         .unwrap();
     assert!(out.actions.is_empty());
-    let result = rig.sql("SELECT result FROM assignment_history", |r| {
-        r.get::<_, String>(0).unwrap()
-    });
-    assert_ne!(
-        result,
-        vec!["pending".to_owned()],
-        "the tick completed the pending row"
-    );
     // The pushed lane works on the pushed ticket by derived focus: executed.
     assert_eq!(
         executed_of(&rig, ActionKind::PushNextTicket),
@@ -1601,7 +1517,6 @@ fn waiting_work_does_not_get_idle_or_stuck_actions_from_parent_hook_silence() {
             LANE,
             ClassKind::Waiting,
             Some("owned_build_running_or_queued"),
-            None,
         )],
         vec![defect(DefectKind::NoEvents, Some("h"), Some(LANE), T0)],
     );
@@ -1624,30 +1539,9 @@ fn classified_states_do_not_emit_fix_source_but_failed_sources_do() {
     let rig = Rig::new(300);
     let defects = vec![
         defect(DefectKind::StaleRegistration, None, None, T0),
-        defect(DefectKind::DestinationGone, None, None, T0),
-        defect(DefectKind::PartialHistory, None, None, T0),
-        defect(DefectKind::UnreadOrder, None, None, T0),
         defect(DefectKind::UnreadableSource, None, None, T0),
         defect(DefectKind::StaleHostRegistry, Some("host-a"), None, T0),
     ];
     let out = rig.tick(&report(T0, vec![], defects));
     assert_eq!(of(&out, ActionKind::FixSource).len(), 2);
-}
-
-#[trace("FR-034-AC-45", "FR-038-AC-1")]
-#[test]
-fn an_expired_order_to_a_paused_lane_is_not_resent() {
-    let rig = Rig::new(300);
-    let mut paused = row(LANE, ClassKind::Paused, None, None);
-    paused.stale_order = true;
-    let out = rig.tick(&report(T0, vec![paused], vec![]));
-    assert!(
-        of(&out, ActionKind::ResendOrder).is_empty(),
-        "{:?}",
-        out.actions
-    );
-    let mut idle = row(LANE, ClassKind::Idle, None, None);
-    idle.stale_order = true;
-    let out = rig.tick(&report(T0 + 1000, vec![idle], vec![]));
-    assert_eq!(of(&out, ActionKind::ResendOrder).len(), 1);
 }

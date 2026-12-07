@@ -58,12 +58,9 @@ fn live_sources(
 }
 
 impl LiveSources {
-    /// Hosts with lanes in the relay registry plus the optional `[fleet] hosts` extras.
+    /// Hosts with lanes in the relay registry.
     fn hosts(&self) -> Vec<String> {
-        let mut hosts: std::collections::BTreeSet<String> =
-            self.host_lane_counts.keys().cloned().collect();
-        hosts.extend(self.config.hosts.iter().map(|h| h.to_lowercase()));
-        hosts.into_iter().collect()
+        self.host_lane_counts.keys().cloned().collect()
     }
 }
 
@@ -184,8 +181,7 @@ impl TickSources for LiveSources {
             .prometheus_url
             .as_deref()
             .map(|url| live::PromHttp::new(url, self.timeout));
-        self.config
-            .hosts
+        self.hosts()
             .iter()
             .map(|host| {
                 let evidence = match prometheus.as_ref() {
@@ -291,8 +287,7 @@ impl TickSources for LiveSources {
             .prometheus_url
             .as_deref()
             .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
-        self.config
-            .hosts
+        self.hosts()
             .iter()
             .map(|host| {
                 let source = LiveMeasurementSource {
@@ -481,7 +476,7 @@ pub fn run_with_timeout(
             Err(error) => Arc::new(live::UnavailablePrometheus(error.to_string())),
         }
     });
-    let (relay, receipts) = live::read_relay(config.host_timeout);
+    let relay = live::read_relay(config.host_timeout);
     let role_observations = relay
         .as_ref()
         .ok()
@@ -490,7 +485,6 @@ pub fn run_with_timeout(
     let sources = Sources {
         relay,
         series: series.clone(),
-        receipts: &receipts,
     };
     let mut report = build_report(&config, &sources, host_now_ms());
     if report.relay_unavailable || report.coverage() == Coverage::Failed {
@@ -524,7 +518,7 @@ pub fn run_with_timeout(
             resolved.as_deref()
         }
     };
-    commit_completing(
+    commit_with_sends(
         &config,
         &mut report,
         &TickInputs {
@@ -551,20 +545,20 @@ pub struct TickInputs<'a> {
     pub session: Option<&'a str>,
 }
 
-/// Completes the pending assignment rows through the shared `fleet status` step, then commits the
-/// tick, so a fleet that runs only ticks does not leave killed `fleet assign` rows `pending`.
+/// Records the relay sends that answer open actions through the shared `fleet status` step, then
+/// commits the tick.
 ///
 /// # Errors
 ///
 /// A ledger failure; no tick is committed then.
-#[implements("FR-039-AC-12", "FR-037-AC-1", "FR-037-AC-2")]
-pub fn commit_completing(
+#[implements("FR-039-AC-13", "FR-037-AC-1", "FR-037-AC-2")]
+pub fn commit_with_sends(
     config: &FleetConfig,
     report: &mut crate::fleet::FleetReport,
     inputs: &TickInputs<'_>,
     bus: &mut impl crate::fleet::assign::AssignBus,
 ) -> Result<TickOutput, FleetError> {
-    ledger::complete_assignments(config, inputs.settings, report, bus);
+    ledger::action_sends(config, inputs.settings, report, bus);
     let empty_assignments = BTreeMap::new();
     let focus = match crate::fleet::focus::read_states(
         config,

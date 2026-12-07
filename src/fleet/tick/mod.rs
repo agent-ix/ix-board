@@ -14,7 +14,7 @@ mod plan;
 mod pr;
 mod settings;
 
-pub use live::{TickInputs, caller_from, commit_completing, run, run_with_timeout};
+pub use live::{TickInputs, caller_from, commit_with_sends, run, run_with_timeout};
 pub use plan::{Capacity, OpenAction, PlanInput, plan};
 pub use settings::TickSettings;
 
@@ -39,13 +39,11 @@ pub enum ActionKind {
     EscalateBlock,
     /// Route a stuck or looping lane to its lead.
     EscalateStuck,
-    /// Re-send an order that expired unacted.
-    ResendOrder,
     /// Add a lane to a host that is not busy enough.
     AddLane,
     /// Route a stale pull request to the lead of its lane.
     EscalateStalePr,
-    /// Route an UNKNOWN lane to the minder for pane-first evidence inspection.
+    /// Route an UNKNOWN lane to the minder to inspect its evidence.
     InvestigateLane,
     /// One rung of the in-fleet escalation ladder.
     LadderRung,
@@ -70,7 +68,6 @@ impl ActionKind {
             Self::AnswerDialog => "answer_dialog",
             Self::EscalateBlock => "escalate_block",
             Self::EscalateStuck => "escalate_stuck",
-            Self::ResendOrder => "resend_order",
             Self::AddLane => "add_lane",
             Self::EscalateStalePr => "escalate_stale_pr",
             Self::InvestigateLane => "investigate_lane",
@@ -84,12 +81,11 @@ impl ActionKind {
     }
 
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 13] = [
         Self::PushNextTicket,
         Self::AnswerDialog,
         Self::EscalateBlock,
         Self::EscalateStuck,
-        Self::ResendOrder,
         Self::AddLane,
         Self::EscalateStalePr,
         Self::InvestigateLane,

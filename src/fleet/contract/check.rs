@@ -168,9 +168,6 @@ pub fn targets(
     if let Ok(name) = reader.read(None, &["hostname", "-s"], timeout) {
         targets.insert(name.trim().to_lowercase(), None);
     }
-    for host in &config.hosts {
-        targets.entry(host.to_lowercase()).or_insert(None);
-    }
     targets
 }
 

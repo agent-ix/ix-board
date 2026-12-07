@@ -796,8 +796,9 @@ fn collect_with(
             .map(|r| r.lane.to_lowercase())
             .chain(
                 config
-                    .lanes
+                    .scope_lanes
                     .iter()
+                    .flatten()
                     .filter(|lane| {
                         lane.split(':')
                             .next()
@@ -1206,8 +1207,27 @@ fn pane_text(text: &str) -> Result<String, String> {
 #[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-29", "FR-034-AC-43")]
 pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeMap<String, Input>) {
     let now = u64::try_from(report.run_ms / 1000).unwrap_or(0);
+    let run_ms = report.run_ms;
     let mut unregistered = BTreeSet::new();
+    // A lane outside the program scope is never evaluated, whatever a host probe finds.
+    if let Some(scope) = &config.scope_lanes {
+        inputs.retain(|lane, _| scope.iter().any(|s| s.eq_ignore_ascii_case(lane)));
+    }
     for lane in inputs.keys() {
+        if let Some(row) = report.rows.iter_mut().find(|row| {
+            row.lane.eq_ignore_ascii_case(lane) && row.reason.as_deref() == Some("not_registered")
+        }) {
+            // A scope lane with no registration that a host probe finds live.
+            unregistered.insert(lane.clone());
+            row.class = ClassKind::Unknown;
+            row.reason = Some("discovered by fresh host probe; registry missing".into());
+            report.add_unreadable_lane_source(
+                "relay.registry",
+                lane,
+                format!("fresh host probe discovered unregistered lane {lane}"),
+            );
+            continue;
+        }
         if !report
             .rows
             .iter()
@@ -1221,7 +1241,6 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 host: lane.split(':').next().unwrap_or_default().to_owned(),
                 class: ClassKind::Unknown,
                 reason: Some("discovered by fresh host probe; registry missing".into()),
-                stale_order: false,
                 contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,
@@ -1275,12 +1294,15 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
             );
             row.class = lane_state.class;
             row.reason = lane_state.reason;
-            row.stale_order = lane_state.stale_order;
             row.contradictions = lane_state.contradictions;
             row.evidence = lane_state.evidence;
             super::super::report::apply_pause(row);
         }
         let mut activity = Activity::from_sources(input, &config.activity);
+        if row.class == ClassKind::Idle {
+            activity.idle =
+                super::idle_proof(&activity.sources, run_ms, config.activity.recent_build_secs);
+        }
         if let Some(detail) = row.evidence.last() {
             activity.phrases.push(detail.item.clone());
         }
@@ -1590,12 +1612,8 @@ mod tests {
             events: Vec::new(),
             activity_unavailable: None,
             registration_unavailable: None,
-            blocked_unavailable: None,
             registered_age: None,
             has_pane: Some(true),
-            blocked_reason: None,
-            blocked_observed_at: None,
-            expired_order: None,
         };
         let activity = Input {
             host_probe: Observation::known(true),
@@ -1644,7 +1662,6 @@ mod tests {
                 host: "host".into(),
                 class,
                 reason: reason.map(str::to_owned),
-                stale_order: false,
                 contradictions: Vec::new(),
                 state_age_secs: Some(1),
                 last_event_ms: None,
@@ -1705,7 +1722,6 @@ mod tests {
         pane: String,
         ixbuild: String,
         relay: String,
-        blocked_reason: Option<String>,
         herdr_working: bool,
         turn_bound: bool,
         live_children: usize,
@@ -1730,8 +1746,6 @@ mod tests {
         #[serde(default)]
         build_fixture: Option<String>,
         hook: Option<LiveAcceptanceHook>,
-        blocked_reason: Option<String>,
-        blocked_observed_at: Option<u64>,
         expected_class: String,
         expected_reason: String,
     }
@@ -1855,12 +1869,8 @@ mod tests {
                 events: hooks,
                 activity_unavailable: None,
                 registration_unavailable: None,
-                blocked_unavailable: None,
                 registered_age: None,
                 has_pane: Some(true),
-                blocked_reason: case.blocked_reason,
-                blocked_observed_at: case.blocked_observed_at,
-                expired_order: None,
             };
             let evidence =
                 crate::fleet::state::LaneEvidence::from_sources(&relay, &activity, case.now_secs);
@@ -1982,12 +1992,8 @@ mod tests {
                 events,
                 activity_unavailable: None,
                 registration_unavailable: None,
-                blocked_unavailable: None,
                 registered_age: None,
                 has_pane: Some(true),
-                blocked_reason: case.blocked_reason,
-                blocked_observed_at: Some(now_secs),
-                expired_order: None,
             };
             let activity = crate::fleet::activity::Input {
                 host_probe: crate::fleet::activity::Observation::known(true),
@@ -2406,7 +2412,7 @@ mod host_tests {
     fn budget_exhausted_before_attempt_leaves_host_liveness_unknown() {
         let config = FleetConfig {
             hosts: vec!["host-a".into()],
-            lanes: vec!["host-a:team:lane".into()],
+            scope_lanes: Some(vec!["host-a:team:lane".into()]),
             host_timeout: Duration::ZERO,
             activity: Policy {
                 hosts: BTreeMap::from([("host-a".into(), "ssh-a".into())]),
@@ -2420,9 +2426,6 @@ mod host_tests {
             &crate::fleet::Sources {
                 relay: Err(crate::fleet::SourceError("fixture".into())),
                 series: None,
-                receipts: &crate::fleet::live::ReadReceipts(Ok(
-                    crate::fleet::ReceiptRead::default(),
-                )),
             },
             1000,
         );
@@ -2499,7 +2502,13 @@ mod host_tests {
         let dir = tempfile::tempdir().unwrap();
         let config = FleetConfig {
             hosts: vec!["host-a".into(), "host-b".into()],
-            lanes: vec!["host-b:team:lane".into()],
+            scope_lanes: Some(vec![
+                "host-a:team:lane-1".into(),
+                "host-a:team:lane-2".into(),
+                "host-a:team:lane-3".into(),
+                "host-a:team:lane-4".into(),
+                "host-b:team:lane".into(),
+            ]),
             capacity_limits: BTreeMap::from([(
                 "host-a".into(),
                 super::super::super::config::HostCapacityLimits {
@@ -2776,7 +2785,6 @@ mod worker_regression {
                 class: ClassKind::Working,
                 activity: None,
                 reason: None,
-                stale_order: false,
                 contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,

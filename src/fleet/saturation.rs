@@ -1050,7 +1050,7 @@ pub fn read_live(
             query: query.clone(),
         }) as Arc<dyn SeriesSource>
     });
-    let (relay_snapshot, receipts) = live::read_relay(config.host_timeout);
+    let relay_snapshot = live::read_relay(config.host_timeout);
     let lease_current: HashMap<String, bool> = relay_snapshot
         .as_ref()
         .ok()
@@ -1068,7 +1068,6 @@ pub fn read_live(
     let sources = Sources {
         relay: relay_snapshot,
         series,
-        receipts: &receipts,
     };
     // Saturation intentionally reads only relay DEAD/UNREACHABLE and stale-host evidence.
     let report = build_report(config, &sources, now_ms());
@@ -1273,7 +1272,7 @@ pub fn read_live(
     let now = report.run_ms;
     let window = config.saturation_window.as_secs();
     let mut hosts = Vec::new();
-    for host in &crate::fleet::covered_hosts(&report, &config.hosts) {
+    for host in &crate::fleet::covered_hosts(&report) {
         let host_key = host.to_lowercase();
         let lanes: Vec<String> = reachable_lanes
             .iter()
@@ -2218,7 +2217,6 @@ mod tests {
                 host: "host-a".to_owned(),
                 class: crate::fleet::classify::ClassKind::Working,
                 reason: None,
-                stale_order: false,
                 contradictions: Vec::new(),
                 state_age_secs: None,
                 last_event_ms: None,
@@ -2270,7 +2268,6 @@ mod tests {
             host: "host-a".to_owned(),
             class,
             reason: None,
-            stale_order: false,
             contradictions: Vec::new(),
             state_age_secs: None,
             last_event_ms: None,

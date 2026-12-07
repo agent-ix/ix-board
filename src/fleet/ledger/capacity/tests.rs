@@ -23,35 +23,6 @@ fn path() -> (tempfile::TempDir, std::path::PathBuf) {
     (dir, path)
 }
 
-#[trace("FR-041-AC-16", "FR-041-AC-17")]
-#[test]
-fn schema_two_ledger_supports_read_only_queries_without_capacity_tables() {
-    let (_dir, path) = path();
-    let connection = Connection::open(&path).unwrap();
-    connection
-        .execute_batch(
-            "PRAGMA user_version=2;
-             CREATE TABLE run(sequence INTEGER PRIMARY KEY, relay_ms INTEGER NOT NULL);
-             CREATE VIEW idle_minutes AS SELECT 1 AS at_ms, 0 AS minutes;",
-        )
-        .unwrap();
-    drop(connection);
-
-    assert_eq!(
-        query_ledger(&path, "idle_minutes", None)
-            .unwrap()
-            .rows
-            .len(),
-        1
-    );
-    assert!(status(&path).unwrap().hosts.is_empty());
-    assert!(
-        metrics_at(&path, START)
-            .unwrap()
-            .contains("# TYPE ix_fleet_capacity_recorded_level gauge")
-    );
-}
-
 fn value<T>(value: T, source: &str, at_ms: i64) -> Observation<T> {
     Observation::available(value, source, at_ms)
 }
@@ -886,92 +857,6 @@ fn duplicate_and_clumped_saturation_samples_do_not_inflate_window_coverage() {
 }
 
 #[test]
-#[trace("FR-041-AC-11")]
-fn version_six_view_refresh_restores_output_share_provenance_columns() {
-    let (_dir, path) = path();
-    let config = capacity_config();
-    let mut connection = Connection::open(&path).unwrap();
-    connection.execute_batch(super::super::schema::V1).unwrap();
-    let tx = connection.transaction().unwrap();
-    super::super::apply_v2(&tx, None).unwrap();
-    super::super::apply_v3(&tx, None).unwrap();
-    super::super::apply_v4(&tx).unwrap();
-    super::super::apply_v5(&tx).unwrap();
-    super::super::apply_v6(&tx).unwrap();
-    tx.commit().unwrap();
-    drop(connection);
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "DROP VIEW IF EXISTS host_output_share_of_recorded_level;
-             DROP VIEW IF EXISTS unrecorded_hosts_with_demand;
-             DROP VIEW IF EXISTS unrecorded_hosts_without_discovery_run;
-             DROP VIEW IF EXISTS unrecorded_hosts_ready_for_discovery;
-             DROP VIEW IF EXISTS drains_over_cap_without_escalation;
-             DROP VIEW IF EXISTS raises_during_cool_off;
-             ALTER TABLE host_output_sample DROP COLUMN sample_interval_ms;
-             ALTER TABLE saturation_sample DROP COLUMN source_basis;
-             ALTER TABLE saturation_sample DROP COLUMN unavailable_reason;
-             ALTER TABLE saturation_sample DROP COLUMN coverage;
-             ALTER TABLE saturation_sample DROP COLUMN queued_behind_first;
-             ALTER TABLE saturation_sample DROP COLUMN bootstrap_ticket_pool;
-             ALTER TABLE capacity_event DROP COLUMN drain_cap_ms;
-             ALTER TABLE capacity_event DROP COLUMN ceiling_lanes",
-        )
-        .unwrap();
-    drop(Ledger::open(&path, &config).unwrap());
-    assert!(status(&path).unwrap().events.is_empty());
-    let connection = Connection::open(&path).unwrap();
-    let columns = connection
-        .prepare("PRAGMA table_info(host_output_share_of_recorded_level)")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(1))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert!(columns.iter().any(|column| column == "source_basis"));
-    assert!(columns.iter().any(|column| column == "unavailable_reason"));
-    assert!(columns.iter().any(|column| column == "sample_interval_ms"));
-    let event_columns = connection
-        .prepare("PRAGMA table_info(capacity_event)")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(1))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert!(event_columns.iter().any(|column| column == "drain_cap_ms"));
-    assert!(event_columns.iter().any(|column| column == "ceiling_lanes"));
-    let saturation_columns = connection
-        .prepare("PRAGMA table_info(saturation_sample)")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(1))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert!(
-        saturation_columns
-            .iter()
-            .any(|column| column == "source_basis")
-    );
-    assert!(
-        saturation_columns
-            .iter()
-            .any(|column| column == "unavailable_reason")
-    );
-    assert!(saturation_columns.iter().any(|column| column == "coverage"));
-    assert!(
-        saturation_columns
-            .iter()
-            .any(|column| column == "queued_behind_first")
-    );
-    assert!(
-        saturation_columns
-            .iter()
-            .any(|column| column == "bootstrap_ticket_pool")
-    );
-}
-
-#[test]
 #[trace("FR-041-AC-21")]
 fn host_output_share_normalizes_multi_hour_samples() {
     let (_dir, path) = path();
@@ -1211,69 +1096,6 @@ fn capacity_events_keep_verified_evidence() {
     )
     .unwrap();
     assert_eq!(status(&path).unwrap().events[0].evidence_kind, None);
-}
-
-#[test]
-fn version_three_ledger_migrates_additively_to_resumable_windows() {
-    let (_dir, path) = path();
-    let config = capacity_config();
-    drop(Ledger::open(&path, &config).unwrap());
-    {
-        let connection = Connection::open(&path).unwrap();
-        for view in crate::fleet::ledger::schema::QUERYABLE {
-            if *view == "cycle_missed" {
-                continue;
-            }
-            connection
-                .execute_batch(&format!("DROP VIEW {view}"))
-                .unwrap();
-        }
-        connection
-            .execute_batch(
-                "ALTER TABLE action_send DROP COLUMN sender_role;
-             DROP INDEX action_send_receipt_unique;
-             ALTER TABLE assignment_history DROP COLUMN sender_role;
-             ALTER TABLE assignment_history DROP COLUMN sender_addr;
-             ALTER TABLE cycle_missed DROP COLUMN at_ms;
-             ALTER TABLE session_turn DROP COLUMN transcript_id;
-             DROP TABLE lane_lead;
-             DROP TABLE failed_probe_tick;
-             DROP TABLE relay_order;
-             DROP TABLE relay_order_snapshot;
-             DROP TABLE host_build_pause_interval;
-             ALTER TABLE capacity_step DROP COLUMN build_slots_busy;
-             ALTER TABLE capacity_step DROP COLUMN build_slots_sustainable;
-             ALTER TABLE capacity_step DROP COLUMN measurement_values;
-             ALTER TABLE action DROP COLUMN project;
-             ALTER TABLE action DROP COLUMN requested_count;
-             DROP TABLE capacity_throttle_sample;
-             DROP TABLE session_turn_stream_state;
-             DROP TABLE session_turn_session_role;
-             ALTER TABLE capacity_event DROP COLUMN source_basis;
-             ALTER TABLE host_output_sample DROP COLUMN source_basis;
-             CREATE UNIQUE INDEX capacity_step_run_step ON capacity_step(run_id,step_no);
-             CREATE UNIQUE INDEX capacity_step_lane_output_run_step_lane
-               ON capacity_step_lane_output(run_id,step_no,lane);
-             PRAGMA user_version=4;",
-            )
-            .unwrap();
-    }
-    drop(Ledger::open(&path, &config).unwrap());
-    assert_eq!(
-        user_version(&Connection::open(&path).unwrap()).unwrap(),
-        VERSION
-    );
-    assert_eq!(
-        Connection::open(&path)
-            .unwrap()
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='capacity_window'",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap(),
-        1
-    );
 }
 
 #[trace("FR-041-AC-14")]

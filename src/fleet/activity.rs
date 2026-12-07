@@ -254,6 +254,8 @@ impl Input {
 pub struct Activity {
     /// Background wait exceeds configured limit.
     pub long_wait: bool,
+    /// The idle proof of an IDLE lane; none for every other class.
+    pub idle: Option<IdleProof>,
     /// Human-readable evidence phrases; no pane text is retained.
     pub phrases: Vec<String>,
     /// Nonfatal source notes and collection uncertainty, separate from human reasons.
@@ -358,9 +360,114 @@ impl Activity {
         }
         Self {
             long_wait,
+            idle: None,
             phrases,
             diagnostics,
             sources: input,
         }
     }
+}
+
+/// Least recent-build window that can carry an older native idle boundary: the coordinator's
+/// idle threshold (FR-054).
+pub const IDLE_AFTER_MS: i64 = 600_000;
+
+/// The continuity identity of an IDLE lane and the earliest time its inactivity is proven.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdleProof {
+    /// Digest of the closed native turn and the newest owned-work activity; a change restarts
+    /// continuous idle sampling.
+    pub epoch: String,
+    /// Fresh lower bound covering native and owned-work inactivity, when the build history
+    /// window is long enough to prove it.
+    pub proven_since_ms: Option<i64>,
+}
+
+fn digest(value: &impl Serialize) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(value).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-3")]
+pub(crate) fn closed_epoch(turn: &super::evidence::TurnFacts) -> Option<String> {
+    if turn.turn_open.value() != Some(&false) {
+        return None;
+    }
+    let session = turn.session_id.value()?;
+    if session.is_empty() {
+        return None;
+    }
+    let ended = turn.turn_ended_at.value()?.as_ref()?;
+    digest(&(session, ended))
+}
+
+/// The idle proof of a lane the state machine classed IDLE, from the same evidence: a closed
+/// native turn, no live child, open tool call or owned build, and complete worker history.
+/// Any unknown fact gives none.
+#[implements("FR-054-AC-3", "FR-054-AC-10", "FR-034-AC-48")]
+pub fn idle_proof(input: &Input, observed_ms: i64, recent_build_secs: u64) -> Option<IdleProof> {
+    if input.turn.unknown.is_some()
+        || input.workers.unknown.is_some()
+        || input.builds.unknown.is_some()
+    {
+        return None;
+    }
+    let turn = input.turn.value.as_ref()?;
+    let native = closed_epoch(turn)?;
+    let ended = *turn.turn_ended_at.value()?.as_ref()?;
+    let last_record = *turn.last_record_at.value()?.as_ref()?;
+    if !input.worker_partial.is_empty()
+        || turn
+            .live_children
+            .value()?
+            .iter()
+            .any(|worker| worker.role != crate::agents::WorkerRole::Internal)
+        || !turn.open_tool_calls.value()?.is_empty()
+    {
+        return None;
+    }
+    let mut watermark = ended.max(last_record);
+    for worker in input.workers.value.as_ref()? {
+        if worker.role == crate::agents::WorkerRole::Internal {
+            continue;
+        }
+        if !worker.descendants_complete
+            || matches!(
+                worker.state,
+                crate::agents::WorkerState::Running
+                    | crate::agents::WorkerState::Waiting
+                    | crate::agents::WorkerState::Unknown
+            )
+        {
+            return None;
+        }
+        watermark = watermark
+            .max(worker.last_activity_at?)
+            .max(worker.state_changed_at?);
+    }
+    let builds = input.builds.value.as_ref()?;
+    if builds.running > 0 || builds.queued > 0 || builds.processes > 0 {
+        return None;
+    }
+    let watermark = i64::try_from(watermark).ok()?.checked_mul(1000)?;
+    if watermark > observed_ms {
+        return None;
+    }
+    // The shared policy supplies the recent-build window. Its producer classifies finished
+    // requests over that complete window; a recent finish with no exact timestamp cannot
+    // justify carrying an older native idle boundary.
+    let window_ms = i64::try_from(recent_build_secs).ok()?.checked_mul(1000)?;
+    let proven_since_ms = (builds.finished_recent == 0 && window_ms >= IDLE_AFTER_MS)
+        .then_some(watermark.max(observed_ms.saturating_sub(window_ms)));
+    let epoch = digest(&(
+        native,
+        watermark,
+        proven_since_ms.is_none().then_some(observed_ms),
+    ))?;
+    Some(IdleProof {
+        epoch,
+        proven_since_ms,
+    })
 }

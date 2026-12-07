@@ -2,7 +2,6 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::*;
-use crate::fleet::assign::{AssignReport, AssignResult};
 use crate::fleet::report::{DefectKind, HostSummary, LaneRow};
 use ix_trace_rs::trace;
 
@@ -18,7 +17,6 @@ fn row(lane: &str, class: ClassKind) -> LaneRow {
         host: "mac".to_owned(),
         class,
         reason: None,
-        stale_order: false,
         contradictions: Vec::new(),
         state_age_secs: None,
         last_event_ms: None,
@@ -192,75 +190,6 @@ fn concurrent_writers_serialize_with_increasing_sequences() {
 }
 
 #[test]
-#[trace("FR-039-AC-19")]
-fn version_five_ledger_adds_planner_action_columns_without_losing_rows() {
-    let (_dir, path) = path();
-    let ledger = open(&path);
-    ledger
-        .connection
-        .execute(
-            "INSERT INTO action(kind,lane,emitted_at) VALUES('push_next_ticket','a',42)",
-            [],
-        )
-        .unwrap();
-    drop(ledger);
-    let connection = Connection::open(&path).unwrap();
-    for view in schema::QUERYABLE {
-        if *view == "cycle_missed" {
-            continue;
-        }
-        connection
-            .execute_batch(&format!("DROP VIEW {view}"))
-            .unwrap();
-    }
-    connection
-        .execute_batch(
-            "ALTER TABLE action_send DROP COLUMN sender_role;
-             DROP INDEX action_send_receipt_unique;
-             ALTER TABLE assignment_history DROP COLUMN sender_role;
-             ALTER TABLE assignment_history DROP COLUMN sender_addr;
-             ALTER TABLE cycle_missed DROP COLUMN at_ms;
-             ALTER TABLE session_turn DROP COLUMN transcript_id;
-             DROP TABLE lane_lead;
-             DROP TABLE failed_probe_tick;
-             DROP TABLE relay_order;
-             DROP TABLE relay_order_snapshot;
-             DROP TABLE host_build_pause_interval;
-             ALTER TABLE action DROP COLUMN project;
-             ALTER TABLE action DROP COLUMN requested_count;
-             DROP TABLE capacity_throttle_sample;
-             DROP TABLE session_turn_stream_state;
-             DROP TABLE session_turn_session_role;
-             DROP TABLE cadence_job_run;
-             ALTER TABLE capacity_event DROP COLUMN source_basis;
-             ALTER TABLE host_output_sample DROP COLUMN source_basis;
-             PRAGMA user_version=5;",
-        )
-        .unwrap();
-
-    drop(open(&path));
-    let connection = Connection::open(&path).unwrap();
-    let row: (String, String, i64) = connection
-        .query_row(
-            "SELECT kind,lane,emitted_at FROM action WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .unwrap();
-    assert_eq!(row, ("push_next_ticket".to_owned(), "a".to_owned(), 42));
-    assert_eq!(user_version(&connection).unwrap(), VERSION);
-    let columns = connection
-        .prepare("PRAGMA table_info(action)")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(1))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert!(columns.contains(&"project".to_owned()));
-    assert!(columns.contains(&"requested_count".to_owned()));
-}
-
-#[test]
 fn fresh_ledger_exposes_every_queryable_capacity_view() {
     let (_dir, path) = path();
     drop(open(&path));
@@ -401,81 +330,6 @@ fn an_unsupported_schema_version_is_refused_without_a_change() {
 }
 
 #[test]
-#[trace("FR-039-AC-15", "FR-038-AC-10")]
-fn version_eleven_ledger_drops_the_removed_kind_views_and_keeps_investigate_lane_metrics() {
-    let (_dir, path) = path();
-    drop(open(&path));
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "INSERT INTO action(kind, lane, emitted_at, rung) VALUES('investigate_lane','h:w:1',5,0);
-             DROP VIEW ladder_rungs_emitted;
-             CREATE VIEW ladder_rungs_emitted AS SELECT * FROM action
-               WHERE kind IN ('act_on_undetermined','investigate_lane');
-             CREATE VIEW act_on_undetermined_actions AS
-               SELECT *,emitted_at AS at_ms FROM action WHERE kind='act_on_undetermined';
-             CREATE VIEW act_on_undetermined_unexecuted_ticks AS
-               SELECT id AS action_id FROM action WHERE kind='act_on_undetermined';
-             PRAGMA user_version=11;",
-        )
-        .unwrap();
-    drop(open(&path));
-    assert_eq!(count(&path, "PRAGMA user_version"), VERSION);
-    assert_eq!(
-        count(
-            &path,
-            "SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'act_on_undetermined%'"
-        ),
-        0
-    );
-    assert_eq!(
-        count(
-            &path,
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name='ladder_rungs_emitted'
-               AND sql LIKE '%act_on_undetermined%'"
-        ),
-        0
-    );
-    for view in [
-        "investigate_lane_actions",
-        "investigate_lane_unexecuted_ticks",
-        "ladder_rungs_emitted",
-    ] {
-        assert_eq!(
-            count(&path, &format!("SELECT COUNT(*) FROM {view}")),
-            1,
-            "{view}"
-        );
-    }
-    assert!(
-        !QUERYABLE
-            .iter()
-            .any(|name| name.starts_with("act_on_undetermined"))
-    );
-}
-
-#[test]
-#[trace("FR-049-AC-2")]
-fn version_nine_ledger_migrates_additively_to_cadence_storage() {
-    let (_dir, path) = path();
-    let ledger = open(&path);
-    drop(ledger);
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch("DROP TABLE cadence_job_run; PRAGMA user_version=9;")
-        .unwrap();
-    drop(open(&path));
-    assert_eq!(count(&path, "PRAGMA user_version"), VERSION);
-    assert_eq!(
-        count(
-            &path,
-            "SELECT COUNT(*) FROM sqlite_master WHERE name='cadence_job_run'"
-        ),
-        1
-    );
-}
-
-#[test]
 fn retention_prunes_only_rows_older_than_the_configured_age() {
     let (_dir, path) = path();
     let config = FleetConfig {
@@ -505,168 +359,10 @@ fn retention_prunes_only_rows_older_than_the_configured_age() {
     assert_eq!(count(&path, "SELECT COUNT(*) FROM run"), 2);
 }
 
-fn seed_v1(path: &Path) {
-    let connection = Connection::open(path).unwrap();
-    connection.execute_batch(schema::V1).unwrap();
-    connection
-        .execute_batch(
-            "INSERT INTO defect(source,kind,first_seen_at) VALUES('relay','unreadable_source',7);
-             INSERT INTO action(kind,lane,emitted_at) VALUES('push_next_ticket','a',9);
-             INSERT INTO tick(started_at) VALUES(11);
-             PRAGMA user_version=1;",
-        )
-        .unwrap();
-}
-
-fn v1_rows(path: &Path) -> (i64, i64, i64) {
-    (
-        count(path, "SELECT first_seen_at FROM defect"),
-        count(path, "SELECT emitted_at FROM action"),
-        count(path, "SELECT started_at FROM tick"),
-    )
-}
-
-fn seed_v2_capacity_rows(path: &Path) {
-    let mut connection = Connection::open(path).unwrap();
-    connection.execute_batch(schema::V1).unwrap();
-    connection
-        .execute_batch(
-            "INSERT INTO run(kind,relay_ms) VALUES('status',17);
-             INSERT INTO defect(source,kind,first_seen_at) VALUES('relay','unreadable_source',7);",
-        )
-        .unwrap();
-    let tx = connection.transaction().unwrap();
-    super::apply_v2(&tx, None).unwrap();
-    tx.commit().unwrap();
-    connection
-        .execute_batch(
-            "INSERT INTO capacity_run(host,trigger,started_at) VALUES('host-a','first',11);
-             INSERT INTO capacity_step(run_id,step_no,host,lanes,window_end,valid)
-               VALUES(1,1,'host-a',2,13,1);
-             INSERT INTO capacity_level(host,level,recorded_at,run_id,reason)
-               VALUES('host-a',2,15,1,'step_bound');",
-        )
-        .unwrap();
-}
-
-#[trace("FR-039-AC-9")]
+#[trace("FR-039-AC-9", "FR-039-AC-21")]
 #[test]
-fn a_crash_mid_migration_leaves_the_version_one_ledger_intact_and_openable() {
+fn a_new_ledger_is_built_at_the_current_version_and_every_other_version_is_refused() {
     let (_dir, path) = path();
-    seed_v1(&path);
-    let v2_steps = schema::V2.len();
-    for fail_at in [0, v2_steps / 2, v2_steps - 1] {
-        let error = Ledger::open_with(&path, &FleetConfig::default(), Some((fail_at, usize::MAX)))
-            .err()
-            .unwrap();
-        assert!(matches!(error, LedgerError::Sqlite(_)));
-        assert_eq!(count(&path, "PRAGMA user_version"), 1);
-        assert_eq!(
-            count(
-                &path,
-                "SELECT COUNT(*) FROM sqlite_master WHERE name='lane_tick'"
-            ),
-            0
-        );
-        assert_eq!(
-            count(&path, "SELECT COUNT(*) FROM pragma_table_info('defect')"),
-            6
-        );
-        assert_eq!(v1_rows(&path), (7, 9, 11));
-    }
-    drop(open(&path));
-    assert_eq!(count(&path, "PRAGMA user_version"), VERSION);
-    assert_eq!(v1_rows(&path), (7, 9, 11));
-    assert_eq!(
-        count(&path, "SELECT COUNT(*) FROM defect WHERE closed_at IS NULL"),
-        1
-    );
-}
-
-#[trace("FR-039-AC-17")]
-#[test]
-fn a_v3_migration_failure_rolls_back_and_preserves_v2_capacity_rows() {
-    let (_dir, path) = path();
-    seed_v2_capacity_rows(&path);
-    for fail_at in 0..schema::V3.len() {
-        let error = Ledger::open_with(&path, &FleetConfig::default(), Some((usize::MAX, fail_at)))
-            .err()
-            .unwrap();
-        assert!(matches!(error, LedgerError::Sqlite(_)));
-        assert_eq!(count(&path, "PRAGMA user_version"), 2);
-        assert_eq!(
-            count(&path, "SELECT lanes FROM capacity_step WHERE run_id=1"),
-            2
-        );
-        assert_eq!(
-            count(
-                &path,
-                "SELECT level FROM capacity_level WHERE host='host-a'"
-            ),
-            2
-        );
-        assert_eq!(
-            count(&path, "SELECT relay_ms FROM run WHERE sequence=1"),
-            17
-        );
-    }
-    drop(open(&path));
-    assert_eq!(
-        count(&path, "SELECT lanes FROM capacity_step WHERE run_id=1"),
-        2
-    );
-    assert_eq!(
-        count(
-            &path,
-            "SELECT level FROM capacity_level WHERE host='host-a'"
-        ),
-        2
-    );
-}
-
-#[trace("FR-039-AC-17", "FR-039-AC-18")]
-#[test]
-fn v3_migration_preserves_seeded_runs_steps_and_levels() {
-    let (_dir, path) = path();
-    seed_v2_capacity_rows(&path);
-    {
-        let mut connection = Connection::open(&path).unwrap();
-        let tx = connection.transaction().unwrap();
-        super::apply_v3(&tx, None).unwrap();
-        tx.commit().unwrap();
-    }
-    assert_eq!(count(&path, "PRAGMA user_version"), 3);
-    assert_eq!(
-        count(&path, "SELECT lanes FROM capacity_step WHERE run_id=1"),
-        2
-    );
-    assert_eq!(
-        count(
-            &path,
-            "SELECT level FROM capacity_level WHERE host='host-a'"
-        ),
-        2
-    );
-    drop(open(&path));
-    assert_eq!(
-        count(&path, "SELECT lanes FROM capacity_step WHERE run_id=1"),
-        2
-    );
-    assert_eq!(
-        count(
-            &path,
-            "SELECT level FROM capacity_level WHERE host='host-a'"
-        ),
-        2
-    );
-    assert_eq!(count(&path, "SELECT COUNT(*) FROM capacity_window"), 0);
-}
-
-#[trace("FR-039-AC-9")]
-#[test]
-fn migration_is_one_transaction_and_a_later_version_is_refused() {
-    let (_dir, path) = path();
-    seed_v1(&path);
     let ledger = open(&path);
     assert_eq!(ledger.path(), path);
     drop(ledger);
@@ -675,7 +371,6 @@ fn migration_is_one_transaction_and_a_later_version_is_refused() {
         "plan_coverage_tick",
         "plan_coverage_gap",
         "drift_finding",
-        "order_focus_at_deadline",
         "action_send",
         "session_turn",
         "cycle_event",
@@ -683,8 +378,6 @@ fn migration_is_one_transaction_and_a_later_version_is_refused() {
         "lane_lead",
         "failed_probe_tick",
         "dialog_answer",
-        "relay_order_snapshot",
-        "relay_order",
         "host_build_pause_interval",
         "capacity_run",
         "capacity_step",
@@ -706,14 +399,34 @@ fn migration_is_one_transaction_and_a_later_version_is_refused() {
             "{table}"
         );
     }
-    Connection::open(&path)
-        .unwrap()
-        .pragma_update(None, "user_version", VERSION + 1)
-        .unwrap();
-    assert!(matches!(
-        Ledger::open(&path, &FleetConfig::default()),
-        Err(LedgerError::UnsupportedVersion { found, .. }) if found == VERSION + 1
-    ));
+    assert_eq!(count(&path, "PRAGMA user_version"), VERSION);
+    for table in [
+        "order_focus_at_deadline",
+        "relay_order_snapshot",
+        "relay_order",
+    ] {
+        assert_eq!(
+            count(
+                &path,
+                &format!("SELECT COUNT(*) FROM sqlite_master WHERE name='{table}'")
+            ),
+            0,
+            "{table} is not part of the ledger"
+        );
+    }
+    for found in [1, VERSION - 1, VERSION + 1] {
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", found)
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Ledger::open(&path, &FleetConfig::default()),
+            Err(LedgerError::UnsupportedVersion { found: refused, .. }) if refused == found
+        ));
+        assert!(check_compatible(&path).is_err(), "version {found}");
+        assert_eq!(std::fs::read(&path).unwrap(), before, "version {found}");
+    }
 }
 
 #[test]
@@ -792,12 +505,6 @@ fn role_metric_views_return_hand_computed_values() {
                VALUES(3,1,'minder','planner:two','receipt-1');
              INSERT INTO defect(source,host,kind,first_seen_at)
                VALUES('probe:relay','mac','unreadable_source',0);
-             INSERT INTO assignment_history(lane,ticket,assigned_at,order_id,sent_at,deadline_at,
-               result,result_at,confirm_latency_s)
-               VALUES('a','TEST-1',0,'order-a',0,600000,'confirmed',600000,300);
-             INSERT INTO assignment_history(lane,ticket,assigned_at,order_id,sent_at,deadline_at,
-               result,result_at,confirm_latency_s)
-               VALUES('b','TEST-2',0,'order-b',0,600000,'timed_out',900000,NULL);
              INSERT INTO drift_finding(lane,rule,opened_at,closed_at)
                VALUES('a','not_assigned',660000,780000);
              INSERT INTO drift_finding(lane,rule,opened_at,closed_at)
@@ -816,9 +523,6 @@ fn role_metric_views_return_hand_computed_values() {
     let detection = rows(&path, "detection_to_action_p90");
     assert!(detection[0]["p90_minutes"].is_null());
     assert_eq!(detection[0]["unbounded_count"], 1);
-    let assignment = rows(&path, "assignment_confirm_latency_p90");
-    assert!(assignment[0]["p90_minutes"].is_null());
-    assert_eq!(assignment[0]["unbounded_count"], 1);
     assert_eq!(
         rows(&path, "drift_lane_minutes_share")[0]["share_percent"],
         20.0
@@ -891,49 +595,6 @@ fn capacity_views_report_unavailable_when_ready_or_assignment_sources_are_missin
     );
 }
 
-#[trace("FR-039-AC-15")]
-#[test]
-fn assignment_writer_records_order_focus_but_all_orders_view_stays_unavailable() {
-    let (_dir, path) = path();
-    let mut ledger = open(&path);
-    let report = AssignReport {
-        sender_role: "orchestrator".into(),
-        sender_addr: "test-server:test-workspace:test-lead".into(),
-        lane: "test-server:test-workspace:test-coder".into(),
-        tickets: vec!["SWM-1".into()],
-        order_id: Some("order-1".into()),
-        expect_ticket: "SWM-1".into(),
-        started_at_ms: 1_000,
-        sent_at_ms: Some(1_000),
-        deadline_at_ms: Some(301_000),
-        result: AssignResult::Confirmed,
-        result_at_ms: Some(2_000),
-        confirm_latency_s: Some(1),
-        focus_at_deadline: Some("SWM-1".into()),
-        list_version: Some(2),
-        previous_tickets: Vec::new(),
-        list_write_error: None,
-        defects: Vec::new(),
-    };
-    ledger.upsert_assignment(None, &report).unwrap();
-    let saved: (String, i64) = Connection::open(&path)
-        .unwrap()
-        .query_row(
-            "SELECT order_id,sent_at FROM order_focus_at_deadline WHERE order_id='order-1'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .unwrap();
-    assert_eq!(saved, ("order-1".to_owned(), 1_000));
-    let due = rows(&path, "lane_orders_due");
-    assert_eq!(due.len(), 1);
-    assert_eq!(due[0]["available"], 0);
-    assert_eq!(
-        due[0]["unavailable_reason"],
-        "relay all-orders source has not been read"
-    );
-}
-
 #[trace("FR-039-AC-20")]
 #[test]
 fn probe_defect_route_records_ticket_and_relay_time_once() {
@@ -969,38 +630,6 @@ fn probe_defect_route_records_ticket_and_relay_time_once() {
     assert!(rows(&path, "probe_failure_without_routed_defect").is_empty());
 }
 
-#[trace("FR-039-AC-9")]
-#[test]
-fn version_two_ledgers_migrate_to_role_metric_views_without_losing_rows() {
-    let (_dir, path) = path();
-    let mut connection = Connection::open(&path).unwrap();
-    let tx = connection.transaction().unwrap();
-    tx.execute_batch(schema::V1).unwrap();
-    apply_v2(&tx, None).unwrap();
-    tx.execute_batch(
-        "INSERT INTO action(kind,emitted_at) VALUES('preserved',7);
-         INSERT INTO order_focus_at_deadline(order_id,sender_role,sender_addr,lane,expect_ticket,
-           deadline_at,focus_ticket,outcome) VALUES
-           ('old-order','minder','minder:one','lane:one','SWM-7',1000,'SWM-7','confirmed');",
-    )
-    .unwrap();
-    tx.commit().unwrap();
-
-    drop(open(&path));
-    assert_eq!(count(&path, "PRAGMA user_version"), VERSION);
-    assert_eq!(count(&path, "SELECT emitted_at FROM action"), 7);
-    assert_eq!(
-        count(
-            &path,
-            "SELECT COUNT(*) FROM order_focus_at_deadline WHERE order_id='old-order'"
-        ),
-        1
-    );
-    for view in schema::QUERYABLE {
-        query(&path, view, None).unwrap();
-    }
-}
-
 #[trace("FR-039-AC-15")]
 #[test]
 fn session_turn_rows_are_readable_with_relay_time_filtering() {
@@ -1026,48 +655,6 @@ fn session_turn_rows_are_readable_with_relay_time_filtering() {
     assert_eq!(rows.rows[0]["started_at"], 1200);
     assert_eq!(rows.rows[0]["transcript_id"], "session-1200");
     assert_eq!(rows.rows[0]["at_ms"], 1200);
-}
-
-#[trace("FR-039-AC-14")]
-#[test]
-fn version_seven_migration_adds_nullable_transcript_id_without_rewriting_turns() {
-    let (_dir, path) = path();
-    let ledger = open(&path);
-    ledger
-        .connection
-        .execute(
-            "INSERT INTO session_turn(session_addr,session_role,started_at)
-             VALUES('test-server:test-workspace:test-minder','minder',1200)",
-            [],
-        )
-        .unwrap();
-    drop(ledger);
-
-    Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "DROP VIEW session_turn_stream_coverage;
-             DROP VIEW session_turn_rows;
-             DROP TABLE session_turn_stream_state;
-             DROP TABLE session_turn_session_role;
-             DROP TABLE cadence_job_run;
-             ALTER TABLE session_turn DROP COLUMN transcript_id;
-             CREATE VIEW session_turn_rows AS
-               SELECT session_addr,session_role,started_at,started_at AS at_ms FROM session_turn;
-             PRAGMA user_version=7;",
-        )
-        .unwrap();
-
-    drop(open(&path));
-    assert_eq!(count(&path, "PRAGMA user_version"), VERSION);
-    let rows = query(&path, "session_turn_rows", Some(Duration::from_millis(1))).unwrap();
-    assert_eq!(rows.rows.len(), 1);
-    assert_eq!(
-        rows.rows[0]["session_addr"],
-        "test-server:test-workspace:test-minder"
-    );
-    assert_eq!(rows.rows[0]["started_at"], 1200);
-    assert!(rows.rows[0]["transcript_id"].is_null());
 }
 
 #[test]

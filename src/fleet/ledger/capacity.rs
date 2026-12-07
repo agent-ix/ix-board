@@ -1054,21 +1054,7 @@ fn read_connection(path: &Path) -> Result<Option<Connection>, LedgerError> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     let found = user_version(&connection)?;
-    if found > VERSION {
-        return Err(LedgerError::UnsupportedVersion {
-            path: path.to_owned(),
-            found,
-        });
-    }
-    if found < VERSION {
-        let capacity_schema: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='capacity_run')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !capacity_schema {
-            return Ok(None);
-        }
+    if found != VERSION {
         return Err(LedgerError::UnsupportedVersion {
             path: path.to_owned(),
             found,
@@ -1509,27 +1495,13 @@ fn metrics_at(path: &Path, now_ms: i64) -> Result<String, LedgerError> {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         let found = user_version(&connection)?;
-        let capacity_schema: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='capacity_run')",
-            [],
-            |row| row.get(0),
-        )?;
-        if found > VERSION {
+        if found != VERSION {
             return Err(LedgerError::UnsupportedVersion {
                 path: path.to_owned(),
                 found,
             });
         }
-        if !capacity_schema {
-            None
-        } else if found == VERSION {
-            Some(connection)
-        } else {
-            return Err(LedgerError::UnsupportedVersion {
-                path: path.to_owned(),
-                found,
-            });
-        }
+        Some(connection)
     } else {
         None
     };

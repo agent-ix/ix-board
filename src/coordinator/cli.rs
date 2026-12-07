@@ -23,33 +23,6 @@ const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
 /// Shared coordinator commands; the hook dispatches before normal network initialization.
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Explicitly adopt a coordinator-verified complete current ownership roster.
-    Adopt {
-        #[arg(long)]
-        program: String,
-        #[arg(
-            long,
-            required_unless_present_any = ["draft", "request_status"],
-            conflicts_with_all = ["draft", "request_status"]
-        )]
-        roster: Option<std::path::PathBuf>,
-        /// Read-only directly editable template; assertions remain false.
-        #[arg(long, conflicts_with = "request_status")]
-        draft: bool,
-        /// Status request to read for this draft besides the recorded ones (repeatable).
-        #[arg(long = "status-request", value_name = "ID", requires = "draft")]
-        status_requests: Vec<relay_core::StatusRequestId>,
-        /// Send a status request from the coordinator to the scoped lanes and record it.
-        #[arg(long)]
-        request_status: bool,
-        /// Ask only the lanes without a fresh reply among recorded requests.
-        #[arg(long, requires = "request_status")]
-        missing_only: bool,
-        #[arg(long, default_value = "30s", value_parser = parse_timeout)]
-        timeout: u64,
-        #[arg(long, hide = true)]
-        deadline_worker: bool,
-    },
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
         /// Program key in the coordinator configuration.
@@ -58,9 +31,6 @@ pub enum Command {
         /// Total refresh deadline, including source processes and state writes.
         #[arg(long, default_value = "30s", value_parser = parse_timeout)]
         timeout: u64,
-        /// Record a status request whose replies may settle unconfirmed orders (repeatable).
-        #[arg(long = "status-request", value_name = "ID")]
-        status_requests: Vec<relay_core::StatusRequestId>,
         /// Internal process boundary used by the total-deadline supervisor.
         #[arg(long, hide = true)]
         deadline_worker: bool,
@@ -101,99 +71,6 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
     match command {
-        Command::Adopt {
-            program,
-            roster,
-            draft,
-            status_requests,
-            request_status,
-            missing_only,
-            timeout,
-            deadline_worker,
-        } => {
-            let timeout = Duration::from_secs(timeout);
-            if request_status {
-                return match super::adoption::request_status(&program, missing_only, timeout) {
-                    Ok(report) => {
-                        if json {
-                            let _ = serde_json::to_writer(std::io::stdout().lock(), &report);
-                            println!();
-                        } else {
-                            match &report.request_id {
-                                Some(id) => println!(
-                                    "{}: request {id} asked {}",
-                                    report.program,
-                                    report.asked.join(", ")
-                                ),
-                                None => println!(
-                                    "{}: every lane has a fresh reply; nothing asked",
-                                    report.program
-                                ),
-                            }
-                            for line in report.undelivered.iter().chain(&report.unbound) {
-                                eprintln!("not asked: {line}");
-                            }
-                        }
-                        ExitCode::SUCCESS
-                    }
-                    Err(error) => {
-                        eprintln!("{error}");
-                        ExitCode::from(1)
-                    }
-                };
-            }
-            if draft {
-                let outcome = if deadline_worker {
-                    super::adoption::draft(&program, &status_requests, timeout)
-                } else {
-                    supervise_draft(&program, &status_requests, timeout)
-                };
-                match outcome {
-                    Ok(roster) => {
-                        let _ = serde_json::to_writer(std::io::stdout().lock(), &roster);
-                        println!();
-                        return ExitCode::SUCCESS;
-                    }
-                    Err(error) => {
-                        let report = super::roster::AdoptionReport {
-                            schema_version: 1,
-                            adopted: false,
-                            program,
-                            baseline: None,
-                            written_lanes: Vec::new(),
-                            errors: vec![error.to_string()],
-                        };
-                        let _ = serde_json::to_writer(std::io::stdout().lock(), &report);
-                        println!();
-                        return ExitCode::from(1);
-                    }
-                }
-            }
-            let Some(roster) = roster else {
-                eprintln!("explicit --roster or --draft is required");
-                return ExitCode::from(1);
-            };
-            let report = if deadline_worker {
-                super::adoption::adopt(&program, &roster, timeout)
-            } else {
-                supervise_adoption(&program, &roster, timeout).unwrap_or_else(|error| super::roster::AdoptionReport {
-                    schema_version: 1, adopted: false, program: program.to_lowercase(), baseline: None, written_lanes: Vec::new(), errors: vec![format!("{error}; writes may be partial; no successful baseline can be assumed, inspect per-lane plans before retry")],
-                })
-            };
-            if json {
-                let _ = serde_json::to_writer(std::io::stdout().lock(), &report);
-                println!();
-            } else {
-                println!(
-                    "{}: adopted={} written_lanes={:?}",
-                    report.program, report.adopted, report.written_lanes
-                );
-                for error in &report.errors {
-                    eprintln!("{error}");
-                }
-            }
-            ExitCode::from(u8::from(!report.adopted))
-        }
         Command::Hook {
             program,
             refresh,
@@ -213,7 +90,6 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::Check {
             program,
             timeout,
-            status_requests,
             deadline_worker,
         } => {
             let timeout = Duration::from_secs(timeout);
@@ -221,9 +97,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 refresh(&program, timeout)
                     .unwrap_or_else(|error| failure_report(&program, &error.to_string()))
             } else {
-                let started = Instant::now();
-                record_status_requests(&program, &status_requests, timeout)
-                    .and_then(|()| supervise(&program, timeout.saturating_sub(started.elapsed())))
+                supervise(&program, timeout)
                     .unwrap_or_else(|error| failure_report(&program, &error.to_string()))
             };
             emit_report(&report, json);
@@ -249,42 +123,8 @@ fn refresh(program: &str, timeout: Duration) -> Result<Report, GuardError> {
     let (config, name, entry) = super::load(program)?;
     let attempt = std::env::var("IX_BOARD_COORDINATOR_ATTEMPT")
         .map_err(|_| GuardError::Source("check worker has no refresh generation".into()))?;
-    let status_requests =
-        Store::open(&config.state_path)?.status_requests(&entry.coordinator, &name)?;
-    let observation = super::live::collect(&name, &entry, timeout, &status_requests)?;
+    let observation = super::live::collect(&name, &entry, timeout)?;
     Store::open(&config.state_path)?.observe_attempt(&name, &entry, observation, &attempt)
-}
-
-/// Records each given request with its relay creation time. An unknown or expired request is
-/// refused and nothing is recorded.
-#[implements("FR-054-AC-14")]
-fn record_status_requests(
-    program: &str,
-    requests: &[relay_core::StatusRequestId],
-    timeout: Duration,
-) -> Result<(), GuardError> {
-    if requests.is_empty() {
-        return Ok(());
-    }
-    let (config, name, entry) = super::load(program)?;
-    let deadline = super::adoption::Deadline::new(timeout);
-    let mut relay = super::live::connect(timeout)?;
-    let mut known = Vec::with_capacity(requests.len());
-    for id in requests {
-        deadline.step(&mut relay)?;
-        let (request, _) = relay
-            .status_snapshot(id)
-            .map_err(|error| GuardError::Source(error.to_string()))?
-            .ok_or_else(|| {
-                GuardError::Configuration(format!(
-                    "status request {id} is unknown or expired; nothing recorded"
-                ))
-            })?;
-        let created_at_ms = i64::try_from(request.created_at_ms)
-            .map_err(|_| GuardError::Source("status request time out of range".into()))?;
-        known.push((request.id, created_at_ms));
-    }
-    Store::open(&config.state_path)?.record_status_requests(&entry.coordinator, &name, &known)
 }
 
 #[implements("FR-054-AC-6")]
@@ -306,9 +146,6 @@ fn failure_observation(reason: &str) -> Observation {
         binding: None,
         lanes: Vec::new(),
         inventory: Inventory {
-            historical_ownership_gaps: Vec::new(),
-            ownership_baseline_epoch_ms: None,
-            ownership_baseline_proof_hash: None,
             observed_ms,
             member_tickets: std::collections::BTreeSet::new(),
             ready: Vec::new(),
@@ -646,77 +483,6 @@ fn supervise_command(command: ProcessCommand, timeout: Duration) -> Result<Repor
         ));
     }
     Ok(report)
-}
-
-#[implements("FR-054-AC-11", "FR-054-AC-8")]
-fn supervise_adoption(
-    program: &str,
-    roster: &std::path::Path,
-    timeout: Duration,
-) -> Result<super::roster::AdoptionReport, GuardError> {
-    let executable =
-        std::env::current_exe().map_err(|error| GuardError::Source(error.to_string()))?;
-    let mut command = ProcessCommand::new(executable);
-    command
-        .args([
-            "coordinator",
-            "adopt",
-            "--program",
-            program,
-            "--timeout",
-            &format!("{}s", timeout.as_secs()),
-            "--roster",
-        ])
-        .arg(roster)
-        .args(["--deadline-worker", "--json"]);
-    let output = supervise_output(command, timeout)?;
-    let report: super::roster::AdoptionReport = serde_json::from_slice(&output.stdout)
-        .map_err(|error| GuardError::Source(error.to_string()))?;
-    if report.schema_version != 1 || output.code != Some(i32::from(!report.adopted)) {
-        return Err(GuardError::Source(
-            "adoption worker exit contract mismatch".into(),
-        ));
-    }
-    Ok(report)
-}
-
-#[implements("FR-054-AC-8", "FR-054-AC-11")]
-fn supervise_draft(
-    program: &str,
-    requests: &[relay_core::StatusRequestId],
-    timeout: Duration,
-) -> Result<super::roster::Roster, GuardError> {
-    let executable =
-        std::env::current_exe().map_err(|error| GuardError::Source(error.to_string()))?;
-    let mut command = ProcessCommand::new(executable);
-    command.args([
-        "coordinator",
-        "adopt",
-        "--program",
-        program,
-        "--draft",
-        "--timeout",
-        &format!("{}s", timeout.as_secs()),
-        "--deadline-worker",
-        "--json",
-    ]);
-    for request in requests {
-        command.args(["--status-request", request.as_str()]);
-    }
-    let output = supervise_output(command, timeout)?;
-    if output.code != Some(0) {
-        return Err(GuardError::Source(
-            "read-only roster draft failed; check configured sources and status request".into(),
-        ));
-    }
-    let roster: super::roster::Roster = serde_json::from_slice(&output.stdout)
-        .map_err(|error| GuardError::Source(error.to_string()))?;
-    if roster.complete_held_and_queued || roster.staffing_paused {
-        return Err(GuardError::Source(
-            "draft must not assert verified ownership or paused staffing".into(),
-        ));
-    }
-    Ok(roster)
 }
 
 struct WorkerOutput {

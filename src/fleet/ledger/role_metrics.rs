@@ -257,7 +257,6 @@ mod tests {
                     host: "mac".to_owned(),
                     class: *class,
                     reason: None,
-                    stale_order: false,
                     contradictions: Vec::new(),
                     state_age_secs: None,
                     last_event_ms: None,
