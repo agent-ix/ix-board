@@ -191,7 +191,7 @@ fn stuck_lane() -> LaneRow {
     row(LANE, ClassKind::Stuck, None, None)
 }
 
-#[trace("FR-038-AC-1")]
+#[trace("FR-038-AC-1", "FR-038-AC-26")]
 #[test]
 fn each_action_kind_is_emitted_by_its_condition_and_not_by_its_negation() {
     let mut rig = Rig::new(300);
@@ -205,7 +205,8 @@ fn each_action_kind_is_emitted_by_its_condition_and_not_by_its_negation() {
     assert_eq!(push.detail["assignment_list"]["source"], "ix-relay FR-072");
     assert_eq!(push.target.role, "lane");
     assert!(of(&out, ActionKind::ResendOrder).is_empty());
-    // resend_order only for the stale_order flag, which leaves the IDLE class and its push.
+    // resend_order only for the stale_order flag; the expired order is resent and no ticket is
+    // pushed while the flag is set.
     let mut stale = row(LANE, ClassKind::Idle, None, None);
     stale.stale_order = true;
     let out = rig.tick(&report(T0 + 2000, vec![stale], vec![]));
@@ -213,7 +214,14 @@ fn each_action_kind_is_emitted_by_its_condition_and_not_by_its_negation() {
         one(&out, ActionKind::ResendOrder).target.addr.as_deref(),
         Some(LANE)
     );
-    assert_eq!(of(&out, ActionKind::PushNextTicket).len(), 1);
+    assert!(of(&out, ActionKind::PushNextTicket).is_empty());
+    // Once the flag clears, the push resumes and nothing is resent.
+    let out = rig.tick(&report(T0 + 2500, vec![idle(LANE)], vec![]));
+    assert_eq!(
+        one(&out, ActionKind::PushNextTicket).detail["ticket"],
+        "SWM-1"
+    );
+    assert!(of(&out, ActionKind::ResendOrder).is_empty());
     // escalate_stuck for STUCK, nothing for WORKING.
     let out = rig.tick(&report(T0 + 3000, vec![stuck_lane()], vec![]));
     assert_eq!(of(&out, ActionKind::EscalateStuck).len(), 1);
@@ -541,7 +549,7 @@ fn a_lane_draining_past_the_cap_emits_escalate_drain_to_its_lead() {
 
 #[trace("FR-038-AC-9", "FR-038-AC-10")]
 #[test]
-fn source_defects_become_fix_source_in_the_tick_they_appear_and_a_stale_host_never_gets_undetermined()
+fn source_defects_become_fix_source_in_the_tick_they_appear_and_a_stale_host_never_gets_investigate_lane()
  {
     let mut rig = Rig::new(300);
     rig.assign(LANE, &["SWM-1"]);
@@ -1245,7 +1253,7 @@ fn a_dead_lane_and_an_idle_lane_with_an_empty_list_route_to_the_orchestrator() {
 
 #[trace("FR-038-AC-21")]
 #[test]
-fn act_on_undetermined_never_goes_to_a_blocked_lane_but_to_its_lead() {
+fn investigate_lane_never_goes_to_a_blocked_lane_but_to_its_lead() {
     let rig = Rig::new(300);
     let flawed = |now| vec![defect(DefectKind::NoEvents, Some("h"), Some(LANE), now)];
     let out = rig.tick(&report(
@@ -1606,10 +1614,7 @@ fn waiting_work_does_not_get_idle_or_stuck_actions_from_parent_hook_silence() {
     );
     assert!(!tick.actions.iter().any(|action| matches!(
         action.kind,
-        ActionKind::PushNextTicket
-            | ActionKind::RouteIdleLane
-            | ActionKind::EscalateStuck
-            | ActionKind::ActOnUndetermined
+        ActionKind::PushNextTicket | ActionKind::RouteIdleLane | ActionKind::EscalateStuck
     )));
 }
 

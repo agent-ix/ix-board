@@ -147,21 +147,12 @@ fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
     };
     match kind {
         ActionKind::AnswerDialog => row.class != ClassKind::Blocked,
-        ActionKind::ActOnUndetermined => row.class != ClassKind::Unreachable,
         ActionKind::InvestigateLane => {
             !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable)
-                && !report.defects.iter().any(|defect| {
-                    defect.lane.as_deref().is_some_and(|lane| {
-                        lane.eq_ignore_ascii_case(subject)
-                            && matches!(
-                                defect.kind,
-                                crate::fleet::DefectKind::NoEvents
-                                    | crate::fleet::DefectKind::MissingLane
-                                    | crate::fleet::DefectKind::StaleSource
-                                    | crate::fleet::DefectKind::UnreadableSource
-                            )
-                    })
-                })
+                && !report
+                    .defects
+                    .iter()
+                    .any(|defect| defect.is_lane_evidence_for(subject))
         }
         ActionKind::PushNextTicket => {
             let key = subject.to_lowercase();

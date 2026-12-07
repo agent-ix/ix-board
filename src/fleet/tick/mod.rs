@@ -45,8 +45,6 @@ pub enum ActionKind {
     AddLane,
     /// Route a stale pull request to the lead of its lane.
     EscalateStalePr,
-    /// Legacy kind retained for historical ledger rows; new plans never emit it.
-    ActOnUndetermined,
     /// Route an UNKNOWN lane to the minder for pane-first evidence inspection.
     InvestigateLane,
     /// One rung of the in-fleet escalation ladder.
@@ -75,7 +73,6 @@ impl ActionKind {
             Self::ResendOrder => "resend_order",
             Self::AddLane => "add_lane",
             Self::EscalateStalePr => "escalate_stale_pr",
-            Self::ActOnUndetermined => "act_on_undetermined",
             Self::InvestigateLane => "investigate_lane",
             Self::LadderRung => "ladder_rung",
             Self::EscalateDrain => "escalate_drain",
@@ -87,7 +84,7 @@ impl ActionKind {
     }
 
     /// Every kind, in declaration order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 14] = [
         Self::PushNextTicket,
         Self::AnswerDialog,
         Self::EscalateBlock,
@@ -95,7 +92,6 @@ impl ActionKind {
         Self::ResendOrder,
         Self::AddLane,
         Self::EscalateStalePr,
-        Self::ActOnUndetermined,
         Self::InvestigateLane,
         Self::LadderRung,
         Self::EscalateDrain,
