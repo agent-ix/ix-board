@@ -72,6 +72,7 @@ fn valid_repository_part(part: &str) -> bool {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PullRequestSnapshot {
     head_ref_oid: String,
+    state: String,
     merged_at: Option<String>,
     commits: CommitConnection,
     reviews: ReviewConnection,
@@ -169,6 +170,12 @@ impl PullRequestSnapshot {
             }
         }
         Ok(latest)
+    }
+
+    /// Whether the pull request is open: neither merged nor closed.
+    #[implements("FR-041-AC-25")]
+    pub fn is_open(&self) -> bool {
+        self.state == "OPEN"
     }
 
     /// Merge time in Unix seconds, `None` while unmerged.
@@ -285,7 +292,7 @@ fn pull_request_query(keys: &[PullRequestKey]) -> (String, BTreeMap<(usize, usiz
         query.push_str(" }");
     }
     query.push_str(&format!(
-        " }} fragment Facts on PullRequest {{ headRefOid mergedAt \
+        " }} fragment Facts on PullRequest {{ headRefOid state mergedAt \
          commits(last: {COMMITS_PER_PULL_REQUEST}) {{ totalCount nodes {{ commit {{ oid authoredDate committedDate }} }} }} \
          reviews(last: {REVIEWS_PER_PULL_REQUEST}) {{ totalCount nodes {{ submittedAt \
          comments(last: {COMMENTS_PER_REVIEW}) {{ totalCount nodes {{ createdAt updatedAt }} }} }} }} }}"
@@ -685,6 +692,7 @@ mod tests {
     fn node(head: &str, committed: &str, review: &str, comment: &str) -> Value {
         serde_json::json!({
             "headRefOid": head,
+            "state": "OPEN",
             "mergedAt": null,
             "commits": {"totalCount": 1, "nodes": [{"commit": {
                 "oid": head, "authoredDate": committed, "committedDate": committed
@@ -831,6 +839,7 @@ mod tests {
     fn window_commits_and_merge_time_come_from_the_batched_facts() {
         let snapshot: PullRequestSnapshot = serde_json::from_value(serde_json::json!({
             "headRefOid": "c3",
+            "state": "MERGED",
             "mergedAt": "2026-11-25T12:00:00Z",
             "commits": {"totalCount": 3, "nodes": [
                 {"commit": {"oid": "c1", "authoredDate": "2026-11-25T09:00:00Z", "committedDate": "2026-11-25T09:00:00Z"}},
@@ -847,6 +856,7 @@ mod tests {
             snapshot.merged_at_secs(),
             Ok(Some(ms("2026-11-25T12:00:00Z") / 1000))
         );
+        assert!(!snapshot.is_open());
         let mut truncated = snapshot.clone();
         truncated.commits.total_count = 200;
         assert_eq!(

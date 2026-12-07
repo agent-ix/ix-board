@@ -27,6 +27,8 @@ trait PullRequestFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PullRequestActivity {
     last_activity_ms: i64,
+    /// Merged and closed PRs are not open work and are never stale.
+    open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +110,10 @@ impl PullRequestFacts for LivePullRequestFacts<'_> {
                 let activity = snapshot.and_then(|snapshot| {
                     snapshot
                         .last_activity_ms()
-                        .map(|last_activity_ms| PullRequestActivity { last_activity_ms })
+                        .map(|last_activity_ms| PullRequestActivity {
+                            last_activity_ms,
+                            open: snapshot.is_open(),
+                        })
                 });
                 (url, activity)
             })
@@ -470,6 +475,9 @@ fn read_lane_prs(
                 continue;
             }
         };
+        if !activity.open {
+            continue;
+        }
         // A Linear attachment is the authoritative ticket-to-PR edge. Title and branch
         // text are not required to repeat the ticket identifier.
         for lane in lanes {
@@ -488,6 +496,7 @@ fn read_lane_prs(
                     continue;
                 };
                 match activity(&pr) {
+                    Ok(activity) if !activity.open => {}
                     Ok(activity) => {
                         for lane in lanes {
                             if !result
@@ -700,6 +709,7 @@ mod tests {
                     } else {
                         Ok(PullRequestActivity {
                             last_activity_ms: 12_345,
+                            open: !url.ends_with("/998"),
                         })
                     };
                     ((*url).to_owned(), activity)
@@ -893,6 +903,31 @@ mod tests {
         ));
     }
 
+    #[trace("FR-041-AC-25")]
+    #[test]
+    fn merged_or_closed_attached_pull_request_is_never_stale_pr_evidence() {
+        let issue = open_issue(
+            "SWM-253",
+            &[
+                "https://github.com/agent-ix/ix-board/pull/102",
+                "https://github.com/agent-ix/ix-board/pull/998",
+            ],
+        );
+        let assignments = BTreeMap::from([(
+            "SWM-253".to_owned(),
+            vec!["host-a:workspace:build".to_owned()],
+        )]);
+        let prs = read_lane_prs(&assignments, &mut Facts(vec![issue])).unwrap();
+        assert_eq!(
+            prs.items
+                .iter()
+                .map(|item| item.pr.as_str())
+                .collect::<Vec<_>>(),
+            vec!["https://github.com/agent-ix/ix-board/pull/102"]
+        );
+        assert!(prs.unavailable.is_empty());
+    }
+
     struct LinearFixture<'a> {
         issues: Vec<Issue>,
         live: LivePullRequestFacts<'a>,
@@ -962,6 +997,7 @@ mod tests {
     fn pr_node(head: &str, committed: &str) -> serde_json::Value {
         serde_json::json!({
             "headRefOid": head,
+            "state": "OPEN",
             "mergedAt": null,
             "commits": {"totalCount": 1, "nodes": [{"commit": {
                 "oid": head, "authoredDate": committed, "committedDate": committed
