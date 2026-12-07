@@ -11,6 +11,8 @@ relationships:
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-039"
     type: depends_on
+  - target: "ix://agent-ix/ix-relay/FR-057"
+    type: depends_on
 ---
 # FR-037: Derive lane focus from hook evidence and feed drift
 
@@ -36,6 +38,9 @@ evidence as live inputs to `ix-board drift` ([FR-008](./FR-008-drift-signals.md)
    fleet evidence stays absent; it is not synthesized.
 4. A lead whose focus is derivable has that focus set from this evidence; a lead
    with a manually configured focus has the conflict reported as `focus_mismatch`.
+   The relay lane focus record of the session now at the lane is read and reported beside the
+   derived focus; it never replaces it. When the record names one ticket and the branch names
+   another, `fleet status` adds a `focus_mismatch` notice naming both and chooses neither.
 
 5. **Drift history.** Each `fleet tick` SHALL record every drift finding in the ledger ([FR-039](./FR-039-fleet-ledger.md)) as a `drift_finding` row (lane, rule, focus, evidence times), opened by the first tick that reports it and closed by the first later tick in which the lane has no finding of that rule for that focus. A lane whose focus is `ambiguous` or without focus has its open findings left open and gains none. The lane-minutes with a finding are those between `opened_at` and `closed_at` in which the lane's ledger interval is `WORKING`.
 
@@ -51,6 +56,7 @@ evidence as live inputs to `ix-board drift` ([FR-008](./FR-008-drift-signals.md)
 | FR-037-AC-6 | A parsed ticket not in the cache gives `unresolved`; a configured focus differing from derived focus gives `focus_mismatch`; no focus store is created or written. | Test |
 | FR-037-AC-7 | A `not_assigned` finding present in ticks 1 and 2 and absent in tick 3 gives one `drift_finding` row opened at tick 1 and closed at tick 3; a different rule or focus on the same lane gives its own row. | Test |
 | FR-037-AC-8 | A lane that becomes `ambiguous` keeps its open finding open and gains no new row; the drift lane-minutes share over a fixture equals the hand-computed value counting only `WORKING` minutes. | Test |
+| FR-037-AC-9 | `fleet status` reads the relay lane focus record of each lane ([ix-relay FR-057](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-057-lane-focus-is-explicit-and-visible.md)) only when the session that set it is the session now registered at the lane, drops its summary, and reports it per row as `lane_focus` beside the hook-derived `focus`. When the record names a ticket and the hook-derived focus is a different single ticket, the report adds one `focus_mismatch` notice for the lane naming both tickets and keeps both values; a matching ticket, an ambiguous or absent derived focus, or a non-ticket record adds none. | Test |
 
 ## Dependencies
 

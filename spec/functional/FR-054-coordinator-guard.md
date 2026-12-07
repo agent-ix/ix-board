@@ -11,6 +11,10 @@ relationships:
     type: depends_on
   - target: "ix://agent-ix/ix-relay/FR-072"
     type: depends_on
+  - target: "ix://agent-ix/ix-relay/FR-076"
+    type: depends_on
+  - target: "ix://agent-ix/ix-relay/FR-057"
+    type: depends_on
 ---
 # FR-054: Check coordinator obligations and bound Claude stop reminders
 
@@ -93,6 +97,10 @@ once and then stays open in check without further prompts. Conditions for lanes 
 scope are dropped. Observation mode never claims reminders. State failures allow Stop and
 emit a diagnostic. Retry is an explicit operator command; acknowledgements are not recovery.
 
+A lane under an operator pause ([ix-relay FR-076](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-076-operator-lane-pause.md)) that is in force at relay time is parked. A parked lane is classed `PAUSED`, even when it has no registration or fleet row. It gets no finding and no source fault, and its conditions stay stored, unreported and with their reminder counts, until the pause ends. It is left out of completeness and of the WAITING test. The report lists it under `parked` with lane, end time, reason and writer. Its queue and order reservations stay as they are, and unknown order ownership on it still withholds ready work. A pause does not change the scope revision.
+
+When a lane has an assigned ticket and its current relay lane focus record names another target, the lane carries a `focus_check` line naming both, and an assigned-idle finding for the lane adds that line to its action. The check adds no finding, fault or prompt of its own.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
@@ -112,6 +120,8 @@ emit a diagnostic. Retry is an explicit operator command; acknowledgements are n
 | FR-054-AC-13 | Every fault keyed `<source>:<lane>` for a scoped lane, matched ignoring case, forms one source-fault condition for that lane with one reminder budget; its action names each source and reason. Other sources remain one condition each. Legacy per-source conditions for a scoped lane are deleted. A lane-class investigation keeps the more specific fleet or unavailability reason. Stored conditions for a lane address outside the current scoped lanes are deleted on observation. | Test |
 | FR-054-AC-14 | An order with no recorded consumption is settled, as if acted, by later evidence from its recipient lane's current verified session: a structured status reply submitted by that session's relay agent after the order's enqueue time to a status request created after that time, or a hook event of that session after the enqueue time whose worktree names the order's expected ticket. Status replies are read only for recorded requests: those given to `coordinator check --status-request ID` or sent by `coordinator adopt --request-status`. Each is recorded with its relay creation time and ordered by it; an ID the relay does not know is refused, and recording an ID again changes nothing. The newest eight per program are kept. A settled order adds no `unread_order` entry and no stale-order flag, keeps its expected-ticket reservation, and is listed on the lane, newest evidence first and at most twenty with a count of the omitted rest, as `order <id> superseded by status reply <request> at <ms>` or `order <id> superseded by work on <ticket> at <ms>`. A reply to a request created at or before the order, evidence from before the order and evidence from another session settle nothing, and an order without such evidence keeps its unread and stale-order behavior. | Test |
 | FR-054-AC-15 | `coordinator adopt --request-status` runs only in the configured coordinator's genuine native session. It creates one status request from that session for every scoped lane with a genuine current binding, or with `--missing-only` only for lanes without a usable reply among recorded requests, records the request for the program with its relay creation time, queues one reply notice per asked lane and reports its ID, the lanes asked, notices not queued and unbound lanes. When no lane is missing it creates no request. | Test |
+| FR-054-AC-16 | A scoped lane with an operator pause in force at relay time is `PAUSED` whatever its fleet evidence, including no registration. It gets no finding and no source fault, its own fleet defects and the host defects of a host whose scoped lanes are all paused are dropped, and stored conditions for it are neither reported nor deleted and keep their reminder counts. It is left out of `complete` and of WAITING, and it is listed under the report's `parked` field with lane, `until_ms`, reason and writer. Unknown order ownership on a paused lane still clears ready candidates and leaves the inventory incomplete. The report's scope revision is the same with and without the pause. | Test |
+| FR-054-AC-17 | When a lane's relay lane focus record names a target other than the lane's first remaining assigned ticket, the lane's `focus_check` names both, and an assigned-idle finding for the lane ends its action with that text. A focus on the assigned ticket, ignoring case, no focus record, or no assigned ticket gives no `focus_check`. The check adds no finding, fault, prompt or change of result. | Test |
 
 ## Operational Limits
 
@@ -130,3 +140,5 @@ creating repeated staffing prompts or owner requests.
 - [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
 - [FR-037](FR-037-fleet-focus-and-drift.md): shared hook-derived ticket focus for uptake verification.
 - [ix-relay FR-072](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-072-ordered-lane-assignment-list.md): versioned current assignment records.
+- [ix-relay FR-076](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-076-operator-lane-pause.md): operator lane pauses read at relay time.
+- [ix-relay FR-057](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-057-lane-focus-is-explicit-and-visible.md): the typed lane focus record of the current session.

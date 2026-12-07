@@ -9,6 +9,8 @@ relationships:
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-053"
     type: depends_on
+  - target: "ix://agent-ix/ix-relay/FR-076"
+    type: depends_on
 ---
 # FR-034: Classify every registered agent lane from its session turn and checked evidence
 
@@ -16,7 +18,7 @@ relationships:
 
 The `ix-board fleet status [--json]` command SHALL emit exactly one row for every
 registered lane, each with one class: `WORKING`, `WAITING(reason)`, `IDLE`,
-`BLOCKED(reason)`, `LOOP`, `STUCK`, `DEAD`, `UNREACHABLE` or `UNKNOWN(reason)`. A row
+`BLOCKED(reason)`, `LOOP`, `STUCK`, `DEAD`, `UNREACHABLE`, `PAUSED` or `UNKNOWN(reason)`. A row
 also carries the `stale_order` flag when an order to the lane expired unacknowledged.
 A lane is an agent session addressed by the relay address `server:workspace:tab`.
 
@@ -98,6 +100,8 @@ matches no lane are listed per host as `unattributed`; they never become a lane'
 
 The command decides each row with one precedence and emits the first class that matches.
 The class and the activity verdict are one field.
+
+**Operator pause first.** A row is `PAUSED` when an operator pause of the lane ([ix-relay FR-076](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-076-operator-lane-pause.md)) is in force at relay time. The relay pause record is read once per report and an expired pause is not in force. The row carries the pause (`until_ms`, `reason`, `by`, `at_ms`), its `reason` field is empty, and one evidence item names the pause and the class the other evidence gave. The other rules still run and their result stays in that evidence item. A failed pause read is a relay source defect.
 
 1. **Host and session.** `UNREACHABLE`: the host's current probe failed and no fresh positive
    fact (a session record, hook or owned build inside the working window) exists. A stale
@@ -242,6 +246,7 @@ is authoritative for fleet decisions; the relay lane-state series is advisory.
 | FR-034-AC-40 | A lane binds to its session by the Herdr agent session id, then by the relay registration `session_id`; with neither, every turn fact is unknown with reason `session_unbound` and the row is never IDLE. | Test |
 | FR-034-AC-41 | A contract violation from any source adapter makes the facts that output would have produced unknown with reason `contract_violation` naming source and rule, and adds a row defect naming the same source and rule; it never produces a false or zero fact. | Test |
 | FR-034-AC-44 | On each host the collector lists `ix-build run`, `ix-build wait` and `ssh … ix-build run` client processes and reads each one's `HERDR_TAB_ID`; a lane whose tab owns a live client is WAITING(build) whatever the ix-build owner string is and whichever host runs the build. ix-build worker and watchdog processes are not clients. Process evidence alone makes the build fact known when `ix-build status` is unreadable. | Test |
+| FR-034-AC-45 | A lane with an operator pause in force at relay time is `PAUSED` whatever its other evidence, before and after the host evidence join; the row carries `pause` with `until_ms`, `reason`, `by` and `at_ms`, an empty `reason`, and an evidence item naming the pause and the class the other evidence gave. A pause past its `until_ms` is not read. A `PAUSED` row is not an `unknown_lane` defect, and the text output shows `PAUSED` with the end time, writer and reason. | Test |
 
 Pane text, pane background footers, pane status timers and Herdr agent status are not work
 evidence: a pane that reads `Working (12h)` or `waiting on background terminal` says only that a
