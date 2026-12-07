@@ -414,7 +414,8 @@ fn github_pull_request_details(
     Ok((title, branch, merged_at))
 }
 
-fn github_token() -> Option<String> {
+/// The GitHub token: `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
+pub(crate) fn github_token() -> Option<String> {
     std::env::var("GITHUB_TOKEN")
         .or_else(|_| std::env::var("GH_TOKEN"))
         .ok()
