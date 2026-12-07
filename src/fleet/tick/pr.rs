@@ -27,6 +27,8 @@ trait PullRequestFacts {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PullRequestActivity {
     last_activity_ms: i64,
+    /// Merged and closed PRs are not open work and are never stale.
+    open: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,9 +108,20 @@ impl PullRequestFacts for LivePullRequestFacts<'_> {
             .into_iter()
             .map(|(url, snapshot)| {
                 let activity = snapshot.and_then(|snapshot| {
+                    // A merged or closed PR is not open work: its activity time is not needed,
+                    // so a failed activity read must not become a source gap.
+                    if !snapshot.is_open() {
+                        return Ok(PullRequestActivity {
+                            last_activity_ms: 0,
+                            open: false,
+                        });
+                    }
                     snapshot
                         .last_activity_ms()
-                        .map(|last_activity_ms| PullRequestActivity { last_activity_ms })
+                        .map(|last_activity_ms| PullRequestActivity {
+                            last_activity_ms,
+                            open: true,
+                        })
                 });
                 (url, activity)
             })
@@ -470,6 +483,9 @@ fn read_lane_prs(
                 continue;
             }
         };
+        if !activity.open {
+            continue;
+        }
         // A Linear attachment is the authoritative ticket-to-PR edge. Title and branch
         // text are not required to repeat the ticket identifier.
         for lane in lanes {
@@ -488,6 +504,7 @@ fn read_lane_prs(
                     continue;
                 };
                 match activity(&pr) {
+                    Ok(activity) if !activity.open => {}
                     Ok(activity) => {
                         for lane in lanes {
                             if !result
@@ -700,6 +717,7 @@ mod tests {
                     } else {
                         Ok(PullRequestActivity {
                             last_activity_ms: 12_345,
+                            open: !url.ends_with("/998"),
                         })
                     };
                     ((*url).to_owned(), activity)
@@ -893,6 +911,31 @@ mod tests {
         ));
     }
 
+    #[trace("FR-041-AC-25")]
+    #[test]
+    fn merged_or_closed_attached_pull_request_is_never_stale_pr_evidence() {
+        let issue = open_issue(
+            "SWM-253",
+            &[
+                "https://github.com/agent-ix/ix-board/pull/102",
+                "https://github.com/agent-ix/ix-board/pull/998",
+            ],
+        );
+        let assignments = BTreeMap::from([(
+            "SWM-253".to_owned(),
+            vec!["host-a:workspace:build".to_owned()],
+        )]);
+        let prs = read_lane_prs(&assignments, &mut Facts(vec![issue])).unwrap();
+        assert_eq!(
+            prs.items
+                .iter()
+                .map(|item| item.pr.as_str())
+                .collect::<Vec<_>>(),
+            vec!["https://github.com/agent-ix/ix-board/pull/102"]
+        );
+        assert!(prs.unavailable.is_empty());
+    }
+
     struct LinearFixture<'a> {
         issues: Vec<Issue>,
         live: LivePullRequestFacts<'a>,
@@ -962,6 +1005,7 @@ mod tests {
     fn pr_node(head: &str, committed: &str) -> serde_json::Value {
         serde_json::json!({
             "headRefOid": head,
+            "state": "OPEN",
             "mergedAt": null,
             "commits": {"totalCount": 1, "nodes": [{"commit": {
                 "oid": head, "authoredDate": committed, "committedDate": committed
@@ -1052,6 +1096,43 @@ mod tests {
             read.unavailable[0].reason,
             "GitHub GraphQL response omitted the pull request"
         );
+    }
+
+    #[trace("FR-041-AC-25")]
+    #[test]
+    fn merged_pull_request_with_unreadable_activity_is_not_a_source_gap() {
+        let scan = serde_json::json!({"data": {"r0": {"pullRequests": {
+            "pageInfo": {"hasNextPage": false, "endCursor": null},
+            "nodes": []
+        }}}})
+        .to_string();
+        let mut merged = pr_node("ccc", "2026-11-25T10:00:00Z");
+        merged["state"] = "MERGED".into();
+        // More reviews than the query reads: the activity time of an open PR is unavailable.
+        merged["reviews"] = serde_json::json!({"totalCount": 30, "nodes": []});
+        let activity = serde_json::json!({"data": {"r0": {"p0": merged}}}).to_string();
+        let (address, server) = crate::fleet::github::fixture::serve(vec![scan, activity]);
+        let reads = PullRequestReads::new(
+            &format!("http://{address}/graphql"),
+            Some("test-token".to_owned()),
+            Duration::from_secs(5),
+        );
+        let mut facts = LinearFixture {
+            issues: vec![open_issue(
+                "SWM-254",
+                &["https://github.com/agent-ix/ix-board/pull/105"],
+            )],
+            live: LivePullRequestFacts {
+                repositories: vec!["agent-ix/ix-board".to_owned()],
+                reads: &reads,
+            },
+        };
+        let assignments =
+            BTreeMap::from([("SWM-254".to_owned(), vec!["host-a:qsl:build".to_owned()])]);
+        let read = read_lane_prs(&assignments, &mut facts).unwrap();
+        server.join().unwrap();
+        assert!(read.items.is_empty());
+        assert!(read.unavailable.is_empty(), "{:?}", read.unavailable);
     }
 
     #[trace("FR-041-AC-25")]
