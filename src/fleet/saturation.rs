@@ -142,6 +142,10 @@ pub struct SaturationReport {
     pub schema_version: u32,
     /// Whether every value required for the deficit is available.
     pub complete: bool,
+    /// Whether every value required for the deficit is available apart from the demand of hosts
+    /// with no engaged lane, which is unavailable by definition rather than by a source gap.
+    #[serde(skip)]
+    pub complete_apart_from_idle_hosts: bool,
     /// Relay time in Unix milliseconds.
     pub observed_at_ms: i64,
     /// Requested trailing interval in seconds.
@@ -366,6 +370,54 @@ fn slot_count(value: f64) -> Option<u32> {
         .then_some(value as u32)
 }
 
+/// Why compiler duty is unavailable before any series is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DutyGap {
+    /// The window or push interval is zero.
+    InvalidWindow,
+    /// The engine classes no lane of the host WORKING or WAITING.
+    NoEngagedLane,
+}
+
+impl DutyGap {
+    /// The unavailable reason recorded for this gap.
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::InvalidWindow => "invalid_window",
+            Self::NoEngagedLane => "no_engaged_lane",
+        }
+    }
+}
+
+/// The gap that makes duty unavailable before any series is read, if any.
+#[implements("FR-041-AC-5")]
+pub fn duty_gap(
+    engaged_lanes: &[String],
+    window_secs: u64,
+    push_interval_secs: u64,
+) -> Option<DutyGap> {
+    if window_secs == 0 || push_interval_secs == 0 {
+        Some(DutyGap::InvalidWindow)
+    } else if engaged_lanes.is_empty() {
+        Some(DutyGap::NoEngagedLane)
+    } else {
+        None
+    }
+}
+
+/// Whether a host's duty is unavailable with [`DutyGap::NoEngagedLane`]: duty is read (a
+/// Prometheus source is configured) and the gap is no engaged lane, not an invalid window.
+#[implements("FR-041-AC-5")]
+fn host_has_no_engaged_lane(
+    duty_read: bool,
+    engaged_lanes: &[String],
+    window_secs: u64,
+    push_interval_secs: u64,
+) -> bool {
+    duty_read
+        && duty_gap(engaged_lanes, window_secs, push_interval_secs) == Some(DutyGap::NoEngagedLane)
+}
+
 /// Reads compiler duty for the lanes the fleet engine classes as engaged on `host`.
 ///
 /// Each engaged lane's duty is its compile seconds over the window divided by the window; a lane
@@ -381,11 +433,8 @@ pub fn live_duty(
     push_interval_secs: u64,
 ) -> Evidence<f64> {
     let source = "prometheus.ix_fleet_lane_compile_seconds_total{job=ix-relay-watcher}/fleet_engine_engaged_lanes";
-    if window_secs == 0 || push_interval_secs == 0 {
-        return unavailable(source, "invalid_window");
-    }
-    if engaged_lanes.is_empty() {
-        return unavailable(source, "no_engaged_lane");
+    if let Some(gap) = duty_gap(engaged_lanes, window_secs, push_interval_secs) {
+        return unavailable(source, gap.reason());
     }
     let span = format!("{window_secs}s");
     let selector = format!(
@@ -676,6 +725,8 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
     let mut hosts = Vec::new();
     let mut host_targets = BTreeMap::new();
     let mut complete = true;
+    // `complete` as it would be without the idle hosts' own missing demand.
+    let mut complete_apart_from_idle_hosts = true;
     let mut active_hosts = 0usize;
     for source in input.hosts {
         if source.active_lanes == 0 {
@@ -716,6 +767,8 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
         }
         active_hosts += 1;
         let duty = source.duty.clone();
+        // Demand is missing only because no lane is engaged: slots are known, duty has the gap.
+        let idle_host = source.no_engaged_lanes && value(&source.sustainable_slots).is_some();
         let needed = match (value(&source.sustainable_slots), value(&duty)) {
             (Some(slots), Some(duty)) if duty > 0.0 => {
                 let count = (f64::from(slots) / duty).ceil() as u32;
@@ -731,6 +784,7 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
             )
         } else {
             complete = false;
+            complete_apart_from_idle_hosts &= idle_host;
             Evidence::unavailable(
                 "ceil(ix_board_config.fleet.capacity_limits.build_slots/mean_relay_watcher_lane_duty)",
                 if value(&source.sustainable_slots).is_none() {
@@ -787,7 +841,7 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
             lane_capacity: source.lane_capacity,
             build_slots_busy: source.build_slots_busy,
             build_slots_configured: source.build_slots_configured,
-            no_engaged_lanes: source.no_engaged_lanes && lanes_needed.value.is_none(),
+            no_engaged_lanes: idle_host && lanes_needed.value.is_none(),
             duty,
             lanes_needed,
             active_lanes: source.active_lanes,
@@ -809,6 +863,9 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
     complete &= active_hosts > 0;
     complete &= assignments_available;
     complete &= total_ready.is_some();
+    complete_apart_from_idle_hosts &= active_hosts > 0;
+    complete_apart_from_idle_hosts &= assignments_available;
+    complete_apart_from_idle_hosts &= total_ready.is_some();
     let known_target_total = host_targets.values().copied().sum::<u32>();
     let target_total = (complete || !host_targets.is_empty()).then_some(known_target_total);
     let deficit_total = target_total
@@ -897,11 +954,14 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
             }
         } else if deficit > 0 {
             complete = false;
+            complete_apart_from_idle_hosts = false;
         }
     }
-    complete &= projects
+    let planners_complete = projects
         .iter()
         .all(|project| project.need == 0 || project.planner.is_some());
+    complete &= planners_complete;
+    complete_apart_from_idle_hosts &= planners_complete;
     let ready_buffer = total_ready.map_or_else(
         || unavailable("linear.ready_queue", "project_ready_unavailable"),
         |ready| Evidence::available(ready, "linear.ready_queue", 1.0),
@@ -950,6 +1010,7 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
     SaturationReport {
         schema_version: 1,
         complete,
+        complete_apart_from_idle_hosts,
         observed_at_ms: input.observed_at_ms,
         window_secs: input.window_secs,
         queue_depth: input.queue_depth,
@@ -1334,8 +1395,12 @@ pub fn read_with_report(
                 )
         };
         let engaged = engaged_lanes(report, &host_key);
-        let no_engaged_lanes =
-            engaged.is_empty() && window > 0 && config.push_interval.as_secs() > 0;
+        let no_engaged_lanes = host_has_no_engaged_lane(
+            prometheus.is_some(),
+            &engaged,
+            window,
+            config.push_interval.as_secs(),
+        );
         let duty = prometheus
             .as_ref()
             .map(|query| {
@@ -2158,6 +2223,21 @@ mod tests {
                 r#"{{"status":"success","data":{{"result":[{rows}]}}}}"#
             ))
         }
+    }
+
+    #[trace("FR-041-AC-5")]
+    #[test]
+    fn only_a_read_duty_with_no_engaged_lane_marks_a_host_idle() {
+        assert!(host_has_no_engaged_lane(true, &[], 3_600, 30));
+        // No Prometheus source: duty is unavailable for that reason, not for idle lanes.
+        assert!(!host_has_no_engaged_lane(false, &[], 3_600, 30));
+        assert!(!host_has_no_engaged_lane(true, &[], 0, 30));
+        assert!(!host_has_no_engaged_lane(
+            true,
+            &["host-a:qsl:one".to_owned()],
+            3_600,
+            30
+        ));
     }
 
     #[trace("FR-041-AC-5")]

@@ -362,10 +362,9 @@ impl TickSources for LiveSources {
     }
 }
 
-/// Source gaps behind an incomplete ready-buffer deficit. A host whose lanes are all idle has no
-/// duty by definition; its idle lanes are routed as idle lanes, so it is not a source gap.
+/// Source gaps behind an incomplete ready-buffer deficit. A host with no WORKING or WAITING lane
+/// has no duty by definition, so its missing demand is not a source gap.
 #[implements("FR-041-AC-5")]
-#[implements("FR-038-AC-9")]
 fn need_ready_unavailable(report: &crate::fleet::saturation::SaturationReport) -> Vec<String> {
     if report.complete {
         return Vec::new();
@@ -393,15 +392,8 @@ fn need_ready_unavailable(report: &crate::fleet::saturation::SaturationReport) -
                 )
             }),
     );
-    // Without idle hosts an incomplete report always has a gap to name. With them, the report is
-    // still incomplete for a source reason when the ready count or assignment lists are missing.
-    let idle_hosts = report.hosts.iter().any(|host| host.no_engaged_lanes);
-    let other_gap = report.ready_buffer.value.is_none()
-        || report
-            .hosts
-            .iter()
-            .any(|host| host.supplied_lanes.is_none());
-    if reasons.is_empty() && (!idle_hosts || other_gap) {
+    // Only the idle hosts' own missing demand is left out; any other incompleteness is a gap.
+    if reasons.is_empty() && !report.complete_apart_from_idle_hosts {
         reasons.push("saturation inputs incomplete; known host deficits only".to_owned());
     }
     reasons
