@@ -263,19 +263,30 @@ fn fr001_ready_candidate(
         && !reachable_assignment
 }
 
-#[implements("FR-041-AC-8")]
+/// Lanes that count as capacity: every row except DEAD, UNREACHABLE and PAUSED, lower-cased.
+#[implements("FR-041-AC-8", "FR-034-AC-45")]
+fn capacity_lanes(report: &crate::fleet::FleetReport) -> BTreeSet<String> {
+    use crate::fleet::classify::ClassKind;
+
+    report
+        .rows
+        .iter()
+        .filter(|row| {
+            !matches!(
+                row.class,
+                ClassKind::Dead | ClassKind::Unreachable | ClassKind::Paused
+            )
+        })
+        .map(|row| row.lane.to_lowercase())
+        .collect()
+}
+
+#[implements("FR-041-AC-8", "FR-034-AC-45")]
 fn reachable_assignment_ticket_keys(
     report: &crate::fleet::FleetReport,
     assignments: &[(String, Vec<String>)],
 ) -> BTreeSet<String> {
-    use crate::fleet::classify::ClassKind;
-
-    let reachable_lanes: BTreeSet<String> = report
-        .rows
-        .iter()
-        .filter(|row| !matches!(row.class, ClassKind::Dead | ClassKind::Unreachable))
-        .map(|row| row.lane.to_lowercase())
-        .collect();
+    let reachable_lanes = capacity_lanes(report);
     assignments
         .iter()
         .filter(|(lane, _)| reachable_lanes.contains(&lane.to_lowercase()))
@@ -1014,7 +1025,6 @@ pub fn read_live(
     config: &crate::fleet::FleetConfig,
     settings: &crate::fleet::tick::TickSettings,
 ) -> Result<SaturationReport, crate::fleet::FleetError> {
-    use crate::fleet::classify::ClassKind;
     use crate::fleet::live::{self, PromHttp};
     use crate::fleet::{Coverage, SeriesSource, Sources, build_report};
     use crate::{LinearGraphQlSource, ReadService, WorkflowStateType};
@@ -1128,12 +1138,7 @@ pub fn read_live(
         .map(|issue| (issue.id.0.clone(), issue))
         .collect();
 
-    let reachable_lanes: BTreeSet<String> = report
-        .rows
-        .iter()
-        .filter(|row| !matches!(row.class, ClassKind::Dead | ClassKind::Unreachable))
-        .map(|row| row.lane.to_lowercase())
-        .collect();
+    let reachable_lanes = capacity_lanes(&report);
     let assignment_keys = assignments
         .iter()
         .map(|list| {
@@ -2260,6 +2265,60 @@ mod tests {
             true,
             assigned.contains("qsl-2")
         ));
+    }
+
+    #[trace("FR-034-AC-45", "FR-041-AC-8")]
+    #[test]
+    fn a_paused_lane_is_not_capacity_and_its_assignments_are_not_held() {
+        let row = |lane: &str, class| crate::fleet::report::LaneRow {
+            activity: None,
+            lane: lane.to_owned(),
+            session_id: None,
+            state_evidence: None,
+            host: "host-a".to_owned(),
+            class,
+            reason: None,
+            stale_order: false,
+            contradictions: Vec::new(),
+            state_age_secs: None,
+            last_event_ms: None,
+            evidence: Vec::new(),
+            compile_seconds: None,
+            focus: None,
+            lane_focus: None,
+            pause: None,
+            thresholds_defaulted: false,
+            schema_version: 1,
+        };
+        let report = crate::fleet::FleetReport {
+            schema_version: 1,
+            complete: true,
+            run_ms: 1_000,
+            rows: vec![
+                row("host-a:ws:idle", crate::fleet::classify::ClassKind::Idle),
+                row(
+                    "host-a:ws:paused",
+                    crate::fleet::classify::ClassKind::Paused,
+                ),
+            ],
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        assert_eq!(
+            capacity_lanes(&report),
+            BTreeSet::from(["host-a:ws:idle".to_owned()])
+        );
+        let assignments = vec![
+            ("host-a:ws:idle".to_owned(), vec!["qsl-1".to_owned()]),
+            ("host-a:ws:paused".to_owned(), vec!["qsl-2".to_owned()]),
+        ];
+        assert_eq!(
+            reachable_assignment_ticket_keys(&report, &assignments),
+            BTreeSet::from(["qsl-1".to_owned()])
+        );
     }
 
     #[trace("FR-041-AC-6")]

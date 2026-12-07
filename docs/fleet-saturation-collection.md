@@ -65,3 +65,17 @@ and local rolling-hour reservations. The journal retains the latest attempt in
 `github_health`, cumulative cache hits, and the next collection deadline in `github_collection`.
 Inspect these local records to distinguish server limits, local headroom, permission,
 transport, and validation failures. Credentials, repository contents, and response bodies are excluded from diagnostics.
+
+## Upgrading to work snapshot v2
+
+The team exporter reads relay work snapshots of version 2, which carry lane focus and the pause object.
+Its journal at the exporter configuration's `state_path` changed with it. In the cached scope state (`state` table), `scope_compatible` is now `focus_compatible` and `reported_scope` is now `focus_targets`. Retained `scope` change events (`events` table) no longer decode.
+A journal written by an older binary does not load, and the exporter fails.
+After installing the new binary, stop the exporter and clear both tables once:
+
+```sh
+sqlite3 <state_path> 'DELETE FROM state; DELETE FROM events;'
+```
+
+Here `<state_path>` is the `state_path` value in the exporter's `--config` JSON. The GitHub cache, cooldown and collection deadline tables are kept.
+On the next collection the exporter rebuilds its scope state from the current snapshot; event history restarts from that point.

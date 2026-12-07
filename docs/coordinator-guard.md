@@ -147,6 +147,18 @@ When a lane has an assigned ticket and its `agent-msg focus` names something els
 An assigned-idle finding for the lane adds that line to its action.
 The check adds no finding, fault or prompt of its own.
 
+### Upgrading to a release with paused lanes
+
+The check caches its last report per coordinator and program in the `guard_reports` table of the state database at `[coordinator] state_path`, for example `/Users/peter/.local/state/ix-board/coordinator.sqlite3`.
+Reports cached by an older binary have no `parked` field and do not load. `check`, `claim` and the Stop hook then fail until the cache is cleared.
+After installing the new binary, clear the cache once:
+
+```sh
+sqlite3 /Users/peter/.local/state/ix-board/coordinator.sqlite3 'DELETE FROM guard_reports;'
+```
+
+Use the `state_path` from your own configuration. Findings, cooldowns and order reservations live in other tables and are kept. The next `check` writes a new report.
+
 ### Orders the relay cannot confirm
 
 The relay confirms that a worker read an order only from a Claude transcript.

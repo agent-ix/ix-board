@@ -1480,7 +1480,8 @@ pub(crate) fn apply_pause(row: &mut LaneRow) {
     row.reason = None;
 }
 
-/// Sets the row's derived focus from its hook events and compares it with the relay lane focus.
+/// Sets the row's focus to the one ticket its hook events name, else none, and compares
+/// it with the relay lane focus.
 /// When the focus record names a ticket and the branch names another, the row gets a
 /// `focus_mismatch` notice naming both; neither one is chosen over the other.
 #[implements("FR-037-AC-1", "FR-037-AC-9")]
@@ -1493,7 +1494,7 @@ fn lane_focus_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::focus
         .map(|focus| focus.target.id.clone());
     let keys = super::assign::focus_keys(&ctx.cfg.team_keys, target.as_slice());
     let derived = super::focus::derive(events, ctx.now_ms, window_ms, None, &keys);
-    row.focus = Some(derived.label());
+    row.focus = derived.ticket().map(str::to_owned);
     if let (Some(target), Some(branch)) = (target, derived.ticket())
         && !branch.eq_ignore_ascii_case(&target)
     {

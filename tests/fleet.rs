@@ -2219,6 +2219,11 @@ fn a_focus_record_and_a_branch_naming_different_tickets_raise_focus_mismatch() {
     );
     assert_eq!(row("h:w:right").focus.as_deref(), Some("SWM-2"));
     assert_eq!(row("h:w:none").lane_focus, None);
+    assert_eq!(
+        row("h:w:none").focus,
+        None,
+        "no single ticket leaves focus null"
+    );
     let text = render_text(&report);
     assert!(
         text.contains("focus=ticket:SWM-1  branch_focus=SWM-9"),
