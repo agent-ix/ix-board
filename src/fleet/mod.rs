@@ -21,6 +21,7 @@ mod order_history;
 mod render;
 mod report;
 pub mod saturation;
+pub mod settle;
 pub mod state;
 pub mod tick;
 

@@ -1153,6 +1153,9 @@ pub fn receipt_read_from(listed: &ExpiredOrders, lanes: &[String]) -> ReceiptRea
             Some(addr) => read.orders.push(ExpiredOrder {
                 addr: addr.clone(),
                 delivered: order.delivered_before_expiry,
+                order_id: order.original_id.clone(),
+                enqueued_at_ms: order.enqueued_at_ms,
+                expect_ticket: order.expect_ticket.clone(),
             }),
             None => read.unresolved.push(UnresolvedOrder {
                 expired_at_ms: order.expired_at_ms,

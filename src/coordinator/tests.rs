@@ -66,6 +66,7 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
         idle_proven_since_ms: None,
         order_ownership: super::OrderOwnership::Clear,
         pending_order_tickets: BTreeSet::new(),
+        settled_orders: Vec::new(),
     }
 }
 

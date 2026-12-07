@@ -118,6 +118,28 @@ Guard outcomes and scope or ownership conflicts override unconditional staffing 
 `WAITING`, `UNKNOWN` and `NO_READY_WORK` do not authorize an idle push or repeated task creation.
 Notification cooldown never consumes the initial delivery of a distinct committed fleet action.
 
+### Orders the relay cannot confirm
+
+The relay confirms that a worker read an order only from a Claude transcript.
+A Codex lane never confirms one, so its orders stay unread.
+The check settles such an order with later evidence from the lane's current session:
+
+- a status reply that session submitted after the order was sent, or
+- a hook event of that session, after the order, in a worktree of the order's expected ticket.
+
+A settled order counts as acted. It adds no unread-order fault and no stale-order flag.
+It still reserves its expected ticket.
+The lane's `settled_orders` lists each one, for example `order m-1 superseded by status reply status-1-1 at 1764990000000`.
+Evidence from before the order or from another session settles nothing.
+
+The check reads status replies only for requests you record:
+
+```bash
+ix-board coordinator check --program QSL --status-request REQUEST_ID --json
+```
+
+The store keeps the newest eight requests per program, so later checks and hook refreshes keep using them.
+
 ## Attach the Stop hook
 
 Start in observation mode with `enforce = false` and inspect several checks.

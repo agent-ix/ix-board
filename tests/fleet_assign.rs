@@ -1230,6 +1230,7 @@ fn ev(ms: i64, branch: &str) -> FocusEvent {
         server_ms: ms,
         cwd: format!("/w/{branch}"),
         branch: branch.into(),
+        session: String::new(),
     }
 }
 

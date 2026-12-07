@@ -5,8 +5,8 @@
 //! path. Needs `docker`; the container is removed at the end of the test.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use ix_board::fleet::OrderReceipts;
 use ix_board::fleet::live::read_relay_on;
-use ix_board::fleet::{ExpiredOrder, OrderReceipts};
 use ix_trace_rs::trace;
 use relay_core::receipts::{DeliveryEvidence, OrderSpec};
 use relay_core::{
@@ -148,19 +148,14 @@ fn ack_expired_orders_are_read_from_a_real_relay_with_and_without_delivery() {
 
     let read = expired(&mut relay);
     assert!(!read.truncated && read.skipped == 0 && read.unresolved.is_empty());
-    let mut orders = read.orders;
-    orders.sort_by(|a, b| a.addr.cmp(&b.addr));
-    let mut want = vec![
-        ExpiredOrder {
-            addr: delivered_addr,
-            delivered: true,
-        },
-        ExpiredOrder {
-            addr: undelivered_addr,
-            delivered: false,
-        },
-    ];
-    want.sort_by(|a, b| a.addr.cmp(&b.addr));
+    let mut orders: Vec<(String, bool)> = read
+        .orders
+        .into_iter()
+        .map(|order| (order.addr, order.delivered))
+        .collect();
+    orders.sort();
+    let mut want = vec![(delivered_addr, true), (undelivered_addr, false)];
+    want.sort();
     assert_eq!(orders, want);
 }
 

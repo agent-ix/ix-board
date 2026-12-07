@@ -162,6 +162,9 @@ pub struct LaneObservation {
     /// Exact nonterminal expected tickets from complete typed order evidence.
     #[serde(default)]
     pub pending_order_tickets: BTreeSet<String>,
+    /// Unconfirmed orders settled by later evidence from the current session, one line each.
+    #[serde(default)]
+    pub settled_orders: Vec<String>,
 }
 
 /// Whether complete relay order evidence permits treating this lane as unassigned.

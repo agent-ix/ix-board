@@ -35,7 +35,7 @@ pub fn read_states(
 }
 
 #[implements("FR-037-AC-1", "FR-037-AC-2", "FR-054-AC-2", "FR-054-AC-6")]
-fn derive_states(
+pub(crate) fn derive_states(
     config: &FleetConfig,
     report: &FleetReport,
     assignments: &BTreeMap<String, Vec<String>>,
@@ -64,6 +64,8 @@ pub struct FocusEvent {
     pub cwd: String,
     /// The checked-out branch of the working directory, or empty.
     pub branch: String,
+    /// The native harness session that wrote the event, or empty when the record has none.
+    pub session: String,
 }
 
 /// The focus of a lane at one moment.
@@ -156,7 +158,7 @@ pub fn ticket_in(text: &str, keys: &[String]) -> Option<String> {
 /// The ticket of one event. An event whose working directory is not a git worktree (no branch)
 /// names no ticket: FR-037 reads the directory name only for a worktree.
 #[implements("FR-037-AC-1")]
-fn event_ticket(event: &FocusEvent, keys: &[String]) -> Option<String> {
+pub(super) fn event_ticket(event: &FocusEvent, keys: &[String]) -> Option<String> {
     if event.branch.is_empty() {
         return None;
     }
@@ -228,6 +230,7 @@ mod tests {
             server_ms: ms,
             cwd: cwd.into(),
             branch: branch.into(),
+            session: String::new(),
         }
     }
 
