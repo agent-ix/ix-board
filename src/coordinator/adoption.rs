@@ -158,7 +158,8 @@ fn read_snapshots(
     Ok(snapshots)
 }
 
-/// The given requests followed by the program's recorded ones, without repeats.
+/// The given requests followed by the program's recorded ones, without repeats. Reading never
+/// creates the coordinator store; without one there are no recorded requests.
 #[implements("FR-054-AC-11")]
 fn request_ids(
     state_path: &Path,
@@ -166,7 +167,11 @@ fn request_ids(
     program: &str,
     given: &[relay_core::StatusRequestId],
 ) -> Result<Vec<relay_core::StatusRequestId>, GuardError> {
-    let recorded = super::store::Store::open(state_path)?.status_requests(coordinator, program)?;
+    let recorded = if state_path.exists() {
+        super::store::Store::open(state_path)?.status_requests(coordinator, program)?
+    } else {
+        Vec::new()
+    };
     let mut ids = Vec::new();
     for id in given.iter().chain(&recorded) {
         if !ids.contains(id) {
@@ -176,22 +181,30 @@ fn request_ids(
     Ok(ids)
 }
 
-/// Current verified status agent of each scoped lane; lanes without one are returned apart.
-#[implements("FR-054-AC-11")]
+/// Lowercased scoped lane addresses.
+fn scope_lanes(scope: &crate::program_review::ProgramScope) -> Vec<String> {
+    scope
+        .lanes
+        .iter()
+        .map(|lane| lane.address.to_lowercase())
+        .collect()
+}
+
+/// Current verified status agent of each lane; lanes without one are returned apart.
+#[implements("FR-054-AC-11", "FR-054-AC-15")]
 fn scoped_agents(
-    scope: &crate::program_review::ProgramScope,
+    lanes: &[String],
     registrations: &[relay_core::Registration],
     now: i64,
 ) -> (BTreeMap<String, relay_core::AgentName>, Vec<String>) {
     let mut agents = BTreeMap::new();
     let mut unbound = Vec::new();
-    for lane in &scope.lanes {
-        let address = lane.address.to_lowercase();
-        match super::live::verified_registration(registrations, &address, now) {
+    for address in lanes {
+        match super::live::verified_registration(registrations, address, now) {
             Some(registration) => {
-                agents.insert(address, registration.name.clone());
+                agents.insert(address.clone(), registration.name.clone());
             }
-            None => unbound.push(address),
+            None => unbound.push(address.clone()),
         }
     }
     (agents, unbound)
@@ -223,7 +236,7 @@ pub(super) fn draft(
         historical_order_gaps: Vec::new(),
         missing: Vec::new(),
     };
-    let (lane_agents, _) = scoped_agents(&scope, &agents.registrations, now);
+    let (lane_agents, _) = scoped_agents(&scope_lanes(&scope), &agents.registrations, now);
     let coordinator =
         super::live::verified_registration(&agents.registrations, &entry.coordinator, now);
     let mut status_request_ids = Vec::new();
@@ -353,9 +366,159 @@ pub(super) struct StatusRequestReport {
     pub unbound: Vec<String>,
 }
 
+/// The relay and store effects of `--request-status`.
+pub(super) trait StatusRequestSink {
+    /// Creates a status request on the relay.
+    fn create(
+        &mut self,
+        requester: &relay_core::AgentName,
+        expected: Vec<relay_core::AgentName>,
+    ) -> Result<relay_core::StatusRequest, GuardError>;
+    /// Records the request for the program.
+    fn record(
+        &mut self,
+        request: &relay_core::StatusRequestId,
+        created_at_ms: i64,
+    ) -> Result<(), GuardError>;
+    /// Queues one reply notice; the error is a reason for the report.
+    fn notify(
+        &mut self,
+        from: &relay_core::AgentName,
+        to: &relay_core::AgentName,
+        request: &relay_core::StatusRequestId,
+    ) -> Result<(), String>;
+}
+
+/// What `--request-status` decides from: the configured coordinator, the caller's native
+/// identity and pane, current registrations, scoped lanes and recorded request snapshots.
+pub(super) struct StatusRequestCall<'a> {
+    pub program: &'a str,
+    pub coordinator: &'a str,
+    pub native: &'a NativeIdentity,
+    pub pane: Option<&'a str>,
+    pub registrations: &'a [relay_core::Registration],
+    pub lanes: &'a [String],
+    pub snapshots: &'a [RequestSnapshot],
+    pub missing_only: bool,
+    pub now: i64,
+}
+
+/// Refuses any caller but the configured coordinator's genuine session, picks the lanes to ask,
+/// and when any remain creates, records and announces one request.
+#[implements("FR-054-AC-15")]
+pub(super) fn send_status_request(
+    call: &StatusRequestCall<'_>,
+    sink: &mut impl StatusRequestSink,
+) -> Result<StatusRequestReport, GuardError> {
+    let coordinator =
+        super::live::verified_registration(call.registrations, call.coordinator, call.now)
+            .ok_or_else(|| source("configured coordinator has no unique genuine native binding"))?;
+    require_native_caller(coordinator, call.coordinator, call.native, call.pane)?;
+    let sender: relay_core::AgentName = coordinator
+        .full_address()
+        .ok_or_else(|| source("coordinator has no verified tab address"))?
+        .to_string()
+        .parse()
+        .map_err(|error: relay_core::Error| source(&error.to_string()))?;
+    let (lane_agents, unbound) = scoped_agents(call.lanes, call.registrations, call.now);
+    let answered = if call.missing_only {
+        lane_replies(&coordinator.name, &lane_agents, call.snapshots, call.now)
+    } else {
+        BTreeMap::new()
+    };
+    let asked = status_targets(&lane_agents, &answered, call.missing_only);
+    let mut report = StatusRequestReport {
+        schema_version: 1,
+        program: call.program.to_lowercase(),
+        request_id: None,
+        asked: Vec::new(),
+        undelivered: Vec::new(),
+        unbound,
+    };
+    if asked.is_empty() {
+        return Ok(report);
+    }
+    let expected = asked
+        .iter()
+        .filter_map(|lane| lane_agents.get(lane).cloned())
+        .collect::<Vec<_>>();
+    let request = sink.create(&coordinator.name, expected)?;
+    let created_at_ms = i64::try_from(request.created_at_ms)
+        .map_err(|_| source("status request time out of range"))?;
+    sink.record(&request.id, created_at_ms)?;
+    for lane in &asked {
+        let Some(agent) = lane_agents.get(lane) else {
+            continue;
+        };
+        if let Err(reason) = sink.notify(&sender, agent, &request.id) {
+            report.undelivered.push(format!("{lane}: {reason}"));
+        }
+    }
+    report.request_id = Some(request.id);
+    report.asked = asked;
+    Ok(report)
+}
+
+struct RelayStatusSink<'a> {
+    relay: &'a mut relay_core::Relay,
+    deadline: &'a Deadline,
+    state_path: &'a Path,
+    coordinator: &'a str,
+    program: &'a str,
+}
+
+impl StatusRequestSink for RelayStatusSink<'_> {
+    fn create(
+        &mut self,
+        requester: &relay_core::AgentName,
+        expected: Vec<relay_core::AgentName>,
+    ) -> Result<relay_core::StatusRequest, GuardError> {
+        self.deadline.step(self.relay)?;
+        self.relay
+            .create_status_request(requester.clone(), expected)
+            .map_err(|error| source(&error.to_string()))
+    }
+
+    fn record(
+        &mut self,
+        request: &relay_core::StatusRequestId,
+        created_at_ms: i64,
+    ) -> Result<(), GuardError> {
+        super::store::Store::open(self.state_path)?.record_status_requests(
+            self.coordinator,
+            self.program,
+            &[(request.clone(), created_at_ms)],
+        )
+    }
+
+    fn notify(
+        &mut self,
+        from: &relay_core::AgentName,
+        to: &relay_core::AgentName,
+        request: &relay_core::StatusRequestId,
+    ) -> Result<(), String> {
+        self.deadline
+            .step(self.relay)
+            .map_err(|error| error.to_string())?;
+        let message = relay_core::Message {
+            from: from.clone(),
+            to: relay_core::Target::Agent(to.clone()),
+            text: format!(
+                "Program review status request {request}. Reply with `agent-msg status-reply {request}` and the fixed form: tickets, pull requests, blocker ticket IDs, lane state, spare coder slots, and owner decisions."
+            ),
+            sent_at_ms: super::now_ms(),
+            forwarded: false,
+        };
+        self.relay
+            .send(&message)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
 /// Sends a status request from the genuine coordinator session to the scoped lanes, or with
 /// `missing_only` to the lanes without a usable reply among recorded requests, and records it.
-#[implements("FR-054-AC-11", "FR-054-AC-15")]
+#[implements("FR-054-AC-15")]
 pub(super) fn request_status(
     program: &str,
     missing_only: bool,
@@ -378,72 +541,35 @@ pub(super) fn request_status(
         .lane_lists()
         .map_err(|error| source(&error.to_string()))?
         .now_ms;
-    let coordinator =
-        super::live::verified_registration(&agents.registrations, &entry.coordinator, now)
-            .ok_or_else(|| source("configured coordinator has no unique genuine native binding"))?;
-    require_native_caller(coordinator, &entry.coordinator, &native)?;
-    let sender: relay_core::AgentName = coordinator
-        .full_address()
-        .ok_or_else(|| source("coordinator has no verified tab address"))?
-        .to_string()
-        .parse()
-        .map_err(|error: relay_core::Error| source(&error.to_string()))?;
-    let (lane_agents, unbound) = scoped_agents(&scope, &agents.registrations, now);
-    let ids = request_ids(&config.state_path, &entry.coordinator, &name, &[])?;
     let snapshots = if missing_only {
+        let ids = request_ids(&config.state_path, &entry.coordinator, &name, &[])?;
         read_snapshots(&mut relay, &deadline, &ids)?
     } else {
         Vec::new()
     };
-    let answered = lane_replies(&coordinator.name, &lane_agents, &snapshots, now);
-    let asked = status_targets(&lane_agents, &answered, missing_only);
-    let mut report = StatusRequestReport {
-        schema_version: 1,
-        program: program.to_lowercase(),
-        request_id: None,
-        asked: Vec::new(),
-        undelivered: Vec::new(),
-        unbound,
-    };
-    if asked.is_empty() {
-        return Ok(report);
-    }
-    let expected = asked
-        .iter()
-        .filter_map(|lane| lane_agents.get(lane).cloned())
-        .collect::<Vec<_>>();
-    deadline.step(&mut relay)?;
-    let request = relay
-        .create_status_request(coordinator.name.clone(), expected)
-        .map_err(|error| source(&error.to_string()))?;
-    super::store::Store::open(&config.state_path)?.record_status_requests(
-        &entry.coordinator,
-        &name,
-        std::slice::from_ref(&request.id),
+    let lanes = scope_lanes(&scope);
+    let pane = current_pane();
+    let call = StatusRequestCall {
+        program,
+        coordinator: &entry.coordinator,
+        native: &native,
+        pane: pane.as_deref(),
+        registrations: &agents.registrations,
+        lanes: &lanes,
+        snapshots: &snapshots,
+        missing_only,
         now,
-    )?;
-    for lane in &asked {
-        let Some(agent) = lane_agents.get(lane) else {
-            continue;
-        };
-        deadline.step(&mut relay)?;
-        let message = relay_core::Message {
-            from: sender.clone(),
-            to: relay_core::Target::Agent(agent.clone()),
-            text: format!(
-                "Program review status request {}. Reply with `agent-msg status-reply {}` and the fixed form: tickets, pull requests, blocker ticket IDs, lane state, spare coder slots, and owner decisions.",
-                request.id, request.id
-            ),
-            sent_at_ms: super::now_ms(),
-            forwarded: false,
-        };
-        if let Err(error) = relay.send(&message) {
-            report.undelivered.push(format!("{lane}: {error}"));
-        }
-    }
-    report.request_id = Some(request.id);
-    report.asked = asked;
-    Ok(report)
+    };
+    send_status_request(
+        &call,
+        &mut RelayStatusSink {
+            relay: &mut relay,
+            deadline: &deadline,
+            state_path: &config.state_path,
+            coordinator: &entry.coordinator,
+            program: &name,
+        },
+    )
 }
 
 #[implements("FR-054-AC-11")]
@@ -471,7 +597,12 @@ fn execute(
     let coordinator =
         super::live::verified_registration(&agents.registrations, &entry.coordinator, now)
             .ok_or_else(|| source("configured coordinator has no unique genuine native binding"))?;
-    require_native_caller(coordinator, &entry.coordinator, &native)?;
+    require_native_caller(
+        coordinator,
+        &entry.coordinator,
+        &native,
+        current_pane().as_deref(),
+    )?;
     let coordinator_sid = coordinator
         .session_id
         .as_ref()
@@ -680,7 +811,12 @@ fn execute(
     {
         return Err(source("coordinator SID changed during adoption"));
     }
-    require_native_caller(final_coordinator, &entry.coordinator, &final_native)?;
+    require_native_caller(
+        final_coordinator,
+        &entry.coordinator,
+        &final_native,
+        current_pane().as_deref(),
+    )?;
     for lane in &roster.lanes {
         let worker =
             super::live::verified_registration(&final_agents.registrations, &lane.lane, final_now)
@@ -779,19 +915,23 @@ pub(super) fn saved(plan: &AssignmentList) -> VerifiedPlan {
     }
 }
 
-#[implements("FR-054-AC-11")]
+#[implements("FR-054-AC-11", "FR-054-AC-15")]
 fn require_native_caller(
     registration: &relay_core::Registration,
     coordinator: &str,
     native: &NativeIdentity,
+    pane: Option<&str>,
 ) -> Result<(), GuardError> {
-    let pane = std::env::var("HERDR_PANE_ID").ok();
-    if !native.matches(registration, coordinator, pane.as_deref()) {
+    if !native.matches(registration, coordinator, pane) {
         return Err(source(
             "adoption requires the configured coordinator's genuine current native session and pane",
         ));
     }
     Ok(())
+}
+
+fn current_pane() -> Option<String> {
+    std::env::var("HERDR_PANE_ID").ok()
 }
 
 #[implements("FR-054-AC-11")]
@@ -1255,5 +1395,193 @@ mod tests {
             status_targets(&lanes, &answered, false),
             ["draco:qsl:a", "draco:qsl:b", "draco:qsl:c"]
         );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11")]
+    fn a_reply_from_an_agent_the_request_did_not_ask_is_ignored() {
+        let coordinator = agent("coordinator");
+        let (a, b) = (agent("lane-a"), agent("lane-b"));
+        let mut asked_a = snapshot("request-a", &coordinator, at(10), &[(&a, at(5))]);
+        asked_a.1.push(reply("request-a", &b, at(5)));
+        let lanes = BTreeMap::from([("draco:qsl:a".to_owned(), a), ("draco:qsl:b".to_owned(), b)]);
+        let snapshots = [asked_a];
+        let replies = lane_replies(&coordinator, &lanes, &snapshots, NOW);
+        assert_eq!(replies.keys().collect::<Vec<_>>(), ["draco:qsl:a"]);
+    }
+
+    fn registered(tab: &str, name: &str, sid: &str) -> relay_core::Registration {
+        serde_json::from_value(serde_json::json!({"name":name,"machine":"draco","kind":"claude",
+            "session_id":sid,"herdr_pane":"w1:p1","last_seen_ms":NOW,
+            "place":{"workspace":"qsl","tab":tab,"herdr_ids":{
+                "workspace":"w1","tab":"t1","pane":"w1:p1","session_id":sid,"verified_at_ms":NOW}}}))
+        .expect("genuine session registration")
+    }
+
+    fn native(name: &str, address: &str) -> NativeIdentity {
+        serde_json::from_value(
+            serde_json::json!({"name":name,"address":address,"source":"location"}),
+        )
+        .expect("native identity")
+    }
+
+    fn named(name: &str) -> relay_core::AgentName {
+        serde_json::from_value(serde_json::json!(name)).expect("agent name")
+    }
+
+    #[derive(Default)]
+    struct FakeSink {
+        created: Vec<Vec<relay_core::AgentName>>,
+        recorded: Vec<(String, i64)>,
+        notified: Vec<relay_core::AgentName>,
+    }
+
+    impl StatusRequestSink for FakeSink {
+        fn create(
+            &mut self,
+            requester: &relay_core::AgentName,
+            expected: Vec<relay_core::AgentName>,
+        ) -> Result<relay_core::StatusRequest, GuardError> {
+            self.created.push(expected.clone());
+            Ok(relay_core::StatusRequest {
+                id: "request-new".parse().expect("request id"),
+                requester: requester.clone(),
+                expected_agents: expected,
+                created_at_ms: at(0),
+            })
+        }
+        fn record(
+            &mut self,
+            request: &relay_core::StatusRequestId,
+            created_at_ms: i64,
+        ) -> Result<(), GuardError> {
+            self.recorded
+                .push((request.as_str().to_owned(), created_at_ms));
+            Ok(())
+        }
+        fn notify(
+            &mut self,
+            _from: &relay_core::AgentName,
+            to: &relay_core::AgentName,
+            _request: &relay_core::StatusRequestId,
+        ) -> Result<(), String> {
+            self.notified.push(to.clone());
+            Ok(())
+        }
+    }
+
+    struct Fixture {
+        registrations: Vec<relay_core::Registration>,
+        lanes: Vec<String>,
+        caller: NativeIdentity,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            Self {
+                registrations: vec![
+                    registered("arch", "coordinator", "coordinator-sid"),
+                    registered("a", "worker-a", "sid-a"),
+                    registered("b", "worker-b", "sid-b"),
+                ],
+                lanes: vec!["draco:qsl:a".into(), "draco:qsl:b".into()],
+                caller: native("coordinator", "draco:qsl:arch"),
+            }
+        }
+
+        fn call<'a>(
+            &'a self,
+            snapshots: &'a [RequestSnapshot],
+            missing_only: bool,
+        ) -> StatusRequestCall<'a> {
+            StatusRequestCall {
+                program: "QSL",
+                coordinator: "draco:qsl:arch",
+                native: &self.caller,
+                pane: Some("w1:p1"),
+                registrations: &self.registrations,
+                lanes: &self.lanes,
+                snapshots,
+                missing_only,
+                now: NOW,
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-054-AC-15")]
+    fn request_status_refuses_a_caller_other_than_the_coordinator() {
+        let mut fixture = Fixture::new();
+        fixture.caller = native("worker-a", "draco:qsl:a");
+        let mut sink = FakeSink::default();
+        assert!(send_status_request(&fixture.call(&[], false), &mut sink).is_err());
+        let fixture = Fixture::new();
+        let mut call = fixture.call(&[], false);
+        call.pane = Some("w9:p9");
+        assert!(send_status_request(&call, &mut sink).is_err());
+        assert!(sink.created.is_empty() && sink.recorded.is_empty() && sink.notified.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-054-AC-15")]
+    fn request_status_creates_records_and_announces_one_request() {
+        let fixture = Fixture::new();
+        let mut sink = FakeSink::default();
+        let report = send_status_request(&fixture.call(&[], false), &mut sink).expect("sent");
+        assert_eq!(report.request_id.expect("request").as_str(), "request-new");
+        assert_eq!(report.asked, ["draco:qsl:a", "draco:qsl:b"]);
+        assert_eq!(sink.created, [vec![named("worker-a"), named("worker-b")]]);
+        assert_eq!(
+            sink.recorded,
+            [("request-new".to_owned(), i64::try_from(at(0)).expect("ms"))]
+        );
+        assert_eq!(sink.notified, [named("worker-a"), named("worker-b")]);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-15")]
+    fn request_status_missing_only_creates_nothing_when_no_lane_is_missing() {
+        let fixture = Fixture::new();
+        let (a, b) = (named("worker-a"), named("worker-b"));
+        let snapshots = [snapshot(
+            "request-a",
+            &named("coordinator"),
+            at(10),
+            &[(&a, at(5)), (&b, at(5))],
+        )];
+        let mut sink = FakeSink::default();
+        let report =
+            send_status_request(&fixture.call(&snapshots, true), &mut sink).expect("decided");
+        assert!(report.request_id.is_none() && report.asked.is_empty());
+        assert!(sink.created.is_empty() && sink.recorded.is_empty() && sink.notified.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-054-AC-15")]
+    fn request_status_missing_only_asks_only_missing_lanes() {
+        let fixture = Fixture::new();
+        let a = named("worker-a");
+        let snapshots = [snapshot(
+            "request-a",
+            &named("coordinator"),
+            at(10),
+            &[(&a, at(5))],
+        )];
+        let mut sink = FakeSink::default();
+        let report = send_status_request(&fixture.call(&snapshots, true), &mut sink).expect("sent");
+        assert_eq!(report.asked, ["draco:qsl:b"]);
+        assert_eq!(sink.created, [vec![named("worker-b")]]);
+    }
+
+    #[test]
+    #[trace("FR-054-AC-15")]
+    fn request_status_lists_unbound_lanes_and_does_not_ask_them() {
+        let mut fixture = Fixture::new();
+        fixture.lanes.push("draco:qsl:gone".into());
+        let mut sink = FakeSink::default();
+        let report = send_status_request(&fixture.call(&[], false), &mut sink).expect("sent");
+        assert_eq!(report.unbound, ["draco:qsl:gone"]);
+        assert_eq!(report.asked, ["draco:qsl:a", "draco:qsl:b"]);
+        assert_eq!(sink.created, [vec![named("worker-a"), named("worker-b")]]);
     }
 }

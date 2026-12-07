@@ -36,7 +36,7 @@ pub enum Command {
         /// Read-only directly editable template; assertions remain false.
         #[arg(long, conflicts_with = "request_status")]
         draft: bool,
-        /// Status request to read besides the recorded ones (repeatable); it is recorded.
+        /// Status request to read for this draft besides the recorded ones (repeatable).
         #[arg(long = "status-request", value_name = "ID", requires = "draft")]
         status_requests: Vec<relay_core::StatusRequestId>,
         /// Send a status request from the coordinator to the scoped lanes and record it.
@@ -146,8 +146,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 let outcome = if deadline_worker {
                     super::adoption::draft(&program, &status_requests, timeout)
                 } else {
-                    record_status_requests(&program, &status_requests)
-                        .and_then(|()| supervise_draft(&program, &status_requests, timeout))
+                    supervise_draft(&program, &status_requests, timeout)
                 };
                 match outcome {
                     Ok(roster) => {
@@ -222,8 +221,9 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 refresh(&program, timeout)
                     .unwrap_or_else(|error| failure_report(&program, &error.to_string()))
             } else {
-                record_status_requests(&program, &status_requests)
-                    .and_then(|()| supervise(&program, timeout))
+                let started = Instant::now();
+                record_status_requests(&program, &status_requests, timeout)
+                    .and_then(|()| supervise(&program, timeout.saturating_sub(started.elapsed())))
                     .unwrap_or_else(|error| failure_report(&program, &error.to_string()))
             };
             emit_report(&report, json);
@@ -255,21 +255,36 @@ fn refresh(program: &str, timeout: Duration) -> Result<Report, GuardError> {
     Store::open(&config.state_path)?.observe_attempt(&name, &entry, observation, &attempt)
 }
 
-#[implements("FR-054-AC-11", "FR-054-AC-14")]
+/// Records each given request with its relay creation time. An unknown or expired request is
+/// refused and nothing is recorded.
+#[implements("FR-054-AC-14")]
 fn record_status_requests(
     program: &str,
     requests: &[relay_core::StatusRequestId],
+    timeout: Duration,
 ) -> Result<(), GuardError> {
     if requests.is_empty() {
         return Ok(());
     }
     let (config, name, entry) = super::load(program)?;
-    Store::open(&config.state_path)?.record_status_requests(
-        &entry.coordinator,
-        &name,
-        requests,
-        super::now_ms(),
-    )
+    let deadline = super::adoption::Deadline::new(timeout);
+    let mut relay = super::live::connect(timeout)?;
+    let mut known = Vec::with_capacity(requests.len());
+    for id in requests {
+        deadline.step(&mut relay)?;
+        let (request, _) = relay
+            .status_snapshot(id)
+            .map_err(|error| GuardError::Source(error.to_string()))?
+            .ok_or_else(|| {
+                GuardError::Configuration(format!(
+                    "status request {id} is unknown or expired; nothing recorded"
+                ))
+            })?;
+        let created_at_ms = i64::try_from(request.created_at_ms)
+            .map_err(|_| GuardError::Source("status request time out of range".into()))?;
+        known.push((request.id, created_at_ms));
+    }
+    Store::open(&config.state_path)?.record_status_requests(&entry.coordinator, &name, &known)
 }
 
 #[implements("FR-054-AC-6")]

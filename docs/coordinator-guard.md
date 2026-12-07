@@ -73,7 +73,7 @@ ix-board coordinator check --program QSL --json
 5. Run the check.
 
 Each lane needs its own fresh reply. Adoption uses the freshest reply from the lane's current session to any recorded request the coordinator created. Replies may come from different requests. A request and its reply each stay usable for 45 minutes. A reply from an earlier session of the lane does not count. Requests by anyone else are ignored.
-`--draft --status-request ID` adds and records a request made another way, such as `agent-msg status-request`.
+`--draft --status-request ID` also reads a request made another way, such as `agent-msg status-request`, for that run only. The draft records nothing. To keep such a request, record it with `coordinator check --status-request ID`.
 The read-only draft gathers worker replies, current directory identities, per-lane assignment metadata, retained orders and named missing evidence in optional `draft_evidence`.
 It leaves both completeness and paused-staffing attestations false and never infers held work or free tickets.
 Before the explicit adoption command, the coordinator reviews that evidence and current artifacts, authors every held/queued ticket, evidence reference and exact release, and sets the attestations true only when verified.
