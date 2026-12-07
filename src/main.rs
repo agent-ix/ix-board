@@ -278,10 +278,10 @@ struct HygieneArgs {
 enum BuildCommand {
     /// Render host load, memory, swap, queue and lease metrics.
     Status {
-        /// URL returning Prometheus text exposition for configured hosts.
+        /// URL returning Prometheus text exposition (for example a federate URL).
         #[arg(long)]
         metrics_url: String,
-        /// Host policy in `host:max_load1:max_running_leases` form (repeatable).
+        /// Override ix-build's published policy for a host, as `host:max_load1:max_running_leases` (repeatable).
         #[arg(long = "policy")]
         policies: Vec<String>,
     },
@@ -2066,7 +2066,11 @@ fn run_agents(
     let hosts = ix_board::agents::system_hosts()?;
     let metrics_url = lease_metrics_url
         .map(str::to_owned)
-        .or_else(|| std::env::var("IX_BUILD_METRICS_URL").ok());
+        .or_else(|| std::env::var("IX_BUILD_METRICS_URL").ok())
+        .or_else(|| {
+            let settings = ix_board::settings_value().ok().flatten();
+            prometheus_federate_url(settings.as_ref(), None)
+        });
     let (leases, lease_error) = match metrics_url.as_deref() {
         Some(url) => match fetch_metrics_text(url) {
             Ok(text) => (
@@ -2081,7 +2085,10 @@ fn run_agents(
         },
         None => (
             std::collections::BTreeSet::new(),
-            Some("ix-build metrics are unavailable; configure IX_BUILD_METRICS_URL".into()),
+            Some(
+                "ix-build metrics are unavailable; configure IX_BUILD_METRICS_URL or the Prometheus URL"
+                    .into(),
+            ),
         ),
     };
     let mut service = None;
@@ -2109,6 +2116,15 @@ fn run_agents(
     report.errors.extend(lease_error);
     report.ready_queue_warnings = warnings.into_iter().collect();
     Ok(report)
+}
+
+/// Federate URL for the configured Prometheus base (`IX_PROMETHEUS_URL` or `[fleet].prometheus_url`).
+#[implements("FR-048-AC-14")]
+fn prometheus_federate_url(settings: Option<&toml::Value>, host: Option<&str>) -> Option<String> {
+    let fleet_config =
+        ix_board::fleet::FleetConfig::from_toml(settings, std::env::var("IX_PROMETHEUS_URL").ok())
+            .ok()?;
+    ix_board::host_hygiene::federate_metrics_url(fleet_config.prometheus_url.as_deref()?, host).ok()
 }
 
 #[implements("FR-048-AC-7", "FR-048-AC-9")]
@@ -4131,13 +4147,11 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         AuthCheck, AuthState, auth_state, dev_process_findings, find_executable, host_exit_code,
     };
     use ix_board::host_hygiene::{
-        Eligibility, HygieneConfig, eligibility, normalize_host_label, parse_build_metrics,
-        system_process_table,
+        Eligibility, eligibility, normalize_host_label, parse_build_metrics, system_process_table,
     };
     use std::process::Command;
 
     let settings = ix_board::settings_value().ok().flatten();
-    let hygiene = HygieneConfig::from_settings(settings.as_ref()).ok();
     let host = resolve_host_label();
     let host_name = host.clone().unwrap_or_else(|| "unknown".to_owned());
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -4224,18 +4238,13 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
 
     let mut metrics = None;
     let mut admission = Eligibility::Unknown;
-    if let (Some(host), Some(config)) = (host.as_deref(), hygiene.as_ref())
-        && let Some(policy) = config.build_policy(host)
-        && let Ok(fleet_config) = ix_board::fleet::FleetConfig::from_toml(
-            settings.as_ref(),
-            std::env::var("IX_PROMETHEUS_URL").ok(),
-        )
-        && let Some(url) = fleet_config.prometheus_url.as_deref()
-        && let Ok(text) = fetch_metrics_text(url)
+    if let Some(host) = host.as_deref()
+        && let Some(url) = prometheus_federate_url(settings.as_ref(), Some(host))
+        && let Ok(text) = fetch_metrics_text(&url)
     {
         let rows = parse_build_metrics(&text);
         if let Some(row) = rows.get(&normalize_host_label(host)) {
-            admission = eligibility(row, policy);
+            admission = eligibility(row, None);
             metrics = Some(row.clone());
         }
     }
@@ -4377,43 +4386,29 @@ fn run_build_status(
     )>,
     Error,
 > {
-    use ix_board::host_hygiene::{
-        Eligibility, HygieneConfig, parse_build_metrics, parse_build_policy,
-    };
+    use ix_board::host_hygiene::{Eligibility, parse_build_metrics, parse_build_policy};
     let response = fetch_metrics_text(metrics_url)?;
+    let metrics = parse_build_metrics(&response);
     let configured = if policies.is_empty() {
-        let settings = ix_board::settings_value()?;
-        let config = HygieneConfig::from_settings(settings.as_ref())
-            .map_err(|message| Error::ProgramReview { message })?;
-        if config.hosts.is_empty() {
-            return Err(Error::ProgramReview {
-                message: "no hosts configured in [hygiene.hosts] and no --policy supplied"
-                    .to_owned(),
-            });
-        }
-        config
-            .hosts
+        metrics
             .keys()
-            .filter_map(|host| {
-                config
-                    .build_policy(host)
-                    .map(|policy| (host.clone(), policy))
-            })
+            .map(|host| (host.clone(), None))
             .collect::<std::collections::BTreeMap<_, _>>()
     } else {
         policies
             .iter()
             .map(|policy| {
-                parse_build_policy(policy).map_err(|message| Error::ProgramReview { message })
+                parse_build_policy(policy)
+                    .map(|(host, policy)| (host, Some(policy)))
+                    .map_err(|message| Error::ProgramReview { message })
             })
             .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?
     };
     if configured.is_empty() {
         return Err(Error::ProgramReview {
-            message: "no complete build policy configured; set max_load1 and heavy_gate_slots for each host".to_owned(),
+            message: "no hosts found in the metrics and no --policy supplied".to_owned(),
         });
     }
-    let metrics = parse_build_metrics(&response);
     Ok(configured
         .into_iter()
         .map(|(host, policy)| {

@@ -67,8 +67,8 @@ fn manifest(path: &Path, interval_secs: u64) {
 }
 
 #[test]
-#[trace("FR-049-AC-10")]
-fn cadence_accepts_check_jobs_and_rejects_cleanup() {
+#[trace("FR-049-AC-10", "FR-049-AC-14")]
+fn cadence_accepts_check_and_applied_clean_jobs_and_rejects_check_apply() {
     use ix_board::cadence::{Job, JobKind, Manifest, validate_manifest};
     let mut manifest = Manifest {
         alert_recipient: None,
@@ -87,11 +87,12 @@ fn cadence_accepts_check_jobs_and_rejects_cleanup() {
     for command in [
         vec!["hygiene", "clean"],
         vec!["hygiene", "clean", "--apply"],
-        vec!["hygiene", "check", "--apply"],
     ] {
         manifest.jobs[0].command = command.into_iter().map(str::to_owned).collect();
-        assert!(validate_manifest(&manifest).is_err());
+        validate_manifest(&manifest).unwrap();
     }
+    manifest.jobs[0].command = vec!["hygiene".into(), "check".into(), "--apply".into()];
+    assert!(validate_manifest(&manifest).is_err());
     manifest.jobs[0].kind = JobKind::HostCheck;
     manifest.jobs[0].command = vec!["host".into(), "check".into()];
     validate_manifest(&manifest).unwrap();
@@ -217,7 +218,7 @@ fn default_retro_manifest_generation_is_idempotent_and_never_clobbers() {
     assert_eq!(generated.jobs[1].command, ["host", "check"]);
     assert_eq!(generated.jobs[2].id, "hygiene-check");
     assert_eq!(generated.jobs[2].interval_secs, 300);
-    assert_eq!(generated.jobs[2].command, ["hygiene", "check"]);
+    assert_eq!(generated.jobs[2].command, ["hygiene", "clean", "--apply"]);
     assert!(generated.jobs[1].after_success.is_none());
     assert!(generated.jobs[2].after_success.is_none());
     let bytes = std::fs::read(&path).unwrap();

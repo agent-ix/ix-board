@@ -1,8 +1,10 @@
 # Host check and monitoring command map
 
 Run `ix-board host check` on each host. It takes no flags, uses that host's
-non-login process environment, and returns 0 only when authentication, ix-build
-telemetry, admission policy, and process inspection all pass. It emits
+non-login process environment, and returns 0 when authentication is ready,
+ix-build telemetry is complete and admission is Eligible or Ineligible, process inspection is
+complete, and no dev-directory process is found. Unknown admission, missing telemetry, failed
+authentication and findings return 1. It emits
 safe status labels and metrics only.
 
 The stability section shows 1h/24h build outcomes and queue pressure.
@@ -22,15 +24,27 @@ A cadence manifest can run it locally:
     "kind": "host_check",
     "command": ["host", "check"],
     "owner_role": "minder"
+  }, {
+    "program": "QSL",
+    "id": "hygiene-clean",
+    "interval_secs": 3600,
+    "kind": "hygiene",
+    "command": ["hygiene", "clean", "--apply"],
+    "owner_role": "minder"
   }]
 }
 ```
 
+`hygiene clean --apply` removes only `target/` directories proven idle by complete process
+evidence. Use `hygiene check` instead for a report-only job.
+
 The job runs wherever `ix-board cadence run host-check` runs. Install the same
 cadence manifest and scheduler on each machine. Configure `IX_BOARD_HOST` when
 the local Herdr server identity is not discoverable, and configure
-`IX_PROMETHEUS_URL` (or `[fleet].prometheus_url`) plus
-`[hygiene.hosts.<host>]` policy for ix-build capacity.
+`IX_PROMETHEUS_URL` (or `[fleet].prometheus_url`, the Prometheus API base) for ix-build capacity.
+The command reads that Prometheus's `/federate` endpoint for this host and takes the admission
+policy from ix-build's own series (`ix_build_policy_maximum_load`, `ix_build_units_used`,
+`ix_build_units_capacity`); no per-host policy is configured.
 
 ## `_lead-bin` script disposition
 

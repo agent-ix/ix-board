@@ -893,13 +893,13 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
             );
             (expression, coverage)
         };
-        let (busy_query, busy_coverage) = source("ix_build_slots_busy", "min_over_time");
+        let (busy_query, busy_coverage) = source("ix_build_running", "min_over_time");
         let busy = source_observation(
             self.prometheus,
             &host,
             busy_query,
             busy_coverage,
-            "prometheus.ix_build_slots_busy",
+            "prometheus.ix_build_running",
             at,
         );
         let queue_selector = format!("ix_build_queue_wait_seconds_bucket{{host=\"{label}\"}}");
@@ -1017,11 +1017,11 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
         let slot_equal = match (busy.value, sustainable.value) {
             (Some(busy), Some(sustainable)) => Observation::available(
                 busy == f64::from(sustainable),
-                "prometheus.ix_build_slots_busy/config:fleet.capacity_limits.build_slots",
+                "prometheus.ix_build_running/config:fleet.capacity_limits.build_slots",
                 at,
             ),
             _ => unavailable(
-                "prometheus.ix_build_slots_busy/config:fleet.capacity_limits.build_slots",
+                "prometheus.ix_build_running/config:fleet.capacity_limits.build_slots",
                 "slot_values_unavailable",
             ),
         };
@@ -1056,7 +1056,7 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
                     observed_at_ms: busy.observed_at_ms,
                 }
             }
-            _ => unavailable("prometheus.ix_build_slots_busy", "slot_count_unavailable"),
+            _ => unavailable("prometheus.ix_build_running", "slot_count_unavailable"),
         };
         let lane_selector =
             format!("ix_fleet_lane_state_ratio{{host=\"{label}\",job=\"ix-relay-watcher\"}}");
@@ -1172,8 +1172,8 @@ mod tests {
     #[trace("FR-041-AC-10")]
     fn coverage_query_uses_valid_subqueries_for_series_and_fallback_selectors() {
         assert_eq!(
-            coverage_query(&["ix_build_slots_busy{host=\"host-a\"}"], 3600, 30),
-            "count_over_time((max(present_over_time(ix_build_slots_busy{host=\"host-a\"}[30s])))[3600s:30s]) / 120"
+            coverage_query(&["ix_build_running{host=\"host-a\"}"], 3600, 30),
+            "count_over_time((max(present_over_time(ix_build_running{host=\"host-a\"}[30s])))[3600s:30s]) / 120"
         );
         assert_eq!(
             coverage_query(
@@ -1238,7 +1238,7 @@ mod tests {
                 ),
             },
         );
-        let busy_selector = "ix_build_slots_busy{host=\"host-a\"}";
+        let busy_selector = "ix_build_running{host=\"host-a\"}";
         let queue_selector = "ix_build_queue_wait_seconds_bucket{host=\"host-a\"}";
         let admission_selector = "ix_build_admission_blocked_seconds_total{host=\"host-a\"}";
         let memory_selector = "node_memory_MemAvailable_bytes{instance=\"host-a\"}";
@@ -1246,7 +1246,7 @@ mod tests {
             "node_thermal_temperature_celsius{instance=\"host-a\",sensor=~\"PMU tdie.*\"}";
         let values = HashMap::from([
             (
-                "min_over_time(ix_build_slots_busy{host=\"host-a\"}[3600s])".to_owned(),
+                "min_over_time(ix_build_running{host=\"host-a\"}[3600s])".to_owned(),
                 2.0,
             ),
             (coverage_query(&[busy_selector], 3600, 30), 1.0),

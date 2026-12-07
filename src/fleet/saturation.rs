@@ -1380,7 +1380,7 @@ pub fn read_live(
                 query_sum(
                     query,
                     &format!(
-                        "sum(ix_build_slots_busy{{host=\"{}\"}})",
+                        "sum(ix_build_running{{host=\"{}\"}})",
                         escape_label(&host_key)
                     ),
                 )
@@ -1389,32 +1389,24 @@ pub fn read_live(
             })
             .and_then(slot_count)
             .map_or_else(
-                || Evidence::unavailable("prometheus.ix_build_slots_busy", "series_missing", None),
-                |value| Evidence::available(value, "prometheus.ix_build_slots_busy", 1.0),
+                || Evidence::unavailable("prometheus.ix_build_running", "series_missing", None),
+                |value| Evidence::available(value, "prometheus.ix_build_running", 1.0),
             );
-        let build_slots_configured = prometheus
-            .as_ref()
-            .and_then(|query| {
-                query_sum(
-                    query,
-                    &format!(
-                        "sum(ix_build_slots_configured{{host=\"{}\"}})",
-                        escape_label(&host_key)
-                    ),
-                )
-                .ok()
-                .flatten()
-            })
-            .and_then(slot_count)
+        let configured_source =
+            format!("ix_board_config:fleet.capacity_limits.{host_key}.build_slots");
+        let build_slots_configured = config
+            .capacity_limits
+            .get(&host_key)
+            .and_then(|limits| limits.build_slots)
             .map_or_else(
                 || {
                     Evidence::unavailable(
-                        "prometheus.ix_build_slots_configured",
-                        "series_missing",
+                        configured_source.clone(),
+                        "build_slots_not_configured",
                         None,
                     )
                 },
-                |value| Evidence::available(value, "prometheus.ix_build_slots_configured", 1.0),
+                |slots| Evidence::available(slots, configured_source.clone(), 1.0),
             );
         let active_lanes = u32::try_from(lanes.len()).unwrap_or(u32::MAX);
         let supplied_count = u32::try_from(
@@ -2352,13 +2344,9 @@ mod tests {
                     "lane_capacity_not_configured",
                     None,
                 ),
-                build_slots_busy: Evidence::unavailable(
-                    "ix_build_slots_busy",
-                    "series_missing",
-                    None,
-                ),
+                build_slots_busy: Evidence::unavailable("ix_build_running", "series_missing", None),
                 build_slots_configured: Evidence::unavailable(
-                    "ix_build_slots_configured",
+                    "ix_board_config:fleet.capacity_limits.host-a.build_slots",
                     "series_missing",
                     None,
                 ),
@@ -2400,9 +2388,9 @@ mod tests {
             host: name.to_owned(),
             sustainable_slots: Evidence::available(4, format!("config.{name}.build_slots"), 1.0),
             lane_capacity: Evidence::available(8, "ix_board_config.lane_capacity", 1.0),
-            build_slots_busy: Evidence::unavailable("ix_build_slots_busy", "series_missing", None),
+            build_slots_busy: Evidence::unavailable("ix_build_running", "series_missing", None),
             build_slots_configured: Evidence::unavailable(
-                "ix_build_slots_configured",
+                "ix_board_config:fleet.capacity_limits.host-a.build_slots",
                 "series_missing",
                 None,
             ),

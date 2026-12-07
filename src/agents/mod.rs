@@ -752,8 +752,12 @@ fn gather_host(
         let lease_active = workspace_labels
             .get(agent.workspace_id.as_str())
             .zip(tab_labels.get(&(agent.workspace_id.as_str(), agent.tab_id.as_str())))
-            .and_then(|(workspace, tab)| canonical_lane_address(host.label(), workspace, tab))
-            .is_some_and(|address| leases.contains(&address));
+            .is_some_and(|(workspace, tab)| {
+                canonical_lane_address(host.label(), None, tab)
+                    .is_some_and(|address| leases.contains(&address))
+                    || canonical_lane_address(host.label(), Some(workspace), tab)
+                        .is_some_and(|address| leases.contains(&address))
+            });
         let mut row = build_row(host, agent, &probe, idle_after, team, lease_active);
         row.notes.extend(probe_note.clone());
         row.notes.extend(tab_error.clone());
@@ -763,8 +767,11 @@ fn gather_host(
 }
 
 #[implements("FR-018-AC-30")]
-fn canonical_lane_address(server: &str, workspace: &str, tab: &str) -> Option<String> {
-    let labels = [server, workspace, tab];
+fn canonical_lane_address(server: &str, workspace: Option<&str>, tab: &str) -> Option<String> {
+    let labels = [Some(server), workspace, Some(tab)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
     if labels
         .iter()
         .any(|label| label.is_empty() || label.contains(':'))

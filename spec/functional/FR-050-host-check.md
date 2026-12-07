@@ -19,8 +19,9 @@ check suitable for a cadence job. It SHALL report the host identity, GitHub and
 Linear authentication health, the local build-host metrics available from
 ix-build, and suspicious quire, quoin or ripgrep processes whose current
 working directory is inside the user's `dev` directory. It SHALL never print
-credential values. Its process status SHALL be 0 when all required checks pass
-and 1 when any check fails or is unknown.
+credential values. Its process status SHALL be 0 when authentication is ready, the telemetry
+and process evidence are complete, no dev-directory process is found and
+admission is Eligible or Ineligible, and 1 otherwise.
 
 ## Behavior
 
@@ -33,8 +34,10 @@ and 1 when any check fails or is unknown.
 - Secret values and subprocess output that could contain secrets are discarded;
   only the stable status and safe source label are reported.
 - Local capacity includes load per core, memory, swap, ix-build queue depth,
-  running leases, and admission eligibility from ix-build metrics/status.
-  Missing telemetry is unknown and fails the command.
+  running leases, and admission eligibility. Metrics come from the Prometheus federate endpoint
+  derived from the configured Prometheus API base ([FR-048](./FR-048-build-host-hygiene-and-status.md)),
+  and the policy from ix-build's own series. A host at capacity is Ineligible, a valid observation
+  that does not fail the command. Missing telemetry is unknown and fails the command.
 - The command accepts injected process, command, credential, HTTP, and metric
   evidence in tests; tests do not inspect live host state, use real credentials,
   or send notifications.
@@ -48,6 +51,7 @@ and 1 when any check fails or is unknown.
 | FR-050-AC-3 | Local ix-build metrics report load per core, memory, swap, queue depth, running leases and admission eligibility; missing or stale required metrics fail the host check. | Test |
 | FR-050-AC-4 | An injected process table reports quire, quoin or rg with cwd under `~/dev` and does not flag other commands or directories. | Test |
 | FR-050-AC-5 | A cadence manifest accepts and runs the no-argument host-check job, recording its exit outcome. | Test |
+| FR-050-AC-6 | The exit code is 0 when both authentication checks are ready, metrics are present, process evidence is complete, no dev-directory process is found and admission is Eligible or Ineligible; it is 1 for Unknown admission, missing metrics, failed authentication, incomplete process evidence or a dev-directory process. | Test |
 
 ## Traceability
 

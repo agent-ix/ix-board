@@ -560,10 +560,12 @@ Options:
   -h, --help                         Print help
 ```
 
-Exit status: zero when every machine and configured lease source was read. Set
-`IX_BUILD_METRICS_URL` or pass `--lease-metrics-url` to map ix-build owner lanes onto current
-Herdr workspace and tab labels. Without readable metrics, agent rows are retained and the report
-exits partial with the lease source error. When some machines are missing (they time out after 45
+Exit status: zero when every machine and configured lease source was read. Owners in the
+`ix_build_owner_running{owner="user@host:lane"}` series map onto the current Herdr machine and tab
+labels (the lane is the tab label). By default the command reads the Prometheus federate endpoint
+derived from `IX_PROMETHEUS_URL` or `[fleet].prometheus_url`; set `IX_BUILD_METRICS_URL` or pass
+`--lease-metrics-url` to read a raw text exposition URL instead. Without readable metrics, agent
+rows are retained and the report exits partial with the lease source error. When some machines are missing (they time out after 45
 seconds or cannot be read) but other machines returned rows, the command prints those rows, lists
 the missing machines in `missing_hosts` with reason and elapsed time, and exits with the partial
 code. When no row could be read it exits with the internal-error code.
@@ -600,7 +602,9 @@ ix-board hygiene clean --host <HOST> [--free-floor-gb <GIB>] [--root <ROOT>] [--
 ```
 
 Dry-run by default. `--apply` removes only old `target/` directories under discovered Git
-clones or linked worktrees when complete process evidence proves they are unused.
+clones or linked worktrees when complete process evidence proves they are unused. A cadence
+`hygiene` job may run `hygiene clean --apply`, so idle targets are removed on every host
+without an operator.
 
 Cleanup checks targets and worktrees owned by the invoking user. Run it as the
 account that runs the builds, in a worktree root reserved for that account.
@@ -617,15 +621,14 @@ default_free_floor_gb = 100
 
 [hygiene.hosts.host-c]
 free_floor_gb = 150
-free_floor_gb = 150
-max_load1 = 32.0
-heavy_gate_slots = 2
 
 [hygiene.hosts.host-b]
 free_floor_gb = 100
-max_load1 = 8.0
-heavy_gate_slots = 1
 ```
+
+Admission policy is not configured here. `max_load1` and `heavy_gate_slots` were removed from
+`[hygiene.hosts.<host>]`; settings that still carry them are refused. ix-build publishes its own
+policy, which `host check` and `build status` read.
 
 ## ix-board build status
 
@@ -636,10 +639,13 @@ ix-board build status --metrics-url <URL> [--policy <HOST:MAX_LOAD1:HEAVY_GATE_S
 Reads Prometheus text exposition from the configured endpoint and reports per-host one-minute
 load per core, root filesystem free space, memory, swap, queued requests, running ix-build
 leases and policy eligibility.
-Without `--policy`, the command uses configured `[hygiene.hosts.<host>]` entries that provide
-both `max_load1` and `heavy_gate_slots`. Pass one `--policy` for each host to override the
-configured host list. For host-b's current rule use `host-b:8:1` (raw load must be below 8 and no
-heavy gate may already be running).
+`--metrics-url` takes a raw text exposition URL, for example a Prometheus
+`/federate?match[]=...` URL. Without `--policy`, the command reports every host in the exposition and
+takes each host's policy from the ix-build series: raw one-minute load must be below
+`ix_build_policy_maximum_load` and `ix_build_units_used` must be below `ix_build_units_capacity`
+(units, not the running lease count, because leases consume differing numbers of units). Pass one
+`--policy` per host to override that with an explicit load and running-lease limit, for example
+`host-b:8:1` (raw load must be below 8 and no heavy gate may already be running).
 
 ## ix-board host check
 
@@ -650,11 +656,15 @@ ix-board host check
 Checks local GitHub and Linear authentication, ix-build load, memory, swap,
 queue and running lease telemetry, admission eligibility, and quire/quoin/rg
 process working directories under `~/dev`. It prints statuses and metrics
-without credential values. Exit status is 0 when all required checks pass and
-1 when any check fails or evidence is unknown. Configure the current host with
-`IX_BOARD_HOST` when Herdr server identity cannot be resolved. Configure
-`IX_PROMETHEUS_URL` (or `[fleet].prometheus_url`) and a complete
-`[hygiene.hosts.<host>]` policy for capacity status.
+without credential values. Host metrics come from the Prometheus federate endpoint derived from
+`IX_PROMETHEUS_URL` (or `[fleet].prometheus_url`), which is the Prometheus HTTP API base; the
+check selects only the ix-build and node-exporter series it needs for this host. Admission policy
+comes from ix-build's own series, so no host policy is configured. Exit status is 0 when
+authentication is ready, process evidence is complete, no dev-directory process is found and the
+telemetry is complete, whether admission is Eligible or Ineligible (a host at capacity is a valid
+observation). It is 1 for failed authentication, missing or incomplete telemetry (admission
+Unknown), incomplete process evidence, or a dev-directory process. Configure the current host with
+`IX_BOARD_HOST` when Herdr server identity cannot be resolved.
 
 ## ix-board fleet status
 
