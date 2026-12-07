@@ -65,14 +65,14 @@ fn read_command(mut command: Command, timeout: Duration) -> Result<Vec<u8>, Erro
 }
 
 #[cfg(unix)]
-pub(super) struct CommandOutput {
+pub(crate) struct CommandOutput {
     pub bytes: Vec<u8>,
     pub status: std::process::ExitStatus,
 }
 
 // Local credential-provider output stays internal and bounded, including on failure.
 #[cfg(unix)]
-pub(super) fn command_output(
+pub(crate) fn command_output(
     command: &mut Command,
     timeout: Duration,
     max_bytes: usize,

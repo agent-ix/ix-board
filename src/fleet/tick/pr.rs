@@ -102,13 +102,13 @@ impl PullRequestFacts for LivePullRequestFacts {
     #[implements("FR-041-AC-25")]
     fn activity(&self, url: &str) -> Result<PullRequestActivity, String> {
         let api_url = github_api_url_at(url, "https://api.github.com")?;
-        let token = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN"));
+        let token = self.github_token.as_deref();
         let client = reqwest::blocking::Client::builder()
             .timeout(self.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|error| error.to_string())?;
-        github_activity(&client, &api_url, token.as_deref().ok())
+        github_activity(&client, &api_url, token)
     }
 
     #[implements("FR-041-AC-25")]
@@ -344,7 +344,7 @@ fn ledger_assignments(path: &Path) -> Result<Vec<(String, String)>, String> {
     )
     .map_err(|error| format!("open fleet ledger read-only: {error}"))?;
     let mut statement = connection
-        .prepare("SELECT lane,ticket FROM assignment_history WHERE replaced_at IS NULL AND sent_at IS NOT NULL")
+        .prepare("SELECT lane,ticket FROM assignment_history WHERE replaced_at IS NULL")
         .map_err(|error| format!("read fleet assignment history: {error}"))?;
     let rows = statement
         .query_map([], |row| {
@@ -770,9 +770,7 @@ pub(super) fn read_live(
         &mut LivePullRequestFacts {
             timeout,
             repositories: config.github_repositories.clone(),
-            github_token: std::env::var("GITHUB_TOKEN")
-                .or_else(|_| std::env::var("GH_TOKEN"))
-                .ok(),
+            github_token: crate::fleet::capacity::github_token(),
             api_root: "https://api.github.com".to_owned(),
         },
     )?;
@@ -796,6 +794,37 @@ fn read_current_assignments(timeout: Duration) -> Result<Vec<AssignmentList>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[trace("FR-041-AC-25")]
+    fn ledger_assignments_reads_the_current_ledger_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite3");
+        drop(
+            crate::fleet::ledger::Ledger::open(&path, &crate::fleet::FleetConfig::default())
+                .unwrap(),
+        );
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "INSERT INTO assignment_history(lane, ticket, assigned_at) VALUES ('Luna:QSL:A', 'qsl-1, QSL-2', 1)",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO assignment_history(lane, ticket, assigned_at, replaced_at) VALUES ('luna:QSL:b', 'QSL-3', 1, 2)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            ledger_assignments(&path).unwrap(),
+            vec![
+                ("luna:qsl:a".to_owned(), "QSL-1".to_owned()),
+                ("luna:qsl:a".to_owned(), "QSL-2".to_owned()),
+            ]
+        );
+    }
     use crate::Issue;
     use crate::{IssueId, ProjectId, TeamKey, WorkflowStateType};
     use ix_trace_rs::trace;

@@ -5,7 +5,7 @@ mod collect;
 mod config;
 mod github;
 mod github_http;
-mod history;
+pub(crate) mod history;
 mod journal;
 mod pr_stats;
 mod quota_frontier;
