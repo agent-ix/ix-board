@@ -847,7 +847,7 @@ fn execute(
         schema_version: 1,
         coordinator: entry.coordinator.clone(),
         coordinator_session_id: coordinator_sid,
-        scope_revision: super::digest(&scope)?,
+        scope_revision: scope.guard_revision(),
         adopted_at_ms: epoch,
         retained_lower_ms: post_orders.coverage.since_ms,
         roster,
@@ -1057,7 +1057,7 @@ pub(super) fn current_baseline(
     let mut next = super::roster::verify_current(
         &prior,
         entry,
-        &super::digest(scope)?,
+        &scope.guard_revision(),
         super::roster::NativeRoster {
             registrations: agents,
             observed_at_ms: identity_now,

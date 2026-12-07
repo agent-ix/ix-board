@@ -10,7 +10,7 @@ type: reference
 ```bash
 export TEAM_RETRO_HOME=~/.local/state/team-retro     # default; project repositories are refused
 ix-board retro backfill --config retro.json --since 2026-10-31 --until 2026-11-06   # once, for a baseline
-ix-board retro snapshot --team QSL                    # generated cadence job, every 30 minutes
+ix-board retro snapshot --program QSL                 # generated cadence job, every 30 minutes
 ix-board retro snapshot --config retro.json          # custom scope
 ix-board retro delta    --config retro.json          # after each snapshot
 ```
@@ -23,23 +23,24 @@ Linear, GitHub or any repository.
 
 ## Configuration
 
-A JSON file. `team`, `gate_tickets`, `projects` and `repos` are required; a missing or invalid
-file stops the command and names the file and field.
+A JSON file. `program` and `gate_tickets` are required; a missing or invalid file stops the
+command and names the file and field. The program comes from the
+[program registry](program-review.md#program-registry). Its name in lower case is the store directory. Its
+`linear_team` is the Linear team. Its `[[projects]]` and `[[repos]]` are the progress projects and
+repositories. Its `herdr_workspace` is read for utilization. Its coordinator, orchestrator and
+planner are the relay addresses read for undelivered messages. A file that still has `team`,
+`linear_teams`, `projects`, `repos`, `herdr_teams` or `relay_leads` is refused.
 
 | Field | Meaning |
 |---|---|
-| `team` | Store directory name and default Linear team key. |
-| `linear_teams` | Linear team keys whose open issues count toward scope metrics (default `[team]`). |
-| `projects` | Linear project names whose issues count toward progress metrics. |
+| `program` | Registered program name. |
 | `gate_tickets` | Issue ids whose transitive blockers define the path. |
-| `repos` | `owner/name` repositories whose pull requests belong to the team. |
-| `herdr_teams` | Herdr workspace labels read for utilization metrics (defaults to `team`). |
 | `thresholds` | `pr_idle_hours`, `pr_oversize_lines`, `in_progress_stale_hours`. Each is optional with no default; a metric whose threshold is absent is `unavailable: not configured`. |
 | `main_check` | `{"repo": "owner/name", "branch": "main"}`; check-runs define main status. |
 | `local_paths` | Directories read for prunable worktrees and disk bytes. |
 | `slot_process`, `orphan_slot_hours` | Sibling top-level fields: process-name substring of build-slot wrappers, and the age in hours after which an orphaned wrapper counts. `orphan_slots` needs both. |
-| `gate_log` | Path to the gate JSONL log (defaults to `$TEAM_RETRO_HOME/<team>/gate.jsonl`). The dev-team `team-gate` wrapper writes it, one line per gate run and re-pin. |
-| `relay_leads`, `message_stale_minutes` | Sibling top-level fields: relay addresses (`server:workspace:tab`) and the age in minutes after which a pending message counts as undelivered. `messages_undelivered` needs both. |
+| `gate_log` | Path to the gate JSONL log (defaults to `$TEAM_RETRO_HOME/<program in lower case>/gate.jsonl`). The dev-team `team-gate` wrapper writes it, one line per gate run and re-pin. |
+| `message_stale_minutes` | Age in minutes after which a pending message to a program role counts as undelivered. `messages_undelivered` needs it. |
 | `decision_label` | Linear label marking issues that wait on an owner decision. |
 | `baseline_taken_at` | UTC time naming the baseline record. |
 
@@ -47,7 +48,7 @@ A metric that needs an absent field is `unavailable` with reason `not configured
 
 ## Store
 
-Records go to `$TEAM_RETRO_HOME/<team>/snapshots.jsonl`, defaulting to
+Records go to `$TEAM_RETRO_HOME/<program in lower case>/snapshots.jsonl`, defaulting to
 `~/.local/state/team-retro`. Each line is one record with `schema_version`, `kind`, `taken_at`,
 `team`, `window` and a `metrics` map. The command appends with a single write, never rewrites a
 line, and refuses a path that resolves (through symbolic links) inside a git work tree or below a
@@ -97,7 +98,7 @@ which the agent metrics are `unavailable`.
 
 ## Delta
 
-`ix-board retro delta --config retro.json [--json]` (or `--team QSL`) reads only the store; it makes no Linear,
+`ix-board retro delta --config retro.json [--json]` (or `--program QSL`) reads only the store; it makes no Linear,
 GitHub, Herdr or local request. The latest and previous records are the two `snapshot` records
 with the greatest `taken_at`. The baseline is the record whose `taken_at` equals
 `baseline_taken_at`, or the earliest record of either kind when that field is absent; a value that
@@ -120,8 +121,8 @@ Delta records each finding in the fleet ledger. `--notify` sends findings throug
 the cadence manifest's single `alert_recipient`; no per-team recipient is stored
 in retro configuration.
 
-The first `ix-board cadence due --program P --team T` creates a default manifest
-with one 30-minute retro snapshot job. The job uses `retro snapshot --team T`;
+The first `ix-board cadence due --program P` creates a default manifest
+with one 30-minute retro snapshot job. The job uses `retro snapshot --program P`;
 the host scheduler is installed and managed by the operator.
 
 ## Backfill

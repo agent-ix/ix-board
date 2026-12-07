@@ -26,7 +26,9 @@ The `ix-board fleet saturation [collect] [--json]` command SHALL compute supply 
 build slots and lane capacity), demand (lanes needed to saturate those slots), and
 the ready-buffer deficit. The command SHALL export the gauge
 `ix_fleet_ready_buffer_deficit`, and `fleet tick` SHALL emit a `need_ready_tickets`
-action per owning planner project for a positive deficit.
+action per owning planner project for a positive deficit. The projects, repositories and Linear
+team come from the program named by `[fleet].program` in the program registry
+([FR-019](./FR-019-program-scope-check.md)).
 
 The command family `ix-board fleet capacity` SHALL also record capacity discovery per host (runs, steps, windows, the found knee, the recorded sustainable level and its history, draining marks) in the fleet ledger and export the recorded level and discovery state as Prometheus series.
 
@@ -284,6 +286,7 @@ watcher behavior.
 | FR-041-AC-17 | Every capacity view and `prom.` name in the role-spec query table exists under its name and returns the hand-computed value on a fixture covering a knee run, a no-demand run, a slot-saturated run and an overload step-down. | Test |
 | FR-041-AC-21 | `host_output_share_of_recorded_level` uses the `output_basis` stored with the recorded level for both the numerator and the denominator: a level found on `commits` is compared with commits per hour, a level on `tickets_prs` with tickets closed plus pull requests merged; one row names the exact evidence `step_no` per host, includes `sample_interval_ms`, and retains current sample `source_basis` and `unavailable_reason`. Prometheus exports the share and its sample timestamp. | Test |
 | FR-041-AC-25 | The pull-request reader sends a User-Agent, maps lane-to-ticket from current relay work events and ledger assignment history, uses Linear issue attachments as authoritative PR links, and scans configured repositories for open PRs whose title or head branch contains a mapped ticket identifier. An attached PR remains attributed when title and branch omit the identifier. Unattributed PRs do not invalidate mapped host output; a missing mapping or incomplete repository scan is unavailable, not zero. An HTTP fixture exercises both the attachment and title/branch reader paths. | Test |
+| FR-041-AC-26 | `[fleet].program` names a registered program; the saturation projects are its `[[projects]]`, the pull-request repositories its `[[repos]]` (at most 20), and the Linear team keys its `linear_team`. `[fleet]` `team_keys`, `saturation_projects` and `github_repositories` are refused with an error naming `[fleet].program`. Without `program`, the fleet has no projects, repositories or team keys. | Test |
 
 ## Dependencies
 

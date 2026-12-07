@@ -429,6 +429,7 @@ Usage: ix-board scope [OPTIONS] <COMMAND>
 
 Commands:
   check  Check listed records and report unplaced projects
+  lanes  Compare a program's [[lanes]] with the sessions registered in its Herdr workspace
   help   Print this message or the help of the given subcommand(s)
 
 Options:
@@ -443,15 +444,36 @@ Options:
 ```text
 Check listed records and report unplaced projects
 
-Usage: ix-board scope check [OPTIONS] --scope <SCOPE>
+Usage: ix-board scope check [OPTIONS]
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
       --scope <SCOPE>                TOML program scope file
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --program <PROGRAM>            Registered program whose scope file to check
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
 ```
+
+## ix-board scope lanes
+
+```text
+Compare a program's [[lanes]] with the sessions registered in its Herdr workspace
+
+Usage: ix-board scope lanes [OPTIONS] --program <PROGRAM>
+
+Options:
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --program <PROGRAM>            Registered program
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --timeout <TIMEOUT>            Relay read deadline [default: 20s]
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+  -h, --help                         Print help
+```
+
+`scope lanes` lists registered sessions in the program's Herdr workspace that are not in
+`[[lanes]]`, and `[[lanes]]` entries with no registration. It exits zero only when both lists are
+empty. See [Program registry](program-review.md#check-lanes-against-the-relay).
 
 ## ix-board roadmap
 
@@ -767,7 +789,7 @@ Options:
 
 The in-fleet ladder: a condition's own action is rung 0, sent in the tick that first emits it. While it persists the tick emits `ladder_rung` actions to the worker (rung 1), the lane's lead (rung 2) and the orchestrator (rung 3) in the first tick at or after 1, 2 and 3 tick intervals. A lane in BLOCKED never gets rung 1. A lane with no configured lead makes the orchestrator the owner (reason `lead_unresolved`) and rung 3 goes out with rung 2's time. The tick never addresses the owner.
 
-Settings come from the `[fleet_tick]` table: `stale_pr_after_secs` (default 3h), `drain_cap_secs` (4h), `drain_build_window_secs` (default 5m), `orchestrator`, `minder`, `standing_orders_path`, `default_busy_target` (0.85), and the tables `leads` (lane to lead address), `busy_targets`, `lane_capacity` and `planners` (project identifier to planner address). `tick_interval_secs` stays under `[fleet]`.
+Settings come from the `[fleet_tick]` table: `stale_pr_after_secs` (default 3h), `drain_cap_secs` (4h), `drain_build_window_secs` (default 5m), `standing_orders_path`, `default_busy_target` (0.85), and the tables `busy_targets` and `lane_capacity`. `tick_interval_secs` stays under `[fleet]`. The orchestrator, minder, lane leads and project planners come from the program named by `[fleet].program`: the scope file's `orchestrator`, its `coordinator` as minder and lead of every `[[lanes]]` entry, and its `planner` for every project. See [Program registry](program-review.md#program-registry).
 
 Sources: the FR-072 assignment lists are read through relay-core; a list that fails to read is a source defect (`tick.assignments`) routed as `fix_source` in the same tick. Host busy ratio comes from `ix_fleet_host_busy_ratio{host}` in the same bounded per-host watcher read used by `fleet status`. A missing, invalid, duplicate or older-than-two-push-interval ratio creates a host-scoped `prometheus.host_busy` defect and disables only that host; the tick does not reread Prometheus for ratios. Ready unassigned work (SWM-212) remains a named seam, so live `add_lane` still waits for its `ready_work()` reader; SWM-281 does not start SWM-212. Lane pull-request activity (SWM-282) remains a named seam until its reader lands. `need_ready_tickets` reads live saturation and writes one action row per owning planner project, including `project`, `requested_count`, and the existing `emitted_at` / `resolved_at` relay timestamps. A source defect becomes `fix_source` in the tick in which it first appears. `investigate_lane` goes to the lead, not the lane, when the lane is BLOCKED. A lane with an expired order gets `resend_order` and no `push_next_ticket` until the order flag clears. A DEAD lane and an IDLE lane with an empty FR-072 list emit `route_dead_lane` and `route_idle_lane` to the orchestrator. Without `--session` the caller is resolved through the relay from `HERDR_PANE_ID` and this machine's registration. Each tick first completes the pending `fleet assign` rows, the same step `fleet status` takes, and sets `executed_at` of a `push_next_ticket` when the lane works with its derived focus on the pushed ticket. A defect belongs to the run that reads its source: `fleet status` never closes the `tick.*` defects a tick raises. `answer_dialog` depends on the SWM-226 standing-order file: its machine-readable format is not specified, so a readable file lets the tick emit `answer_dialog` for a BLOCKED(dialog) or a `queued_question` with the relay reason and no order id, and a missing or unreadable file emits `escalate_block`. The exporter (`ix-team-exporter`) serves `ix_fleet_tick_timestamp_seconds` and `ix_fleet_tick_actions{kind}` from the last committed tick when its configuration sets `fleet_ledger`, and omits them when that tick is older than twice `fleet_tick_interval_seconds`.
 
@@ -813,7 +835,7 @@ The caller needs the orchestrator role: `[assign] orchestrator = true` in the ix
 
 The command waits until the deadline and prints one result. `confirmed`: the lane's focus, derived from the branch or worktree directory of its hook events after the order was queued (FR-037), is the first ticket before the deadline. `acted_not_focused`: the session acted but its focus is another ticket. `ack_expired`: delivered, no action by the deadline. `timed_out`: never delivered. The report carries `order_id`, `expect_ticket`, `sent_at_ms`, `deadline_at_ms`, `result`, `result_at_ms`, `confirm_latency_s` (whole seconds; absent unless confirmed), `focus_at_deadline`, `list_version`, `previous_tickets`, `list_write_error` and `defects`. Relay reads that fail while waiting are retried and reported as a `relay_read_errors` defect.
 
-Each assignment is one `assignment_history` row in the fleet ledger: written `pending` before the send, completed with the order, and completed with the result. `fleet status` completes rows left `pending` by a killed command and fills `focus_at_deadline` of rows confirmed before their deadline. `[fleet]` accepts `team_keys` (Linear team keys read from branch and directory names; the keys of the assigned tickets are always read) and `focus_window_secs` (default 600).
+Each assignment is one `assignment_history` row in the fleet ledger: written `pending` before the send, completed with the order, and completed with the result. `fleet status` completes rows left `pending` by a killed command and fills `focus_at_deadline` of rows confirmed before their deadline. The focus reads Linear team keys from branch and directory names: the `linear_team` of the program named by `[fleet].program` (see [Program registry](program-review.md#program-registry)), and always the keys of the assigned tickets. `[fleet]` accepts `focus_window_secs` (default 600).
 
 Exit status: 0 for `confirmed`. 1 for `acted_not_focused`, `ack_expired` or `timed_out`. 3 for a refusal of the request or configuration. 4 for an operational failure: the relay cannot be connected, the send fails, the list write fails after the accepted send (the report names the order), or a ledger write fails (`ledger_unwritable`).
 
@@ -853,12 +875,12 @@ Options:
       --json  Emit machine-readable JSON on stdout instead of human-readable text
 ```
 
-Configure `[fleet].saturation_projects` with the Linear projects counted toward the
-ready buffer, `[fleet.capacity_limits.<host>].build_slots` with the interim sustainable
-build-slot supply, optional `[fleet.capacity_limits.<host>].lane_capacity` limits, and
-`[fleet_tick.planners]` with the owning planner session for each project. Add
-`[fleet].github_repositories` with `owner/repository` entries to enable title/branch
-matching for unattached open PRs. Duty uses the relay
+Set `[fleet].program` to a registered program. Its `[[projects]]` are counted toward the
+ready buffer, its planner owns every project, and its `[[repos]]` (at most 20) enable
+title/branch matching for unattached open PRs. See
+[Program registry](program-review.md#program-registry). Configure
+`[fleet.capacity_limits.<host>].build_slots` with the interim sustainable
+build-slot supply and optional `[fleet.capacity_limits.<host>].lane_capacity` limits. Duty uses the relay
 watcher compiler counter and lane-presence samples over the configured window; incomplete
 coverage is unavailable with a reason. A positive project deficit emits a `need_ready_tickets`
 tick action and stores `project`, `requested_count`, `emitted_at` and `resolved_at` in the
@@ -926,11 +948,11 @@ Measures a team's convergence and appends one record to its retro store. See
 [retro snapshot](retro.md) for the configuration file and the metric catalog.
 
 ```text
-ix-board retro snapshot [OPTIONS] (--config <CONFIG> | --team <TEAM>)
+ix-board retro snapshot [OPTIONS] (--config <CONFIG> | --program <PROGRAM>)
 
 Options:
-      --config <CONFIG>  JSON retro configuration file
-      --team <TEAM>      Use automatically discovered Herdr and gate log sources
+      --config <CONFIG>    JSON retro configuration file
+      --program <PROGRAM>  Registered program, read with no retro file from the program registry
       --window <WINDOW>  Trailing window: seconds, minutes, hours or days (90s, 20m, 4h, 2d) [default: 24h]
       --json             Emit the stored record as JSON on stdout
 ```
@@ -945,11 +967,11 @@ Compares the latest snapshot with the previous one and the baseline, reading onl
 [delta](retro.md#delta).
 
 ```text
-ix-board retro delta [OPTIONS] (--config <CONFIG> | --team <TEAM>)
+ix-board retro delta [OPTIONS] (--config <CONFIG> | --program <PROGRAM>)
 
 Options:
       --config <CONFIG>              JSON retro configuration file
-      --team <TEAM>                  Team using automatically discovered sources
+      --program <PROGRAM>            Registered program, read with no retro file from the program registry
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
       --notify                       Send stored delta defects to cadence alert_recipient
       --manifest <MANIFEST>          Cadence manifest carrying alert_recipient (used by --notify)
@@ -1004,7 +1026,7 @@ The capacity measurement reads CPU temperature from
 instant-vector selector for another exporter or a specific CPU sensor. The same
 selector supplies the temperature value and its coverage check.
 
-On macOS, `ix-board-install-launchd --program QSL --team qsl` stages four
+On macOS, `ix-board-install-launchd --program QSL` stages four
 cadence jobs in `~/Library/LaunchAgents/`. It derives paths from `HOME` and the
 host label from `IX_BOARD_HOST`, falling back to `hostname`. Use `--host`,
 `--binary` and `--output-dir` to override those choices. Load the rendered jobs

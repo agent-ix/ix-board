@@ -23,6 +23,7 @@ fn config(path: &std::path::Path) -> Config {
         scopes: vec![ScopeConfig {
             team_id: "factory".into(),
             scope_id: "completion".into(),
+            program: "QSL".into(),
             selectors: Selectors {
                 team: Some("QSL".into()),
                 ..Default::default()
@@ -828,7 +829,7 @@ fn github_schedule_defaults_hourly_and_rejects_faster_polling() {
     assert!(cfg.validate().is_ok());
     cfg.github_interval_seconds = 900;
     assert!(cfg.validate().is_err());
-    let value = serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":dir.path().join("state.sqlite"),"scopes":[{"team_id":"fixture","scope_id":"work","selectors":{},"leads":["host-a:fixture:code"],"herdr_teams":[],"retro_config":"unused"}]});
+    let value = serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":dir.path().join("state.sqlite")});
     let restored: Config = serde_json::from_value(value).unwrap();
     assert_eq!(restored.github_interval_seconds, 3600);
 }
@@ -961,4 +962,74 @@ fn invalid_empty_history_advancement_never_changes_cursor_or_retains_health() {
         assert_eq!(collector.state.cursor, "0-0");
         assert!(!collector.state.history_ok);
     }
+}
+
+#[trace("FR-033-AC-16", "FR-019-AC-8")]
+#[test]
+fn scope_team_leads_and_workspace_come_from_the_program_and_old_keys_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let scope = dir.path().join("QSL.toml");
+    std::fs::write(
+        &scope,
+        "program = \"QSL\"\nlinear_team = \"QSL\"\nherdr_workspace = \"qsl-ws\"\n\
+         coordinator = \"host-a:QSL:arch\"\nplanner = \"host-a:QSL:plan\"\n",
+    )
+    .unwrap();
+    let settings: toml::Value = toml::from_str(&format!(
+        "[programs.QSL]\nscope = {:?}\n",
+        scope.display().to_string()
+    ))
+    .unwrap();
+    let path = dir.path().join("exporter.json");
+    let write = |scope: serde_json::Value| {
+        std::fs::write(
+            &path,
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0",
+                "state_path":dir.path().join("state.sqlite"),"scopes":[scope]})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write(
+        serde_json::json!({"team_id":"example","scope_id":"main","program":"QSL",
+        "selectors":{"initiatives":["902a2f52"]},"retro_config":"/x/retro.json"}),
+    );
+    let config = Config::load_from(&path, Some(&settings)).unwrap();
+    let scope = &config.scopes[0];
+    assert_eq!(scope.program, "QSL");
+    assert_eq!(scope.selectors.team.as_deref(), Some("QSL"));
+    assert_eq!(scope.selectors.initiatives, ["902a2f52"]);
+    assert_eq!(scope.leads, ["host-a:QSL:arch", "host-a:QSL:plan"]);
+    assert_eq!(scope.herdr_teams, ["qsl-ws"]);
+    assert!(scope.owns("HOST-A:qsl:arch"));
+    for (scope, moved) in [
+        (
+            serde_json::json!({"team_id":"example","scope_id":"c","program":"QSL",
+                "leads":["host-a:QSL:arch"],"retro_config":"/x"}),
+            "scopes[].leads was removed",
+        ),
+        (
+            serde_json::json!({"team_id":"example","scope_id":"c","program":"QSL",
+                "herdr_teams":["QSL"],"retro_config":"/x"}),
+            "scopes[].herdr_teams was removed",
+        ),
+        (
+            serde_json::json!({"team_id":"example","scope_id":"c","program":"QSL",
+                "selectors":{"team":"QSL"},"retro_config":"/x"}),
+            "scopes[].selectors.team was removed",
+        ),
+    ] {
+        write(scope);
+        let message = Config::load_from(&path, Some(&settings))
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains(moved), "{message}");
+    }
+    write(
+        serde_json::json!({"team_id":"example","scope_id":"c","program":"SWM","retro_config":"/x"}),
+    );
+    let message = Config::load_from(&path, Some(&settings))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("[programs.SWM]"), "{message}");
 }

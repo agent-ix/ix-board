@@ -7,7 +7,7 @@
 <string>@BINARY@</string>
 <string>cadence</string>
 <string>run</string>
-<string>retro-@JOB_TEAM@</string>
+<string>retro-@JOB_PROGRAM@</string>
 </array>
 <key>EnvironmentVariables</key><dict>
 <key>PATH</key><string>@HOME@/.local/bin:@HOME@/.cargo/bin:/opt/homebrew/bin:/usr/bin:/bin</string>

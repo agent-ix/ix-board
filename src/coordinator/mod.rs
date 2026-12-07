@@ -25,24 +25,24 @@ const IDLE_AFTER_MS: i64 = 600_000;
 const COOLDOWN_MS: i64 = 900_000;
 const REMINDER_LIMIT: u32 = 3;
 
-/// One configured program. The global coordinator store prevents program-switch cooldown bypass.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// One registered program as the guard uses it. The global coordinator store prevents
+/// program-switch cooldown bypass.
+#[derive(Clone, Debug)]
 pub struct Program {
-    /// Verified three-part lead address.
+    /// Verified three-part lead address, from the scope file's `coordinator`.
     pub coordinator: String,
-    /// Existing ProgramScope TOML with explicit projects, repositories and lanes.
+    /// The program's scope file, from `[programs.<P>].scope`.
     pub scope: PathBuf,
-    /// False by default: observing never blocks a turn or spends a reminder budget.
-    #[serde(default)]
+    /// From `[programs.<P>].enforce`; false by default: observing never blocks a turn or spends
+    /// a reminder budget.
     pub enforce: bool,
 }
 
+/// The `[coordinator]` table: only the guard's own state path.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Config {
     pub state_path: PathBuf,
-    pub programs: BTreeMap<String, Program>,
 }
 
 /// Stable guard error categories; hook errors are diagnostic and always allow stopping.
@@ -221,7 +221,8 @@ pub struct Inventory {
 pub struct Observation {
     /// Local UTC time of collection, checked against relay time.
     pub observed_ms: i64,
-    /// Hash of normalized configured membership; not a reminder identity component.
+    /// Report revision of the scope (guard revision and membership); not a reminder identity
+    /// component.
     pub scope_revision: String,
     /// Verified coordinator binding, unique across live registrations.
     pub binding: Option<Binding>,
@@ -245,7 +246,8 @@ pub struct Report {
     pub program: String,
     /// Normalized configured lead address.
     pub coordinator: String,
-    /// Scope identity used to invalidate changed cached membership.
+    /// Report revision of the scope, used to invalidate a cached report when the guard revision or
+    /// the membership changes.
     pub scope_revision: String,
     /// UTC time the collection completed.
     pub observed_ms: i64,
@@ -276,41 +278,47 @@ impl Report {
     }
 }
 
-#[implements("FR-054-AC-1", "FR-054-AC-7")]
+#[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-19")]
 pub(crate) fn load(program: &str) -> Result<(Config, String, Program), GuardError> {
     let file =
         crate::settings_value().map_err(|error| GuardError::Configuration(error.to_string()))?;
+    load_from(file.as_ref(), program)
+}
+
+/// Resolves the guard settings for `program` from a parsed configuration file: `[coordinator]`
+/// holds only `state_path`; the program comes from the registry and its scope file.
+#[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-19")]
+pub(crate) fn load_from(
+    file: Option<&toml::Value>,
+    program: &str,
+) -> Result<(Config, String, Program), GuardError> {
+    let configuration = |error: String| GuardError::Configuration(error);
+    crate::program_registry::refuse_retired_coordinator_programs(file)
+        .map_err(|error| configuration(error.to_string()))?;
     let section = file
-        .as_ref()
         .and_then(|file| file.get("coordinator"))
-        .ok_or_else(|| GuardError::Configuration("missing [coordinator] table".into()))?;
+        .ok_or_else(|| configuration("missing [coordinator] table".into()))?;
     let config: Config = section
         .clone()
         .try_into()
-        .map_err(|error: toml::de::Error| GuardError::Configuration(error.to_string()))?;
+        .map_err(|error: toml::de::Error| configuration(error.to_string()))?;
     if !config.state_path.is_absolute() {
-        return Err(GuardError::Configuration(
+        return Err(configuration(
             "coordinator.state_path must be absolute".into(),
         ));
     }
-    let matches = config
-        .programs
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case(program))
-        .collect::<Vec<_>>();
-    let [(name, entry)] = matches.as_slice() else {
-        return Err(GuardError::Configuration(
-            "program missing or ambiguous ignoring case".into(),
-        ));
+    let definition = crate::program_registry::resolve(file, program)
+        .map_err(|error| configuration(error.to_string()))?;
+    let coordinator = definition
+        .coordinator("the coordinator guard")
+        .map_err(|error| configuration(error.to_string()))?
+        .to_lowercase();
+    let entry = Program {
+        coordinator,
+        scope: definition.scope_path().to_owned(),
+        enforce: definition.enforce(),
     };
-    if !crate::relay_address::is_valid(&entry.coordinator) || !entry.scope.is_absolute() {
-        return Err(GuardError::Configuration(
-            "program requires a three-part coordinator and absolute scope path".into(),
-        ));
-    }
-    let mut entry = (*entry).clone();
-    entry.coordinator = entry.coordinator.to_lowercase();
-    Ok((config.clone(), name.to_lowercase(), entry))
+    Ok((config, definition.name().to_lowercase(), entry))
 }
 
 pub(crate) fn digest(value: &impl Serialize) -> Result<String, GuardError> {
@@ -318,10 +326,13 @@ pub(crate) fn digest(value: &impl Serialize) -> Result<String, GuardError> {
     Ok(format!("{:x}", Sha256::digest(bytes)))
 }
 
-pub(crate) fn scope_revision(path: &Path) -> Result<String, GuardError> {
+/// The report revision of the scope file at `path`: a cached report and its idle runs are valid
+/// only while the guard revision and the program membership are unchanged.
+#[implements("FR-054-AC-20")]
+pub(crate) fn report_revision(path: &Path) -> Result<String, GuardError> {
     let scope = crate::program_review::ProgramScope::load(path)
         .map_err(|error| GuardError::Configuration(error.to_string()))?;
-    digest(&scope)
+    Ok(scope.report_revision())
 }
 
 /// Local UTC milliseconds; time reversal never matures an idle run.

@@ -17,7 +17,6 @@ A cadence manifest can run it locally:
 {
   "jobs": [{
     "program": "QSL",
-    "team": "qsl",
     "id": "host-check",
     "interval_secs": 300,
     "kind": "host_check",
@@ -43,7 +42,7 @@ the local Herdr server identity is not discoverable, and configure
 | `lane-status.sh` | `build status --metrics-url <url>` and `agents <TEAM>` | Split host metrics from evidence-backed lane verdicts. |
 | `status-qsl.sh` | `agents QSL` | Read the QSL lane state directly; the legacy relay status-request wrapper is delete. |
 | `monitor.sh` | cadence `host_check` and `fleet_tick`; `agents QSL`; `next --team QSL`; `reconcile <project>` | Replace its host, lane, ready-queue and PR views with their structured ix-board reads. |
-| `watchdog.sh` | scheduled `cadence due --program <P> --team <T> --manifest <file>` | Use due/overdue status from the persistent cadence ledger. |
+| `watchdog.sh` | scheduled `cadence due --program <P> --manifest <file>` | Use due/overdue status from the persistent cadence ledger. |
 | `plan-check.sh` | `focus status`, `next --team QSL`, `reconcile <project>` | Run only the structured views needed for the plan. |
 | `rss-watch.sh` | `host check` | Delete the polling/kill script; host check reports suspicious quire/quoin/rg working directories without killing processes. |
 | `defect-rate.sh` | `retro eval --config <file>` | Use configured retro metrics and evidence sources. |

@@ -44,6 +44,12 @@ a read fails.
 6. If a command still fails, record the exact command, its exit status and its
    stderr. Remove any credential from what you share.
 
+## Programs
+
+Retro, fleet, cadence, the team metrics exporter and the coordinator guard read
+programs from `[programs.<P>]` in the same configuration file. Each entry points
+at a scope file. See [Program registry](program-review.md#program-registry).
+
 ## Cache location
 
 Configure cache lifetime and quota allocation in `~/.config/ix-board/config.toml`,

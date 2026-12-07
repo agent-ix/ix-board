@@ -13,12 +13,9 @@ use ix_trace_rs::implements;
 #[derive(Parser)]
 #[command(about = "Render cadence LaunchAgents using this user's home and host identity")]
 struct Args {
-    /// Program selected by the due checker.
+    /// Registered program selected by the due checker and its retro job.
     #[arg(long)]
     program: String,
-    /// Team selected by the due checker and retro job.
-    #[arg(long)]
-    team: String,
     /// Herdr host label (defaults to IX_BOARD_HOST, then the local hostname).
     #[arg(long)]
     host: Option<String>,
@@ -76,8 +73,8 @@ fn main() -> io::Result<()> {
                 .map(|s| s.trim().to_owned())
                 .map_err(io::Error::other)
         })?;
-    if host.trim().is_empty() || args.program.trim().is_empty() || args.team.trim().is_empty() {
-        return Err(io::Error::other("host, program and team must be nonempty"));
+    if host.trim().is_empty() || args.program.trim().is_empty() {
+        return Err(io::Error::other("host and program must be nonempty"));
     }
     let binary = args
         .binary
@@ -85,7 +82,7 @@ fn main() -> io::Result<()> {
     let output_dir = args
         .output_dir
         .unwrap_or_else(|| home.join("Library/LaunchAgents"));
-    let rendered = render(&home, &binary, &host, &args.program, &args.team)?;
+    let rendered = render(&home, &binary, &host, &args.program)?;
     std::fs::create_dir_all(&output_dir)?;
     std::fs::create_dir_all(home.join("Library/Logs"))?;
     for (name, content) in rendered {
@@ -147,7 +144,6 @@ fn render(
     binary: &Path,
     host: &str,
     program: &str,
-    team: &str,
 ) -> io::Result<Vec<(&'static str, String)>> {
     fn path_text(path: &Path) -> io::Result<&str> {
         path.to_str()
@@ -158,8 +154,7 @@ fn render(
         xml(path_text(binary)?)?,
         xml(host)?,
         xml(program)?,
-        xml(team)?,
-        xml(&team.to_ascii_lowercase())?,
+        xml(&program.to_ascii_lowercase())?,
     ];
     Ok(TEMPLATES
         .iter()
@@ -175,8 +170,7 @@ fn render(
                         "BINARY" => &values[1],
                         "HOST" => &values[2],
                         "PROGRAM" => &values[3],
-                        "TEAM" => &values[4],
-                        "JOB_TEAM" => &values[5],
+                        "JOB_PROGRAM" => &values[4],
                         _ => segment,
                     });
                 }
@@ -203,7 +197,6 @@ mod tests {
                 Path::new("/opt/ix-board"),
                 "host-a",
                 "Example",
-                "DEV",
             )
             .unwrap();
             assert_eq!(output.len(), 5);
@@ -230,7 +223,8 @@ mod tests {
                     Some(expected.as_str())
                 );
             }
-            assert!(output[0].1.contains("retro-dev"));
+            assert!(output[0].1.contains("retro-example"));
+            assert!(!output[3].1.contains("--team"));
             assert!(output[3].1.contains("<string>Example</string>"));
         }
         assert!(
@@ -238,8 +232,7 @@ mod tests {
                 Path::new("/home/user"),
                 Path::new("/bin/ix-board"),
                 "bad\nhost",
-                "P",
-                "T"
+                "P"
             )
             .is_err()
         );
@@ -272,15 +265,7 @@ mod tests {
     #[test]
     #[trace("FR-049-AC-12")]
     fn force_flag_overwrites_an_existing_different_plist() {
-        let args = Args::try_parse_from([
-            "installer",
-            "--program",
-            "Example",
-            "--team",
-            "DEV",
-            "--force",
-        ])
-        .unwrap();
+        let args = Args::try_parse_from(["installer", "--program", "Example", "--force"]).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("job.plist");
         std::fs::write(&path, "operator edits").unwrap();

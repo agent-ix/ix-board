@@ -3,6 +3,8 @@ id: FR-054
 title: Check coordinator obligations and bound Claude stop reminders
 type: FR
 relationships:
+  - target: "ix://agent-ix/ix-board/FR-019"
+    type: depends_on
   - target: "ix://agent-ix/ix-board/FR-034"
     type: depends_on
   - target: "ix://agent-ix/ix-board/FR-001"
@@ -34,8 +36,16 @@ preflight and full refresh share the configured deadline. No inherited, focused 
 association is accepted. The last verified hint survives failed checks but never authorizes a claim. Installation SHALL
 default to observation mode and preserve existing hooks and the configured check-in cadence.
 
-A program config names a coordinator's three-part relay address, a ProgramScope TOML file and
-persistent state path. The scope's explicit projects and lanes fence the check. Missing or
+The guard reads its program from the program registry of [FR-019](FR-019-program-scope-check.md):
+`[programs.<P>]` names the ProgramScope TOML file and `enforce`, the scope file names the
+coordinator's three-part relay address, and `[coordinator]` holds only the persistent state path.
+The guard SHALL refuse a configuration that still has `[coordinator.programs]` with an error
+that names the registry. The adoption revision SHALL hash only what the adoption baseline depends on: the program
+name, the coordinator and the set of worker lane addresses. The guard SHALL also compute a
+membership revision of the program's Linear team, projects and repositories, which the check reads.
+A cached report and its idle runs SHALL be valid only for the adoption revision and the membership
+revision they were observed with, so editing either resets them; editing membership SHALL NOT
+invalidate an adoption baseline. The scope's explicit projects and lanes fence the check. Missing or
 ambiguous scope, identity, source coverage or ownership SHALL remain UNKNOWN. The live collector
 reuses the fleet's turn-first classification, bounded workspace snapshot and ready queue. A ready
 candidate already assigned, started, attached to an open PR or represented by a live branch is
@@ -122,6 +132,9 @@ When a lane has an assigned ticket and its current relay lane focus record names
 | FR-054-AC-15 | `coordinator adopt --request-status` runs only in the configured coordinator's genuine native session. It creates one status request from that session for every scoped lane with a genuine current binding, or with `--missing-only` only for lanes without a usable reply among recorded requests, records the request for the program with its relay creation time, queues one reply notice per asked lane and reports its ID, the lanes asked, notices not queued and unbound lanes. When no lane is missing it creates no request. | Test |
 | FR-054-AC-16 | A scoped lane with an operator pause in force at relay time is `PAUSED` whatever its fleet evidence, including no registration. It gets no finding and no source fault, its own fleet defects and the host defects of a host whose scoped lanes are all paused are dropped, and stored conditions for it are neither reported nor deleted and keep their reminder counts. It is left out of `complete` and of WAITING, and it is listed under the report's `parked` field with lane, `until_ms`, reason and writer. Unknown order ownership on a paused lane still clears ready candidates and leaves the inventory incomplete. The report's scope revision is the same with and without the pause. | Test |
 | FR-054-AC-17 | When a lane's relay lane focus record names a target other than the lane's first remaining assigned ticket, the lane's `focus_check` names both, and an assigned-idle finding for the lane ends its action with that text. A focus on the assigned ticket, ignoring case, no focus record, or no assigned ticket gives no `focus_check`. The check adds no finding, fault, prompt or change of result. | Test |
+| FR-054-AC-18 | The adoption revision stored in adoption baselines is a hash of the lower-case program name, the lower-case coordinator address and the set of lower-case worker lane addresses. Editing projects, repositories, initiatives, lane `owns` text, lane slots, the plan, other roles or comments leaves it unchanged; adding, removing or renaming a lane, or changing the coordinator, changes it. | Test |
+| FR-054-AC-19 | The guard resolves `--program` through `[programs.<P>]` (case-insensitive, unique): it takes `scope` and `enforce` from the entry and `coordinator` from the scope file, and `[coordinator]` accepts only `state_path`. A configuration with `[coordinator.programs]`, or a registry entry with `coordinator`, is refused with an error naming the new place; a scope file without `coordinator` is refused with an error naming that field. | Test |
+| FR-054-AC-20 | The membership revision is a hash of the lower-case `linear_team`, the set of lower-case project names and the set of lower-case repository names; editing lanes, roles, `owns`, slots, the plan or comments leaves it unchanged. A cached report and the idle continuity of its lanes are keyed by both revisions: after a project, repository or `linear_team` edit the Stop hook does not claim from the earlier report, and an idle lane starts a new idle run, while the adoption baseline stays valid. | Test |
 
 ## Operational Limits
 
@@ -136,6 +149,7 @@ creating repeated staffing prompts or owner requests.
 
 ## Dependencies
 
+- [FR-019](FR-019-program-scope-check.md): the program registry and the scope file.
 - [FR-001](FR-001-ready-queue.md): structured readiness and queue ordering.
 - [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
 - [FR-037](FR-037-fleet-focus-and-drift.md): shared hook-derived ticket focus for uptake verification.

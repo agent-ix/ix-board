@@ -448,7 +448,7 @@ fn local_revision(entry: &Program) -> Result<String, GuardError> {
             "scope must be a regular file no larger than 1 MiB".into(),
         ));
     }
-    super::scope_revision(&entry.scope)
+    super::report_revision(&entry.scope)
 }
 
 #[implements("FR-054-AC-7")]

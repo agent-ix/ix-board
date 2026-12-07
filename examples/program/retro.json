@@ -1,0 +1,15 @@
+{
+  "program": "EXAMPLE",
+  "gate_tickets": ["EX-1", "EX-2"],
+  "thresholds": {
+    "pr_idle_hours": 3,
+    "pr_oversize_lines": 1500,
+    "in_progress_stale_hours": 24
+  },
+  "main_check": {
+    "repo": "example-org/example-service",
+    "branch": "main"
+  },
+  "gate_log": null,
+  "review_round_limit": 2
+}

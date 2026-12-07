@@ -23,6 +23,8 @@ return an ordered list of actions for an agent minder to execute. The minder
 executes the list and does not re-derive it. The command SHALL NOT perform any
 action except to record the tick and its emitted actions in the ledger
 ([FR-039](./FR-039-fleet-ledger.md)).
+The orchestrator, minder, lane leads and project planners come from the program named by
+`[fleet].program` in the program registry ([FR-019](./FR-019-program-scope-check.md)).
 
 ## Behavior
 
@@ -73,7 +75,7 @@ The tick owns one in-fleet ladder; the owner is paged only by Alertmanager and t
 - **Rung 0** is the condition's own action, sent to that action's target in the same tick.
 - **Rungs 1 to 3.** While the condition persists the tick emits a `ladder_rung` action to the worker (rung 1), the lane's lead (rung 2) and the orchestrator (rung 3), each in the first committed tick at or after 1, 2 and 3 tick intervals from `condition_started_at`. Each is emitted once. A condition on a lane whose class is BLOCKED skips rung 1: a relay message delivered to a blocked pane is pane input, so the tick sends no relay message to it, and rungs 2 and 3 follow at their usual times. A rung is emitted even when its recipient already received an earlier rung, and its `due_by` is the next tick interval. Its latency from the rung time is therefore at most one tick interval.
 - **The ladder ends** in the tick after the condition clears; no further rung is emitted.
-- **Owners.** `escalate_stuck` goes to the lane's lead, `escalate_stale_pr` to the lead of the lane that owns the pull request, and `escalate_drain` to the lane's lead, taken from the lane-to-lead configuration. A lane with no configured lead gives the action the orchestrator as its owner and the reason `lead_unresolved`. `fix_source` goes to the orchestrator; nothing the tick emits is addressed to the owner.
+- **Owners.** `escalate_stuck` goes to the lane's lead, `escalate_stale_pr` to the lead of the lane that owns the pull request, and `escalate_drain` to the lane's lead. The lead of every `[[lanes]]` entry is the `coordinator` of the program named by `[fleet].program`. A lane with no lead (not listed, or no coordinator set) gives the action the orchestrator as its owner and the reason `lead_unresolved`. `fix_source` goes to the orchestrator; nothing the tick emits is addressed to the owner.
 - **No lead for rung 2.** When the lane's lead cannot be resolved the tick does not address rung 2 to a missing recipient: at the rung 2 time it records a rung 2 row with reason `lead_unresolved` and emits rung 3 to the orchestrator in that same tick with reason `lead_unresolved_fallthrough`, instead of at 3 tick intervals. It is not emitted twice.
 - **Recording.** Every rung 0 to 3 is an `action` row with `rung`, `parent_action_id`, `target_role`, `target_addr` and `condition_started_at`; the `escalation_rung` view of [FR-039](./FR-039-fleet-ledger.md) joins it to the relay send.
 
@@ -117,6 +119,7 @@ The public tick command SHALL default to a 30-second total wall-clock deadline, 
 | FR-038-AC-24 | A positive ready-buffer deficit emits one `need_ready_tickets` action per owning planner project and writes its requested ticket count, project, `emitted_at` and eventual `resolved_at` to the action ledger row; the action is resolved only when that project's deficit clears. | Test |
 | FR-038-AC-25 | A slow source cannot hide completed facts; incomplete sources are named and generate source defects. A nonresponsive worker is cancelled at the command deadline; fleet tick --json returns valid JSON on timeout and early source failure, with exit 1 for a deadline, an unreadable relay or no readable lane, or the defined worker error code; a committed tick whose fleet status was partial exits 0 and reports `complete: false`. WAITING lanes receive no idle or stuck action solely from parent hook silence. | Test |
 | FR-038-AC-26 | An IDLE lane with a remaining assigned ticket whose row carries the `stale_order` flag gets `resend_order` and no `push_next_ticket` in that tick; in the next tick without the flag it gets `push_next_ticket` and no `resend_order`. | Test |
+| FR-038-AC-27 | With `[fleet].program` set, the tick's orchestrator is the program's `orchestrator`, its minder is the program's `coordinator`, each `[[lanes]]` entry's lead is the coordinator, and each scope project's planner is the program's `planner`. `[fleet_tick]` `orchestrator`, `minder`, `leads` and `planners` are refused with an error naming the scope file field. | Test |
 
 ## Dependencies
 

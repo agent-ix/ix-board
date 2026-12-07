@@ -1228,8 +1228,7 @@ mod tests {
     }
     fn config(path: &std::path::Path) -> Config {
         serde_json::from_value(serde_json::json!({
-            "version":1,"listen":"127.0.0.1:0","state_path":path.join("state.sqlite"),
-            "scopes":[]
+            "version":1,"listen":"127.0.0.1:0","state_path":path.join("state.sqlite")
         }))
         .unwrap()
     }

@@ -60,7 +60,9 @@ pub struct Config {
     /// The configured `fleet tick` interval; a tick older than twice this is not served.
     #[serde(default = "tick_interval")]
     pub fleet_tick_interval_seconds: u64,
-    /// At most four explicitly monitored scopes within the initial 1,000-series budget.
+    /// At most four explicitly monitored scopes within the initial 1,000-series budget, each
+    /// resolved from its file entry and the program registry when the file is loaded.
+    #[serde(skip)]
     pub scopes: Vec<ScopeConfig>,
 }
 
@@ -92,19 +94,66 @@ impl Selectors {
     }
 }
 
-/// One operational team's assigned work, independent of its Linear team key.
+/// One scope entry of the configuration file. The Linear team, leads and Herdr workspace come
+/// from the named program in the program registry.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ScopeFile {
+    /// Stable operational team ID used as a bounded metric label.
+    pub team_id: String,
+    /// Stable assigned-scope ID used as a bounded metric label.
+    pub scope_id: String,
+    /// Registered program whose team, leads and Herdr workspace this scope uses.
+    pub program: String,
+    /// Optional narrowing of the program's Linear team.
+    #[serde(default)]
+    pub selectors: ScopeSelectors,
+    /// Existing retro configuration, including gates, policies and source parameters.
+    pub retro_config: PathBuf,
+}
+
+/// Selectors that narrow a scope inside its program's Linear team.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeSelectors {
+    /// Initiative UUIDs or exact authoritative selectors.
+    #[serde(default)]
+    pub initiatives: Vec<String>,
+    /// Project UUIDs or exact authoritative selectors.
+    #[serde(default)]
+    pub projects: Vec<String>,
+    /// Ticket UUIDs or identifiers, including descendants.
+    #[serde(default)]
+    pub tickets: Vec<String>,
+}
+
+/// Scope keys the program registry replaced, with the place that replaced each.
+const MOVED_SCOPE: [(&str, &str); 2] = [
+    (
+        "leads",
+        "set `program`; the leads are the program scope file's coordinator, orchestrator and planner",
+    ),
+    (
+        "herdr_teams",
+        "set `program`; the Herdr workspace is the program scope file's herdr_workspace",
+    ),
+];
+
+/// One operational team's assigned work, resolved from its file entry and its program.
+#[derive(Clone, Debug)]
 pub struct ScopeConfig {
     /// Stable operational team ID used as a bounded metric label.
     pub team_id: String,
     /// Stable assigned-scope ID used as a bounded metric label.
     pub scope_id: String,
-    /// Current authoritative selectors; selector revisions are stored outside labels.
+    /// Registered program name.
+    pub program: String,
+    /// Current authoritative selectors, with the program's Linear team; selector revisions are
+    /// stored outside labels.
     pub selectors: Selectors,
-    /// Canonical server:workspace:tab identities authorized to report this scope.
+    /// The program's role addresses, authorized to report this scope.
     pub leads: Vec<String>,
-    /// Herdr workspaces to query; assigned leads still restrict attribution.
+    /// The program's Herdr workspace; assigned leads still restrict attribution.
     pub herdr_teams: Vec<String>,
     /// Existing retro configuration, including gates, policies and source parameters.
     pub retro_config: PathBuf,
@@ -116,11 +165,88 @@ impl ScopeConfig {
     pub(crate) fn owns(&self, address: &str) -> bool {
         self.leads.iter().any(|a| a.eq_ignore_ascii_case(address))
     }
+
+    /// Resolves a file entry against its registered program.
+    ///
+    /// # Errors
+    ///
+    /// The program names another program or its scope file does not set `linear_team`.
+    #[implements("FR-033-AC-16")]
+    pub fn resolve(
+        file: ScopeFile,
+        program: &crate::program_registry::ProgramDefinition,
+    ) -> Result<Self, Error> {
+        if !file.program.eq_ignore_ascii_case(program.name()) {
+            return Err(Error::Program(format!(
+                "scope {}:{} names program {:?}, not {:?}",
+                file.team_id,
+                file.scope_id,
+                file.program,
+                program.name()
+            )));
+        }
+        let team = program
+            .linear_team("the team metrics exporter")
+            .map_err(|error| Error::Program(error.to_string()))?;
+        Ok(Self {
+            team_id: file.team_id,
+            scope_id: file.scope_id,
+            program: program.name().to_owned(),
+            selectors: Selectors {
+                team: Some(team.to_owned()),
+                initiatives: file.selectors.initiatives,
+                projects: file.selectors.projects,
+                tickets: file.selectors.tickets,
+            },
+            leads: program.leads(),
+            herdr_teams: vec![program.herdr_workspace().to_owned()],
+            retro_config: file.retro_config,
+        })
+    }
 }
 impl Config {
-    /// Reads and validates configuration before binding sockets or reading sources.
+    /// Reads and validates configuration before binding sockets or reading sources, resolving
+    /// each scope's program from the ix-board configuration.
     pub fn load(path: &Path) -> Result<Self, Error> {
-        let config: Self = serde_json::from_slice(&std::fs::read(path)?)?;
+        let settings =
+            crate::settings_value().map_err(|error| Error::Program(error.to_string()))?;
+        Self::load_from(path, settings.as_ref())
+    }
+
+    /// Reads and validates configuration against a parsed ix-board configuration.
+    #[implements("FR-033-AC-12", "FR-033-AC-16")]
+    pub fn load_from(path: &Path, settings: Option<&toml::Value>) -> Result<Self, Error> {
+        let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        let scopes = value
+            .as_object_mut()
+            .and_then(|object| object.remove("scopes"))
+            .ok_or(Error::Invalid("scopes must contain 1..4 entries"))?;
+        let mut config: Self = serde_json::from_value(value)?;
+        for scope in scopes.as_array().into_iter().flatten() {
+            if let Some(object) = scope.as_object() {
+                crate::program_registry::refuse_moved(
+                    object.keys().map(String::as_str),
+                    "scopes[].",
+                    &MOVED_SCOPE,
+                )
+                .map_err(Error::Program)?;
+                if let Some(selectors) = object.get("selectors").and_then(|s| s.as_object()) {
+                    crate::program_registry::refuse_moved(
+                        selectors.keys().map(String::as_str),
+                        "scopes[].selectors.",
+                        &[(
+                            "team",
+                            "set `program`; the team is the program scope file's linear_team",
+                        )],
+                    )
+                    .map_err(Error::Program)?;
+                }
+            }
+            let file: ScopeFile = serde_json::from_value(scope.clone())?;
+            let program = crate::program_registry::resolve(settings, &file.program)
+                .map_err(|error| Error::Program(error.to_string()))?;
+            config.scopes.push(ScopeConfig::resolve(file, &program)?);
+        }
         config.validate()?;
         Ok(config)
     }

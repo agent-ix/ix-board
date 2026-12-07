@@ -25,6 +25,7 @@ mod model;
 mod named_focus;
 mod named_selection;
 pub mod orphans;
+pub mod program_registry;
 pub mod program_review;
 pub mod quota;
 mod quota_decision;

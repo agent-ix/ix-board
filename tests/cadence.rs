@@ -7,7 +7,7 @@ use ix_board::fleet::FleetConfig;
 use ix_board::fleet::ledger::Ledger;
 use ix_trace_rs::trace;
 use serde_json::json;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 fn now_ms() -> i64 {
     let millis = std::time::SystemTime::now()
@@ -17,11 +17,45 @@ fn now_ms() -> i64 {
     i64::try_from(millis).unwrap()
 }
 
+/// Writes scope files for the fixture programs and an ix-board configuration that registers
+/// them, followed by `extra`; returns the configuration path.
+fn registry(dir: &Path, extra: &str) -> PathBuf {
+    let mut config = String::new();
+    for (program, team) in [
+        ("QSL", "LINEAR-Q"),
+        ("SWM", "LINEAR-S"),
+        ("OTHER", "LINEAR-O"),
+        ("program", "LINEAR-P"),
+    ] {
+        let scope = dir.join(format!("{program}.toml"));
+        std::fs::write(
+            &scope,
+            format!("program = \"{program}\"\nlinear_team = \"{team}\"\n"),
+        )
+        .unwrap();
+        config.push_str(&format!(
+            "[programs.{program}]\nscope = {:?}\n",
+            scope.display().to_string()
+        ));
+    }
+    config.push_str(extra);
+    let path = dir.join(if extra.is_empty() {
+        "registry.toml"
+    } else {
+        "registry-extra.toml"
+    });
+    std::fs::write(&path, config).unwrap();
+    path
+}
+
+fn settings(dir: &Path) -> toml::Value {
+    toml::from_str(&std::fs::read_to_string(registry(dir, "")).unwrap()).unwrap()
+}
+
 fn manifest(path: &Path, interval_secs: u64) {
     let value = json!({
         "jobs": [{
             "program": "QSL",
-            "team": "qsl",
             "id": "retro",
             "interval_secs": interval_secs,
             "kind": "retro_snapshot",
@@ -71,18 +105,21 @@ fn cadence_hygiene_check_resolves_local_host_and_records_the_check() {
     let directory = tempfile::tempdir().unwrap();
     let manifest_path = directory.path().join("cadence.json");
     let ledger_path = directory.path().join("ledger.sqlite3");
-    ix_board::cadence::generate_default_manifest(&manifest_path, "QSL", "qsl").unwrap();
+    ix_board::cadence::generate_default_manifest(
+        &manifest_path,
+        Some(&settings(directory.path())),
+        "QSL",
+    )
+    .unwrap();
     let root = directory.path().join("worktrees");
     std::fs::create_dir(&root).unwrap();
-    let config = directory.path().join("config.toml");
-    std::fs::write(
-        &config,
-        format!(
+    let config = registry(
+        directory.path(),
+        &format!(
             "[hygiene]\nworktree_root = {:?}\ndefault_free_floor_gb = 1\n",
             root.to_str().unwrap()
         ),
-    )
-    .unwrap();
+    );
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
         .args(["cadence", "run", "hygiene-check", "--manifest"])
         .arg(&manifest_path)
@@ -121,14 +158,13 @@ fn alert_dry_run_names_one_recipient_without_starting_transport() {
             "due",
             "--program",
             "QSL",
-            "--team",
-            "qsl",
             "--alert",
             "--dry-run",
             "--manifest",
         ])
         .arg(&path)
         .env("IX_BOARD_LEDGER_PATH", &ledger)
+        .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
         .env("PATH", directory.path())
         .output()
         .unwrap();
@@ -144,17 +180,13 @@ fn alert_dry_run_names_one_recipient_without_starting_transport() {
 fn due_command(manifest: &Path, ledger: &Path) -> std::process::Output {
     assert_cmd::Command::cargo_bin("ix-board")
         .unwrap()
-        .args([
-            "cadence",
-            "due",
-            "--program",
-            "QSL",
-            "--team",
-            "qsl",
-            "--manifest",
-        ])
+        .args(["cadence", "due", "--program", "QSL", "--manifest"])
         .arg(manifest)
         .env("IX_BOARD_LEDGER_PATH", ledger)
+        .env(
+            "IX_BOARD_CONFIG_PATH",
+            registry(ledger.parent().unwrap(), ""),
+        )
         .output()
         .unwrap()
 }
@@ -164,16 +196,21 @@ fn due_command(manifest: &Path, ledger: &Path) -> std::process::Output {
 fn default_retro_manifest_generation_is_idempotent_and_never_clobbers() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("nested/cadence.json");
-    let generated = ix_board::cadence::generate_default_manifest(&path, "SWM", "qsl").unwrap();
+    let generated = ix_board::cadence::generate_default_manifest(
+        &path,
+        Some(&settings(directory.path())),
+        "SWM",
+    )
+    .unwrap();
     assert_eq!(generated.jobs.len(), 4);
     assert_eq!(generated.jobs[0].interval_secs, 1800);
     assert_eq!(
         generated.jobs[0].command,
-        ["retro", "snapshot", "--team", "qsl"]
+        ["retro", "snapshot", "--program", "SWM"]
     );
     assert_eq!(
         generated.jobs[0].after_success.as_deref().unwrap(),
-        ["retro", "delta", "--team", "qsl"]
+        ["retro", "delta", "--program", "SWM"]
     );
     assert_eq!(generated.jobs[1].id, "cadence-checker");
     assert_eq!(generated.jobs[1].interval_secs, 300);
@@ -184,15 +221,24 @@ fn default_retro_manifest_generation_is_idempotent_and_never_clobbers() {
     assert!(generated.jobs[1].after_success.is_none());
     assert!(generated.jobs[2].after_success.is_none());
     let bytes = std::fs::read(&path).unwrap();
-    let rerun = ix_board::cadence::generate_default_manifest(&path, "OTHER", "other").unwrap();
+    let rerun = ix_board::cadence::generate_default_manifest(
+        &path,
+        Some(&settings(directory.path())),
+        "OTHER",
+    )
+    .unwrap();
     assert_eq!(rerun, generated);
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 
     let existing = directory.path().join("existing.json");
     std::fs::write(&existing, br#"{"jobs":[]}"#).unwrap();
     let original = std::fs::read(&existing).unwrap();
-    let existing_manifest =
-        ix_board::cadence::generate_default_manifest(&existing, "SWM", "qsl").unwrap();
+    let existing_manifest = ix_board::cadence::generate_default_manifest(
+        &existing,
+        Some(&settings(directory.path())),
+        "SWM",
+    )
+    .unwrap();
     assert!(existing_manifest.jobs.is_empty());
     assert_eq!(std::fs::read(&existing).unwrap(), original);
 }
@@ -205,9 +251,10 @@ fn cadence_due_creates_the_default_manifest_on_first_run() {
     let ledger = directory.path().join("ledger.sqlite3");
     let run = || {
         std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
-            .args(["cadence", "due", "--program", "SWM", "--team", "qsl"])
+            .args(["cadence", "due", "--program", "SWM"])
             .env("XDG_CONFIG_HOME", &config_home)
             .env("IX_BOARD_LEDGER_PATH", &ledger)
+            .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
             .env_remove("IX_BOARD_CADENCE_MANIFEST")
             .output()
             .unwrap()
@@ -216,7 +263,7 @@ fn cadence_due_creates_the_default_manifest_on_first_run() {
     assert_eq!(first.status.code(), Some(1));
     let path = config_home.join("ix-board/cadence.json");
     let bytes = std::fs::read(&path).unwrap();
-    assert!(String::from_utf8_lossy(&first.stdout).contains("retro-qsl due"));
+    assert!(String::from_utf8_lossy(&first.stdout).contains("retro-swm due"));
     let second = run();
     assert_eq!(second.status.code(), Some(1));
     assert_eq!(std::fs::read(path).unwrap(), bytes);
@@ -231,7 +278,6 @@ fn cadence_run_releases_ledger_for_fleet_tick_and_concurrent_due() {
     let value = json!({
         "jobs": [{
             "program": "QSL",
-            "team": "qsl",
             "id": "tick",
             "interval_secs": 3600,
             "kind": "fleet_tick",
@@ -240,8 +286,7 @@ fn cadence_run_releases_ledger_for_fleet_tick_and_concurrent_due() {
         }]
     });
     std::fs::write(&manifest_path, serde_json::to_vec(&value).unwrap()).unwrap();
-    let config_path = directory.path().join("config.toml");
-    std::fs::write(&config_path, "[fleet]\nhost_timeout_secs = 1\n").unwrap();
+    let config_path = registry(directory.path(), "[fleet]\nhost_timeout_secs = 1\n");
 
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
         .args(["cadence", "run", "tick", "--manifest"])
@@ -280,7 +325,6 @@ fn cadence_hygiene_job_runs_the_focus_hygiene_argv() {
     let value = json!({
         "jobs": [{
             "program": "QSL",
-            "team": "qsl",
             "id": "hygiene",
             "interval_secs": 3600,
             "kind": "hygiene",
@@ -293,6 +337,7 @@ fn cadence_hygiene_job_runs_the_focus_hygiene_argv() {
         .args(["cadence", "run", "hygiene", "--manifest"])
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
+        .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
         .output()
         .unwrap();
     assert!(
@@ -320,10 +365,8 @@ fn cadence_runs_non_notifying_delta_after_snapshot() {
     std::fs::write(
         &retro_config,
         serde_json::to_vec(&json!({
-            "team": "QSL",
-            "projects": [],
-            "gate_tickets": [],
-            "repos": []
+            "program": "QSL",
+            "gate_tickets": []
         }))
         .unwrap(),
     )
@@ -334,7 +377,6 @@ fn cadence_runs_non_notifying_delta_after_snapshot() {
     let manifest_value = json!({
         "jobs": [{
             "program": "QSL",
-            "team": "qsl",
             "id": "retro",
             "interval_secs": 1800,
             "kind": "retro_snapshot",
@@ -348,6 +390,7 @@ fn cadence_runs_non_notifying_delta_after_snapshot() {
         .args(["cadence", "run", "retro", "--manifest"])
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
+        .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
         .env("TEAM_RETRO_HOME", &retro_home)
         .env("IX_BOARD_CADENCE_MANIFEST", &unrelated_manifest)
         .output()
@@ -381,10 +424,8 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
     std::fs::write(
         &retro_config,
         serde_json::to_vec(&json!({
-            "team": "QSL",
-            "projects": [],
+            "program": "QSL",
             "gate_tickets": [],
-            "repos": [],
             "gate_log": null
         }))
         .unwrap(),
@@ -397,7 +438,6 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
     let failed_snapshot = json!({
         "jobs": [{
             "program": "QSL",
-            "team": "qsl",
             "id": "failed-snapshot",
             "interval_secs": 1800,
             "kind": "retro_snapshot",
@@ -415,6 +455,7 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
         .args(["cadence", "run", "failed-snapshot", "--manifest"])
         .arg(&failed_snapshot_manifest)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
+        .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
         .env("TEAM_RETRO_HOME", &retro_home)
         .output()
         .unwrap();
@@ -438,7 +479,6 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
     let failed_delta = json!({
         "jobs": [{
             "program": "QSL",
-            "team": "qsl",
             "id": "failed-delta",
             "interval_secs": 1800,
             "kind": "retro_snapshot",
@@ -456,6 +496,7 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
         .args(["cadence", "run", "failed-delta", "--manifest"])
         .arg(&failed_delta_manifest)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
+        .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
         .env("TEAM_RETRO_HOME", &retro_home)
         .output()
         .unwrap();
@@ -476,31 +517,43 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
 fn generated_cadence_manifest_uses_the_auto_detected_team_sources() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("qsl-cadence.json");
-    let manifest = ix_board::cadence::generate_default_manifest(&path, "QSL", "QSL").unwrap();
+    let manifest = ix_board::cadence::generate_default_manifest(
+        &path,
+        Some(&settings(directory.path())),
+        "QSL",
+    )
+    .unwrap();
     assert_eq!(manifest.jobs.len(), 4);
     assert_eq!(manifest.jobs[0].interval_secs, 1800);
     assert_eq!(manifest.jobs[0].owner_role, "minder");
     assert_eq!(
         manifest.jobs[0].command,
-        ["retro", "snapshot", "--team", "QSL"]
+        ["retro", "snapshot", "--program", "QSL"]
     );
     assert_eq!(
         manifest.jobs[0].after_success.as_deref().unwrap(),
-        ["retro", "delta", "--team", "QSL"]
+        ["retro", "delta", "--program", "QSL"]
+    );
+    let program = ix_board::program_registry::ProgramDefinition::new(
+        PathBuf::from("examples/program/example.toml"),
+        false,
+        toml::from_str(include_str!("../examples/program/example.toml")).unwrap(),
     );
     let retro_config = ix_board::retro::RetroConfig::parse(
-        Path::new("examples/qsl/retro.json"),
-        include_str!("../examples/qsl/retro.json"),
+        Path::new("examples/program/retro.json"),
+        include_str!("../examples/program/retro.json"),
+        &program,
     )
     .unwrap();
-    assert_eq!(retro_config.team, "QSL");
-    assert_eq!(retro_config.herdr_teams, ["QSL"]);
+    assert_eq!(retro_config.team, "example");
+    assert_eq!(retro_config.herdr_teams, ["example"]);
+    assert_eq!(retro_config.linear_teams, ["EX"]);
     assert!(
         retro_config
             .gate_log
             .as_ref()
             .unwrap()
-            .ends_with("QSL/gate.jsonl")
+            .ends_with("example/gate.jsonl")
     );
 }
 
@@ -513,7 +566,6 @@ fn cadence_run_records_a_child_failure() {
     let value = json!({
         "jobs": [{
             "program": "QSL",
-            "team": "qsl",
             "id": "hygiene-fail",
             "interval_secs": 3600,
             "kind": "hygiene",
@@ -526,6 +578,7 @@ fn cadence_run_records_a_child_failure() {
         .args(["cadence", "run", "hygiene-fail", "--manifest"])
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
+        .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -590,8 +643,8 @@ fn stability_default_cadence_needs_no_flags_and_schedules_no_notifications() {
     let directory = tempfile::tempdir().unwrap();
     let manifest = ix_board::cadence::generate_default_manifest(
         &directory.path().join("cadence.json"),
+        Some(&settings(directory.path())),
         "SWM",
-        "swm",
     )
     .unwrap();
     assert!(
@@ -604,14 +657,14 @@ fn stability_default_cadence_needs_no_flags_and_schedules_no_notifications() {
         manifest
             .jobs
             .iter()
-            .any(|job| job.command == ["retro", "snapshot", "--team", "swm"])
+            .any(|job| job.command == ["retro", "snapshot", "--program", "SWM"])
     );
     assert!(manifest.jobs.iter().any(|job| job.after_success.as_deref()
         == Some(&[
             "retro".to_owned(),
             "delta".to_owned(),
-            "--team".to_owned(),
-            "swm".to_owned()
+            "--program".to_owned(),
+            "SWM".to_owned()
         ])));
     for job in manifest.jobs {
         assert!(
@@ -629,8 +682,8 @@ fn generated_hourly_fleet_self_test_uses_validated_cadence_route() {
     let directory = tempfile::tempdir().unwrap();
     let manifest = ix_board::cadence::generate_default_manifest(
         &directory.path().join("cadence.json"),
+        Some(&settings(directory.path())),
         "program",
-        "team",
     )
     .unwrap();
     let job = manifest
@@ -642,4 +695,36 @@ fn generated_hourly_fleet_self_test_uses_validated_cadence_route() {
     assert_eq!(job.kind, ix_board::cadence::JobKind::FleetSelfTest);
     assert_eq!(job.command, ["fleet", "self-test"]);
     ix_board::cadence::validate_manifest(&manifest).unwrap();
+}
+
+#[test]
+#[trace("FR-049-AC-13", "FR-019-AC-8")]
+fn job_team_is_the_lower_case_program_name_and_a_manifest_team_is_refused() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cadence.json");
+    manifest(&path, 3600);
+    let settings = settings(directory.path());
+    let loaded = ix_board::cadence::load_manifest_from(&path, Some(&settings)).unwrap();
+    // The ledger key is the program name, not the Linear team, so run history recorded under
+    // `qsl` carries over whatever the scope file's linear_team is.
+    assert_eq!(loaded.jobs[0].team, "qsl");
+    assert_eq!(
+        ix_board::cadence::program_team(Some(&settings), "qsl").unwrap(),
+        ix_board::cadence::program_team(Some(&settings), "QSL").unwrap()
+    );
+    let message = ix_board::cadence::load_manifest_from(&path, None)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("[programs.QSL]"), "{message}");
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["jobs"][0]["team"] = json!("qsl");
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let message = ix_board::cadence::load_manifest_from(&path, Some(&settings))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("jobs[].team was removed") && message.contains("lower case"),
+        "{message}"
+    );
 }
