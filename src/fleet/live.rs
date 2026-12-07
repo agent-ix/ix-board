@@ -777,8 +777,11 @@ impl PromHttp {
     ///
     /// # Errors
     ///
-    /// The client could not be built.
+    /// `base` is not a valid URL or carries credentials (userinfo).
+    #[implements("FR-048-AC-19")]
     pub fn new(base: &str, timeout: Duration) -> Result<Self, SourceError> {
+        crate::http_text::reject_userinfo(base)
+            .map_err(|e| SourceError(format!("prometheus: {e}")))?;
         Ok(Self {
             base: base.trim_end_matches('/').to_owned(),
             timeout,
@@ -806,8 +809,12 @@ impl PromHttp {
     fn get(&self, params: &[(&str, &str)]) -> Result<String, SourceError> {
         let url = reqwest::Url::parse_with_params(&format!("{}/api/v1/query", self.base), params)
             .map_err(|e| SourceError(format!("prometheus: {e}")))?;
-        crate::http_text::fetch_text(url.as_str(), self.timeout)
-            .map_err(|e| SourceError(format!("prometheus: {e}")))
+        crate::http_text::fetch_text(url.as_str(), self.timeout).map_err(|e| match e {
+            crate::http_text::FetchError::Status(status) => {
+                SourceError(format!("prometheus: HTTP {status}"))
+            }
+            other => SourceError(format!("prometheus: {other}")),
+        })
     }
 }
 

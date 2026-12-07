@@ -2129,8 +2129,11 @@ fn prometheus_federate_url(settings: Option<&toml::Value>, host: Option<&str>) -
 
 #[implements("FR-048-AC-7", "FR-048-AC-9")]
 fn fetch_metrics_text(url: &str) -> Result<String, Error> {
-    ix_board::http_text::fetch_text(url, std::time::Duration::from_secs(15))
-        .map_err(|message| Error::ProgramReview { message })
+    ix_board::http_text::fetch_text(url, std::time::Duration::from_secs(15)).map_err(|error| {
+        Error::ProgramReview {
+            message: error.to_string(),
+        }
+    })
 }
 
 /// Compares a registered program's lanes with the relay registry.
@@ -3994,7 +3997,8 @@ fn run_hygiene(
     let mtime_scan_entries = config.mtime_scan_entries.unwrap_or(100_000);
     let mtime_scan_duration = Duration::from_millis(config.mtime_scan_duration_ms.unwrap_or(2_000));
     let free_bytes = free_disk_bytes(&root).ok();
-    let (processes, uninspectable) = system_process_table_scoped().unwrap_or_default();
+    let (processes, uninspectable) =
+        system_process_table_scoped(std::slice::from_ref(&root)).unwrap_or_default();
     let mounts = system_mount_table().ok();
     let root_mount_safety = if mounts
         .as_ref()
@@ -4070,7 +4074,7 @@ fn run_hygiene(
             .unwrap_or_else(|_| SystemTime::now());
         let mut decision = clean_decision(&target, &worktree, now, modified, &policy, &processes);
         if apply && decision.eligible {
-            let latest = system_process_table().unwrap_or_default();
+            let latest = system_process_table(std::slice::from_ref(&root)).unwrap_or_default();
             let newest_modified =
                 newest_mtime_under(&target, mtime_scan_entries, mtime_scan_duration)
                     .unwrap_or_else(|_| SystemTime::now());
@@ -4234,11 +4238,12 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         },
     }
 
-    let (process_table, uninspectable) = system_process_table_scoped().unwrap_or_default();
     let dev_root = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join("dev"))
         .unwrap_or_else(|| PathBuf::from("/dev-root-unavailable"));
+    let (process_table, uninspectable) =
+        system_process_table_scoped(std::slice::from_ref(&dev_root)).unwrap_or_default();
     let dev_processes = dev_process_findings(&dev_root, &process_table);
     let exit_code = host_exit_code(
         &auth,
@@ -4303,6 +4308,7 @@ fn resolve_host_label() -> Option<String> {
 }
 
 /// First dot-separated label of a node name.
+#[implements("FR-050-AC-7")]
 fn short_name(name: &str) -> String {
     name.split('.').next().unwrap_or_default().to_owned()
 }
