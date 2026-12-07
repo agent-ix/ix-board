@@ -995,9 +995,6 @@ mod tests {
                 observed_at_ms: 1_500,
                 evidence: None,
                 reason: None,
-                session: None,
-                expect_ticket: None,
-                delivered_at_ms: None,
             },
         }
     }

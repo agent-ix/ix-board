@@ -278,7 +278,7 @@ impl AssignBus for Relay {
         lane: &str,
         tickets: Vec<AssignedTicket>,
     ) -> Result<AssignmentList, String> {
-        self.assign(writer, lane, &AssignWrite::Set(tickets), None)
+        self.assign(writer, lane, &AssignWrite::Set(tickets))
             .map_err(|e| e.to_string())
     }
 

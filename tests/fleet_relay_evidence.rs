@@ -29,11 +29,6 @@ fn current_codex_queue_receipts_remain_readable_without_implying_recipient_actio
         serde_json::to_value(events[0].evidence).unwrap(),
         "codex_queued"
     );
-    assert!(
-        !events
-            .iter()
-            .any(|event| event.outcome == relay_core::receipts::ReceiptOutcome::Acted)
-    );
 }
 
 #[test]

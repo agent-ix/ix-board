@@ -249,9 +249,6 @@ mod tests {
             observed_at_ms: 3,
             evidence: None,
             reason: None,
-            session: None,
-            expect_ticket: None,
-            delivered_at_ms: None,
         };
         let registry = RegistryView {
             now_ms: 4,
