@@ -1545,3 +1545,43 @@ fn classified_states_do_not_emit_fix_source_but_failed_sources_do() {
     let out = rig.tick(&report(T0, vec![], defects));
     assert_eq!(of(&out, ActionKind::FixSource).len(), 2);
 }
+
+#[trace("FR-038-AC-28")]
+#[test]
+fn a_failed_cadence_run_is_a_fix_source_action_and_a_succeeded_one_is_not() {
+    let rig = Rig::new(300);
+    {
+        let mut ledger = ix_board::fleet::ledger::Ledger::open(&rig.path(), &rig.config).unwrap();
+        for (job, succeeded) in [("retro", false), ("audit", true)] {
+            ledger.cadence_start("prog", "team", job, T0).unwrap();
+            ledger
+                .cadence_finish(
+                    "prog",
+                    "team",
+                    job,
+                    T0 + 1,
+                    succeeded,
+                    Some("exit status 2"),
+                )
+                .unwrap();
+        }
+    }
+    let mut bus = FakeBus { events: Vec::new() };
+    let mut status = report(T0 + 1000, vec![working(LANE)], vec![]);
+    let inputs = ix_board::fleet::tick::TickInputs {
+        settings: &rig.settings,
+        facts: &rig.facts,
+        orders: &rig.orders,
+        session: None,
+    };
+    let out = ix_board::fleet::tick::commit_with_sends(&rig.config, &mut status, &inputs, &mut bus)
+        .unwrap();
+    let fixes = of(&out, ActionKind::FixSource);
+    assert_eq!(fixes.len(), 1, "{:?}", out.actions);
+    assert_eq!(fixes[0].detail["source"], "cadence:prog/team/retro");
+    assert_eq!(fixes[0].detail["defect"], "CadenceFailed");
+    assert!(
+        status.complete,
+        "a failed cadence run is not a lane reading gap"
+    );
+}

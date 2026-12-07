@@ -347,6 +347,43 @@ impl Ledger {
             .optional()?)
     }
 
+    /// Adds a `cadence_failed` defect to `report` for each job whose latest run failed, so the
+    /// tick routes it as a `fix_source` action.
+    ///
+    /// # Errors
+    ///
+    /// A ledger read failure.
+    #[implements("FR-038-AC-28")]
+    pub fn add_failed_cadence_runs(
+        &self,
+        report: &mut crate::fleet::FleetReport,
+    ) -> Result<(), LedgerError> {
+        let mut statement = self.connection.prepare(
+            "SELECT program, team, job_id, detail FROM cadence_job_run
+             WHERE outcome='failed' ORDER BY program, team, job_id",
+        )?;
+        let failed = statement
+            .query_map([], |row| {
+                Ok((
+                    format!(
+                        "{}/{}/{}",
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?
+                    ),
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (job, detail) in failed {
+            report.add_cadence_failure(
+                &job,
+                detail.unwrap_or_else(|| "cadence run failed".to_owned()),
+            );
+        }
+        Ok(())
+    }
+
     /// Starts a cadence invocation, replacing the job's latest run row.
     #[implements("FR-049-AC-2")]
     pub fn cadence_start(

@@ -389,6 +389,8 @@ pub enum DefectKind {
     ClosedPaneHistory,
     /// The lane focus record names one ticket and the lane's branch names another.
     FocusMismatch,
+    /// The latest run of a cadence job failed.
+    CadenceFailed,
 }
 
 impl DefectKind {
@@ -582,6 +584,22 @@ impl FleetReport {
         });
         self.defects.sort();
         self.complete = false;
+    }
+
+    /// Records a failed cadence job run. It names a broken source of scheduled work, not a lane
+    /// reading gap, so the report's completeness is unchanged.
+    #[implements("FR-038-AC-28")]
+    pub fn add_cadence_failure(&mut self, job: &str, reason: String) {
+        self.defects.push(Defect {
+            kind: DefectKind::CadenceFailed,
+            source: format!("cadence:{job}"),
+            host: None,
+            lane: None,
+            reason,
+            observed_ms: self.run_ms,
+            first_seen_ms: None,
+        });
+        self.defects.sort();
     }
 
     /// Adds the `ledger_unwritable` defect for a run whose ledger write failed.

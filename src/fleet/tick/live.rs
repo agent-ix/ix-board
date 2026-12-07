@@ -555,7 +555,7 @@ pub struct TickInputs<'a> {
 /// # Errors
 ///
 /// A ledger failure; no tick is committed then.
-#[implements("FR-039-AC-13", "FR-037-AC-1", "FR-037-AC-2")]
+#[implements("FR-039-AC-13", "FR-037-AC-1", "FR-037-AC-2", "FR-038-AC-28")]
 pub fn commit_with_sends(
     config: &FleetConfig,
     report: &mut crate::fleet::FleetReport,
@@ -582,6 +582,9 @@ pub fn commit_with_sends(
     };
     let path = ledger::resolve_path(config).map_err(|e| FleetError::Ledger(e.to_string()))?;
     let mut ledger = Ledger::open(&path, config).map_err(|e| FleetError::Ledger(e.to_string()))?;
+    ledger
+        .add_failed_cadence_runs(report)
+        .map_err(|e| FleetError::Ledger(e.to_string()))?;
     ledger
         .commit_tick(&TickCommit {
             report,
