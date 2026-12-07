@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// GitHub's GraphQL endpoint.
 pub const GITHUB_GRAPHQL_URL: &str = "https://api.github.com/graphql";
@@ -99,8 +99,9 @@ struct Commit {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReviewConnection {
+    total_count: u64,
     nodes: Vec<Review>,
 }
 
@@ -112,8 +113,9 @@ struct Review {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ReviewCommentConnection {
+    total_count: u64,
     nodes: Vec<ReviewComment>,
 }
 
@@ -133,6 +135,8 @@ fn parse_time_ms(value: &str) -> Result<i64, String> {
 
 impl PullRequestSnapshot {
     /// The latest of the head commit's committer time and the review and review-comment times.
+    /// When the read holds only part of the reviews or of one review's comments, the activity is
+    /// unavailable: an unread review could be the latest activity.
     #[implements("FR-041-AC-25")]
     pub fn last_activity_ms(&self) -> Result<i64, String> {
         let head = self
@@ -141,6 +145,16 @@ impl PullRequestSnapshot {
             .iter()
             .find(|node| node.commit.oid == self.head_ref_oid)
             .ok_or_else(|| "GitHub pull request response omitted the head commit".to_owned())?;
+        let truncated = |total: u64, read: usize| total > read as u64;
+        if truncated(self.reviews.total_count, self.reviews.nodes.len())
+            || self
+                .reviews
+                .nodes
+                .iter()
+                .any(|review| truncated(review.comments.total_count, review.comments.nodes.len()))
+        {
+            return Err("reviews_truncated".to_owned());
+        }
         let mut latest = parse_time_ms(&head.commit.committed_date)?;
         for review in &self.reviews.nodes {
             let times = review.submitted_at.iter().chain(
@@ -166,23 +180,19 @@ impl PullRequestSnapshot {
             .transpose()
     }
 
-    /// Commits authored in `start..=end` (Unix seconds). The read holds the newest commits only;
-    /// when older commits were not read and the oldest read one is inside the window, the count
-    /// is unavailable rather than short.
+    /// Commits authored in `start..=end` (Unix seconds). Author dates are not ordered, so when the
+    /// read holds only part of the commit list the count is unavailable rather than short.
     #[implements("FR-041-AC-10")]
     pub fn commits_between(&self, start: i64, end: i64) -> Result<u64, String> {
+        if self.commits.total_count > self.commits.nodes.len() as u64 {
+            return Err("GitHub commit list exceeded the batched read bound".to_owned());
+        }
         let mut count = 0_u64;
-        let mut oldest = None::<i64>;
         for node in &self.commits.nodes {
             let authored = parse_time_ms(&node.commit.authored_date)?.div_euclid(1000);
-            oldest = Some(oldest.map_or(authored, |oldest| oldest.min(authored)));
             if (start..=end).contains(&authored) {
                 count = count.saturating_add(1);
             }
-        }
-        let unread = self.commits.total_count > self.commits.nodes.len() as u64;
-        if unread && oldest.is_none_or(|oldest| oldest >= start) {
-            return Err("GitHub commit list exceeded the batched read bound".to_owned());
         }
         Ok(count)
     }
@@ -277,8 +287,8 @@ fn pull_request_query(keys: &[PullRequestKey]) -> (String, BTreeMap<(usize, usiz
     query.push_str(&format!(
         " }} fragment Facts on PullRequest {{ headRefOid mergedAt \
          commits(last: {COMMITS_PER_PULL_REQUEST}) {{ totalCount nodes {{ commit {{ oid authoredDate committedDate }} }} }} \
-         reviews(last: {REVIEWS_PER_PULL_REQUEST}) {{ nodes {{ submittedAt \
-         comments(last: {COMMENTS_PER_REVIEW}) {{ nodes {{ createdAt updatedAt }} }} }} }} }}"
+         reviews(last: {REVIEWS_PER_PULL_REQUEST}) {{ totalCount nodes {{ submittedAt \
+         comments(last: {COMMENTS_PER_REVIEW}) {{ totalCount nodes {{ createdAt updatedAt }} }} }} }} }}"
     ));
     (query, aliases)
 }
@@ -356,10 +366,38 @@ pub struct PullRequestReads {
     graphql: Result<GraphQl, String>,
     slots: Mutex<BTreeMap<String, Slot>>,
     done: Condvar,
+    /// End of the source budget; a reader waiting on another reader's read stops here.
+    deadline: Instant,
+}
+
+/// The slots one reader claimed. Dropping it, after an answer, an error or a panic, marks every
+/// claimed slot still pending as unavailable and wakes the waiters.
+struct Claim<'a> {
+    reads: &'a PullRequestReads,
+    urls: Vec<String>,
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        let mut slots = self
+            .reads
+            .slots
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for url in &self.urls {
+            if let Some(slot @ Slot::Pending) = slots.get_mut(url) {
+                *slot = Slot::Done(Err(
+                    "GitHub pull request reader stopped before answering".to_owned()
+                ));
+            }
+        }
+        self.reads.done.notify_all();
+    }
 }
 
 impl PullRequestReads {
-    /// A reader for `endpoint`; without a token every read is unavailable.
+    /// A reader for `endpoint` whose source budget is `timeout` from now; without a token every
+    /// read is unavailable.
     pub fn new(endpoint: &str, token: Option<String>, timeout: Duration) -> Self {
         let graphql = token
             .ok_or_else(|| "github_token_unconfigured".to_owned())
@@ -379,6 +417,7 @@ impl PullRequestReads {
             graphql,
             slots: Mutex::new(BTreeMap::new()),
             done: Condvar::new(),
+            deadline: Instant::now() + timeout,
         }
     }
 
@@ -395,6 +434,16 @@ impl PullRequestReads {
     #[implements("FR-041-AC-25")]
     #[implements("FR-041-AC-10")]
     pub fn read(&self, urls: &[&str]) -> BTreeMap<String, Result<PullRequestSnapshot, String>> {
+        self.read_with(urls, |claimed| self.fetch(claimed))
+    }
+
+    /// [`Self::read`] with the fetch of this reader's claimed URLs supplied by the caller.
+    #[implements("FR-041-AC-25")]
+    fn read_with(
+        &self,
+        urls: &[&str],
+        fetch: impl FnOnce(&[&str]) -> Vec<Result<PullRequestSnapshot, String>>,
+    ) -> BTreeMap<String, Result<PullRequestSnapshot, String>> {
         let mut claimed = Vec::new();
         {
             let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
@@ -405,28 +454,47 @@ impl PullRequestReads {
                 });
             }
         }
-        let fetched = self.fetch(&claimed);
-        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
-        for (url, result) in claimed.iter().zip(fetched) {
-            slots.insert((*url).to_owned(), Slot::Done(result));
+        let claim = Claim {
+            reads: self,
+            urls: claimed.iter().map(|url| (*url).to_owned()).collect(),
+        };
+        let fetched = if claimed.is_empty() {
+            Vec::new()
+        } else {
+            fetch(&claimed)
+        };
+        {
+            let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+            for (url, result) in claimed.iter().zip(fetched) {
+                slots.insert((*url).to_owned(), Slot::Done(result));
+            }
         }
-        self.done.notify_all();
+        drop(claim);
+        let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         loop {
             let pending = urls
                 .iter()
                 .any(|url| matches!(slots.get(*url), Some(Slot::Pending) | None));
-            if !pending {
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            if !pending || remaining.is_zero() {
                 break;
             }
             slots = self
                 .done
-                .wait(slots)
-                .unwrap_or_else(PoisonError::into_inner);
+                .wait_timeout(slots, remaining)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
         urls.iter()
-            .filter_map(|url| match slots.get(*url) {
-                Some(Slot::Done(result)) => Some(((*url).to_owned(), result.clone())),
-                _ => None,
+            .map(|url| {
+                let result = match slots.get(*url) {
+                    Some(Slot::Done(result)) => result.clone(),
+                    _ => Err(
+                        "GitHub pull request read did not finish within the source budget"
+                            .to_owned(),
+                    ),
+                };
+                ((*url).to_owned(), result)
             })
             .collect()
     }
@@ -621,7 +689,7 @@ mod tests {
             "commits": {"totalCount": 1, "nodes": [{"commit": {
                 "oid": head, "authoredDate": committed, "committedDate": committed
             }}]},
-            "reviews": {"nodes": [{"submittedAt": review, "comments": {"nodes": [
+            "reviews": {"totalCount": 1, "nodes": [{"submittedAt": review, "comments": {"totalCount": 1, "nodes": [
                 {"createdAt": review, "updatedAt": comment}
             ]}}]}
         })
@@ -769,7 +837,7 @@ mod tests {
                 {"commit": {"oid": "c2", "authoredDate": "2026-11-25T10:30:00Z", "committedDate": "2026-11-25T10:30:00Z"}},
                 {"commit": {"oid": "c3", "authoredDate": "2026-11-25T11:30:00Z", "committedDate": "2026-11-25T11:30:00Z"}}
             ]},
-            "reviews": {"nodes": []}
+            "reviews": {"totalCount": 0, "nodes": []}
         }))
         .unwrap();
         let start = ms("2026-11-25T10:00:00Z") / 1000;
@@ -785,6 +853,133 @@ mod tests {
             truncated.commits_between(start - 7200, end),
             Err("GitHub commit list exceeded the batched read bound".to_owned())
         );
-        assert_eq!(truncated.commits_between(start, end), Ok(2));
+        // Author dates are not ordered: an unread older commit may still fall in the window.
+        assert_eq!(
+            truncated.commits_between(start, end),
+            Err("GitHub commit list exceeded the batched read bound".to_owned())
+        );
+    }
+
+    #[trace("FR-041-AC-25")]
+    #[test]
+    fn truncated_reviews_or_review_comments_make_activity_unavailable() {
+        let complete: PullRequestSnapshot = serde_json::from_value(node(
+            "aaa",
+            "2026-11-25T10:00:00Z",
+            "2026-11-25T11:00:00Z",
+            "2026-11-25T12:00:00Z",
+        ))
+        .unwrap();
+        assert_eq!(complete.last_activity_ms(), Ok(ms("2026-11-25T12:00:00Z")));
+        let mut reviews = complete.clone();
+        reviews.reviews.total_count = 21;
+        assert_eq!(
+            reviews.last_activity_ms(),
+            Err("reviews_truncated".to_owned())
+        );
+        let mut comments = complete;
+        comments.reviews.nodes[0].comments.total_count = 21;
+        assert_eq!(
+            comments.last_activity_ms(),
+            Err("reviews_truncated".to_owned())
+        );
+    }
+
+    fn snapshot() -> PullRequestSnapshot {
+        serde_json::from_value(node(
+            "aaa",
+            "2026-11-25T10:00:00Z",
+            "2026-11-25T10:00:00Z",
+            "2026-11-25T10:00:00Z",
+        ))
+        .unwrap()
+    }
+
+    const URL: &str = "https://github.com/agent-ix/ix-board/pull/1";
+
+    type Answers = BTreeMap<String, Result<PullRequestSnapshot, String>>;
+
+    /// Starts a reader that claims [`URL`] and holds its fetch until the returned sender says
+    /// whether to answer (`true`) or panic (`false`).
+    fn claim_in_flight(
+        reads: &std::sync::Arc<PullRequestReads>,
+    ) -> (
+        std::sync::mpsc::Sender<bool>,
+        std::thread::JoinHandle<Answers>,
+    ) {
+        let (claimed_tx, claimed_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<bool>();
+        let fetcher = std::sync::Arc::clone(reads);
+        let handle = std::thread::spawn(move || {
+            fetcher.read_with(&[URL], |claimed| {
+                claimed_tx.send(claimed.len()).unwrap();
+                if release_rx.recv().unwrap() {
+                    vec![Ok(snapshot())]
+                } else {
+                    panic!("fetch failed");
+                }
+            })
+        });
+        assert_eq!(claimed_rx.recv().unwrap(), 1);
+        (release_tx, handle)
+    }
+
+    fn never_fetch(_: &[&str]) -> Vec<Result<PullRequestSnapshot, String>> {
+        panic!("a waiter must not read a pull request already in flight")
+    }
+
+    #[trace("FR-041-AC-25")]
+    #[test]
+    fn a_reader_waiting_on_a_read_in_flight_gets_its_answer() {
+        let reads = std::sync::Arc::new(PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            None,
+            Duration::from_secs(30),
+        ));
+        let (release, fetcher) = claim_in_flight(&reads);
+        let waiter_reads = std::sync::Arc::clone(&reads);
+        let waiter = std::thread::spawn(move || waiter_reads.read_with(&[URL], never_fetch));
+        std::thread::sleep(Duration::from_millis(50));
+        release.send(true).unwrap();
+        assert_eq!(waiter.join().unwrap()[URL], Ok(snapshot()));
+        assert_eq!(fetcher.join().unwrap()[URL], Ok(snapshot()));
+    }
+
+    #[trace("FR-041-AC-25")]
+    #[test]
+    fn a_failed_fetch_leaves_its_waiters_with_an_unavailable_read() {
+        let reads = std::sync::Arc::new(PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            None,
+            Duration::from_secs(30),
+        ));
+        let (release, fetcher) = claim_in_flight(&reads);
+        let waiter_reads = std::sync::Arc::clone(&reads);
+        let waiter = std::thread::spawn(move || waiter_reads.read_with(&[URL], never_fetch));
+        std::thread::sleep(Duration::from_millis(50));
+        release.send(false).unwrap();
+        assert!(fetcher.join().is_err(), "the fetcher panicked");
+        assert_eq!(
+            waiter.join().unwrap()[URL],
+            Err("GitHub pull request reader stopped before answering".to_owned())
+        );
+    }
+
+    #[trace("FR-041-AC-25")]
+    #[test]
+    fn a_waiter_stops_at_the_source_budget() {
+        let reads = std::sync::Arc::new(PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            None,
+            Duration::from_millis(200),
+        ));
+        let (release, fetcher) = claim_in_flight(&reads);
+        let read = reads.read_with(&[URL], never_fetch);
+        assert_eq!(
+            read[URL],
+            Err("GitHub pull request read did not finish within the source budget".to_owned())
+        );
+        release.send(true).unwrap();
+        fetcher.join().unwrap();
     }
 }

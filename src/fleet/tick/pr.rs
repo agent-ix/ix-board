@@ -966,7 +966,7 @@ mod tests {
             "commits": {"totalCount": 1, "nodes": [{"commit": {
                 "oid": head, "authoredDate": committed, "committedDate": committed
             }}]},
-            "reviews": {"nodes": []}
+            "reviews": {"totalCount": 0, "nodes": []}
         })
     }
 
