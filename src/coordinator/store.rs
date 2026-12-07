@@ -220,7 +220,13 @@ impl Store {
         )
     }
 
-    #[implements("FR-054-AC-1", "FR-054-AC-3", "FR-054-AC-4", "FR-054-AC-6")]
+    #[implements(
+        "FR-054-AC-1",
+        "FR-054-AC-3",
+        "FR-054-AC-4",
+        "FR-054-AC-6",
+        "FR-054-AC-13"
+    )]
     pub(super) fn observe(
         &mut self,
         program: &str,
@@ -291,7 +297,8 @@ impl Store {
         "FR-054-AC-3",
         "FR-054-AC-4",
         "FR-054-AC-5",
-        "FR-054-AC-6"
+        "FR-054-AC-6",
+        "FR-054-AC-13"
     )]
     fn observe_inner(
         &mut self,
@@ -336,6 +343,11 @@ impl Store {
             })
             .collect::<BTreeMap<_, _>>();
         for lane in &mut observation.lanes {
+            let fleet_reason = observation
+                .faults
+                .get(&format!("lane:{}", lane.lane))
+                .cloned()
+                .or_else(|| lane.unavailable.clone());
             if !order_permits_existing(lane, heads.get(&lane.lane).and_then(|head| head.as_deref()))
             {
                 lane.unavailable =
@@ -376,7 +388,7 @@ impl Store {
                 lane.class,
                 ClassKind::Working | ClassKind::Waiting | ClassKind::Idle
             ) {
-                let reason = format!("lane requires investigation: {:?}", lane.class);
+                let reason = investigation_reason(lane.class, fleet_reason.as_deref());
                 lane.unavailable = Some(reason.clone());
                 observation
                     .faults
@@ -552,18 +564,19 @@ impl Store {
                 }
             }
         }
-        for (source, reason) in &observation.faults {
+        let fault_groups = group_faults(&observation.faults, &observation.lanes);
+        for (key, group) in &fault_groups {
             let id = condition_id(
                 &entry.coordinator,
                 program,
-                source,
+                key,
                 ConditionKind::SourceFault,
                 None,
             )?;
             let mut finding = stored.get(&id).cloned().unwrap_or_else(|| Finding {
                 verification_only: false,
                 id: id.clone(),
-                lane: source.clone(),
+                lane: key.clone(),
                 kind: ConditionKind::SourceFault,
                 ticket: None,
                 action: String::new(),
@@ -574,15 +587,22 @@ impl Store {
                 eligible: true,
                 suppressed: None,
             });
-            finding.action = if source == "ownership_baseline" {
-                format!(
+            finding.action = match group {
+                FaultGroup::Lane(sources) => format!(
+                    "Investigate lane {key}: {}; do not push work using unavailable evidence",
+                    sources
+                        .iter()
+                        .map(|(source, reason)| format!("{source}: {reason}"))
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                FaultGroup::Source(reason) if key == "ownership_baseline" => format!(
                     "Run /coordinator-guard {} to reconcile current ownership using the existing status request/replies, read-only roster draft and explicit adoption; {reason}. Preserve current work; do not infer free workers",
                     program.to_uppercase()
-                )
-            } else {
-                format!(
-                    "Investigate source {source}: {reason}; do not push work using unavailable evidence"
-                )
+                ),
+                FaultGroup::Source(reason) => format!(
+                    "Investigate source {key}: {reason}; do not push work using unavailable evidence"
+                ),
             };
             finding.idle_since_ms = None;
             finding.suppressed = None;
@@ -601,10 +621,16 @@ impl Store {
             if findings.contains_key(&id) {
                 continue;
             }
+            let regrouped = old.kind == ConditionKind::SourceFault
+                && fault_lane(&old.lane, &observation.lanes).is_some_and(|lane| lane != old.lane);
+            if regrouped || out_of_scope(&old, &observation.lanes) {
+                transaction.execute("DELETE FROM guard_conditions WHERE coordinator=?1 AND program=?2 AND id=?3", params![entry.coordinator, program, id]).map_err(error)?;
+                continue;
+            }
             let row = observation.lanes.iter().find(|lane| lane.lane == old.lane);
             let recovered = match old.kind {
                 ConditionKind::SourceFault => {
-                    !observation.faults.contains_key(&old.lane)
+                    !fault_groups.contains_key(&old.lane)
                         && observation.inventory.complete
                         && observation.binding.is_some()
                 }
@@ -745,6 +771,8 @@ impl Store {
         }
         let mut lines = Vec::new();
         let mut staffing_claims = 0;
+        let mut staffing_lines = false;
+        let mut ownership_line = false;
         let active_roster =
             active_roster_matches(&transaction, &entry.coordinator, program, &report.inventory)?;
         if !active_roster {
@@ -805,9 +833,19 @@ impl Store {
             if finding.kind == ConditionKind::NeedsAssignment {
                 staffing_claims += 1;
             }
+            if matches!(
+                finding.kind,
+                ConditionKind::NeedsAssignment | ConditionKind::AssignedIdle
+            ) {
+                staffing_lines = true;
+            }
+            if finding.kind == ConditionKind::SourceFault && finding.lane == "ownership_baseline" {
+                ownership_line = true;
+            }
+            let single_prompt = reported_once(finding);
             finding.reminders = finding.reminders.saturating_add(1);
             finding.next_prompt_ms = Some(now.saturating_add(COOLDOWN_MS));
-            if finding.reminders >= REMINDER_LIMIT {
+            if finding.reminders >= reminder_limit(finding) {
                 finding.escalated = true;
             }
             let mut line = format!(
@@ -815,10 +853,14 @@ impl Store {
                 finding.lane,
                 finding.id,
                 finding.action,
-                if finding.escalated {
-                    "; reminder budget exhausted: route this persistent escalation once"
-                } else {
-                    ""
+                match (finding.escalated, single_prompt) {
+                    (false, _) => "",
+                    (true, true) => {
+                        "; reported once; it stays open in `ix-board coordinator check` and will not be repeated"
+                    }
+                    (true, false) => {
+                        "; reminder budget exhausted: route this persistent escalation once"
+                    }
                 }
             );
             truncate(&mut line, 2_000);
@@ -831,8 +873,15 @@ impl Store {
         transaction.execute("INSERT INTO guard_prompt_budget(coordinator,last_prompt_ms) VALUES(?1,?2) ON CONFLICT(coordinator) DO UPDATE SET last_prompt_ms=excluded.last_prompt_ms", params![entry.coordinator, now]).map_err(error)?;
         save(&transaction, &report)?;
         transaction.commit().map_err(error)?;
+        let guidance = if staffing_lines {
+            "Take one bounded action for these findings within the configured scope. The ready pool is shared and finite: assign each ticket at most once through the existing workflow, then refresh the check after a committed assignment. Excess lanes may remain idle when the pool is exhausted. Verify uptake with the next scheduled coordinator check."
+        } else if ownership_line {
+            "Run the ownership reconciliation named above; route the other evidence faults once to their owners; do not push work on them."
+        } else {
+            "These are evidence faults: route each once to its owner; do not push work on them."
+        };
         let mut prompt = format!(
-            "Coordinator obligations for {program}:\n{}\nTake one bounded action for these findings within the configured scope. The ready pool is shared and finite: assign each ticket at most once through the existing workflow, then refresh the check after a committed assignment. Excess lanes may remain idle when the pool is exhausted. Verify uptake with the next scheduled coordinator check.",
+            "Coordinator obligations for {program}:\n{}\n{guidance}",
             lines.join("\n")
         );
         truncate(&mut prompt, 12_000);
@@ -884,6 +933,109 @@ fn condition_id(
         kind,
         ticket.map(str::to_uppercase),
     ))
+}
+
+/// Faults for one scoped lane share one condition; other sources stay one condition each.
+enum FaultGroup<'a> {
+    Lane(Vec<(&'a str, &'a str)>),
+    Source(&'a str),
+}
+
+#[implements("FR-054-AC-13")]
+fn group_faults<'a>(
+    faults: &'a BTreeMap<String, String>,
+    lanes: &[super::LaneObservation],
+) -> BTreeMap<String, FaultGroup<'a>> {
+    let mut groups = BTreeMap::new();
+    for (source, reason) in faults {
+        match fault_lane(source, lanes) {
+            Some(lane) => {
+                if let FaultGroup::Lane(sources) = groups
+                    .entry(lane.to_owned())
+                    .or_insert_with(|| FaultGroup::Lane(Vec::new()))
+                {
+                    sources.push((source.as_str(), reason.as_str()));
+                }
+            }
+            None => {
+                groups.insert(source.clone(), FaultGroup::Source(reason.as_str()));
+            }
+        }
+    }
+    groups
+}
+
+/// The scoped lane a `<source>:<lane>` fault key belongs to.
+#[implements("FR-054-AC-13")]
+fn fault_lane<'a>(source: &str, lanes: &'a [super::LaneObservation]) -> Option<&'a str> {
+    lanes.iter().map(|lane| lane.lane.as_str()).find(|lane| {
+        source.len() > lane.len() + 1
+            && source.is_char_boundary(source.len() - lane.len() - 1)
+            && source[source.len() - lane.len() - 1..]
+                .strip_prefix(':')
+                .is_some_and(|suffix| suffix.eq_ignore_ascii_case(lane))
+    })
+}
+
+/// A stored condition naming a lane that left the scoped lane set.
+///
+/// Staffing conditions hold an exact lane address. A source-fault key must share a host or
+/// team with a scoped lane so that three-segment keys such as `probe:<name>:<host>` are not
+/// mistaken for lanes.
+#[implements("FR-054-AC-13")]
+fn out_of_scope(finding: &Finding, lanes: &[super::LaneObservation]) -> bool {
+    if lanes.is_empty() {
+        return false;
+    }
+    let key = finding.lane.as_str();
+    if finding.kind != ConditionKind::SourceFault {
+        return !lanes.iter().any(|lane| lane.lane.eq_ignore_ascii_case(key));
+    }
+    let segments = key.split(':').collect::<Vec<_>>();
+    let Some(candidate) = segments
+        .len()
+        .checked_sub(3)
+        .map(|start| &segments[start..])
+    else {
+        return false;
+    };
+    if candidate.iter().any(|part| part.trim().is_empty()) {
+        return false;
+    }
+    let address = candidate.join(":");
+    let related = lanes.iter().any(|lane| {
+        let mut parts = lane.lane.split(':');
+        let host = parts.next().unwrap_or_default();
+        let team = parts.next().unwrap_or_default();
+        candidate[0].eq_ignore_ascii_case(host) || candidate[1].eq_ignore_ascii_case(team)
+    });
+    related
+        && !lanes
+            .iter()
+            .any(|lane| lane.lane.eq_ignore_ascii_case(&address))
+}
+
+#[implements("FR-054-AC-13")]
+fn investigation_reason(class: ClassKind, detail: Option<&str>) -> String {
+    match detail.filter(|detail| !detail.trim().is_empty()) {
+        Some(detail) => format!("lane requires investigation: {class:?} ({detail})"),
+        None => format!("lane requires investigation: {class:?}"),
+    }
+}
+
+/// Evidence faults cannot be fixed by pushing work, so they are reported once.
+#[implements("FR-054-AC-6")]
+fn reported_once(finding: &Finding) -> bool {
+    finding.kind == ConditionKind::SourceFault && finding.lane != "ownership_baseline"
+}
+
+#[implements("FR-054-AC-6")]
+fn reminder_limit(finding: &Finding) -> u32 {
+    if reported_once(finding) {
+        1
+    } else {
+        REMINDER_LIMIT
+    }
 }
 
 fn apply_suppression(finding: &mut Finding, now: i64) {
