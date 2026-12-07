@@ -11,7 +11,7 @@ use ix_trace_rs::trace;
 use rusqlite::Connection;
 
 use super::store::Store;
-use super::{Binding, ConditionKind, Observation, Program, Report, ResultKind};
+use super::{Binding, ConditionKind, Finding, Observation, Program, Report, ResultKind};
 use super::{Inventory, LaneObservation};
 use crate::WorkflowStateType;
 use crate::fleet::ClassKind;
@@ -1620,5 +1620,278 @@ fn known_ready_candidate_remains_actionable_when_an_unrelated_candidate_is_unkno
             .findings
             .iter()
             .any(|finding| finding.kind == ConditionKind::NeedsAssignment && finding.eligible)
+    );
+}
+
+const GONE: &str = "draco:qsl:gone";
+
+fn source_faults(report: &Report) -> Vec<&Finding> {
+    report
+        .findings
+        .iter()
+        .filter(|finding| finding.kind == ConditionKind::SourceFault)
+        .collect()
+}
+
+fn stored_lanes(path: &Path) -> Vec<String> {
+    let connection = Connection::open(path).expect("inspect stored conditions");
+    let mut statement = connection
+        .prepare("SELECT finding FROM guard_conditions WHERE coordinator=?1 AND program=?2")
+        .expect("conditions query");
+    statement
+        .query_map(rusqlite::params![COORDINATOR, PROGRAM], |row| {
+            row.get::<_, String>(0)
+        })
+        .expect("conditions rows")
+        .map(|row| {
+            let finding: Finding =
+                serde_json::from_str(&row.expect("condition row")).expect("typed condition");
+            finding.lane
+        })
+        .collect()
+}
+
+fn insert_legacy_fault(path: &Path, id: &str, source: &str, reminders: u32) {
+    let finding = Finding {
+        verification_only: false,
+        id: id.into(),
+        lane: source.into(),
+        kind: ConditionKind::SourceFault,
+        ticket: None,
+        action: format!("Investigate source {source}: legacy"),
+        idle_since_ms: None,
+        reminders,
+        next_prompt_ms: None,
+        escalated: false,
+        eligible: true,
+        suppressed: None,
+    };
+    Connection::open(path)
+        .expect("legacy writer")
+        .execute(
+            "INSERT INTO guard_conditions(coordinator,program,id,finding) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![
+                COORDINATOR,
+                PROGRAM,
+                id,
+                serde_json::to_string(&finding).expect("legacy finding")
+            ],
+        )
+        .expect("insert legacy condition");
+}
+
+fn dead_lane_observation(at: i64) -> Observation {
+    let mut dead = lane(ClassKind::Unknown, None);
+    dead.unavailable = Some("pane exited 40 minutes ago".into());
+    let mut sample = observation(at, vec![dead], &[]);
+    sample.inventory.complete = false;
+    for (source, reason) in [
+        ("lane", "pane exited 40 minutes ago"),
+        ("fleet.activity", "activity source unreadable"),
+        ("relay.activity", "relay heartbeat missing"),
+    ] {
+        sample
+            .faults
+            .insert(format!("{source}:{LANE}"), reason.into());
+    }
+    sample
+        .faults
+        .insert("probe:workers:draco".into(), "worker probe failed".into());
+    sample
+}
+
+#[test]
+#[trace("FR-054-AC-13")]
+fn one_lane_condition_groups_every_lane_fault_and_keeps_the_fleet_reason() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    let report = store
+        .observe(PROGRAM, &entry(true), dead_lane_observation(START))
+        .expect("dead lane observation");
+    let faults = source_faults(&report);
+    assert_eq!(
+        faults.len(),
+        2,
+        "one lane condition and one host probe condition: {faults:?}"
+    );
+    let lane_fault = faults
+        .iter()
+        .find(|finding| finding.lane == LANE)
+        .expect("grouped lane condition");
+    assert!(
+        lane_fault
+            .action
+            .starts_with(&format!("Investigate lane {LANE}: ")),
+        "{}",
+        lane_fault.action
+    );
+    for expected in [
+        format!("fleet.activity:{LANE}: activity source unreadable"),
+        format!("relay.activity:{LANE}: relay heartbeat missing"),
+        format!("lane:{LANE}: lane requires investigation: Unknown (pane exited 40 minutes ago)"),
+    ] {
+        assert!(
+            lane_fault.action.contains(&expected),
+            "{}",
+            lane_fault.action
+        );
+    }
+    assert!(
+        lane_fault
+            .action
+            .ends_with("; do not push work using unavailable evidence")
+    );
+    assert!(
+        faults
+            .iter()
+            .any(|finding| finding.lane == "probe:workers:draco")
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-13")]
+fn the_lane_unavailable_detail_is_kept_when_no_fleet_fault_was_recorded() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    let mut dead = lane(ClassKind::Dead, None);
+    dead.unavailable = Some("session ended".into());
+    let report = store
+        .observe(PROGRAM, &entry(true), observation(START, vec![dead], &[]))
+        .expect("dead lane observation");
+    let lane_fault = source_faults(&report)
+        .into_iter()
+        .find(|finding| finding.lane == LANE)
+        .expect("lane condition");
+    assert!(
+        lane_fault
+            .action
+            .contains("lane requires investigation: Dead (session ended)"),
+        "{}",
+        lane_fault.action
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-13")]
+fn legacy_per_source_rows_for_a_scoped_lane_are_deleted() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = open_test_store(&path).expect("store");
+    let legacy = format!("fleet.activity:{LANE}");
+    insert_legacy_fault(&path, "legacy-per-source", &legacy, 2);
+    let report = store
+        .observe(PROGRAM, &entry(true), dead_lane_observation(START))
+        .expect("dead lane observation");
+    assert!(
+        report.findings.iter().all(|finding| finding.lane != legacy),
+        "legacy per-source condition must not be reported"
+    );
+    let lanes = stored_lanes(&path);
+    assert!(!lanes.contains(&legacy), "{lanes:?}");
+    let grouped = source_faults(&report)
+        .into_iter()
+        .find(|finding| finding.lane == LANE)
+        .expect("grouped condition");
+    assert_eq!(
+        grouped.reminders, 0,
+        "the grouped condition has one new budget"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-6", "FR-054-AC-13")]
+fn a_source_fault_escalates_after_one_claim_and_is_not_prompted_again() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    store
+        .observe(PROGRAM, &entry(true), dead_lane_observation(START))
+        .expect("dead lane observation");
+    let prompt = claim(&mut store, PROGRAM, START).expect("first source-fault prompt");
+    assert!(prompt.contains("reported once; it stays open in `ix-board coordinator check`"));
+    assert!(prompt.contains(
+        "These are evidence faults: route each once to its owner; do not push work on them."
+    ));
+    assert!(!prompt.contains("Take one bounded action"));
+    let later = START + 20 * MINUTE;
+    let report = store
+        .observe(PROGRAM, &entry(true), dead_lane_observation(later))
+        .expect("fault persists");
+    for finding in source_faults(&report) {
+        assert_eq!(finding.reminders, 1);
+        assert!(finding.escalated);
+        assert_eq!(finding.suppressed.as_deref(), Some("escalated"));
+    }
+    assert!(
+        claim(&mut store, PROGRAM, later).is_none(),
+        "an escalated source fault is not prompted again"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-6")]
+fn staffing_prompts_keep_the_bounded_action_sentence_and_budget() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    mature(&mut store, PROGRAM, Some("SWM-1"));
+    let prompt = claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("staffing prompt");
+    assert!(prompt.contains("Take one bounded action for these findings"));
+    assert!(!prompt.contains("These are evidence faults"));
+    let report = store
+        .read(COORDINATOR, PROGRAM)
+        .expect("read")
+        .expect("report");
+    assert!(
+        report.findings.iter().all(|finding| !finding.escalated),
+        "staffing findings keep the three-reminder budget"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-13")]
+fn conditions_for_lanes_that_left_the_scope_are_pruned() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = open_test_store(&path).expect("store");
+    let mut gone = lane(ClassKind::Unknown, None);
+    gone.lane = GONE.into();
+    let mut before = observation(START, vec![lane(ClassKind::Working, None), gone], &[]);
+    before
+        .faults
+        .insert("probe:workers:draco".into(), "worker probe failed".into());
+    let report = store
+        .observe(PROGRAM, &entry(true), before)
+        .expect("two-lane observation");
+    assert!(
+        source_faults(&report)
+            .iter()
+            .any(|finding| finding.lane == GONE)
+    );
+    insert_legacy_fault(&path, "legacy-gone", &format!("relay.activity:{GONE}"), 3);
+    let mut after = observation(
+        START + 5 * MINUTE,
+        vec![lane(ClassKind::Working, None)],
+        &[],
+    );
+    after.inventory.complete = false;
+    let report = store
+        .observe(PROGRAM, &entry(true), after)
+        .expect("narrowed scope observation");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| !finding.lane.ends_with(GONE)),
+        "{:?}",
+        report.findings
+    );
+    let lanes = stored_lanes(&path);
+    assert!(lanes.iter().all(|lane| !lane.ends_with(GONE)), "{lanes:?}");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.lane == "probe:workers:draco"
+                && finding.suppressed.as_deref() == Some("recovery_unverified")),
+        "a non-lane source condition is not pruned"
     );
 }
