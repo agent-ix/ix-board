@@ -15,6 +15,7 @@ mod config;
 pub mod contract;
 pub mod evidence;
 pub mod focus;
+pub mod github;
 pub mod ledger;
 pub mod live;
 mod render;

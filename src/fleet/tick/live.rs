@@ -32,6 +32,8 @@ struct LiveSources {
     report: Arc<FleetReport>,
     /// The relay snapshot `report` was built from, for registry-lease evidence.
     leases: Option<RelaySnapshot>,
+    /// GitHub pull-request facts, read once per tick for every reader that needs them.
+    github: Arc<crate::fleet::github::PullRequestReads>,
 }
 
 fn live_sources(
@@ -67,6 +69,9 @@ fn live_sources(
             .collect(),
         report: Arc::new(report.clone()),
         leases,
+        github: Arc::new(crate::fleet::github::PullRequestReads::live(
+            config.host_timeout,
+        )),
     }
 }
 
@@ -101,7 +106,7 @@ impl TickSources for LiveSources {
 
     #[implements("FR-038-AC-5")]
     fn lane_prs(&self) -> Result<super::LanePrRead, Unread> {
-        let read = super::pr::read_live(self.timeout, &self.config, &self.lanes)
+        let read = super::pr::read_live(self.timeout, &self.config, &self.lanes, &self.github)
             .map_err(|error| Unread::Failed(SourceError(error)))?;
         Ok(super::LanePrRead {
             items: read.items,
@@ -152,39 +157,10 @@ impl TickSources for LiveSources {
                 lanes: project.lanes,
             });
         }
-        let unavailable = if report.complete {
-            Vec::new()
-        } else {
-            let mut reasons = report
-                .hosts
-                .iter()
-                .filter_map(|host| {
-                    host.lanes_needed.reason.as_ref().map(|reason| {
-                        format!("host {} duty/supply unavailable: {reason}", host.host)
-                    })
-                })
-                .collect::<Vec<_>>();
-            reasons.extend(
-                report
-                    .projects
-                    .iter()
-                    .filter(|project| project.need > 0 && project.planner.is_none())
-                    .map(|project| {
-                        format!(
-                            "project {} has ready deficit {} but no configured planner",
-                            project.project, project.need
-                        )
-                    }),
-            );
-            if reasons.is_empty() {
-                reasons.push("saturation inputs incomplete; known host deficits only".to_owned());
-            }
-            reasons
-        };
         Ok(super::NeedReadyTicketsRead {
             projects: needs,
             complete: report.complete,
-            unavailable,
+            unavailable: need_ready_unavailable(&report),
         })
     }
 
@@ -307,6 +283,7 @@ impl TickSources for LiveSources {
             .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
         let source = LiveMeasurementSource {
             config: &self.config,
+            github: Some(&self.github),
             prometheus: prometheus
                 .as_ref()
                 .map(|query| query as &dyn live::PromQuery),
@@ -374,6 +351,7 @@ impl TickSources for LiveSources {
         overload_samples(
             &crate::fleet::capacity::LiveMeasurementSource {
                 config: &self.config,
+                github: None,
                 prometheus: prometheus
                     .as_ref()
                     .map(|query| query as &dyn live::PromQuery),
@@ -382,6 +360,43 @@ impl TickSources for LiveSources {
             at_ms,
         )
     }
+}
+
+/// Source gaps behind an incomplete ready-buffer deficit. A host with no WORKING or WAITING lane
+/// has no duty by definition, so its missing demand is not a source gap.
+#[implements("FR-041-AC-5")]
+fn need_ready_unavailable(report: &crate::fleet::saturation::SaturationReport) -> Vec<String> {
+    if report.complete {
+        return Vec::new();
+    }
+    let mut reasons = report
+        .hosts
+        .iter()
+        .filter(|host| !host.no_engaged_lanes)
+        .filter_map(|host| {
+            host.lanes_needed
+                .reason
+                .as_ref()
+                .map(|reason| format!("host {} duty/supply unavailable: {reason}", host.host))
+        })
+        .collect::<Vec<_>>();
+    reasons.extend(
+        report
+            .projects
+            .iter()
+            .filter(|project| project.need > 0 && project.planner.is_none())
+            .map(|project| {
+                format!(
+                    "project {} has ready deficit {} but no configured planner",
+                    project.project, project.need
+                )
+            }),
+    );
+    // Only the idle hosts' own missing demand is left out; any other incompleteness is a gap.
+    if reasons.is_empty() && !report.complete_apart_from_idle_hosts {
+        reasons.push("saturation inputs incomplete; known host deficits only".to_owned());
+    }
+    reasons
 }
 
 /// Overload events from each host's memory and thermal headroom over the last five minutes. Only

@@ -7,6 +7,7 @@ use super::{
     CapacityError, LaneOutputMeasurement, MeasurementSource, Observation, WindowMeasurements,
     WindowRequest,
 };
+use crate::fleet::github::PullRequestReads;
 use crate::fleet::{FleetConfig, live::PromQuery};
 use crate::team_metrics::wire::AssignmentStatus;
 use crate::team_metrics::{Change, EventPage};
@@ -16,7 +17,6 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Real host measurements from Prometheus and ix-relay, with Linear issue/PR output.
@@ -25,6 +25,8 @@ pub struct LiveMeasurementSource<'a> {
     pub config: &'a FleetConfig,
     /// Bounded Prometheus client.
     pub prometheus: Option<&'a dyn PromQuery>,
+    /// Pull-request facts shared with the other readers of one tick; `None` reads its own.
+    pub github: Option<&'a PullRequestReads>,
 }
 
 impl LiveMeasurementSource<'_> {
@@ -306,115 +308,6 @@ fn source_observation(
         Err(error) => unavailable(source, format!("{host}: {error}")),
     }
 }
-
-#[implements("FR-041-AC-10")]
-fn github_commit_count(
-    client: &reqwest::blocking::Client,
-    token: &str,
-    pull_request_url: &str,
-    start: i64,
-    end: i64,
-) -> Result<u64, String> {
-    let parsed = reqwest::Url::parse(pull_request_url).map_err(|error| error.to_string())?;
-    let parts = parsed
-        .path_segments()
-        .ok_or_else(|| "pull request URL has no path".to_owned())?
-        .collect::<Vec<_>>();
-    if parts.len() < 4 || parts[2] != "pull" {
-        return Err("pull request URL is not a GitHub pull request".to_owned());
-    }
-    let mut count = 0_u64;
-    for page in 1..=100 {
-        let page = page.to_string();
-        let response = client
-            .get(format!(
-                "https://api.github.com/repos/{}/{}/pulls/{}/commits",
-                parts[0], parts[1], parts[3]
-            ))
-            .bearer_auth(token)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .header(reqwest::header::USER_AGENT, "ix-board")
-            .query(&[("per_page", "100"), ("page", page.as_str())])
-            .send()
-            .map_err(|error| format!("GitHub commit read: {error}"))?;
-        if !response.status().is_success() {
-            return Err(format!("GitHub commit read: HTTP {}", response.status()));
-        }
-        let commits: Vec<Value> = response
-            .json()
-            .map_err(|error| format!("GitHub commit response: {error}"))?;
-        let page_len = commits.len();
-        for commit in commits {
-            let date = commit["commit"]["author"]["date"]
-                .as_str()
-                .or_else(|| commit["commit"]["committer"]["date"].as_str())
-                .ok_or_else(|| "GitHub commit has no author or committer date".to_owned())?;
-            let timestamp = chrono::DateTime::parse_from_rfc3339(date)
-                .map_err(|error| format!("GitHub commit timestamp: {error}"))?
-                .timestamp();
-            if (start..=end).contains(&timestamp) {
-                count = count.saturating_add(1);
-            }
-        }
-        if page_len < 100 {
-            return Ok(count);
-        }
-    }
-    Err("GitHub commit pagination exceeded 100 pages".to_owned())
-}
-
-#[implements("FR-041-AC-10")]
-fn github_pull_request_details(
-    client: &reqwest::blocking::Client,
-    token: &str,
-    pull_request_url: &str,
-) -> Result<(String, String, Option<i64>), String> {
-    let parsed = reqwest::Url::parse(pull_request_url).map_err(|error| error.to_string())?;
-    let parts = parsed
-        .path_segments()
-        .ok_or_else(|| "pull request URL has no path".to_owned())?
-        .collect::<Vec<_>>();
-    if parsed.host_str() != Some("github.com") || parts.len() != 4 || parts[2] != "pull" {
-        return Err("pull request URL is not a GitHub pull request".to_owned());
-    }
-    let response = client
-        .get(format!(
-            "https://api.github.com/repos/{}/{}/pulls/{}",
-            parts[0], parts[1], parts[3]
-        ))
-        .bearer_auth(token)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .header(reqwest::header::USER_AGENT, "ix-board")
-        .send()
-        .map_err(|error| format!("GitHub pull request read: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "GitHub pull request read: HTTP {}",
-            response.status()
-        ));
-    }
-    let detail: Value = response
-        .json()
-        .map_err(|error| format!("GitHub pull request response: {error}"))?;
-    let title = detail["title"]
-        .as_str()
-        .ok_or_else(|| "GitHub pull request has no title".to_owned())?
-        .to_owned();
-    let branch = detail["head"]["ref"]
-        .as_str()
-        .ok_or_else(|| "GitHub pull request has no head branch".to_owned())?
-        .to_owned();
-    let merged_at = detail["merged_at"]
-        .as_str()
-        .map(|time| {
-            chrono::DateTime::parse_from_rfc3339(time)
-                .map(|parsed| parsed.timestamp())
-                .map_err(|error| format!("GitHub merged_at timestamp: {error}"))
-        })
-        .transpose()?;
-    Ok((title, branch, merged_at))
-}
-
 /// The GitHub token: `GITHUB_TOKEN`, then `GH_TOKEN`, then `gh auth token`.
 pub(crate) fn github_token() -> Option<String> {
     std::env::var("GITHUB_TOKEN")
@@ -460,9 +353,6 @@ impl LaneOutputCounts {
     }
 }
 
-/// Concurrent GitHub readers for one output window's linked pull requests.
-const PULL_REQUEST_READERS: usize = 8;
-
 /// What one linked pull request contributed to a window.
 struct PullRequestOutput {
     /// Merge time in Unix seconds, `None` while unmerged.
@@ -471,41 +361,31 @@ struct PullRequestOutput {
     commits: Result<u64, String>,
 }
 
-/// Reads each pull request in `urls` once, with at most [`PULL_REQUEST_READERS`] concurrent
-/// readers. A pull request whose reader failed is absent from the result.
+/// Reads each pull request in `urls` once, through the tick's shared batched reader. A pull
+/// request missing from the batched answer is absent from the result.
 #[implements("FR-041-AC-10")]
 fn read_pull_requests<'u>(
-    client: &reqwest::blocking::Client,
-    token: &str,
+    reads: &PullRequestReads,
     urls: &BTreeSet<&'u str>,
     start: i64,
     end: i64,
 ) -> HashMap<&'u str, PullRequestOutput> {
     let urls: Vec<&str> = urls.iter().copied().collect();
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        let readers: Vec<_> = (0..PULL_REQUEST_READERS.min(urls.len()))
-            .map(|_| {
-                scope.spawn(|| {
-                    let mut read = Vec::new();
-                    while let Some(url) = urls.get(next.fetch_add(1, Ordering::Relaxed)).copied() {
-                        let merged_at = github_pull_request_details(client, token, url)
-                            .map(|(_title, _branch, merged_at)| merged_at);
-                        let commits = match &merged_at {
-                            Ok(_) => github_commit_count(client, token, url, start, end),
-                            Err(error) => Err(error.clone()),
-                        };
-                        read.push((url, PullRequestOutput { merged_at, commits }));
-                    }
-                    read
-                })
-            })
-            .collect();
-        readers
-            .into_iter()
-            .flat_map(|reader| reader.join().unwrap_or_default())
-            .collect()
-    })
+    let mut snapshots = reads.read(&urls);
+    urls.into_iter()
+        .filter_map(|url| {
+            let snapshot = snapshots.remove(url)?;
+            let merged_at = snapshot
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|snapshot| snapshot.merged_at_secs());
+            let commits = match (&snapshot, &merged_at) {
+                (Ok(snapshot), Ok(_)) => snapshot.commits_between(start, end),
+                (Err(error), _) | (Ok(_), Err(error)) => Err(error.clone()),
+            };
+            Some((url, PullRequestOutput { merged_at, commits }))
+        })
+        .collect()
 }
 
 type LinearOutput = (
@@ -517,7 +397,11 @@ type LinearOutput = (
 );
 
 #[implements("FR-041-AC-10")]
-fn linear_output(request: &WindowRequest, config: &FleetConfig) -> LinearOutput {
+fn linear_output(
+    request: &WindowRequest,
+    config: &FleetConfig,
+    github: Option<&PullRequestReads>,
+) -> LinearOutput {
     let timeout = config.host_timeout;
     let fail = |source: &str, reason: String| unavailable(source, reason);
     let source = match LinearGraphQlSource::from_env() {
@@ -594,14 +478,8 @@ fn linear_output(request: &WindowRequest, config: &FleetConfig) -> LinearOutput 
         .iter()
         .map(|issue| (issue.identifier.to_lowercase(), issue))
         .collect();
-    let github_token = github_token();
-    let github_client = reqwest::blocking::Client::builder()
-        .timeout(timeout)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .ok();
     // Lanes often share a ticket, and one ticket can carry dozens of pull requests: read each
-    // linked pull request once, concurrently.
+    // linked pull request once, in batched queries shared with the tick's other readers.
     let linked: BTreeSet<&str> = assignments
         .iter()
         .filter_map(|(_, ticket)| {
@@ -609,9 +487,9 @@ fn linear_output(request: &WindowRequest, config: &FleetConfig) -> LinearOutput 
         })
         .flat_map(|issue| issue.pull_requests.iter().map(|pr| pr.url.as_str()))
         .collect();
-    let pull_requests = match (&github_client, &github_token) {
-        (Some(client), Some(token)) => read_pull_requests(client, token, &linked, start, end),
-        _ => HashMap::new(),
+    let pull_requests = match github {
+        Some(reads) => read_pull_requests(reads, &linked, start, end),
+        None => read_pull_requests(&PullRequestReads::live(timeout), &linked, start, end),
     };
     let mut unattributed_tickets = 0_u64;
     let mut unattributed_pull_requests = 0_u64;
@@ -1123,7 +1001,7 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
         };
         let headroom = self.read_headroom(&host, &span, span_secs, at);
         let (tickets_closed, prs_merged, commits_pushed, lane_output, output_attribution_basis) =
-            linear_output(request, self.config);
+            linear_output(request, self.config, self.github);
         let (host_output_per_hour, output_basis) =
             output_rate(request, &tickets_closed, &prs_merged, &commits_pushed);
         let slot_equal = match (busy.value, sustainable.value) {
@@ -1357,6 +1235,7 @@ mod tests {
         let prometheus = MockPrometheus { values };
         let source = LiveMeasurementSource {
             config: &config,
+            github: None,
             prometheus: Some(&prometheus),
         };
         let request = WindowRequest {
@@ -1411,6 +1290,7 @@ mod tests {
         };
         let source = LiveMeasurementSource {
             config: &config,
+            github: None,
             prometheus: Some(&prometheus),
         };
         let headroom = source

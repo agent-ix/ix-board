@@ -4,6 +4,7 @@
 //! Live lane-to-ticket pull-request evidence for stale-PR actions (SWM-282).
 
 use super::LanePr;
+use crate::fleet::github::PullRequestReads;
 use crate::{LinearGraphQlSource, PullRequestStatus, ReadService};
 use ix_trace_rs::implements;
 use relay_core::assignment::AssignmentList;
@@ -13,7 +14,8 @@ use std::time::Duration;
 
 trait PullRequestFacts {
     fn issues(&mut self, tickets: &[String]) -> Result<Vec<crate::Issue>, String>;
-    fn activity(&self, url: &str) -> Result<PullRequestActivity, String>;
+    /// Activity for every URL, read together; a URL absent from the answer is unavailable.
+    fn activities(&self, urls: &[&str]) -> BTreeMap<String, Result<PullRequestActivity, String>>;
     fn search_open_pull_requests(
         &self,
         _tickets: &[String],
@@ -81,14 +83,12 @@ struct WorkEventAgent {
     status: String,
 }
 
-struct LivePullRequestFacts {
-    timeout: Duration,
+struct LivePullRequestFacts<'a> {
     repositories: Vec<String>,
-    github_token: Option<String>,
-    api_root: String,
+    reads: &'a PullRequestReads,
 }
 
-impl PullRequestFacts for LivePullRequestFacts {
+impl PullRequestFacts for LivePullRequestFacts<'_> {
     #[implements("FR-041-AC-25")]
     fn issues(&mut self, tickets: &[String]) -> Result<Vec<crate::Issue>, String> {
         let source = LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
@@ -100,15 +100,19 @@ impl PullRequestFacts for LivePullRequestFacts {
     }
 
     #[implements("FR-041-AC-25")]
-    fn activity(&self, url: &str) -> Result<PullRequestActivity, String> {
-        let api_url = github_api_url_at(url, "https://api.github.com")?;
-        let token = self.github_token.as_deref();
-        let client = reqwest::blocking::Client::builder()
-            .timeout(self.timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| error.to_string())?;
-        github_activity(&client, &api_url, token)
+    fn activities(&self, urls: &[&str]) -> BTreeMap<String, Result<PullRequestActivity, String>> {
+        self.reads
+            .read(urls)
+            .into_iter()
+            .map(|(url, snapshot)| {
+                let activity = snapshot.and_then(|snapshot| {
+                    snapshot
+                        .last_activity_ms()
+                        .map(|last_activity_ms| PullRequestActivity { last_activity_ms })
+                });
+                (url, activity)
+            })
+            .collect()
     }
 
     #[implements("FR-041-AC-25")]
@@ -119,193 +123,20 @@ impl PullRequestFacts for LivePullRequestFacts {
         if self.repositories.is_empty() {
             return Err("github_repository_scope_unconfigured".to_owned());
         }
-        if self.github_token.is_none() {
-            return Err("github_token_unconfigured".to_owned());
-        }
-        let client = reqwest::blocking::Client::builder()
-            .timeout(self.timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|error| error.to_string())?;
         let mut matches = BTreeMap::<(String, String), ()>::new();
-        for repository in &self.repositories {
-            let (owner, name) = repository
-                .split_once('/')
-                .ok_or_else(|| "invalid github_repositories entry".to_owned())?;
-            let mut complete = false;
-            for page in 1..=100 {
-                let url = format!(
-                    "{}/repos/{owner}/{name}/pulls?state=open&per_page=100&page={page}",
-                    self.api_root.trim_end_matches('/')
-                );
-                let pull_requests: Vec<serde_json::Value> =
-                    github_get(&client, &url, self.github_token.as_deref())?;
-                for pull_request in &pull_requests {
-                    let title = pull_request
-                        .get("title")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default();
-                    let branch = pull_request
-                        .pointer("/head/ref")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_default();
-                    let Some(url) = pull_request
-                        .get("html_url")
-                        .and_then(serde_json::Value::as_str)
-                    else {
-                        return Err("GitHub pull request omitted html_url".to_owned());
-                    };
-                    for ticket in tickets {
-                        if contains_ticket(title, ticket) || contains_ticket(branch, ticket) {
-                            matches.insert((ticket_key(ticket), url.to_owned()), ());
-                        }
-                    }
+        for pull_request in self.reads.open_pull_requests(&self.repositories)? {
+            for ticket in tickets {
+                if contains_ticket(&pull_request.title, ticket)
+                    || contains_ticket(&pull_request.head_ref_name, ticket)
+                {
+                    matches.insert((ticket_key(ticket), pull_request.url.clone()), ());
                 }
-                if pull_requests.len() < 100 {
-                    complete = true;
-                    break;
-                }
-            }
-            if !complete {
-                return Err(format!(
-                    "open pull request scan exceeded bound for {repository}"
-                ));
             }
         }
         Ok(matches.into_keys().collect())
     }
 }
 
-#[implements("FR-041-AC-25")]
-fn github_activity(
-    client: &reqwest::blocking::Client,
-    api_url: &str,
-    token: Option<&str>,
-) -> Result<PullRequestActivity, String> {
-    let facts: serde_json::Value = github_get(client, api_url, token)?;
-    let head_sha = facts
-        .pointer("/head/sha")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "GitHub pull request response omitted head.sha".to_owned())?;
-    let commits_url = github_commit_api_url(api_url, head_sha)?;
-    let commit: serde_json::Value = github_get(client, &commits_url, token)?;
-    let commit_ms = parse_github_time(commit.pointer("/commit/committer/date"))?;
-    let mut review_ms = None;
-    for page in 1..=100 {
-        let reviews_url = format!("{api_url}/reviews?per_page=100&page={page}");
-        let reviews: serde_json::Value = github_get(client, &reviews_url, token)?;
-        let reviews = reviews
-            .as_array()
-            .ok_or_else(|| "GitHub reviews response was not an array".to_owned())?;
-        for submitted in reviews
-            .iter()
-            .filter_map(|review| parse_github_time(review.get("submitted_at")).ok())
-        {
-            review_ms = Some(review_ms.map_or(submitted, |latest: i64| latest.max(submitted)));
-        }
-        if reviews.len() < 100 {
-            break;
-        }
-        if page == 100 {
-            return Err("GitHub review activity exceeded the 100-page bound".to_owned());
-        }
-    }
-    for page in 1..=100 {
-        let comments_url = format!("{api_url}/comments?per_page=100&page={page}");
-        let comments: serde_json::Value = github_get(client, &comments_url, token)?;
-        let comments = comments
-            .as_array()
-            .ok_or_else(|| "GitHub review comments response was not an array".to_owned())?;
-        for activity in comments
-            .iter()
-            .flat_map(|comment| [comment.get("created_at"), comment.get("updated_at")])
-            .filter_map(|value| parse_github_time(value).ok())
-        {
-            review_ms = Some(review_ms.map_or(activity, |latest: i64| latest.max(activity)));
-        }
-        if comments.len() < 100 {
-            break;
-        }
-        if page == 100 {
-            return Err("GitHub review comments exceeded the 100-page bound".to_owned());
-        }
-    }
-    Ok(PullRequestActivity {
-        last_activity_ms: review_ms.map_or(commit_ms, |time| time.max(commit_ms)),
-    })
-}
-
-#[implements("FR-041-AC-25")]
-fn github_commit_api_url(pull_request_api_url: &str, sha: &str) -> Result<String, String> {
-    let (repository, pull_number) = pull_request_api_url
-        .split_once("/pulls/")
-        .ok_or_else(|| "malformed GitHub pull request API URL".to_owned())?;
-    if pull_number.is_empty()
-        || !pull_number
-            .chars()
-            .all(|character| character.is_ascii_digit())
-        || sha.is_empty()
-        || !sha.chars().all(|character| character.is_ascii_hexdigit())
-    {
-        return Err("malformed GitHub pull request or head SHA".to_owned());
-    }
-    Ok(format!("{repository}/commits/{sha}"))
-}
-
-#[implements("FR-041-AC-25")]
-fn github_get<T: serde::de::DeserializeOwned>(
-    client: &reqwest::blocking::Client,
-    url: &str,
-    token: Option<&str>,
-) -> Result<T, String> {
-    let mut request = client
-        .get(url)
-        .header(
-            reqwest::header::USER_AGENT,
-            "ix-board (https://github.com/agent-ix/ix-board)",
-        )
-        .header("Accept", "application/vnd.github+json");
-    if let Some(token) = token {
-        request = request.bearer_auth(token);
-    }
-    request
-        .send()
-        .map_err(|error| error.to_string())?
-        .error_for_status()
-        .map_err(|error| error.to_string())?
-        .json()
-        .map_err(|error| error.to_string())
-}
-
-#[implements("FR-041-AC-25")]
-fn parse_github_time(value: Option<&serde_json::Value>) -> Result<i64, String> {
-    let value = value
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| "GitHub activity response omitted timestamp".to_owned())?;
-    chrono::DateTime::parse_from_rfc3339(value)
-        .map(|time| time.timestamp_millis())
-        .map_err(|error| error.to_string())
-}
-
-#[implements("FR-041-AC-25")]
-fn github_api_url_at(url: &str, api_root: &str) -> Result<String, String> {
-    let rest = url
-        .strip_prefix("https://github.com/")
-        .ok_or_else(|| "unsupported pull request URL".to_owned())?;
-    let parts = rest.split('/').collect::<Vec<_>>();
-    if parts.len() != 4 || parts[2] != "pull" || parts[3].parse::<u64>().is_err() {
-        return Err("malformed pull request URL".to_owned());
-    }
-    Ok(format!(
-        "{}/repos/{}/{}/pulls/{}",
-        api_root.trim_end_matches('/'),
-        parts[0],
-        parts[1],
-        parts[3]
-    ))
-}
-
-#[implements("FR-041-AC-25")]
 #[implements("FR-041-AC-25")]
 fn contains_ticket(text: &str, identifier: &str) -> bool {
     let upper = text.to_ascii_uppercase();
@@ -569,7 +400,8 @@ fn read_lane_prs(
         unavailable,
         available_from_ms: None,
     };
-    for issue in issues {
+    let mut linked = Vec::new();
+    for issue in &issues {
         if !issue.attachments_complete {
             result.unavailable.push(PrUnavailable {
                 lane: ticket_lanes
@@ -599,40 +431,63 @@ fn read_lane_prs(
                 PullRequestStatus::Open | PullRequestStatus::Draft
             )
         }) {
-            let activity = match facts.activity(&pull_request.url) {
-                Ok(activity) => activity,
-                Err(error) => {
-                    for lane in lanes {
-                        result.unavailable.push(PrUnavailable {
-                            lane: Some(lane.clone()),
-                            ticket: Some(issue.identifier.clone()),
-                            pr: Some(pull_request.url.clone()),
-                            source_basis: "github_pull_request_head_and_reviews".to_owned(),
-                            reason: error.clone(),
-                        });
-                    }
-                    continue;
-                }
-            };
-            // A Linear attachment is the authoritative ticket-to-PR edge. Title and branch
-            // text are not required to repeat the ticket identifier.
-            for lane in lanes {
-                result.items.push(LanePr {
-                    lane: lane.clone(),
-                    pr: pull_request.url.clone(),
-                    last_activity_ms: activity.last_activity_ms,
-                });
-            }
+            linked.push((issue.identifier.as_str(), lanes, pull_request.url.as_str()));
         }
     }
-    match facts.search_open_pull_requests(&tickets) {
+    let searched = facts.search_open_pull_requests(&tickets);
+    // Every PR this tick needs, attached or found by the scan, is read in one batched pass.
+    let mut urls = linked.iter().map(|(_, _, url)| *url).collect::<Vec<_>>();
+    if let Ok(pull_requests) = &searched {
+        urls.extend(
+            pull_requests
+                .iter()
+                .filter(|(ticket, _)| ticket_lanes.contains_key(&ticket_key(ticket)))
+                .map(|(_, pr)| pr.as_str()),
+        );
+    }
+    urls.sort_unstable();
+    urls.dedup();
+    let activities = facts.activities(&urls);
+    let activity = |url: &str| {
+        activities
+            .get(url)
+            .cloned()
+            .unwrap_or_else(|| Err("GitHub batched read omitted the pull request".to_owned()))
+    };
+    for (ticket, lanes, url) in linked {
+        let activity = match activity(url) {
+            Ok(activity) => activity,
+            Err(error) => {
+                for lane in lanes {
+                    result.unavailable.push(PrUnavailable {
+                        lane: Some(lane.clone()),
+                        ticket: Some(ticket.to_owned()),
+                        pr: Some(url.to_owned()),
+                        source_basis: "github_pull_request_head_and_reviews".to_owned(),
+                        reason: error.clone(),
+                    });
+                }
+                continue;
+            }
+        };
+        // A Linear attachment is the authoritative ticket-to-PR edge. Title and branch
+        // text are not required to repeat the ticket identifier.
+        for lane in lanes {
+            result.items.push(LanePr {
+                lane: lane.clone(),
+                pr: url.to_owned(),
+                last_activity_ms: activity.last_activity_ms,
+            });
+        }
+    }
+    match searched {
         Ok(pull_requests) => {
             for (ticket, pr) in pull_requests {
                 let key = ticket_key(&ticket);
                 let Some(lanes) = ticket_lanes.get(&key) else {
                     continue;
                 };
-                match facts.activity(&pr) {
+                match activity(&pr) {
                     Ok(activity) => {
                         for lane in lanes {
                             if !result
@@ -693,6 +548,7 @@ pub(super) fn read_live(
     timeout: Duration,
     config: &crate::fleet::FleetConfig,
     current_lanes: &[(String, String)],
+    reads: &PullRequestReads,
 ) -> Result<PrRead, String> {
     let mut source_unavailable = Vec::new();
     let assignments = match read_current_assignments(timeout) {
@@ -768,10 +624,8 @@ pub(super) fn read_live(
     let mut read = read_lane_prs(
         &assignment_map,
         &mut LivePullRequestFacts {
-            timeout,
             repositories: config.github_repositories.clone(),
-            github_token: crate::fleet::capacity::github_token(),
-            api_root: "https://api.github.com".to_owned(),
+            reads,
         },
     )?;
     read.unavailable.extend(source_unavailable);
@@ -828,9 +682,6 @@ mod tests {
     use crate::Issue;
     use crate::{IssueId, ProjectId, TeamKey, WorkflowStateType};
     use ix_trace_rs::trace;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
-    use std::thread;
 
     struct Facts(Vec<Issue>);
 
@@ -838,13 +689,22 @@ mod tests {
         fn issues(&mut self, _: &[String]) -> Result<Vec<Issue>, String> {
             Ok(self.0.clone())
         }
-        fn activity(&self, url: &str) -> Result<PullRequestActivity, String> {
-            if url.ends_with("/999") {
-                return Err("mock GitHub item unavailable".to_owned());
-            }
-            Ok(PullRequestActivity {
-                last_activity_ms: 12_345,
-            })
+        fn activities(
+            &self,
+            urls: &[&str],
+        ) -> BTreeMap<String, Result<PullRequestActivity, String>> {
+            urls.iter()
+                .map(|url| {
+                    let activity = if url.ends_with("/999") {
+                        Err("mock GitHub item unavailable".to_owned())
+                    } else {
+                        Ok(PullRequestActivity {
+                            last_activity_ms: 12_345,
+                        })
+                    };
+                    ((*url).to_owned(), activity)
+                })
+                .collect()
         }
     }
 
@@ -855,8 +715,12 @@ mod tests {
             Ok(Vec::new())
         }
 
-        fn activity(&self, _: &str) -> Result<PullRequestActivity, String> {
-            unreachable!("there are no PRs without issue data")
+        fn activities(
+            &self,
+            urls: &[&str],
+        ) -> BTreeMap<String, Result<PullRequestActivity, String>> {
+            assert!(urls.is_empty(), "there are no PRs without issue data");
+            BTreeMap::new()
         }
 
         fn search_open_pull_requests(&self, _: &[String]) -> Result<Vec<(String, String)>, String> {
@@ -889,62 +753,74 @@ mod tests {
 
     #[trace("FR-041-AC-25")]
     #[test]
-    fn production_repository_scan_matches_ticket_in_pull_request_branch() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut request = Vec::new();
-            let mut chunk = [0_u8; 1024];
-            loop {
-                let size = stream.read(&mut chunk).unwrap();
-                if size == 0 {
-                    break;
-                }
-                request.extend_from_slice(&chunk[..size]);
-                if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                    break;
-                }
-            }
-            let response = serde_json::json!([{
-                "html_url": "https://github.com/agent-ix/ix-board/pull/102",
-                "title": "feature without ticket in title",
-                "head": {"ref": "feature/SWM-252-capacity"}
-            }])
-            .to_string();
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                response.len(),
-                response
-            )
-            .unwrap();
-            String::from_utf8(request).unwrap()
-        });
+    fn production_repository_scan_reads_each_repository_once_per_page() {
+        let first = serde_json::json!({"data": {
+            "r0": {"pullRequests": {
+                "pageInfo": {"hasNextPage": true, "endCursor": "cursor-1"},
+                "nodes": [{
+                    "url": "https://github.com/agent-ix/ix-board/pull/102",
+                    "title": "feature without ticket in title",
+                    "headRefName": "feature/SWM-252-capacity"
+                }]
+            }},
+            "r1": {"pullRequests": {
+                "pageInfo": {"hasNextPage": false, "endCursor": null},
+                "nodes": [{
+                    "url": "https://github.com/agent-ix/quire/pull/7",
+                    "title": "SWM-253: title match",
+                    "headRefName": "main-fix"
+                }]
+            }}
+        }})
+        .to_string();
+        let second = serde_json::json!({"data": {"r0": {"pullRequests": {
+            "pageInfo": {"hasNextPage": false, "endCursor": null},
+            "nodes": [{
+                "url": "https://github.com/agent-ix/ix-board/pull/90",
+                "title": "unrelated",
+                "headRefName": "other"
+            }]
+        }}}})
+        .to_string();
+        let (address, server) = crate::fleet::github::fixture::serve(vec![first, second]);
+        let reads = PullRequestReads::new(
+            &format!("http://{address}/graphql"),
+            Some("test-token".to_owned()),
+            Duration::from_secs(5),
+        );
         let facts = LivePullRequestFacts {
-            timeout: Duration::from_secs(2),
-            repositories: vec!["agent-ix/ix-board".to_owned()],
-            github_token: Some("test-token".to_owned()),
-            api_root: format!("http://{address}"),
+            repositories: vec!["agent-ix/ix-board".to_owned(), "agent-ix/quire".to_owned()],
+            reads: &reads,
         };
         let matches = facts
-            .search_open_pull_requests(&["SWM-252".to_owned()])
+            .search_open_pull_requests(&["SWM-252".to_owned(), "SWM-253".to_owned()])
             .unwrap();
         assert_eq!(
             matches,
-            vec![(
-                "SWM-252".to_owned(),
-                "https://github.com/agent-ix/ix-board/pull/102".to_owned()
-            )]
+            vec![
+                (
+                    "SWM-252".to_owned(),
+                    "https://github.com/agent-ix/ix-board/pull/102".to_owned()
+                ),
+                (
+                    "SWM-253".to_owned(),
+                    "https://github.com/agent-ix/quire/pull/7".to_owned()
+                ),
+            ]
         );
-        let request = server.join().unwrap();
-        assert!(request.starts_with("GET /repos/agent-ix/ix-board/pulls?state=open"));
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert!(requests[0].starts_with("POST /graphql"));
+        assert!(requests[0].contains("pullRequests(states: OPEN, first: 100)"));
+        assert!(requests[0].contains("agent-ix") && requests[0].contains("quire"));
+        assert!(requests[1].contains(r#"after: \"cursor-1\""#));
+        assert!(!requests[1].contains("quire"));
         assert!(
-            request
+            requests[0]
                 .to_ascii_lowercase()
                 .contains("user-agent: ix-board")
         );
-        assert!(request.contains("authorization: Bearer test-token"));
+        assert!(requests[0].contains("authorization: Bearer test-token"));
     }
 
     #[trace("FR-041-AC-25")]
@@ -1017,86 +893,164 @@ mod tests {
         ));
     }
 
-    #[trace("FR-041-AC-25")]
-    #[test]
-    fn production_github_reader_sends_user_agent_and_uses_head_and_review_activity() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = thread::spawn(move || {
-            let mut requests = Vec::new();
-            for _ in 0..4 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut request = Vec::new();
-                let mut chunk = [0_u8; 1024];
-                loop {
-                    let size = stream.read(&mut chunk).unwrap();
-                    if size == 0 {
-                        break;
-                    }
-                    request.extend_from_slice(&chunk[..size]);
-                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
-                        break;
-                    }
-                }
-                let request_text = String::from_utf8(request).unwrap();
-                let path = request_text
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap()
-                    .to_owned();
-                assert!(
-                    request_text
-                        .to_ascii_lowercase()
-                        .contains("user-agent: ix-board (https://github.com/agent-ix/ix-board)")
-                );
-                let body = if path.contains("/commits/") {
-                    r#"{"commit":{"committer":{"date":"2026-11-25T10:00:00Z"}}}"#
-                } else if path.contains("/comments?") {
-                    r#"[{"created_at":"2026-11-25T12:00:00Z","updated_at":"2026-11-25T12:00:00Z"}]"#
-                } else if path.contains("/reviews?") {
-                    r#"[{"submitted_at":"2026-11-25T11:00:00Z"}]"#
-                } else {
-                    r#"{"head":{"sha":"abc123"},"updated_at":"2099-01-01T00:00:00Z"}"#
-                };
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
-                requests.push(path);
-            }
-            requests
-        });
-        let client = reqwest::blocking::Client::builder().build().unwrap();
-        let activity = github_activity(
-            &client,
-            &format!("http://{address}/repos/agent-ix/ix-board/pulls/102"),
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            activity.last_activity_ms,
-            chrono::DateTime::parse_from_rfc3339("2026-11-25T12:00:00Z")
-                .unwrap()
-                .timestamp_millis()
-        );
-        assert_eq!(
-            server.join().unwrap(),
-            vec![
-                "/repos/agent-ix/ix-board/pulls/102",
-                "/repos/agent-ix/ix-board/commits/abc123",
-                "/repos/agent-ix/ix-board/pulls/102/reviews?per_page=100&page=1",
-                "/repos/agent-ix/ix-board/pulls/102/comments?per_page=100&page=1",
-            ]
-        );
+    struct LinearFixture<'a> {
+        issues: Vec<Issue>,
+        live: LivePullRequestFacts<'a>,
+    }
+
+    impl PullRequestFacts for LinearFixture<'_> {
+        fn issues(&mut self, _: &[String]) -> Result<Vec<Issue>, String> {
+            Ok(self.issues.clone())
+        }
+        fn activities(
+            &self,
+            urls: &[&str],
+        ) -> BTreeMap<String, Result<PullRequestActivity, String>> {
+            self.live.activities(urls)
+        }
+        fn search_open_pull_requests(
+            &self,
+            tickets: &[String],
+        ) -> Result<Vec<(String, String)>, String> {
+            self.live.search_open_pull_requests(tickets)
+        }
+    }
+
+    fn open_issue(identifier: &str, urls: &[&str]) -> Issue {
+        Issue {
+            id: IssueId(identifier.to_owned()),
+            identifier: identifier.to_owned(),
+            title: "test".to_owned(),
+            description: None,
+            state: "Started".to_owned(),
+            state_name: "In Progress".to_owned(),
+            state_type: WorkflowStateType::Started,
+            parent_id: None,
+            team_key: TeamKey("SWM".to_owned()),
+            assignee_id: None,
+            assignee_name: None,
+            project_id: Some(ProjectId("project".to_owned())),
+            project_milestone_id: None,
+            priority: 0.0,
+            sort_order: 0.0,
+            blocked_by: Vec::new(),
+            created_at: None,
+            updated_at: None,
+            attachment_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
+            attachments_complete: true,
+            started_at: None,
+            completed_at: None,
+            pull_requests: urls
+                .iter()
+                .map(|url| crate::PullRequestFact {
+                    url: (*url).to_owned(),
+                    repo: "agent-ix/ix-board".to_owned(),
+                    number: url
+                        .rsplit('/')
+                        .next()
+                        .and_then(|number| number.parse().ok())
+                        .unwrap_or_default(),
+                    status: PullRequestStatus::Open,
+                    draft: false,
+                    created_at: None,
+                    merged_at: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn pr_node(head: &str, committed: &str) -> serde_json::Value {
+        serde_json::json!({
+            "headRefOid": head,
+            "mergedAt": null,
+            "commits": {"totalCount": 1, "nodes": [{"commit": {
+                "oid": head, "authoredDate": committed, "committedDate": committed
+            }}]},
+            "reviews": {"totalCount": 0, "nodes": []}
+        })
     }
 
     #[trace("FR-041-AC-25")]
     #[test]
-    fn github_urls_are_converted_to_api_urls() {
+    fn attached_and_scanned_pull_requests_share_one_batched_activity_query() {
+        let scan = serde_json::json!({"data": {"r0": {"pullRequests": {
+            "pageInfo": {"hasNextPage": false, "endCursor": null},
+            "nodes": [{
+                "url": "https://github.com/agent-ix/ix-board/pull/103",
+                "title": "unrelated title",
+                "headRefName": "swm-253-branch"
+            }]
+        }}}})
+        .to_string();
+        let activity = serde_json::json!({"data": {"r0": {
+            "p0": pr_node("aaa", "2026-11-25T10:00:00Z"),
+            "p1": pr_node("bbb", "2026-11-25T11:00:00Z"),
+            "p2": null
+        }}})
+        .to_string();
+        let (address, server) = crate::fleet::github::fixture::serve(vec![scan, activity]);
+        let reads = PullRequestReads::new(
+            &format!("http://{address}/graphql"),
+            Some("test-token".to_owned()),
+            Duration::from_secs(5),
+        );
+        let mut facts = LinearFixture {
+            issues: vec![
+                open_issue(
+                    "SWM-252",
+                    &[
+                        "https://github.com/agent-ix/ix-board/pull/102",
+                        "https://github.com/agent-ix/ix-board/pull/104",
+                    ],
+                ),
+                open_issue("SWM-253", &[]),
+            ],
+            live: LivePullRequestFacts {
+                repositories: vec!["agent-ix/ix-board".to_owned()],
+                reads: &reads,
+            },
+        };
+        let assignments = BTreeMap::from([
+            ("SWM-252".to_owned(), vec!["host-a:qsl:build".to_owned()]),
+            ("SWM-253".to_owned(), vec!["host-a:qsl:review".to_owned()]),
+        ]);
+        let read = read_lane_prs(&assignments, &mut facts).unwrap();
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2, "one scan query and one activity query");
+        assert!(requests[1].contains("pullRequest(number: 102)"));
+        assert!(requests[1].contains("pullRequest(number: 103)"));
+        assert!(requests[1].contains("pullRequest(number: 104)"));
         assert_eq!(
-            github_api_url_at(
-                "https://github.com/agent-ix/ix-board/pull/102",
-                "https://api.example.test"
-            ),
-            Ok("https://api.example.test/repos/agent-ix/ix-board/pulls/102".to_owned()),
+            read.items,
+            vec![
+                LanePr {
+                    lane: "host-a:qsl:build".to_owned(),
+                    pr: "https://github.com/agent-ix/ix-board/pull/102".to_owned(),
+                    last_activity_ms: chrono::DateTime::parse_from_rfc3339("2026-11-25T10:00:00Z")
+                        .unwrap()
+                        .timestamp_millis(),
+                },
+                LanePr {
+                    lane: "host-a:qsl:review".to_owned(),
+                    pr: "https://github.com/agent-ix/ix-board/pull/103".to_owned(),
+                    last_activity_ms: chrono::DateTime::parse_from_rfc3339("2026-11-25T11:00:00Z")
+                        .unwrap()
+                        .timestamp_millis(),
+                },
+            ]
+        );
+        assert_eq!(read.unavailable.len(), 1);
+        assert_eq!(
+            read.unavailable[0].pr.as_deref(),
+            Some("https://github.com/agent-ix/ix-board/pull/104")
+        );
+        assert_eq!(
+            read.unavailable[0].source_basis,
+            "github_pull_request_head_and_reviews"
+        );
+        assert_eq!(
+            read.unavailable[0].reason,
+            "GitHub GraphQL response omitted the pull request"
         );
     }
 

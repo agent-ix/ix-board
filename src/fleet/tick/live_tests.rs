@@ -63,6 +63,11 @@ fn live_ready_buffer_requires_configured_projects() {
         lanes: Vec::new(),
         classes: BTreeMap::new(),
         host_lane_counts: BTreeMap::new(),
+        github: Arc::new(crate::fleet::github::PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            None,
+            Duration::from_secs(1),
+        )),
     };
     let error = sources.need_ready_tickets().unwrap_err();
     assert!(matches!(error, Unread::Failed(_)));
@@ -160,6 +165,11 @@ fn live_tick_hosts_come_from_registry_lanes_without_fleet_hosts() {
         lanes: Vec::new(),
         classes: BTreeMap::new(),
         host_lane_counts: BTreeMap::from([("host-a".to_owned(), 2), ("host-c".to_owned(), 1)]),
+        github: Arc::new(crate::fleet::github::PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            None,
+            Duration::from_secs(1),
+        )),
     };
     assert_eq!(sources.hosts(), ["host-a", "host-c"]);
 }
@@ -220,6 +230,7 @@ fn overload_events_read_only_headroom_series() {
     let prometheus = HeadroomProm(std::sync::Mutex::new(Vec::new()));
     let source = crate::fleet::capacity::LiveMeasurementSource {
         config: &config,
+        github: None,
         prometheus: Some(&prometheus),
     };
     let at_ms = host_now_ms();
@@ -271,4 +282,135 @@ fn engine_keeps_configured_host_budget_and_sources_fit_the_deadline() {
     let late = started + Duration::from_secs(40);
     assert_eq!(budget.sources(late), Duration::from_millis(1));
     assert_eq!(budget.commit(late), Duration::from_millis(1));
+}
+
+fn saturation_host(
+    host: &str,
+    duty: crate::fleet::saturation::Evidence<f64>,
+    no_engaged_lanes: bool,
+) -> crate::fleet::saturation::HostInput {
+    use crate::fleet::saturation::{Evidence, HostInput};
+    HostInput {
+        host: host.to_owned(),
+        sustainable_slots: Evidence::available(2, "config.build_slots", 1.0),
+        lane_capacity: Evidence::unavailable("config.lane_capacity", "not_configured", None),
+        build_slots_busy: Evidence::unavailable("broker", "missing", None),
+        build_slots_configured: Evidence::unavailable("broker", "missing", None),
+        duty,
+        active_lanes: 2,
+        supplied_lanes: 0,
+        unsupplied_lanes: 2,
+        assignment_evidence_available: true,
+        stale_host: false,
+        no_engaged_lanes,
+    }
+}
+
+fn saturation_with(
+    hosts: Vec<crate::fleet::saturation::HostInput>,
+) -> crate::fleet::saturation::SaturationReport {
+    saturation_with_lanes(hosts, 4)
+}
+
+fn saturation_with_lanes(
+    hosts: Vec<crate::fleet::saturation::HostInput>,
+    project_lanes: u32,
+) -> crate::fleet::saturation::SaturationReport {
+    crate::fleet::saturation::evaluate(crate::fleet::saturation::SaturationInput {
+        observed_at_ms: 1_000,
+        window_secs: 3_600,
+        queue_depth: 2,
+        hosts,
+        project_ready: Some(BTreeMap::from([("QSL".to_owned(), 0)])),
+        queued_behind_first: Some(0),
+        planners: BTreeMap::from([("qsl".to_owned(), "host-a:QSL:plan".to_owned())]),
+        project_lanes: BTreeMap::from([("QSL".to_owned(), project_lanes)]),
+    })
+}
+
+#[trace("FR-041-AC-5")]
+#[test]
+fn all_idle_host_is_not_a_ready_buffer_source_gap() {
+    use crate::fleet::saturation::Evidence;
+    let report = saturation_with(vec![
+        saturation_host(
+            "idle-host",
+            Evidence::unavailable("watcher", "no_engaged_lane", None),
+            true,
+        ),
+        saturation_host("host-a", Evidence::available(0.5, "watcher", 1.0), false),
+    ]);
+    assert!(!report.complete, "duty stays unavailable for the idle host");
+    assert!(report.hosts[0].no_engaged_lanes);
+    assert_eq!(
+        report.hosts[0].lanes_needed.reason.as_deref(),
+        Some("no_engaged_lane")
+    );
+    assert!(report.projects.iter().any(|project| project.need > 0));
+    assert_eq!(need_ready_unavailable(&report), Vec::<String>::new());
+}
+
+#[trace("FR-041-AC-5")]
+#[test]
+fn invalid_duty_window_is_still_a_ready_buffer_source_gap() {
+    use crate::fleet::saturation::Evidence;
+    let report = saturation_with(vec![
+        saturation_host(
+            "host-c",
+            Evidence::unavailable("watcher", "invalid_window", None),
+            false,
+        ),
+        saturation_host("host-a", Evidence::available(0.5, "watcher", 1.0), false),
+    ]);
+    assert!(!report.hosts[0].no_engaged_lanes);
+    assert_eq!(
+        need_ready_unavailable(&report),
+        ["host host-c duty/supply unavailable: invalid_window"]
+    );
+}
+
+#[trace("FR-041-AC-5")]
+#[test]
+fn idle_host_without_build_slots_is_still_a_ready_buffer_source_gap() {
+    use crate::fleet::saturation::Evidence;
+    let mut idle = saturation_host(
+        "idle-host",
+        Evidence::unavailable("watcher", "no_engaged_lane", None),
+        true,
+    );
+    idle.sustainable_slots =
+        Evidence::unavailable("config.build_slots", "build_slots_not_configured", None);
+    let report = saturation_with(vec![
+        idle,
+        saturation_host("host-a", Evidence::available(0.5, "watcher", 1.0), false),
+    ]);
+    assert!(!report.hosts[0].no_engaged_lanes);
+    assert_eq!(
+        need_ready_unavailable(&report),
+        ["host idle-host duty/supply unavailable: build_slots_not_configured"]
+    );
+}
+
+#[trace("FR-041-AC-5")]
+#[test]
+fn idle_host_does_not_hide_another_incomplete_input() {
+    use crate::fleet::saturation::Evidence;
+    // A positive deficit with no project lanes cannot be shared out to any planner.
+    let report = saturation_with_lanes(
+        vec![
+            saturation_host(
+                "idle-host",
+                Evidence::unavailable("watcher", "no_engaged_lane", None),
+                true,
+            ),
+            saturation_host("host-a", Evidence::available(0.5, "watcher", 1.0), false),
+        ],
+        0,
+    );
+    assert!(report.hosts[0].no_engaged_lanes);
+    assert!(!report.complete_apart_from_idle_hosts);
+    assert_eq!(
+        need_ready_unavailable(&report),
+        ["saturation inputs incomplete; known host deficits only"]
+    );
 }
