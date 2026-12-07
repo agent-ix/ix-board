@@ -3951,9 +3951,12 @@ fn run_hygiene(
             free_floor_bytes: 0,
             targets: Vec::new(),
             prunable_worktrees: Vec::new(),
+            pruned_worktrees: Vec::new(),
             orphan_build_processes: Vec::new(),
             process_table_complete: false,
             uninspectable_processes: 0,
+            foreign_namespace_processes: 0,
+            lsof_unstatable_mounts: 0,
             process_evidence_scope: ProcessEvidenceScope::Unknown,
             mount_table_complete: false,
             unsupported: true,
@@ -3997,7 +4000,7 @@ fn run_hygiene(
     let mtime_scan_entries = config.mtime_scan_entries.unwrap_or(100_000);
     let mtime_scan_duration = Duration::from_millis(config.mtime_scan_duration_ms.unwrap_or(2_000));
     let free_bytes = free_disk_bytes(&root).ok();
-    let (processes, uninspectable) =
+    let (processes, scope) =
         system_process_table_scoped(std::slice::from_ref(&root)).unwrap_or_default();
     let mounts = system_mount_table().ok();
     let root_mount_safety = if mounts
@@ -4009,8 +4012,13 @@ fn run_hygiene(
         MountSafety::Unknown
     };
     let mount_table_complete = mounts.is_some() && root_mount_safety == MountSafety::Safe;
+    let mut pruned_worktrees = Vec::new();
     let prunable_worktrees = if root_mount_safety == MountSafety::Safe {
-        find_prunable_worktrees(&root, mounts.as_deref().unwrap_or_default())
+        let mounts = mounts.as_deref().unwrap_or_default();
+        if apply {
+            pruned_worktrees = prune_worktrees(&root, mounts);
+        }
+        find_prunable_worktrees(&root, mounts)
     } else {
         Vec::new()
     };
@@ -4103,9 +4111,12 @@ fn run_hygiene(
         free_floor_bytes: floor,
         targets,
         prunable_worktrees,
+        pruned_worktrees,
         orphan_build_processes,
         process_table_complete: processes.complete,
-        uninspectable_processes: uninspectable,
+        uninspectable_processes: scope.uninspectable,
+        foreign_namespace_processes: scope.foreign_namespace,
+        lsof_unstatable_mounts: scope.lsof_unstatable_mounts,
         process_evidence_scope: ProcessEvidenceScope::CurrentUser,
         mount_table_complete,
         unsupported: false,
@@ -4241,8 +4252,9 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
     let dev_root = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join("dev"))
+        .map(|path| std::fs::canonicalize(&path).unwrap_or(path))
         .unwrap_or_else(|| PathBuf::from("/dev-root-unavailable"));
-    let (process_table, uninspectable) =
+    let (process_table, scope) =
         system_process_table_scoped(std::slice::from_ref(&dev_root)).unwrap_or_default();
     let dev_processes = dev_process_findings(&dev_root, &process_table);
     let exit_code = host_exit_code(
@@ -4260,7 +4272,9 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         admission,
         dev_processes,
         process_table_complete: process_table.complete,
-        uninspectable_processes: uninspectable,
+        uninspectable_processes: scope.uninspectable,
+        foreign_namespace_processes: scope.foreign_namespace,
+        lsof_unstatable_mounts: scope.lsof_unstatable_mounts,
         telemetry_error,
         exit_code,
     }
@@ -4322,15 +4336,16 @@ fn first_host_label(candidates: impl IntoIterator<Item = Option<String>>) -> Opt
     })
 }
 
+/// Repositories directly under `root` with prunable worktree records, and those records' paths.
 #[implements("FR-048-AC-4", "FR-048-AC-10")]
-fn find_prunable_worktrees(
+fn prunable_by_repository(
     root: &std::path::Path,
     mounts: &[ix_board::host_hygiene::MountEntry],
-) -> Vec<PathBuf> {
-    let mut found = std::collections::BTreeSet::new();
+) -> Vec<(PathBuf, std::collections::BTreeSet<PathBuf>, bool)> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
+    let mut repositories = Vec::new();
     for entry in entries
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
@@ -4346,13 +4361,58 @@ fn find_prunable_worktrees(
         if !output.status.success() {
             continue;
         }
-        found.extend(prunable_paths_from_git_output(
-            root,
-            mounts,
-            &String::from_utf8_lossy(&output.stdout),
-        ));
+        let listing = String::from_utf8_lossy(&output.stdout);
+        let found = prunable_paths_from_git_output(root, mounts, &listing);
+        let raw = listing
+            .lines()
+            .filter(|line| line.starts_with("prunable"))
+            .count();
+        if !found.is_empty() {
+            repositories.push((entry.path(), found.clone(), found.len() == raw));
+        }
     }
-    found.into_iter().collect()
+    repositories
+}
+
+#[implements("FR-048-AC-4", "FR-048-AC-10")]
+fn find_prunable_worktrees(
+    root: &std::path::Path,
+    mounts: &[ix_board::host_hygiene::MountEntry],
+) -> Vec<PathBuf> {
+    prunable_by_repository(root, mounts)
+        .into_iter()
+        .flat_map(|(_, paths, _)| paths)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Removes the administrative records of worktrees whose directories are gone.
+///
+/// Runs `git worktree prune` only in a repository whose every prunable record is in scope and on a
+/// safe mount, since git prunes the whole repository; branches and objects are
+/// untouched. Returns the paths whose repository prune succeeded.
+#[implements("FR-048-AC-22")]
+fn prune_worktrees(
+    root: &std::path::Path,
+    mounts: &[ix_board::host_hygiene::MountEntry],
+) -> Vec<PathBuf> {
+    let mut pruned = std::collections::BTreeSet::new();
+    for (repository, paths, complete) in prunable_by_repository(root, mounts) {
+        if !complete {
+            continue;
+        }
+        let succeeded = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repository)
+            .args(["worktree", "prune"])
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if succeeded {
+            pruned.extend(paths);
+        }
+    }
+    pruned.into_iter().collect()
 }
 
 #[implements("FR-048-AC-4", "FR-048-AC-10")]
@@ -4514,7 +4574,7 @@ fn render_human(output: &Output) -> String {
         Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
-                "{} hygiene: free={} floor={} targets={} process_evidence_complete={} uninspectable={} process_evidence_scope={:?} unsupported={}",
+                "{} hygiene: free={} floor={} targets={} process_evidence_complete={} uninspectable={} foreign_namespace={} lsof_unstatable_mounts={} process_evidence_scope={:?} unsupported={}",
                 report.host,
                 report
                     .free_bytes
@@ -4523,6 +4583,8 @@ fn render_human(output: &Output) -> String {
                 report.targets.len(),
                 report.process_table_complete,
                 report.uninspectable_processes,
+                report.foreign_namespace_processes,
+                report.lsof_unstatable_mounts,
                 report.process_evidence_scope,
                 report.unsupported,
             ) + &report
@@ -4542,6 +4604,12 @@ fn render_human(output: &Output) -> String {
                     .prunable_worktrees
                     .iter()
                     .map(|path| format!("\nprunable {}", path.display()))
+                    .collect::<Vec<_>>()
+                    .join("")
+                + &report
+                    .pruned_worktrees
+                    .iter()
+                    .map(|path| format!("\npruned {}", path.display()))
                     .collect::<Vec<_>>()
                     .join("")
                 + &report
@@ -4600,8 +4668,8 @@ fn render_human(output: &Output) -> String {
                 ));
             }
             lines.push(format!(
-                "process_evidence_complete={} uninspectable={}",
-                report.process_table_complete, report.uninspectable_processes
+                "process_evidence_complete={} uninspectable={} foreign_namespace={} lsof_unstatable_mounts={}",
+                report.process_table_complete, report.uninspectable_processes, report.foreign_namespace_processes, report.lsof_unstatable_mounts
             ));
             lines.extend(report.dev_processes.iter().map(|finding| {
                 format!("dev_process pid={} executable={} cwd={}", finding.pid, finding.executable, finding.cwd.display())
@@ -5906,6 +5974,89 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-048-AC-4", "FR-048-AC-22")]
+    fn prune_removes_records_of_deleted_worktrees_and_leaves_branches() {
+        let git = |directory: &std::path::Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(directory)
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let repository = root.join("repo");
+        std::fs::create_dir(&repository).unwrap();
+        git(&repository, &["init", "-q"]);
+        git(
+            &repository,
+            &["commit", "-q", "--allow-empty", "-m", "base"],
+        );
+        let linked = root.join("linked");
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                linked.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(&linked).unwrap();
+        let mounts = [ix_board::host_hygiene::MountEntry {
+            source: "fixture".to_owned(),
+            mount_point: root.clone(),
+            fs_type: "fixture".to_owned(),
+        }];
+        assert_eq!(
+            super::find_prunable_worktrees(&root, &mounts),
+            std::slice::from_ref(&linked)
+        );
+        // A record outside the root keeps the whole repository from being pruned.
+        let outside = tempfile::tempdir().unwrap();
+        let elsewhere = outside.path().canonicalize().unwrap().join("away");
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "away",
+                elsewhere.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+        assert!(super::prune_worktrees(&root, &mounts).is_empty());
+        assert_eq!(
+            super::find_prunable_worktrees(&root, &mounts),
+            std::slice::from_ref(&linked)
+        );
+        git(&repository, &["worktree", "prune"]);
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side2",
+                linked.to_str().unwrap(),
+            ],
+        );
+        std::fs::remove_dir_all(&linked).unwrap();
+        assert_eq!(super::prune_worktrees(&root, &mounts), [linked]);
+        assert!(super::find_prunable_worktrees(&root, &mounts).is_empty());
+        assert!(git(&repository, &["branch", "--list", "side"]).contains("side"));
+    }
+
+    #[test]
     #[trace("FR-050-AC-1", "FR-050-AC-2", "FR-050-AC-8")]
     #[trace("FR-051-AC-1", "FR-051-AC-3")]
     fn host_check_text_contains_safe_statuses_without_credential_material() {
@@ -5929,6 +6080,8 @@ mod tests {
             dev_processes: Vec::new(),
             process_table_complete: true,
             uninspectable_processes: 0,
+            foreign_namespace_processes: 0,
+            lsof_unstatable_mounts: 0,
             telemetry_error: Some("fixture failure".to_owned()),
             exit_code: 1,
         };

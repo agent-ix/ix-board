@@ -595,6 +595,13 @@ leave evidence incomplete. Exited processes do not block an otherwise complete i
 On Linux, processes whose `/proc/<pid>/cwd` the user cannot read (non-dumpable or credential-changed
 helpers such as session and agent processes) are outside the `current_user` scope; the output
 reports them as `uninspectable=N`. A process running a build command is never excluded.
+lsof warnings that it could not stat a mount (docker overlay and netns, gvfs, desktop portal) are
+tolerated when the mount is disjoint from the root; the output reports the count as
+`lsof_unstatable_mounts=N`. Any other lsof stderr line, or a warned mount overlapping the root,
+leaves evidence incomplete.
+On Linux, a process in another mount namespace (such as a container) whose mountinfo shows no mount
+that reaches the root, on the root's device, is outside the scope too and is reported as
+`foreign_namespace=N`; a bind mount, subvolume or overlay layer reaching the root, or a root filesystem on the same disk as the root, keeps it in scope.
 Exit status is 0 when clear,
 1 when findings exist, 2 when required evidence is unavailable, and 3 on unsupported Windows.
 
@@ -605,7 +612,7 @@ ix-board hygiene clean --host <HOST> [--free-floor-gb <GIB>] [--root <ROOT>] [--
 ```
 
 Dry-run by default. `--apply` removes only old `target/` directories under discovered Git
-clones or linked worktrees when complete process evidence proves they are unused. A cadence
+clones or linked worktrees when complete process evidence proves they are unused. It also runs `git worktree prune` in each repository whose gone worktree directories are all under the root and prints `pruned <path>` for the removed records. A cadence
 `hygiene` job may run `hygiene clean --apply`, so idle targets are removed on every host
 without an operator.
 
