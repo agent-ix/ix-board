@@ -79,25 +79,25 @@ impl Store {
         Ok(Self(connection, path.to_owned()))
     }
 
-    /// Records status requests whose replies may settle unconfirmed orders. Only the newest
-    /// [`STATUS_REQUESTS_KEPT`] per program are kept.
-    #[implements("FR-054-AC-14")]
+    /// Records status requests, each ordered by its relay creation time, whose replies may settle
+    /// unconfirmed orders and support adoption. Recording a known request again changes nothing.
+    /// Only the newest [`STATUS_REQUESTS_KEPT`] per program are kept.
+    #[implements("FR-054-AC-11", "FR-054-AC-14")]
     pub(super) fn record_status_requests(
         &mut self,
         coordinator: &str,
         program: &str,
-        requests: &[relay_core::StatusRequestId],
-        now_ms: i64,
+        requests: &[(relay_core::StatusRequestId, i64)],
     ) -> Result<(), GuardError> {
         let transaction = self
             .0
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(error)?;
-        for request in requests {
+        for (request, created_at_ms) in requests {
             transaction
                 .execute(
-                    "INSERT OR REPLACE INTO guard_status_requests(coordinator,program,request_id,recorded_ms) VALUES(?1,?2,?3,?4)",
-                    params![coordinator, program, request.as_str(), now_ms],
+                    "INSERT OR IGNORE INTO guard_status_requests(coordinator,program,request_id,recorded_ms) VALUES(?1,?2,?3,?4)",
+                    params![coordinator, program, request.as_str(), created_at_ms],
                 )
                 .map_err(error)?;
         }
@@ -1454,7 +1454,7 @@ mod status_request_tests {
             let id: relay_core::StatusRequestId =
                 format!("status-{at}-1").parse().expect("request id");
             store
-                .record_status_requests("draco:qsl:arch", "qsl", &[id], at)
+                .record_status_requests("draco:qsl:arch", "qsl", &[(id, at)])
                 .expect("record");
         }
 
@@ -1471,5 +1471,29 @@ mod status_request_tests {
                 .expect("read")
                 .is_empty()
         );
+    }
+
+    #[test]
+    #[trace("FR-054-AC-11", "FR-054-AC-14")]
+    fn recording_an_old_request_again_keeps_its_creation_order() {
+        let directory = tempfile::tempdir().expect("scratch state");
+        let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
+        let old: relay_core::StatusRequestId = "status-old".parse().expect("request id");
+        let fresh: relay_core::StatusRequestId = "status-fresh".parse().expect("request id");
+        store
+            .record_status_requests("draco:qsl:arch", "qsl", &[(old.clone(), 100)])
+            .expect("record old");
+        store
+            .record_status_requests("draco:qsl:arch", "qsl", &[(fresh.clone(), 200)])
+            .expect("record fresh");
+        store
+            .record_status_requests("draco:qsl:arch", "qsl", &[(old.clone(), 300)])
+            .expect("record old again");
+
+        let requests = store
+            .status_requests("draco:qsl:arch", "qsl")
+            .expect("read");
+
+        assert_eq!(requests, [fresh, old]);
     }
 }

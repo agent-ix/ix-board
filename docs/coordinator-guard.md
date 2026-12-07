@@ -55,26 +55,35 @@ Missing projects, lanes, references or source coverage produce `UNKNOWN`.
 
 When retained relay history cannot prove current ownership, the configured coordinator can explicitly adopt a complete current roster.
 Pause new staffing writes while reconciling; workers may keep working.
-Use the existing relay status exchange for all scoped lanes together, gather one shared draft, then adopt the coordinator-verified file and check:
+Run these steps from the coordinator's own session:
 
 ```bash
-agent-msg status-request "terra:QSL:code,luna:QSL:code"
-ix-board coordinator adopt --program QSL --draft --status-request REQUEST_ID --json > /tmp/qsl-roster.json
+ix-board coordinator adopt --program QSL --request-status
+ix-board coordinator adopt --program QSL --draft --json > /tmp/qsl-roster.json
+ix-board coordinator adopt --program QSL --request-status --missing-only
+ix-board coordinator adopt --program QSL --draft --json > /tmp/qsl-roster.json
 ix-board coordinator adopt --program QSL --roster /tmp/qsl-roster.json --timeout 30s --json
 ix-board coordinator check --program QSL --json
 ```
 
-Replace the example addresses with the complete configured worker roster.
+1. Request status. `--request-status` asks every scoped lane, records the request and prints its ID and the lanes asked.
+2. Poll with `--draft`. `draft_evidence.lane_replies` shows the reply used for each lane and its request. `draft_evidence.missing` names the lanes still without a reply.
+3. Ask again. Busy lanes read relay text only when a turn ends. `--missing-only` asks only the lanes still missing.
+4. Repeat the draft until no lane is missing. Then edit the draft and adopt it.
+5. Run the check.
+
+Each lane needs its own fresh reply. Adoption uses the freshest reply from the lane's current session to any recorded request the coordinator created. Replies may come from different requests. A request and its reply each stay usable for 45 minutes. A reply from an earlier session of the lane does not count. Requests by anyone else are ignored.
+`--draft --status-request ID` also reads a request made another way, such as `agent-msg status-request`, for that run only. The draft records nothing. To keep such a request, record it with `coordinator check --status-request ID`.
 The read-only draft gathers worker replies, current directory identities, per-lane assignment metadata, retained orders and named missing evidence in optional `draft_evidence`.
 It leaves both completeness and paused-staffing attestations false and never infers held work or free tickets.
 Before the explicit adoption command, the coordinator reviews that evidence and current artifacts, authors every held/queued ticket, evidence reference and exact release, and sets the attestations true only when verified.
 This shared gather needs no human transcription, private generator or per-worker probe loop.
 A status reply alone does not attest its native session or every held and queued ticket.
 If any lane remains uncertain, report that evidence and preserve `UNKNOWN` rather than asserting an empty queue.
-Setup requests and replies remain usable for at most 45 minutes, accommodating the existing 30-minute wake and gathering time; they never renew automatically or add a timer.
+Setup requests and replies never renew automatically or add a timer.
 Native bindings and cached checks retain their separate two-minute freshness bound.
 
-The bounded JSON file has `schema_version: 1`, `status_request_id`, `complete_held_and_queued: true`, `staffing_paused: true`, `lanes` and `released_orders`.
+The bounded JSON file has `schema_version: 1`, `status_request_ids` (one to sixteen request IDs), `complete_held_and_queued: true`, `staffing_paused: true`, `lanes` and `released_orders`.
 Each lane records `lane`, `worker_session_id`, `status_agent`, all `held_tickets` and `queued_tickets`, `evidence_refs`, and an explicit `expected_plan_version`: `{"state":"never_written"}` or `{"state":"version","version":N}`.
 Include held work outside the guarded ticket scope so reconciliation preserves it.
 Missing assignment data differs from an explicitly verified empty plan; neither an omitted version nor `null` means empty.

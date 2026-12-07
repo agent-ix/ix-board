@@ -13,12 +13,15 @@ use super::GuardError;
 
 const MAX_ROSTER_BYTES: u64 = 1_048_576;
 pub(super) const STATUS_FRESH_MS: i64 = 45 * 60_000;
+/// Most status requests one roster may name.
+pub(super) const MAX_STATUS_REQUESTS: usize = 16;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Roster {
     pub schema_version: u32,
-    pub status_request_id: relay_core::StatusRequestId,
+    /// Coordinator status requests whose replies support the roster; replies are matched per lane.
+    pub status_request_ids: Vec<relay_core::StatusRequestId>,
     pub complete_held_and_queued: bool,
     pub staffing_paused: bool,
     pub lanes: Vec<RosterLane>,
@@ -31,7 +34,9 @@ pub(super) struct Roster {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct DraftEvidence {
-    pub worker_status: Vec<relay_core::StatusReply>,
+    /// The freshest current-session reply used for each lane, keyed by lane; each names its
+    /// request.
+    pub lane_replies: BTreeMap<String, relay_core::StatusReply>,
     pub current_plans: BTreeMap<String, Option<VerifiedPlan>>,
     pub retained_orders: Vec<relay_core::receipts::OrderState>,
     pub historical_order_gaps: Vec<String>,
@@ -256,6 +261,17 @@ impl Roster {
             return Err(invalid(
                 "roster requires v1, complete held/queued assertion, paused staffing and 1..128 lanes",
             ));
+        }
+        let requests = self
+            .status_request_ids
+            .iter()
+            .map(relay_core::StatusRequestId::as_str)
+            .collect::<BTreeSet<_>>();
+        if requests.is_empty()
+            || requests.len() != self.status_request_ids.len()
+            || requests.len() > MAX_STATUS_REQUESTS
+        {
+            return Err(invalid("roster requires 1..16 unique status request IDs"));
         }
         let mut lanes = BTreeSet::new();
         for lane in &self.lanes {

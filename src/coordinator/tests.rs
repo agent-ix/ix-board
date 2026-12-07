@@ -27,7 +27,7 @@ fn open_test_store(path: &Path) -> Result<Store, super::GuardError> {
     let store = Store::open(path)?;
     let evidence = serde_json::json!({"baseline":{
         "schema_version":1,"coordinator":COORDINATOR,"coordinator_session_id":"coordinator-session","scope_revision":REVISION,"adopted_at_ms":START,"retained_lower_ms":0,
-        "roster":{"schema_version":1,"status_request_id":"unit-current-roster","complete_held_and_queued":true,"staffing_paused":true,
+        "roster":{"schema_version":1,"status_request_ids":["unit-current-roster"],"complete_held_and_queued":true,"staffing_paused":true,
             "lanes":[{"lane":LANE,"worker_session_id":"unit-worker","status_agent":"unit-worker","held_tickets":[],"queued_tickets":[],"evidence_refs":["unit:explicit-current-owner"],"expected_plan_version":{"state":"never_written"}}],"released_orders":[]},
         "plans":{},"assignment_cursor":"1-0","proof_hash":"unit-baseline"},"verified_plans":{},"assignment_cursor":"1-0"});
     let connection =
