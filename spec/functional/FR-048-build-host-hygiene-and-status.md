@@ -41,6 +41,8 @@ use ix-build lease evidence instead of identifying a shell wrapper by its name.
   never excluded.
   lsof warnings that it could not stat a mount are tolerated when the mount is disjoint from the
   hygiene root; the report counts them as `lsof_unstatable_mounts`.
+  A process in another mount namespace whose mounts cannot reach a protected root (a container
+  without a bind mount of it) is likewise out of scope and counted as `foreign_namespace`.
   The report labels this evidence `current_user`; cleanup requires targets and
   containing worktrees owned by that user, in a root reserved for that account.
 - **Clean.** `hygiene clean --host H` is a dry run unless `--apply` is passed. Apply also prunes the git records of worktrees whose directories are gone (`git worktree prune`), so they do not fail the check forever. A target directory
@@ -94,6 +96,7 @@ use ix-build lease evidence instead of identifying a shell wrapper by its name.
 | FR-048-AC-20 | The launchd templates' `PATH` includes `/usr/sbin:/sbin` so `lsof` resolves from a launchd job. | Test |
 | FR-048-AC-21 | lsof standard error keeps process evidence complete only when every non-empty line is `lsof: WARNING: can't stat() <fstype> file system <path>` or the `Output information may be incomplete.` continuation and every warned absolute `<path>` is disjoint from every protected root (neither under a root nor an ancestor of one). Any other line, or a warned mount overlapping a root, leaves the evidence incomplete. The tolerated mounts are reported as `lsof_unstatable_mounts`. | Test |
 | FR-048-AC-22 | `hygiene clean --apply` runs `git worktree prune` in each repository under the root that has prunable worktree records, only when the root mount is safe, and reports each removed record as `pruned <path>`; only administrative records of missing directories are removed, never branches or objects. `hygiene check` and a dry-run `clean` stay read-only, and the exit code reflects the records that remain. | Test |
+| FR-048-AC-23 | On Linux, a sampled same-user process is outside the `current_user` evidence scope, and counted as `foreign_namespace`, only when it is not a build command, its command line names no relative or protected-root path, its mount namespace differs from the checking process's, and its readable mountinfo has no mount on the same device whose filesystem root is under, or an ancestor of, a protected root's path. An unreadable or ambiguous step keeps the process in scope and the evidence incomplete. | Test |
 
 ## Traceability
 

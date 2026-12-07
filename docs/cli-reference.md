@@ -599,6 +599,9 @@ lsof warnings that it could not stat a mount (docker overlay and netns, gvfs, de
 tolerated when the mount is disjoint from the root; the output reports the count as
 `lsof_unstatable_mounts=N`. Any other lsof stderr line, or a warned mount overlapping the root,
 leaves evidence incomplete.
+On Linux, a process in another mount namespace (such as a container) whose mountinfo shows no mount
+that reaches the root, on the root's device, is outside the scope too and is reported as
+`foreign_namespace=N`; a bind mount of the root keeps it in scope.
 Exit status is 0 when clear,
 1 when findings exist, 2 when required evidence is unavailable, and 3 on unsupported Windows.
 

@@ -72,6 +72,9 @@ pub struct HostCheckReport {
     /// Sampled processes outside the invoking user's inspectable scope.
     #[serde(default)]
     pub uninspectable_processes: u32,
+    /// Same-user processes excluded for a foreign mount namespace that cannot reach a root.
+    #[serde(default)]
+    pub foreign_namespace_processes: u32,
     /// Unstatable mounts lsof warned about, none overlapping a protected root.
     #[serde(default)]
     pub lsof_unstatable_mounts: u32,

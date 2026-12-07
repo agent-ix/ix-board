@@ -3955,6 +3955,7 @@ fn run_hygiene(
             orphan_build_processes: Vec::new(),
             process_table_complete: false,
             uninspectable_processes: 0,
+            foreign_namespace_processes: 0,
             lsof_unstatable_mounts: 0,
             process_evidence_scope: ProcessEvidenceScope::Unknown,
             mount_table_complete: false,
@@ -4114,6 +4115,7 @@ fn run_hygiene(
         orphan_build_processes,
         process_table_complete: processes.complete,
         uninspectable_processes: scope.uninspectable,
+        foreign_namespace_processes: scope.foreign_namespace,
         lsof_unstatable_mounts: scope.lsof_unstatable_mounts,
         process_evidence_scope: ProcessEvidenceScope::CurrentUser,
         mount_table_complete,
@@ -4270,6 +4272,7 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         dev_processes,
         process_table_complete: process_table.complete,
         uninspectable_processes: scope.uninspectable,
+        foreign_namespace_processes: scope.foreign_namespace,
         lsof_unstatable_mounts: scope.lsof_unstatable_mounts,
         telemetry_error,
         exit_code,
@@ -4562,7 +4565,7 @@ fn render_human(output: &Output) -> String {
         Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
-                "{} hygiene: free={} floor={} targets={} process_evidence_complete={} uninspectable={} lsof_unstatable_mounts={} process_evidence_scope={:?} unsupported={}",
+                "{} hygiene: free={} floor={} targets={} process_evidence_complete={} uninspectable={} foreign_namespace={} lsof_unstatable_mounts={} process_evidence_scope={:?} unsupported={}",
                 report.host,
                 report
                     .free_bytes
@@ -4571,6 +4574,7 @@ fn render_human(output: &Output) -> String {
                 report.targets.len(),
                 report.process_table_complete,
                 report.uninspectable_processes,
+                report.foreign_namespace_processes,
                 report.lsof_unstatable_mounts,
                 report.process_evidence_scope,
                 report.unsupported,
@@ -4655,8 +4659,8 @@ fn render_human(output: &Output) -> String {
                 ));
             }
             lines.push(format!(
-                "process_evidence_complete={} uninspectable={} lsof_unstatable_mounts={}",
-                report.process_table_complete, report.uninspectable_processes, report.lsof_unstatable_mounts
+                "process_evidence_complete={} uninspectable={} foreign_namespace={} lsof_unstatable_mounts={}",
+                report.process_table_complete, report.uninspectable_processes, report.foreign_namespace_processes, report.lsof_unstatable_mounts
             ));
             lines.extend(report.dev_processes.iter().map(|finding| {
                 format!("dev_process pid={} executable={} cwd={}", finding.pid, finding.executable, finding.cwd.display())
@@ -6034,6 +6038,7 @@ mod tests {
             dev_processes: Vec::new(),
             process_table_complete: true,
             uninspectable_processes: 0,
+            foreign_namespace_processes: 0,
             lsof_unstatable_mounts: 0,
             telemetry_error: Some("fixture failure".to_owned()),
             exit_code: 1,

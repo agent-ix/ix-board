@@ -297,6 +297,9 @@ pub struct HygieneReport {
     /// Sampled processes outside the invoking user's inspectable scope.
     #[serde(default)]
     pub uninspectable_processes: u32,
+    /// Same-user processes excluded for a foreign mount namespace that cannot reach a root.
+    #[serde(default)]
+    pub foreign_namespace_processes: u32,
     /// Unstatable mounts lsof warned about, none overlapping a protected root.
     #[serde(default)]
     pub lsof_unstatable_mounts: u32,
@@ -357,6 +360,8 @@ pub fn system_process_table(protected: &[PathBuf]) -> io::Result<ProcessTable> {
 pub struct ScopeCounts {
     /// Same-user processes excluded because the user cannot inspect them.
     pub uninspectable: u32,
+    /// Same-user processes in another mount namespace that cannot reach a protected root.
+    pub foreign_namespace: u32,
     /// Unstatable mounts lsof warned about that do not overlap a protected root.
     pub lsof_unstatable_mounts: u32,
 }
@@ -386,6 +391,119 @@ pub fn system_process_table_scoped(
             ScopeCounts::default(),
         ))
     }
+}
+
+/// A protected root's device and its path within that device's filesystem.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ProtectedFilesystemPath {
+    device: String,
+    path: PathBuf,
+}
+
+/// One mountinfo row reduced to its device and the root of the mount within its filesystem.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn mountinfo_row(line: &str) -> Option<(&str, PathBuf, PathBuf)> {
+    let fields = line.split_whitespace().collect::<Vec<_>>();
+    let (device, root, mount_point) = (*fields.get(2)?, *fields.get(3)?, *fields.get(4)?);
+    (device.contains(':') && root.starts_with('/') && mount_point.starts_with('/')).then(|| {
+        (
+            device,
+            PathBuf::from(unescape_mount_field(root)),
+            PathBuf::from(unescape_mount_field(mount_point)),
+        )
+    })
+}
+
+/// Resolves each protected root to its device and its path inside that filesystem.
+///
+/// `None` when a root is covered by no mount or the table has a malformed row, so the caller
+/// cannot judge container mounts and keeps every process in scope.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[implements("FR-048-AC-23")]
+fn protected_filesystem_paths(
+    host_mountinfo: &str,
+    protected: &[PathBuf],
+) -> Option<Vec<ProtectedFilesystemPath>> {
+    let rows = host_mountinfo
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(mountinfo_row)
+        .collect::<Option<Vec<_>>>()?;
+    protected
+        .iter()
+        .map(|root| {
+            let root = canonical_or_original(root);
+            let (device, mount_root, mount_point) = rows
+                .iter()
+                .filter(|(_, _, mount_point)| root.starts_with(mount_point))
+                .max_by_key(|(_, _, mount_point)| mount_point.components().count())?;
+            let relative = root.strip_prefix(mount_point).ok()?;
+            Some(ProtectedFilesystemPath {
+                device: (*device).to_owned(),
+                path: mount_root.join(relative),
+            })
+        })
+        .collect()
+}
+
+/// Whether a process's mountinfo exposes any protected root: `Some(true)` when a mount on a
+/// protected device has a filesystem root under, or above, the protected path; `None` when the
+/// table is empty or malformed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[implements("FR-048-AC-23")]
+fn mountinfo_exposes_protected(
+    mountinfo: &str,
+    protected: &[ProtectedFilesystemPath],
+) -> Option<bool> {
+    let rows = mountinfo
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(mountinfo_row)
+        .collect::<Option<Vec<_>>>()?;
+    if rows.is_empty() {
+        return None;
+    }
+    Some(rows.iter().any(|(device, root, _)| {
+        protected.iter().any(|item| {
+            item.device == *device && (root.starts_with(&item.path) || item.path.starts_with(root))
+        })
+    }))
+}
+
+/// Selects processes in another mount namespace that cannot reach any protected root.
+///
+/// A process qualifies only if it is not a build command, names no relative or protected path,
+/// has a mount-namespace link differing from `own_namespace`, and has a readable mountinfo with
+/// no mount exposing a protected root. Every unreadable step keeps the process in scope.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[implements("FR-048-AC-23")]
+fn foreign_namespace_pids(
+    commands: &BTreeMap<u32, Vec<u8>>,
+    protected: &[PathBuf],
+    protected_filesystems: &[ProtectedFilesystemPath],
+    own_namespace: &Path,
+    mut read_namespace: impl FnMut(u32) -> io::Result<PathBuf>,
+    mut read_mountinfo: impl FnMut(u32) -> io::Result<String>,
+) -> BTreeSet<u32> {
+    commands
+        .iter()
+        .filter(|(_, command)| {
+            !command.is_empty()
+                && !is_build_command(command)
+                && !names_protected_path(command, protected)
+        })
+        .filter(|(pid, _)| {
+            read_namespace(**pid).is_ok_and(|namespace| namespace != own_namespace)
+                && read_mountinfo(**pid).is_ok_and(|mountinfo| {
+                    mountinfo_exposes_protected(&mountinfo, protected_filesystems) == Some(false)
+                })
+        })
+        .map(|(pid, _)| *pid)
+        .collect()
 }
 
 /// Reports whether a command line holds a relative path or a path under a protected directory.
@@ -654,6 +772,27 @@ fn native_process_table(protected: &[PathBuf]) -> io::Result<(ProcessTable, Scop
         BTreeSet::<u32>::new()
     };
     commands.retain(|pid, _| !excluded.contains(pid));
+    #[cfg(target_os = "linux")]
+    let foreign = {
+        let own = std::fs::read_link("/proc/self/ns/mnt");
+        let filesystems = std::fs::read_to_string("/proc/self/mountinfo")
+            .ok()
+            .and_then(|table| protected_filesystem_paths(&table, protected));
+        match (own, filesystems) {
+            (Ok(own), Some(filesystems)) => foreign_namespace_pids(
+                &commands,
+                protected,
+                &filesystems,
+                &own,
+                |pid| std::fs::read_link(format!("/proc/{pid}/ns/mnt")),
+                |pid| std::fs::read_to_string(format!("/proc/{pid}/mountinfo")),
+            ),
+            _ => BTreeSet::new(),
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let foreign = BTreeSet::<u32>::new();
+    commands.retain(|pid, _| !foreign.contains(pid));
     let mut environments = BTreeMap::new();
     for (pid, command) in &commands {
         if is_build_command(command) {
@@ -686,6 +825,7 @@ fn native_process_table(protected: &[PathBuf]) -> io::Result<(ProcessTable, Scop
         table,
         ScopeCounts {
             uninspectable: u32::try_from(excluded.len()).unwrap_or(u32::MAX),
+            foreign_namespace: u32::try_from(foreign.len()).unwrap_or(u32::MAX),
             lsof_unstatable_mounts: lsof_mounts,
         },
     ))
@@ -1556,6 +1696,79 @@ mod tests {
                 "{rejected}"
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[trace("FR-048-AC-23")]
+    fn container_namespaces_leave_scope_only_when_no_mount_reaches_a_protected_root() {
+        let host =
+            "20 1 8:1 / / rw - ext4 /dev/root rw\n21 20 8:2 /data /work rw - ext4 /dev/data rw\n";
+        let protected = [PathBuf::from("/work/root")];
+        let filesystems = protected_filesystem_paths(host, &protected).unwrap();
+        assert_eq!(
+            filesystems,
+            [ProtectedFilesystemPath {
+                device: "8:2".to_owned(),
+                path: PathBuf::from("/data/root"),
+            }]
+        );
+        assert!(protected_filesystem_paths("garbage", &protected).is_none());
+        assert!(protected_filesystem_paths(host, &[PathBuf::from("/elsewhere")]).is_some());
+
+        let overlay_only =
+            "50 40 0:90 / / rw - overlay overlay rw\n51 50 0:91 / /proc rw - proc proc rw\n";
+        let bind_under = "50 40 0:90 / / rw - overlay overlay rw\n52 50 8:2 /data/root/x /app rw - ext4 /dev/data rw\n";
+        let bind_above = "52 50 8:2 /data /mnt rw - ext4 /dev/data rw\n";
+        let other_dir = "52 50 8:2 /other /mnt rw - ext4 /dev/data rw\n";
+        assert_eq!(
+            mountinfo_exposes_protected(overlay_only, &filesystems),
+            Some(false)
+        );
+        assert_eq!(
+            mountinfo_exposes_protected(bind_under, &filesystems),
+            Some(true)
+        );
+        assert_eq!(
+            mountinfo_exposes_protected(bind_above, &filesystems),
+            Some(true)
+        );
+        assert_eq!(
+            mountinfo_exposes_protected(other_dir, &filesystems),
+            Some(false)
+        );
+        assert_eq!(mountinfo_exposes_protected("", &filesystems), None);
+        assert_eq!(mountinfo_exposes_protected("bad row", &filesystems), None);
+
+        let commands = BTreeMap::from([
+            (1, b"node server.js".to_vec()),
+            (2, b"node server.js".to_vec()),
+            (3, b"node server.js".to_vec()),
+            (4, b"cargo build".to_vec()),
+            (5, b"node ./server.js".to_vec()),
+            (6, b"node server.js".to_vec()),
+            (7, b"node server.js".to_vec()),
+        ]);
+        let own = PathBuf::from("mnt:[1]");
+        let selected = foreign_namespace_pids(
+            &commands,
+            &protected,
+            &filesystems,
+            &own,
+            |pid| Ok(PathBuf::from(if pid == 6 { "mnt:[1]" } else { "mnt:[2]" })),
+            |pid| match pid {
+                1 => Ok(overlay_only.to_owned()),
+                2 => Ok(bind_under.to_owned()),
+                3 => Err(io::ErrorKind::PermissionDenied.into()),
+                7 => Ok(String::new()),
+                _ => Ok(overlay_only.to_owned()),
+            },
+        );
+        assert_eq!(
+            selected,
+            BTreeSet::from([1]),
+            "bind mount, unreadable table, build, relative path, own namespace and empty table stay"
+        );
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -2634,6 +2847,7 @@ mod tests {
             orphan_build_processes: Vec::new(),
             process_table_complete: true,
             uninspectable_processes: 0,
+            foreign_namespace_processes: 0,
             lsof_unstatable_mounts: 0,
             process_evidence_scope: ProcessEvidenceScope::CurrentUser,
             mount_table_complete: true,
