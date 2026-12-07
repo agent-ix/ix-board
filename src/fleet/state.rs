@@ -28,24 +28,12 @@ pub struct LaneEvidence {
     pub children: Fact<Vec<WorkerObservation>>,
     /// Relay events in chronological order.
     pub hooks: Fact<Vec<HookEvent>>,
-    /// Relay blocked-series reason.
-    pub blocked_reason: Fact<Option<String>>,
-    /// Whether Herdr says the lane is working.
-    pub herdr_working: Fact<bool>,
-    /// A pane timer or active Claude spinner is visible.
-    pub pane_timer: Fact<bool>,
     /// Unattributed host builds with labels matching the lane's tab or ticket.
     pub matching_unattributed_builds: Fact<Vec<String>>,
     /// Confirmed pane presence; false means the lane pane is gone.
     pub has_pane: Fact<bool>,
     /// Registration age in seconds, when available.
     pub registration_age_secs: Fact<Option<u64>>,
-    /// Pane dialog while waiting for human input.
-    pub pane_dialog: Fact<Option<String>>,
-    /// Pane-reported background task.
-    pub pane_background: Fact<bool>,
-    /// Expired order exists; its value says whether delivery was recorded.
-    pub expired_order: Fact<Option<bool>>,
 }
 
 /// Relay inputs and the thresholds resolved for the same report row.
@@ -57,7 +45,7 @@ pub struct LaneContext {
     pub thresholds: Thresholds,
 }
 
-/// The final class, evidence, contradictions and non-class stale-order flag.
+/// The final class, evidence and contradictions.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaneState {
@@ -65,8 +53,6 @@ pub struct LaneState {
     pub class: ClassKind,
     /// Human-readable reason for a parameterized class.
     pub reason: Option<String>,
-    /// Stale order remains a flag and does not replace the class.
-    pub stale_order: bool,
     /// Sources and values that support the class.
     pub evidence: Vec<Evidence>,
     /// Contradictory corroboration, with both sides named.
@@ -120,39 +106,6 @@ impl LaneEvidence {
         let hooks = relay.activity_unavailable.as_deref().map_or_else(
             || Fact::known(relay.events.clone(), observed_at),
             Fact::unavailable,
-        );
-        let blocked_reason = if let Some(reason) = relay.blocked_unavailable.as_deref() {
-            Fact::unavailable(reason)
-        } else {
-            match (&relay.blocked_reason, relay.blocked_observed_at) {
-                (Some(reason), Some(blocked_at)) => Fact::known(Some(reason.clone()), blocked_at),
-                (Some(_), None) => Fact::unavailable("blocked_report_timestamp_unavailable"),
-                (None, _) => Fact::known(None, observed_at),
-            }
-        };
-        let herdr_working = activity.herdr_working.value.map_or_else(
-            || {
-                Fact::unavailable(
-                    activity
-                        .herdr_working
-                        .unknown
-                        .as_deref()
-                        .unwrap_or("herdr_status_unavailable"),
-                )
-            },
-            |working| Fact::known(working, observed_at),
-        );
-        let pane_timer = activity.pane.value.as_ref().map_or_else(
-            || {
-                Fact::unavailable(
-                    activity
-                        .pane
-                        .unknown
-                        .as_deref()
-                        .unwrap_or("pane_unavailable"),
-                )
-            },
-            |pane| Fact::known(pane.working_secs.is_some(), observed_at),
         );
         let matching_unattributed_builds = activity.unattributed_builds.value.as_ref().map_or_else(
             || {
@@ -211,34 +164,6 @@ impl LaneEvidence {
                 |age| Fact::known(Some(age.as_secs()), observed_at),
             )
         };
-        let pane_dialog = activity.pane.value.as_ref().map_or_else(
-            || {
-                Fact::unavailable(
-                    activity
-                        .pane
-                        .unknown
-                        .as_deref()
-                        .unwrap_or("pane_unavailable"),
-                )
-            },
-            |pane| Fact::known(pane.dialog.clone(), observed_at),
-        );
-        let pane_background = activity.pane.value.as_ref().map_or_else(
-            || {
-                Fact::unavailable(
-                    activity
-                        .pane
-                        .unknown
-                        .as_deref()
-                        .unwrap_or("pane_unavailable"),
-                )
-            },
-            |pane| Fact::known(pane.background_work || pane.waiting, observed_at),
-        );
-        let expired_order = relay.expired_order.map_or_else(
-            || Fact::known(None, observed_at),
-            |delivered| Fact::known(Some(delivered), observed_at),
-        );
         let host_probe = activity.host_probe.value.map_or_else(
             || {
                 Fact::unavailable(
@@ -258,15 +183,9 @@ impl LaneEvidence {
             builds,
             children,
             hooks,
-            blocked_reason,
-            herdr_working,
-            pane_timer,
             matching_unattributed_builds,
             has_pane,
             registration_age_secs,
-            pane_dialog,
-            pane_background,
-            expired_order,
         }
     }
 
@@ -283,19 +202,6 @@ impl LaneEvidence {
                 || Fact::known(relay.events.clone(), observed_at),
                 Fact::unavailable,
             ),
-            blocked_reason: if let Some(reason) = relay.blocked_unavailable.as_deref() {
-                Fact::unavailable(reason)
-            } else {
-                match (&relay.blocked_reason, relay.blocked_observed_at) {
-                    (Some(reason), Some(blocked_at)) => {
-                        Fact::known(Some(reason.clone()), blocked_at)
-                    }
-                    (Some(_), None) => Fact::unavailable("blocked_report_timestamp_unavailable"),
-                    (None, _) => Fact::known(None, observed_at),
-                }
-            },
-            herdr_working: Fact::unavailable("herdr_status_unavailable"),
-            pane_timer: Fact::unavailable("pane_not_collected"),
             matching_unattributed_builds: Fact::unavailable("unattributed_builds_unavailable"),
             has_pane: if let Some(reason) = relay.registration_unavailable.as_deref() {
                 Fact::unavailable(reason)
@@ -313,12 +219,6 @@ impl LaneEvidence {
                     |age| Fact::known(Some(age.as_secs()), observed_at),
                 )
             },
-            pane_dialog: Fact::unavailable("pane_not_collected"),
-            pane_background: Fact::unavailable("pane_not_collected"),
-            expired_order: relay.expired_order.map_or_else(
-                || Fact::known(None, observed_at),
-                |delivered| Fact::known(Some(delivered), observed_at),
-            ),
         }
     }
 }
@@ -338,7 +238,8 @@ impl LaneEvidence {
     "FR-034-AC-35",
     "FR-034-AC-36",
     "FR-034-AC-37",
-    "FR-034-AC-43"
+    "FR-034-AC-43",
+    "FR-034-AC-46"
 )]
 pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     let mut evidence = Vec::new();
@@ -405,10 +306,25 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     });
     let mut class: ClassKind;
     let mut reason;
-    let stale_order = e.expired_order.value().is_some_and(Option::is_some);
     let pane_gone = e.has_pane.value() == Some(&false);
     let session_ended = newest.is_some_and(|event| event.kind == HookKind::SessionEnd);
-    let block = e.blocked_reason.value().and_then(Option::as_deref);
+    // BLOCKED is decided from hook events only: the newest event is a permission prompt or a
+    // turn that ended on a question to the user. A session record newer than that event shows
+    // the lane moved on, and the turn rules decide.
+    let hook_block = newest
+        .and_then(|event| match event.kind {
+            HookKind::Blocked => Some((event, "dialog")),
+            HookKind::Question => Some((event, "question")),
+            _ => None,
+        })
+        .filter(|(event, _)| {
+            record_at.is_none_or(|record| {
+                i64::try_from(record)
+                    .ok()
+                    .and_then(|secs| secs.checked_mul(1000))
+                    .is_some_and(|record_ms| record_ms <= event.server_ms)
+            })
+        });
 
     if record_clock_skew {
         class = ClassKind::Unknown;
@@ -439,173 +355,120 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
         if let Some(event) = newest.filter(|event| event.kind == HookKind::SessionEnd) {
             evidence.push(hook_evidence(event));
         }
-    } else {
-        let block_fresh = block.is_some_and(|raw| super::classify::blocked_class(raw).is_some())
-            && block.is_some_and(|_| {
-                let block_at = fact_observed_at(&e.blocked_reason).unwrap_or(0);
-                let latest_turn_record = e
-                    .turn
-                    .value()
-                    .and_then(|turn| turn.last_record_at.value())
-                    .copied()
-                    .flatten();
-                latest_turn_record.is_none_or(|record| record <= block_at)
-            });
-        let dialog = e.pane_dialog.value().and_then(Option::as_deref);
-        if turn_open == Some(true) && (block_fresh || dialog.is_some()) {
-            let raw = block.or(dialog).unwrap_or("dialog");
-            class = ClassKind::Blocked;
-            reason = Some(
-                super::classify::blocked_class(raw)
-                    .unwrap_or("dialog")
-                    .to_owned(),
-            );
-            evidence.push(fact_evidence(
-                "blocked",
-                raw,
-                fact_observed_at(&e.blocked_reason).or_else(|| fact_observed_at(&e.pane_dialog)),
-            ));
-        } else if let Some(turn_open) = turn_open {
-            if let Some(call) = open_calls.and_then(|calls| calls.first()) {
-                class = ClassKind::Waiting;
-                reason = Some(format!("tool:{}", call.name));
-                evidence.push(fact_evidence(
-                    "open_tool_call",
-                    &call.name,
-                    fact_observed_at(&e.turn),
-                ));
-            } else if build_live {
-                class = ClassKind::Waiting;
-                reason = Some("build".into());
-                evidence.push(fact_evidence(
-                    "owned_build",
-                    "running_or_queued",
-                    fact_observed_at(&e.builds),
-                ));
-            } else if live_child {
-                class = ClassKind::Waiting;
-                reason = Some("child".into());
-                evidence.push(fact_evidence(
-                    "live_child",
-                    "running_or_waiting",
-                    fact_observed_at(&e.children),
-                ));
-            } else if turn_open && block == Some("wait_loop") {
-                class = ClassKind::Waiting;
-                reason = Some("dependency_wait".into());
-                evidence.push(fact_evidence(
-                    "prometheus",
-                    "wait_loop",
-                    fact_observed_at(&e.blocked_reason),
-                ));
-            } else if !turn_open {
-                if e.builds.value().is_some()
-                    && children.is_some()
-                    && open_calls.is_some_and(|calls| calls.is_empty())
-                {
-                    class = ClassKind::Idle;
-                    reason = Some("turn_closed_no_owned_work".into());
-                } else {
-                    class = ClassKind::Unknown;
-                    reason = Some(unknown_source(&[
-                        ("builds", is_unknown(&e.builds)),
-                        ("children", is_unknown(&e.children)),
-                        ("open_tool_calls", open_calls.is_none()),
-                    ]));
-                }
-            } else if hooks.is_some_and(|events| repeated_stops(events, t, now_ms)) {
-                class = ClassKind::Loop;
-                reason = Some("repeated_stops".into());
-            } else if record_within_working_window || record_within_stuck_window {
-                class = ClassKind::Working;
-                reason = Some("turn_open_recent_record".into());
-            } else if record_at.is_some() {
-                if builds.is_some() && children.is_some() && open_calls.is_some() {
-                    class = ClassKind::Stuck;
-                    reason = Some("turn_silent_past_stuck_after".into());
-                } else {
-                    class = ClassKind::Unknown;
-                    reason = Some(unknown_source(&[
-                        ("builds", is_unknown(&e.builds)),
-                        ("children", is_unknown(&e.children)),
-                        ("open_tool_calls", open_calls.is_none()),
-                    ]));
-                }
-            } else {
-                class = ClassKind::Unknown;
-                reason = Some("turn_record_time_unknown".into());
-            }
-        } else if open_calls.is_some_and(|calls| !calls.is_empty()) {
+    } else if let Some((event, why)) = hook_block {
+        class = ClassKind::Blocked;
+        reason = Some(why.to_owned());
+        evidence.push(hook_evidence(event));
+    } else if let Some(turn_open) = turn_open {
+        if let Some(call) = open_calls.and_then(|calls| calls.first()) {
             class = ClassKind::Waiting;
-            reason = Some(format!(
-                "tool:{}",
-                open_calls
-                    .and_then(|calls| calls.first())
-                    .map_or("unknown", |call| call.name.as_str())
+            reason = Some(format!("tool:{}", call.name));
+            evidence.push(fact_evidence(
+                "open_tool_call",
+                &call.name,
+                fact_observed_at(&e.turn),
             ));
         } else if build_live {
             class = ClassKind::Waiting;
             reason = Some("build".into());
+            evidence.push(fact_evidence(
+                "owned_build",
+                "running_or_queued",
+                fact_observed_at(&e.builds),
+            ));
         } else if live_child {
             class = ClassKind::Waiting;
             reason = Some("child".into());
-        } else if block == Some("wait_loop") {
-            class = ClassKind::Waiting;
-            reason = Some("dependency_wait".into());
             evidence.push(fact_evidence(
-                "prometheus",
-                "wait_loop",
-                fact_observed_at(&e.blocked_reason),
+                "live_child",
+                "running_or_waiting",
+                fact_observed_at(&e.children),
             ));
-        } else if hook_fresh {
+        } else if !turn_open {
+            if e.builds.value().is_some()
+                && children.is_some()
+                && open_calls.is_some_and(|calls| calls.is_empty())
+            {
+                class = ClassKind::Idle;
+                reason = Some("turn_closed_no_owned_work".into());
+            } else {
+                class = ClassKind::Unknown;
+                reason = Some(unknown_source(&[
+                    ("builds", is_unknown(&e.builds)),
+                    ("children", is_unknown(&e.children)),
+                    ("open_tool_calls", open_calls.is_none()),
+                ]));
+            }
+        } else if hooks.is_some_and(|events| repeated_stops(events, t, now_ms)) {
+            class = ClassKind::Loop;
+            reason = Some("repeated_stops".into());
+        } else if record_within_working_window || record_within_stuck_window {
             class = ClassKind::Working;
-            reason = Some("recent_relay_hook".into());
-            evidence.extend(
-                hooks
-                    .into_iter()
-                    .flatten()
-                    .filter(|event| {
-                        t.working_window
-                            .is_some_and(|window| recent(event.server_ms, window))
-                    })
-                    .map(|event| hook_evidence(*event)),
-            );
-        } else if e.turn.value().is_some() && e.builds.value().is_some() && children.is_some() {
-            // The session is bound and its transcript was read, but its open/closed state
-            // could not be decided (e.g. `turn_state_unavailable` on unsupported records).
-            // Build and child facts are known and empty and no hook is fresh: nothing is
-            // running, so the lane is idle. The unread turn stays a lane defect. An unbound
-            // or unread session (FR-034-AC-40) never reaches this branch.
-            class = ClassKind::Idle;
-            reason = Some("turn_unknown_no_owned_work".into());
-            evidence.push(Evidence {
-                item: "turn_unknown".into(),
-                ts_ms: None,
-                source: "turn".into(),
-            });
+            reason = Some("turn_open_recent_record".into());
+        } else if record_at.is_some() {
+            if builds.is_some() && children.is_some() && open_calls.is_some() {
+                class = ClassKind::Stuck;
+                reason = Some("turn_silent_past_stuck_after".into());
+            } else {
+                class = ClassKind::Unknown;
+                reason = Some(unknown_source(&[
+                    ("builds", is_unknown(&e.builds)),
+                    ("children", is_unknown(&e.children)),
+                    ("open_tool_calls", open_calls.is_none()),
+                ]));
+            }
         } else {
             class = ClassKind::Unknown;
-            reason = Some(unknown_source(&[
-                ("turn", is_unknown(&e.turn) || turn_open.is_none()),
-                ("builds", is_unknown(&e.builds)),
-                ("children", is_unknown(&e.children)),
-                ("open_tool_calls", open_calls.is_none()),
-            ]));
+            reason = Some("turn_record_time_unknown".into());
         }
-    }
-
-    if let Some(delivered) = e.expired_order.value().copied().flatten() {
+    } else if open_calls.is_some_and(|calls| !calls.is_empty()) {
+        class = ClassKind::Waiting;
+        reason = Some(format!(
+            "tool:{}",
+            open_calls
+                .and_then(|calls| calls.first())
+                .map_or("unknown", |call| call.name.as_str())
+        ));
+    } else if build_live {
+        class = ClassKind::Waiting;
+        reason = Some("build".into());
+    } else if live_child {
+        class = ClassKind::Waiting;
+        reason = Some("child".into());
+    } else if hook_fresh {
+        class = ClassKind::Working;
+        reason = Some("recent_relay_hook".into());
+        evidence.extend(
+            hooks
+                .into_iter()
+                .flatten()
+                .filter(|event| {
+                    t.working_window
+                        .is_some_and(|window| recent(event.server_ms, window))
+                })
+                .map(|event| hook_evidence(*event)),
+        );
+    } else if e.turn.value().is_some() && e.builds.value().is_some() && children.is_some() {
+        // The session is bound and its transcript was read, but its open/closed state
+        // could not be decided (e.g. `turn_state_unavailable` on unsupported records).
+        // Build and child facts are known and empty and no hook is fresh: nothing is
+        // running, so the lane is idle. The unread turn stays a lane defect. An unbound
+        // or unread session (FR-034-AC-40) never reaches this branch.
+        class = ClassKind::Idle;
+        reason = Some("turn_unknown_no_owned_work".into());
         evidence.push(Evidence {
-            item: if delivered {
-                "ack_expired"
-            } else {
-                "timed_out"
-            }
-            .to_owned(),
-            ts_ms: fact_observed_at(&e.expired_order)
-                .and_then(|at| i64::try_from(at.saturating_mul(1000)).ok()),
-            source: "relay.receipts".to_owned(),
+            item: "turn_unknown".into(),
+            ts_ms: None,
+            source: "turn".into(),
         });
+    } else {
+        class = ClassKind::Unknown;
+        reason = Some(unknown_source(&[
+            ("turn", is_unknown(&e.turn) || turn_open.is_none()),
+            ("builds", is_unknown(&e.builds)),
+            ("children", is_unknown(&e.children)),
+            ("open_tool_calls", open_calls.is_none()),
+        ]));
     }
 
     if class == ClassKind::Idle && is_unknown(&e.hooks) {
@@ -617,9 +480,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     }
 
     let contradiction_window = t.contradiction_window;
-    // Pane text, pane timers and herdr agent status are not work evidence: an open turn or a
-    // "Working (12h)" header says nothing about whether the lane is building. Only build and
-    // structured hook evidence can contradict IDLE or STUCK.
+    // Only build and structured hook evidence can contradict IDLE or STUCK.
     if matches!(class, ClassKind::Idle | ClassKind::Stuck) {
         if let Some(builds) = e.matching_unattributed_builds.value() {
             contradictions.extend(builds.iter().map(|owner| {
@@ -666,7 +527,6 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     LaneState {
         class,
         reason,
-        stale_order,
         evidence,
         contradictions,
     }
@@ -716,7 +576,7 @@ fn repeated_stops(events: &[HookEvent], t: &Thresholds, now_ms: i64) -> bool {
             break;
         }
         match event.kind {
-            HookKind::Stop => stops += 1,
+            HookKind::Stop | HookKind::Question => stops += 1,
             HookKind::PreTool | HookKind::PostTool | HookKind::Prompt => break,
             _ => {}
         }

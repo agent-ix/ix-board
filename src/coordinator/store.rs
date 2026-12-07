@@ -23,15 +23,11 @@ use crate::fleet::ClassKind;
 
 pub(super) struct Store(Connection, PathBuf);
 
-/// Recorded status requests kept per program; relay requests expire after seven days anyway.
-const STATUS_REQUESTS_KEPT: i64 = 8;
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct RefreshAttempt {
     schema_version: u32,
     generation: String,
-    #[serde(default)]
     attempted_at_ms: i64,
 }
 
@@ -62,171 +58,21 @@ impl Store {
             .map_err(error)?;
         connection.execute_batch("PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS guard_meta(version INTEGER NOT NULL);
-            INSERT INTO guard_meta SELECT 1 WHERE NOT EXISTS(SELECT 1 FROM guard_meta);
+            INSERT INTO guard_meta SELECT 2 WHERE NOT EXISTS(SELECT 1 FROM guard_meta);
             CREATE TABLE IF NOT EXISTS guard_reports(coordinator TEXT NOT NULL,program TEXT NOT NULL,report TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_conditions(coordinator TEXT NOT NULL,program TEXT NOT NULL,id TEXT NOT NULL,finding TEXT NOT NULL,PRIMARY KEY(coordinator,program,id));
             CREATE TABLE IF NOT EXISTS guard_binding_hints(coordinator TEXT NOT NULL,program TEXT NOT NULL,binding TEXT NOT NULL,PRIMARY KEY(coordinator,program));
-            CREATE TABLE IF NOT EXISTS guard_rosters(coordinator TEXT NOT NULL,program TEXT NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(coordinator,program));
-            CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS guard_status_requests(coordinator TEXT NOT NULL,program TEXT NOT NULL,request_id TEXT NOT NULL,recorded_ms INTEGER NOT NULL,PRIMARY KEY(coordinator,program,request_id));")
+            CREATE TABLE IF NOT EXISTS guard_prompt_budget(coordinator TEXT PRIMARY KEY,last_prompt_ms INTEGER NOT NULL);")
             .map_err(error)?;
         let version: u32 = connection
             .query_row("SELECT version FROM guard_meta", [], |row| row.get(0))
             .map_err(error)?;
         if version != SCHEMA_VERSION {
-            return Err(error("unsupported coordinator store version"));
+            return Err(error(
+                "unsupported coordinator store version; delete the state database to reset it",
+            ));
         }
         Ok(Self(connection, path.to_owned()))
-    }
-
-    /// Records status requests, each ordered by its relay creation time, whose replies may settle
-    /// unconfirmed orders and support adoption. Recording a known request again changes nothing.
-    /// Only the newest [`STATUS_REQUESTS_KEPT`] per program are kept.
-    #[implements("FR-054-AC-11", "FR-054-AC-14")]
-    pub(super) fn record_status_requests(
-        &mut self,
-        coordinator: &str,
-        program: &str,
-        requests: &[(relay_core::StatusRequestId, i64)],
-    ) -> Result<(), GuardError> {
-        let transaction = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
-        for (request, created_at_ms) in requests {
-            transaction
-                .execute(
-                    "INSERT OR IGNORE INTO guard_status_requests(coordinator,program,request_id,recorded_ms) VALUES(?1,?2,?3,?4)",
-                    params![coordinator, program, request.as_str(), created_at_ms],
-                )
-                .map_err(error)?;
-        }
-        transaction
-            .execute(
-                "DELETE FROM guard_status_requests WHERE coordinator=?1 AND program=?2 AND request_id NOT IN (SELECT request_id FROM guard_status_requests WHERE coordinator=?1 AND program=?2 ORDER BY recorded_ms DESC, request_id DESC LIMIT ?3)",
-                params![coordinator, program, STATUS_REQUESTS_KEPT],
-            )
-            .map_err(error)?;
-        transaction.commit().map_err(error)
-    }
-
-    /// The recorded status requests of a program, newest first.
-    #[implements("FR-054-AC-14")]
-    pub(super) fn status_requests(
-        &self,
-        coordinator: &str,
-        program: &str,
-    ) -> Result<Vec<relay_core::StatusRequestId>, GuardError> {
-        let mut statement = self
-            .0
-            .prepare(
-                "SELECT request_id FROM guard_status_requests WHERE coordinator=?1 AND program=?2 ORDER BY recorded_ms DESC, request_id DESC",
-            )
-            .map_err(error)?;
-        let rows = statement
-            .query_map(params![coordinator, program], |row| row.get::<_, String>(0))
-            .map_err(error)?;
-        let mut requests = Vec::new();
-        for row in rows {
-            requests.push(row.map_err(error)?.parse().map_err(error)?);
-        }
-        Ok(requests)
-    }
-
-    #[implements("FR-054-AC-11")]
-    pub(super) fn roster(
-        &self,
-        coordinator: &str,
-        program: &str,
-    ) -> Result<Option<super::roster::RosterState>, GuardError> {
-        let encoded: Option<String> = self
-            .0
-            .query_row(
-                "SELECT evidence FROM guard_rosters WHERE coordinator=?1 AND program=?2",
-                params![coordinator, program],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(error)?;
-        encoded
-            .map(|encoded| serde_json::from_str(&encoded).map_err(error))
-            .transpose()
-    }
-
-    #[implements("FR-054-AC-11")]
-    pub(super) fn begin_adoption(
-        &mut self,
-        coordinator: &str,
-        program: &str,
-    ) -> Result<String, GuardError> {
-        let attempt = Self::begin_refresh(&self.1, coordinator, program)?;
-        let transaction = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
-        transaction
-            .execute(
-                "DELETE FROM guard_rosters WHERE coordinator=?1 AND program=?2",
-                params![coordinator, program],
-            )
-            .map_err(error)?;
-        transaction
-            .execute(
-                "DELETE FROM guard_reports WHERE coordinator=?1 AND program=?2",
-                params![coordinator, program],
-            )
-            .map_err(error)?;
-        transaction.commit().map_err(error)?;
-        Ok(attempt)
-    }
-
-    #[implements("FR-054-AC-11")]
-    pub(super) fn save_roster(
-        &mut self,
-        coordinator: &str,
-        program: &str,
-        state: &super::roster::RosterState,
-        attempt: &str,
-    ) -> Result<(), GuardError> {
-        let encoded = serde_json::to_string(state).map_err(error)?;
-        let transaction = self
-            .0
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(error)?;
-        if current_generation(&self.1, coordinator, program)?.as_deref() != Some(attempt) {
-            return Err(error("adoption superseded; no baseline saved"));
-        }
-        transaction
-            .execute(
-                "INSERT INTO guard_rosters(coordinator,program,evidence) VALUES(?1,?2,?3)",
-                params![coordinator, program, encoded],
-            )
-            .map_err(error)?;
-        transaction
-            .execute(
-                "DELETE FROM guard_reports WHERE coordinator=?1 AND program=?2",
-                params![coordinator, program],
-            )
-            .map_err(error)?;
-        transaction.commit().map_err(error)?;
-        Ok(())
-    }
-
-    #[implements("FR-054-AC-11")]
-    pub(super) fn advance_roster(
-        &mut self,
-        coordinator: &str,
-        program: &str,
-        prior: &super::roster::RosterState,
-        next: &super::roster::RosterState,
-    ) -> Result<(), GuardError> {
-        let prior = serde_json::to_string(prior).map_err(error)?;
-        let next = serde_json::to_string(next).map_err(error)?;
-        let changed = self.0.execute("UPDATE guard_rosters SET evidence=?1 WHERE coordinator=?2 AND program=?3 AND evidence=?4", params![next,coordinator,program,prior]).map_err(error)?;
-        if changed != 1 {
-            return Err(error("ownership baseline changed during verification"));
-        }
-        Ok(())
     }
 
     pub(super) fn read(
@@ -390,17 +236,6 @@ impl Store {
                 "scoped inventory expired or is future dated at observation completion".into(),
             );
         }
-        if observation
-            .lanes
-            .iter()
-            .any(|lane| lane.order_ownership == super::OrderOwnership::Unknown)
-        {
-            observation.inventory.ready.clear();
-            observation.inventory.complete = false;
-            observation.inventory.unavailable.push(
-                "unattributed relay orders may own scoped ready candidates despite empty fleet queues".into(),
-            );
-        }
         let heads = observation
             .lanes
             .iter()
@@ -424,26 +259,8 @@ impl Store {
                 .get(&format!("lane:{}", lane.lane))
                 .cloned()
                 .or_else(|| lane.unavailable.clone());
-            if !order_permits_existing(lane, heads.get(&lane.lane).and_then(|head| head.as_deref()))
-            {
-                lane.unavailable =
-                    Some("relay order ownership is not clear; preserve existing work".into());
-                observation
-                    .faults
-                    .entry(format!("relay.receipts:{}", lane.lane))
-                    .or_insert_with(|| {
-                        "reconcile typed relay order ownership without replaying work".into()
-                    });
-            }
             if !inventory_fresh {
                 lane.unavailable = Some("scoped ownership snapshot is not fresh".into());
-            }
-            if lane.stale_order
-                && !(observation.inventory.ownership_baseline_epoch_ms.is_some()
-                    && lane.order_ownership == super::OrderOwnership::Clear)
-            {
-                let source = format!("relay.receipts:{}", lane.lane);
-                observation.faults.entry(source).or_insert_with(|| "expired receipt lacks an attributable current scoped order; investigate attribution without replaying work".into());
             }
             if lane.assignments.is_none() {
                 let reason = "lane assignment ownership is unavailable".to_owned();
@@ -500,27 +317,6 @@ impl Store {
             return Err(error(
                 "collection superseded while waiting for state transaction",
             ));
-        }
-        if observation
-            .inventory
-            .ownership_baseline_proof_hash
-            .is_some()
-            && !active_roster_matches(
-                &transaction,
-                &entry.coordinator,
-                program,
-                &observation.inventory,
-            )?
-        {
-            observation.inventory.ready.clear();
-            observation.inventory.complete = false;
-            observation.inventory.ownership_baseline_epoch_ms = None;
-            observation.inventory.ownership_baseline_proof_hash = None;
-            observation.faults.insert("ownership_baseline".into(), "active roster was paused or replaced during observation; preserve work and reconcile adoption".into());
-            for lane in &mut observation.lanes {
-                lane.unavailable =
-                    Some("active ownership baseline changed during collection".into());
-            }
         }
         let previous = read_report(&transaction, &entry.coordinator, program)?;
         if let Some(binding) = observation
@@ -583,7 +379,6 @@ impl Store {
                 };
                 if first_ticket.is_some() || !observation.inventory.ready.is_empty() {
                     let mut finding = prior.cloned().unwrap_or_else(|| Finding {
-                        verification_only: false,
                         id: id.clone(),
                         lane: lane.lane.clone(),
                         kind,
@@ -597,21 +392,10 @@ impl Store {
                         suppressed: None,
                     });
                     finding.idle_since_ms = Some(since);
-                    finding.verification_only = first_ticket.is_some()
-                        && observation
-                            .inventory
-                            .ownership_baseline_proof_hash
-                            .is_none();
                     finding.action = if let Some(ticket) = &first_ticket {
-                        if observation.inventory.ownership_baseline_epoch_ms.is_some() {
-                            format!(
-                                "Verify and resume assigned ticket {ticket}; sending or acknowledging an order is not uptake"
-                            )
-                        } else {
-                            format!(
-                                "Verify the current worker's ownership and status for existing queue head {ticket}; preserve the queue and do not resend or resume work until current ownership is confirmed"
-                            )
-                        }
+                        format!(
+                            "Resume assigned ticket {ticket}, the head of the lane's assignment list"
+                        )
                     } else {
                         format!(
                             "Assign the next eligible scoped ticket; ready candidates: {}",
@@ -654,7 +438,6 @@ impl Store {
                 None,
             )?;
             let mut finding = stored.get(&id).cloned().unwrap_or_else(|| Finding {
-                verification_only: false,
                 id: id.clone(),
                 lane: key.clone(),
                 kind: ConditionKind::SourceFault,
@@ -676,10 +459,6 @@ impl Store {
                         .collect::<Vec<_>>()
                         .join("; ")
                 ),
-                FaultGroup::Source(reason) if key == "ownership_baseline" => format!(
-                    "Run /coordinator-guard {} to reconcile current ownership using the existing status request/replies, read-only roster draft and explicit adoption; {reason}. Preserve current work; do not infer free workers",
-                    program.to_uppercase()
-                ),
                 FaultGroup::Source(reason) => format!(
                     "Investigate source {key}: {reason}; do not push work using unavailable evidence"
                 ),
@@ -692,12 +471,6 @@ impl Store {
         // Missing evidence breaks the idle run but never erases notification history. Only
         // fresh positive work on the expected ticket or complete no-work is a disposition.
         for (id, mut old) in std::mem::take(&mut stored) {
-            if old.kind == ConditionKind::StaleOrder {
-                // The former flag-only obligation lacked a current order identity. The
-                // attributed receipt source fault is its sole investigation route now.
-                transaction.execute("DELETE FROM guard_conditions WHERE coordinator=?1 AND program=?2 AND id=?3", params![entry.coordinator, program, id]).map_err(error)?;
-                continue;
-            }
             if findings.contains_key(&id) {
                 continue;
             }
@@ -728,12 +501,10 @@ impl Store {
                                 && observation.inventory.complete
                                 && observation.inventory.ready.is_empty()))
                 }),
-                ConditionKind::AssignedIdle | ConditionKind::StaleOrder => {
-                    old.ticket.as_deref().is_some_and(|ticket| {
-                        terminal(&observation, ticket)
-                            || row.is_some_and(|lane| expected_work(lane, ticket))
-                    })
-                }
+                ConditionKind::AssignedIdle => old.ticket.as_deref().is_some_and(|ticket| {
+                    terminal(&observation, ticket)
+                        || row.is_some_and(|lane| expected_work(lane, ticket))
+                }),
             };
             if recovered {
                 transaction.execute("DELETE FROM guard_conditions WHERE coordinator=?1 AND program=?2 AND id=?3", params![entry.coordinator, program, id]).map_err(error)?;
@@ -861,62 +632,28 @@ impl Store {
         let mut lines = Vec::new();
         let mut staffing_claims = 0;
         let mut staffing_lines = false;
-        let mut ownership_line = false;
-        let active_roster =
-            active_roster_matches(&transaction, &entry.coordinator, program, &report.inventory)?;
-        if !active_roster {
-            report.findings.sort_by(|left, right| {
-                let setup = |finding: &Finding| {
-                    finding.kind == ConditionKind::SourceFault
-                        && finding.lane == "ownership_baseline"
-                };
-                setup(right)
-                    .cmp(&setup(left))
-                    .then_with(|| finding_priority(left.kind).cmp(&finding_priority(right.kind)))
-                    .then_with(|| left.lane.cmp(&right.lane))
-            });
-        }
-        let ambiguous_order_ownership = report
-            .lanes
-            .iter()
-            .any(|lane| lane.order_ownership == super::OrderOwnership::Unknown);
         for finding in &mut report.findings {
             if lines.len() >= 5 {
                 break;
             }
             if finding.kind == ConditionKind::NeedsAssignment
-                && (!active_roster
-                    || report.inventory.ownership_baseline_epoch_ms.is_none()
-                    || ambiguous_order_ownership
-                    || report
-                        .lanes
-                        .iter()
-                        .find(|lane| lane.lane == finding.lane)
-                        .is_none_or(|lane| lane.order_ownership != super::OrderOwnership::Clear)
-                    || staffing_claims >= report.inventory.ready.len()
+                && (staffing_claims >= report.inventory.ready.len()
                     || report.inventory.observed_ms > now
                     || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)
             {
                 continue;
             }
             if finding.kind == ConditionKind::AssignedIdle
-                && ((!active_roster && !finding.verification_only)
-                    || report
-                        .lanes
-                        .iter()
-                        .find(|lane| lane.lane == finding.lane)
-                        .is_none_or(|lane| {
-                            lane.unavailable.is_some()
-                                || !order_permits_existing(lane, finding.ticket.as_deref())
-                        }))
+                && report
+                    .lanes
+                    .iter()
+                    .find(|lane| lane.lane == finding.lane)
+                    .is_none_or(|lane| lane.unavailable.is_some())
             {
                 continue;
             }
             apply_suppression(finding, now);
-            if !finding.eligible
-                || finding.suppressed.is_some()
-                || finding.kind == ConditionKind::StaleOrder
-            {
+            if !finding.eligible || finding.suppressed.is_some() {
                 continue;
             }
             if finding.kind == ConditionKind::NeedsAssignment {
@@ -927,9 +664,6 @@ impl Store {
                 ConditionKind::NeedsAssignment | ConditionKind::AssignedIdle
             ) {
                 staffing_lines = true;
-            }
-            if finding.kind == ConditionKind::SourceFault && finding.lane == "ownership_baseline" {
-                ownership_line = true;
             }
             let single_prompt = reported_once(finding);
             finding.reminders = finding.reminders.saturating_add(1);
@@ -964,8 +698,6 @@ impl Store {
         transaction.commit().map_err(error)?;
         let guidance = if staffing_lines {
             "Take one bounded action for these findings within the configured scope. The ready pool is shared and finite: assign each ticket at most once through the existing workflow, then refresh the check after a committed assignment. Excess lanes may remain idle when the pool is exhausted. Verify uptake with the next scheduled coordinator check."
-        } else if ownership_line {
-            "Run the ownership reconciliation named above; route the other evidence faults once to their owners; do not push work on them."
         } else {
             "These are evidence faults: route each once to its owner; do not push work on them."
         };
@@ -1115,7 +847,7 @@ fn investigation_reason(class: ClassKind, detail: Option<&str>) -> String {
 /// Evidence faults cannot be fixed by pushing work, so they are reported once.
 #[implements("FR-054-AC-6")]
 fn reported_once(finding: &Finding) -> bool {
-    finding.kind == ConditionKind::SourceFault && finding.lane != "ownership_baseline"
+    finding.kind == ConditionKind::SourceFault
 }
 
 #[implements("FR-054-AC-6")]
@@ -1141,32 +873,6 @@ fn apply_suppression(finding: &mut Finding, now: i64) {
     ) {
         finding.suppressed = None;
     }
-}
-
-#[implements("FR-054-AC-11")]
-fn active_roster_matches(
-    connection: &Connection,
-    coordinator: &str,
-    program: &str,
-    inventory: &super::Inventory,
-) -> Result<bool, GuardError> {
-    let Some(proof) = inventory.ownership_baseline_proof_hash.as_ref() else {
-        return Ok(false);
-    };
-    let encoded: Option<String> = connection
-        .query_row(
-            "SELECT evidence FROM guard_rosters WHERE coordinator=?1 AND program=?2",
-            params![coordinator, program],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(error)?;
-    let Some(encoded) = encoded else {
-        return Ok(false);
-    };
-    let state: super::roster::RosterState = serde_json::from_str(&encoded).map_err(error)?;
-    Ok(state.baseline.proof_hash == *proof
-        && Some(state.baseline.adopted_at_ms) == inventory.ownership_baseline_epoch_ms)
 }
 
 fn read_report(
@@ -1332,27 +1038,11 @@ fn focus_check(lane: &super::LaneObservation, head: Option<&str>) -> Option<Stri
     ))
 }
 
-#[implements("FR-054-AC-4", "FR-054-AC-6")]
-fn order_permits_existing(lane: &super::LaneObservation, head: Option<&str>) -> bool {
-    match lane.order_ownership {
-        super::OrderOwnership::Clear => true,
-        super::OrderOwnership::Unknown => false,
-        super::OrderOwnership::Pending => head.is_some_and(|head| {
-            !lane.pending_order_tickets.is_empty()
-                && lane
-                    .pending_order_tickets
-                    .iter()
-                    .all(|ticket| ticket.eq_ignore_ascii_case(head))
-        }),
-    }
-}
-
 fn finding_priority(kind: ConditionKind) -> u8 {
     match kind {
         ConditionKind::AssignedIdle => 0,
         ConditionKind::NeedsAssignment => 1,
-        ConditionKind::StaleOrder => 2,
-        ConditionKind::SourceFault => 3,
+        ConditionKind::SourceFault => 2,
     }
 }
 
@@ -1425,9 +1115,6 @@ mod generation_race_tests {
                     binding: None,
                     lanes: Vec::new(),
                     inventory: Inventory {
-                        historical_ownership_gaps: Vec::new(),
-                        ownership_baseline_epoch_ms: None,
-                        ownership_baseline_proof_hash: None,
                         observed_ms: 1_000,
                         ready: Vec::new(),
                         open_tickets: BTreeMap::new(),
@@ -1460,9 +1147,6 @@ mod generation_race_tests {
             findings: Vec::new(),
             parked: Vec::new(),
             inventory: Inventory {
-                historical_ownership_gaps: Vec::new(),
-                ownership_baseline_epoch_ms: None,
-                ownership_baseline_proof_hash: None,
                 observed_ms: 2_000,
                 ready: Vec::new(),
                 open_tickets: BTreeMap::new(),
@@ -1491,64 +1175,5 @@ mod generation_race_tests {
             .expect("newest cache remains");
         assert_eq!(cached.scope_revision, "newer");
         assert_eq!(cached.generation.as_deref(), Some(second.as_str()));
-    }
-}
-
-#[cfg(test)]
-mod status_request_tests {
-    use ix_trace_rs::trace;
-
-    use super::*;
-
-    #[test]
-    #[trace("FR-054-AC-14")]
-    fn recorded_status_requests_are_read_back_newest_first_and_bounded() {
-        let directory = tempfile::tempdir().expect("scratch state");
-        let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
-        for at in 0..10_i64 {
-            let id: relay_core::StatusRequestId =
-                format!("status-{at}-1").parse().expect("request id");
-            store
-                .record_status_requests("draco:qsl:arch", "qsl", &[(id, at)])
-                .expect("record");
-        }
-
-        let requests = store
-            .status_requests("draco:qsl:arch", "qsl")
-            .expect("read");
-
-        assert_eq!(requests.len(), 8);
-        assert_eq!(requests[0].as_str(), "status-9-1");
-        assert_eq!(requests[7].as_str(), "status-2-1");
-        assert!(
-            store
-                .status_requests("draco:qsl:arch", "other")
-                .expect("read")
-                .is_empty()
-        );
-    }
-
-    #[test]
-    #[trace("FR-054-AC-11", "FR-054-AC-14")]
-    fn recording_an_old_request_again_keeps_its_creation_order() {
-        let directory = tempfile::tempdir().expect("scratch state");
-        let mut store = Store::open(&directory.path().join("guard.sqlite3")).expect("store");
-        let old: relay_core::StatusRequestId = "status-old".parse().expect("request id");
-        let fresh: relay_core::StatusRequestId = "status-fresh".parse().expect("request id");
-        store
-            .record_status_requests("draco:qsl:arch", "qsl", &[(old.clone(), 100)])
-            .expect("record old");
-        store
-            .record_status_requests("draco:qsl:arch", "qsl", &[(fresh.clone(), 200)])
-            .expect("record fresh");
-        store
-            .record_status_requests("draco:qsl:arch", "qsl", &[(old.clone(), 300)])
-            .expect("record old again");
-
-        let requests = store
-            .status_requests("draco:qsl:arch", "qsl")
-            .expect("read");
-
-        assert_eq!(requests, [fresh, old]);
     }
 }

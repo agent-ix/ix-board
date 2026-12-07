@@ -21,11 +21,7 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, ten minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 600;
-const KNOWN: [&str; 28] = [
-    "acknowledged_receipt_history_before_ms",
-    "acknowledged_gone_orders",
-    "destination_gone_retention_secs",
-    "unread_order_age_secs",
+const KNOWN: [&str; 21] = [
     "command_output_limit_bytes",
     "activity",
     "program",
@@ -37,8 +33,6 @@ const KNOWN: [&str; 28] = [
     "cycle_interval_secs",
     "grace_secs",
     "prometheus_url",
-    "lanes",
-    "hosts",
     "loop_stops",
     "dead_after_secs",
     "max_clock_skew_secs",
@@ -48,7 +42,6 @@ const KNOWN: [&str; 28] = [
     "capacity_rampup_secs",
     "capacity_window_min_secs",
     "saturation_window_secs",
-    "min_duty_observation_secs",
     "saturation_queue_depth",
 ];
 
@@ -94,26 +87,23 @@ pub const RELAY_DEFAULT_NO_EVENTS_AFTER: Duration = Duration::from_secs(30 * 60)
 /// Window for recent corroboration that contradicts an otherwise quiet lane.
 pub const DEFAULT_CONTRADICTION_WINDOW: Duration = Duration::from_secs(120);
 
-/// ix-board-owned fleet settings and the configured lanes and hosts.
+/// ix-board-owned fleet settings and the program lanes the fleet evaluates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FleetConfig {
-    /// Explicitly accepted missing history before this exclusive relay-time boundary.
-    /// Older assignment outcomes remain unresolved; newer gaps still fail collection.
-    pub acknowledged_receipt_history_before_ms: Option<i64>,
-    /// Operator acknowledgments: original order identity to absent recipient address.
-    pub acknowledged_gone_orders: BTreeMap<String, String>,
-    /// Reporting window for explicitly acknowledged absent-destination orders.
-    pub destination_gone_retention: Duration,
-    /// Age at which an order without recipient activity is reported.
-    pub unread_order_age: Duration,
     /// Evidence verification thresholds and configured host access.
     pub activity: super::activity::Policy,
     /// Prometheus base URL; unset makes the Prometheus source unreadable.
     pub prometheus_url: Option<String>,
-    /// Lanes that must appear in the registry.
-    pub lanes: Vec<String>,
-    /// Hosts that must have lanes in the registry.
+    /// The program scope file's `[[lanes]]`: the only lanes evaluated. `None` when no program
+    /// is configured, and then every registered lane is evaluated.
+    pub scope_lanes: Option<Vec<String>>,
+    /// Hosts the capacity writers accept: the hosts with registry lanes, filled at run time by
+    /// the writer. Never read from the configuration file.
     pub hosts: Vec<String>,
+    /// The `(team, job id)` pairs of the current cadence manifest's jobs for the configured
+    /// program, or why the manifest could not be read. Filled at run time by `fleet tick`;
+    /// never read from the configuration file. Only these jobs' failed runs are reported.
+    pub cadence_jobs: Result<Vec<(String, String)>, String>,
     /// Consecutive stops with no tool use that make a loop.
     pub loop_stops: u32,
     /// Age after which a lane with no event and no pane is dead.
@@ -153,8 +143,6 @@ pub struct FleetConfig {
     pub capacity_window_min: Duration,
     /// Trailing window for fleet saturation duty evidence.
     pub saturation_window: Duration,
-    /// Minimum watcher/compiler observation interval for a usable duty estimate.
-    pub min_duty_observation: Duration,
     /// Ready-ticket target per needed lane.
     pub saturation_queue_depth: u32,
     /// Linear projects whose ready tickets feed fleet buffer demand: the program's projects.
@@ -165,17 +153,14 @@ pub struct FleetConfig {
 }
 
 impl Default for FleetConfig {
-    #[implements("FR-034-AC-22", "FR-034-AC-29", "FR-034-AC-32", "FR-039-AC-12")]
+    #[implements("FR-034-AC-29")]
     fn default() -> Self {
         Self {
-            acknowledged_receipt_history_before_ms: None,
-            unread_order_age: Duration::from_secs(30 * 60),
-            destination_gone_retention: Duration::from_secs(86_400),
-            acknowledged_gone_orders: BTreeMap::new(),
             activity: super::activity::Policy::default(),
             prometheus_url: None,
-            lanes: Vec::new(),
+            scope_lanes: None,
             hosts: Vec::new(),
+            cadence_jobs: Ok(Vec::new()),
             loop_stops: 3,
             dead_after: Duration::from_secs(15 * 60),
             max_clock_skew: Duration::from_secs(30),
@@ -195,7 +180,6 @@ impl Default for FleetConfig {
             capacity_rampup: Duration::from_secs(30 * 60),
             capacity_window_min: Duration::from_secs(60 * 60),
             saturation_window: Duration::from_secs(24 * 60 * 60),
-            min_duty_observation: Duration::from_secs(60 * 60),
             saturation_queue_depth: 2,
             saturation_projects: Vec::new(),
             github_repositories: Vec::new(),
@@ -215,21 +199,6 @@ fn secs(table: &toml::Table, key: &str, into: &mut Duration) -> Result<(), Fleet
     Ok(())
 }
 
-fn strings(table: &toml::Table, key: &str) -> Result<Vec<String>, FleetError> {
-    let Some(value) = table.get(key) else {
-        return Ok(Vec::new());
-    };
-    value
-        .as_array()
-        .and_then(|items| {
-            items
-                .iter()
-                .map(|item| item.as_str().map(str::to_owned))
-                .collect::<Option<Vec<_>>>()
-        })
-        .ok_or_else(|| FleetError::Config(format!("{key} must be a list of strings")))
-}
-
 impl FleetConfig {
     /// Reads the `[fleet]` table of a parsed configuration file. `env_prometheus` is
     /// `IX_PROMETHEUS_URL` and beats the file; `IX_BOARD_LEDGER_PATH` beats `ledger_path`. The
@@ -240,14 +209,7 @@ impl FleetConfig {
     ///
     /// Refuses a relay-owned threshold, a key the program registry replaced, an unknown key, a
     /// malformed value and an unresolvable `program`.
-    #[implements(
-        "FR-034-AC-22",
-        "FR-034-AC-29",
-        "FR-034-AC-32",
-        "FR-041-AC-5",
-        "FR-039-AC-12",
-        "FR-041-AC-26"
-    )]
+    #[implements("FR-034-AC-29", "FR-041-AC-5", "FR-041-AC-26")]
     pub fn from_toml(
         file: Option<&toml::Value>,
         env_prometheus: Option<String>,
@@ -282,8 +244,6 @@ impl FleetConfig {
                 .get("prometheus_url")
                 .and_then(toml::Value::as_str)
                 .map(str::to_owned);
-            config.lanes = strings(table, "lanes")?;
-            config.hosts = strings(table, "hosts")?;
             config.program = table
                 .get("program")
                 .map(|value| {
@@ -300,36 +260,7 @@ impl FleetConfig {
                 config.team_keys = program.scope().linear_team.iter().cloned().collect();
                 config.saturation_projects = program.project_names();
                 config.github_repositories = program.repositories();
-            }
-            if let Some(value) = table.get("acknowledged_receipt_history_before_ms") {
-                config.acknowledged_receipt_history_before_ms = Some(value.as_integer()
-                    .filter(|value| *value > 0)
-                    .ok_or_else(|| FleetError::Config("acknowledged_receipt_history_before_ms must be a positive relay timestamp in milliseconds".into()))?);
-            }
-            if let Some(value) = table.get("acknowledged_gone_orders") {
-                let entries = value.as_table().ok_or_else(|| {
-                    FleetError::Config(
-                        "acknowledged_gone_orders must map order IDs to recipient addresses".into(),
-                    )
-                })?;
-                for (id, recipient) in entries {
-                    let recipient = recipient
-                        .as_str()
-                        .filter(|address| crate::relay_address::is_valid(address))
-                        .ok_or_else(|| {
-                            FleetError::Config(
-                                "acknowledged_gone_orders requires full recipient addresses".into(),
-                            )
-                        })?;
-                    if id.trim().is_empty() {
-                        return Err(FleetError::Config(
-                            "acknowledged_gone_orders requires nonempty order IDs".into(),
-                        ));
-                    }
-                    config
-                        .acknowledged_gone_orders
-                        .insert(id.clone(), recipient.to_owned());
-                }
+                config.scope_lanes = Some(program.lane_addresses());
             }
             secs(table, "focus_window_secs", &mut config.focus_window)?;
             if let Some(value) = table.get("loop_stops") {
@@ -342,12 +273,6 @@ impl FleetConfig {
                     })?;
             }
             secs(table, "dead_after_secs", &mut config.dead_after)?;
-            secs(table, "unread_order_age_secs", &mut config.unread_order_age)?;
-            secs(
-                table,
-                "destination_gone_retention_secs",
-                &mut config.destination_gone_retention,
-            )?;
             secs(table, "max_clock_skew_secs", &mut config.max_clock_skew)?;
             secs(table, "push_interval_secs", &mut config.push_interval)?;
             secs(table, "host_timeout_secs", &mut config.host_timeout)?;
@@ -372,11 +297,6 @@ impl FleetConfig {
                 table,
                 "saturation_window_secs",
                 &mut config.saturation_window,
-            )?;
-            secs(
-                table,
-                "min_duty_observation_secs",
-                &mut config.min_duty_observation,
             )?;
             let mut unique_repositories = config.github_repositories.clone();
             unique_repositories.sort();

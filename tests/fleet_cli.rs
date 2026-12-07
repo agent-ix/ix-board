@@ -229,53 +229,6 @@ fn status_with_an_unwritable_ledger_reports_ledger_unwritable() {
 }
 
 #[test]
-#[trace("FR-034-AC-30")]
-fn fleet_self_test_and_custom_cadence_job_preserve_incomplete_exit_two() {
-    let dir = tempfile::tempdir().unwrap();
-    let scope = dir.path().join("Example.toml");
-    std::fs::write(&scope, "program = \"Example\"\nlinear_team = \"DEV\"\n").unwrap();
-    let config = dir.path().join("config.toml");
-    std::fs::write(
-        &config,
-        format!(
-            "[programs.Example]\nscope = {:?}\n",
-            scope.display().to_string()
-        ),
-    )
-    .unwrap();
-    let manifest = dir.path().join("cadence.json");
-    std::fs::write(&manifest, r#"{"jobs":[{"program":"Example","id":"custom-self-check","kind":"fleet_self_test","interval_secs":3600,"command":["fleet","self-test"],"owner_role":"minder"}]}"#).unwrap();
-    for args in [
-        vec!["--json", "fleet", "self-test"],
-        vec![
-            "--json",
-            "cadence",
-            "run",
-            "custom-self-check",
-            "--manifest",
-            manifest.to_str().unwrap(),
-        ],
-    ] {
-        let output = Command::cargo_bin("ix-board")
-            .unwrap()
-            .env("IX_BOARD_CONFIG_PATH", &config)
-            .env("IX_BOARD_LEDGER_PATH", dir.path().join("ledger.sqlite3"))
-            .env("IX_RELAY_URL", "redis://127.0.0.1:1")
-            .env_remove("IX_PROMETHEUS_URL")
-            .args(&args)
-            .output()
-            .unwrap();
-        assert_eq!(
-            output.status.code(),
-            Some(2),
-            "{args:?}: {} {}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-}
-
-#[test]
 #[trace("FR-038-AC-25")]
 fn tick_clock_overflow_refuses_with_json_before_reading_any_source() {
     let out = Command::cargo_bin("ix-board")
@@ -298,5 +251,94 @@ fn tick_clock_overflow_refuses_with_json_before_reading_any_source() {
             .as_str()
             .unwrap()
             .contains("supported clock range")
+    );
+}
+
+fn capacity(ledger: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    Command::cargo_bin("ix-board")
+        .unwrap()
+        .env("IX_BOARD_CONFIG_PATH", &config)
+        .env("IX_BOARD_LEDGER_PATH", ledger)
+        .env_remove("IX_PROMETHEUS_URL")
+        .args(["--json", "fleet", "capacity"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[trace("FR-041-AC-14")]
+#[test]
+fn capacity_commands_accept_the_hosts_of_the_newest_engine_run_with_no_host_list_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("ledger.sqlite3");
+    drop(
+        ix_board::fleet::ledger::Ledger::open(&ledger, &ix_board::fleet::FleetConfig::default())
+            .unwrap(),
+    );
+    rusqlite::Connection::open(&ledger)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO run(kind,relay_ms,tick_interval_s) VALUES('status',1000000,300);
+             INSERT INTO lane_tick(run_seq,lane,host,class,observed_ms,evidence)
+               VALUES(1,'host-a:team:lane','host-a','IDLE',1000000,'{}');",
+        )
+        .unwrap();
+    let start = capacity(
+        &ledger,
+        &[
+            "start",
+            "host-a",
+            "--trigger",
+            "first",
+            "--at-ms",
+            "1000001",
+        ],
+    );
+    assert!(
+        start.status.success(),
+        "{}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let unknown = capacity(
+        &ledger,
+        &[
+            "start",
+            "host-z",
+            "--trigger",
+            "first",
+            "--at-ms",
+            "1000002",
+        ],
+    );
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("host-z"));
+    let drain = capacity(
+        &ledger,
+        &[
+            "drain",
+            "host-a",
+            "host-a:team:lane",
+            "--reason",
+            "memory_below_reserve",
+            "--at-ms",
+            "1000003",
+        ],
+    );
+    assert!(
+        drain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&drain.stderr)
+    );
+    let remove = capacity(
+        &ledger,
+        &["remove", "host-a", "host-a:team:lane", "--at-ms", "1000004"],
+    );
+    assert!(
+        remove.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remove.stderr)
     );
 }

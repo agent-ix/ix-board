@@ -482,7 +482,6 @@ fn agent_row(verdict: Verdict, last_turn: Option<u64>) -> AgentRow {
         processes: Vec::new(),
         git: GitAges::default(),
         excerpt: None,
-        pane_tail: None,
         next_ready: None,
         notes: Vec::new(),
     }
@@ -492,7 +491,6 @@ fn agents_report(rows: Vec<AgentRow>) -> AgentsReport {
     AgentsReport {
         schema_version: ix_board::agents::AGENTS_SCHEMA_VERSION,
         teams: vec!["SWM".to_owned()],
-        idle_after_secs: 1200,
         agents: rows,
         missing_teams: Vec::new(),
         errors: Vec::new(),
@@ -1610,70 +1608,6 @@ fn histories_are_read_in_one_batch_for_issues_updated_since_the_window_opened() 
     }
 }
 
-/// Trace: FR-024-AC-11
-#[test]
-fn relay_addresses_resolve_to_registered_session_queues_and_settings_follow_precedence() {
-    use ix_board::retro::live::{
-        RedisTarget, RelaySettings, parse_redis_url, queue_names_for_address, relay_settings,
-    };
-    let registration = |machine: &str, workspace: &str, tab: &str| serde_json::json!({"machine": machine, "place": {"workspace": workspace, "tab": tab}});
-    let registrations = vec![
-        (
-            "session/6c/aa".to_owned(),
-            registration("host-b", "IR", "plan"),
-        ),
-        (
-            "session/6c/bb".to_owned(),
-            registration("host-b", "IR", "plan"),
-        ),
-        (
-            "session/64/cc".to_owned(),
-            registration("host-a", "IR", "plan"),
-        ),
-    ];
-    assert_eq!(
-        queue_names_for_address("host-b:IR:plan", &registrations).unwrap(),
-        ["session/6c/aa", "session/6c/bb"]
-    );
-    // An unregistered or malformed address is an error, never an empty queue.
-    for bad in ["host-b:IR:code", "peter", "host-b:IR", "a:b:c:d", ""] {
-        assert!(
-            queue_names_for_address(bad, &registrations).is_err(),
-            "{bad}"
-        );
-    }
-
-    let file = "url = \"redis://u:pw@10.0.0.1:6380\"\nprefix = \"p:\"\n";
-    assert_eq!(
-        relay_settings(None, None, Some(file)),
-        RelaySettings {
-            url: "redis://u:pw@10.0.0.1:6380".to_owned(),
-            prefix: "p:".to_owned()
-        }
-    );
-    let env = relay_settings(
-        Some("redis://h".to_owned()),
-        Some("e:".to_owned()),
-        Some(file),
-    );
-    assert_eq!((env.url.as_str(), env.prefix.as_str()), ("redis://h", "e:"));
-    assert_eq!(relay_settings(None, None, None).prefix, "ixr:v3:");
-    assert_eq!(
-        parse_redis_url("redis://host-a:secret@10.99.0.1:6380").unwrap(),
-        RedisTarget {
-            host: "10.99.0.1".to_owned(),
-            port: 6380,
-            user: Some("host-a".to_owned()),
-            password: Some("secret".to_owned()),
-            db: None,
-        }
-    );
-    assert_eq!(parse_redis_url("redis://h:1/3").unwrap().db, Some(3));
-    assert!(parse_redis_url("redis://h/x").is_err());
-    assert_eq!(parse_redis_url("redis://127.0.0.1").unwrap().port, 6379);
-    assert!(parse_redis_url("http://x").is_err());
-}
-
 /// Trace: FR-024-AC-2
 #[test]
 fn path_closed_ignores_a_completion_before_the_window() {
@@ -1767,10 +1701,15 @@ fn a_stale_issue_reads_its_attached_pull_request_from_that_pull_requests_reposit
 
 /// Trace: FR-024-AC-9
 #[test]
-fn herdr_metric_queries_record_the_idle_threshold() {
+fn herdr_metric_queries_name_the_fleet_engine_verdict_and_no_idle_threshold() {
     let record = snapshot(&base_rig());
+    assert!(
+        record.metrics["agents_working_share"]
+            .query
+            .contains("fleet engine class")
+    );
     for id in ["agents_working_share", "agents_idle_minutes_max"] {
-        assert!(record.metrics[id].query.contains("idle_after=20m"), "{id}");
+        assert!(!record.metrics[id].query.contains("idle_after"), "{id}");
     }
 }
 
@@ -2611,51 +2550,6 @@ fn retro_defects_are_written_as_individual_fleet_ledger_rows() {
     );
 }
 
-#[trace("FR-027-AC-12")]
-#[test]
-fn delta_notification_is_opt_in_and_uses_the_configured_minder() {
-    let records = vec![
-        snap("2026-11-05T12:00:00Z", &[("prs_idle", Some(2.0), QUERY)]),
-        snap("2026-11-06T12:00:00Z", &[("prs_idle", Some(3.0), QUERY)]),
-    ];
-    let report = delta(&records, "{}").unwrap();
-    let mut sent = Vec::new();
-    ix_board::retro::notify_defects(&report, false, Some("host-c:QSL:minder"), |to, message| {
-        sent.push((to.to_owned(), message.to_owned()));
-        Ok(())
-    })
-    .unwrap();
-    assert!(sent.is_empty(), "without --notify the sender is not called");
-    ix_board::retro::notify_defects(&report, true, Some("host-c:QSL:minder"), |to, message| {
-        sent.push((to.to_owned(), message.to_owned()));
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "host-c:QSL:minder");
-    assert!(sent[0].1.contains("prs_idle"));
-
-    let mut sent_without_route = 0;
-    assert!(
-        ix_board::retro::notify_defects(&report, true, None, |_, _| {
-            sent_without_route += 1;
-            Ok(())
-        })
-        .is_err()
-    );
-    assert_eq!(sent_without_route, 0);
-
-    let mut sent_to_invalid_route = 0;
-    assert!(
-        ix_board::retro::notify_defects(&report, true, Some("QSL:minder"), |_, _| {
-            sent_to_invalid_route += 1;
-            Ok(())
-        })
-        .is_err()
-    );
-    assert_eq!(sent_to_invalid_route, 0);
-}
-
 /// Trace: FR-027-AC-3
 #[test]
 fn unavailable_and_query_changed_metrics_report_no_numeric_change() {
@@ -3414,17 +3308,17 @@ fn the_snapshot_window_excludes_its_start_and_includes_the_snapshot_instant() {
 
 #[trace("FR-018-AC-24")]
 #[test]
-fn lifecycle_working_share_excludes_waiting_recent_and_refuses_unresolved_population() {
+fn lifecycle_working_share_excludes_waiting_idle_and_refuses_unresolved_population() {
     let mut rig = base_rig();
     rig.agents = Some(Ok(agents_report(vec![
         agent_row(Verdict::Working, Some(0)),
         agent_row(Verdict::Waiting, Some(0)),
-        agent_row(Verdict::Recent, Some(0)),
+        agent_row(Verdict::Idle, Some(0)),
     ])));
     let record = snapshot(&rig);
     assert_eq!(value(&record, "agents_working_share"), Some(1.0 / 3.0));
     let query = &record.metrics["agents_working_share"].query;
-    assert!(query.starts_with("lifecycle-v2:"));
+    assert!(query.starts_with("lifecycle-v3:"));
     let mut old = record.clone();
     old.taken_at = "2026-11-01T00:00:00Z".into();
     old.metrics.get_mut("agents_working_share").unwrap().query = "old age-based definition".into();
@@ -3712,7 +3606,6 @@ fn categorical_lifecycle_keeps_partial_source_counts_and_provenance_without_tran
     source.partial = true;
     source.active_direct_workers = None;
     source.excerpt = Some("private transcript body".into());
-    source.pane_tail = Some("private pane body".into());
     source.processes = vec!["secret command line".into()];
     let lifecycle = LifecycleFact::from_agent_row("agents-1", &source);
     let row = Observation {
@@ -4043,28 +3936,5 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
         stability_defects
             .iter()
             .all(|defect| defect.class == "retro_metric_rising" && defect.previous == Some(0.0))
-    );
-    let mut delivered = Vec::new();
-    ix_board::retro::notify_defects(&delta, false, None, |recipient, message| {
-        delivered.push((recipient.to_owned(), message.to_owned()));
-        Ok(())
-    })
-    .unwrap();
-    assert!(delivered.is_empty());
-    ix_board::retro::notify_defects(
-        &delta,
-        true,
-        Some("host-a:tooling:minder"),
-        |recipient, message| {
-            delivered.push((recipient.to_owned(), message.to_owned()));
-            Ok(())
-        },
-    )
-    .unwrap();
-    assert!(
-        delivered
-            .iter()
-            .any(|(recipient, message)| recipient == "host-a:tooling:minder"
-                && message.contains("build_queue_wait_p95_seconds_host-a"))
     );
 }

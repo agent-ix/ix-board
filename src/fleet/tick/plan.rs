@@ -99,15 +99,6 @@ struct Cond {
     detail: Value,
 }
 
-fn relay_reason(row: &LaneRow) -> Option<String> {
-    row.evidence.iter().find_map(|e| {
-        e.item
-            .strip_prefix("ix_fleet_lane_blocked{reason=")
-            .and_then(|r| r.strip_suffix('}'))
-            .map(str::to_owned)
-    })
-}
-
 fn severity_of(kind: ActionKind) -> Severity {
     match kind {
         ActionKind::EscalateBlock
@@ -116,7 +107,6 @@ fn severity_of(kind: ActionKind) -> Severity {
         | ActionKind::EscalateDrain => Severity::High,
         ActionKind::FixSource
         | ActionKind::InvestigateLane
-        | ActionKind::ResendOrder
         | ActionKind::RouteDeadLane
         | ActionKind::RouteIdleLane
         | ActionKind::NeedReadyTickets => Severity::Medium,
@@ -193,11 +183,10 @@ impl Ctx<'_> {
     }
 
     fn blocked(&mut self, row: &LaneRow) {
-        let relay = relay_reason(row).unwrap_or_default();
         let class = row.reason.as_deref().unwrap_or("");
-        let answerable = (class == "dialog") || (class == "question" && relay == "queued_question");
+        let answerable = class == "dialog";
         let detail = |extra: Value| {
-            let mut detail = json!({"class": class, "relay_reason": relay});
+            let mut detail = json!({"class": class});
             if let (Some(base), Some(add)) = (detail.as_object_mut(), extra.as_object()) {
                 base.extend(add.clone());
             }
@@ -355,7 +344,6 @@ impl Ctx<'_> {
                     "class": row.map(|row| row.class),
                     "reason": row.and_then(|row| row.reason.as_deref()),
                     "evidence": evidence,
-                    "next_step": "check_pane_first",
                 }),
             });
         }
@@ -369,14 +357,9 @@ impl Ctx<'_> {
             if matches!(
                 defect.kind,
                 DefectKind::StaleRegistration
-                    | DefectKind::UnreadOrder
-                    | DefectKind::DestinationGone
-                    | DefectKind::PartialHistory
                     | DefectKind::UnknownLane
                     | DefectKind::Contradiction
                     | DefectKind::NoEvents
-                    | DefectKind::MissingLane
-                    | DefectKind::MissingHost
             ) || lane_scoped
             {
                 continue;
@@ -603,16 +586,6 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
     };
     let mut out = Plan::default();
     for row in &input.report.rows {
-        // A paused lane is unavailable: an expired order to it is not resent.
-        if row.stale_order && row.class != ClassKind::Paused {
-            let reason = row
-                .evidence
-                .iter()
-                .find(|item| item.source == "relay.receipts")
-                .map(|item| item.item.as_str())
-                .unwrap_or("stale_order");
-            ctx.lane_cond(ActionKind::ResendOrder, row, reason, json!({}));
-        }
         match row.class {
             ClassKind::Idle => {
                 let investigation_pending = input
@@ -630,8 +603,6 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
                     .and_then(|a| a.get(&row.lane.to_lowercase()))
                     .and_then(|t| t.first().cloned());
                 match (ticket, &input.facts.assignments) {
-                    // The expired order is resent first; pushes resume once the flag clears.
-                    (Some(_), _) if row.stale_order => {}
                     (Some(ticket), _) => ctx.lane_cond(
                         ActionKind::PushNextTicket,
                         row,
@@ -857,7 +828,7 @@ mod tests {
 
     #[trace("FR-038-AC-10")]
     #[test]
-    fn unknown_and_lane_defect_rows_get_pane_first_investigation_without_idle_actions() {
+    fn unknown_and_lane_defect_rows_get_investigation_without_idle_actions() {
         let unknown_lane = "host-a:team:unknown";
         let idle_with_defect = "host-a:team:quiet";
         let row = |lane: &str, class: ClassKind, reason: &str| LaneRow {
@@ -868,12 +839,11 @@ mod tests {
             host: "host-a".to_owned(),
             class,
             reason: Some(reason.to_owned()),
-            stale_order: false,
             contradictions: if class == ClassKind::Unknown {
                 vec![Evidence {
-                    item: "turn says closed; pane shows execution".to_owned(),
+                    item: "turn says closed; owned build running".to_owned(),
                     ts_ms: Some(900),
-                    source: "pane".to_owned(),
+                    source: "owned_build".to_owned(),
                 }]
             } else {
                 Vec::new()
@@ -953,7 +923,6 @@ mod tests {
                     .evidence
                     .iter()
                     .any(|evidence| evidence.contains("contradiction"))
-                && planned.action.detail["next_step"] == "check_pane_first"
         }));
         assert!(investigations.iter().any(|planned| {
             planned.action.subject == idle_with_defect

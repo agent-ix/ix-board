@@ -141,12 +141,16 @@ Each tool names the program:
 | Cadence | `"program": "P"` on each job; `cadence due --program P` |
 | Team metrics exporter | `"program": "P"` on each scope |
 
-The coordinator guard keeps two revisions of the scope file. The adoption
+The coordinator guard keeps two revisions of the scope file. The guard
 revision covers the program name, the coordinator and the set of lane
-addresses; changing it ends the adoption baseline. The membership revision
-covers `linear_team`, the projects and the repositories. Changing either one
-discards the cached report and restarts idle runs. A membership edit keeps the
-adoption baseline.
+addresses. The membership revision covers `linear_team`, the projects and the
+repositories. Changing either one discards the cached report and restarts idle
+runs.
+
+The scope file's `[[lanes]]` list is the only roster. With `[fleet].program`
+set, `fleet status`, `fleet tick` and the coordinator guard evaluate exactly
+those lanes. A registered lane outside the list has no row. A listed lane with
+no relay registration is `DEAD(not_registered)`.
 
 ### Check lanes against the relay
 
@@ -169,9 +173,9 @@ in the same step:
    needs the scope file at the path its registry entry names.
 2. Replace `[coordinator.programs.P]` with `[programs.P]`. Keep `scope` and
    `enforce`. Move `coordinator` to the scope file.
-3. In `[fleet]`, remove `team_keys`, `saturation_projects` and
+3. In `[fleet]`, remove `team_keys`, `saturation_projects`, `lanes`, `hosts` and
    `github_repositories`. Add `program = "P"`. Put missing projects under
-   `[[projects]]` and missing repositories under `[[repos]]`.
+   `[[projects]]`, missing repositories under `[[repos]]` and every lane under `[[lanes]]`.
 4. In `[fleet_tick]`, remove `orchestrator`, `minder`, `leads` and `planners`.
    Set `orchestrator`, `coordinator` and `planner` in the scope file. The
    coordinator is the minder and the lead of every lane.
@@ -190,11 +194,7 @@ in the same step:
    `systemctl --user daemon-reload`. Edit or remove any unit you wrote by hand
    that passes `--team`.
 9. Restart the team metrics exporter so it loads the new configuration.
-10. Re-adopt each enforcing program with `ix-board coordinator adopt --program P`,
-    as in [Establish current ownership](coordinator-guard.md#establish-current-ownership).
-    The adoption revision is computed differently now, so an earlier baseline
-    no longer matches, and the guard does not enforce until you adopt again.
-11. Run `ix-board scope check --program P` and `ix-board scope lanes --program P`.
+10. Run `ix-board scope check --program P` and `ix-board scope lanes --program P`.
 
 ## roadmap
 

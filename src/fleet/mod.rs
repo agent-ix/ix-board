@@ -4,7 +4,7 @@
 //! `fleet status`: one class per registered agent lane from fused structured evidence (FR-034).
 //!
 //! The state machine is pure over typed lane evidence. The report builder reads the relay snapshot, the
-//! per-host Prometheus series and the order receipts through the traits below, so every source
+//! per-host Prometheus series and the host series through the traits below, so every source
 //! can be faked. Time is the relay server clock: no host-local timestamp enters an age.
 
 pub mod activity;
@@ -17,19 +17,15 @@ pub mod evidence;
 pub mod focus;
 pub mod ledger;
 pub mod live;
-mod order_history;
 mod render;
 mod report;
 pub mod saturation;
-pub mod settle;
 pub mod state;
 pub mod tick;
 
 use ix_trace_rs::implements;
 
 pub use classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Thresholds};
-pub(crate) use order_history::read_order_snapshot;
-pub use order_history::{RetainedOrderCoverage, RetainedOrderHistoricalGap};
 
 pub use config::{
     FleetConfig, RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER,
@@ -37,21 +33,41 @@ pub use config::{
 };
 pub use render::render_text;
 pub use report::{
-    Coverage, Defect, DefectKind, ExpiredOrder, FleetReport, HostSeries, HostSummary, LaneRow,
-    OrderReceipts, ProbeReading, RawEvent, ReceiptRead, RegInfo, RelayConfig, RelaySnapshot,
-    SCHEMA_VERSION, SeriesSource, Sources, UnresolvedOrder, build_report, covered_hosts,
-    parse_event,
+    Coverage, Defect, DefectKind, FleetReport, HostSeries, HostSummary, LaneRow, ProbeReading,
+    RawEvent, RegInfo, RelayConfig, RelaySnapshot, SCHEMA_VERSION, SeriesSource, Sources,
+    build_report, covered_hosts, parse_event,
 };
 
 /// Builds a fleet report and completes the host-evidence classification pass.
 ///
 /// Consumers that need a final lane class or completeness verdict should use this entry point.
 #[implements("FR-034-AC-17")]
-pub fn status_report(config: &FleetConfig, sources: &Sources<'_>, now_ms: i64) -> FleetReport {
+pub fn status_report(config: &FleetConfig, sources: &Sources, now_ms: i64) -> FleetReport {
     let mut report = build_report(config, sources, now_ms);
     let observations = activity::collect(config, &report);
     activity::enrich(&mut report, config, observations);
     report
+}
+
+/// Runs the engine once against the live relay and the Prometheus series `config` names, at the
+/// local clock.
+#[implements("FR-034-AC-17")]
+pub fn live_status_report(config: &FleetConfig) -> FleetReport {
+    let series: Option<std::sync::Arc<dyn SeriesSource>> =
+        config.prometheus_url.as_ref().map(|url| {
+            match live::PromHttp::new(url, config.host_timeout) {
+                Ok(query) => std::sync::Arc::new(live::PrometheusSeries { query })
+                    as std::sync::Arc<dyn SeriesSource>,
+                Err(error) => std::sync::Arc::new(live::UnavailablePrometheus(error.to_string())),
+            }
+        });
+    let relay = live::read_relay(config.host_timeout);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+        });
+    status_report(config, &Sources { relay, series }, now_ms)
 }
 
 use thiserror::Error as ThisError;

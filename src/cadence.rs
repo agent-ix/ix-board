@@ -44,9 +44,6 @@ pub enum CadenceError {
         /// Process error.
         message: String,
     },
-    /// The alert notification could not be delivered.
-    #[error("cadence alert notification: {0}")]
-    Notification(String),
 }
 
 /// A configured cadence job.
@@ -82,23 +79,16 @@ pub enum JobKind {
     RetroSnapshot,
     /// Run one fleet tick.
     FleetTick,
-    /// Compare fleet status with current host evidence.
-    FleetSelfTest,
     /// Run the hygiene command.
     Hygiene,
     /// Run the local no-argument host check.
     HostCheck,
-    /// Collect local agent events into a node_exporter textfile.
-    LaneEvents,
 }
 
 /// Cadence manifest containing program/team job entries.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    /// Single relay address used by explicitly requested interactive notifications.
-    #[serde(default)]
-    pub alert_recipient: Option<String>,
     /// Jobs in the manifest.
     pub jobs: Vec<Job>,
 }
@@ -178,37 +168,6 @@ impl DueReport {
         }
         lines.join("\n")
     }
-}
-
-/// Sends the checker alert only when the due report requests one.
-///
-/// # Errors
-/// Returns an error when the notification transport refuses the alert.
-#[implements("FR-049-AC-5")]
-pub fn notify_if_alert(
-    report: &DueReport,
-    recipient: Option<&str>,
-    notify: impl FnOnce(&str, &str) -> Result<(), String>,
-) -> Result<(), CadenceError> {
-    if report.alert {
-        let recipient = recipient
-            .filter(|address| crate::relay_address::is_valid(address))
-            .ok_or_else(|| {
-                CadenceError::Notification(
-                    "manifest must configure one alert_recipient as server:workspace:tab"
-                        .to_owned(),
-                )
-            })?;
-        notify(
-            recipient,
-            &format!(
-                "ix-board cadence checker needs attention for {}/{}",
-                report.program, report.team
-            ),
-        )
-        .map_err(CadenceError::Notification)?;
-    }
-    Ok(())
 }
 
 /// Resolves the manifest from an explicit override, environment or user config directory.
@@ -307,7 +266,6 @@ pub fn generate_default_manifest(
     let team = program_team(settings, program)?;
     let team = team.as_str();
     let manifest = Manifest {
-        alert_recipient: None,
         jobs: vec![
             Job {
                 program: program.to_owned(),
@@ -346,16 +304,6 @@ pub fn generate_default_manifest(
                 interval_secs: 300,
                 kind: JobKind::Hygiene,
                 command: vec!["hygiene".into(), "clean".into(), "--apply".into()],
-                after_success: None,
-                owner_role: "minder".into(),
-            },
-            Job {
-                program: program.to_owned(),
-                team: team.to_owned(),
-                id: "fleet-self-test".into(),
-                interval_secs: 3600,
-                kind: JobKind::FleetSelfTest,
-                command: vec!["fleet".into(), "self-test".into()],
                 after_success: None,
                 owner_role: "minder".into(),
             },
@@ -402,15 +350,6 @@ pub fn generate_default_manifest(
 #[implements("FR-049-AC-7")]
 #[implements("FR-049-AC-9")]
 pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
-    if manifest
-        .alert_recipient
-        .as_deref()
-        .is_some_and(|address| !crate::relay_address::is_valid(address))
-    {
-        return Err(CadenceError::Manifest(
-            "alert_recipient must be one server:workspace:tab address".to_owned(),
-        ));
-    }
     let mut identities = BTreeSet::new();
     for job in &manifest.jobs {
         if job.program.trim().is_empty()
@@ -450,12 +389,12 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
                         && (scope == "--config" || scope == "--program")
                         && !value.is_empty()
                         && !value.starts_with("--")
-                        && (options.is_empty() || options == ["--notify"])
+                        && options.is_empty()
             )
         });
         if job.after_success.is_some() && (job.kind != JobKind::RetroSnapshot || !valid_delta) {
             return Err(CadenceError::Manifest(format!(
-                "job {} after_success must be retro delta with --config or --program and optional --notify",
+                "job {} after_success must be retro delta with --config or --program",
                 job.id
             )));
         }
@@ -464,19 +403,16 @@ pub fn validate_manifest(manifest: &Manifest) -> Result<(), CadenceError> {
 }
 
 #[implements("FR-034-AC-30", "FR-049-AC-9", "FR-049-AC-10", "FR-049-AC-14")]
-#[implements("FR-052-AC-5")]
 fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
     match (kind, command) {
         (JobKind::RetroSnapshot, [root, sub, ..]) => root == "retro" && sub == "snapshot",
         (JobKind::FleetTick, [root, sub, ..]) => root == "fleet" && sub == "tick",
-        (JobKind::FleetSelfTest, [root, sub]) => root == "fleet" && sub == "self-test",
         (JobKind::Hygiene, [root, sub, rest @ ..]) => {
             (root == "focus" && sub == "hygiene")
                 || (root == "hygiene" && sub == "check" && !rest.iter().any(|arg| arg == "--apply"))
                 || (root == "hygiene" && sub == "clean")
         }
         (JobKind::HostCheck, [root, sub]) => root == "host" && sub == "check",
-        (JobKind::LaneEvents, [root, sub, ..]) => root == "lane-events" && sub == "collect",
         _ => false,
     }
 }
@@ -548,7 +484,12 @@ pub fn run_job(
     job_id: &str,
     now_ms: i64,
 ) -> Result<JobRunReport, CadenceError> {
-    run_job_with_manifest_path(manifest, None, open_ledger, job_id, now_ms)
+    run_job_with_executor(manifest, open_ledger, job_id, now_ms, |job| {
+        execute(job).map(|status| RunOutcome {
+            succeeded: status.success(),
+            exit_status: status.code(),
+        })
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -557,37 +498,8 @@ struct RunOutcome {
     exit_status: Option<i32>,
 }
 
-#[implements("FR-049-AC-9")]
-#[cfg(test)]
+#[implements("FR-049-AC-7", "FR-049-AC-9")]
 fn run_job_with_executor(
-    manifest: &Manifest,
-    mut open_ledger: impl FnMut() -> Result<Ledger, CadenceError>,
-    job_id: &str,
-    now_ms: i64,
-    execute_job: impl FnOnce(&Job) -> Result<RunOutcome, std::io::Error>,
-) -> Result<JobRunReport, CadenceError> {
-    run_job_with_manifest_path_and_executor(manifest, &mut open_ledger, job_id, now_ms, execute_job)
-}
-
-/// Runs one job while binding its follow-up delta to the manifest that selected the job.
-#[implements("FR-049-AC-7", "FR-049-AC-9")]
-pub fn run_job_with_manifest_path(
-    manifest: &Manifest,
-    manifest_path: Option<&Path>,
-    open_ledger: impl FnMut() -> Result<Ledger, CadenceError>,
-    job_id: &str,
-    now_ms: i64,
-) -> Result<JobRunReport, CadenceError> {
-    run_job_with_manifest_path_and_executor(manifest, open_ledger, job_id, now_ms, |job| {
-        execute(job, manifest_path).map(|status| RunOutcome {
-            succeeded: status.success(),
-            exit_status: status.code(),
-        })
-    })
-}
-
-#[implements("FR-049-AC-7", "FR-049-AC-9")]
-fn run_job_with_manifest_path_and_executor(
     manifest: &Manifest,
     mut open_ledger: impl FnMut() -> Result<Ledger, CadenceError>,
     job_id: &str,
@@ -645,23 +557,13 @@ fn run_job_with_manifest_path_and_executor(
 }
 
 #[implements("FR-049-AC-7")]
-fn execute(
-    job: &Job,
-    manifest_path: Option<&Path>,
-) -> Result<std::process::ExitStatus, std::io::Error> {
+fn execute(job: &Job) -> Result<std::process::ExitStatus, std::io::Error> {
     let executable = std::env::current_exe()?;
     let status = Command::new(&executable).args(&job.command).status()?;
     if status.success()
         && let Some(after_success) = &job.after_success
     {
-        let mut command = Command::new(executable);
-        command.args(after_success);
-        if after_success.iter().any(|arg| arg == "--notify")
-            && let Some(manifest_path) = manifest_path
-        {
-            command.arg("--manifest").arg(manifest_path);
-        }
-        return command.status();
+        return Command::new(executable).args(after_success).status();
     }
     Ok(status)
 }
@@ -713,13 +615,12 @@ pub fn open_ledger(settings: Option<&toml::Value>) -> Result<Ledger, CadenceErro
 #[cfg(test)]
 mod tests {
     use super::{
-        DueState, Job, JobKind, Manifest, RunOutcome, classify_due, due, notify_if_alert,
-        run_job_with_executor, validate_manifest,
+        DueState, Job, JobKind, Manifest, RunOutcome, classify_due, due, run_job_with_executor,
+        validate_manifest,
     };
     use crate::fleet::FleetConfig;
     use crate::fleet::ledger::Ledger;
     use ix_trace_rs::trace;
-    use serde_json::json;
 
     fn job(id: &str) -> Job {
         Job {
@@ -768,7 +669,6 @@ mod tests {
         let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
         let checker = job("cadence-checker");
         let manifest = Manifest {
-            alert_recipient: None,
             jobs: vec![checker.clone()],
         };
         let absent = due(&manifest, &ledger, "elsewhere", "qsl", 0, true).unwrap();
@@ -796,82 +696,6 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-049-AC-5")]
-    fn checker_notification_is_sent_only_when_report_alerts() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("ledger.sqlite3");
-        let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
-        let manifest_path = directory.path().join("cadence.json");
-        std::fs::write(
-            &manifest_path,
-            serde_json::to_vec(&json!({
-                "alert_recipient": "host-a:SWM:minder",
-                "jobs": [{
-                    "program": "QSL",
-                    "id": "cadence-checker",
-                    "interval_secs": 1800,
-                    "kind": "retro_snapshot",
-                    "command": ["retro", "snapshot", "--config", "/tmp/retro.json"],
-                    "owner_role": "minder"
-                }]
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let scope = directory.path().join("QSL.toml");
-        std::fs::write(&scope, "program = \"QSL\"\nlinear_team = \"qsl\"\n").unwrap();
-        let settings: toml::Value = toml::from_str(&format!(
-            "[programs.QSL]\nscope = {:?}\n",
-            scope.display().to_string()
-        ))
-        .unwrap();
-        let manifest = super::load_manifest_from(&manifest_path, Some(&settings)).unwrap();
-        assert_eq!(manifest.jobs[0].team, "qsl");
-        let checker = &manifest.jobs[0];
-        ledger
-            .cadence_start(&checker.program, &checker.team, &checker.id, 0)
-            .unwrap();
-        ledger
-            .cadence_finish(
-                &checker.program,
-                &checker.team,
-                &checker.id,
-                1000,
-                true,
-                None,
-            )
-            .unwrap();
-
-        let on_time = due(&manifest, &ledger, "QSL", "qsl", 1001, true).unwrap();
-        let mut on_time_notified = false;
-        notify_if_alert(&on_time, manifest.alert_recipient.as_deref(), |_, _| {
-            on_time_notified = true;
-            Ok(())
-        })
-        .unwrap();
-        assert!(!on_time_notified);
-
-        let overdue = due(&manifest, &ledger, "QSL", "qsl", 3_601_000, true).unwrap();
-        let mut sent = None;
-        notify_if_alert(
-            &overdue,
-            manifest.alert_recipient.as_deref(),
-            |recipient, message| {
-                sent = Some((recipient.to_owned(), message.to_owned()));
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            sent,
-            Some((
-                "host-a:SWM:minder".to_owned(),
-                "ix-board cadence checker needs attention for QSL/qsl".to_owned()
-            ))
-        );
-    }
-
-    #[test]
     #[trace("FR-049-AC-2")]
     fn ledger_reopen_preserves_outcome_and_running_job_ages_to_overdue() {
         let directory = tempfile::tempdir().unwrap();
@@ -894,7 +718,6 @@ mod tests {
 
         ledger.cadence_start("QSL", "qsl", "stopped", 0).unwrap();
         let manifest = Manifest {
-            alert_recipient: None,
             jobs: vec![job("stopped")],
         };
         let report = due(&manifest, &ledger, "QSL", "qsl", 3_600_000, false).unwrap();
@@ -905,7 +728,6 @@ mod tests {
     #[trace("FR-049-AC-4")]
     fn manifest_rejects_duplicate_and_invalid_job_entries() {
         let mut manifest = Manifest {
-            alert_recipient: None,
             jobs: vec![job("retro")],
         };
         manifest.jobs.push(job("retro"));
@@ -913,62 +735,6 @@ mod tests {
         manifest.jobs.pop();
         manifest.jobs[0].interval_secs = 0;
         assert!(validate_manifest(&manifest).is_err());
-        manifest.jobs[0].interval_secs = 1800;
-        manifest.alert_recipient = Some("all".to_owned());
-        assert!(validate_manifest(&manifest).is_err());
-    }
-
-    #[test]
-    #[trace("FR-052-AC-5", "FR-049-AC-3")]
-    fn lane_events_cadence_records_collector_outcome() {
-        let directory = tempfile::tempdir().unwrap();
-        let ledger_path = directory.path().join("ledger.sqlite3");
-        let manifest = Manifest {
-            alert_recipient: None,
-            jobs: vec![Job {
-                program: "example-program".to_owned(),
-                team: "example-team".to_owned(),
-                id: "lane-events".to_owned(),
-                interval_secs: 60,
-                kind: JobKind::LaneEvents,
-                command: vec![
-                    "lane-events".to_owned(),
-                    "collect".to_owned(),
-                    "--textfile".to_owned(),
-                    "metrics.prom".to_owned(),
-                ],
-                after_success: None,
-                owner_role: "minder".to_owned(),
-            }],
-        };
-        validate_manifest(&manifest).unwrap();
-        let report = run_job_with_executor(
-            &manifest,
-            || Ok(Ledger::open(&ledger_path, &FleetConfig::default())?),
-            "lane-events",
-            1000,
-            |job| {
-                assert_eq!(
-                    job.command,
-                    ["lane-events", "collect", "--textfile", "metrics.prom"]
-                );
-                Ok(RunOutcome {
-                    succeeded: true,
-                    exit_status: Some(0),
-                })
-            },
-        )
-        .unwrap();
-        assert!(report.succeeded);
-        let ledger = Ledger::open(&ledger_path, &FleetConfig::default()).unwrap();
-        let last = ledger
-            .cadence_last_run("example-program", "example-team", "lane-events")
-            .unwrap()
-            .unwrap();
-        assert_eq!(last.outcome, "succeeded");
-        let mut invalid = manifest;
-        invalid.jobs[0].command = vec!["lane-events".to_owned(), "emit".to_owned()];
-        assert!(validate_manifest(&invalid).is_err());
     }
 
     #[test]
@@ -977,7 +743,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let ledger_path = directory.path().join("ledger.sqlite3");
         let manifest = Manifest {
-            alert_recipient: None,
             jobs: vec![Job {
                 program: "QSL".to_owned(),
                 team: "qsl".to_owned(),
@@ -1041,7 +806,6 @@ mod tests {
         ];
         for command in malformed {
             let mut manifest = Manifest {
-                alert_recipient: None,
                 jobs: vec![job("retro")],
             };
             manifest.jobs[0].after_success = Some(command.into_iter().map(str::to_owned).collect());

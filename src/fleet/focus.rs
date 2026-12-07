@@ -249,7 +249,6 @@ mod tests {
                     host: "draco".into(),
                     class: super::super::ClassKind::Working,
                     reason: None,
-                    stale_order: false,
                     contradictions: Vec::new(),
                     state_age_secs: None,
                     last_event_ms: None,

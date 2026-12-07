@@ -194,10 +194,6 @@ pub struct PullRequestInfo {
     pub updated_at: f64,
 }
 
-/// Idle threshold, in seconds, the agent verdicts use; recorded in the `query` of the metrics
-/// that depend on it.
-pub const AGENTS_IDLE_AFTER_SECS: u64 = 20 * 60;
-
 /// GitHub reads.
 pub trait GithubSource {
     /// Normalized dependency, review and check evidence with independent capability coverage.

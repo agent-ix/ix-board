@@ -67,15 +67,9 @@ fn evidence() -> LaneEvidence {
         builds: Fact::known(Builds::default(), 100),
         children: Fact::known(Vec::new(), 100),
         hooks: Fact::known(Vec::new(), 100),
-        blocked_reason: Fact::known(None, 100),
-        herdr_working: Fact::known(false, 100),
-        pane_timer: Fact::known(false, 100),
         matching_unattributed_builds: Fact::known(Vec::new(), 100),
         has_pane: Fact::known(true, 100),
         registration_age_secs: Fact::known(None, 100),
-        pane_dialog: Fact::known(None, 100),
-        pane_background: Fact::known(false, 100),
-        expired_order: Fact::known(None, 100),
     }
 }
 
@@ -123,9 +117,12 @@ fn every_state_class_has_one_precedence_and_one_reason() {
 
     let mut blocked = evidence();
     blocked.turn = turn(Some(true), Some(1999), Some(Vec::new()));
-    blocked.blocked_reason = Fact::known(
-        Some("permission".into()),
-        u64::try_from(NOW / 1000).unwrap(),
+    blocked.hooks = Fact::known(
+        vec![HookEvent {
+            server_ms: NOW,
+            kind: HookKind::Blocked,
+        }],
+        100,
     );
     cases.push((blocked, ClassKind::Blocked, "dialog"));
 
@@ -207,16 +204,8 @@ fn every_state_class_has_one_precedence_and_one_reason() {
 }
 
 #[test]
-#[trace("FR-034-AC-2", "FR-034-AC-3")]
-fn wait_loop_is_waiting_without_turn_state_and_unknown_builds_are_not_contradictions() {
-    let mut waiting = evidence();
-    waiting.turn = Fact::unavailable("session_unbound");
-    waiting.blocked_reason = Fact::known(Some("wait_loop".into()), 100);
-    assert_eq!(
-        lane_state(&waiting, &thresholds(), NOW).class,
-        ClassKind::Waiting
-    );
-
+#[trace("FR-034-AC-37")]
+fn unknown_unattributed_builds_are_not_contradictions() {
     let mut idle = evidence();
     idle.turn = turn(Some(false), Some(1999), Some(Vec::new()));
     idle.matching_unattributed_builds = Fact::unavailable("unattributed_builds_unavailable");
@@ -224,15 +213,42 @@ fn wait_loop_is_waiting_without_turn_state_and_unknown_builds_are_not_contradict
 }
 
 #[test]
-#[trace("FR-034-AC-6")]
-fn a_turn_record_newer_than_the_blocked_observation_clears_the_block() {
-    let mut resumed = evidence();
+#[trace("FR-034-AC-46")]
+fn blocked_comes_from_the_newest_hook_and_a_newer_session_record_clears_it() {
+    let hook = |kind| {
+        Fact::known(
+            vec![HookEvent {
+                server_ms: 2_000_000,
+                kind,
+            }],
+            100,
+        )
+    };
+    let mut asked = evidence();
+    asked.turn = turn(Some(false), Some(1999), Some(Vec::new()));
+    asked.hooks = hook(HookKind::Question);
+    let state = lane_state(&asked, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Blocked);
+    assert_eq!(state.reason.as_deref(), Some("question"));
+
+    let mut prompt = evidence();
+    prompt.turn = turn(Some(true), Some(1999), Some(Vec::new()));
+    prompt.hooks = hook(HookKind::Blocked);
+    let state = lane_state(&prompt, &thresholds(), NOW);
+    assert_eq!(state.class, ClassKind::Blocked);
+    assert_eq!(state.reason.as_deref(), Some("dialog"));
+
+    let mut resumed = prompt.clone();
     resumed.turn = turn(Some(true), Some(2001), Some(Vec::new()));
-    resumed.blocked_reason = Fact::known(Some("permission".into()), 2000);
     assert_eq!(
         lane_state(&resumed, &thresholds(), NOW + 2000).class,
         ClassKind::Working
     );
+
+    let mut done = evidence();
+    done.turn = turn(Some(false), Some(1999), Some(Vec::new()));
+    done.hooks = hook(HookKind::Stop);
+    assert_eq!(lane_state(&done, &thresholds(), NOW).class, ClassKind::Idle);
 }
 
 #[test]
@@ -337,9 +353,6 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
         if class == ClassKind::Stuck {
             input.turn = turn(Some(true), Some(1), Some(Vec::new()));
         }
-        // Herdr status and pane timers are not work evidence and never contradict.
-        input.herdr_working = Fact::known(true, 100);
-        input.pane_timer = Fact::known(true, 101);
         let state = lane_state(&input, &thresholds(), NOW);
         assert_eq!(state.class, class);
         assert!(state.contradictions.is_empty());
@@ -364,74 +377,6 @@ fn corroboration_downgrades_idle_and_stuck_and_records_both_sides() {
 }
 
 #[test]
-#[trace("FR-034-AC-6")]
-fn blocked_gauge_sample_time_clears_when_a_newer_turn_record_exists() {
-    let relay = LaneInput {
-        addr: "host:team:lane".into(),
-        stale: false,
-        events: Vec::new(),
-        activity_unavailable: None,
-        registration_unavailable: None,
-        blocked_unavailable: None,
-        registered_age: None,
-        has_pane: Some(true),
-        blocked_reason: Some("permission".into()),
-        blocked_observed_at: Some(2_000),
-        expired_order: None,
-    };
-    let mut activity = crate::fleet::activity::Input::default();
-    activity.turn = crate::fleet::activity::Observation::known(TurnFacts {
-        session_id: Fact::known("session".into(), 2_100),
-        turn_open: Fact::known(true, 2_100),
-        turn_started_at: Fact::known(Some(2_001), 2_100),
-        turn_ended_at: Fact::known(None, 2_100),
-        last_record_at: Fact::known(Some(2_100), 2_100),
-        open_tool_calls: Fact::known(Vec::new(), 2_100),
-        live_children: Fact::known(Vec::new(), 2_100),
-    });
-    activity.builds = crate::fleet::activity::Observation::known(Builds::default());
-    activity.workers = crate::fleet::activity::Observation::known(Vec::new());
-    activity.host_probe = crate::fleet::activity::Observation::known(true);
-
-    let facts = LaneEvidence::from_sources(&relay, &activity, 2_100);
-    assert_eq!(
-        lane_state(&facts, &thresholds(), NOW + 100_000).class,
-        ClassKind::Working
-    );
-    let mut missing_timestamp = relay;
-    missing_timestamp.blocked_observed_at = None;
-    let facts = LaneEvidence::from_sources(&missing_timestamp, &activity, 2_100);
-    assert_ne!(
-        lane_state(&facts, &thresholds(), NOW + 100_000).class,
-        ClassKind::Blocked
-    );
-}
-
-#[test]
-#[trace("FR-034-AC-37")]
-fn pane_without_a_status_line_is_known_not_working() {
-    let relay = LaneInput {
-        addr: "host:team:lane".into(),
-        stale: false,
-        events: Vec::new(),
-        activity_unavailable: None,
-        registration_unavailable: None,
-        blocked_unavailable: None,
-        registered_age: None,
-        has_pane: Some(true),
-        blocked_reason: None,
-        blocked_observed_at: None,
-        expired_order: None,
-    };
-    let mut activity = crate::fleet::activity::Input::default();
-    activity.pane =
-        crate::fleet::activity::Observation::known(crate::fleet::activity::Pane::default());
-    let facts = LaneEvidence::from_sources(&relay, &activity, 100);
-    assert_eq!(facts.pane_timer.value(), Some(&false));
-    assert_eq!(facts.pane_background.value(), Some(&false));
-}
-
-#[test]
 #[trace("FR-034-AC-37")]
 fn matching_unattributed_host_build_downgrades_idle_to_unknown() {
     let mut activity = crate::fleet::activity::Input::default();
@@ -444,9 +389,6 @@ fn matching_unattributed_host_build_downgrades_idle_to_unknown() {
     );
     activity.builds = crate::fleet::activity::Observation::known(Builds::default());
     activity.workers = crate::fleet::activity::Observation::known(Vec::new());
-    activity.herdr_working = crate::fleet::activity::Observation::known(false);
-    activity.pane =
-        crate::fleet::activity::Observation::known(crate::fleet::activity::Pane::default());
     activity.unattributed_builds = crate::fleet::activity::Observation::known(vec![
         crate::fleet::contract::ixbuild::BuildOwner::parse("builder@HOST:SWM-605").unwrap(),
     ]);
@@ -460,12 +402,8 @@ fn matching_unattributed_host_build_downgrades_idle_to_unknown() {
         events: Vec::new(),
         activity_unavailable: None,
         registration_unavailable: None,
-        blocked_unavailable: None,
         registered_age: None,
         has_pane: Some(true),
-        blocked_reason: None,
-        blocked_observed_at: None,
-        expired_order: None,
     };
 
     let facts = LaneEvidence::from_sources(&relay, &activity, 100);
@@ -575,43 +513,6 @@ fn only_post_close_activity_hooks_contradict_idle() {
         lane_state(&older_post_tool, &thresholds(), NOW).class,
         ClassKind::Idle
     );
-}
-
-#[test]
-#[trace("FR-034-AC-5", "FR-034-AC-35", "FR-034-AC-37", "FR-034-AC-43")]
-fn wait_loop_never_overrides_closed_turn_and_yields_to_specific_work() {
-    let mut old_gauge = evidence();
-    old_gauge.turn = closed_turn(1_900, 1_900, Some(Vec::new()));
-    old_gauge.blocked_reason = Fact::known(Some("wait_loop".into()), 1_800);
-    assert_eq!(
-        lane_state(&old_gauge, &thresholds(), NOW).class,
-        ClassKind::Idle
-    );
-
-    let mut new_gauge = old_gauge.clone();
-    new_gauge.blocked_reason = Fact::known(Some("wait_loop".into()), 1_950);
-    let state = lane_state(&new_gauge, &thresholds(), NOW);
-    assert_eq!(state.class, ClassKind::Idle);
-    assert_eq!(state.reason.as_deref(), Some("turn_closed_no_owned_work"));
-
-    let mut build_wait = new_gauge.clone();
-    build_wait.builds = Fact::known(
-        Builds {
-            queued: 1,
-            ..Builds::default()
-        },
-        100,
-    );
-    let state = lane_state(&build_wait, &thresholds(), NOW);
-    assert_eq!(state.class, ClassKind::Waiting);
-    assert_eq!(state.reason.as_deref(), Some("build"));
-
-    let mut open_wait = evidence();
-    open_wait.turn = turn(Some(true), Some(1_999), Some(Vec::new()));
-    open_wait.blocked_reason = Fact::known(Some("wait_loop".into()), 1_999);
-    let state = lane_state(&open_wait, &thresholds(), NOW);
-    assert_eq!(state.class, ClassKind::Waiting);
-    assert_eq!(state.reason.as_deref(), Some("dependency_wait"));
 }
 
 #[test]
@@ -730,36 +631,11 @@ fn recent_open_turn_records_dominate_every_open_tool_call_fact() {
 }
 
 #[test]
-#[trace("FR-034-AC-5", "FR-034-AC-35", "FR-034-AC-43")]
-fn closed_known_empty_work_is_idle_for_every_wait_loop_gauge_sample() {
-    let closed_at = u64::try_from(NOW / 1000).unwrap() - 120;
-    for reason in [None, Some("wait_loop"), Some("permission")] {
-        for observed_at in [
-            closed_at.saturating_sub(1),
-            closed_at,
-            closed_at + 1,
-            2_000_000,
-        ] {
-            let mut input = evidence();
-            input.turn = closed_turn(closed_at, closed_at, Some(Vec::new()));
-            input.blocked_reason = Fact::known(reason.map(str::to_owned), observed_at);
-            let state = lane_state(&input, &thresholds(), NOW);
-            assert_eq!(
-                state.class,
-                ClassKind::Idle,
-                "{reason:?} at {observed_at}: {state:?}"
-            );
-        }
-    }
-}
-
-#[test]
 #[trace("FR-034-AC-43")]
 fn relay_outage_keeps_turn_derived_classes_and_names_missing_idle_hooks() {
     let mut open = evidence();
     open.turn = turn(Some(true), Some(1_999), Some(Vec::new()));
     open.hooks = Fact::unavailable("relay_activity_timeout");
-    open.blocked_reason = Fact::unavailable("relay_blocked_timeout");
     open.has_pane = Fact::unavailable("relay_registration_timeout");
     assert_eq!(
         lane_state(&open, &thresholds(), NOW).class,
@@ -769,7 +645,6 @@ fn relay_outage_keeps_turn_derived_classes_and_names_missing_idle_hooks() {
     let mut closed = evidence();
     closed.turn = closed_turn(1_900, 1_900, Some(Vec::new()));
     closed.hooks = Fact::unavailable("relay_activity_timeout");
-    closed.blocked_reason = Fact::unavailable("relay_blocked_timeout");
     closed.has_pane = Fact::unavailable("relay_registration_timeout");
     let state = lane_state(&closed, &thresholds(), NOW);
     assert_eq!(state.class, ClassKind::Idle);

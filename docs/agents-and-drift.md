@@ -11,7 +11,6 @@ delivering. Both are read-only.
 
 ```bash
 ix-board agents "Team name" "Other team"
-ix-board agents "Team name" --idle-after 90s
 ```
 
 A team name is the label of a Herdr workspace. `agents` reads the local Herdr
@@ -23,22 +22,23 @@ still printed. The command then exits non-zero.
 
 ### Verdicts
 
-Each row distinguishes execution, unfinished worker assignments and ended activity.
-The first established rule determines its verdict.
+The verdict comes from the fleet engine, the same classifier as
+`ix-board fleet status` ([fleet status](cli-reference.md#ix-board-fleet-status)). Each pane's
+lane address is looked up in the engine report and its class maps to a verdict.
+`agents` reads no pane text and has no verdict rules of its own.
 
-| Verdict | Evidence |
+| Fleet engine class | Verdict |
 | --- | --- |
-| `PROMPT` | Outstanding approval dialog. |
-| `ASKING` | Latest assistant response asks for input. |
-| `UNKNOWN` | Contradictory or insufficient evidence prevents classification. |
-| `WAITING` | Lead awaits active workers, or inactive lead has active direct workers. |
-| `WAITING-STUCK` | Confirmed wait, complete evidence, no viable work or progress for 15 minutes. |
-| `WORKING` | Positive current lead execution without unresolved contradiction or pending wait. |
-| `RECENT` | Execution ended within the idle threshold; no active workers remain. |
-| `IDLE` | Established quiet reaches the idle threshold. |
+| `WORKING` | `WORKING` |
+| `WAITING` | `WAITING` |
+| `IDLE`, `PAUSED` | `IDLE` |
+| `BLOCKED(question)` | `ASKING` |
+| any other `BLOCKED` | `PROMPT` |
+| `STUCK`, `LOOP` | `WAITING-STUCK` |
+| `DEAD`, `UNREACHABLE`, `UNKNOWN`, or no engine row | `UNKNOWN` |
 
-`--idle-after` accepts positive seconds, minutes or hours, such as `90s`, `20m`
-or `2h`. It defaults to `20m`. `IDLE` rows show the team's next ready ticket.
+`PROMPT`, `ASKING` and `UNKNOWN` rows show the engine reason. `IDLE` rows show the
+team's next ready ticket.
 Queue failures appear once and leave verdicts unchanged. A blocker or project
 without a record keeps work out of the queue; `agents` lists each one in
 `ready_queue_warnings` (see [unavailable references](focus.md#unavailable-references)).
@@ -55,7 +55,7 @@ and conflicting observations make the affected count unknown. Complete graphs
 with no active workers yield zero. `live_subagents` is a deprecated nullable alias
 of `active_direct_workers`.
 
-`availability` reports lifecycle, transcript, process, pane and git coverage separately.
+`availability` reports lifecycle, transcript, process and git coverage separately.
 Any unavailable source makes the row `partial`. Known evidence remains visible,
 and independent positive execution can still establish `WORKING`.
 
@@ -71,8 +71,7 @@ ages. `recent_activity_at` describes structured execution activity. Each row
 carries `host_now` and collection start/end timestamps in the owning host's clock
 domain. Missing lifecycle timestamps remain null with a reason.
 
-Pane tails are read for every state, including `working`, to detect approvals and
-pending waits. Linux process collection attributes supported build/gate commands
+Linux process collection attributes supported build/gate commands
 through `HERDR_PANE_ID`. Unsupported platforms and permission failures have
 explicit availability reasons.
 
@@ -95,7 +94,7 @@ The hidden command `ix-board __agent-probe` accepts a JSON request on stdin:
 ```
 
 Its JSON response contains `protocol_version: 2` and `probe`. Public agents
-reports carry `schema_version: 2`. Schemas are available through:
+reports carry `schema_version: 3`. Schemas are available through:
 
 ```bash
 cargo run --example export_schema -- AgentsReport
@@ -119,11 +118,11 @@ The identity prepass uses at most 16 MiB of the existing read budget.
 ix-board agents "Team name" --json
 ```
 
-The [agents example](examples/agents-v2.json) shows nullable worker counts and
+The [agents example](examples/agents-v3.json) shows nullable worker counts and
 source availability. [JSON Schema](schema/agents-report.schema.json) describes
 the complete report contract.
 
-A herdr `done` pane with no prompt, question, worker or running build is `IDLE` (`RECENT` inside `--idle-after`). Codex rollouts are read from the tail. Each machine is read under its own 45 second timeout; a machine that fails or times out is listed in `missing_hosts` with its reason and elapsed time, the other machines still report, and the exit status is non-zero.
+Codex rollouts are read from the tail. Each machine is read under its own 45 second timeout; a machine that fails or times out is listed in `missing_hosts` with its reason and elapsed time, the other machines still report, and the exit status is non-zero.
 
 ## drift
 

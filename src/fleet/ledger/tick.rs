@@ -133,8 +133,7 @@ fn record_lane_leads(
 /// `answer_dialog` expects the lane out of BLOCKED; `investigate_lane` expects a determined
 /// class (neither UNKNOWN nor UNREACHABLE) with no lane-scoped evidence defect;
 /// `push_next_ticket` expects the lane WORKING with its FR-037 focus on the pushed ticket,
-/// the head of its FR-072 list (the tick leaves the list unchanged). `resend_order` needs an
-/// `Acted` receipt join, deferred to SWM-255, so it has no `executed_at`.
+/// the head of its FR-072 list (the tick leaves the list unchanged).
 #[implements("FR-038-AC-10", "FR-039-AC-6")]
 fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
     let report = commit.report;
@@ -951,7 +950,6 @@ mod tests {
                     host: "host-a".to_owned(),
                     class: *class,
                     reason: None,
-                    stale_order: false,
                     contradictions: Vec::new(),
                     state_age_secs: None,
                     last_event_ms: None,

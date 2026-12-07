@@ -24,18 +24,7 @@ const LANE: &str = "draco:qsl:code";
 const COORDINATOR: &str = "draco:qsl:plan";
 
 fn open_test_store(path: &Path) -> Result<Store, super::GuardError> {
-    let store = Store::open(path)?;
-    let evidence = serde_json::json!({"baseline":{
-        "schema_version":1,"coordinator":COORDINATOR,"coordinator_session_id":"coordinator-session","scope_revision":REVISION,"adopted_at_ms":START,"retained_lower_ms":0,
-        "roster":{"schema_version":1,"status_request_ids":["unit-current-roster"],"complete_held_and_queued":true,"staffing_paused":true,
-            "lanes":[{"lane":LANE,"worker_session_id":"unit-worker","status_agent":"unit-worker","held_tickets":[],"queued_tickets":[],"evidence_refs":["unit:explicit-current-owner"],"expected_plan_version":{"state":"never_written"}}],"released_orders":[]},
-        "plans":{},"assignment_cursor":"1-0","proof_hash":"unit-baseline"},"verified_plans":{},"assignment_cursor":"1-0"});
-    let connection =
-        Connection::open(path).map_err(|error| super::GuardError::State(error.to_string()))?;
-    for program in [PROGRAM, "other-program"] {
-        connection.execute("INSERT OR IGNORE INTO guard_rosters(coordinator,program,evidence) VALUES(?1,?2,?3)", rusqlite::params![COORDINATOR,program,evidence.to_string()]).map_err(|error| super::GuardError::State(error.to_string()))?;
-    }
-    Ok(store)
+    Store::open(path)
 }
 
 fn entry(enforce: bool) -> Program {
@@ -61,12 +50,8 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
         focus: None,
         assignments: Some(ticket.into_iter().map(str::to_owned).collect()),
         unavailable: None,
-        stale_order: false,
         idle_epoch: Some("closed-turn-1".into()),
         idle_proven_since_ms: None,
-        order_ownership: super::OrderOwnership::Clear,
-        pending_order_tickets: BTreeSet::new(),
-        settled_orders: Vec::new(),
         pause: None,
         lane_focus: None,
         focus_check: None,
@@ -85,9 +70,6 @@ fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observat
         binding: Some(binding(at)),
         lanes,
         inventory: Inventory {
-            historical_ownership_gaps: Vec::new(),
-            ownership_baseline_epoch_ms: Some(START),
-            ownership_baseline_proof_hash: Some("unit-baseline".into()),
             observed_ms: at,
             member_tickets,
             ready: ready.iter().map(|ticket| (*ticket).to_owned()).collect(),
@@ -250,302 +232,6 @@ fn cooldown_survives_reopen_and_program_switch_without_hiding_obligations() {
         Some("SWM-1"),
     );
     assert!(claim(&mut reopened, PROGRAM, prompted_at + 15 * MINUTE).is_some());
-}
-
-#[test]
-#[trace("FR-054-AC-4", "FR-054-AC-5", "FR-054-AC-6", "FR-054-AC-11")]
-fn adoption_pause_invalidates_old_baseline_and_fences_late_publication_under_a_new_marker() {
-    let directory = tempfile::tempdir().expect("state");
-    let path = directory.path().join("guard.sqlite3");
-    let mut store = open_test_store(&path).expect("active fixture baseline");
-    mature(&mut store, PROGRAM, Some("SWM-1"));
-    claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("first valid reminder");
-    let mut old_report = store
-        .read(COORDINATOR, PROGRAM)
-        .expect("read")
-        .expect("cached");
-    let prior = store
-        .roster(COORDINATOR, PROGRAM)
-        .expect("read baseline")
-        .expect("active baseline");
-    let adoption = store
-        .begin_adoption(COORDINATOR, PROGRAM)
-        .expect("atomic pause");
-    assert!(
-        store
-            .roster(COORDINATOR, PROGRAM)
-            .expect("read paused baseline")
-            .is_none()
-    );
-    assert!(
-        store
-            .read(COORDINATOR, PROGRAM)
-            .expect("read paused cache")
-            .is_none()
-    );
-    assert!(
-        store
-            .advance_roster(COORDINATOR, PROGRAM, &prior, &prior)
-            .is_err(),
-        "partial SETs cannot advance a deleted old baseline"
-    );
-    let late =
-        Store::begin_refresh(&path, COORDINATOR, PROGRAM).expect("newer normal-check marker");
-    let at = START + 31 * MINUTE;
-    let report = store
-        .observe_attempt(
-            PROGRAM,
-            &entry(true),
-            observation(at, vec![lane(ClassKind::Idle, Some("SWM-1"))], &["SWM-99"]),
-            &late,
-        )
-        .expect("late collector can publish only unknown proof");
-    assert_eq!(report.result, ResultKind::Unknown);
-    assert!(
-        report
-            .findings
-            .iter()
-            .all(|finding| finding.kind == ConditionKind::SourceFault || !finding.eligible)
-    );
-    assert_eq!(
-        report
-            .findings
-            .iter()
-            .find(|finding| finding.kind == ConditionKind::AssignedIdle)
-            .expect("unresolved obligation retained")
-            .reminders,
-        1
-    );
-    old_report.generation = Some(late);
-    old_report.observed_ms = at;
-    old_report.inventory.observed_ms = at;
-    Connection::open(&path)
-        .expect("late cache")
-        .execute(
-            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
-            rusqlite::params![
-                serde_json::to_string(&old_report).expect("typed late snapshot"),
-                COORDINATOR,
-                PROGRAM
-            ],
-        )
-        .expect("simulate late old snapshot after new marker");
-    assert!(
-        claim(&mut store, PROGRAM, at).is_none(),
-        "claim rechecks active proof under the same SQL lock"
-    );
-    assert!(
-        store
-            .save_roster(COORDINATOR, PROGRAM, &prior, &adoption)
-            .is_err(),
-        "superseded adoption cannot silently reactivate ownership"
-    );
-}
-
-#[test]
-#[trace("FR-054-AC-5", "FR-054-AC-6", "FR-054-AC-11")]
-fn ownership_onboarding_is_first_budgeted_prompt_without_starving_known_work_verification() {
-    let directory = tempfile::tempdir().expect("state");
-    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
-    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
-        let lanes = (0..8)
-            .map(|index| {
-                let mut row = lane(ClassKind::Idle, Some("SWM-1"));
-                row.lane = format!("draco:qsl:worker-{index}");
-                row
-            })
-            .collect();
-        let mut missing = observation(at, lanes, &[]);
-        missing.inventory.ownership_baseline_epoch_ms = None;
-        missing.inventory.ownership_baseline_proof_hash = None;
-        missing.inventory.complete = false;
-        missing.faults.insert(
-            "ownership_baseline".into(),
-            "explicit current roster adoption required".into(),
-        );
-        for index in 0..20 {
-            missing.faults.insert(
-                format!("relay.receipts:worker-{index}"),
-                "historical receipt investigation".into(),
-            );
-        }
-        store
-            .observe(PROGRAM, &entry(true), missing)
-            .expect("unadopted current verification evidence");
-    }
-    let prompt = claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("bounded setup prompt");
-    assert!(
-        prompt
-            .lines()
-            .nth(1)
-            .expect("first obligation")
-            .contains("ownership_baseline")
-    );
-    assert!(prompt.contains("Run /coordinator-guard QSL"));
-    assert!(prompt.contains("Verify the current worker"));
-    let report = store
-        .read(COORDINATOR, PROGRAM)
-        .expect("report")
-        .expect("cached");
-    assert_eq!(
-        report
-            .findings
-            .iter()
-            .find(|finding| finding.lane == "ownership_baseline")
-            .expect("setup condition")
-            .reminders,
-        1
-    );
-    assert_eq!(
-        report
-            .findings
-            .iter()
-            .filter(|finding| finding.reminders == 1)
-            .count(),
-        5
-    );
-    assert!(
-        claim(&mut store, PROGRAM, START + 10 * MINUTE + 1).is_none(),
-        "setup must respect the same durable cooldown"
-    );
-}
-
-#[test]
-#[trace("FR-054-AC-4")]
-fn legacy_pending_order_without_exact_ticket_association_cannot_claim_assigned_work() {
-    let directory = tempfile::tempdir().expect("scratch directory");
-    let path = directory.path().join("guard.sqlite3");
-    let mut store = open_test_store(&path).expect("store");
-    let mut report = mature(&mut store, PROGRAM, Some("SWM-1"));
-    report.lanes[0].order_ownership = super::OrderOwnership::Pending;
-    let mut legacy = serde_json::to_value(&report).expect("report");
-    legacy["lanes"][0]
-        .as_object_mut()
-        .expect("lane")
-        .remove("pending_order_tickets");
-    Connection::open(&path)
-        .expect("cache")
-        .execute(
-            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
-            rusqlite::params![
-                serde_json::to_string(&legacy).expect("legacy report"),
-                COORDINATOR,
-                PROGRAM
-            ],
-        )
-        .expect("legacy cache fixture");
-    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_none());
-    assert!(
-        store
-            .read(COORDINATOR, PROGRAM)
-            .expect("read")
-            .expect("report")
-            .findings
-            .iter()
-            .all(|finding| finding.reminders == 0)
-    );
-}
-
-#[test]
-#[trace("FR-054-AC-4")]
-fn a_fresh_legacy_staffing_cache_with_empty_queue_receipt_ambiguity_cannot_claim() {
-    let directory = tempfile::tempdir().expect("scratch directory");
-    let path = directory.path().join("guard.sqlite3");
-    let mut store = open_test_store(&path).expect("scratch store");
-    let mut report = mature(&mut store, PROGRAM, None);
-    report.lanes[0].stale_order = false;
-    report.lanes[0].order_ownership = super::OrderOwnership::Unknown;
-    let mut legacy = serde_json::to_value(&report).expect("typed report fixture");
-    legacy["lanes"][0]
-        .as_object_mut()
-        .expect("lane object")
-        .remove("order_ownership");
-    Connection::open(&path)
-        .expect("cache")
-        .execute(
-            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
-            rusqlite::params![
-                serde_json::to_string(&legacy).expect("legacy report without ownership proof"),
-                COORDINATOR,
-                PROGRAM
-            ],
-        )
-        .expect("legacy cache fixture");
-    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_none());
-    assert!(
-        store
-            .read(COORDINATOR, PROGRAM)
-            .expect("read")
-            .expect("report")
-            .findings
-            .iter()
-            .all(|finding| finding.reminders == 0)
-    );
-}
-
-#[test]
-#[trace("FR-054-AC-4")]
-fn fresh_terminal_order_proof_can_staff_an_empty_lane_despite_historical_receipt_flag() {
-    let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
-    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
-        let mut gate = lane(ClassKind::Idle, None);
-        gate.stale_order = true;
-        gate.order_ownership = super::OrderOwnership::Clear;
-        let report = store
-            .observe(
-                PROGRAM,
-                &entry(true),
-                observation(at, vec![gate], &["QSL-4034"]),
-            )
-            .expect("fresh complete terminal ownership proof");
-        assert_eq!(report.inventory.ready, ["QSL-4034"]);
-    }
-    assert!(
-        claim(&mut store, PROGRAM, START + 10 * MINUTE)
-            .expect("staffing claim")
-            .contains("Assign the next")
-    );
-}
-
-#[test]
-#[trace("FR-054-AC-4")]
-fn native_qsl_gate_empty_queue_with_unresolved_receipt_cannot_authorize_staffing() {
-    let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store =
-        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
-    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
-        let mut gate = lane(ClassKind::Idle, None);
-        gate.lane = "draco:qsl:qsl-gate".into();
-        gate.stale_order = true;
-        gate.order_ownership = super::OrderOwnership::Unknown;
-        let report = store
-            .observe(
-                PROGRAM,
-                &entry(true),
-                observation(at, vec![gate], &["QSL-4034"]),
-            )
-            .expect("native gate receipt ambiguity");
-        assert!(!report.inventory.complete);
-        assert!(report.inventory.ready.is_empty());
-        assert_ne!(report.result, ResultKind::NoReadyWork);
-        assert!(
-            report
-                .findings
-                .iter()
-                .all(|finding| finding.kind != ConditionKind::NeedsAssignment || !finding.eligible)
-        );
-        assert_eq!(report.lanes[0].assignments, Some(Vec::new()));
-        assert!(
-            report
-                .findings
-                .iter()
-                .any(|finding| finding.kind == ConditionKind::SourceFault)
-        );
-    }
-    let prompt =
-        claim(&mut store, PROGRAM, START + 10 * MINUTE).expect("bounded source investigation");
-    assert!(!prompt.contains("Assign the next"));
 }
 
 #[test]
@@ -987,42 +673,6 @@ fn a_locked_state_write_cannot_emit_or_spend_a_reminder() {
 }
 
 #[test]
-#[trace("FR-054-AC-4")]
-fn no_ready_work_does_not_hide_expired_orders_or_source_faults() {
-    let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store =
-        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
-    let mut expired = lane(ClassKind::Idle, Some("SWM-1"));
-    expired.stale_order = true;
-    let mut sample = observation(START, vec![expired], &[]);
-    sample
-        .faults
-        .insert("probe:workers".into(), "worker source unavailable".into());
-    let report = store
-        .observe(PROGRAM, &entry(true), sample)
-        .expect("expired order and fault observation");
-    assert!(!report.complete);
-    assert!(!matches!(
-        report.result,
-        ResultKind::Clear | ResultKind::NoReadyWork
-    ));
-    assert!(
-        report
-            .findings
-            .iter()
-            .all(|finding| finding.kind != ConditionKind::StaleOrder),
-        "an unattributed expired flag cannot authorize work replay"
-    );
-    assert!(
-        report
-            .findings
-            .iter()
-            .any(|finding| finding.kind == ConditionKind::SourceFault),
-        "empty ready inventory cannot erase an unavailable source"
-    );
-}
-
-#[test]
 #[trace("FR-054-AC-3", "FR-054-AC-5", "FR-054-AC-6")]
 fn scope_revision_changes_reset_idle_continuity_without_resetting_reminder_history() {
     let directory = tempfile::tempdir().expect("scratch directory");
@@ -1258,51 +908,6 @@ fn a_foreign_assignment_head_is_a_source_fault_and_never_an_idle_push() {
             .all(|finding| finding.kind != ConditionKind::AssignedIdle),
         "an out-of-scope queue head cannot authorize resuming a ticket"
     );
-}
-
-#[test]
-#[trace("FR-054-AC-4", "FR-054-AC-6")]
-fn fresh_expected_ticket_uptake_overrides_a_lingering_stale_order_receipt() {
-    for class in [ClassKind::Working, ClassKind::Waiting] {
-        let directory = tempfile::tempdir().expect("scratch directory");
-        let mut store =
-            open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
-        let mut expired = lane(ClassKind::Idle, Some("SWM-1"));
-        expired.stale_order = true;
-        let mut unresolved = observation(START, vec![expired], &[]);
-        unresolved.inventory.ownership_baseline_epoch_ms = None;
-        unresolved.inventory.ownership_baseline_proof_hash = None;
-        let first = store
-            .observe(PROGRAM, &entry(true), unresolved)
-            .expect("expired order observation");
-        assert!(
-            first
-                .findings
-                .iter()
-                .any(|finding| finding.kind == ConditionKind::SourceFault)
-        );
-        let mut uptake = lane(class, Some("SWM-1"));
-        uptake.focus = Some("SWM-1".into());
-        uptake.stale_order = true;
-        let mut owned = observation(START + 5 * MINUTE, vec![uptake], &[]);
-        owned.inventory.ownership_baseline_epoch_ms = None;
-        owned.inventory.ownership_baseline_proof_hash = None;
-        let recovered = store
-            .observe(PROGRAM, &entry(true), owned)
-            .expect("fresh expected-ticket work despite old receipt");
-        assert_eq!(recovered.result, ResultKind::Unknown);
-        assert!(
-            recovered
-                .findings
-                .iter()
-                .all(|finding| finding.kind != ConditionKind::StaleOrder),
-            "fresh uptake must clear historical stale-order work and must not recreate it"
-        );
-        let reminder =
-            claim(&mut store, PROGRAM, START + 5 * MINUTE).expect("bounded source investigation");
-        assert!(!reminder.contains("retry transport"));
-        assert!(!reminder.contains("resume assigned"));
-    }
 }
 
 #[test]
@@ -1572,35 +1177,6 @@ fn inventory_expiry_at_parallel_collection_completion_never_promotes_a_staffing_
 }
 
 #[test]
-#[trace("FR-054-AC-7", "FR-054-AC-10")]
-fn legacy_fresh_flag_only_stale_order_cache_cannot_claim_a_work_retry() {
-    let directory = tempfile::tempdir().expect("scratch directory");
-    let path = directory.path().join("guard.sqlite3");
-    let mut store = open_test_store(&path).expect("store");
-    let mut report = mature(&mut store, PROGRAM, Some("SWM-1"));
-    report.findings[0].kind = ConditionKind::StaleOrder;
-    report.findings[0].action = "retry transport".into();
-    let encoded = serde_json::to_string(&report).expect("typed legacy cache");
-    Connection::open(&path)
-        .expect("cache")
-        .execute(
-            "UPDATE guard_reports SET report=?1 WHERE coordinator=?2 AND program=?3",
-            rusqlite::params![encoded, COORDINATOR, PROGRAM],
-        )
-        .expect("legacy cache fixture");
-    assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_none());
-    assert_eq!(
-        store
-            .read(COORDINATOR, PROGRAM)
-            .expect("read")
-            .expect("report")
-            .findings[0]
-            .reminders,
-        0
-    );
-}
-
-#[test]
 #[trace("FR-054-AC-4", "FR-054-AC-10")]
 fn known_ready_candidate_remains_actionable_when_an_unrelated_candidate_is_unknown() {
     let directory = tempfile::tempdir().expect("scratch directory");
@@ -1657,7 +1233,6 @@ fn stored_lanes(path: &Path) -> Vec<String> {
 
 fn insert_legacy_fault(path: &Path, id: &str, source: &str, reminders: u32) {
     let finding = Finding {
-        verification_only: false,
         id: id.into(),
         lane: source.into(),
         kind: ConditionKind::SourceFault,
@@ -1943,61 +1518,6 @@ fn staffing_conditions_for_an_unrelated_lane_that_left_the_scope_are_pruned() {
 }
 
 #[test]
-#[trace("FR-054-AC-6")]
-fn ownership_baseline_keeps_the_three_reminder_budget() {
-    let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
-    let observe_at = |store: &mut Store, at: i64| {
-        let mut sample = observation(at, vec![lane(ClassKind::Working, None)], &[]);
-        sample.faults.insert(
-            "ownership_baseline".into(),
-            "active roster was replaced".into(),
-        );
-        sample
-            .faults
-            .insert("probe:workers:draco".into(), "worker probe failed".into());
-        store
-            .observe(PROGRAM, &entry(true), sample)
-            .expect("ownership observation")
-    };
-    let ownership = |report: &Report| {
-        report
-            .findings
-            .iter()
-            .find(|finding| finding.lane == "ownership_baseline")
-            .cloned()
-            .expect("ownership condition")
-    };
-    observe_at(&mut store, START);
-    let first = claim(&mut store, PROGRAM, START).expect("first ownership prompt");
-    assert!(first.contains("Run the ownership reconciliation named above"));
-    assert!(!first.contains("route each once"));
-    assert!(!first.contains("Take one bounded action"));
-    let second_at = START + 16 * MINUTE;
-    let report = observe_at(&mut store, second_at);
-    let finding = ownership(&report);
-    assert_eq!(finding.reminders, 1);
-    assert!(
-        !finding.escalated,
-        "ownership is not limited to one reminder"
-    );
-    let second = claim(&mut store, PROGRAM, second_at).expect("second ownership prompt");
-    assert!(!second.contains("reminder budget exhausted"));
-    let third_at = second_at + 16 * MINUTE;
-    observe_at(&mut store, third_at);
-    let third = claim(&mut store, PROGRAM, third_at).expect("third ownership prompt");
-    assert!(third.contains("reminder budget exhausted"));
-    let finding = ownership(
-        &store
-            .read(COORDINATOR, PROGRAM)
-            .expect("read")
-            .expect("report"),
-    );
-    assert_eq!(finding.reminders, 3);
-    assert!(finding.escalated);
-}
-
-#[test]
 #[trace("FR-054-AC-6", "FR-054-AC-13")]
 fn an_escalated_lane_group_survives_changing_member_sources() {
     let directory = tempfile::tempdir().expect("scratch directory");
@@ -2054,7 +1574,6 @@ fn paused_lane(ticket: Option<&str>) -> LaneObservation {
     LaneObservation {
         class: ClassKind::Paused,
         pause: Some(pause(LANE)),
-        stale_order: true,
         idle_epoch: None,
         ..lane(ClassKind::Paused, ticket)
     }
@@ -2101,27 +1620,6 @@ fn a_paused_lane_is_parked_with_no_findings_and_left_out_of_completeness_and_wai
         .expect("parked lane still listed");
     assert_eq!(parked.assignments, Some(vec!["SWM-1".to_owned()]));
     assert!(parked.unavailable.is_none());
-}
-
-#[test]
-#[trace("FR-054-AC-16")]
-fn unknown_order_ownership_of_a_paused_lane_still_withholds_ready_work() {
-    let directory = tempfile::tempdir().expect("scratch directory");
-    let mut store =
-        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
-    let mut paused = paused_lane(None);
-    paused.order_ownership = super::OrderOwnership::Unknown;
-    let report = store
-        .observe(
-            PROGRAM,
-            &entry(true),
-            observation(START, vec![paused, working_other()], &["SWM-99"]),
-        )
-        .expect("paused observation");
-    assert!(report.inventory.ready.is_empty());
-    assert!(!report.inventory.complete);
-    assert!(!report.complete);
-    assert!(report.findings.iter().all(|finding| finding.lane != LANE));
 }
 
 #[test]
@@ -2252,7 +1750,7 @@ fn guard_reads_its_program_from_the_registry_and_refuses_coordinator_programs() 
 
 #[test]
 #[trace("FR-054-AC-20", "FR-054-AC-18")]
-fn membership_edits_reset_the_cached_report_and_idle_runs_but_not_the_adoption_revision() {
+fn membership_edits_reset_the_cached_report_and_idle_runs() {
     use crate::program_review::ProgramScope;
     let scope = |extra: &str| -> ProgramScope {
         toml::from_str(&format!(

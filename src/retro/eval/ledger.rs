@@ -8,56 +8,6 @@ use ix_trace_rs::implements;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Restricts lane-order evidence to explicit team role-session addresses.
-#[implements("FR-047-AC-1")]
-pub(super) fn scope_lane_order_rows(
-    specs: &[RoleSpec],
-    view: &str,
-    rows: Vec<Map<String, Value>>,
-    scope: Option<&super::LaneOrderScope>,
-) -> Result<Vec<Map<String, Value>>, String> {
-    let Some(scope) = scope else {
-        return Err(format!("{view} requires an explicit team lane-order scope"));
-    };
-    let Some(team) = scope
-        .team_id
-        .as_deref()
-        .filter(|team| !team.trim().is_empty())
-    else {
-        return Err(format!("{view} requires a verified team identity"));
-    };
-    let mut lane_sessions = BTreeSet::new();
-    for spec in specs.iter().filter(|spec| {
-        spec.rules.iter().any(|rule| {
-            rule.method == "deterministic" && rule.query_or_rubric == format!("ledger.{view}")
-        })
-    }) {
-        if let Some(sessions) = scope.sessions_by_role.get(&spec.role) {
-            lane_sessions.extend(sessions.iter().map(|session| session.to_ascii_lowercase()));
-        }
-    }
-    if lane_sessions.is_empty() {
-        return Err(format!(
-            "{view} has no explicit session addresses for team {team}"
-        ));
-    }
-
-    let mut selected = Vec::new();
-    for row in rows {
-        if row.get("available").and_then(Value::as_i64) == Some(0) {
-            selected.push(row);
-            continue;
-        }
-        let Some(lane) = row.get("lane").and_then(Value::as_str) else {
-            return Err(format!("{view} contains an available row without a lane"));
-        };
-        if lane_sessions.contains(&lane.to_ascii_lowercase()) {
-            selected.push(row);
-        }
-    }
-    Ok(selected)
-}
-
 /// Complete read-only rows, keyed by the stable ledger view name. A failed or
 /// partial view read is represented by `Err` and cannot become a numeric zero.
 pub(super) type ViewRows = BTreeMap<String, Result<Vec<Map<String, Value>>, String>>;
@@ -402,21 +352,18 @@ fn view_for(query: &str) -> ViewSpec<'_> {
         | "drift_finding_open_cycles_max"
         | "orchestrator_rung_open_cycles_max"
         | "add_lane_action_open_cycles_max"
-        | "assignment_confirm_latency_max"
         | "escalation_rung_send_latency_max" => ViewSpec {
             name: short,
             reduction: Unsupported(
                 "ledger view exposes an all-history maximum, so this event window cannot be isolated",
             ),
         },
-        "time_to_action_p90" | "detection_to_action_p90" | "assignment_confirm_latency_p90" => {
-            ViewSpec {
-                name: short,
-                reduction: Unsupported(
-                    "ledger view exposes daily p90 values; a window-wide p90 cannot be reconstructed",
-                ),
-            }
-        }
+        "time_to_action_p90" | "detection_to_action_p90" => ViewSpec {
+            name: short,
+            reduction: Unsupported(
+                "ledger view exposes daily p90 values; a window-wide p90 cannot be reconstructed",
+            ),
+        },
         "idle_lane_minutes_during_build_pause" => ViewSpec {
             name: short,
             reduction: NotApplicable("builds are never paused"),
@@ -483,8 +430,6 @@ fn view_for(query: &str) -> ViewSpec<'_> {
         | "discovery_raised_past_slot_saturation"
         | "lane_count_reductions"
         | "lane_reductions_without_throttle_evidence"
-        | "lane_orders_due"
-        | "lane_orders_not_taken_up"
         | "need_ready_tickets_due"
         | "need_ready_tickets_without_planner_order"
         | "lanes_with_ready_work"
@@ -492,9 +437,6 @@ fn view_for(query: &str) -> ViewSpec<'_> {
         | "defect_rows"
         | "plan_coverage_gap_rows"
         | "drift_findings"
-        | "assignments_sent"
-        | "unconfirmed_assign_results"
-        | "unconfirmed_assignments_without_followup"
         | "ladder_rungs_emitted"
         | "escalation_rungs_suppressed"
         | "escalation_rung"
@@ -508,8 +450,6 @@ fn view_for(query: &str) -> ViewSpec<'_> {
         | "minder_addressed_actions"
         | "tick_actions_unexecuted_by_minder"
         | "minder_turns_without_committed_tick"
-        | "minder_orders_unconfirmed_at_deadline"
-        | "unconfirmed_orders_not_resent_or_escalated"
         | "need_ready_tickets_actions"
         | "orchestrator_cycle_events"
         | "cycle_missed"
@@ -631,7 +571,6 @@ fn identity(row: &Map<String, Value>) -> Option<String> {
     }
     [
         "action_id",
-        "order_id",
         "defect_id",
         "finding_id",
         "run_id",
@@ -775,111 +714,6 @@ mod tests {
                 evidence_refs: vec!["fleet-ledger:unrecorded_hosts_with_demand:host-a".into()],
             }
         );
-    }
-
-    #[test]
-    #[trace("FR-047-AC-1")]
-    fn lane_order_view_keeps_text_order_ids_as_evidence() {
-        let views = BTreeMap::from([(
-            "lane_orders_due".to_owned(),
-            Ok(vec![row(&[
-                ("order_id", Value::from("ord-abc")),
-                ("at_ms", Value::from(150)),
-                ("available", Value::from(1)),
-            ])]),
-        )]);
-        let result = adapters(
-            &[spec("ledger.lane_orders_due")],
-            &views,
-            &EvalWindow {
-                start_ms: 100,
-                end_ms: 200,
-            },
-            Ok(()),
-            Ok(()),
-        );
-        assert_eq!(
-            result["ledger.lane_orders_due"],
-            QueryValue::Value {
-                value: 1.0,
-                evidence_refs: vec!["fleet-ledger:lane_orders_due:ord-abc".to_owned()],
-            }
-        );
-    }
-
-    /// Trace: FR-047-AC-1
-    #[test]
-    #[trace("FR-047-AC-1")]
-    fn lane_order_scope_keeps_only_exact_team_session_addresses() {
-        let spec = spec("ledger.lane_orders_due");
-        let rows = vec![
-            row(&[
-                ("order_id", Value::from("team-order")),
-                ("lane", Value::from("test:workspace:coder")),
-                ("at_ms", Value::from(150)),
-                ("available", Value::from(1)),
-            ]),
-            row(&[
-                ("order_id", Value::from("other-team-order")),
-                ("lane", Value::from("test:workspace:other-coder")),
-                ("at_ms", Value::from(150)),
-                ("available", Value::from(1)),
-            ]),
-        ];
-        let scope = crate::retro::eval::LaneOrderScope {
-            team_id: Some("factory-panel".to_owned()),
-            sessions_by_role: BTreeMap::from([(
-                "orchestrator".to_owned(),
-                BTreeSet::from(["test:workspace:coder".to_owned()]),
-            )]),
-        };
-        let scoped = scope_lane_order_rows(&[spec], "lane_orders_due", rows, Some(&scope))
-            .expect("explicit team session scope");
-        assert_eq!(scoped.len(), 1);
-        assert_eq!(scoped[0]["order_id"], Value::from("team-order"));
-    }
-
-    /// Trace: FR-047-AC-6
-    #[test]
-    #[trace("FR-047-AC-6")]
-    fn lane_order_scope_is_unavailable_without_team_or_session_identity() {
-        let spec = spec("ledger.lane_orders_due");
-        let rows = vec![row(&[
-            ("order_id", Value::from("order-1")),
-            ("lane", Value::from("test:workspace:coder")),
-            ("at_ms", Value::from(150)),
-            ("available", Value::from(1)),
-        ])];
-        assert!(
-            scope_lane_order_rows(
-                std::slice::from_ref(&spec),
-                "lane_orders_due",
-                rows.clone(),
-                None
-            )
-            .is_err()
-        );
-        let no_sessions = crate::retro::eval::LaneOrderScope {
-            team_id: Some("factory-panel".to_owned()),
-            sessions_by_role: BTreeMap::new(),
-        };
-        assert!(
-            scope_lane_order_rows(
-                std::slice::from_ref(&spec),
-                "lane_orders_due",
-                rows.clone(),
-                Some(&no_sessions)
-            )
-            .is_err()
-        );
-        let no_team = crate::retro::eval::LaneOrderScope {
-            team_id: None,
-            sessions_by_role: BTreeMap::from([(
-                "orchestrator".to_owned(),
-                BTreeSet::from(["test:workspace:coder".to_owned()]),
-            )]),
-        };
-        assert!(scope_lane_order_rows(&[spec], "lane_orders_due", rows, Some(&no_team)).is_err());
     }
 
     #[test]

@@ -1,4 +1,0 @@
-Completed three commits.
-› Find and fix a bug in @filename
-  model-x medium · 100% left · /work/repo · main
-  ? for shortcuts

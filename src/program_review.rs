@@ -223,7 +223,7 @@ impl ProgramScope {
         self.herdr_workspace.as_deref().unwrap_or(&self.program)
     }
 
-    /// Hash of the parts the coordinator guard and its adoption baseline depend on: the program
+    /// Hash of the parts the coordinator guard depends on: the program
     /// name, the coordinator and the worker lane addresses. Projects, repositories, lane
     /// descriptions, slots and comments do not change it.
     #[implements("FR-054-AC-18")]

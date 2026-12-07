@@ -290,14 +290,9 @@ pub fn start(
             "host must be non-empty and trigger must be first, re_discovery or step_down".into(),
         ));
     }
-    if !config
-        .hosts
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(&host))
-        && !config.capacity_limits.contains_key(&host)
-    {
+    if !known_host(&Ledger::open(path, config)?.connection, config, &host)? {
         return Err(LedgerError::Capacity(format!(
-            "host {host} is not configured"
+            "host {host} is in no capacity limit and in no lane of the newest fleet engine run"
         )));
     }
     let mut ledger = Ledger::open(path, config)?;
@@ -372,14 +367,9 @@ pub fn record_event(
             "invalid capacity event host or kind".into(),
         ));
     }
-    if !config
-        .hosts
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(&host))
-        && !config.capacity_limits.contains_key(&host)
-    {
+    if !known_host(&Ledger::open(path, config)?.connection, config, &host)? {
         return Err(LedgerError::Capacity(format!(
-            "host {host} is not configured"
+            "host {host} is in no capacity limit and in no lane of the newest fleet engine run"
         )));
     }
     let prometheus = config
@@ -442,27 +432,25 @@ pub fn mark_draining(
             reason,
             "memory_below_reserve" | "thermal_abort" | "throttle" | "knee_step_back"
         )
-        || !config
-            .hosts
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(&host))
     {
         return Err(LedgerError::Capacity(
-            "drain requires a configured host, non-empty lane and supported reason".into(),
+            "drain requires a host, a lane on that host and a supported reason".into(),
+        ));
+    }
+    if !lane_current(
+        &Ledger::open(path, config)?.connection,
+        lane,
+        at_ms,
+        config.tick_interval,
+    )? {
+        return Err(LedgerError::Capacity(
+            "drain lane is not in the newest fleet engine run".to_owned(),
         ));
     }
     let prometheus = config
         .prometheus_url
         .as_deref()
         .and_then(|url| crate::fleet::live::PromHttp::new(url, config.host_timeout).ok());
-    let query = prometheus
-        .as_ref()
-        .ok_or_else(|| LedgerError::Capacity("drain needs live lane-state evidence".to_owned()))?;
-    if !live_lane_current(query, &host, lane, at_ms, config.push_interval) {
-        return Err(LedgerError::Capacity(
-            "drain lane is not present in current watcher state".to_owned(),
-        ));
-    }
     let live = crate::fleet::capacity::LiveMeasurementSource {
         config,
         prometheus: prometheus
@@ -548,38 +536,58 @@ pub fn mark_draining(
     Ok(())
 }
 
+/// Whether the fleet engine's newest recorded run evaluated `lane` as present (neither DEAD nor
+/// UNREACHABLE) within two tick intervals of `at_ms`.
 #[implements("FR-041-AC-14")]
-fn live_lane_current(
-    query: &dyn crate::fleet::live::PromQuery,
-    host: &str,
+fn lane_current(
+    connection: &Connection,
     lane: &str,
     at_ms: i64,
-    push_interval: Duration,
-) -> bool {
-    let expression = format!(
-        "max(timestamp(ix_fleet_lane_state_ratio{{host=\"{}\",lane=\"{}\",job=\"ix-relay-watcher\"}}))",
-        host.replace('"', "\\\""),
-        lane.replace('"', "\\\"")
-    );
-    let Ok(body) = query.query_at(&expression, at_ms) else {
-        return false;
-    };
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) else {
-        return false;
-    };
-    let Some(samples) = value["data"]["result"].as_array() else {
-        return false;
-    };
-    let max_age = push_interval.as_millis().saturating_mul(2) as f64 / 1000.0;
-    samples.iter().any(|sample| {
-        sample["value"][1]
-            .as_str()
-            .and_then(|value| value.parse::<f64>().ok())
-            .is_some_and(|timestamp| {
-                let age = at_ms as f64 / 1000.0 - timestamp;
-                (0.0..=max_age).contains(&age)
-            })
-    })
+    tick_interval: Duration,
+) -> Result<bool, LedgerError> {
+    let max_age = i64::try_from(tick_interval.as_millis().saturating_mul(2)).unwrap_or(i64::MAX);
+    let found: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM lane_tick t JOIN run r ON r.sequence = t.run_seq
+              WHERE r.sequence = (SELECT MAX(sequence) FROM run)
+                AND lower(t.lane) = lower(?1) AND t.class NOT IN ('DEAD','UNREACHABLE')
+                AND ?2 - r.relay_ms BETWEEN 0 AND ?3 LIMIT 1",
+            params![lane, at_ms, max_age],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// Whether `host` is a capacity-limited host or a host of a lane in the newest recorded fleet
+/// engine run; the engine's discovery, not a config list, names the fleet's hosts.
+#[implements("FR-041-AC-14")]
+fn known_host(
+    connection: &Connection,
+    config: &FleetConfig,
+    host: &str,
+) -> Result<bool, LedgerError> {
+    if config
+        .capacity_limits
+        .keys()
+        .any(|known| known.eq_ignore_ascii_case(host))
+        || config
+            .hosts
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(host))
+    {
+        return Ok(true);
+    }
+    let found: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM lane_tick t
+              WHERE t.run_seq = (SELECT MAX(sequence) FROM run)
+                AND lower(t.host) = lower(?1) LIMIT 1",
+            params![host],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
 }
 
 /// Persists one saturation run's per-host deficits.
@@ -1054,21 +1062,7 @@ fn read_connection(path: &Path) -> Result<Option<Connection>, LedgerError> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     let found = user_version(&connection)?;
-    if found > VERSION {
-        return Err(LedgerError::UnsupportedVersion {
-            path: path.to_owned(),
-            found,
-        });
-    }
-    if found < VERSION {
-        let capacity_schema: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='capacity_run')",
-            [],
-            |row| row.get(0),
-        )?;
-        if !capacity_schema {
-            return Ok(None);
-        }
+    if found != VERSION {
         return Err(LedgerError::UnsupportedVersion {
             path: path.to_owned(),
             found,
@@ -1509,27 +1503,13 @@ fn metrics_at(path: &Path, now_ms: i64) -> Result<String, LedgerError> {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         let found = user_version(&connection)?;
-        let capacity_schema: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='capacity_run')",
-            [],
-            |row| row.get(0),
-        )?;
-        if found > VERSION {
+        if found != VERSION {
             return Err(LedgerError::UnsupportedVersion {
                 path: path.to_owned(),
                 found,
             });
         }
-        if !capacity_schema {
-            None
-        } else if found == VERSION {
-            Some(connection)
-        } else {
-            return Err(LedgerError::UnsupportedVersion {
-                path: path.to_owned(),
-                found,
-            });
-        }
+        Some(connection)
     } else {
         None
     };

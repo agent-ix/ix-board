@@ -4,13 +4,10 @@
 //! Evidence verification supplements the hook classifier without treating labels as execution.
 
 pub(super) mod live;
-mod self_test;
-mod store;
 use ix_trace_rs::implements;
 #[cfg(test)]
 pub(crate) use live::refresh_state_defects;
 pub use live::{Reader, SystemReader, builds as parse_builds, collect, enrich};
-pub use self_test::{SelfTest, compare};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -22,8 +19,6 @@ pub struct Policy {
     pub worker_record_limit_bytes: u64,
     /// Maximum working timer without independently observed progress.
     pub working_without_progress_secs: u64,
-    /// Background wait warning threshold (strictly greater).
-    pub long_wait_secs: u64,
     /// Short completed-build window (inclusive).
     pub recent_build_secs: u64,
     /// Extended completed-build window (inclusive).
@@ -36,8 +31,6 @@ pub struct Policy {
     pub owners: BTreeMap<String, Vec<String>>,
     /// Lane-exclusive native Linear author IDs. Shared accounts cannot establish attribution.
     pub linear_users: BTreeMap<String, String>,
-    /// Single configured relay recipient for verification failures.
-    pub recipient: Option<String>,
 }
 impl Default for Policy {
     #[implements("FR-034-AC-29")]
@@ -45,14 +38,12 @@ impl Default for Policy {
         Self {
             worker_record_limit_bytes: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
             working_without_progress_secs: 2700,
-            long_wait_secs: 3600,
             recent_build_secs: 1800,
             extended_build_secs: 3600,
             unreported_branch_secs: 3600,
             hosts: BTreeMap::new(),
             owners: BTreeMap::new(),
             linear_users: BTreeMap::new(),
-            recipient: None,
         }
     }
 }
@@ -61,7 +52,6 @@ impl Policy {
     pub(super) fn valid(&self) -> bool {
         (1..=crate::agents::MAX_WORKER_RECORD_LIMIT_BYTES).contains(&self.worker_record_limit_bytes)
             && self.working_without_progress_secs > 0
-            && self.long_wait_secs > 0
             && self.recent_build_secs > 0
             && self.extended_build_secs >= self.recent_build_secs
             && self.unreported_branch_secs > 0
@@ -85,10 +75,6 @@ impl Policy {
                 .collect::<std::collections::BTreeSet<_>>()
                 .len()
                 == self.linear_users.len()
-            && self
-                .recipient
-                .as_deref()
-                .is_none_or(crate::relay_address::is_valid)
     }
 }
 
@@ -119,34 +105,6 @@ impl<T> Default for Observation<T> {
     fn default() -> Self {
         Self::unknown("not collected")
     }
-}
-
-/// Parsed current pane and durable previous-poll progress.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pane {
-    /// Live harness background-job controls, independent of the main prompt.
-    #[serde(default)]
-    pub background_work: bool,
-    /// The live tail, after any limit banner, shows execution or a named wait.
-    /// Titles cannot supply this positive evidence.
-    #[serde(default)]
-    pub execution_output: bool,
-    /// Explicit ready-for-input prompt.
-    pub prompt: bool,
-    /// Working timer duration, when present.
-    pub working_secs: Option<u64>,
-    /// Tail explicitly awaits background agents/shells.
-    pub waiting: bool,
-    /// Dialog requiring human input, when present.
-    #[serde(default)]
-    pub dialog: Option<String>,
-    /// Time since wait began, from timer or durable observation.
-    pub wait_secs: Option<u64>,
-    /// Same normalized fingerprint on two distinct polls.
-    pub stale: Option<bool>,
-    /// Time since last observed output change; first poll is unknown.
-    pub unchanged_secs: Option<u64>,
 }
 
 /// Compatibility diagnostics for the producer monitoring projection.
@@ -212,20 +170,18 @@ pub struct Input {
     /// The pane cwd was confirmed to be outside a Git worktree.
     #[serde(default)]
     pub git_not_a_repo: bool,
+    /// A live herdr pane was discovered for this lane on its host.
+    #[serde(default)]
+    pub pane_live: bool,
     /// Current host topology probe: true on success, false on an execution failure.
     #[serde(default)]
     pub host_probe: Observation<bool>,
     /// Structured descendants from the shared harness probe, including internal monitors.
     #[serde(default)]
     pub workers: Observation<Vec<crate::agents::WorkerObservation>>,
-    /// Herdr `agent_status` corroboration for this pane.
-    #[serde(default)]
-    pub herdr_working: Observation<bool>,
     /// Parent session lifecycle facts; unknowns remain explicit for the state machine.
     #[serde(default)]
     pub turn: Observation<super::evidence::TurnFacts>,
-    /// Pane tail evidence.
-    pub pane: Observation<Pane>,
     /// Owner-attributed ix-build snapshot.
     pub builds: Observation<Builds>,
     /// Active build owners on this host that match none of its known lanes or configured aliases.
@@ -245,12 +201,10 @@ impl Input {
     pub fn complete(&self) -> bool {
         self.readable() && self.worker_partial.is_empty()
     }
-    /// Whether pane, build and worker sources were readable; optional reads are independent.
+    /// Whether build and worker sources were readable; optional reads are independent.
     #[implements("FR-034-AC-25")]
     pub(super) fn readable(&self) -> bool {
-        self.pane.value.is_some()
-            && self.pane.unknown.is_none()
-            && self.builds.value.is_some()
+        self.builds.value.is_some()
             && self.builds.unknown.is_none()
             && self.workers.value.is_some()
             && self.workers.unknown.is_none()
@@ -261,8 +215,8 @@ impl Input {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Activity {
-    /// Background wait exceeds configured limit.
-    pub long_wait: bool,
+    /// The idle proof of an IDLE lane; none for every other class.
+    pub idle: Option<IdleProof>,
     /// Human-readable evidence phrases; no pane text is retained.
     pub phrases: Vec<String>,
     /// Nonfatal source notes and collection uncertainty, separate from human reasons.
@@ -285,7 +239,6 @@ impl Activity {
         [
             ("turn", self.sources.turn.unknown.as_deref()),
             ("host probe", self.sources.host_probe.unknown.as_deref()),
-            ("pane", self.sources.pane.unknown.as_deref()),
             ("ix-build", self.sources.builds.unknown.as_deref()),
             ("workers", self.sources.workers.unknown.as_deref()),
         ]
@@ -295,13 +248,7 @@ impl Activity {
     }
     /// Preserve supporting observations without making a second class decision.
     #[implements("FR-034-AC-29")]
-    pub(super) fn from_sources(input: Input, policy: &Policy) -> Self {
-        let long_wait = input
-            .pane
-            .value
-            .as_ref()
-            .and_then(|pane| pane.wait_secs)
-            .is_some_and(|seconds| seconds > policy.long_wait_secs);
+    pub(super) fn from_sources(input: Input) -> Self {
         let mut phrases = input.flags.clone();
         let mut diagnostics = BTreeMap::<String, Vec<String>>::new();
         if input.git_not_a_repo {
@@ -327,7 +274,6 @@ impl Activity {
         for (name, reason) in [
             ("host probe", input.host_probe.unknown.as_deref()),
             ("workers", input.workers.unknown.as_deref()),
-            ("pane", input.pane.unknown.as_deref()),
             ("ix-build", input.builds.unknown.as_deref()),
             ("git", input.branch.unknown.as_deref()),
             ("Linear", input.last_report.unknown.as_deref()),
@@ -358,18 +304,119 @@ impl Activity {
                 branch.name, branch.ahead, branch.last_commit
             ));
         }
-        if long_wait {
-            phrases.push("background task exceeds long-wait policy".into());
-        }
         for reasons in diagnostics.values_mut() {
             reasons.sort();
             reasons.dedup();
         }
         Self {
-            long_wait,
+            idle: None,
             phrases,
             diagnostics,
             sources: input,
         }
     }
+}
+
+/// Least recent-build window that can carry an older native idle boundary: the coordinator's
+/// idle threshold (FR-054).
+pub const IDLE_AFTER_MS: i64 = 600_000;
+
+/// The continuity identity of an IDLE lane and the earliest time its inactivity is proven.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct IdleProof {
+    /// Digest of the closed native turn and the newest owned-work activity; a change restarts
+    /// continuous idle sampling.
+    pub epoch: String,
+    /// Fresh lower bound covering native and owned-work inactivity, when the build history
+    /// window is long enough to prove it.
+    pub proven_since_ms: Option<i64>,
+}
+
+fn digest(value: &impl Serialize) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(value).ok()?;
+    Some(format!("{:x}", Sha256::digest(bytes)))
+}
+
+#[implements("FR-054-AC-2", "FR-054-AC-3")]
+pub(crate) fn closed_epoch(turn: &super::evidence::TurnFacts) -> Option<String> {
+    if turn.turn_open.value() != Some(&false) {
+        return None;
+    }
+    let session = turn.session_id.value()?;
+    if session.is_empty() {
+        return None;
+    }
+    let ended = turn.turn_ended_at.value()?.as_ref()?;
+    digest(&(session, ended))
+}
+
+/// The idle proof of a lane the state machine classed IDLE, from the same evidence: a closed
+/// native turn, no live child, open tool call or owned build, and complete worker history.
+/// Any unknown fact gives none.
+#[implements("FR-054-AC-3", "FR-054-AC-10", "FR-034-AC-48")]
+pub fn idle_proof(input: &Input, observed_ms: i64, recent_build_secs: u64) -> Option<IdleProof> {
+    if input.turn.unknown.is_some()
+        || input.workers.unknown.is_some()
+        || input.builds.unknown.is_some()
+    {
+        return None;
+    }
+    let turn = input.turn.value.as_ref()?;
+    let native = closed_epoch(turn)?;
+    let ended = *turn.turn_ended_at.value()?.as_ref()?;
+    let last_record = *turn.last_record_at.value()?.as_ref()?;
+    if !input.worker_partial.is_empty()
+        || turn
+            .live_children
+            .value()?
+            .iter()
+            .any(|worker| worker.role != crate::agents::WorkerRole::Internal)
+        || !turn.open_tool_calls.value()?.is_empty()
+    {
+        return None;
+    }
+    let mut watermark = ended.max(last_record);
+    for worker in input.workers.value.as_ref()? {
+        if worker.role == crate::agents::WorkerRole::Internal {
+            continue;
+        }
+        if !worker.descendants_complete
+            || matches!(
+                worker.state,
+                crate::agents::WorkerState::Running
+                    | crate::agents::WorkerState::Waiting
+                    | crate::agents::WorkerState::Unknown
+            )
+        {
+            return None;
+        }
+        watermark = watermark
+            .max(worker.last_activity_at?)
+            .max(worker.state_changed_at?);
+    }
+    let builds = input.builds.value.as_ref()?;
+    if builds.running > 0 || builds.queued > 0 || builds.processes > 0 {
+        return None;
+    }
+    let watermark = i64::try_from(watermark).ok()?.checked_mul(1000)?;
+    if watermark > observed_ms {
+        return None;
+    }
+    // The shared policy supplies the recent-build window. Its producer classifies finished
+    // requests over that complete window; a recent finish with no exact timestamp cannot
+    // justify carrying an older native idle boundary.
+    let window_ms = i64::try_from(recent_build_secs).ok()?.checked_mul(1000)?;
+    let proven_since_ms = (builds.finished_recent == 0 && window_ms >= IDLE_AFTER_MS)
+        .then_some(watermark.max(observed_ms.saturating_sub(window_ms)));
+    let epoch = digest(&(
+        native,
+        watermark,
+        proven_since_ms.is_none().then_some(observed_ms),
+    ))?;
+    Some(IdleProof {
+        epoch,
+        proven_since_ms,
+    })
 }

@@ -136,8 +136,6 @@ pub struct AgentAvailability {
     pub transcript: Availability,
     /// Host process evidence; unsupported platforms are explicit.
     pub processes: Availability,
-    /// Pane tail used to distinguish approvals and pending waits.
-    pub pane: Availability,
     /// Git ages in the pane's working directory.
     pub git: Availability,
 }

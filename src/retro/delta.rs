@@ -298,38 +298,6 @@ fn delta_defects(metrics: &[MetricDelta], previous_record: Option<&Record>) -> V
     defects
 }
 
-/// Delivers stored delta defects only when the caller explicitly requests notification.
-#[implements("FR-027-AC-12")]
-pub fn notify_defects(
-    report: &DeltaReport,
-    enabled: bool,
-    recipient: Option<&str>,
-    mut notify: impl FnMut(&str, &str) -> Result<(), String>,
-) -> Result<(), String> {
-    if !enabled || report.defects.is_empty() {
-        return Ok(());
-    }
-    let recipient = recipient
-        .filter(|address| crate::relay_address::is_valid(address))
-        .ok_or_else(|| {
-            "cadence manifest must set alert_recipient as server:workspace:tab".to_owned()
-        })?;
-    for defect in &report.defects {
-        let message = format!(
-            "ix-board retro defect {}: {} = {}{}",
-            defect.class,
-            defect.metric_id,
-            defect.current,
-            defect
-                .previous
-                .map(|previous| format!(" (previously {previous})"))
-                .unwrap_or_default()
-        );
-        notify(recipient, &message)?;
-    }
-    Ok(())
-}
-
 /// The instant a stored or configured UTC time names, with its fractional seconds.
 fn epoch(text: &str) -> Option<f64> {
     crate::drift::timestamp_epoch(text).ok()

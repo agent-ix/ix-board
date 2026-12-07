@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! The ledger schema (FR-039): versioned tables, additive migrations, and read-only views.
+//! The ledger schema (FR-039): versioned tables and read-only views.
 //!
-//! Times are relay server milliseconds. Tables whose writers are other tickets are created
-//! empty so the schema is one unit under one migration.
+//! The statement lists build a new ledger in order; a ledger of another version is refused and
+//! reset by hand, never migrated. Times are relay server milliseconds.
 
 use ix_trace_rs::implements;
 
 /// The schema version this build writes.
-pub const VERSION: i64 = 12;
+pub const VERSION: i64 = 13;
 
 pub const V1: &str = "
 CREATE TABLE run(
@@ -59,15 +59,6 @@ pub const V2: &[&str] = &[
     "ALTER TABLE action ADD COLUMN condition_started_at INTEGER",
     "ALTER TABLE action ADD COLUMN parent_action_id INTEGER",
     "ALTER TABLE action ADD COLUMN rung INTEGER",
-    "ALTER TABLE assignment_history ADD COLUMN order_id TEXT",
-    "ALTER TABLE assignment_history ADD COLUMN expect_ticket TEXT",
-    "ALTER TABLE assignment_history ADD COLUMN sent_at INTEGER",
-    "ALTER TABLE assignment_history ADD COLUMN deadline_at INTEGER",
-    "ALTER TABLE assignment_history ADD COLUMN result TEXT CHECK(result IS NULL OR result IN \
-     ('pending','confirmed','acted_not_focused','ack_expired','timed_out'))",
-    "ALTER TABLE assignment_history ADD COLUMN result_at INTEGER",
-    "ALTER TABLE assignment_history ADD COLUMN confirm_latency_s INTEGER",
-    "ALTER TABLE assignment_history ADD COLUMN focus_at_deadline TEXT",
     "ALTER TABLE tick ADD COLUMN session_addr TEXT",
     "ALTER TABLE tick ADD COLUMN session_role TEXT",
     "CREATE TABLE lane_tick(
@@ -98,14 +89,6 @@ pub const V2: &[&str] = &[
        finding_id INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT NOT NULL, rule TEXT NOT NULL,
        focus TEXT, opened_tick INTEGER, opened_at INTEGER NOT NULL, closed_at INTEGER,
        evidence_times TEXT)",
-    "CREATE TABLE order_focus_at_deadline(
-       order_id TEXT PRIMARY KEY,
-       sender_role TEXT NOT NULL CHECK(sender_role IN ('orchestrator','minder')),
-       sender_addr TEXT NOT NULL, lane TEXT NOT NULL, expect_ticket TEXT NOT NULL,
-       deadline_at INTEGER NOT NULL, focus_ticket TEXT, focus_state TEXT,
-       outcome TEXT NOT NULL CHECK(outcome IN
-         ('confirmed','acted_not_focused','ack_expired','timed_out')),
-       followup_at INTEGER)",
     "CREATE TABLE action_send(
        action_id INTEGER NOT NULL, sent_at INTEGER NOT NULL, sender_addr TEXT NOT NULL,
        recipient_addr TEXT NOT NULL, receipt_id TEXT NOT NULL, PRIMARY KEY(action_id, receipt_id))",
@@ -162,24 +145,8 @@ pub const V2: &[&str] = &[
        prs_merged INTEGER, commits_pushed INTEGER, PRIMARY KEY(host, at))",
 ];
 
-/// Version 7 adds order/session attribution and role-spec metric producer tables.
+/// Version 7 adds session attribution and role-spec metric producer tables.
 pub const V7: &[&str] = &[
-    "ALTER TABLE order_focus_at_deadline RENAME TO order_focus_at_deadline_v2",
-    "CREATE TABLE order_focus_at_deadline(
-       order_id TEXT PRIMARY KEY,
-       sender_role TEXT NOT NULL CHECK(sender_role IN ('orchestrator','minder','other')),
-       sender_addr TEXT NOT NULL, lane TEXT NOT NULL, expect_ticket TEXT NOT NULL,
-       sent_at INTEGER,
-       deadline_at INTEGER NOT NULL, focus_ticket TEXT, focus_state TEXT,
-       outcome TEXT NOT NULL CHECK(outcome IN
-         ('confirmed','acted_not_focused','ack_expired','timed_out')),
-       followup_at INTEGER)",
-    "INSERT INTO order_focus_at_deadline(
-       order_id,sender_role,sender_addr,lane,expect_ticket,deadline_at,focus_ticket,focus_state,
-       outcome,followup_at)
-     SELECT order_id,sender_role,sender_addr,lane,expect_ticket,deadline_at,focus_ticket,focus_state,
-       outcome,followup_at FROM order_focus_at_deadline_v2",
-    "DROP TABLE order_focus_at_deadline_v2",
     "ALTER TABLE action_send ADD COLUMN sender_role TEXT",
     "CREATE TABLE lane_lead(
        lane TEXT NOT NULL, lead_addr TEXT NOT NULL, observed_at INTEGER NOT NULL,
@@ -187,19 +154,6 @@ pub const V7: &[&str] = &[
     "CREATE TABLE failed_probe_tick(
        defect_id INTEGER NOT NULL, source TEXT NOT NULL, host TEXT, tick_id INTEGER,
        at_ms INTEGER NOT NULL, PRIMARY KEY(defect_id, at_ms))",
-    "CREATE TABLE relay_order_snapshot(
-       snapshot_id INTEGER PRIMARY KEY AUTOINCREMENT, observed_at INTEGER NOT NULL,
-       window_since INTEGER NOT NULL, window_until INTEGER NOT NULL,
-       oldest_available_at INTEGER, available INTEGER NOT NULL CHECK(available IN (0,1)),
-       unavailable_reason TEXT, skipped INTEGER NOT NULL DEFAULT 0)",
-    "CREATE TABLE relay_order(
-       snapshot_id INTEGER NOT NULL REFERENCES relay_order_snapshot(snapshot_id),
-       order_id TEXT NOT NULL, sender TEXT NOT NULL, recipient TEXT NOT NULL,
-       receipt_target TEXT NOT NULL, expect_ticket TEXT, ack_ms INTEGER NOT NULL,
-       deadline_at INTEGER NOT NULL, enqueued_at INTEGER NOT NULL,
-       delivered_at INTEGER, acted_at INTEGER, state TEXT NOT NULL, expired INTEGER NOT NULL,
-       PRIMARY KEY(snapshot_id, order_id))",
-    "CREATE INDEX relay_order_snapshot_deadline ON relay_order(snapshot_id, deadline_at)",
     "ALTER TABLE assignment_history ADD COLUMN sender_role TEXT",
     "ALTER TABLE assignment_history ADD COLUMN sender_addr TEXT",
     "CREATE UNIQUE INDEX action_send_receipt_unique ON action_send(receipt_id)",
@@ -260,7 +214,7 @@ pub const LADDER_RUNGS_EMITTED: &str = "CREATE VIEW ladder_rungs_emitted AS
               a.emitted_at AS at_ms
        FROM action a
        WHERE a.rung BETWEEN 1 AND 3 OR (a.rung=0 AND a.kind IN
-         ('investigate_lane','push_next_ticket','answer_dialog','escalate_block','resend_order'))";
+         ('investigate_lane','push_next_ticket','answer_dialog','escalate_block'))";
 
 /// Version 11 adds pane-first investigation views to the tick ledger.
 pub const V11: &[&str] = &[
@@ -302,15 +256,12 @@ pub const V7_DROP_VIEWS: &[&str] = &[
     "time_to_action_p90",
     "missed_idle_minutes",
     "detection_to_action_p90",
-    "assignment_confirm_latency_p90",
     "drift_lane_minutes_share",
     "blocked_lane_minutes",
     "idle_lane_minutes_during_build_pause",
     "need_ready_tickets_actions",
     "need_ready_tickets_due",
     "need_ready_tickets_without_planner_order",
-    "lane_orders_due",
-    "lane_orders_not_taken_up",
     "failed_probe_ticks",
     "probe_failure_without_routed_defect",
     "plan_coverage_gap_rows",
@@ -318,10 +269,6 @@ pub const V7_DROP_VIEWS: &[&str] = &[
     "short_queue_open_cycles_max",
     "drift_findings",
     "drift_finding_open_cycles_max",
-    "assignments_sent",
-    "unconfirmed_assign_results",
-    "unconfirmed_assignments_without_followup",
-    "assignment_confirm_latency_max",
     "ladder_rungs_emitted",
     "escalation_rung",
     "orchestrator_rungs_emitted",
@@ -338,8 +285,6 @@ pub const V7_DROP_VIEWS: &[&str] = &[
     "minder_addressed_actions",
     "tick_actions_unexecuted_by_minder",
     "minder_turns_without_committed_tick",
-    "minder_orders_unconfirmed_at_deadline",
-    "unconfirmed_orders_not_resent_or_escalated",
     "cycle_events",
     "dialog_answer_violations",
     "answer_dialog_latency_max",
@@ -884,36 +829,6 @@ pub fn views() -> Vec<String> {
                   totals.sample_count, totals.unbounded_count
            FROM totals LEFT JOIN percentile USING(day)"
             .to_owned(),
-        "CREATE VIEW assignment_confirm_latency_p90 AS
-           WITH samples AS (
-             SELECT date(sent_at / 1000, 'unixepoch') AS day,
-                    CAST(strftime('%s', date(sent_at / 1000, 'unixepoch')) AS INTEGER) * 1000
-                      AS at_ms,
-                    CASE WHEN result = 'confirmed' AND result_at IS NOT NULL
-                                  AND confirm_latency_s IS NOT NULL
-                         THEN confirm_latency_s / 60.0 END AS minutes,
-                    CASE WHEN result = 'confirmed' AND result_at IS NOT NULL
-                                  AND confirm_latency_s IS NOT NULL THEN 0 ELSE 1 END AS unbounded
-             FROM assignment_history
-             WHERE sent_at IS NOT NULL
-               AND deadline_at <= COALESCE((SELECT MAX(relay_ms) FROM run), 0)),
-           ranked AS (
-             SELECT day, minutes,
-                    ROW_NUMBER() OVER (PARTITION BY day ORDER BY minutes) AS rank
-             FROM samples WHERE unbounded = 0),
-           totals AS (
-             SELECT day, MAX(at_ms) AS at_ms, COUNT(*) AS sample_count,
-                    SUM(unbounded) AS unbounded_count,
-                    SUM(CASE WHEN unbounded=0 THEN 1 ELSE 0 END) AS bounded_count
-             FROM samples GROUP BY day),
-           percentile AS (
-             SELECT r.day, r.minutes FROM ranked r JOIN totals t USING(day)
-             WHERE r.rank = (9 * t.sample_count + 9) / 10)
-           SELECT totals.day, totals.at_ms,
-                  CASE WHEN totals.unbounded_count = 0 THEN percentile.minutes END AS p90_minutes,
-                  totals.sample_count, totals.unbounded_count
-           FROM totals LEFT JOIN percentile USING(day)"
-            .to_owned(),
         "CREATE VIEW drift_lane_minutes_share AS
            WITH RECURSIVE spans AS (
              SELECT ROW_NUMBER() OVER (ORDER BY lane, host, start_ms) AS span_id,
@@ -1017,54 +932,6 @@ pub fn views() -> Vec<String> {
         "CREATE VIEW drift_finding_open_cycles_max AS
            SELECT MAX(open_cycles) AS open_cycles, MAX(at_ms) AS at_ms FROM drift_findings"
             .to_owned(),
-        "CREATE VIEW assignments_sent AS
-           SELECT id AS assignment_id,lane,ticket,order_id,expect_ticket,sent_at,deadline_at,result,
-                  result_at,confirm_latency_s,focus_at_deadline,sender_role,sender_addr,
-                  sent_at AS at_ms
-           FROM assignment_history WHERE sent_at IS NOT NULL"
-            .to_owned(),
-        "CREATE VIEW unconfirmed_assign_results AS
-           SELECT * FROM assignments_sent
-           WHERE result IN ('acted_not_focused','ack_expired','timed_out')"
-            .to_owned(),
-        "CREATE VIEW unconfirmed_assignments_without_followup AS
-           SELECT u.assignment_id,u.lane,u.order_id,u.result_at AS at_ms,u.result,
-                  CASE WHEN EXISTS (SELECT 1 FROM lane_lead ll WHERE ll.lane=u.lane
-                    AND ll.observed_at <= u.result_at) THEN 1 ELSE 0 END AS available,
-                  CASE WHEN EXISTS (SELECT 1 FROM lane_lead ll WHERE ll.lane=u.lane
-                    AND ll.observed_at <= u.result_at) THEN NULL
-                    ELSE 'lane lead mapping unavailable' END AS unavailable_reason
-           FROM unconfirmed_assign_results u
-           WHERE NOT EXISTS (SELECT 1 FROM lane_lead ll WHERE ll.lane=u.lane
-               AND ll.observed_at <= u.result_at) OR (NOT EXISTS (
-             SELECT 1 FROM assignment_history later
-             WHERE later.lane=u.lane AND later.sent_at > u.result_at
-               AND later.sent_at <= u.result_at +
-                 COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000)
-             AND NOT EXISTS (
-             SELECT 1 FROM action_send s JOIN action a ON a.id=s.action_id
-             WHERE s.sender_role='orchestrator' AND s.sent_at > u.result_at
-               AND s.sent_at <= u.result_at +
-                 COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000
-               AND (s.recipient_addr=u.lane OR EXISTS (
-                 SELECT 1 FROM lane_lead ll WHERE ll.lane=u.lane
-                   AND ll.lead_addr=s.recipient_addr AND ll.observed_at <= s.sent_at
-                   AND ll.observed_at=(SELECT MAX(ll2.observed_at) FROM lane_lead ll2
-                     WHERE ll2.lane=u.lane AND ll2.observed_at <= s.sent_at)))))"
-            .to_owned(),
-        "CREATE VIEW assignment_confirm_latency_max AS
-           WITH population AS (
-             SELECT confirm_latency_s / 60.0 AS minutes,
-                    CASE WHEN result='confirmed' AND confirm_latency_s IS NOT NULL
-                         THEN 0 ELSE 1 END AS unbounded,
-                    sent_at AS at_ms
-             FROM assignments_sent
-             WHERE deadline_at <= COALESCE((SELECT MAX(relay_ms) FROM run),0))
-           SELECT CASE WHEN SUM(unbounded)=0 THEN MAX(minutes) END AS max_minutes,
-                  COUNT(*) AS sample_count,COALESCE(SUM(unbounded),0) AS unbounded_count,
-                  MAX(at_ms) AS at_ms
-           FROM population"
-            .to_owned(),
         LADDER_RUNGS_EMITTED.to_owned(),
         "CREATE VIEW escalation_rung AS
            SELECT a.*,s.sent_at,s.sender_addr AS send_sender_addr,
@@ -1141,15 +1008,6 @@ pub fn views() -> Vec<String> {
         "CREATE VIEW session_turn_rows AS
            SELECT session_addr,session_role,started_at,started_at AS at_ms FROM session_turn"
             .to_owned(),
-        "CREATE VIEW minder_orders_unconfirmed_at_deadline AS
-           SELECT *,deadline_at AS at_ms FROM order_focus_at_deadline
-           WHERE sender_role='minder' AND outcome<>'confirmed'"
-            .to_owned(),
-        "CREATE VIEW unconfirmed_orders_not_resent_or_escalated AS
-           SELECT * FROM minder_orders_unconfirmed_at_deadline
-           WHERE followup_at IS NULL OR followup_at > deadline_at +
-             COALESCE((SELECT tick_interval_s FROM run ORDER BY sequence DESC LIMIT 1),300)*1000"
-            .to_owned(),
         "CREATE VIEW cycle_events AS
            SELECT cycle_id,session_addr,started_at,ended_at,ended_reason,interval_s,
                   COALESCE(ended_at,started_at) AS at_ms FROM cycle_event"
@@ -1165,35 +1023,6 @@ pub fn views() -> Vec<String> {
                   COUNT(*) AS sample_count,MAX(COALESCE(d.answered_at,a.emitted_at)) AS at_ms
            FROM action a LEFT JOIN dialog_answer d ON d.action_id=a.id
            WHERE a.kind='answer_dialog'"
-            .to_owned(),
-        "CREATE VIEW lane_orders_due AS
-           WITH latest AS (SELECT * FROM relay_order_snapshot
-                           ORDER BY observed_at DESC,snapshot_id DESC LIMIT 1)
-           SELECT o.order_id, o.recipient AS lane, o.expect_ticket, o.deadline_at AS at_ms,
-                  o.deadline_at, o.enqueued_at AS sent_at, o.acted_at, o.state, o.expired,
-                  NULL AS focus_ticket, NULL AS focus_state, NULL AS outcome,
-                  1 AS available, NULL AS unavailable_reason
-           FROM relay_order o JOIN latest s USING(snapshot_id)
-           WHERE s.available=1 AND o.deadline_at<=s.observed_at
-             AND NOT EXISTS (
-               SELECT 1 FROM relay_order later
-               WHERE later.snapshot_id=o.snapshot_id AND later.recipient=o.recipient
-                 AND (later.enqueued_at,later.order_id)>(o.enqueued_at,o.order_id)
-                 AND later.enqueued_at<=o.deadline_at)
-           UNION ALL
-           SELECT NULL,NULL,NULL,s.observed_at,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
-                  0,s.unavailable_reason FROM latest s WHERE s.available=0
-           UNION ALL
-           SELECT NULL,NULL,NULL,(SELECT MAX(relay_ms) FROM run),NULL,NULL,NULL,NULL,NULL,
-                  NULL,NULL,NULL,0,'relay all-orders source has not been read'
-           WHERE NOT EXISTS (SELECT 1 FROM relay_order_snapshot)"
-            .to_owned(),
-        "CREATE VIEW lane_orders_not_taken_up AS
-           SELECT * FROM lane_orders_due WHERE available=0
-           UNION ALL
-           SELECT order_id,lane,expect_ticket,at_ms,deadline_at,sent_at,acted_at,state,expired,
-                  focus_ticket,focus_state,outcome,available,unavailable_reason
-           FROM lane_orders_due WHERE available=1 AND expired=1 AND acted_at IS NULL"
             .to_owned(),
         "CREATE VIEW failed_probe_ticks AS
            SELECT defect_id,host,source,tick_id,at_ms FROM failed_probe_tick"
@@ -1217,15 +1046,12 @@ pub const QUERYABLE: &[&str] = &[
     "time_to_action_p90",
     "missed_idle_minutes",
     "detection_to_action_p90",
-    "assignment_confirm_latency_p90",
     "drift_lane_minutes_share",
     "blocked_lane_minutes",
     "idle_lane_minutes_during_build_pause",
     "need_ready_tickets_actions",
     "need_ready_tickets_due",
     "need_ready_tickets_without_planner_order",
-    "lane_orders_due",
-    "lane_orders_not_taken_up",
     "failed_probe_ticks",
     "probe_failure_without_routed_defect",
     "plan_coverage_gap_rows",
@@ -1233,10 +1059,6 @@ pub const QUERYABLE: &[&str] = &[
     "short_queue_open_cycles_max",
     "drift_findings",
     "drift_finding_open_cycles_max",
-    "assignments_sent",
-    "unconfirmed_assign_results",
-    "unconfirmed_assignments_without_followup",
-    "assignment_confirm_latency_max",
     "ladder_rungs_emitted",
     "escalation_rung",
     "orchestrator_rungs_emitted",
@@ -1255,8 +1077,6 @@ pub const QUERYABLE: &[&str] = &[
     "minder_turns_without_committed_tick",
     "session_turn_rows",
     "session_turn_stream_coverage",
-    "minder_orders_unconfirmed_at_deadline",
-    "unconfirmed_orders_not_resent_or_escalated",
     "cycle_events",
     "dialog_answer_violations",
     "answer_dialog_latency_max",
@@ -1315,7 +1135,6 @@ pub const PRUNE: &[(&str, &str)] = &[
     ("saturation_sample", "at"),
     ("plan_coverage_gap", "closed_at"),
     ("drift_finding", "closed_at"),
-    ("order_focus_at_deadline", "deadline_at"),
     ("action_send", "sent_at"),
     ("session_turn", "started_at"),
     ("cycle_event", "ended_at"),

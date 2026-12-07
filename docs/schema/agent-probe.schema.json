@@ -176,6 +176,16 @@
           "format": "uint64",
           "minimum": 0
         },
+        "execution_started_at": {
+          "description": "Start time of the current or latest lead execution.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "default": null,
+          "minimum": 0
+        },
         "expected_children": {
           "description": "Successfully launched child identities or paths from the parent.",
           "type": "array",
@@ -224,6 +234,15 @@
         },
         "last_activity_at": {
           "description": "Latest structured record timestamp.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "pending_execution_started_at": {
+          "description": "Claude meta or relay record awaiting an assistant response before opening a turn.",
           "type": [
             "integer",
             "null"
@@ -306,6 +325,15 @@
       "description": "Bounded correlation metadata for one lifecycle tool call.",
       "type": "object",
       "properties": {
+        "at": {
+          "description": "Call timestamp, when the transcript supplied one.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "generation": {
           "description": "Assignment generation that issued the call.",
           "type": [

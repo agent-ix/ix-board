@@ -7,8 +7,8 @@
 use super::{ReadyWork, StandingOrders, TickFacts, TickOutput, TickSettings, TickSources, Unread};
 use crate::fleet::ledger::{self, Ledger, TickCommit};
 use crate::fleet::{
-    Coverage, FleetConfig, FleetError, FleetReport, SeriesSource, SourceError, Sources,
-    build_report, live,
+    Coverage, FleetConfig, FleetError, FleetReport, SeriesSource, SourceError, Sources, live,
+    status_report,
 };
 use ix_trace_rs::implements;
 use relay_core::Relay;
@@ -25,6 +25,7 @@ struct LiveSources {
     settings: super::TickSettings,
     host_busy: BTreeMap<String, f64>,
     lanes: Vec<(String, String)>,
+    classes: BTreeMap<String, crate::fleet::classify::ClassKind>,
     host_lane_counts: BTreeMap<String, u32>,
 }
 
@@ -44,6 +45,11 @@ fn live_sources(
             .iter()
             .map(|row| (row.host.to_lowercase(), row.lane.to_lowercase()))
             .collect(),
+        classes: report
+            .rows
+            .iter()
+            .map(|row| (row.lane.to_lowercase(), row.class))
+            .collect(),
         host_lane_counts: report
             .hosts
             .iter()
@@ -58,12 +64,9 @@ fn live_sources(
 }
 
 impl LiveSources {
-    /// Hosts with lanes in the relay registry plus the optional `[fleet] hosts` extras.
+    /// Hosts with lanes in the relay registry.
     fn hosts(&self) -> Vec<String> {
-        let mut hosts: std::collections::BTreeSet<String> =
-            self.host_lane_counts.keys().cloned().collect();
-        hosts.extend(self.config.hosts.iter().map(|h| h.to_lowercase()));
-        hosts.into_iter().collect()
+        self.host_lane_counts.keys().cloned().collect()
     }
 }
 
@@ -184,8 +187,7 @@ impl TickSources for LiveSources {
             .prometheus_url
             .as_deref()
             .map(|url| live::PromHttp::new(url, self.timeout));
-        self.config
-            .hosts
+        self.hosts()
             .iter()
             .map(|host| {
                 let evidence = match prometheus.as_ref() {
@@ -264,7 +266,7 @@ impl TickSources for LiveSources {
                 &query,
                 &host,
                 &lane,
-                self.config.push_interval.as_secs(),
+                self.classes.get(&lane.to_lowercase()).copied(),
                 self.settings.drain_build_window.as_secs(),
             );
             match evidence.value {
@@ -272,7 +274,7 @@ impl TickSources for LiveSources {
                     host,
                     lane,
                     source_basis: format!(
-                        "ix_fleet_lane_state_ratio;increase(ix_fleet_lane_compile_seconds_total[{}s])",
+                        "fleet_engine.lane_class;increase(ix_fleet_lane_compile_seconds_total[{}s])",
                         self.settings.drain_build_window.as_secs()
                     ),
                     lane_lost: false,
@@ -291,8 +293,7 @@ impl TickSources for LiveSources {
             .prometheus_url
             .as_deref()
             .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
-        self.config
-            .hosts
+        self.hosts()
             .iter()
             .map(|host| {
                 let source = LiveMeasurementSource {
@@ -451,6 +452,27 @@ fn host_now_ms() -> i64 {
         })
 }
 
+/// The `(team, job id)` pairs of the current cadence manifest for `program` (every job when no
+/// program is configured). A manifest that does not exist has no jobs.
+#[implements("FR-038-AC-28")]
+fn cadence_jobs(
+    file: Option<&toml::Value>,
+    program: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let path = crate::cadence::manifest_path(None).map_err(|error| error.to_string())?;
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let manifest =
+        crate::cadence::load_manifest_from(&path, file).map_err(|error| error.to_string())?;
+    Ok(manifest
+        .jobs
+        .into_iter()
+        .filter(|job| program.is_none_or(|program| job.program.eq_ignore_ascii_case(program)))
+        .map(|job| (job.team, job.id))
+        .collect())
+}
+
 /// Runs one tick against the live relay and commits it.
 ///
 /// # Errors
@@ -471,6 +493,7 @@ pub fn run_with_timeout(
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
     let mut config = FleetConfig::from_toml(file, std::env::var("IX_PROMETHEUS_URL").ok())?;
+    config.cadence_jobs = cadence_jobs(file, config.program.as_deref());
     config.host_timeout = config
         .host_timeout
         .min((timeout / 6).max(Duration::from_millis(1)));
@@ -481,7 +504,7 @@ pub fn run_with_timeout(
             Err(error) => Arc::new(live::UnavailablePrometheus(error.to_string())),
         }
     });
-    let (relay, receipts) = live::read_relay(config.host_timeout);
+    let relay = live::read_relay(config.host_timeout);
     let role_observations = relay
         .as_ref()
         .ok()
@@ -490,9 +513,8 @@ pub fn run_with_timeout(
     let sources = Sources {
         relay,
         series: series.clone(),
-        receipts: &receipts,
     };
-    let mut report = build_report(&config, &sources, host_now_ms());
+    let mut report = status_report(&config, &sources, host_now_ms());
     if report.relay_unavailable || report.coverage() == Coverage::Failed {
         let why = report
             .defects
@@ -501,8 +523,6 @@ pub fn run_with_timeout(
         return Err(FleetError::Tick(why));
     }
     live::record_session_turn_page(&config, &settings, &role_observations, &mut report);
-    let observations = crate::fleet::activity::collect(&config, &report);
-    crate::fleet::activity::enrich(&mut report, &config, observations);
     let facts = TickFacts::read_bounded(
         Arc::new(live_sources(
             &report,
@@ -524,7 +544,7 @@ pub fn run_with_timeout(
             resolved.as_deref()
         }
     };
-    commit_completing(
+    commit_with_sends(
         &config,
         &mut report,
         &TickInputs {
@@ -551,20 +571,20 @@ pub struct TickInputs<'a> {
     pub session: Option<&'a str>,
 }
 
-/// Completes the pending assignment rows through the shared `fleet status` step, then commits the
-/// tick, so a fleet that runs only ticks does not leave killed `fleet assign` rows `pending`.
+/// Records the relay sends that answer open actions through the shared `fleet status` step, then
+/// commits the tick.
 ///
 /// # Errors
 ///
 /// A ledger failure; no tick is committed then.
-#[implements("FR-039-AC-12", "FR-037-AC-1", "FR-037-AC-2")]
-pub fn commit_completing(
+#[implements("FR-039-AC-13", "FR-037-AC-1", "FR-037-AC-2", "FR-038-AC-28")]
+pub fn commit_with_sends(
     config: &FleetConfig,
     report: &mut crate::fleet::FleetReport,
     inputs: &TickInputs<'_>,
     bus: &mut impl crate::fleet::assign::AssignBus,
 ) -> Result<TickOutput, FleetError> {
-    ledger::complete_assignments(config, inputs.settings, report, bus);
+    ledger::action_sends(config, inputs.settings, report, bus);
     let empty_assignments = BTreeMap::new();
     let focus = match crate::fleet::focus::read_states(
         config,
@@ -584,6 +604,12 @@ pub fn commit_completing(
     };
     let path = ledger::resolve_path(config).map_err(|e| FleetError::Ledger(e.to_string()))?;
     let mut ledger = Ledger::open(&path, config).map_err(|e| FleetError::Ledger(e.to_string()))?;
+    match &config.cadence_jobs {
+        Ok(jobs) => ledger
+            .add_failed_cadence_runs(report, jobs)
+            .map_err(|e| FleetError::Ledger(e.to_string()))?,
+        Err(reason) => report.add_cadence_failure("manifest", reason.clone()),
+    }
     ledger
         .commit_tick(&TickCommit {
             report,

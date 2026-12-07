@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use thiserror::Error as ThisError;
 
-pub use assign_rows::{AssignSink, complete_pending};
+pub use assign_rows::{AssignSink, record_action_sends};
 pub use capacity::{
     CapacityEvent, CapacityHost, CapacityLevel, CapacityRun, CapacityStatus, CapacityStep,
 };
@@ -157,7 +157,7 @@ pub fn check_compatible(path: &Path) -> Result<(), LedgerError> {
     }
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     let found = user_version(&connection)?;
-    if !(0..=VERSION).contains(&found) {
+    if found != 0 && found != VERSION {
         return Err(LedgerError::UnsupportedVersion {
             path: path.to_owned(),
             found,
@@ -202,50 +202,16 @@ fn has_tables(connection: &Connection) -> Result<bool, LedgerError> {
     )?)
 }
 
-/// Applies the version 2 statements and views in the open transaction, failing at statement
-/// `fail_at` when given (the crash injection of the migration test).
-fn apply_v2(tx: &rusqlite::Transaction<'_>, fail_at: Option<usize>) -> Result<(), LedgerError> {
-    for (index, statement) in schema::V2.iter().enumerate() {
-        if fail_at == Some(index) {
-            return Err(LedgerError::Sqlite(rusqlite::Error::ExecuteReturnedResults));
+/// Builds a new ledger in the open transaction: the schema step lists in order, then the views,
+/// then the current version. A ledger of any other version is never migrated (FR-039-AC-21).
+#[implements("FR-039-AC-14", "FR-039-AC-15", "FR-039-AC-21", "FR-049-AC-2")]
+fn build(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
+    tx.execute_batch(schema::V1)?;
+    for list in [schema::V2, schema::V3, schema::V4, schema::V5] {
+        for statement in list {
+            tx.execute_batch(statement)?;
         }
-        tx.execute_batch(statement)?;
     }
-    tx.pragma_update(None, "user_version", 2)?;
-    Ok(())
-}
-
-#[implements("FR-039-AC-18")]
-fn apply_v3(tx: &rusqlite::Transaction<'_>, fail_at: Option<usize>) -> Result<(), LedgerError> {
-    for (index, statement) in schema::V3.iter().enumerate() {
-        if fail_at == Some(index) {
-            return Err(LedgerError::Sqlite(rusqlite::Error::ExecuteReturnedResults));
-        }
-        tx.execute_batch(statement)?;
-    }
-    tx.pragma_update(None, "user_version", 3)?;
-    Ok(())
-}
-
-fn apply_v4(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    for statement in schema::V4 {
-        tx.execute_batch(statement)?;
-    }
-    tx.pragma_update(None, "user_version", 4)?;
-    Ok(())
-}
-
-#[implements("FR-039-AC-19")]
-fn apply_v5(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    for statement in schema::V5 {
-        tx.execute_batch(statement)?;
-    }
-    tx.pragma_update(None, "user_version", 5)?;
-    Ok(())
-}
-
-#[implements("FR-039-AC-19")]
-fn apply_v6(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
     for statement in schema::V6 {
         let parts = statement.split_whitespace().collect::<Vec<_>>();
         if parts.len() >= 6
@@ -265,12 +231,6 @@ fn apply_v6(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
         }
         tx.execute_batch(statement)?;
     }
-    tx.pragma_update(None, "user_version", 6)?;
-    Ok(())
-}
-
-#[implements("FR-039-AC-15")]
-fn apply_v7(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
     for statement in schema::V7 {
         tx.execute_batch(statement)?;
     }
@@ -307,253 +267,18 @@ fn apply_v7(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
     for statement in schema::CAPACITY_VIEWS {
         tx.execute_batch(statement)?;
     }
-    tx.pragma_update(None, "user_version", 7)?;
-    Ok(())
-}
-
-#[implements("FR-039-AC-14")]
-fn apply_v8(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    for statement in schema::V8 {
-        tx.execute_batch(statement)?;
-    }
-    tx.pragma_update(None, "user_version", 8)?;
-    Ok(())
-}
-
-#[implements("FR-039-AC-14")]
-fn apply_v9(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    for statement in schema::V9 {
-        tx.execute_batch(statement)?;
-    }
-    tx.pragma_update(None, "user_version", 9)?;
-    Ok(())
-}
-
-#[implements("FR-049-AC-2")]
-fn apply_v10(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    for statement in schema::V10 {
-        tx.execute_batch(statement)?;
-    }
-    tx.pragma_update(None, "user_version", 10)?;
-    apply_v11(tx)?;
-    Ok(())
-}
-
-#[implements("FR-038-AC-10", "FR-039-AC-15")]
-fn apply_v11(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    for statement in schema::V11 {
-        tx.execute_batch(statement)?;
-    }
-    tx.pragma_update(None, "user_version", 11)?;
-    apply_v12(tx)
-}
-
-#[implements("FR-039-AC-15")]
-fn apply_v12(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    for statement in schema::V12 {
-        tx.execute_batch(statement)?;
+    for list in [
+        schema::V8,
+        schema::V9,
+        schema::V10,
+        schema::V11,
+        schema::V12,
+    ] {
+        for statement in list {
+            tx.execute_batch(statement)?;
+        }
     }
     tx.pragma_update(None, "user_version", schema::VERSION)?;
-    Ok(())
-}
-
-#[implements("FR-041-AC-11")]
-fn refresh_v6_host_output_view(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS capacity_overload_state(
-           host TEXT NOT NULL, cause TEXT NOT NULL, active INTEGER NOT NULL,
-           updated_at INTEGER NOT NULL, source_basis TEXT NOT NULL,
-           PRIMARY KEY(host,cause))",
-    )?;
-    let drain_cap_column: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('capacity_event') WHERE name='drain_cap_ms'",
-        [],
-        |row| row.get(0),
-    )?;
-    if drain_cap_column == 0 {
-        tx.execute_batch(
-            "ALTER TABLE capacity_event ADD COLUMN drain_cap_ms INTEGER NOT NULL DEFAULT 14400000",
-        )?;
-    }
-    let ceiling_lanes_column: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('capacity_event') WHERE name='ceiling_lanes'",
-        [],
-        |row| row.get(0),
-    )?;
-    if ceiling_lanes_column == 0 {
-        tx.execute_batch("ALTER TABLE capacity_event ADD COLUMN ceiling_lanes INTEGER")?;
-    }
-    let sample_interval_column: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('host_output_sample')
-         WHERE name='sample_interval_ms'",
-        [],
-        |row| row.get(0),
-    )?;
-    if sample_interval_column == 0 {
-        tx.execute_batch(
-            "ALTER TABLE host_output_sample ADD COLUMN sample_interval_ms INTEGER NOT NULL DEFAULT 3600000",
-        )?;
-    }
-    for (column, statement) in [
-        (
-            "ready_buffer",
-            "ALTER TABLE saturation_sample ADD COLUMN ready_buffer INTEGER",
-        ),
-        (
-            "active_lanes",
-            "ALTER TABLE saturation_sample ADD COLUMN active_lanes INTEGER NOT NULL DEFAULT 0",
-        ),
-        (
-            "supplied_lanes",
-            "ALTER TABLE saturation_sample ADD COLUMN supplied_lanes INTEGER",
-        ),
-        (
-            "unsupplied_lanes",
-            "ALTER TABLE saturation_sample ADD COLUMN unsupplied_lanes INTEGER",
-        ),
-        (
-            "ready_share",
-            "ALTER TABLE saturation_sample ADD COLUMN ready_share INTEGER",
-        ),
-        (
-            "registry_current",
-            "ALTER TABLE saturation_sample ADD COLUMN registry_current INTEGER NOT NULL DEFAULT 0",
-        ),
-        (
-            "queued_behind_first",
-            "ALTER TABLE saturation_sample ADD COLUMN queued_behind_first INTEGER",
-        ),
-        (
-            "bootstrap_ticket_pool",
-            "ALTER TABLE saturation_sample ADD COLUMN bootstrap_ticket_pool INTEGER",
-        ),
-    ] {
-        let exists: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('saturation_sample') WHERE name=?1",
-            [column],
-            |row| row.get(0),
-        )?;
-        if exists == 0 {
-            tx.execute_batch(statement)?;
-        }
-    }
-    for (column, statement) in [
-        (
-            "source_basis",
-            "ALTER TABLE saturation_sample ADD COLUMN source_basis TEXT NOT NULL DEFAULT 'unknown'",
-        ),
-        (
-            "unavailable_reason",
-            "ALTER TABLE saturation_sample ADD COLUMN unavailable_reason TEXT",
-        ),
-        (
-            "coverage",
-            "ALTER TABLE saturation_sample ADD COLUMN coverage REAL",
-        ),
-    ] {
-        let exists: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('saturation_sample') WHERE name=?1",
-            [column],
-            |row| row.get(0),
-        )?;
-        if exists == 0 {
-            tx.execute_batch(statement)?;
-        }
-    }
-    let output_window_column: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('capacity_step_lane_output') WHERE name='window_end'",
-        [],
-        |row| row.get(0),
-    )?;
-    if output_window_column == 0 {
-        tx.execute_batch("ALTER TABLE capacity_step_lane_output ADD COLUMN window_end INTEGER")?;
-    }
-    let window_min_column: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM pragma_table_info('capacity_step') WHERE name='window_min_ms'",
-        [],
-        |row| row.get(0),
-    )?;
-    if window_min_column == 0 {
-        tx.execute_batch(
-            "ALTER TABLE capacity_step ADD COLUMN window_min_ms INTEGER NOT NULL DEFAULT 3600000",
-        )?;
-    }
-    tx.execute_batch(
-        "UPDATE capacity_step_lane_output SET window_end=(
-           SELECT s.window_end FROM capacity_step s WHERE s.run_id=capacity_step_lane_output.run_id
-             AND s.step_no=capacity_step_lane_output.step_no LIMIT 1)
-         WHERE window_end IS NULL AND (SELECT COUNT(*) FROM capacity_step s
-           WHERE s.run_id=capacity_step_lane_output.run_id
-             AND s.step_no=capacity_step_lane_output.step_no)=1",
-    )?;
-    refresh_v6_demand_views(tx)?;
-    Ok(())
-}
-
-fn refresh_v6_demand_views(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
-    let definition: Option<String> = tx
-        .query_row(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='capacity_step'",
-            [],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if definition
-        .as_deref()
-        .is_some_and(|sql| sql.contains("'deficit_nonzero'"))
-    {
-        for statement in schema::CAPACITY_VIEWS {
-            if let Some(name) = statement.split_whitespace().nth(2) {
-                tx.execute_batch(&format!("DROP VIEW IF EXISTS {name}"))?;
-            }
-        }
-        tx.execute_batch(
-            "DROP VIEW IF EXISTS unrecorded_hosts_at_zero_deficit;
-             ALTER TABLE capacity_step RENAME TO capacity_step_before_demand_coverage;
-             CREATE TABLE capacity_step(
-               run_id INTEGER NOT NULL, step_no INTEGER NOT NULL, repeat_of INTEGER,
-               host TEXT NOT NULL, lanes INTEGER, window_start INTEGER, window_end INTEGER,
-               rampup_end INTEGER, valid INTEGER,
-               inconclusive_reason TEXT CHECK(inconclusive_reason IS NULL OR
-                 inconclusive_reason IN ('demand_short','deficit_coverage')),
-               deficit_coverage REAL, deficit_zero_throughout INTEGER, host_output_per_hour REAL,
-               tickets_closed INTEGER, prs_merged INTEGER, commits_pushed INTEGER,
-               output_basis TEXT CHECK(output_basis IS NULL OR output_basis IN ('tickets_prs','commits')),
-               queue_wait_p90_s REAL, throttled_share REAL, memory_headroom_min REAL,
-               thermal_headroom_min REAL, slots_busy_equals_sustainable INTEGER,
-               knee_signal INTEGER, knee_reason TEXT CHECK(knee_reason IS NULL OR
-                 knee_reason IN ('output_gain','throttle')),
-               source_basis TEXT NOT NULL DEFAULT '{}', build_slots_busy INTEGER,
-               build_slots_sustainable INTEGER, measurement_values TEXT NOT NULL DEFAULT '{}',
-               window_min_ms INTEGER NOT NULL DEFAULT 3600000);
-             INSERT INTO capacity_step(
-               run_id,step_no,repeat_of,host,lanes,window_start,window_end,rampup_end,valid,
-               inconclusive_reason,deficit_coverage,deficit_zero_throughout,host_output_per_hour,
-               tickets_closed,prs_merged,commits_pushed,output_basis,queue_wait_p90_s,
-               throttled_share,memory_headroom_min,thermal_headroom_min,
-               slots_busy_equals_sustainable,knee_signal,knee_reason,source_basis,
-               build_slots_busy,build_slots_sustainable,measurement_values,window_min_ms)
-             SELECT run_id,step_no,repeat_of,host,lanes,window_start,window_end,rampup_end,valid,
-               CASE inconclusive_reason WHEN 'deficit_nonzero' THEN 'demand_short'
-                 ELSE inconclusive_reason END,
-               deficit_coverage,deficit_zero_throughout,host_output_per_hour,tickets_closed,
-               prs_merged,commits_pushed,output_basis,queue_wait_p90_s,throttled_share,
-               memory_headroom_min,thermal_headroom_min,slots_busy_equals_sustainable,
-               knee_signal,knee_reason,source_basis,build_slots_busy,build_slots_sustainable,
-               measurement_values,window_min_ms FROM capacity_step_before_demand_coverage;
-             DROP TABLE capacity_step_before_demand_coverage;",
-        )?;
-    } else {
-        tx.execute_batch("DROP VIEW IF EXISTS unrecorded_hosts_at_zero_deficit")?;
-        for statement in schema::CAPACITY_VIEWS {
-            if let Some(name) = statement.split_whitespace().nth(2) {
-                tx.execute_batch(&format!("DROP VIEW IF EXISTS {name}"))?;
-            }
-        }
-    }
-    for statement in schema::CAPACITY_VIEWS {
-        tx.execute_batch(statement)?;
-    }
     Ok(())
 }
 
@@ -583,9 +308,9 @@ pub struct CadenceRun {
 }
 
 impl Ledger {
-    /// Opens or creates the ledger as the writer, holding the lock until it is dropped. Older
-    /// supported versions migrate to the current schema in one transaction; a newer or foreign
-    /// file is refused unchanged.
+    /// Opens or creates the ledger as the writer, holding the lock until it is dropped. A new file
+    /// is built at the current version in one transaction; any other version or a foreign file is
+    /// refused unchanged and is reset by hand.
     ///
     /// # Errors
     ///
@@ -593,7 +318,7 @@ impl Ledger {
     /// failure.
     #[implements("FR-039-AC-19")]
     pub fn open(path: &Path, config: &FleetConfig) -> Result<Self, LedgerError> {
-        Self::open_with(path, config, None)
+        Self::open_at(path, config)
     }
 
     /// Returns the latest cadence invocation for a program/team/job tuple.
@@ -620,6 +345,49 @@ impl Ledger {
                 },
             )
             .optional()?)
+    }
+
+    /// Adds a `cadence_failed` defect to `report` for each job of `jobs` (team, job id) whose
+    /// latest run failed, so the tick routes it as a `fix_source` action.
+    ///
+    /// # Errors
+    ///
+    /// A ledger read failure.
+    #[implements("FR-038-AC-28")]
+    pub fn add_failed_cadence_runs(
+        &self,
+        report: &mut crate::fleet::FleetReport,
+        jobs: &[(String, String)],
+    ) -> Result<(), LedgerError> {
+        let mut statement = self.connection.prepare(
+            "SELECT program, team, job_id, detail FROM cadence_job_run
+             WHERE outcome='failed' ORDER BY program, team, job_id",
+        )?;
+        let failed = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (program, team, job_id, detail) in failed {
+            // A removed job's or another program's failure is not this fleet's to fix.
+            if !jobs
+                .iter()
+                .any(|(known_team, known_job)| *known_team == team && *known_job == job_id)
+            {
+                continue;
+            }
+            let job = format!("{program}/{team}/{job_id}");
+            report.add_cadence_failure(
+                &job,
+                detail.unwrap_or_else(|| "cadence run failed".to_owned()),
+            );
+        }
+        Ok(())
     }
 
     /// Starts a cadence invocation, replacing the job's latest run row.
@@ -668,12 +436,8 @@ impl Ledger {
         Ok(())
     }
 
-    #[implements("FR-039-AC-5")]
-    fn open_with(
-        path: &Path,
-        config: &FleetConfig,
-        fail_migration_at: Option<(usize, usize)>,
-    ) -> Result<Self, LedgerError> {
+    #[implements("FR-039-AC-5", "FR-039-AC-21")]
+    fn open_at(path: &Path, config: &FleetConfig) -> Result<Self, LedgerError> {
         refuse_inside_git(path)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| LedgerError::Io {
@@ -686,118 +450,16 @@ impl Ledger {
         let mut connection = Connection::open(path)?;
         connection.pragma_update(None, "journal_mode", "DELETE")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
-        let version = user_version(&connection)?;
-        match version {
+        match user_version(&connection)? {
             0 if has_tables(&connection)? => {
                 return Err(LedgerError::NotALedger(path.to_owned()));
             }
             0 => {
                 let tx = connection.transaction()?;
-                tx.execute_batch(schema::V1)?;
-                apply_v2(&tx, fail_migration_at.map(|(v2, _)| v2))?;
-                apply_v3(&tx, fail_migration_at.map(|(_, v3)| v3))?;
-                apply_v4(&tx)?;
-                apply_v5(&tx)?;
-                apply_v6(&tx)?;
-                apply_v7(&tx)?;
-                apply_v8(&tx)?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
+                build(&tx)?;
                 tx.commit()?;
             }
-            1 => {
-                let tx = connection.transaction()?;
-                apply_v2(&tx, fail_migration_at.map(|(v2, _)| v2))?;
-                apply_v3(&tx, fail_migration_at.map(|(_, v3)| v3))?;
-                apply_v4(&tx)?;
-                apply_v5(&tx)?;
-                apply_v6(&tx)?;
-                apply_v7(&tx)?;
-                apply_v8(&tx)?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            2 => {
-                let tx = connection.transaction()?;
-                apply_v3(&tx, fail_migration_at.map(|(_, v3)| v3))?;
-                apply_v4(&tx)?;
-                apply_v5(&tx)?;
-                apply_v6(&tx)?;
-                apply_v7(&tx)?;
-                apply_v8(&tx)?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            3 => {
-                let tx = connection.transaction()?;
-                apply_v4(&tx)?;
-                apply_v5(&tx)?;
-                apply_v6(&tx)?;
-                apply_v7(&tx)?;
-                apply_v8(&tx)?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            4 => {
-                let tx = connection.transaction()?;
-                apply_v5(&tx)?;
-                apply_v6(&tx)?;
-                apply_v7(&tx)?;
-                apply_v8(&tx)?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            5 => {
-                let tx = connection.transaction()?;
-                apply_v6(&tx)?;
-                apply_v7(&tx)?;
-                apply_v8(&tx)?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            6 => {
-                let tx = connection.transaction()?;
-                apply_v7(&tx)?;
-                refresh_v6_host_output_view(&tx)?;
-                apply_v8(&tx)?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            7 => {
-                let tx = connection.transaction()?;
-                apply_v8(&tx)?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            8 => {
-                let tx = connection.transaction()?;
-                apply_v9(&tx)?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            9 => {
-                let tx = connection.transaction()?;
-                apply_v10(&tx)?;
-                tx.commit()?;
-            }
-            10 => {
-                let tx = connection.transaction()?;
-                apply_v11(&tx)?;
-                tx.commit()?;
-            }
-            11 => {
-                let tx = connection.transaction()?;
-                apply_v12(&tx)?;
-                tx.commit()?;
-            }
-            12 => {}
+            schema::VERSION => {}
             found => {
                 return Err(LedgerError::UnsupportedVersion {
                     path: path.to_owned(),
@@ -1146,67 +808,30 @@ pub fn record_status(config: &FleetConfig, report: &mut FleetReport) {
     }
 }
 
-/// Records one `fleet status` run after completing the assignment rows its commit depends on: a
-/// failure of the completion is a defect of this run and is committed with it. `fleet tick` calls
-/// this too, so a fleet that runs only ticks does not leave killed `fleet assign` rows `pending`.
-pub fn record_status_completing(
+/// Records one `fleet status` run after recording the relay sends that answer open tick actions:
+/// a failure of that read is a defect of this run and is committed with it. `fleet tick` records
+/// the sends the same way.
+pub fn record_status_with_action_sends(
     config: &FleetConfig,
     settings: &crate::fleet::tick::TickSettings,
     report: &mut FleetReport,
     bus: &mut impl crate::fleet::assign::AssignBus,
 ) {
-    complete_assignments(config, settings, report, bus);
+    action_sends(config, settings, report, bus);
     record_status(config, report);
 }
 
-/// Completes pending assignment rows ahead of a ledger commit. A source failure is a defect;
-/// bounded receipt-history limitations are retained as notices. `fleet status` and `fleet tick`
-/// share this step.
-#[implements("FR-039-AC-12", "FR-034-AC-17")]
-pub fn complete_assignments(
+/// Records the relay sends that answer open tick actions ahead of a ledger commit; a failure is
+/// an `unreadable_source` defect of `relay:action_sends`.
+#[implements("FR-039-AC-13")]
+pub fn action_sends(
     config: &FleetConfig,
     settings: &crate::fleet::tick::TickSettings,
     report: &mut FleetReport,
     bus: &mut impl crate::fleet::assign::AssignBus,
 ) {
-    if let Some(boundary) = config.acknowledged_receipt_history_before_ms {
-        eprintln!(
-            "relay:order_history: operator acknowledged missing receipts before {boundary}; older assignment outcomes remain unresolved, not complete"
-        );
-    }
-    if let Err(error) = assign_rows::complete_pending_classified(config, settings, bus) {
-        let partial = matches!(error, assign_rows::CompletionFailure::PartialHistory(_));
-        report.add_unreadable_source(
-            "relay:order_history",
-            format!("assignment completion: {error}"),
-        );
-        if partial {
-            for defect in &mut report.defects {
-                if defect.source == "relay:order_history" && defect.observed_ms == report.run_ms {
-                    defect.kind = crate::fleet::DefectKind::PartialHistory;
-                }
-            }
-            let mut moved = Vec::new();
-            report.defects.retain(|defect| {
-                if defect.kind == crate::fleet::DefectKind::PartialHistory {
-                    moved.push(defect.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            report.notices.extend(moved);
-            report.defects.sort();
-            report.notices.sort();
-            report.complete = report.defects.is_empty()
-                && report.rows.iter().all(|row| {
-                    !matches!(
-                        row.class,
-                        crate::fleet::classify::ClassKind::Unknown
-                            | crate::fleet::classify::ClassKind::Unreachable
-                    )
-                });
-        }
+    if let Err(error) = assign_rows::record_action_sends(config, settings, bus) {
+        report.add_unreadable_source("relay:action_sends", error);
     }
 }
 
@@ -1261,7 +886,7 @@ pub fn query(path: &Path, view: &str, since: Option<Duration>) -> Result<LedgerR
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     let found = user_version(&connection)?;
-    if found > schema::VERSION {
+    if found != schema::VERSION {
         return Err(LedgerError::UnsupportedVersion {
             path: path.to_owned(),
             found,

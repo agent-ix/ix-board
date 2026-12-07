@@ -18,7 +18,7 @@ use crate::fleet::{HookEvent, HookKind, RawEvent};
 ///
 /// # Errors
 /// `relay_record_decode` naming the event's position.
-#[implements("FR-053-AC-10")]
+#[implements("FR-053-AC-10", "FR-034-AC-46")]
 pub fn event(json: &str, position: usize) -> Result<RawEvent, Violation> {
     let decode = || {
         Violation::new(
@@ -40,6 +40,14 @@ pub fn event(json: &str, position: usize) -> Result<RawEvent, Violation> {
         .get("server_ms")
         .and_then(serde_json::Value::as_i64)
         .ok_or_else(decode)?;
+    // A turn that ended on a question to the user is its own kind: the lane waits on a human.
+    let kind = if kind == HookKind::Stop
+        && value.get("last_class").and_then(serde_json::Value::as_str) == Some("question")
+    {
+        HookKind::Question
+    } else {
+        kind
+    };
     Ok(RawEvent {
         addr: addr.to_owned(),
         transcript_id: value

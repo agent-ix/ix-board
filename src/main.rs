@@ -71,16 +71,6 @@ enum Command {
         #[command(subcommand)]
         command: FailuresCommand,
     },
-    /// Append a local agent hook event.
-    LaneEvent {
-        #[command(subcommand)]
-        command: ix_board::lane_event::EmitCommand,
-    },
-    /// Collect local lane events for node_exporter.
-    LaneEvents {
-        #[command(subcommand)]
-        command: ix_board::lane_event::CollectCommand,
-    },
     /// Inspect shared cache and quota state without resolving credentials.
     Cache {
         #[command(subcommand)]
@@ -125,9 +115,6 @@ enum Command {
         /// Team names: herdr workspace labels, on any machine.
         #[arg(required = true, num_args = 1..)]
         teams: Vec<String>,
-        /// Quiet time after which a ready agent counts as idle (for example 90s, 20m, 2h).
-        #[arg(long, default_value = "20m", value_parser = parse_duration)]
-        idle_after: u64,
         /// Prometheus text exposition URL containing ix-build running-owner metrics.
         #[arg(long)]
         lease_metrics_url: Option<String>,
@@ -296,25 +283,20 @@ fn default_worktree_root() -> PathBuf {
 
 #[derive(Subcommand, Debug)]
 enum FleetCommand {
-    /// Compare fleet status against fresh per-lane evidence (hourly cadence job).
-    SelfTest,
-    /// Classify every registered agent lane from relay, Prometheus and order evidence.
+    /// Classify every evaluated agent lane from session, relay and Prometheus evidence.
     Status,
     /// Check every outside source the fleet reads against its contract, per host.
     Contracts {
         #[command(subcommand)]
         command: ContractsCommand,
     },
-    /// Send a lane its ordered tickets as a relay order, store the list, and wait for the outcome.
+    /// Send a lane its ordered tickets, store the list and record the assignment.
     Assign {
         /// Lane address server:workspace:tab.
         lane: String,
-        /// Ticket identifiers in order; the first is the expected ticket.
+        /// Ticket identifiers in order.
         #[arg(required = true, num_args = 1..)]
         tickets: Vec<String>,
-        /// Acknowledgement deadline (for example 90s, 5m).
-        #[arg(long, default_value = "5m", value_parser = parse_duration)]
-        deadline: u64,
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     Tick {
@@ -357,12 +339,9 @@ enum CadenceCommand {
         /// Registered program; its team comes from the program registry.
         #[arg(long)]
         program: String,
-        /// Emit an alert when the cadence checker job is overdue.
+        /// Mark the report when the cadence checker job is missing or due.
         #[arg(long)]
         alert: bool,
-        /// Describe an alert's single recipient without sending a notification.
-        #[arg(long, requires = "alert")]
-        dry_run: bool,
         /// Override the configured cadence manifest.
         #[arg(long)]
         manifest: Option<PathBuf>,
@@ -508,12 +487,6 @@ enum RetroCommand {
         /// Registered program, read with no retro file from the program registry.
         #[arg(long, required_unless_present = "config")]
         program: Option<String>,
-        /// Send stored delta defects to the cadence manifest alert_recipient.
-        #[arg(long)]
-        notify: bool,
-        /// Cadence manifest carrying the single alert_recipient.
-        #[arg(long)]
-        manifest: Option<PathBuf>,
     },
     /// Append one record per UTC day from Linear and GitHub history.
     Backfill {
@@ -752,7 +725,6 @@ enum Output {
     Drift(DriftReport),
     Agents(AgentsReport),
     Fleet(ix_board::fleet::FleetReport),
-    FleetSelfTest(ix_board::fleet::activity::SelfTest),
     FleetContracts(ix_board::fleet::contract::check::ContractsReport),
     FleetLedger(ix_board::fleet::ledger::LedgerRows),
     FleetDefectRoute {
@@ -835,13 +807,7 @@ fn parse_positive_size(value: &str) -> Result<NonZeroUsize, String> {
         .map_err(|_| "size must be a positive whole number".to_owned())
 }
 
-#[implements(
-    "FR-052-AC-1",
-    "FR-052-AC-3",
-    "FR-018-AC-20",
-    "FR-054-AC-1",
-    "FR-054-AC-7"
-)]
+#[implements("FR-018-AC-20", "FR-054-AC-1", "FR-054-AC-7")]
 fn main() -> std::process::ExitCode {
     let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -851,12 +817,7 @@ fn main() -> std::process::ExitCode {
                 .iter()
                 .position(|arg| arg == "coordinator")
                 .is_some_and(|index| args.iter().skip(index + 1).any(|arg| arg == "hook"));
-            let hook = coordinator_hook
-                || args
-                    .iter()
-                    .position(|arg| arg == "lane-event")
-                    .is_some_and(|index| args.iter().skip(index + 1).any(|arg| arg == "emit"));
-            let code = if hook {
+            let code = if coordinator_hook {
                 0
             } else {
                 u8::try_from(error.exit_code()).unwrap_or(2)
@@ -883,8 +844,6 @@ fn main() -> std::process::ExitCode {
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
-        Command::LaneEvent { command } => return ix_board::lane_event::run_emit(command),
-        Command::LaneEvents { command } => return ix_board::lane_event::run_collect(command),
         command => cli.command = command,
     }
     let diagnostics = Diagnostics::resolved(cli.diagnostics_format, cli.color);
@@ -1035,27 +994,12 @@ fn output_outcome(output: &Output) -> Outcome {
             Outcome::Partial
         }
         Output::Fleet(_) => Outcome::Ok,
-        Output::FleetAssign(report) if report.confirmed() => Outcome::Ok,
-        Output::FleetAssign(report) if report.operational_failure() => Outcome::Internal,
-        Output::FleetAssign(_) => Outcome::Partial,
+        Output::FleetAssign(report) if report.succeeded() => Outcome::Ok,
+        Output::FleetAssign(_) => Outcome::Internal,
         // A committed tick succeeded; per-host defects are in its `complete` field and
         // `unavailable` list, not in the exit status.
         Output::CadenceDue(report) if report.exit_code() == 1 => Outcome::Partial,
         Output::CadenceDue(report) if report.exit_code() == 2 => Outcome::Refused,
-        Output::FleetSelfTest(report) if report.exit_code == 1 => Outcome::Partial,
-        Output::FleetSelfTest(report) if report.exit_code == 2 => Outcome::Refused,
-        Output::CadenceRun(report)
-            if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest)
-                && report.exit_status == Some(1) =>
-        {
-            Outcome::Partial
-        }
-        Output::CadenceRun(report)
-            if report.kind == Some(ix_board::cadence::JobKind::FleetSelfTest)
-                && report.exit_status == Some(2) =>
-        {
-            Outcome::Refused
-        }
         Output::CadenceRun(report) if !report.succeeded => Outcome::Internal,
         Output::FleetSaturation(report) if !report.complete => Outcome::Partial,
         Output::Agents(report) => match report.coverage() {
@@ -1195,9 +1139,8 @@ fn run(command: Command) -> Result<Output, Error> {
         } => run_drift(&config, evidence.as_ref(), live),
         Command::Agents {
             teams,
-            idle_after,
             lease_metrics_url,
-        } => run_agents(&teams, idle_after, lease_metrics_url.as_deref()).map(Output::Agents),
+        } => run_agents(&teams, lease_metrics_url.as_deref()).map(Output::Agents),
         Command::Hygiene { command } => match command {
             HygieneCommand::Check(args) => run_hygiene(&args, false).map(Output::Hygiene),
             HygieneCommand::Clean { args, apply } => run_hygiene(&args, apply).map(Output::Hygiene),
@@ -1212,9 +1155,6 @@ fn run(command: Command) -> Result<Output, Error> {
                     policies,
                 },
         } => run_build_status(&metrics_url, &policies).map(Output::BuildStatus),
-        Command::Fleet {
-            command: FleetCommand::SelfTest,
-        } => run_fleet_self_test().map(Output::FleetSelfTest),
         Command::Fleet {
             command: FleetCommand::Status,
         } => run_fleet_status().map(Output::Fleet),
@@ -1241,13 +1181,8 @@ fn run(command: Command) -> Result<Output, Error> {
         } => run_fleet_saturation(matches!(command, Some(SaturationCommand::Collect)))
             .map(Output::FleetSaturation),
         Command::Fleet {
-            command:
-                FleetCommand::Assign {
-                    lane,
-                    tickets,
-                    deadline,
-                },
-        } => run_fleet_assign(lane, tickets, deadline).map(Output::FleetAssign),
+            command: FleetCommand::Assign { lane, tickets },
+        } => run_fleet_assign(lane, tickets).map(Output::FleetAssign),
         Command::Fleet {
             command:
                 FleetCommand::Ledger {
@@ -1351,20 +1286,8 @@ fn run(command: Command) -> Result<Output, Error> {
                 },
         } => run_retro_snapshot(config.as_deref(), program.as_deref(), &window),
         Command::Retro {
-            command:
-                RetroCommand::Delta {
-                    config,
-                    program,
-                    notify,
-                    manifest,
-                },
-        } => run_retro_delta(
-            config.as_deref(),
-            program.as_deref(),
-            notify,
-            manifest.as_deref(),
-        )
-        .map(Output::RetroDelta),
+            command: RetroCommand::Delta { config, program },
+        } => run_retro_delta(config.as_deref(), program.as_deref()).map(Output::RetroDelta),
         Command::Retro {
             command:
                 RetroCommand::Backfill {
@@ -1568,17 +1491,13 @@ fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
                 as std::sync::Arc<dyn ix_board::fleet::SeriesSource>,
             Err(error) => std::sync::Arc::new(live::UnavailablePrometheus(error.to_string())),
         });
-    let (relay, receipts) = live::read_relay(config.host_timeout);
+    let relay = live::read_relay(config.host_timeout);
     let role_observations = relay
         .as_ref()
         .ok()
         .map(|snapshot| snapshot.events.clone())
         .unwrap_or_default();
-    let sources = ix_board::fleet::Sources {
-        relay,
-        series,
-        receipts: &receipts,
-    };
+    let sources = ix_board::fleet::Sources { relay, series };
     let local_now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {
@@ -1596,9 +1515,8 @@ fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
     Ok(report)
 }
 
-/// Commits the run, completing the `assignment_history` rows a killed `fleet assign` left pending, or
-/// confirmed before their deadline, in the same pass (FR-035 behavior 10). A relay that cannot be
-/// reached is already a defect of the report, and the run is recorded without the completion.
+/// Commits the run with the relay sends that answer open tick actions (FR-039-AC-13). A relay that
+/// cannot be reached is already a defect of the report, and the run is recorded without them.
 #[implements("FR-039-AC-14")]
 fn record_run(
     config: &ix_board::fleet::FleetConfig,
@@ -1621,7 +1539,7 @@ fn record_run(
         });
     match relay {
         Some(mut relay) => {
-            ix_board::fleet::ledger::record_status_completing(
+            ix_board::fleet::ledger::record_status_with_action_sends(
                 config,
                 tick_settings,
                 report,
@@ -1655,7 +1573,7 @@ fn run_fleet_ledger_route_defect(defect_id: i64, ticket: &str) -> Result<i64, Er
         settings.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
     )?;
-    let (relay, _receipts) = ix_board::fleet::live::read_relay(config.host_timeout);
+    let relay = ix_board::fleet::live::read_relay(config.host_timeout);
     let relay = relay.map_err(|error| Error::Fleet(FleetError::Relay(error.to_string())))?;
     let path = ledger::resolve_path(&config).map_err(|e| FleetError::Ledger(e.to_string()))?;
     let mut store = ledger::Ledger::open(&path, &config)
@@ -1677,7 +1595,7 @@ fn run_fleet_cycle_start(
         settings.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
     )?;
-    let (relay, _receipts) = ix_board::fleet::live::read_relay(config.host_timeout);
+    let relay = ix_board::fleet::live::read_relay(config.host_timeout);
     let relay = relay.map_err(|error| Error::Fleet(FleetError::Relay(error.to_string())))?;
     let path = ledger::resolve_path(&config).map_err(|e| FleetError::Ledger(e.to_string()))?;
     let mut store = ledger::Ledger::open(&path, &config)
@@ -1712,7 +1630,7 @@ fn run_fleet_cycle_end(session_addr: &str) -> Result<FleetCycleReport, Error> {
         settings.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
     )?;
-    let (relay, _receipts) = ix_board::fleet::live::read_relay(config.host_timeout);
+    let relay = ix_board::fleet::live::read_relay(config.host_timeout);
     let relay = relay.map_err(|error| Error::Fleet(FleetError::Relay(error.to_string())))?;
     let path = ledger::resolve_path(&config).map_err(|e| FleetError::Ledger(e.to_string()))?;
     let mut store = ledger::Ledger::open(&path, &config)
@@ -2013,7 +1931,6 @@ fn run_fleet_capacity_window(
 fn run_fleet_assign(
     lane: String,
     tickets: Vec<String>,
-    deadline_secs: u64,
 ) -> Result<ix_board::fleet::assign::AssignReport, Error> {
     use ix_board::fleet::{assign, live};
     let config_error = |e: String| Error::Fleet(ix_board::fleet::FleetError::Config(e));
@@ -2042,14 +1959,7 @@ fn run_fleet_assign(
         caller,
     )
     .map_err(config_error)?;
-    let request = assign::AssignRequest {
-        lane,
-        tickets,
-        deadline: std::time::Duration::from_secs(deadline_secs),
-        poll: std::time::Duration::from_secs(2),
-        focus_window_ms: i64::try_from(fleet.focus_window.as_millis()).unwrap_or(i64::MAX),
-        team_keys: fleet.team_keys.clone(),
-    };
+    let request = assign::AssignRequest { lane, tickets };
     let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
         .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
     Ok(assign::assign(
@@ -2058,11 +1968,7 @@ fn run_fleet_assign(
 }
 
 #[implements("FR-018-AC-30")]
-fn run_agents(
-    teams: &[String],
-    idle_after: u64,
-    lease_metrics_url: Option<&str>,
-) -> Result<AgentsReport, Error> {
+fn run_agents(teams: &[String], lease_metrics_url: Option<&str>) -> Result<AgentsReport, Error> {
     let hosts = ix_board::agents::system_hosts()?;
     let metrics_url = lease_metrics_url
         .map(str::to_owned)
@@ -2105,11 +2011,13 @@ fn run_agents(
             .map_err(|error| error.to_string())?;
         Ok(first_ready(read, &mut warnings))
     };
+    let classes =
+        ix_board::agents::live_lane_classes(teams).map_err(ix_board::agents::AgentsError::Fleet)?;
     let mut report = ix_board::agents::build_report_with_leases(
         &hosts,
         teams,
-        idle_after,
         ix_board::agents::HOST_TIMEOUT,
+        &classes,
         &mut next_ready,
         &leases,
     );
@@ -2189,7 +2097,7 @@ fn run_retro_snapshot(
         github: &retro::live::LiveGithub,
         agents: &agents,
         gate_log: &retro::live::FileGateLog,
-        relay: &retro::live::RedisCliRelay,
+        relay: &retro::live::LiveRelay,
         local: &retro::live::SystemLocal,
     };
     let now = std::time::SystemTime::now()
@@ -2211,8 +2119,6 @@ fn run_retro_snapshot(
 fn run_retro_delta(
     config_path: Option<&std::path::Path>,
     program: Option<&str>,
-    notify: bool,
-    cadence_manifest: Option<&std::path::Path>,
 ) -> Result<retro::DeltaReport, Error> {
     let config = retro_config(config_path, program)?;
     let store = retro::Store::from_env(&config.team).map_err(retro::RetroError::from)?;
@@ -2225,38 +2131,7 @@ fn run_retro_delta(
             .record_retro_defects(&config.team, &report.defects, cadence_now_ms())
             .map_err(|error| Error::Cadence(error.to_string()))?;
     }
-    if notify && !report.defects.is_empty() {
-        let path = ix_board::cadence::manifest_path(cadence_manifest)
-            .map_err(|error| Error::Cadence(error.to_string()))?;
-        let manifest = ix_board::cadence::load_manifest(&path)
-            .map_err(|error| Error::Cadence(error.to_string()))?;
-        retro::notify_defects(
-            &report,
-            true,
-            manifest.alert_recipient.as_deref(),
-            send_relay_message,
-        )
-        .map_err(|message| Error::Retro(retro::RetroError::Evaluation(message)))?;
-    }
     Ok(report)
-}
-
-#[implements("FR-049-AC-5")]
-#[implements("FR-027-AC-12")]
-fn send_relay_message(recipient: &str, message: &str) -> Result<(), String> {
-    let output = std::process::Command::new("agent-msg")
-        .args(["send", recipient, message])
-        .output()
-        .map_err(|error| format!("could not run agent-msg: {error}"))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "agent-msg send {recipient} exited {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
 }
 
 fn run_retro_backfill(
@@ -2413,48 +2288,6 @@ fn run_retro_eval(
         .map(|_| scoped_session_rows.clone())
         .map_err(Clone::clone);
     let session_rows = scoped_session_rows.as_slice();
-    let mut sessions_by_role =
-        std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
-    for row in session_rows {
-        let Some(started_at) = row.get("started_at").and_then(serde_json::Value::as_i64) else {
-            continue;
-        };
-        if started_at < window.start_ms || started_at >= window.end_ms {
-            continue;
-        }
-        let (Some(address), Some(role)) = (
-            row.get("session_addr").and_then(serde_json::Value::as_str),
-            row.get("session_role").and_then(serde_json::Value::as_str),
-        ) else {
-            continue;
-        };
-        if !address_belongs_to_team(address, &config.herdr_teams) {
-            continue;
-        }
-        sessions_by_role
-            .entry(role.to_owned())
-            .or_default()
-            .insert(address.to_owned());
-    }
-    let lane_order_scope = retro::eval::LaneOrderScope {
-        team_id: Some(team.clone()),
-        sessions_by_role,
-    };
-    let session_lane_order_adapters =
-        retro_eval_stage_bounded("current.session_lane_orders", &run_scope, || {
-            collect_session_lane_order_adapters(
-                &source_specs,
-                fleet_ledger_path.as_deref(),
-                settings.ready_state.as_deref(),
-                &config.projects,
-                &window,
-                &team,
-                &config.herdr_teams,
-                session_rows,
-            )
-        })
-        .unwrap_or_else(Err)
-        .unwrap_or_default();
     let mut current_adapters = retro::eval::declared_adapters(&source_specs);
     current_adapters.extend(retro::eval::retro_adapters(&source_specs, records, &window));
     current_adapters.extend(retro::eval::retro_record_adapters(
@@ -2547,13 +2380,12 @@ fn run_retro_eval(
         &source_specs,
         "ledger.",
         || {
-            retro::eval::ledger_adapters_scoped(
+            retro::eval::ledger_adapters(
                 &source_specs,
                 fleet_ledger_path.as_deref(),
                 settings.ready_state.as_deref(),
                 &config.projects,
                 &window,
-                &lane_order_scope,
             )
         },
     ));
@@ -2678,21 +2510,17 @@ fn run_retro_eval(
             continue;
         };
         let session_key = (session.role.clone(), session.id.clone());
-        let mut session_source_adapters = session_transcript_adapters
+        let session_source_adapters = session_transcript_adapters
             .get(&session_key)
             .cloned()
             .unwrap_or_default();
-        if let Some(adapters) = session_lane_order_adapters.get(&session_key) {
-            session_source_adapters.extend(adapters.clone());
-        }
         if !session_source_adapters.is_empty() {
             let scoped_rules = spec
                 .rules
                 .iter()
                 .filter(|rule| {
                     rule.method == "deterministic"
-                        && (rule.query_or_rubric.starts_with("transcript.")
-                            || is_lane_order_query(&rule.query_or_rubric))
+                        && rule.query_or_rubric.starts_with("transcript.")
                 })
                 .cloned()
                 .collect::<Vec<_>>();
@@ -2722,9 +2550,7 @@ fn run_retro_eval(
             let scoped_metrics = spec
                 .metrics
                 .iter()
-                .filter(|metric| {
-                    metric.query.starts_with("transcript.") || is_lane_order_query(&metric.query)
-                })
+                .filter(|metric| metric.query.starts_with("transcript."))
                 .cloned()
                 .collect::<Vec<_>>();
             for metric in
@@ -2887,13 +2713,6 @@ fn address_belongs_to_team(address: &str, teams: &[String]) -> bool {
         .any(|team| workspace.eq_ignore_ascii_case(team.as_str()))
 }
 
-fn is_lane_order_query(query: &str) -> bool {
-    matches!(
-        query,
-        "ledger.lane_orders_due" | "ledger.lane_orders_not_taken_up"
-    )
-}
-
 type SessionQueryValues = std::collections::BTreeMap<String, retro::eval::QueryValue>;
 type SessionAdapterValues = std::collections::BTreeMap<(String, String), SessionQueryValues>;
 type TranscriptAdapterValues = (
@@ -2905,68 +2724,6 @@ struct TranscriptDispatchContext<'a> {
     inventory: &'a Result<retro::eval::transcript::TranscriptInventory, String>,
     transcript_id_column_present: &'a Result<bool, String>,
     coverage_start_ms: i64,
-}
-
-#[implements("FR-047-AC-1")]
-fn collect_session_lane_order_adapters(
-    specs: &[retro::eval::RoleSpec],
-    ledger_path: Option<&std::path::Path>,
-    ready_state: Option<&str>,
-    projects: &[String],
-    window: &retro::eval::EvalWindow,
-    team: &str,
-    team_workspaces: &[String],
-    session_rows: &[serde_json::Map<String, serde_json::Value>],
-) -> Result<SessionAdapterValues, String> {
-    let mut result = std::collections::BTreeMap::new();
-    let mut identities = std::collections::BTreeSet::new();
-    for row in session_rows {
-        let (Some(at), Some(address), Some(role)) = (
-            row.get("started_at").and_then(serde_json::Value::as_i64),
-            row.get("session_addr").and_then(serde_json::Value::as_str),
-            row.get("session_role").and_then(serde_json::Value::as_str),
-        ) else {
-            continue;
-        };
-        if at >= window.start_ms
-            && at < window.end_ms
-            && address_belongs_to_team(address, team_workspaces)
-        {
-            identities.insert((role.to_owned(), address.to_owned()));
-        }
-    }
-    if identities.len() > retro::eval::transcript::DEFAULT_MAX_TRANSCRIPT_SESSIONS {
-        return Err("lane-order scope exceeds the bounded session limit".to_owned());
-    }
-    for (role, address) in identities {
-        let Some(spec) = specs.iter().find(|spec| spec.role == role) else {
-            continue;
-        };
-        let mut scoped_spec = spec.clone();
-        scoped_spec.rules.retain(|rule| {
-            rule.method == "deterministic" && is_lane_order_query(&rule.query_or_rubric)
-        });
-        if scoped_spec.rules.is_empty() {
-            continue;
-        }
-        let scope = retro::eval::LaneOrderScope {
-            team_id: Some(team.to_owned()),
-            sessions_by_role: std::collections::BTreeMap::from([(
-                role.clone(),
-                std::collections::BTreeSet::from([address.clone()]),
-            )]),
-        };
-        let adapters = retro::eval::ledger_adapters_scoped(
-            &[scoped_spec],
-            ledger_path,
-            ready_state,
-            projects,
-            window,
-            &scope,
-        );
-        result.insert((role, address), adapters);
-    }
-    Ok(result)
 }
 
 #[implements("FR-047-AC-5")]
@@ -3529,7 +3286,7 @@ fn collect_eval_retro_record(
         github: &github,
         agents: &agents,
         gate_log: &retro::live::FileGateLog,
-        relay: &retro::live::RedisCliRelay,
+        relay: &retro::live::LiveRelay,
         local: &retro::live::SystemLocal,
     };
     let metrics = retro::metrics::collect_selected(config, frame, &sources, &requested);
@@ -3627,12 +3384,7 @@ fn run_cadence(command: CadenceCommand) -> Result<Output, Error> {
     }
     .map_err(|error| Error::Cadence(error.to_string()))?;
     match command {
-        CadenceCommand::Due {
-            program,
-            alert,
-            dry_run,
-            ..
-        } => {
+        CadenceCommand::Due { program, alert, .. } => {
             let ledger = ix_board::cadence::open_ledger(settings.as_ref())
                 .map_err(|error| Error::Cadence(error.to_string()))?;
             let team = ix_board::cadence::program_team(settings.as_ref(), &program)
@@ -3646,25 +3398,11 @@ fn run_cadence(command: CadenceCommand) -> Result<Output, Error> {
                 alert,
             )
             .map_err(|error| Error::Cadence(error.to_string()))?;
-            ix_board::cadence::notify_if_alert(
-                &report,
-                manifest.alert_recipient.as_deref(),
-                |recipient, message| {
-                    if dry_run {
-                        eprintln!("dry-run: cadence alert to {recipient}; no notification sent");
-                        Ok(())
-                    } else {
-                        send_relay_message(recipient, message)
-                    }
-                },
-            )
-            .map_err(|error| Error::Cadence(error.to_string()))?;
             Ok(Output::CadenceDue(report))
         }
         CadenceCommand::Run { job, .. } => {
-            let report = ix_board::cadence::run_job_with_manifest_path(
+            let report = ix_board::cadence::run_job(
                 &manifest,
-                Some(&path),
                 || ix_board::cadence::open_ledger(settings.as_ref()),
                 &job,
                 cadence_now_ms(),
@@ -3689,9 +3427,6 @@ fn run_linear(command: Command) -> Result<Output, Error> {
     let result = match command {
         Command::Coordinator { .. } => {
             unreachable!("coordinator is handled before network dispatch")
-        }
-        Command::LaneEvent { .. } | Command::LaneEvents { .. } => {
-            unreachable!("local activity commands are handled before normal dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),
         Command::Auth { .. } => unreachable!("auth commands are handled before Linear dispatch"),
@@ -4571,7 +4306,6 @@ fn render_human(output: &Output) -> String {
         Output::Agents(report) => render_text(report),
         Output::Fleet(report) => ix_board::fleet::render_text(report),
         Output::FleetContracts(report) => ix_board::fleet::contract::check::render_text(report),
-        Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
                 "{} hygiene: free={} floor={} targets={} process_evidence_complete={} uninspectable={} foreign_namespace={} lsof_unstatable_mounts={} process_evidence_scope={:?} unsupported={}",
@@ -5694,13 +5428,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("ledger.sqlite");
         let config = FleetConfig::default();
-        assert!(config.hosts.is_empty());
         let writer = super::saturation_writer_config(&config, ["host-a", "host-a"].into_iter());
         assert_eq!(writer.hosts, ["host-a"]);
-        assert!(
-            config.hosts.is_empty(),
-            "live source configuration is unchanged"
-        );
         record_saturation_samples(
             &path,
             &writer,
@@ -5794,7 +5523,7 @@ mod tests {
     use ix_cli_kit::exit::Outcome;
     use ix_trace_rs::trace;
 
-    #[trace("FR-034-AC-10", "FR-034-AC-15", "FR-034-AC-17", "FR-034-AC-38")]
+    #[trace("FR-034-AC-15", "FR-034-AC-17", "FR-034-AC-38")]
     #[test]
     fn fleet_exit_status_fails_only_when_no_lane_was_read() {
         let base = FleetReport {
@@ -5805,11 +5534,11 @@ mod tests {
             hosts: Vec::new(),
             defects: Vec::new(),
             notices: vec![Defect {
-                kind: DefectKind::DestinationGone,
-                source: "relay.receipts".into(),
+                kind: DefectKind::StaleRegistration,
+                source: "relay.registry".into(),
                 host: None,
                 lane: Some("host-a:team:gone".into()),
-                reason: "destination absent from verified registry".into(),
+                reason: "registration has no verified place".into(),
                 observed_ms: 1_000,
                 first_seen_ms: None,
             }],
@@ -5826,7 +5555,6 @@ mod tests {
             host: host.to_owned(),
             class,
             reason: None,
-            stale_order: false,
             contradictions: Vec::new(),
             state_age_secs: None,
             last_event_ms: None,
@@ -5878,7 +5606,7 @@ mod tests {
         let report: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(report["complete"], false);
         assert_eq!(report["rows"].as_array().unwrap().len(), 2);
-        assert_eq!(report["notices"][0]["kind"], "destination_gone");
+        assert_eq!(report["notices"][0]["kind"], "stale_registration");
         assert_eq!(report["defects"].as_array().unwrap().len(), 2);
 
         // No row could be read: the run fails.
@@ -6174,13 +5902,7 @@ mod tests {
             .execute_batch(
                 "PRAGMA user_version=9;
                  CREATE TABLE run(relay_ms INTEGER NOT NULL);
-                 INSERT INTO run VALUES (1700000000000);
-                 CREATE TABLE lane_orders_due(
-                   order_id TEXT, lane TEXT, at_ms INTEGER, available INTEGER,
-                   unavailable_reason TEXT);
-                 INSERT INTO lane_orders_due VALUES
-                   ('team-order','test:TEST:coder',1700000000100,1,NULL),
-                   ('foreign-order','test:OTHER:coder',1700000000100,1,NULL);",
+                 INSERT INTO run VALUES (1700000000000);",
             )
             .expect("seed read-only ledger fixture");
         drop(connection);
@@ -6216,8 +5938,7 @@ mod tests {
             }],
             rules: vec![
                 rule("CODE-R11-E1", "transcript.coder_merge_commands"),
-                rule("PLAN-R01-E1", "ledger.lane_orders_due"),
-                rule("MIND-R01-E1", "relay.minder_orders_without_expect_ticket"),
+                rule("MIND-R03-E1", "relay.push_next_ticket_unsent_in_tick"),
                 rule("LEAD-R02-E1", "github.review_ready_prs_undispatched"),
             ],
         }];
@@ -6238,23 +5959,7 @@ mod tests {
         let transcript_before =
             fs::read(&transcript_path).expect("read transcript before evaluation");
 
-        let lane_adapters = super::collect_session_lane_order_adapters(
-            &specs,
-            Some(&ledger_path),
-            None,
-            &[],
-            &window,
-            "TEST",
-            &["TEST".to_owned()],
-            std::slice::from_ref(&session_row),
-        )
-        .expect("collect scoped lane-order adapter");
         let session_key = ("coder".to_owned(), "test:TEST:coder".to_owned());
-        assert!(matches!(
-            lane_adapters[&session_key]["ledger.lane_orders_due"],
-            QueryValue::Value { value: 1.0, .. }
-        ));
-
         let turns = ix_board::retro::eval::transcript::turn_rows_from_ledger(&[session_row]);
         let inventory = ix_board::retro::eval::transcript::discover_transcripts(
             home.path(),
@@ -6284,7 +5989,7 @@ mod tests {
             std::time::Duration::from_millis(10),
         );
         assert!(matches!(
-            relay_adapters["relay.minder_orders_without_expect_ticket"],
+            relay_adapters["relay.push_next_ticket_unsent_in_tick"],
             QueryValue::Unavailable { .. }
         ));
         let github_adapters = ix_board::retro::eval::github_rules::adapters(
@@ -6299,11 +6004,10 @@ mod tests {
         ));
 
         let mut composed = BTreeMap::new();
-        composed.extend(lane_adapters[&session_key].clone());
         composed.extend(transcript_adapters[&session_key].clone());
         composed.extend(relay_adapters);
         composed.extend(github_adapters);
-        assert_eq!(composed.len(), 4);
+        assert_eq!(composed.len(), 3);
         assert_eq!(
             fs::read(&ledger_path).expect("read ledger after evaluation"),
             ledger_bytes_before
@@ -7172,24 +6876,16 @@ mod tests {
 #[cfg(test)]
 mod fleet_assign_output {
     use super::*;
-    use ix_board::fleet::assign::{AssignDefect, AssignReport, AssignResult};
+    use ix_board::fleet::assign::{AssignDefect, AssignReport};
     use ix_trace_rs::trace;
 
-    fn report(result: AssignResult) -> AssignReport {
+    fn report() -> AssignReport {
         AssignReport {
             sender_role: "orchestrator".into(),
             sender_addr: "test-server:test-workspace:test-lead".into(),
             lane: "test-server:test-workspace:test-lane".into(),
             tickets: vec!["SWM-211".into()],
-            order_id: Some("order-1".into()),
-            expect_ticket: "SWM-211".into(),
-            started_at_ms: 1,
-            sent_at_ms: Some(2),
-            deadline_at_ms: Some(3),
-            result,
-            result_at_ms: Some(3),
-            confirm_latency_s: None,
-            focus_at_deadline: Some("SWM-999".into()),
+            sent_at_ms: 2,
             list_version: Some(1),
             previous_tickets: vec![],
             list_write_error: None,
@@ -7199,40 +6895,26 @@ mod fleet_assign_output {
 
     #[trace("FR-035-AC-5")]
     #[test]
-    fn only_confirmed_prints_confirmed_and_exits_zero() {
-        let confirmed = report(AssignResult::Confirmed);
-        assert!(render_human(&Output::FleetAssign(confirmed.clone())).starts_with("confirmed "));
-        assert_eq!(
-            output_outcome(&Output::FleetAssign(confirmed.clone())).code(),
-            0
-        );
-        let acted = report(AssignResult::ActedNotFocused);
-        assert!(
-            render_human(&Output::FleetAssign(acted.clone())).starts_with("acted_not_focused ")
-        );
-        assert_eq!(
-            output_outcome(&Output::FleetAssign(acted.clone())).code(),
-            1
-        );
-        for result in [AssignResult::AckExpired, AssignResult::TimedOut] {
-            let row = report(result);
-            assert!(render_human(&Output::FleetAssign(row.clone())).starts_with(result.name()));
-            assert_eq!(output_outcome(&Output::FleetAssign(row.clone())).code(), 1);
-        }
+    fn a_sent_and_stored_assignment_prints_sent_and_exits_zero() {
+        let sent = report();
+        assert!(render_human(&Output::FleetAssign(sent.clone())).starts_with("sent "));
+        assert_eq!(output_outcome(&Output::FleetAssign(sent)).code(), 0);
     }
 
     #[trace("FR-035-AC-3")]
     #[trace("FR-035-AC-14")]
     #[test]
     fn a_list_or_ledger_failure_after_the_send_exits_with_the_internal_code() {
-        let mut failed = report(AssignResult::Confirmed);
-        failed.list_write_error = Some("order order-1 was accepted".into());
+        let mut failed = report();
+        failed.list_write_error = Some("the tickets were sent but the list write failed".into());
         assert_eq!(
             output_outcome(&Output::FleetAssign(failed.clone())).code(),
             4
         );
-        assert!(render_human(&Output::FleetAssign(failed)).contains("error: order order-1"));
-        let mut ledger = report(AssignResult::Confirmed);
+        assert!(
+            render_human(&Output::FleetAssign(failed)).contains("error: the tickets were sent")
+        );
+        let mut ledger = report();
         ledger.defects.push(AssignDefect {
             kind: "ledger_unwritable".into(),
             detail: "disk".into(),
@@ -7268,27 +6950,4 @@ fn run_fleet_contracts(
             })
         }
     }
-}
-
-fn run_fleet_self_test() -> Result<ix_board::fleet::activity::SelfTest, Error> {
-    let report = run_fleet_status()?;
-    let settings = ix_board::settings_value()?;
-    let config = ix_board::fleet::FleetConfig::from_toml(settings.as_ref(), None)?;
-    let truth = ix_board::fleet::activity::collect(&config, &report);
-    Ok(ix_board::fleet::activity::compare(
-        &report,
-        truth,
-        &config.activity,
-        |recipient, message| {
-            let output = std::process::Command::new("agent-msg")
-                .args(["send", recipient, message])
-                .output()
-                .map_err(|e| e.to_string())?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-            }
-        },
-    ))
 }

@@ -51,7 +51,7 @@ fn named_focus_wire_types_have_structural_json_schemas() {
 #[test]
 fn lifecycle_schema_and_documented_example_preserve_nullable_counts_and_versions() {
     let report: ix_board::agents::AgentsReport =
-        serde_json::from_str(include_str!("../docs/examples/agents-v2.json")).unwrap();
+        serde_json::from_str(include_str!("../docs/examples/agents-v3.json")).unwrap();
     assert_eq!(
         report.schema_version,
         ix_board::agents::AGENTS_SCHEMA_VERSION
