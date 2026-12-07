@@ -775,7 +775,7 @@ impl LiveAgents {
             };
         }
         std::thread::spawn(move || {
-            let report = crate::agents::live_lane_classes()
+            let report = crate::agents::live_lane_classes(&teams)
                 .and_then(|classes| {
                     Ok((classes, system_hosts().map_err(|error| error.to_string())?))
                 })
@@ -821,32 +821,8 @@ impl AgentSource for LiveAgents {
 
     #[implements("FR-024-AC-25", "FR-034-AC-17")]
     fn wait_activity(&self, teams: &[String]) -> Result<Vec<WaitActivity>, String> {
-        let settings = crate::settings_value().map_err(|error| error.to_string())?;
-        let config = crate::fleet::FleetConfig::from_toml(
-            settings.as_ref(),
-            std::env::var("IX_PROMETHEUS_URL").ok(),
-        )
-        .map_err(|error| error.to_string())?;
-        let series: Option<std::sync::Arc<dyn crate::fleet::SeriesSource>> =
-            config.prometheus_url.as_ref().map(|url| {
-                match crate::fleet::live::PromHttp::new(url, config.host_timeout) {
-                    Ok(query) => {
-                        std::sync::Arc::new(crate::fleet::live::PrometheusSeries { query })
-                            as std::sync::Arc<dyn crate::fleet::SeriesSource>
-                    }
-                    Err(error) => std::sync::Arc::new(crate::fleet::live::UnavailablePrometheus(
-                        error.to_string(),
-                    )),
-                }
-            });
-        let relay = crate::fleet::live::read_relay(config.host_timeout);
-        let sources = crate::fleet::Sources { relay, series };
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| {
-                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
-            });
-        let report = crate::fleet::status_report(&config, &sources, now_ms);
+        let config = crate::agents::team_fleet_config(teams)?;
+        let report = crate::fleet::live_status_report(&config);
         if !report.complete {
             return Err(format!(
                 "fleet report is incomplete: {}",

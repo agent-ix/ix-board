@@ -170,20 +170,71 @@ pub fn lane_classes(report: &crate::fleet::FleetReport) -> LaneClasses {
         .collect()
 }
 
-/// The engine's lane classes from one live fleet run, with the fleet settings the user
-/// configured.
+/// The lanes the engine evaluates for `teams`: every lane of each configured program that owns
+/// one of the teams, by its Herdr workspace or a lane's workspace segment. `None` when no
+/// program owns any of them, so the engine evaluates every registered lane and callers keep
+/// the teams' rows by workspace.
+///
+/// # Errors
+///
+/// A configured program cannot be resolved.
+#[implements("FR-018-AC-32")]
+pub fn team_scope_lanes(
+    settings: Option<&toml::Value>,
+    teams: &[String],
+) -> Result<Option<Vec<String>>, String> {
+    let owns = |workspace: &str| {
+        teams
+            .iter()
+            .any(|team| team.eq_ignore_ascii_case(workspace))
+    };
+    let names: Vec<String> = settings
+        .and_then(|file| file.get("programs"))
+        .and_then(toml::Value::as_table)
+        .map(|table| table.keys().cloned().collect())
+        .unwrap_or_default();
+    let mut lanes = Vec::new();
+    for name in names {
+        let program =
+            crate::program_registry::resolve(settings, &name).map_err(|error| error.to_string())?;
+        let addresses = program.lane_addresses();
+        if owns(program.herdr_workspace())
+            || addresses
+                .iter()
+                .any(|lane| owns(lane.split(':').nth(1).unwrap_or_default()))
+        {
+            lanes.extend(addresses);
+        }
+    }
+    Ok((!lanes.is_empty()).then_some(lanes))
+}
+
+/// The fleet settings the user configured, scoped to the lanes of the programs that own
+/// `teams` ([`team_scope_lanes`]) instead of `[fleet].program`.
+///
+/// # Errors
+///
+/// The settings could not be read or a configured program cannot be resolved.
+#[implements("FR-018-AC-32")]
+pub fn team_fleet_config(teams: &[String]) -> Result<crate::fleet::FleetConfig, String> {
+    let settings = crate::settings_value().map_err(|error| error.to_string())?;
+    let mut config = crate::fleet::FleetConfig::from_toml(
+        settings.as_ref(),
+        std::env::var("IX_PROMETHEUS_URL").ok(),
+    )
+    .map_err(|error| error.to_string())?;
+    config.scope_lanes = team_scope_lanes(settings.as_ref(), teams)?;
+    Ok(config)
+}
+
+/// The engine's lane classes from one live fleet run over the lanes of `teams`.
 ///
 /// # Errors
 ///
 /// The settings could not be read, or the relay lane registry was unavailable.
 #[implements("FR-018-AC-32")]
-pub fn live_lane_classes() -> Result<LaneClasses, String> {
-    let settings = crate::settings_value().map_err(|error| error.to_string())?;
-    let config = crate::fleet::FleetConfig::from_toml(
-        settings.as_ref(),
-        std::env::var("IX_PROMETHEUS_URL").ok(),
-    )
-    .map_err(|error| error.to_string())?;
+pub fn live_lane_classes(teams: &[String]) -> Result<LaneClasses, String> {
+    let config = team_fleet_config(teams)?;
     let report = crate::fleet::live_status_report(&config);
     if report.relay_unavailable {
         return Err("fleet engine: relay lane registry unavailable".to_owned());

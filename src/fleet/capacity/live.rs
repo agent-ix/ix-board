@@ -1250,10 +1250,6 @@ mod tests {
                 70.0,
             ),
             (coverage_query(&[temperature_selector], 3600, 30), 1.0),
-            (
-                "count(count by (lane) (last_over_time(ix_fleet_lane_state_ratio{host=\"host-a\",job=\"ix-relay-watcher\"}[60s])))".to_owned(),
-                2.0,
-            ),
             ("vector(1)".to_owned(), 1.0),
         ]);
         let prometheus = MockPrometheus { values };

@@ -460,14 +460,11 @@ fn the_working_window_is_the_relay_value_and_no_second_constant_exists() {
         include_str!("../src/fleet/live.rs"),
     ]
     .concat();
-    // Capacity ramp-up and unread-order age have independent durations; this concerns
+    // Capacity ramp-up has an independent duration; this concerns
     // relay-owned classification thresholds only.
     let sources = sources
         .lines()
-        .filter(|line| {
-            !line.trim_start().starts_with("capacity_rampup:")
-                && !line.trim_start().starts_with("unread_order_age:")
-        })
+        .filter(|line| !line.trim_start().starts_with("capacity_rampup:"))
         .collect::<Vec<_>>()
         .join("\n");
     for constant in [
@@ -642,14 +639,10 @@ fn vector(samples: &str) -> &'static str {
     )
 }
 
-#[trace("FR-034-AC-6", "FR-034-AC-11", "FR-034-AC-9")]
+#[trace("FR-034-AC-11", "FR-034-AC-9")]
 #[test]
 fn prometheus_responses_become_host_series_with_relay_thresholds() {
     let mut canned = BTreeMap::new();
-    canned.insert(
-        "ix_fleet_lane_blocked",
-        vector(r#"{"metric":{"lane":"Host-d:wB:pJ","reason":"permission","host":"host-d"},"value":[1,"1"]},{"metric":{"lane":"host-d:wB:pM","reason":"login"},"value":[1,"0"]}"#),
-    );
     canned.insert(
         "ix_fleet_probe_ok",
         vector(r#"{"metric":{"source":"cpu"},"value":[1,"1"]},{"metric":{"source":"compilers"},"value":[1,"0"]}"#),
@@ -669,10 +662,6 @@ fn prometheus_responses_become_host_series_with_relay_thresholds() {
     canned.insert(
         "time() - timestamp",
         vector(r#"{"metric":{},"value":[1,"12"]}"#),
-    );
-    canned.insert(
-        "timestamp(ix_fleet_lane_blocked",
-        vector(r#"{"metric":{"lane":"Host-d:wB:pJ","host":"host-d"},"value":[1,"1700"]}"#),
     );
     let source = PrometheusSeries {
         query: CannedProm(canned),
@@ -701,10 +690,6 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
             query: CannedProm(BTreeMap::from([
                 ("ix_fleet_host_busy_ratio", vector(busy)),
                 (
-                    "ix_fleet_lane_blocked",
-                    vector(r#"{"metric":{"host":"host-a","lane":"host-a:w:1","reason":"login"},"value":[1,"1"]}"#),
-                ),
-                (
                     "ix_fleet_probe_ok",
                     vector(r#"{"metric":{"source":"cpu"},"value":[1,"1"]}"#),
                 ),
@@ -721,7 +706,6 @@ fn invalid_duplicate_and_missing_busy_samples_are_busy_only_reading_errors() {
                     "time() - timestamp",
                     vector(r#"{"metric":{},"value":[1,"12"]}"#),
                 ),
-                ("timestamp(ix_fleet_lane_blocked", vector("")),
             ])),
         }
         .host_series("host-a")
@@ -1029,13 +1013,11 @@ fn empty_prometheus_results_mark_the_required_series_absent_under_one_set_of_nam
     let empty = vector("");
     let source = PrometheusSeries {
         query: CannedProm(BTreeMap::from([
-            ("ix_fleet_lane_blocked", empty),
             ("ix_fleet_probe_ok", empty),
             ("ix_fleet_config", empty),
             ("ix_fleet_lane_compile_seconds_total", empty),
             ("ix_fleet_host_busy_ratio", empty),
             ("time() - timestamp", empty),
-            ("timestamp(ix_fleet_lane_blocked", empty),
         ])),
     };
     let read = source.host_series("h").unwrap();
@@ -1322,7 +1304,6 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
             "ix_fleet_host_busy_ratio",
             vector(r#"{"metric":{},"value":[1,"0.1"]}"#),
         ),
-        ("ix_fleet_lane_blocked", vector("")),
         (
             "ix_fleet_config",
             vector(
@@ -1337,7 +1318,6 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
             "time() - timestamp",
             vector(r#"{"metric":{},"value":[1,"1"]}"#),
         ),
-        ("timestamp(ix_fleet_lane_blocked", vector("")),
         (
             "ix_fleet_probe_ok",
             vector(r#"{"metric":{"source":"capacity"},"value":[1,"0"]}"#),
@@ -1427,11 +1407,9 @@ fn probe_diagnostic_labels_are_bounded_and_neutralised() {
             vector(r#"{"metric":{"source":"capacity"},"value":[1,"0"]}"#),
         ),
         ("ix_fleet_host_busy_ratio", vector("")),
-        ("ix_fleet_lane_blocked", vector("")),
         ("ix_fleet_config", vector("")),
         ("ix_fleet_lane_compile_seconds_total", vector("")),
         ("time() - timestamp", vector("")),
-        ("timestamp(ix_fleet_lane_blocked", vector("")),
     ]));
     let read = PrometheusSeries { query }.host_series("h").unwrap();
     let failure = read.probes[0].failure.as_deref().unwrap();
@@ -1593,4 +1571,72 @@ fn a_focus_record_and_a_branch_naming_different_tickets_raise_focus_mismatch() {
         text.contains("focus=ticket:SWM-1  branch_focus=SWM-9"),
         "{text}"
     );
+}
+
+#[trace("FR-034-AC-47")]
+#[test]
+fn only_scope_lanes_are_evaluated_and_an_unregistered_one_is_dead_unless_a_live_pane_is_found() {
+    let mut world = World::one_host(&["h:w:out"], vec![raw("h:w:out", HookKind::PostTool, 5)]);
+    world.cfg.scope_lanes = Some(vec![
+        "h:w:nopane".into(),
+        "h:w:live".into(),
+        "h:w:paused".into(),
+    ]);
+    world.relay.lane_pauses = BTreeMap::from([("h:w:paused".to_owned(), lane_pause("h:w:paused"))]);
+    let no_pane = || ActivityInput {
+        turn: ActivityObservation {
+            value: None,
+            unknown: Some("no live pane for registered lane".to_owned()),
+        },
+        ..ActivityInput::default()
+    };
+    let live_pane = || ActivityInput {
+        pane_live: true,
+        ..ActivityInput::default()
+    };
+
+    // No live pane anywhere: the unregistered scope lanes stay DEAD and the report is complete.
+    let mut report = world.run();
+    activity::enrich(
+        &mut report,
+        &world.cfg,
+        BTreeMap::from([
+            ("h:w:nopane".to_owned(), no_pane()),
+            ("h:w:live".to_owned(), no_pane()),
+            ("h:w:out".to_owned(), live_pane()),
+        ]),
+    );
+    assert!(
+        report.rows.iter().all(|row| row.lane != "h:w:out"),
+        "outside the scope"
+    );
+    assert_eq!(
+        class_of(&report, "h:w:nopane"),
+        (ClassKind::Dead, Some("not_registered".to_owned()))
+    );
+    assert_eq!(class_of(&report, "h:w:paused").0, ClassKind::Paused);
+    assert!(report.complete, "{:?}", report.defects);
+
+    // A live pane found on its host makes the unregistered lane UNKNOWN with a registry defect.
+    let mut report = world.run();
+    activity::enrich(
+        &mut report,
+        &world.cfg,
+        BTreeMap::from([
+            ("h:w:nopane".to_owned(), no_pane()),
+            ("h:w:live".to_owned(), live_pane()),
+        ]),
+    );
+    assert_eq!(
+        class_of(&report, "h:w:nopane"),
+        (ClassKind::Dead, Some("not_registered".to_owned()))
+    );
+    assert_eq!(
+        class_of(&report, "h:w:live"),
+        (
+            ClassKind::Unknown,
+            Some("discovered by fresh host probe; registry missing".to_owned())
+        )
+    );
+    assert!(!report.complete);
 }

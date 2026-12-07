@@ -958,6 +958,7 @@ fn collect_with(
                             .find(|row| row.lane.eq_ignore_ascii_case(&lane))
                             .and_then(|row| row.session_id.as_deref());
                         let mut input = Input {
+                        pane_live: true,
                         unattributed_builds: unattributed_builds.clone(),
                         host_probe: host_probe.clone(),
                         turn: probe
@@ -1089,7 +1090,13 @@ fn collect_with(
     inputs
 }
 /// Attach observations to all lanes, retaining stale registry and interim warnings.
-#[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-29", "FR-034-AC-43")]
+#[implements(
+    "FR-034-AC-25",
+    "FR-034-AC-27",
+    "FR-034-AC-29",
+    "FR-034-AC-43",
+    "FR-034-AC-47"
+)]
 pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeMap<String, Input>) {
     let now = u64::try_from(report.run_ms / 1000).unwrap_or(0);
     let run_ms = report.run_ms;
@@ -1098,6 +1105,14 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
     if let Some(scope) = &config.scope_lanes {
         inputs.retain(|lane, _| scope.iter().any(|s| s.eq_ignore_ascii_case(lane)));
     }
+    // A scope lane the registry lacks stays DEAD(not_registered) unless a live pane was found.
+    inputs.retain(|lane, input| {
+        input.pane_live
+            || !report.rows.iter().any(|row| {
+                row.lane.eq_ignore_ascii_case(lane)
+                    && row.reason.as_deref() == Some("not_registered")
+            })
+    });
     for lane in inputs.keys() {
         if let Some(row) = report.rows.iter_mut().find(|row| {
             row.lane.eq_ignore_ascii_case(lane) && row.reason.as_deref() == Some("not_registered")
@@ -1594,6 +1609,49 @@ mod tests {
             defect.kind == crate::fleet::DefectKind::Contradiction
                 && defect.lane.as_deref() == Some("host:team:lane")
         }));
+    }
+
+    #[test]
+    #[trace("FR-034-AC-48")]
+    fn an_idle_row_carries_the_idle_proof_and_any_unknown_fact_gives_none() {
+        let idle_input = || Input {
+            turn: Observation::known(crate::fleet::evidence::TurnFacts {
+                session_id: Fact::known("native-session".into(), 10_000),
+                turn_open: Fact::known(false, 10_000),
+                turn_started_at: Fact::known(Some(4_000), 10_000),
+                turn_ended_at: Fact::known(Some(5_000), 10_000),
+                last_record_at: Fact::known(Some(5_000), 10_000),
+                open_tool_calls: Fact::known(Vec::new(), 10_000),
+                live_children: Fact::known(Vec::new(), 10_000),
+            }),
+            workers: Observation::known(Vec::new()),
+            builds: Observation::known(super::super::Builds::default()),
+            ..Input::default()
+        };
+        let proof = |class: ClassKind, input: Input| {
+            let mut report = state_report(class, None);
+            report.run_ms = 10_000_000;
+            enrich(
+                &mut report,
+                &FleetConfig::default(),
+                BTreeMap::from([("host:team:lane".to_owned(), input)]),
+            );
+            report.rows[0].activity.as_ref().unwrap().idle.clone()
+        };
+        assert!(proof(ClassKind::Idle, idle_input()).is_some());
+        assert!(
+            proof(ClassKind::Working, idle_input()).is_none(),
+            "only IDLE rows carry it"
+        );
+        let mut turn = idle_input();
+        turn.turn = Observation::unknown("turn unreadable");
+        assert!(proof(ClassKind::Idle, turn).is_none());
+        let mut workers = idle_input();
+        workers.workers = Observation::unknown("worker probe failed");
+        assert!(proof(ClassKind::Idle, workers).is_none());
+        let mut builds = idle_input();
+        builds.builds = Observation::unknown("ix-build status unreadable");
+        assert!(proof(ClassKind::Idle, builds).is_none());
     }
 
     #[derive(Deserialize)]

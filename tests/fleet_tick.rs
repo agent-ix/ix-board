@@ -1548,21 +1548,24 @@ fn classified_states_do_not_emit_fix_source_but_failed_sources_do() {
 
 #[trace("FR-038-AC-28")]
 #[test]
-fn a_failed_cadence_run_is_a_fix_source_action_and_a_succeeded_one_is_not() {
-    let rig = Rig::new(300);
+fn only_a_failed_run_of_a_current_manifest_job_of_this_program_is_a_fix_source_action() {
+    let mut rig = Rig::new(300);
+    rig.config.cadence_jobs = Ok(vec![
+        ("team".to_owned(), "retro".to_owned()),
+        ("team".to_owned(), "audit".to_owned()),
+    ]);
     {
         let mut ledger = ix_board::fleet::ledger::Ledger::open(&rig.path(), &rig.config).unwrap();
-        for (job, succeeded) in [("retro", false), ("audit", true)] {
-            ledger.cadence_start("prog", "team", job, T0).unwrap();
+        for (team, job, succeeded) in [
+            ("team", "retro", false),
+            ("team", "audit", true),
+            // A job the current manifest no longer has, and another program's job.
+            ("team", "removed", false),
+            ("other", "retro", false),
+        ] {
+            ledger.cadence_start("prog", team, job, T0).unwrap();
             ledger
-                .cadence_finish(
-                    "prog",
-                    "team",
-                    job,
-                    T0 + 1,
-                    succeeded,
-                    Some("exit status 2"),
-                )
+                .cadence_finish("prog", team, job, T0 + 1, succeeded, Some("exit status 2"))
                 .unwrap();
         }
     }

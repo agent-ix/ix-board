@@ -28,7 +28,6 @@ pub(super) struct Store(Connection, PathBuf);
 struct RefreshAttempt {
     schema_version: u32,
     generation: String,
-    #[serde(default)]
     attempted_at_ms: i64,
 }
 

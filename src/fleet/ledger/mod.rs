@@ -347,8 +347,8 @@ impl Ledger {
             .optional()?)
     }
 
-    /// Adds a `cadence_failed` defect to `report` for each job whose latest run failed, so the
-    /// tick routes it as a `fix_source` action.
+    /// Adds a `cadence_failed` defect to `report` for each job of `jobs` (team, job id) whose
+    /// latest run failed, so the tick routes it as a `fix_source` action.
     ///
     /// # Errors
     ///
@@ -357,6 +357,7 @@ impl Ledger {
     pub fn add_failed_cadence_runs(
         &self,
         report: &mut crate::fleet::FleetReport,
+        jobs: &[(String, String)],
     ) -> Result<(), LedgerError> {
         let mut statement = self.connection.prepare(
             "SELECT program, team, job_id, detail FROM cadence_job_run
@@ -365,17 +366,22 @@ impl Ledger {
         let failed = statement
             .query_map([], |row| {
                 Ok((
-                    format!(
-                        "{}/{}/{}",
-                        row.get::<_, String>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?
-                    ),
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
                     row.get::<_, Option<String>>(3)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        for (job, detail) in failed {
+        for (program, team, job_id, detail) in failed {
+            // A removed job's or another program's failure is not this fleet's to fix.
+            if !jobs
+                .iter()
+                .any(|(known_team, known_job)| *known_team == team && *known_job == job_id)
+            {
+                continue;
+            }
+            let job = format!("{program}/{team}/{job_id}");
             report.add_cadence_failure(
                 &job,
                 detail.unwrap_or_else(|| "cadence run failed".to_owned()),

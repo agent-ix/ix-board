@@ -290,14 +290,9 @@ pub fn start(
             "host must be non-empty and trigger must be first, re_discovery or step_down".into(),
         ));
     }
-    if !config
-        .hosts
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(&host))
-        && !config.capacity_limits.contains_key(&host)
-    {
+    if !known_host(&Ledger::open(path, config)?.connection, config, &host)? {
         return Err(LedgerError::Capacity(format!(
-            "host {host} is not configured"
+            "host {host} is in no capacity limit and in no lane of the newest fleet engine run"
         )));
     }
     let mut ledger = Ledger::open(path, config)?;
@@ -372,14 +367,9 @@ pub fn record_event(
             "invalid capacity event host or kind".into(),
         ));
     }
-    if !config
-        .hosts
-        .iter()
-        .any(|known| known.eq_ignore_ascii_case(&host))
-        && !config.capacity_limits.contains_key(&host)
-    {
+    if !known_host(&Ledger::open(path, config)?.connection, config, &host)? {
         return Err(LedgerError::Capacity(format!(
-            "host {host} is not configured"
+            "host {host} is in no capacity limit and in no lane of the newest fleet engine run"
         )));
     }
     let prometheus = config
@@ -442,13 +432,9 @@ pub fn mark_draining(
             reason,
             "memory_below_reserve" | "thermal_abort" | "throttle" | "knee_step_back"
         )
-        || !config
-            .hosts
-            .iter()
-            .any(|known| known.eq_ignore_ascii_case(&host))
     {
         return Err(LedgerError::Capacity(
-            "drain requires a configured host, non-empty lane and supported reason".into(),
+            "drain requires a host, a lane on that host and a supported reason".into(),
         ));
     }
     if !lane_current(
@@ -567,6 +553,37 @@ fn lane_current(
                 AND lower(t.lane) = lower(?1) AND t.class NOT IN ('DEAD','UNREACHABLE')
                 AND ?2 - r.relay_ms BETWEEN 0 AND ?3 LIMIT 1",
             params![lane, at_ms, max_age],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// Whether `host` is a capacity-limited host or a host of a lane in the newest recorded fleet
+/// engine run; the engine's discovery, not a config list, names the fleet's hosts.
+#[implements("FR-041-AC-14")]
+fn known_host(
+    connection: &Connection,
+    config: &FleetConfig,
+    host: &str,
+) -> Result<bool, LedgerError> {
+    if config
+        .capacity_limits
+        .keys()
+        .any(|known| known.eq_ignore_ascii_case(host))
+        || config
+            .hosts
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(host))
+    {
+        return Ok(true);
+    }
+    let found: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM lane_tick t
+              WHERE t.run_seq = (SELECT MAX(sequence) FROM run)
+                AND lower(t.host) = lower(?1) LIMIT 1",
+            params![host],
             |row| row.get(0),
         )
         .optional()?;

@@ -170,6 +170,9 @@ pub struct Input {
     /// The pane cwd was confirmed to be outside a Git worktree.
     #[serde(default)]
     pub git_not_a_repo: bool,
+    /// A live herdr pane was discovered for this lane on its host.
+    #[serde(default)]
+    pub pane_live: bool,
     /// Current host topology probe: true on success, false on an execution failure.
     #[serde(default)]
     pub host_probe: Observation<bool>,

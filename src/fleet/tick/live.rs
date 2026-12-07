@@ -452,6 +452,27 @@ fn host_now_ms() -> i64 {
         })
 }
 
+/// The `(team, job id)` pairs of the current cadence manifest for `program` (every job when no
+/// program is configured). A manifest that does not exist has no jobs.
+#[implements("FR-038-AC-28")]
+fn cadence_jobs(
+    file: Option<&toml::Value>,
+    program: Option<&str>,
+) -> Result<Vec<(String, String)>, String> {
+    let path = crate::cadence::manifest_path(None).map_err(|error| error.to_string())?;
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let manifest =
+        crate::cadence::load_manifest_from(&path, file).map_err(|error| error.to_string())?;
+    Ok(manifest
+        .jobs
+        .into_iter()
+        .filter(|job| program.is_none_or(|program| job.program.eq_ignore_ascii_case(program)))
+        .map(|job| (job.team, job.id))
+        .collect())
+}
+
 /// Runs one tick against the live relay and commits it.
 ///
 /// # Errors
@@ -472,6 +493,7 @@ pub fn run_with_timeout(
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
     let mut config = FleetConfig::from_toml(file, std::env::var("IX_PROMETHEUS_URL").ok())?;
+    config.cadence_jobs = cadence_jobs(file, config.program.as_deref());
     config.host_timeout = config
         .host_timeout
         .min((timeout / 6).max(Duration::from_millis(1)));
@@ -582,9 +604,12 @@ pub fn commit_with_sends(
     };
     let path = ledger::resolve_path(config).map_err(|e| FleetError::Ledger(e.to_string()))?;
     let mut ledger = Ledger::open(&path, config).map_err(|e| FleetError::Ledger(e.to_string()))?;
-    ledger
-        .add_failed_cadence_runs(report)
-        .map_err(|e| FleetError::Ledger(e.to_string()))?;
+    match &config.cadence_jobs {
+        Ok(jobs) => ledger
+            .add_failed_cadence_runs(report, jobs)
+            .map_err(|e| FleetError::Ledger(e.to_string()))?,
+        Err(reason) => report.add_cadence_failure("manifest", reason.clone()),
+    }
     ledger
         .commit_tick(&TickCommit {
             report,

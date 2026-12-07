@@ -2012,7 +2012,7 @@ fn run_agents(teams: &[String], lease_metrics_url: Option<&str>) -> Result<Agent
         Ok(first_ready(read, &mut warnings))
     };
     let classes =
-        ix_board::agents::live_lane_classes().map_err(ix_board::agents::AgentsError::Fleet)?;
+        ix_board::agents::live_lane_classes(teams).map_err(ix_board::agents::AgentsError::Fleet)?;
     let mut report = ix_board::agents::build_report_with_leases(
         &hosts,
         teams,

@@ -26,7 +26,7 @@ dependencies:
 
 ### Window
 
-`--closed-since <duration>` sets the window, using the duration syntax of `agents --idle-after` (seconds, minutes or hours, for example `90m` or `48h`). The default is `48h`. The window ends at the time of the report and starts that duration earlier. A timestamp is inside the window when it is not earlier than the start and not later than the end.
+`--closed-since <duration>` sets the window, as a whole number followed by `s`, `m` or `h` (seconds, minutes or hours, for example `90m` or `48h`). The default is `48h`. The window ends at the time of the report and starts that duration earlier. A timestamp is inside the window when it is not earlier than the start and not later than the end.
 
 ### Issue facts
 

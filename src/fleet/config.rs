@@ -100,6 +100,10 @@ pub struct FleetConfig {
     /// Hosts the capacity writers accept: the hosts with registry lanes, filled at run time by
     /// the writer. Never read from the configuration file.
     pub hosts: Vec<String>,
+    /// The `(team, job id)` pairs of the current cadence manifest's jobs for the configured
+    /// program, or why the manifest could not be read. Filled at run time by `fleet tick`;
+    /// never read from the configuration file. Only these jobs' failed runs are reported.
+    pub cadence_jobs: Result<Vec<(String, String)>, String>,
     /// Consecutive stops with no tool use that make a loop.
     pub loop_stops: u32,
     /// Age after which a lane with no event and no pane is dead.
@@ -156,6 +160,7 @@ impl Default for FleetConfig {
             prometheus_url: None,
             scope_lanes: None,
             hosts: Vec::new(),
+            cadence_jobs: Ok(Vec::new()),
             loop_stops: 3,
             dead_after: Duration::from_secs(15 * 60),
             max_clock_skew: Duration::from_secs(30),

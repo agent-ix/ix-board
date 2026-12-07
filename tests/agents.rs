@@ -1606,3 +1606,36 @@ fn the_row_verdict_is_the_fleet_engine_class_of_the_lane_and_no_pane_text_is_rea
             .contains(&"fleet_engine_class_unavailable".to_owned())
     );
 }
+
+#[trace("FR-018-AC-32")]
+#[test]
+fn a_team_outside_the_fleet_program_is_classified_with_its_own_program_lanes_or_every_lane() {
+    let dir = tempfile::tempdir().unwrap();
+    let scope = |program: &str, workspace: &str| {
+        let path = dir.path().join(format!("{program}.toml"));
+        fs::write(
+            &path,
+            format!(
+                "program='{program}'\ncoordinator='host-a:{workspace}:plan'\n[[projects]]\nname='P'\nprimary_initiative='P'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:{workspace}:code'\nowns='demo'\n"
+            ),
+        )
+        .unwrap();
+        path
+    };
+    let fleet = scope("fleet", "fleet");
+    let other = scope("other", "other");
+    let settings: toml::Value = toml::from_str(&format!(
+        "[fleet]\nprogram='fleet'\n[programs.fleet]\nscope={fleet:?}\n[programs.other]\nscope={other:?}\n"
+    ))
+    .unwrap();
+    assert_eq!(
+        team_scope_lanes(Some(&settings), &["Other".into()]).unwrap(),
+        Some(vec!["host-a:other:code".to_owned()]),
+        "the owning program's lanes, not [fleet].program's"
+    );
+    assert_eq!(
+        team_scope_lanes(Some(&settings), &["unowned".into()]).unwrap(),
+        None,
+        "no owning program: every registered lane, kept by workspace"
+    );
+}

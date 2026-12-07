@@ -253,3 +253,92 @@ fn tick_clock_overflow_refuses_with_json_before_reading_any_source() {
             .contains("supported clock range")
     );
 }
+
+fn capacity(ledger: &std::path::Path, args: &[&str]) -> std::process::Output {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    Command::cargo_bin("ix-board")
+        .unwrap()
+        .env("IX_BOARD_CONFIG_PATH", &config)
+        .env("IX_BOARD_LEDGER_PATH", ledger)
+        .env_remove("IX_PROMETHEUS_URL")
+        .args(["--json", "fleet", "capacity"])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[trace("FR-041-AC-14")]
+#[test]
+fn capacity_commands_accept_the_hosts_of_the_newest_engine_run_with_no_host_list_configured() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("ledger.sqlite3");
+    drop(
+        ix_board::fleet::ledger::Ledger::open(&ledger, &ix_board::fleet::FleetConfig::default())
+            .unwrap(),
+    );
+    rusqlite::Connection::open(&ledger)
+        .unwrap()
+        .execute_batch(
+            "INSERT INTO run(kind,relay_ms,tick_interval_s) VALUES('status',1000000,300);
+             INSERT INTO lane_tick(run_seq,lane,host,class,observed_ms,evidence)
+               VALUES(1,'host-a:team:lane','host-a','IDLE',1000000,'{}');",
+        )
+        .unwrap();
+    let start = capacity(
+        &ledger,
+        &[
+            "start",
+            "host-a",
+            "--trigger",
+            "first",
+            "--at-ms",
+            "1000001",
+        ],
+    );
+    assert!(
+        start.status.success(),
+        "{}",
+        String::from_utf8_lossy(&start.stderr)
+    );
+    let unknown = capacity(
+        &ledger,
+        &[
+            "start",
+            "host-z",
+            "--trigger",
+            "first",
+            "--at-ms",
+            "1000002",
+        ],
+    );
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("host-z"));
+    let drain = capacity(
+        &ledger,
+        &[
+            "drain",
+            "host-a",
+            "host-a:team:lane",
+            "--reason",
+            "memory_below_reserve",
+            "--at-ms",
+            "1000003",
+        ],
+    );
+    assert!(
+        drain.status.success(),
+        "{}",
+        String::from_utf8_lossy(&drain.stderr)
+    );
+    let remove = capacity(
+        &ledger,
+        &["remove", "host-a", "host-a:team:lane", "--at-ms", "1000004"],
+    );
+    assert!(
+        remove.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remove.stderr)
+    );
+}
