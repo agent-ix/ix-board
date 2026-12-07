@@ -356,7 +356,9 @@ impl Store {
         "FR-054-AC-4",
         "FR-054-AC-5",
         "FR-054-AC-6",
-        "FR-054-AC-13"
+        "FR-054-AC-13",
+        "FR-054-AC-16",
+        "FR-054-AC-17"
     )]
     fn observe_inner(
         &mut self,
@@ -365,6 +367,16 @@ impl Store {
         mut observation: Observation,
         attempt: Option<&str>,
     ) -> Result<Report, GuardError> {
+        let parked = parked_lanes(&observation.lanes);
+        let is_parked = |lane: &str| {
+            parked
+                .iter()
+                .any(|pause| pause.lane.eq_ignore_ascii_case(lane))
+        };
+        let lanes = observation.lanes.clone();
+        observation
+            .faults
+            .retain(|source, _| fault_lane(source, &lanes).is_none_or(|lane| !is_parked(lane)));
         let inventory_fresh = observation.inventory.observed_ms <= observation.observed_ms
             && observation
                 .observed_ms
@@ -401,6 +413,12 @@ impl Store {
             })
             .collect::<BTreeMap<_, _>>();
         for lane in &mut observation.lanes {
+            let head = heads.get(&lane.lane).and_then(|head| head.as_deref());
+            lane.focus_check = focus_check(lane, head);
+            if lane.pause.is_some() {
+                // A parked lane keeps its queue and order reservations but raises nothing.
+                continue;
+            }
             let fleet_reason = observation
                 .faults
                 .get(&format!("lane:{}", lane.lane))
@@ -607,6 +625,10 @@ impl Store {
                                 .join(", ")
                         )
                     };
+                    if let Some(check) = &lane.focus_check {
+                        finding.action.push_str("; ");
+                        finding.action.push_str(check);
+                    }
                     finding.suppressed = if assignments.is_none()
                         || (kind == ConditionKind::NeedsAssignment
                             && observation.inventory.ready.is_empty())
@@ -679,6 +701,10 @@ impl Store {
             if findings.contains_key(&id) {
                 continue;
             }
+            if is_parked(&old.lane) {
+                // Held unchanged while the lane is parked: not reported, budget kept.
+                continue;
+            }
             let regrouped = old.kind == ConditionKind::SourceFault
                 && fault_lane(&old.lane, &observation.lanes).is_some_and(|lane| lane != old.lane);
             if regrouped || out_of_scope(&old, &observation.lanes) {
@@ -734,21 +760,25 @@ impl Store {
             && observation
                 .lanes
                 .iter()
+                .filter(|lane| lane.pause.is_none())
                 .all(|lane| lane.unavailable.is_none());
         let actionable = findings.iter().any(|finding| {
             finding.kind != ConditionKind::SourceFault && (finding.eligible || finding.escalated)
         });
+        let mut active = observation
+            .lanes
+            .iter()
+            .filter(|lane| lane.pause.is_none())
+            .peekable();
+        let waiting = active.peek().is_some()
+            && active.all(|lane| matches!(lane.class, ClassKind::Working | ClassKind::Waiting));
         let result = if observation.binding.is_none() || observation.lanes.is_empty() {
             ResultKind::Unknown
         } else if actionable {
             ResultKind::ActionRequired
         } else if !complete {
             ResultKind::Unknown
-        } else if observation
-            .lanes
-            .iter()
-            .all(|lane| matches!(lane.class, ClassKind::Working | ClassKind::Waiting))
-        {
+        } else if waiting {
             ResultKind::Waiting
         } else if observation.inventory.ready.is_empty()
             && observation
@@ -778,6 +808,7 @@ impl Store {
             lanes: observation.lanes,
             inventory: observation.inventory,
             findings,
+            parked,
         };
         save(&transaction, &report)?;
         transaction.commit().map_err(error)?;
@@ -1278,6 +1309,29 @@ fn expected_work(lane: &super::LaneObservation, ticket: &str) -> bool {
             .is_some_and(|focus| focus.eq_ignore_ascii_case(ticket))
 }
 
+/// The operator pauses of the scoped lanes, in lane order.
+#[implements("FR-054-AC-16")]
+fn parked_lanes(lanes: &[super::LaneObservation]) -> Vec<relay_work_wire::LanePauseRecord> {
+    lanes.iter().filter_map(|lane| lane.pause.clone()).collect()
+}
+
+/// How the relay lane focus compares with the lane's assigned ticket: `None` when the lane has
+/// no assigned ticket, no focus record, or a focus on that ticket.
+#[implements("FR-054-AC-17")]
+fn focus_check(lane: &super::LaneObservation, head: Option<&str>) -> Option<String> {
+    let (head, target) = (head?, lane.lane_focus.as_ref()?);
+    if target.kind == relay_work_wire::FocusTargetKind::Ticket
+        && target.id.eq_ignore_ascii_case(head)
+    {
+        return None;
+    }
+    Some(format!(
+        "lane focus {}:{} is not its assigned ticket {head}",
+        target.kind.as_str(),
+        target.id
+    ))
+}
+
 #[implements("FR-054-AC-4", "FR-054-AC-6")]
 fn order_permits_existing(lane: &super::LaneObservation, head: Option<&str>) -> bool {
     match lane.order_ownership {
@@ -1404,6 +1458,7 @@ mod generation_race_tests {
             binding: None,
             lanes: Vec::new(),
             findings: Vec::new(),
+            parked: Vec::new(),
             inventory: Inventory {
                 historical_ownership_gaps: Vec::new(),
                 ownership_baseline_epoch_ms: None,

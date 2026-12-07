@@ -352,10 +352,11 @@ fn failure_report(program: &str, reason: &str) -> Report {
         lanes: Vec::new(),
         inventory: observation.inventory,
         findings: Vec::new(),
+        parked: Vec::new(),
     }
 }
 
-#[implements("FR-054-AC-1")]
+#[implements("FR-054-AC-1", "FR-054-AC-16", "FR-054-AC-17")]
 fn emit_report(report: &Report, json: bool) {
     if json {
         let _ = serde_json::to_writer(std::io::stdout().lock(), report);
@@ -370,6 +371,22 @@ fn emit_report(report: &Report, json: bool) {
                 "{} [{}]: {} (suppressed={:?}, escalated={})",
                 finding.lane, finding.id, finding.action, finding.suppressed, finding.escalated
             );
+        }
+        for pause in &report.parked {
+            println!(
+                "parked {} until_ms={} by={}: {}",
+                pause.lane,
+                pause
+                    .until_ms
+                    .map_or_else(|| "-".to_owned(), |until| until.to_string()),
+                pause.by,
+                pause.reason.as_deref().unwrap_or("-")
+            );
+        }
+        for lane in &report.lanes {
+            if let Some(check) = &lane.focus_check {
+                println!("focus {}: {check}", lane.lane);
+            }
         }
         for reason in &report.inventory.unavailable {
             eprintln!("coordinator source unavailable: {reason}");

@@ -90,7 +90,6 @@ impl Collector {
                 for state in candidate.scopes.values_mut() {
                     state.assignments.clear();
                     state.samples.clear();
-                    state.reported_scope.clear();
                     state.effort_points.clear();
                 }
             }
@@ -161,7 +160,7 @@ impl Collector {
             .and_then(|bytes| Ok(serde_json::from_slice::<relay_work_wire::Snapshot>(&bytes)?))
             {
                 Ok(snapshot)
-                    if snapshot.version == 1
+                    if snapshot.version == relay_work_wire::SNAPSHOT_VERSION
                         && snapshot.binding.address.eq_ignore_ascii_case(&lead)
                         && (snapshot.observed_at_ms - now).abs() <= 30000 =>
                 {

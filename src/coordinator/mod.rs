@@ -165,6 +165,12 @@ pub struct LaneObservation {
     /// Unconfirmed orders settled by later evidence from the current session, one line each.
     #[serde(default)]
     pub settled_orders: Vec<String>,
+    /// The operator pause in force; a paused lane is parked and gets no finding or fault.
+    pub pause: Option<relay_work_wire::LanePauseRecord>,
+    /// The target of the relay lane focus record set by the lane's current session.
+    pub lane_focus: Option<relay_work_wire::FocusTarget>,
+    /// How the lane focus compares with the lane's assigned ticket, when they differ.
+    pub focus_check: Option<String>,
 }
 
 /// Whether complete relay order evidence permits treating this lane as unassigned.
@@ -255,6 +261,8 @@ pub struct Report {
     pub inventory: Inventory,
     /// Current obligations, including escalations after prompt exhaustion.
     pub findings: Vec<Finding>,
+    /// Lanes under an operator pause: no finding, no fault, outside completeness and WAITING.
+    pub parked: Vec<relay_work_wire::LanePauseRecord>,
 }
 
 impl Report {

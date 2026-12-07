@@ -2072,3 +2072,156 @@ fn receipt_history_acknowledgement_requires_positive_millisecond_boundary() {
         );
     }
 }
+
+fn lane_pause(lane: &str) -> relay_work_wire::LanePauseRecord {
+    relay_work_wire::LanePauseRecord {
+        lane: lane.to_owned(),
+        until_ms: Some(NOW + 3_600_000),
+        reason: Some("quota resets at 18:00".to_owned()),
+        by: "h:w:plan".to_owned(),
+        at_ms: NOW - 60_000,
+    }
+}
+
+#[trace("FR-034-AC-45")]
+#[test]
+fn an_operator_pause_classes_the_lane_paused_with_until_reason_and_writer() {
+    let mut world = World::one_host(
+        &["h:w:paused", "h:w:busy"],
+        vec![
+            raw("h:w:paused", HookKind::PostTool, 5),
+            raw("h:w:busy", HookKind::PostTool, 5),
+        ],
+        &[],
+    );
+    world.relay.lane_pauses = BTreeMap::from([("h:w:paused".to_owned(), lane_pause("h:w:paused"))]);
+    let mut report = world.run();
+    let row = report
+        .rows
+        .iter()
+        .find(|row| row.lane == "h:w:paused")
+        .expect("paused row");
+    assert_eq!(row.class, ClassKind::Paused);
+    assert_eq!(row.reason, None);
+    assert_eq!(row.pause, Some(lane_pause("h:w:paused")));
+    let evidence = row
+        .evidence
+        .iter()
+        .find(|item| item.source == "relay.lane_pause")
+        .expect("pause evidence");
+    assert!(evidence.item.contains("until_ms=1003600000"));
+    assert!(evidence.item.contains("by=h:w:plan"));
+    assert!(evidence.item.contains("reason=quota resets at 18:00"));
+    assert!(evidence.item.contains("evidence class WORKING"));
+    assert_ne!(class_of(&report, "h:w:busy").0, ClassKind::Paused);
+
+    activity::enrich(&mut report, &world.cfg, BTreeMap::new());
+    assert_eq!(class_of(&report, "h:w:paused").0, ClassKind::Paused);
+    assert!(
+        report
+            .defects
+            .iter()
+            .all(|defect| !(defect.lane.as_deref() == Some("h:w:paused")
+                && defect.source == "lane_state")),
+        "a paused lane is not an unknown lane: {:?}",
+        report.defects
+    );
+    let text = render_text(&report);
+    assert!(
+        text.contains("PAUSED  paused until_ms=1003600000 by=h:w:plan: quota resets at 18:00"),
+        "{text}"
+    );
+    let json = serde_json::to_value(&report).expect("json");
+    assert!(
+        json["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .any(|row| row["class"] == "PAUSED" && row["pause"]["by"] == "h:w:plan")
+    );
+}
+
+fn focus_event(secs_ago: u64, branch: &str) -> focus::FocusEvent {
+    focus::FocusEvent {
+        server_ms: ms_ago(secs_ago),
+        cwd: format!("/work/{branch}"),
+        branch: branch.to_owned(),
+        session: "sid".to_owned(),
+    }
+}
+
+fn focus_record(lane: &str, ticket: &str) -> relay_work_wire::LaneFocus {
+    relay_work_wire::LaneFocus {
+        lane: lane.to_owned(),
+        session: "sid".to_owned(),
+        target: relay_work_wire::FocusTarget {
+            kind: relay_work_wire::FocusTargetKind::Ticket,
+            id: ticket.to_owned(),
+            label: None,
+        },
+        summary: None,
+        set_at_ms: ms_ago(120),
+    }
+}
+
+#[trace("FR-037-AC-9")]
+#[test]
+fn a_focus_record_and_a_branch_naming_different_tickets_raise_focus_mismatch() {
+    let mut world = World::one_host(
+        &["h:w:wrong", "h:w:right", "h:w:none"],
+        vec![
+            raw("h:w:wrong", HookKind::PostTool, 5),
+            raw("h:w:right", HookKind::PostTool, 5),
+            raw("h:w:none", HookKind::PostTool, 5),
+        ],
+        &[],
+    );
+    world.relay.lane_focuses = BTreeMap::from([
+        ("h:w:wrong".to_owned(), focus_record("h:w:wrong", "SWM-1")),
+        ("h:w:right".to_owned(), focus_record("h:w:right", "SWM-2")),
+    ]);
+    world.relay.focus_events = BTreeMap::from([
+        ("h:w:wrong".to_owned(), vec![focus_event(30, "swm-9-other")]),
+        ("h:w:right".to_owned(), vec![focus_event(30, "swm-2-fix")]),
+        ("h:w:none".to_owned(), vec![focus_event(30, "swm-3-x")]),
+    ]);
+    let report = world.run();
+    let mismatches: Vec<_> = report
+        .notices
+        .iter()
+        .filter(|notice| notice.kind == DefectKind::FocusMismatch)
+        .collect();
+    assert_eq!(mismatches.len(), 1, "{:?}", report.notices);
+    assert_eq!(mismatches[0].lane.as_deref(), Some("h:w:wrong"));
+    assert!(mismatches[0].reason.contains("names SWM-1"));
+    assert!(mismatches[0].reason.contains("branch names SWM-9"));
+    assert!(
+        !report
+            .defects
+            .iter()
+            .any(|defect| defect.kind == DefectKind::FocusMismatch)
+    );
+    let row = |lane: &str| {
+        report
+            .rows
+            .iter()
+            .find(|row| row.lane == lane)
+            .expect("row")
+    };
+    assert_eq!(row("h:w:wrong").focus.as_deref(), Some("SWM-9"));
+    assert_eq!(
+        row("h:w:wrong")
+            .lane_focus
+            .as_ref()
+            .map(|focus| focus.target.id.as_str()),
+        Some("SWM-1"),
+        "neither focus is chosen over the other"
+    );
+    assert_eq!(row("h:w:right").focus.as_deref(), Some("SWM-2"));
+    assert_eq!(row("h:w:none").lane_focus, None);
+    let text = render_text(&report);
+    assert!(
+        text.contains("focus=ticket:SWM-1  branch_focus=SWM-9"),
+        "{text}"
+    );
+}

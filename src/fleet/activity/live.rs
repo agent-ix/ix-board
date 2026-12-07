@@ -1228,6 +1228,8 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 evidence: Vec::new(),
                 compile_seconds: None,
                 focus: None,
+                lane_focus: None,
+                pause: None,
                 thresholds_defaulted: true,
                 schema_version: super::super::SCHEMA_VERSION,
                 activity: None,
@@ -1276,6 +1278,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
             row.stale_order = lane_state.stale_order;
             row.contradictions = lane_state.contradictions;
             row.evidence = lane_state.evidence;
+            super::super::report::apply_pause(row);
         }
         let mut activity = Activity::from_sources(input, &config.activity);
         if let Some(detail) = row.evidence.last() {
@@ -1648,6 +1651,8 @@ mod tests {
                 evidence: Vec::new(),
                 compile_seconds: None,
                 focus: None,
+                lane_focus: None,
+                pause: None,
                 thresholds_defaulted: false,
                 schema_version: crate::fleet::SCHEMA_VERSION,
                 activity: None,
@@ -2778,6 +2783,8 @@ mod worker_regression {
                 evidence: Vec::new(),
                 compile_seconds: None,
                 focus: None,
+                lane_focus: None,
+                pause: None,
                 thresholds_defaulted: false,
                 schema_version: 3,
             }],

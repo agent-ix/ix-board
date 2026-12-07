@@ -70,6 +70,9 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
             order_ownership: super::super::OrderOwnership::Clear,
             pending_order_tickets: BTreeSet::new(),
             settled_orders: Vec::new(),
+            pause: None,
+            lane_focus: None,
+            focus_check: None,
         }],
         inventory: Inventory {
             historical_ownership_gaps: Vec::new(),

@@ -48,6 +48,8 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>, relay: Option<&str>) 
             .collect(),
         compile_seconds: None,
         focus: None,
+        lane_focus: None,
+        pause: None,
         thresholds_defaulted: false,
         schema_version: 1,
     }

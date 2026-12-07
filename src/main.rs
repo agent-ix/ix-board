@@ -5652,6 +5652,8 @@ mod tests {
             evidence: Vec::new(),
             compile_seconds: None,
             focus: None,
+            lane_focus: None,
+            pause: None,
             thresholds_defaulted: false,
             schema_version: ix_board::fleet::SCHEMA_VERSION,
         };
