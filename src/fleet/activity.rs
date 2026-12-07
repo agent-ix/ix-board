@@ -4,7 +4,6 @@
 //! Evidence verification supplements the hook classifier without treating labels as execution.
 
 pub(super) mod live;
-mod store;
 use ix_trace_rs::implements;
 #[cfg(test)]
 pub(crate) use live::refresh_state_defects;
@@ -20,8 +19,6 @@ pub struct Policy {
     pub worker_record_limit_bytes: u64,
     /// Maximum working timer without independently observed progress.
     pub working_without_progress_secs: u64,
-    /// Background wait warning threshold (strictly greater).
-    pub long_wait_secs: u64,
     /// Short completed-build window (inclusive).
     pub recent_build_secs: u64,
     /// Extended completed-build window (inclusive).
@@ -41,7 +38,6 @@ impl Default for Policy {
         Self {
             worker_record_limit_bytes: crate::agents::DEFAULT_WORKER_RECORD_LIMIT_BYTES,
             working_without_progress_secs: 2700,
-            long_wait_secs: 3600,
             recent_build_secs: 1800,
             extended_build_secs: 3600,
             unreported_branch_secs: 3600,
@@ -56,7 +52,6 @@ impl Policy {
     pub(super) fn valid(&self) -> bool {
         (1..=crate::agents::MAX_WORKER_RECORD_LIMIT_BYTES).contains(&self.worker_record_limit_bytes)
             && self.working_without_progress_secs > 0
-            && self.long_wait_secs > 0
             && self.recent_build_secs > 0
             && self.extended_build_secs >= self.recent_build_secs
             && self.unreported_branch_secs > 0
@@ -110,34 +105,6 @@ impl<T> Default for Observation<T> {
     fn default() -> Self {
         Self::unknown("not collected")
     }
-}
-
-/// Parsed current pane and durable previous-poll progress.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pane {
-    /// Live harness background-job controls, independent of the main prompt.
-    #[serde(default)]
-    pub background_work: bool,
-    /// The live tail, after any limit banner, shows execution or a named wait.
-    /// Titles cannot supply this positive evidence.
-    #[serde(default)]
-    pub execution_output: bool,
-    /// Explicit ready-for-input prompt.
-    pub prompt: bool,
-    /// Working timer duration, when present.
-    pub working_secs: Option<u64>,
-    /// Tail explicitly awaits background agents/shells.
-    pub waiting: bool,
-    /// Dialog requiring human input, when present.
-    #[serde(default)]
-    pub dialog: Option<String>,
-    /// Time since wait began, from timer or durable observation.
-    pub wait_secs: Option<u64>,
-    /// Same normalized fingerprint on two distinct polls.
-    pub stale: Option<bool>,
-    /// Time since last observed output change; first poll is unknown.
-    pub unchanged_secs: Option<u64>,
 }
 
 /// Compatibility diagnostics for the producer monitoring projection.
@@ -209,14 +176,9 @@ pub struct Input {
     /// Structured descendants from the shared harness probe, including internal monitors.
     #[serde(default)]
     pub workers: Observation<Vec<crate::agents::WorkerObservation>>,
-    /// Herdr `agent_status` corroboration for this pane.
-    #[serde(default)]
-    pub herdr_working: Observation<bool>,
     /// Parent session lifecycle facts; unknowns remain explicit for the state machine.
     #[serde(default)]
     pub turn: Observation<super::evidence::TurnFacts>,
-    /// Pane tail evidence.
-    pub pane: Observation<Pane>,
     /// Owner-attributed ix-build snapshot.
     pub builds: Observation<Builds>,
     /// Active build owners on this host that match none of its known lanes or configured aliases.
@@ -236,12 +198,10 @@ impl Input {
     pub fn complete(&self) -> bool {
         self.readable() && self.worker_partial.is_empty()
     }
-    /// Whether pane, build and worker sources were readable; optional reads are independent.
+    /// Whether build and worker sources were readable; optional reads are independent.
     #[implements("FR-034-AC-25")]
     pub(super) fn readable(&self) -> bool {
-        self.pane.value.is_some()
-            && self.pane.unknown.is_none()
-            && self.builds.value.is_some()
+        self.builds.value.is_some()
             && self.builds.unknown.is_none()
             && self.workers.value.is_some()
             && self.workers.unknown.is_none()
@@ -252,8 +212,6 @@ impl Input {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Activity {
-    /// Background wait exceeds configured limit.
-    pub long_wait: bool,
     /// The idle proof of an IDLE lane; none for every other class.
     pub idle: Option<IdleProof>,
     /// Human-readable evidence phrases; no pane text is retained.
@@ -278,7 +236,6 @@ impl Activity {
         [
             ("turn", self.sources.turn.unknown.as_deref()),
             ("host probe", self.sources.host_probe.unknown.as_deref()),
-            ("pane", self.sources.pane.unknown.as_deref()),
             ("ix-build", self.sources.builds.unknown.as_deref()),
             ("workers", self.sources.workers.unknown.as_deref()),
         ]
@@ -288,13 +245,7 @@ impl Activity {
     }
     /// Preserve supporting observations without making a second class decision.
     #[implements("FR-034-AC-29")]
-    pub(super) fn from_sources(input: Input, policy: &Policy) -> Self {
-        let long_wait = input
-            .pane
-            .value
-            .as_ref()
-            .and_then(|pane| pane.wait_secs)
-            .is_some_and(|seconds| seconds > policy.long_wait_secs);
+    pub(super) fn from_sources(input: Input) -> Self {
         let mut phrases = input.flags.clone();
         let mut diagnostics = BTreeMap::<String, Vec<String>>::new();
         if input.git_not_a_repo {
@@ -320,7 +271,6 @@ impl Activity {
         for (name, reason) in [
             ("host probe", input.host_probe.unknown.as_deref()),
             ("workers", input.workers.unknown.as_deref()),
-            ("pane", input.pane.unknown.as_deref()),
             ("ix-build", input.builds.unknown.as_deref()),
             ("git", input.branch.unknown.as_deref()),
             ("Linear", input.last_report.unknown.as_deref()),
@@ -351,15 +301,11 @@ impl Activity {
                 branch.name, branch.ahead, branch.last_commit
             ));
         }
-        if long_wait {
-            phrases.push("background task exceeds long-wait policy".into());
-        }
         for reasons in diagnostics.values_mut() {
             reasons.sort();
             reasons.dedup();
         }
         Self {
-            long_wait,
             idle: None,
             phrases,
             diagnostics,

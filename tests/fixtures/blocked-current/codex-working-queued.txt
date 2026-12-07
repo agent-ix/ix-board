@@ -1,9 +1,0 @@
-• Reading the current implementation
-• Working (9h 07m • esc to interrupt)
-
-Queued follow-up inputs
-› [ix-relay] from host-b:team:plan: send me only done / blocked / decision-needed
-  Would you like to run the following command
-  Yes, proceed
-  Not signed in
-⇧← edit last queued message

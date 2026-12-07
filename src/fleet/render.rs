@@ -76,12 +76,11 @@ pub fn render_text(report: &FleetReport) -> String {
         if let Some(activity) = &row.activity {
             let _ = writeln!(
                 out,
-                "{}  {}  {}{}{}  {}",
+                "{}  {}  {}{}  {}",
                 row.lane,
                 row.host,
                 class_text(row),
                 lane_notes(row),
-                if activity.long_wait { " long-wait" } else { "" },
                 activity
                     .phrases
                     .iter()

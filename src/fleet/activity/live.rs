@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-use super::store::Store;
 use super::{Activity, Branch, Builds, Input, Observation, Policy};
 use crate::fleet::contract::herdr;
 use crate::fleet::contract::ixbuild::AttributedRequest;
@@ -783,10 +782,6 @@ fn collect_with(
         .chain(report.rows.iter().map(|r| r.host.to_lowercase()))
         .chain(policy.hosts.keys().map(|h| h.to_lowercase()))
         .collect::<BTreeSet<_>>();
-    let state = super::super::ledger::resolve_path(config)
-        .map_err(|e| e.to_string())
-        .and_then(|path| Store::open(&path.with_file_name("fleet-activity.sqlite3")));
-    let mut state = state;
     let now = u64::try_from(report.run_ms / 1000).unwrap_or(0);
     for host in hosts {
         let lanes = report
@@ -810,7 +805,9 @@ fn collect_with(
         let Some(target) = targets.get(&host) else {
             for lane in lanes {
                 let input = Input {
-                    pane: Observation::unknown(format!("no configured access for host {host}")),
+                    host_probe: Observation::unknown(format!(
+                        "no configured access for host {host}"
+                    )),
                     ..Input::default()
                 };
                 inputs.insert(lane, input);
@@ -871,7 +868,6 @@ fn collect_with(
                     for lane in lanes {
                         let input = Input {
                             host_probe: host_probe.clone(),
-                            pane: Observation::unknown(error.clone()),
                             workers: Observation::unknown(format!(
                                 "worker session topology unavailable: {error}"
                             )),
@@ -924,110 +920,15 @@ fn collect_with(
                             .collect(),
                         cwds: Vec::new(),
                     };
-                    // Every essential source starts before waiting for another one.
-                    // In particular a busy transcript probe must not consume the
-                    // whole budget before the first pane is attempted.
-                    // Leave time for bounded persistence and optional branch reads.
-                    let core_read = HostRead {
-                        reader,
-                        target: read.target,
-                        deadline: Instant::now()
-                            + read
-                                .deadline
-                                .saturating_duration_since(Instant::now())
-                                .mul_f64(0.6),
-                    };
-                    let next = std::sync::atomic::AtomicUsize::new(0);
-                    let (status, probe, tails) = std::thread::scope(|scope| {
-                        let core_read = &core_read;
-                        let probe = scope.spawn(|| {
-                            reader.probe(
-                                read.target,
-                                &request,
-                                read.deadline.saturating_duration_since(Instant::now()),
-                            )
-                        });
-                        let agents = &agents;
-                        let next = &next;
-                        // Four pane sessions plus status/probe remain below normal
-                        // SSH multiplexing limits. No per-pane thread explosion.
-                        let tasks = (0..4)
-                            .map(|_| {
-                                scope.spawn(move || {
-                                    let mut tails = BTreeMap::new();
-                                    loop {
-                                        let index =
-                                            next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                        let Some(agent) = agents.get(index).filter(|_| index < 256)
-                                        else {
-                                            break;
-                                        };
-                                        let tail = core_read
-                                            .read(&[
-                                                "herdr",
-                                                "agent",
-                                                "read",
-                                                &agent.pane_id,
-                                                "--lines",
-                                                "30",
-                                            ])
-                                            .and_then(|text| pane_text(&text));
-                                        tails.insert(agent.pane_id.clone(), tail);
-                                    }
-                                    tails
-                                })
-                            })
-                            .collect::<Vec<_>>();
-                        let tails = tasks
-                            .into_iter()
-                            .filter_map(|task| task.join().ok())
-                            .flatten()
-                            .map(|(pane, tail)| {
-                                let observed = (|| {
-                                    let agent = agents
-                                        .iter()
-                                        .find(|a| a.pane_id == pane)
-                                        .ok_or("pane agent missing")?;
-                                    let tab = tabs
-                                        .iter()
-                                        .find(|tab| {
-                                            tab.tab_id == agent.tab_id
-                                                && tab.workspace_id == agent.workspace_id
-                                        })
-                                        .ok_or("pane tab missing")?;
-                                    let workspace = workspaces
-                                        .iter()
-                                        .find(|w| w.workspace_id == agent.workspace_id)
-                                        .ok_or("pane workspace missing")?;
-                                    let lane =
-                                        format!("{}:{}:{}", host, workspace.label, tab.label)
-                                            .to_lowercase();
-                                    let tail = tail?;
-                                    state.as_mut().map_err(|e| e.clone())?.observe_before(
-                                        &lane,
-                                        &tail,
-                                        match agent.agent.as_str() {
-                                            "codex" => crate::agents::HarnessKind::Codex,
-                                            "claude" => crate::agents::HarnessKind::Claude,
-                                            _ => crate::agents::HarnessKind::Other,
-                                        },
-                                        now,
-                                        read.deadline,
-                                    )
-                                })();
-                                (pane, observed)
-                            })
-                            .collect::<BTreeMap<_, _>>();
-                        (
-                            status_task
-                                .join()
-                                .unwrap_or_else(|_| Err("build reader panicked".into())),
-                            probe
-                                .join()
-                                .unwrap_or_else(|_| Err("worker reader panicked".into())),
-                            tails,
-                        )
-                    });
+                    // The build status read runs while the worker probe waits.
+                    let probe = reader.probe(
+                        read.target,
+                        &request,
+                        read.deadline.saturating_duration_since(Instant::now()),
+                    );
+                    let status = status_task
+                        .join()
+                        .unwrap_or_else(|_| Err("build reader panicked".into()));
                     let clients = clients_task
                         .join()
                         .unwrap_or_else(|_| Err("build client reader panicked".into()));
@@ -1060,7 +961,6 @@ fn collect_with(
                         let mut input = Input {
                         unattributed_builds: unattributed_builds.clone(),
                         host_probe: host_probe.clone(),
-                        herdr_working: Observation::known(agent.agent_status.eq_ignore_ascii_case("working")),
                         turn: probe
                             .as_ref()
                             .map_err(Clone::clone)
@@ -1133,10 +1033,6 @@ fn collect_with(
                             &clients,
                             &agent.tab_id,
                         )),
-                        pane: result(
-                            tails.get(&agent.pane_id).cloned().unwrap_or_else(|| Err("pane not attempted".into())),
-                        ),
-
                         last_report: comments.get(&lane).cloned().unwrap_or_else(|| {
                             if policy.linear_users.keys().any(|key| key.eq_ignore_ascii_case(&lane)) {
                                 Observation::unknown("configured Linear lookup did not return before the collection deadline")
@@ -1150,7 +1046,7 @@ fn collect_with(
                         let panes = lane_panes.entry(lane.clone()).or_default();
                         panes.insert(agent.pane_id.clone());
                         if !discovered.insert(lane.clone()) {
-                            input.pane = Observation::unknown(format!(
+                            input.turn = Observation::unknown(format!(
                                 "multiple live panes share lane identity {lane}: {}; close one duplicate pane or move it to a distinct tab",
                                 panes.iter().cloned().collect::<Vec<_>>().join(", ")
                             ));
@@ -1161,7 +1057,7 @@ fn collect_with(
                         let input = Input {
                             host_probe: host_probe.clone(),
                             unattributed_builds: unattributed_builds.clone(),
-                            pane: Observation::unknown("no live pane for registered lane"),
+                            turn: Observation::unknown("no live pane for registered lane"),
                             builds: result(status.as_ref().map_err(Clone::clone).and_then(
                                 |(rows, diagnostics)| {
                                     builds_for(rows, diagnostics, lane, policy, now)
@@ -1171,8 +1067,7 @@ fn collect_with(
                         };
                         inputs.insert(lane.clone(), input);
                     }
-                    // Optional lookups cannot spend the deadline before later
-                    // lanes persist pane evidence that was already read.
+                    // Optional branch lookups run after every lane has its core evidence.
                     for (lane, cwd) in branches {
                         if let Some(input) = inputs.get_mut(&lane) {
                             match branch(&read, &cwd) {
@@ -1194,15 +1089,6 @@ fn collect_with(
     }
     inputs
 }
-#[implements("FR-034-AC-24", "FR-053-AC-1", "FR-053-AC-3")]
-fn pane_text(text: &str) -> Result<String, String> {
-    use crate::fleet::contract::pane::{PaneOutput, output};
-    match output(text) {
-        PaneOutput::Text(text) => Ok(text.to_owned()),
-        PaneOutput::Error(error) => Err(format!("herdr_read_error code={}", error.code)),
-    }
-}
-
 /// Attach observations to all lanes, retaining stale registry and interim warnings.
 #[implements("FR-034-AC-25", "FR-034-AC-27", "FR-034-AC-29", "FR-034-AC-43")]
 pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeMap<String, Input>) {
@@ -1298,7 +1184,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
             row.evidence = lane_state.evidence;
             super::super::report::apply_pause(row);
         }
-        let mut activity = Activity::from_sources(input, &config.activity);
+        let mut activity = Activity::from_sources(input);
         if row.class == ClassKind::Idle {
             activity.idle =
                 super::idle_proof(&activity.sources, run_ms, config.activity.recent_build_secs);
@@ -1617,8 +1503,6 @@ mod tests {
         };
         let activity = Input {
             host_probe: Observation::known(true),
-            herdr_working: Observation::known(false),
-            pane: Observation::known(super::super::Pane::default()),
             builds: Observation::known(matched),
             workers: Observation::known(Vec::new()),
             unattributed_builds: Observation::known(Vec::new()),
@@ -1717,12 +1601,9 @@ mod tests {
     struct ReplayCase {
         name: String,
         lane: String,
-        harness: String,
         rollout: String,
-        pane: String,
         ixbuild: String,
         relay: String,
-        herdr_working: bool,
         turn_bound: bool,
         live_children: usize,
         class: String,
@@ -1845,9 +1726,7 @@ mod tests {
             let activity = Input {
                 host_probe: Observation::known(true),
                 workers: Observation::known(children.clone()),
-                herdr_working: Observation::known(false),
                 builds: Observation::known(builds),
-                pane: Observation::known(super::super::Pane::default()),
                 turn: Observation::known(crate::fleet::evidence::TurnFacts {
                     session_id: Fact::known("redacted-session".into(), case.now_secs),
                     turn_open: Fact::known(case.turn_open, case.now_secs),
@@ -1929,14 +1808,6 @@ mod tests {
                 crate::fleet::contract::rollout::Window::Head,
             )
             .unwrap_or_else(|error| panic!("{} rollout: {error:?}", case.name));
-            let pane_text = read(&case.pane);
-            let harness = match case.harness.as_str() {
-                "codex" => crate::agents::HarnessKind::Codex,
-                "claude" => crate::agents::HarnessKind::Claude,
-                other => panic!("{} has unsupported harness {other}", case.name),
-            };
-            let pane = crate::fleet::activity::store::parse(&pane_text, harness)
-                .unwrap_or_else(|error| panic!("{} pane: {error}", case.name));
             let status = crate::fleet::contract::ixbuild::status(&read(&case.ixbuild))
                 .unwrap_or_else(|error| panic!("{} ix-build: {error:?}", case.name));
             let builds = builds_for(
@@ -1997,14 +1868,12 @@ mod tests {
             };
             let activity = crate::fleet::activity::Input {
                 host_probe: crate::fleet::activity::Observation::known(true),
-                herdr_working: crate::fleet::activity::Observation::known(case.herdr_working),
                 turn: turn.value().cloned().map_or_else(
                     || crate::fleet::activity::Observation::unknown("session_unbound"),
                     crate::fleet::activity::Observation::known,
                 ),
                 workers: crate::fleet::activity::Observation::known(children),
                 builds: crate::fleet::activity::Observation::known(builds),
-                pane: crate::fleet::activity::Observation::known(pane),
                 ..crate::fleet::activity::Input::default()
             };
             let facts =
@@ -2137,9 +2006,7 @@ mod host_tests {
 
     struct ConcurrentFixture {
         inner: Fixture,
-        pane_started: (Mutex<bool>, std::sync::Condvar),
         status_started: (Mutex<bool>, std::sync::Condvar),
-        observation_path: std::path::PathBuf,
     }
     impl Reader for ConcurrentFixture {
         fn read(
@@ -2165,20 +2032,6 @@ mod host_tests {
                     "independent build source must start before waiting for topology"
                 );
             }
-            if matches!(argv, ["git", ..]) {
-                let db = rusqlite::Connection::open(&self.observation_path).unwrap();
-                let count: i64 = db
-                    .query_row("SELECT COUNT(*) FROM pane_poll", [], |row| row.get(0))
-                    .unwrap();
-                assert_eq!(
-                    count, 4,
-                    "every pane must persist before any optional Git read"
-                );
-            }
-            if matches!(argv, ["herdr", "agent", "read", ..]) {
-                *self.pane_started.0.lock().unwrap() = true;
-                self.pane_started.1.notify_all();
-            }
             self.inner.read(target, argv, timeout)
         }
         fn probe(
@@ -2187,16 +2040,6 @@ mod host_tests {
             request: &crate::agents::ProbeRequest,
             timeout: Duration,
         ) -> Result<crate::agents::Probe, String> {
-            let (ready, timed) = self
-                .pane_started
-                .1
-                .wait_timeout_while(self.pane_started.0.lock().unwrap(), timeout, |ready| {
-                    !*ready
-                })
-                .unwrap();
-            if timed.timed_out() && !*ready {
-                return Err("pane did not start before worker wait".into());
-            }
             let mut probe = self.inner.probe(target, request, timeout)?;
             for session in probe.sessions.values_mut() {
                 session.lifecycle_availability.missing("collection_timeout");
@@ -2207,7 +2050,7 @@ mod host_tests {
 
     #[test]
     #[trace("FR-034-AC-25", "FR-034-AC-27")]
-    fn pane_reads_start_while_worker_probe_waits() {
+    fn build_status_starts_before_topology_and_worker_timeouts_stay_partial() {
         let dir = tempfile::tempdir().unwrap();
         let config = FleetConfig {
             hosts: vec!["host-a".into()],
@@ -2232,49 +2075,14 @@ mod host_tests {
         };
         let reader = ConcurrentFixture {
             inner: Fixture(Mutex::new(Vec::new())),
-            pane_started: (Mutex::new(false), std::sync::Condvar::new()),
             status_started: (Mutex::new(false), std::sync::Condvar::new()),
-            observation_path: dir.path().join("fleet-activity.sqlite3"),
         };
         let inputs = collect_with(&reader, &config, &report, &BTreeMap::new());
         assert_eq!(inputs.len(), 4);
         for input in inputs.values() {
-            assert!(input.pane.value.as_ref().unwrap().prompt);
             assert!(input.workers.unknown.is_none(), "{:?}", input.workers);
             assert_eq!(input.worker_partial, ["collection_timeout"]);
         }
-    }
-
-    #[test]
-    #[trace("FR-034-AC-25", "FR-053-AC-3")]
-    fn extra_remote_output_is_named_without_echoing_payload() {
-        // Pane text that begins with `{` is plain text; only Herdr's whole error object is an error.
-        let text = "{\"result\":{\"text\":\"ready\"}}\nshell-noise";
-        assert_eq!(pane_text(text).unwrap(), text);
-        let error = pane_text(
-            "{\"error\":{\"code\":\"agent_not_idle\",\"message\":\"busy\"},\"id\":\"cli:agent:read\"}\n",
-        )
-        .unwrap_err();
-        assert_eq!(error, "herdr_read_error code=agent_not_idle");
-        let error = builds(
-            "{\"requests\":[]}\nshell-noise",
-            "host-a:team:lane",
-            &Policy::default(),
-            0,
-        )
-        .unwrap_err();
-        assert!(error.contains("ix-build status JSON") && !error.contains("shell-noise"));
-        let error = source_error(
-            Some("ssh-a"),
-            crate::agents::AgentsError::CommandFailed {
-                command: "raw shell invocation with private arguments".into(),
-                status: "exit 255".into(),
-                exit_code: Some(255),
-                stderr: "connection closed\nretry".into(),
-            },
-        );
-        assert!(error.contains("ssh_command_failed: target=ssh-a exit=255"));
-        assert!(!error.contains("private arguments") && !error.contains('\n'));
     }
 
     struct StatusFile {
@@ -2483,7 +2291,6 @@ mod host_tests {
                 ["herdr", "agent", "list"] => Ok(serde_json::json!({"result":{"agents": (1..=4).map(|i| serde_json::json!({"agent":"codex","agent_session":{"value":format!("s{i}")},"agent_status":"idle","pane_id":format!("p{i}"),"tab_id":format!("t{i}"),"workspace_id":"w","cwd":"/work/repo"})).collect::<Vec<_>>()}}).to_string()),
                 ["herdr", "tab", "list"] => Ok(serde_json::json!({"result":{"tabs": (1..=4).map(|i| serde_json::json!({"label":format!("lane-{i}"),"tab_id":format!("t{i}"),"workspace_id":"w"})).collect::<Vec<_>>()}}).to_string()),
                 ["herdr", "workspace", "list"] => Ok(r#"{"result":{"workspaces":[{"workspace_id":"w","label":"team"}]}}"#.into()),
-                ["herdr", "agent", "read", _, "--lines", "30"] => Ok(include_str!("../../../tests/fixtures/fleet-activity/prompt.txt").into()),
                 ["ix-build", "status"] => Ok(r#"{"requests":[]}"#.into()),
                 ["git", "-C", _, "rev-parse", "--show-toplevel"] => Ok("/work/repo".into()),
                 ["git", "-C", _, "branch", "--show-current"] => Ok("ticket-a".into()),
@@ -2542,7 +2349,7 @@ mod host_tests {
         assert_eq!(inputs.len(), 5);
         assert!(
             inputs["host-b:team:lane"]
-                .pane
+                .workers
                 .unknown
                 .as_deref()
                 .unwrap()
@@ -2551,7 +2358,6 @@ mod host_tests {
         for i in 1..=4 {
             let lane = format!("host-a:team:lane-{i}");
             let input = &inputs[&lane];
-            assert!(input.pane.value.as_ref().unwrap().prompt);
             assert_eq!(input.branch.value.as_ref().unwrap().last_commit, 1);
             assert_eq!(
                 input.branch.value.as_ref().unwrap().last_merge.value,
@@ -2577,7 +2383,7 @@ mod host_tests {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|call| call.starts_with("Some(\"ssh-a\") [\"herdr\", \"agent\", \"read\""))
+                .any(|call| call.starts_with("Some(\"ssh-a\") [\"herdr\", \"agent\", \"list\""))
         );
     }
 }
@@ -2616,13 +2422,10 @@ mod build_code_regression {
                 "{code}"
             );
             if code == "IB_FUTURE_FAILURE" {
-                let activity = Activity::from_sources(
-                    Input {
-                        builds: Observation::known(report),
-                        ..Input::default()
-                    },
-                    &Policy::default(),
-                );
+                let activity = Activity::from_sources(Input {
+                    builds: Observation::known(report),
+                    ..Input::default()
+                });
                 assert!(activity.sources.builds.unknown.is_none());
                 assert!(
                     activity
@@ -2672,13 +2475,10 @@ mod compatibility_regression {
             ])
         );
         assert_eq!(builds.diagnostics.unknown_fields.values().sum::<usize>(), 4);
-        let activity = Activity::from_sources(
-            Input {
-                builds: Observation::known(builds),
-                ..Input::default()
-            },
-            &Policy::default(),
-        );
+        let activity = Activity::from_sources(Input {
+            builds: Observation::known(builds),
+            ..Input::default()
+        });
         assert!(
             activity
                 .phrases
@@ -2759,7 +2559,6 @@ mod worker_regression {
                 ["herdr", "agent", "list"] => Ok(serde_json::json!({"result":{"agents":[{"agent":"codex","agent_session":{"value":"s1"},"agent_status":"idle","pane_id":"p1","tab_id":"t1","workspace_id":"w","cwd": self.cwd}]}}).to_string()),
                 ["herdr", "tab", "list"] => Ok(r#"{"result":{"tabs":[{"label":"lane","tab_id":"t1","workspace_id":"w"}]}}"#.into()),
                 ["herdr", "workspace", "list"] => Ok(r#"{"result":{"workspaces":[{"workspace_id":"w","label":"team"}]}}"#.into()),
-                ["herdr", "agent", "read", ..] => Ok(include_str!("../../../tests/fixtures/fleet-activity/prompt.txt").into()),
                 ["ix-build", "status"] => Ok(self.status.clone()),
                 ["git", ..] => system().read(None, argv, timeout),
                 ["gh", "pr", "list", ..] => Ok("[]".into()),

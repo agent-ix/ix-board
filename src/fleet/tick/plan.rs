@@ -828,7 +828,7 @@ mod tests {
 
     #[trace("FR-038-AC-10")]
     #[test]
-    fn unknown_and_lane_defect_rows_get_pane_first_investigation_without_idle_actions() {
+    fn unknown_and_lane_defect_rows_get_investigation_without_idle_actions() {
         let unknown_lane = "host-a:team:unknown";
         let idle_with_defect = "host-a:team:quiet";
         let row = |lane: &str, class: ClassKind, reason: &str| LaneRow {
@@ -841,9 +841,9 @@ mod tests {
             reason: Some(reason.to_owned()),
             contradictions: if class == ClassKind::Unknown {
                 vec![Evidence {
-                    item: "turn says closed; pane shows execution".to_owned(),
+                    item: "turn says closed; owned build running".to_owned(),
                     ts_ms: Some(900),
-                    source: "pane".to_owned(),
+                    source: "owned_build".to_owned(),
                 }]
             } else {
                 Vec::new()

@@ -389,8 +389,6 @@ fn matching_unattributed_host_build_downgrades_idle_to_unknown() {
     );
     activity.builds = crate::fleet::activity::Observation::known(Builds::default());
     activity.workers = crate::fleet::activity::Observation::known(Vec::new());
-    activity.pane =
-        crate::fleet::activity::Observation::known(crate::fleet::activity::Pane::default());
     activity.unattributed_builds = crate::fleet::activity::Observation::known(vec![
         crate::fleet::contract::ixbuild::BuildOwner::parse("builder@HOST:SWM-605").unwrap(),
     ]);

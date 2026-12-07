@@ -193,9 +193,9 @@ mod tests {
     fn contradiction_is_a_lane_defect_and_keeps_the_run_incomplete() {
         let mut row = lane_row(ClassKind::Unknown, Some("contradiction"));
         row.contradictions.push(Evidence {
-            item: "turn says closed but pane shows current execution".to_owned(),
+            item: "turn says closed but an owned build is running".to_owned(),
             ts_ms: Some(990),
-            source: "pane".to_owned(),
+            source: "owned_build".to_owned(),
         });
         let mut report = finish(1_000, vec![row], Vec::new());
         crate::fleet::activity::refresh_state_defects(&mut report);

@@ -15,7 +15,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use super::rollout::Window;
-use super::{Source, Violation, herdr, ixbuild, pane, rollout, transcript, version_listed};
+use super::{Source, Violation, herdr, ixbuild, rollout, transcript, version_listed};
 use crate::agents::HarnessKind;
 use crate::fleet::FleetConfig;
 use crate::fleet::activity::Reader;
@@ -24,8 +24,6 @@ use crate::fleet::activity::Reader;
 pub const MAX_AGENTS: usize = 64;
 /// Tail lines read from each session file.
 pub const TAIL_LINES: &str = "200";
-/// Pane lines read from each agent.
-pub const PANE_LINES: &str = "30";
 
 /// One violation with the item it came from.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -245,14 +243,11 @@ pub fn check_host(
     timeout: Duration,
 ) -> Vec<SourceReport> {
     let mut lists = SourceReport::new(host, Source::HerdrList);
-    let mut panes = SourceReport::new(host, Source::HerdrPane);
     let mut rollouts = SourceReport::new(host, Source::CodexRollout);
     let mut transcripts = SourceReport::new(host, Source::ClaudeTranscript);
     let mut builds = SourceReport::new(host, Source::IxBuild);
 
     let herdr_version = version_of(reader, target, "herdr", timeout);
-    let codex_version = version_of(reader, target, "codex", timeout);
-    let claude_version = version_of(reader, target, "claude", timeout);
 
     match reader.read(target, &["herdr", "machine", "list", "--json"], timeout) {
         Ok(text) => {
@@ -325,42 +320,11 @@ pub fn check_host(
     }
 
     for agent in agents.unwrap_or_default().iter().take(MAX_AGENTS) {
-        let (kind, version, sessions) = match agent.agent.as_str() {
-            "codex" => (
-                HarnessKind::Codex,
-                codex_version.as_deref(),
-                ".codex/sessions",
-            ),
-            "claude" => (
-                HarnessKind::Claude,
-                claude_version.as_deref(),
-                ".claude/projects",
-            ),
+        let (kind, sessions) = match agent.agent.as_str() {
+            "codex" => (HarnessKind::Codex, ".codex/sessions"),
+            "claude" => (HarnessKind::Claude, ".claude/projects"),
             _ => continue,
         };
-        let pane_id = agent.pane_id.as_str();
-        match reader.read(
-            target,
-            &["herdr", "agent", "read", pane_id, "--lines", PANE_LINES],
-            timeout,
-        ) {
-            Ok(text) => match pane::output(&text) {
-                pane::PaneOutput::Error(error) => panes.notices.push(format!(
-                    "pane {pane_id}: herdr refused the read ({})",
-                    error.code
-                )),
-                pane::PaneOutput::Text(text) => {
-                    panes.samples += 1;
-                    if let Some(version) = version {
-                        panes.version(format!("{}-{version}", kind.as_str()));
-                    }
-                    if let Err(violation) = pane::facts(text, kind) {
-                        panes.violation(pane_id, violation);
-                    }
-                }
-            },
-            Err(error) => panes.failure(pane_id, error),
-        }
         let Some(session) = agent.session_id() else {
             continue;
         };
@@ -371,7 +335,7 @@ pub fn check_host(
         };
         session_file(reader, target, timeout, kind, sessions, session, report);
     }
-    vec![lists, panes, rollouts, transcripts, builds]
+    vec![lists, rollouts, transcripts, builds]
 }
 
 /// Finds one session file and checks its head and tail windows.

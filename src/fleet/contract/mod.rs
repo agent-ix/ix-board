@@ -11,7 +11,6 @@
 pub mod check;
 pub mod herdr;
 pub mod ixbuild;
-pub mod pane;
 pub mod relay;
 pub mod rollout;
 pub mod transcript;
@@ -28,8 +27,6 @@ pub const SAMPLE_CHARS: usize = 160;
 pub enum Source {
     /// `herdr agent|tab|workspace|machine list` JSON.
     HerdrList,
-    /// `herdr agent read` text.
-    HerdrPane,
     /// Codex rollout JSONL.
     CodexRollout,
     /// Claude Code transcript JSONL.
@@ -45,7 +42,6 @@ impl Source {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::HerdrList => "herdr_list",
-            Self::HerdrPane => "herdr_pane",
             Self::CodexRollout => "codex_rollout",
             Self::ClaudeTranscript => "claude_transcript",
             Self::IxBuild => "ix_build",
@@ -68,10 +64,6 @@ pub enum Rule {
     HerdrListDecode,
     /// A Herdr `agent_status` outside the declared set.
     HerdrAgentStatusUnknown,
-    /// A status-region pane line that fits no declared kind.
-    PaneGrammarViolation,
-    /// A pane with no prompt, dialog or queued-input anchor.
-    PaneAnchorMissing,
     /// A rollout line that is not a typed JSON object.
     RolloutRecordDecode,
     /// A head window without a first `session_meta` record.
@@ -98,8 +90,6 @@ impl Rule {
         match self {
             Self::HerdrListDecode => "herdr_list_decode",
             Self::HerdrAgentStatusUnknown => "herdr_agent_status_unknown",
-            Self::PaneGrammarViolation => "pane_grammar_violation",
-            Self::PaneAnchorMissing => "pane_anchor_missing",
             Self::RolloutRecordDecode => "rollout_record_decode",
             Self::RolloutSessionMetaMissing => "rollout_session_meta_missing",
             Self::RolloutTurnCloseWithoutOpen => "rollout_turn_close_without_open",
@@ -116,7 +106,6 @@ impl Rule {
     pub fn source(self) -> Source {
         match self {
             Self::HerdrListDecode | Self::HerdrAgentStatusUnknown => Source::HerdrList,
-            Self::PaneGrammarViolation | Self::PaneAnchorMissing => Source::HerdrPane,
             Self::RolloutRecordDecode
             | Self::RolloutSessionMetaMissing
             | Self::RolloutTurnCloseWithoutOpen => Source::CodexRollout,
@@ -299,13 +288,6 @@ impl<T> Fact<T> {
 /// Producer versions each contract's fixtures were captured from.
 pub const FIXTURE_VERSIONS: &[(Source, &str)] = &[
     (Source::HerdrList, "0.9.1"),
-    (Source::HerdrPane, "herdr-0.9.1"),
-    (Source::HerdrPane, "codex-0.171.0"),
-    (Source::HerdrPane, "codex-0.172.0"),
-    (Source::HerdrPane, "codex-0.174.0"),
-    (Source::HerdrPane, "claude-2.1.187"),
-    (Source::HerdrPane, "claude-2.1.332"),
-    (Source::HerdrPane, "claude-2.1.337"),
     (Source::CodexRollout, "0.171.0"),
     (Source::CodexRollout, "0.172.0"),
     (Source::ClaudeTranscript, "2.1.332"),

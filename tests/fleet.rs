@@ -3,7 +3,7 @@
 
 //! Fleet lane status acceptance tests over fake relay data and fake Prometheus responses.
 
-use ix_board::fleet::activity::{Input as ActivityInput, Observation as ActivityObservation, Pane};
+use ix_board::fleet::activity::{Input as ActivityInput, Observation as ActivityObservation};
 use ix_board::fleet::live::{self, PromQuery, PrometheusSeries};
 use ix_board::fleet::*;
 use ix_trace_rs::trace;
@@ -124,10 +124,6 @@ fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
             value: Some(Vec::new()),
             unknown: None,
         },
-        herdr_working: ActivityObservation {
-            value: Some(false),
-            unknown: None,
-        },
         turn: ActivityObservation {
             value: Some(ix_board::fleet::evidence::TurnFacts {
                 session_id: ix_board::fleet::contract::Fact::known("session".into(), 1_000_000),
@@ -145,10 +141,6 @@ fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
         },
         builds: ActivityObservation {
             value: Some(ix_board::fleet::activity::Builds::default()),
-            unknown: None,
-        },
-        pane: ActivityObservation {
-            value: Some(Pane::default()),
             unknown: None,
         },
         ..ActivityInput::default()
