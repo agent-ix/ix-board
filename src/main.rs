@@ -301,7 +301,7 @@ enum FleetCommand {
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     Tick {
         /// Total wall-clock deadline, including source reads and ledger commit.
-        #[arg(long, default_value = "30s", value_parser = parse_duration)]
+        #[arg(long, default_value = "45s", value_parser = parse_duration)]
         timeout: u64,
         /// Internal process supervised by the public tick command.
         #[arg(long, hide = true)]

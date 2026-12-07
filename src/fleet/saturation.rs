@@ -952,42 +952,26 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
 
 /// Reads production relay, Linear and Prometheus sources and evaluates live fleet saturation.
 ///
-/// Source failures stay attached to the affected fields as unavailable evidence.
-#[implements("FR-041-AC-5")]
-#[implements("FR-041-AC-2")]
-#[implements("FR-041-AC-8")]
-#[implements("FR-041-AC-9")]
-#[implements("FR-041-AC-24")]
-#[implements("FR-041-AC-11")]
+/// Runs the fleet engine once, then evaluates saturation over that report with
+/// [`read_with_report`].
 pub fn read_live(
     config: &crate::fleet::FleetConfig,
     settings: &crate::fleet::tick::TickSettings,
 ) -> Result<SaturationReport, crate::fleet::FleetError> {
     use crate::fleet::live::{self, PromHttp};
-    use crate::fleet::{Coverage, SeriesSource, Sources};
-    use crate::{LinearGraphQlSource, ReadService, WorkflowStateType};
-    use relay_core::Relay;
-    use relay_core::config::{CoreFlags, load_core};
-    use std::collections::{BTreeSet, HashMap};
+    use crate::fleet::{SeriesSource, Sources};
     use std::sync::Arc;
 
     if config.saturation_projects.is_empty() {
-        return Err(crate::fleet::FleetError::Config(
-            "fleet.saturation_projects must list the Linear projects that supply the ready buffer"
-                .to_owned(),
-        ));
+        return Err(saturation_projects_missing());
     }
-    let prometheus = config
+    let series: Option<Arc<dyn SeriesSource>> = config
         .prometheus_url
         .as_deref()
         .map(|url| PromHttp::new(url, config.host_timeout))
         .transpose()
-        .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?;
-    let series: Option<Arc<dyn SeriesSource>> = prometheus.as_ref().map(|query| {
-        Arc::new(live::PrometheusSeries {
-            query: query.clone(),
-        }) as Arc<dyn SeriesSource>
-    });
+        .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?
+        .map(|query| Arc::new(live::PrometheusSeries { query }) as Arc<dyn SeriesSource>);
     let relay_snapshot = live::read_relay(config.host_timeout);
     let leases = relay_snapshot.as_ref().ok().cloned();
     let sources = Sources {
@@ -996,12 +980,60 @@ pub fn read_live(
     };
     // Saturation reads lane classes from the one fleet engine.
     let report = crate::fleet::status_report(config, &sources, now_ms());
+    read_with_report(config, settings, &report, leases.as_ref())
+}
+
+fn saturation_projects_missing() -> crate::fleet::FleetError {
+    crate::fleet::FleetError::Config(
+        "fleet.saturation_projects must list the Linear projects that supply the ready buffer"
+            .to_owned(),
+    )
+}
+
+/// Evaluates live fleet saturation over an engine `report` the caller already built, with the
+/// relay snapshot that report was built from for registry-lease evidence. Reads relay
+/// assignments, Linear and Prometheus; never runs the fleet engine again.
+///
+/// Source failures stay attached to the affected fields as unavailable evidence.
+///
+/// # Errors
+///
+/// No configured saturation project, an unreadable relay registry, or an unreadable relay
+/// assignment list, Linear workspace or Prometheus client.
+#[implements("FR-041-AC-5")]
+#[implements("FR-041-AC-2")]
+#[implements("FR-041-AC-8")]
+#[implements("FR-041-AC-9")]
+#[implements("FR-041-AC-24")]
+#[implements("FR-041-AC-11")]
+pub fn read_with_report(
+    config: &crate::fleet::FleetConfig,
+    settings: &crate::fleet::tick::TickSettings,
+    report: &crate::fleet::FleetReport,
+    leases: Option<&crate::fleet::RelaySnapshot>,
+) -> Result<SaturationReport, crate::fleet::FleetError> {
+    use crate::fleet::Coverage;
+    use crate::fleet::live::PromHttp;
+    use crate::{LinearGraphQlSource, ReadService, WorkflowStateType};
+    use relay_core::Relay;
+    use relay_core::config::{CoreFlags, load_core};
+    use std::collections::{BTreeSet, HashMap};
+
+    if config.saturation_projects.is_empty() {
+        return Err(saturation_projects_missing());
+    }
+    let prometheus = config
+        .prometheus_url
+        .as_deref()
+        .map(|url| PromHttp::new(url, config.host_timeout))
+        .transpose()
+        .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?;
     let lease_current: HashMap<String, bool> = leases
         .map(|relay| {
-            crate::fleet::covered_hosts(&report)
+            crate::fleet::covered_hosts(report)
                 .iter()
                 .map(|host| {
-                    let current = host_has_current_registry_lease(&relay, host);
+                    let current = host_has_current_registry_lease(relay, host);
                     (host.to_lowercase(), current)
                 })
                 .collect()
@@ -1073,7 +1105,7 @@ pub fn read_live(
         .map(|issue| (issue.id.0.clone(), issue))
         .collect();
 
-    let reachable_lanes = capacity_lanes(&report);
+    let reachable_lanes = capacity_lanes(report);
     let assignment_keys = assignments
         .iter()
         .map(|list| {
@@ -1092,7 +1124,7 @@ pub fn read_live(
             )
         })
         .collect::<Vec<_>>();
-    let reachable_assigned = reachable_assignment_ticket_keys(&report, &assignment_keys);
+    let reachable_assigned = reachable_assignment_ticket_keys(report, &assignment_keys);
     let mut supplied_lanes = BTreeSet::new();
     let mut queued_behind_first = BTreeSet::new();
     let mut lane_project: BTreeMap<String, String> = BTreeMap::new();
@@ -1208,7 +1240,7 @@ pub fn read_live(
     let now = report.run_ms;
     let window = config.saturation_window.as_secs();
     let mut hosts = Vec::new();
-    for host in &crate::fleet::covered_hosts(&report) {
+    for host in &crate::fleet::covered_hosts(report) {
         let host_key = host.to_lowercase();
         let lanes: Vec<String> = reachable_lanes
             .iter()
@@ -1296,7 +1328,7 @@ pub fn read_live(
                 live_duty(
                     query,
                     &host_key,
-                    &engaged_lanes(&report, &host_key),
+                    &engaged_lanes(report, &host_key),
                     window,
                     config.push_interval.as_secs(),
                 )

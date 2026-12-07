@@ -16,6 +16,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Real host measurements from Prometheus and ix-relay, with Linear issue/PR output.
@@ -459,6 +460,54 @@ impl LaneOutputCounts {
     }
 }
 
+/// Concurrent GitHub readers for one output window's linked pull requests.
+const PULL_REQUEST_READERS: usize = 8;
+
+/// What one linked pull request contributed to a window.
+struct PullRequestOutput {
+    /// Merge time in Unix seconds, `None` while unmerged.
+    merged_at: Result<Option<i64>, String>,
+    /// Commits authored inside the window; unread when the pull request itself was unreadable.
+    commits: Result<u64, String>,
+}
+
+/// Reads each pull request in `urls` once, with at most [`PULL_REQUEST_READERS`] concurrent
+/// readers. A pull request whose reader failed is absent from the result.
+#[implements("FR-041-AC-10")]
+fn read_pull_requests<'u>(
+    client: &reqwest::blocking::Client,
+    token: &str,
+    urls: &BTreeSet<&'u str>,
+    start: i64,
+    end: i64,
+) -> HashMap<&'u str, PullRequestOutput> {
+    let urls: Vec<&str> = urls.iter().copied().collect();
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..PULL_REQUEST_READERS.min(urls.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut read = Vec::new();
+                    while let Some(url) = urls.get(next.fetch_add(1, Ordering::Relaxed)).copied() {
+                        let merged_at = github_pull_request_details(client, token, url)
+                            .map(|(_title, _branch, merged_at)| merged_at);
+                        let commits = match &merged_at {
+                            Ok(_) => github_commit_count(client, token, url, start, end),
+                            Err(error) => Err(error.clone()),
+                        };
+                        read.push((url, PullRequestOutput { merged_at, commits }));
+                    }
+                    read
+                })
+            })
+            .collect();
+        readers
+            .into_iter()
+            .flat_map(|reader| reader.join().unwrap_or_default())
+            .collect()
+    })
+}
+
 type LinearOutput = (
     Observation<u64>,
     Observation<u64>,
@@ -551,62 +600,66 @@ fn linear_output(request: &WindowRequest, config: &FleetConfig) -> LinearOutput 
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .ok();
+    // Lanes often share a ticket, and one ticket can carry dozens of pull requests: read each
+    // linked pull request once, concurrently.
+    let linked: BTreeSet<&str> = assignments
+        .iter()
+        .filter_map(|(_, ticket)| {
+            issue_map.get(&ticket.rsplit('/').next().unwrap_or(ticket).to_lowercase())
+        })
+        .flat_map(|issue| issue.pull_requests.iter().map(|pr| pr.url.as_str()))
+        .collect();
+    let pull_requests = match (&github_client, &github_token) {
+        (Some(client), Some(token)) => read_pull_requests(client, token, &linked, start, end),
+        _ => HashMap::new(),
+    };
     let mut unattributed_tickets = 0_u64;
     let mut unattributed_pull_requests = 0_u64;
     let mut unattributed_commit_lists = 0_u64;
     let mut incomplete_attachment_lists = 0_u64;
     let mut lane_counts: BTreeMap<String, LaneOutputCounts> = BTreeMap::new();
-    for (lane, ticket) in assignments {
+    for (lane, ticket) in &assignments {
         let counts = lane_counts
             .entry(lane.clone())
             .or_insert_with(LaneOutputCounts::complete);
-        {
-            let key = ticket.rsplit('/').next().unwrap_or(&ticket).to_lowercase();
-            let Some(issue) = issue_map.get(&key) else {
-                unattributed_tickets = unattributed_tickets.saturating_add(1);
-                counts.tickets_complete = false;
+        let key = ticket.rsplit('/').next().unwrap_or(ticket).to_lowercase();
+        let Some(issue) = issue_map.get(&key) else {
+            unattributed_tickets = unattributed_tickets.saturating_add(1);
+            counts.tickets_complete = false;
+            counts.pull_requests_complete = false;
+            counts.commits_complete = false;
+            continue;
+        };
+        if closed_at(issue.completed_at.as_deref()) {
+            counts.tickets = counts.tickets.saturating_add(1);
+        }
+        if !issue.attachments_complete {
+            incomplete_attachment_lists = incomplete_attachment_lists.saturating_add(1);
+            counts.pull_requests_complete = false;
+            counts.commits_complete = false;
+        }
+        for pr in &issue.pull_requests {
+            // The Linear issue attachment links the PR to this ticket even when the PR title and
+            // branch omit the ticket identifier.
+            let Some(PullRequestOutput {
+                merged_at: Ok(merged_at),
+                commits,
+            }) = pull_requests.get(pr.url.as_str())
+            else {
+                unattributed_pull_requests = unattributed_pull_requests.saturating_add(1);
+                unattributed_commit_lists = unattributed_commit_lists.saturating_add(1);
                 counts.pull_requests_complete = false;
                 counts.commits_complete = false;
                 continue;
             };
-            if closed_at(issue.completed_at.as_deref()) {
-                counts.tickets = counts.tickets.saturating_add(1);
+            if merged_at.is_some_and(|merged| (start..=end).contains(&merged)) {
+                counts.pull_requests = counts.pull_requests.saturating_add(1);
             }
-            if !issue.attachments_complete {
-                incomplete_attachment_lists = incomplete_attachment_lists.saturating_add(1);
-                counts.pull_requests_complete = false;
-                counts.commits_complete = false;
-            }
-            for pr in &issue.pull_requests {
-                let (Some(client), Some(token)) = (&github_client, &github_token) else {
-                    unattributed_pull_requests = unattributed_pull_requests.saturating_add(1);
+            match commits {
+                Ok(commits) => counts.commits = counts.commits.saturating_add(*commits),
+                Err(_) => {
                     unattributed_commit_lists = unattributed_commit_lists.saturating_add(1);
-                    counts.pull_requests_complete = false;
                     counts.commits_complete = false;
-                    continue;
-                };
-                match github_pull_request_details(client, token, &pr.url) {
-                    // The Linear issue attachment links the PR to this ticket even when the PR
-                    // title and branch omit the ticket identifier.
-                    Ok((_title, _branch, merged_at)) => {
-                        if merged_at.is_some_and(|merged| (start..=end).contains(&merged)) {
-                            counts.pull_requests = counts.pull_requests.saturating_add(1);
-                        }
-                    }
-                    Err(_) => {
-                        unattributed_pull_requests = unattributed_pull_requests.saturating_add(1);
-                        unattributed_commit_lists = unattributed_commit_lists.saturating_add(1);
-                        counts.pull_requests_complete = false;
-                        counts.commits_complete = false;
-                        continue;
-                    }
-                }
-                match github_commit_count(client, token, &pr.url, start, end) {
-                    Ok(commits) => counts.commits = counts.commits.saturating_add(commits),
-                    Err(_) => {
-                        unattributed_commit_lists = unattributed_commit_lists.saturating_add(1);
-                        counts.commits_complete = false;
-                    }
                 }
             }
         }
@@ -867,16 +920,130 @@ fn normalized_ticket_keys(ticket: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|ticket| !ticket.is_empty())
 }
 
+/// Minimum memory and thermal headroom of one host over a window.
+#[derive(Clone, Debug)]
+pub struct HostHeadroom {
+    /// Lowest available memory minus the configured reserve.
+    pub memory: Observation<f64>,
+    /// Configured thermal limit minus the highest temperature.
+    pub thermal: Observation<f64>,
+}
+
+/// The window span as a Prometheus duration and in seconds, after checking that the window is
+/// non-empty, follows ramp-up and does not end in the future.
+fn checked_window(request: &WindowRequest) -> Result<(String, u64), CapacityError> {
+    if request.end_ms <= request.start_ms || request.rampup_end_ms > request.start_ms {
+        return Err(CapacityError::Invalid(
+            "measurement interval is empty or precedes ramp-up completion".to_owned(),
+        ));
+    }
+    let window = duration(request)?;
+    validate_evaluation_time(request.end_ms)?;
+    Ok(window)
+}
+
+impl LiveMeasurementSource<'_> {
+    /// Memory and thermal headroom for `request`, read from Prometheus only.
+    ///
+    /// # Errors
+    ///
+    /// An empty, pre-ramp-up, sub-minute or future window.
+    #[implements("FR-041-AC-10")]
+    pub fn headroom(&self, request: &WindowRequest) -> Result<HostHeadroom, CapacityError> {
+        let (span, span_secs) = checked_window(request)?;
+        Ok(self.read_headroom(
+            &request.host.to_lowercase(),
+            &span,
+            span_secs,
+            request.end_ms,
+        ))
+    }
+
+    fn read_headroom(&self, host: &str, span: &str, span_secs: u64, at: i64) -> HostHeadroom {
+        let label = esc(host);
+        let limits = self.config.capacity_limits.get(host);
+        let memory_selector = format!("node_memory_MemAvailable_bytes{{instance=\"{label}\"}}");
+        let memory_coverage = coverage_query(
+            &[memory_selector.as_str()],
+            span_secs,
+            self.config.push_interval.as_secs(),
+        );
+        let memory = source_observation(
+            self.prometheus,
+            host,
+            format!("min(min_over_time({memory_selector}[{span}]))"),
+            memory_coverage,
+            "node_exporter.node_memory_MemAvailable_bytes",
+            at,
+        );
+        let memory = if memory.value.is_some() {
+            memory
+        } else {
+            source_observation(
+                self.prometheus,
+                host,
+                format!(
+                    "min_over_time((ix_fleet_host_memory_total_bytes{{host=\"{label}\"}} - ix_fleet_host_memory_used_bytes{{host=\"{label}\"}})[{span}:{}])",
+                    self.config.push_interval.as_secs()
+                ),
+                coverage_query(
+                    &[
+                        &format!("ix_fleet_host_memory_total_bytes{{host=\"{label}\"}}"),
+                        &format!("ix_fleet_host_memory_used_bytes{{host=\"{label}\"}}"),
+                    ],
+                    span_secs,
+                    self.config.push_interval.as_secs(),
+                ),
+                "relay_watcher.ix_fleet_host_memory_total_bytes-ix_fleet_host_memory_used_bytes",
+                at,
+            )
+        };
+        let temperature_selector = limits
+            .and_then(|limit| limit.temperature_selector.clone())
+            .unwrap_or_else(|| format!("node_thermal_temperature_celsius{{instance=\"{label}\"}}"));
+        let temperature_expression = temp_query(&temperature_selector, span);
+        let temperature_coverage = coverage_query(
+            &[temperature_selector.as_str()],
+            span_secs,
+            self.config.push_interval.as_secs(),
+        );
+        let temperature = source_observation(
+            self.prometheus,
+            host,
+            temperature_expression,
+            temperature_coverage,
+            "node_exporter.host_temperature",
+            at,
+        );
+        let memory_headroom = limits
+            .and_then(|limit| limit.memory_reserve_bytes)
+            .zip(memory.value)
+            .map(|(reserve, available)| available - reserve as f64);
+        let thermal_headroom = limits
+            .and_then(|limit| limit.thermal_limit_celsius)
+            .zip(temperature.value)
+            .map(|(limit, current)| limit - current);
+        HostHeadroom {
+            memory: observed(
+                memory_headroom,
+                "host_memory-ix_board_config.memory_reserve_bytes",
+                "memory_reading_or_reserve_unavailable",
+                at,
+            ),
+            thermal: observed(
+                thermal_headroom,
+                "ix_board_config.thermal_limit_celsius-host_temperature",
+                "temperature_or_limit_unavailable",
+                at,
+            ),
+        }
+    }
+}
+
 impl MeasurementSource for LiveMeasurementSource<'_> {
     #[implements("FR-041-AC-10")]
     fn measure(&self, request: &WindowRequest) -> Result<WindowMeasurements, CapacityError> {
-        if request.end_ms <= request.start_ms || request.rampup_end_ms > request.start_ms {
-            return Err(CapacityError::Invalid(
-                "measurement interval is empty or precedes ramp-up completion".to_owned(),
-            ));
-        }
-        let (span, span_secs) = duration(request)?;
-        validate_evaluation_time(request.end_ms)?;
+        let (span, span_secs) = checked_window(request)?;
         let host = request.host.to_lowercase();
         let label = esc(&host);
         let at = request.end_ms;
@@ -954,67 +1121,7 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
                 "admission_blocked_source_unavailable",
             ),
         };
-        let memory_selector = format!("node_memory_MemAvailable_bytes{{instance=\"{label}\"}}");
-        let memory_coverage = coverage_query(
-            &[memory_selector.as_str()],
-            span_secs,
-            self.config.push_interval.as_secs(),
-        );
-        let memory = source_observation(
-            self.prometheus,
-            &host,
-            format!("min(min_over_time({memory_selector}[{span}]))"),
-            memory_coverage,
-            "node_exporter.node_memory_MemAvailable_bytes",
-            at,
-        );
-        let memory = if memory.value.is_some() {
-            memory
-        } else {
-            source_observation(
-                self.prometheus,
-                &host,
-                format!(
-                    "min_over_time((ix_fleet_host_memory_total_bytes{{host=\"{label}\"}} - ix_fleet_host_memory_used_bytes{{host=\"{label}\"}})[{span}:{}])",
-                    self.config.push_interval.as_secs()
-                ),
-                coverage_query(
-                    &[
-                        &format!("ix_fleet_host_memory_total_bytes{{host=\"{label}\"}}"),
-                        &format!("ix_fleet_host_memory_used_bytes{{host=\"{label}\"}}"),
-                    ],
-                    span_secs,
-                    self.config.push_interval.as_secs(),
-                ),
-                "relay_watcher.ix_fleet_host_memory_total_bytes-ix_fleet_host_memory_used_bytes",
-                at,
-            )
-        };
-        let temperature_selector = limits
-            .and_then(|limit| limit.temperature_selector.clone())
-            .unwrap_or_else(|| format!("node_thermal_temperature_celsius{{instance=\"{label}\"}}"));
-        let temperature_expression = temp_query(&temperature_selector, &span);
-        let temperature_coverage = coverage_query(
-            &[temperature_selector.as_str()],
-            span_secs,
-            self.config.push_interval.as_secs(),
-        );
-        let temperature = source_observation(
-            self.prometheus,
-            &host,
-            temperature_expression,
-            temperature_coverage,
-            "node_exporter.host_temperature",
-            at,
-        );
-        let memory_headroom = limits
-            .and_then(|limit| limit.memory_reserve_bytes)
-            .zip(memory.value)
-            .map(|(reserve, available)| available - reserve as f64);
-        let thermal_headroom = limits
-            .and_then(|limit| limit.thermal_limit_celsius)
-            .zip(temperature.value)
-            .map(|(limit, current)| limit - current);
+        let headroom = self.read_headroom(&host, &span, span_secs, at);
         let (tickets_closed, prs_merged, commits_pushed, lane_output, output_attribution_basis) =
             linear_output(request, self.config);
         let (host_output_per_hour, output_basis) =
@@ -1080,18 +1187,8 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
             output_basis,
             queue_wait_p90_s: queue_wait,
             throttled_share,
-            memory_headroom_min: observed(
-                memory_headroom,
-                "host_memory-ix_board_config.memory_reserve_bytes",
-                "memory_reading_or_reserve_unavailable",
-                at,
-            ),
-            thermal_headroom_min: observed(
-                thermal_headroom,
-                "ix_board_config.thermal_limit_celsius-host_temperature",
-                "temperature_or_limit_unavailable",
-                at,
-            ),
+            memory_headroom_min: headroom.memory,
+            thermal_headroom_min: headroom.thermal,
             slots_busy_equals_sustainable: slot_equal,
             derived_sources,
             lane_output,
@@ -1276,5 +1373,60 @@ mod tests {
         assert_eq!(measurement.throttled_share.value, Some(0.0));
         assert_eq!(measurement.memory_headroom_min.value, Some(1_073_741_824.0));
         assert_eq!(measurement.thermal_headroom_min.value, Some(15.0));
+    }
+
+    #[test]
+    #[trace("FR-041-AC-10")]
+    fn headroom_reads_only_memory_and_thermal_series() {
+        let mut config = FleetConfig {
+            push_interval: Duration::from_secs(30),
+            ..FleetConfig::default()
+        };
+        config.capacity_limits.insert(
+            "host-a".to_owned(),
+            HostCapacityLimits {
+                build_slots: Some(3),
+                lane_capacity: None,
+                memory_reserve_bytes: Some(1_000),
+                thermal_limit_celsius: Some(85.0),
+                temperature_selector: None,
+            },
+        );
+        let memory_selector = "node_memory_MemAvailable_bytes{instance=\"host-a\"}";
+        let temperature_selector = "node_thermal_temperature_celsius{instance=\"host-a\"}";
+        // The mock refuses every other query, so build, queue and output series are never read.
+        let prometheus = MockPrometheus {
+            values: HashMap::from([
+                (
+                    format!("min(min_over_time({memory_selector}[300s]))"),
+                    600.0,
+                ),
+                (coverage_query(&[memory_selector], 300, 30), 1.0),
+                (
+                    format!("max(max_over_time({temperature_selector}[300s]))"),
+                    90.0,
+                ),
+                (coverage_query(&[temperature_selector], 300, 30), 1.0),
+            ]),
+        };
+        let source = LiveMeasurementSource {
+            config: &config,
+            prometheus: Some(&prometheus),
+        };
+        let headroom = source
+            .headroom(&WindowRequest {
+                host: "HOST-A".to_owned(),
+                lanes: 0,
+                start_ms: 1_000,
+                end_ms: 301_000,
+                rampup_end_ms: 1_000,
+            })
+            .unwrap();
+        assert_eq!(headroom.memory.value, Some(-400.0));
+        assert_eq!(headroom.thermal.value, Some(-5.0));
+        assert_eq!(
+            headroom.memory.source,
+            "host_memory-ix_board_config.memory_reserve_bytes"
+        );
     }
 }

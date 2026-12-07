@@ -7,15 +7,15 @@
 use super::{ReadyWork, StandingOrders, TickFacts, TickOutput, TickSettings, TickSources, Unread};
 use crate::fleet::ledger::{self, Ledger, TickCommit};
 use crate::fleet::{
-    Coverage, FleetConfig, FleetError, FleetReport, SeriesSource, SourceError, Sources, live,
-    status_report,
+    Coverage, FleetConfig, FleetError, FleetReport, RelaySnapshot, SeriesSource, SourceError,
+    Sources, live, status_report,
 };
 use ix_trace_rs::implements;
 use relay_core::Relay;
 use relay_core::config::{CoreFlags, load_core};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The sources a live tick reads. The busy map comes from the same bounded host-series reads as
 /// `fleet status`; each other unwired source reports why it is unread.
@@ -27,16 +27,21 @@ struct LiveSources {
     lanes: Vec<(String, String)>,
     classes: BTreeMap<String, crate::fleet::classify::ClassKind>,
     host_lane_counts: BTreeMap<String, u32>,
+    /// The engine report this tick already built; saturation evaluates it instead of re-running
+    /// the engine.
+    report: Arc<FleetReport>,
+    /// The relay snapshot `report` was built from, for registry-lease evidence.
+    leases: Option<RelaySnapshot>,
 }
 
 fn live_sources(
     report: &FleetReport,
-    timeout: Duration,
+    leases: Option<RelaySnapshot>,
     config: &FleetConfig,
     settings: &super::TickSettings,
 ) -> LiveSources {
     LiveSources {
-        timeout,
+        timeout: config.host_timeout,
         config: config.clone(),
         settings: settings.clone(),
         host_busy: report.host_busy.clone(),
@@ -60,6 +65,8 @@ fn live_sources(
                 )
             })
             .collect(),
+        report: Arc::new(report.clone()),
+        leases,
     }
 }
 
@@ -125,8 +132,13 @@ impl TickSources for LiveSources {
                 "fleet.saturation_projects is empty".to_owned(),
             )));
         }
-        let report = crate::fleet::saturation::read_live(&self.config, &self.settings)
-            .map_err(|error| Unread::Failed(SourceError(error.to_string())))?;
+        let report = crate::fleet::saturation::read_with_report(
+            &self.config,
+            &self.settings,
+            &self.report,
+            self.leases.as_ref(),
+        )
+        .map_err(|error| Unread::Failed(SourceError(error.to_string())))?;
         let mut needs = Vec::new();
         for project in report.projects.iter().filter(|project| project.need > 0) {
             let Some(planner) = project.planner.as_deref() else {
@@ -293,112 +305,133 @@ impl TickSources for LiveSources {
             .prometheus_url
             .as_deref()
             .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
-        self.hosts()
-            .iter()
-            .map(|host| {
-                let source = LiveMeasurementSource {
-                    config: &self.config,
-                    prometheus: prometheus
-                        .as_ref()
-                        .map(|query| query as &dyn live::PromQuery),
-                };
-                let start_ms = at_ms.saturating_sub(3_600_000);
-                let request = WindowRequest {
-                    host: host.to_lowercase(),
-                    lanes: self.host_lane_counts.get(&host.to_lowercase()).copied().unwrap_or(0),
-                    start_ms,
-                    end_ms: at_ms,
-                    rampup_end_ms: start_ms,
-                };
-                let measured = source.measure(&request).ok();
-                let basis = measured.as_ref().map_or_else(
-                    || {
-                        serde_json::json!({
-                            "tickets_closed": {"availability":"unavailable", "reason":"measurement_failed"},
-                            "prs_merged": {"availability":"unavailable", "reason":"measurement_failed"},
-                            "commits_pushed": {"availability":"unavailable", "reason":"measurement_failed"}
-                        })
-                    },
-                    |measurement| {
-                        serde_json::json!({
-                            "tickets_closed": measurement.tickets_closed,
-                            "prs_merged": measurement.prs_merged,
-                            "commits_pushed": measurement.commits_pushed
-                        })
-                    },
-                );
-                super::HostOutputSample {
-                    host: host.to_lowercase(),
-                    at_ms,
-                    lanes: self.host_lane_counts.get(&host.to_lowercase()).copied(),
-                    tickets_closed: measured.as_ref().and_then(|m| m.tickets_closed.value),
-                    prs_merged: measured.as_ref().and_then(|m| m.prs_merged.value),
-                    commits_pushed: measured.as_ref().and_then(|m| m.commits_pushed.value),
-                    source_basis: basis.to_string(),
-                }
-            })
-            .collect()
-    }
-
-    #[implements("FR-041-AC-16")]
-    fn overload_events(&self, at_ms: i64) -> Vec<super::OverloadEventSample> {
-        use crate::fleet::capacity::{LiveMeasurementSource, MeasurementSource, WindowRequest};
-        let prometheus = self
-            .config
-            .prometheus_url
-            .as_deref()
-            .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
-        let window_secs = 300_i64;
-        let start_ms = at_ms.saturating_sub(window_secs * 1000);
         let source = LiveMeasurementSource {
             config: &self.config,
             prometheus: prometheus
                 .as_ref()
                 .map(|query| query as &dyn live::PromQuery),
         };
-        let mut events = Vec::new();
-        for host in &self.hosts() {
+        let start_ms = at_ms.saturating_sub(3_600_000);
+        let sample = |host: &String| {
+            let host = host.to_lowercase();
+            let lanes = self.host_lane_counts.get(&host).copied();
             let request = WindowRequest {
-                host: host.to_lowercase(),
-                lanes: self
-                    .host_lane_counts
-                    .get(&host.to_lowercase())
-                    .copied()
-                    .unwrap_or(0),
+                host: host.clone(),
+                lanes: lanes.unwrap_or(0),
                 start_ms,
                 end_ms: at_ms,
                 rampup_end_ms: start_ms,
             };
-            let Ok(measurement) = source.measure(&request) else {
-                continue;
-            };
-            if let Some(headroom) = measurement.memory_headroom_min.value {
-                events.push(super::OverloadEventSample {
-                    host: host.to_lowercase(),
-                    cause: "memory_below_reserve".to_owned(),
-                    active: headroom < 0.0,
-                    source_basis: format!(
-                        "{};fleet.capacity_limits.{}.memory_reserve_bytes",
-                        measurement.memory_headroom_min.source,
-                        host.to_lowercase()
-                    ),
-                });
+            let measured = source.measure(&request).ok();
+            let basis = measured.as_ref().map_or_else(
+                || {
+                    serde_json::json!({
+                        "tickets_closed": {"availability":"unavailable", "reason":"measurement_failed"},
+                        "prs_merged": {"availability":"unavailable", "reason":"measurement_failed"},
+                        "commits_pushed": {"availability":"unavailable", "reason":"measurement_failed"}
+                    })
+                },
+                |measurement| {
+                    serde_json::json!({
+                        "tickets_closed": measurement.tickets_closed,
+                        "prs_merged": measurement.prs_merged,
+                        "commits_pushed": measurement.commits_pushed
+                    })
+                },
+            );
+            super::HostOutputSample {
+                host,
+                at_ms,
+                lanes,
+                tickets_closed: measured.as_ref().and_then(|m| m.tickets_closed.value),
+                prs_merged: measured.as_ref().and_then(|m| m.prs_merged.value),
+                commits_pushed: measured.as_ref().and_then(|m| m.commits_pushed.value),
+                source_basis: basis.to_string(),
             }
-            if let Some(headroom) = measurement.thermal_headroom_min.value {
+        };
+        // Each host's window reads Linear and GitHub on its own; measure hosts concurrently so the
+        // source finishes in the slowest host's time, not the sum.
+        let hosts = self.hosts();
+        std::thread::scope(|scope| {
+            let readers: Vec<_> = hosts
+                .iter()
+                .map(|host| scope.spawn(|| sample(host)))
+                .collect();
+            readers
+                .into_iter()
+                .filter_map(|reader| reader.join().ok())
+                .collect()
+        })
+    }
+
+    #[implements("FR-041-AC-16")]
+    fn overload_events(&self, at_ms: i64) -> Vec<super::OverloadEventSample> {
+        let prometheus = self
+            .config
+            .prometheus_url
+            .as_deref()
+            .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
+        overload_samples(
+            &crate::fleet::capacity::LiveMeasurementSource {
+                config: &self.config,
+                prometheus: prometheus
+                    .as_ref()
+                    .map(|query| query as &dyn live::PromQuery),
+            },
+            &self.hosts(),
+            at_ms,
+        )
+    }
+}
+
+/// Overload events from each host's memory and thermal headroom over the last five minutes. Only
+/// the headroom series are read; output, PR and Linear sources play no part in overload.
+#[implements("FR-041-AC-16")]
+fn overload_samples(
+    source: &crate::fleet::capacity::LiveMeasurementSource<'_>,
+    hosts: &[String],
+    at_ms: i64,
+) -> Vec<super::OverloadEventSample> {
+    let start_ms = at_ms.saturating_sub(300_000);
+    let mut events = Vec::new();
+    for host in hosts {
+        let host = host.to_lowercase();
+        let request = crate::fleet::capacity::WindowRequest {
+            host: host.clone(),
+            lanes: 0,
+            start_ms,
+            end_ms: at_ms,
+            rampup_end_ms: start_ms,
+        };
+        let Ok(headroom) = source.headroom(&request) else {
+            continue;
+        };
+        for (observation, cause, limit) in [
+            (
+                &headroom.memory,
+                "memory_below_reserve",
+                "memory_reserve_bytes",
+            ),
+            (
+                &headroom.thermal,
+                "thermal_limit_breach",
+                "thermal_limit_celsius",
+            ),
+        ] {
+            if let Some(value) = observation.value {
                 events.push(super::OverloadEventSample {
-                    host: host.to_lowercase(),
-                    cause: "thermal_limit_breach".to_owned(),
-                    active: headroom < 0.0,
+                    host: host.clone(),
+                    cause: cause.to_owned(),
+                    active: value < 0.0,
                     source_basis: format!(
-                        "{};fleet.capacity_limits.{}.thermal_limit_celsius",
-                        measurement.thermal_headroom_min.source,
-                        host.to_lowercase()
+                        "{};fleet.capacity_limits.{host}.{limit}",
+                        observation.source
                     ),
                 });
             }
         }
-        events
     }
+    events
 }
 
 fn connect(timeout: Duration) -> Result<Relay, String> {
@@ -481,22 +514,74 @@ fn cadence_jobs(
 /// committed then.
 #[implements("FR-038-AC-24")]
 pub fn run(file: Option<&toml::Value>, session: Option<&str>) -> Result<TickOutput, FleetError> {
-    run_with_timeout(file, session, Duration::from_secs(30))
+    run_with_timeout(file, session, DEFAULT_TIMEOUT)
 }
 
-/// Run a tick with a per-source budget capped at one sixth of its command deadline.
-/// The CLI process supervisor also bounds library calls and the final commit.
+/// The default command deadline: the engine and the fact sources each get the default 20-second
+/// host budget, plus the commit reserve.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(45);
+
+/// The time a tick keeps for its commit: relay sends, the focus read and the ledger write.
+const COMMIT_RESERVE: Duration = Duration::from_secs(5);
+
+/// How a tick spends its command deadline. The engine keeps the configured host budget, as
+/// `fleet status` does; the fact sources share what the engine leaves, less the commit reserve,
+/// capped at the host budget; the commit gets the rest.
+#[derive(Clone, Copy, Debug)]
+struct TickBudget {
+    started: Instant,
+    timeout: Duration,
+    host_timeout: Duration,
+}
+
+impl TickBudget {
+    /// The host budget the engine runs with: the configured one, never cut by the deadline.
+    #[implements("FR-038-AC-25")]
+    fn engine(&self) -> Duration {
+        self.host_timeout
+    }
+
+    fn remaining(&self, now: Instant) -> Duration {
+        self.timeout
+            .saturating_sub(now.saturating_duration_since(self.started))
+    }
+
+    /// The shared deadline of the fact sources that start at `now`.
+    #[implements("FR-038-AC-25")]
+    fn sources(&self, now: Instant) -> Duration {
+        self.remaining(now)
+            .saturating_sub(COMMIT_RESERVE.min(self.timeout / 2))
+            .min(self.host_timeout)
+            .max(Duration::from_millis(1))
+    }
+
+    /// The relay budget of a commit that starts at `now`.
+    #[implements("FR-038-AC-25")]
+    fn commit(&self, now: Instant) -> Duration {
+        self.remaining(now)
+            .min(self.host_timeout)
+            .max(Duration::from_millis(1))
+    }
+}
+
+/// Run a tick within `timeout`. The engine runs with the configured host budget; the fact sources
+/// and the commit share what remains (see [`TickBudget`]). The CLI process supervisor also bounds
+/// library calls and the final commit.
 #[implements("FR-038-AC-25")]
 pub fn run_with_timeout(
     file: Option<&toml::Value>,
     session: Option<&str>,
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
+    let started = Instant::now();
     let mut config = FleetConfig::from_toml(file, std::env::var("IX_PROMETHEUS_URL").ok())?;
     config.cadence_jobs = cadence_jobs(file, config.program.as_deref());
-    config.host_timeout = config
-        .host_timeout
-        .min((timeout / 6).max(Duration::from_millis(1)));
+    let budget = TickBudget {
+        started,
+        timeout,
+        host_timeout: config.host_timeout,
+    };
+    config.host_timeout = budget.engine();
     let settings = TickSettings::from_toml(file)?;
     let series: Option<Arc<dyn SeriesSource>> = config.prometheus_url.as_ref().map(|url| {
         match live::PromHttp::new(url, config.host_timeout) {
@@ -510,6 +595,7 @@ pub fn run_with_timeout(
         .ok()
         .map(|snapshot| snapshot.events.clone())
         .unwrap_or_default();
+    let leases = relay.as_ref().ok().cloned();
     let sources = Sources {
         relay,
         series: series.clone(),
@@ -523,17 +609,15 @@ pub fn run_with_timeout(
         return Err(FleetError::Tick(why));
     }
     live::record_session_turn_page(&config, &settings, &role_observations, &mut report);
+    let mut source_config = config.clone();
+    source_config.host_timeout = budget.sources(Instant::now());
     let facts = TickFacts::read_bounded(
-        Arc::new(live_sources(
-            &report,
-            config.host_timeout,
-            &config,
-            &settings,
-        )),
+        Arc::new(live_sources(&report, leases, &source_config, &settings)),
         report.run_ms,
         config.tick_interval.as_secs(),
-        config.host_timeout,
+        source_config.host_timeout,
     );
+    config.host_timeout = budget.commit(Instant::now());
     let orders = StandingOrders::load(settings.standing_orders_path.as_deref());
     let mut bus = connect(config.host_timeout).map_err(FleetError::Tick)?;
     let resolved;
