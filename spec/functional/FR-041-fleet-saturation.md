@@ -78,7 +78,10 @@ The command family `ix-board fleet capacity` SHALL also record capacity discover
   bounded only when an operator has entered `fleet.capacity_limits.<host>.lane_capacity`.
   An absent lane limit does not make `lanes_needed` or the ready-buffer deficit
   unavailable. Duty is defined above. When the engine classes no lane of the host
-  `WORKING` or `WAITING`, duty is unavailable. A stale host contributes zero supply
+  `WORKING` or `WAITING`, duty is unavailable with reason `no_engaged_lane`. That is a known
+  fleet state, not a source defect: the host adds no source gap to the ready-buffer read and
+  so no `fix_source`, and its idle lanes are routed as idle lanes ([FR-038](./FR-038-fleet-tick.md)).
+  A zero window or push interval is reported as `invalid_window` and remains a source gap. A stale host contributes zero supply
   and demand. `UNREACHABLE` lanes are excluded from demand and from the mean.
 - **Ready buffer**: the count of ready, unassigned and unstarted tickets
   ([FR-001](./FR-001-ready-queue.md) queue, minus tickets in any reachable lane's
@@ -263,7 +266,7 @@ watcher behavior.
 | FR-041-AC-9 | A host with a stale registry lease contributes zero slots and zero lane capacity to supply, and its UNREACHABLE lanes are excluded from demand and from the duty mean. | Test |
 | FR-041-AC-3 | A buffer at or above target gives deficit zero and no action; one below gives the exact shortfall. | Test |
 | FR-041-AC-4 | A mean duty of zero, no lane with duty, missing sustainable slots or a missing queue makes dependent values `unavailable` with reason, omits the gauge, and never reports deficit zero; an absent optional lane cap does not. | Test |
-| FR-041-AC-5 | With interim supply from configured build slots, duty is the mean over the lanes the engine classes WORKING or WAITING of compile seconds increase over the window divided by the window; a lane whose compiler series covers less than 90% of the window is excluded, a lane with no compiler series counts 0, and IDLE or other lanes are not in the mean; a positive deficit still yields `need_ready_tickets`; an optional operator lane limit bounds demand only when entered, and ix-build data replaces interim supply and duty when present. No watcher lane-state series is read. | Test |
+| FR-041-AC-5 | With interim supply from configured build slots, duty is the mean over the lanes the engine classes WORKING or WAITING of compile seconds increase over the window divided by the window; a lane whose compiler series covers less than 90% of the window is excluded, a lane with no compiler series counts 0, and IDLE or other lanes are not in the mean; a positive deficit still yields `need_ready_tickets`; an optional operator lane limit bounds demand only when entered, and ix-build data replaces interim supply and duty when present. A host with no engaged lane has duty unavailable with reason `no_engaged_lane` and adds no source gap to the ready-buffer read, while an `invalid_window` is still reported. No watcher lane-state series is read. | Test |
 | FR-041-AC-24 | A positive deficit yields one planner action with `project` and the requested additional ticket count persisted on its action row; the row's `emitted_at` is the first deficient tick and `resolved_at` is set only when the project deficit clears. | Test |
 | FR-041-AC-6 | A deficit of N produces per-project actions whose counts sum to N, deterministically. | Test |
 | FR-041-AC-7 | `ix_fleet_ready_buffer_deficit` has bounded labels, matches the read-only command output, and each `fleet saturation collect` run stores one `saturation_sample` per host with global ready buffer, active/supplied/unsupplied lane counts, allocated ready share, `queued_behind_first`, `bootstrap_ticket_pool`, current-lease evidence, source basis and unavailable reason; the exporter omits the value when the newest sample is older than 600 seconds and serves its timestamp and a bounded unavailable reason. | Test |
