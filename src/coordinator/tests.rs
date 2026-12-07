@@ -1895,3 +1895,141 @@ fn conditions_for_lanes_that_left_the_scope_are_pruned() {
         "a non-lane source condition is not pruned"
     );
 }
+
+#[test]
+#[trace("FR-054-AC-13")]
+fn staffing_conditions_for_an_unrelated_lane_that_left_the_scope_are_pruned() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = open_test_store(&path).expect("store");
+    let foreign = "titan:fsl:code";
+    let mut dropped = lane(ClassKind::Idle, Some("SWM-1"));
+    dropped.lane = foreign.into();
+    let report = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(START, vec![lane(ClassKind::Working, None), dropped], &[]),
+        )
+        .expect("two-lane observation");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|finding| finding.lane == foreign && finding.kind == ConditionKind::AssignedIdle)
+    );
+    let mut after = observation(
+        START + 5 * MINUTE,
+        vec![lane(ClassKind::Working, None)],
+        &[],
+    );
+    after.inventory.complete = false;
+    let report = store
+        .observe(PROGRAM, &entry(true), after)
+        .expect("narrowed scope observation");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|finding| finding.lane != foreign),
+        "{:?}",
+        report.findings
+    );
+    assert!(!stored_lanes(&path).iter().any(|lane| lane == foreign));
+}
+
+#[test]
+#[trace("FR-054-AC-6")]
+fn ownership_baseline_keeps_the_three_reminder_budget() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    let observe_at = |store: &mut Store, at: i64| {
+        let mut sample = observation(at, vec![lane(ClassKind::Working, None)], &[]);
+        sample.faults.insert(
+            "ownership_baseline".into(),
+            "active roster was replaced".into(),
+        );
+        sample
+            .faults
+            .insert("probe:workers:draco".into(), "worker probe failed".into());
+        store
+            .observe(PROGRAM, &entry(true), sample)
+            .expect("ownership observation")
+    };
+    let ownership = |report: &Report| {
+        report
+            .findings
+            .iter()
+            .find(|finding| finding.lane == "ownership_baseline")
+            .cloned()
+            .expect("ownership condition")
+    };
+    observe_at(&mut store, START);
+    let first = claim(&mut store, PROGRAM, START).expect("first ownership prompt");
+    assert!(first.contains("Run the ownership reconciliation named above"));
+    assert!(!first.contains("route each once"));
+    assert!(!first.contains("Take one bounded action"));
+    let second_at = START + 16 * MINUTE;
+    let report = observe_at(&mut store, second_at);
+    let finding = ownership(&report);
+    assert_eq!(finding.reminders, 1);
+    assert!(
+        !finding.escalated,
+        "ownership is not limited to one reminder"
+    );
+    let second = claim(&mut store, PROGRAM, second_at).expect("second ownership prompt");
+    assert!(!second.contains("reminder budget exhausted"));
+    let third_at = second_at + 16 * MINUTE;
+    observe_at(&mut store, third_at);
+    let third = claim(&mut store, PROGRAM, third_at).expect("third ownership prompt");
+    assert!(third.contains("reminder budget exhausted"));
+    let finding = ownership(
+        &store
+            .read(COORDINATOR, PROGRAM)
+            .expect("read")
+            .expect("report"),
+    );
+    assert_eq!(finding.reminders, 3);
+    assert!(finding.escalated);
+}
+
+#[test]
+#[trace("FR-054-AC-6", "FR-054-AC-13")]
+fn an_escalated_lane_group_survives_changing_member_sources() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    store
+        .observe(PROGRAM, &entry(true), dead_lane_observation(START))
+        .expect("dead lane observation");
+    assert!(claim(&mut store, PROGRAM, START).is_some());
+    let later = START + 20 * MINUTE;
+    let mut changed = observation(later, vec![lane(ClassKind::Working, None)], &[]);
+    changed.inventory.complete = false;
+    changed.faults.insert(
+        format!("relay.activity:{LANE}"),
+        "relay heartbeat missing".into(),
+    );
+    changed.faults.insert(
+        format!("IDLE_EPOCH:{}", LANE.to_uppercase()),
+        "native idle epoch unavailable".into(),
+    );
+    let report = store
+        .observe(PROGRAM, &entry(true), changed)
+        .expect("changed member sources");
+    let lane_faults = source_faults(&report)
+        .into_iter()
+        .filter(|finding| finding.lane.to_lowercase().ends_with(LANE))
+        .collect::<Vec<_>>();
+    assert_eq!(lane_faults.len(), 1, "{lane_faults:?}");
+    let group = lane_faults[0];
+    assert_eq!(group.lane, LANE);
+    assert_eq!(group.reminders, 1);
+    assert!(group.escalated);
+    assert_eq!(group.suppressed.as_deref(), Some("escalated"));
+    assert!(group.action.contains(&format!(
+        "IDLE_EPOCH:{}: native idle epoch unavailable",
+        LANE.to_uppercase()
+    )));
+    assert!(!group.action.contains("lane requires investigation"));
+    assert!(claim(&mut store, PROGRAM, later).is_none());
+}

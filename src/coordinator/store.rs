@@ -623,7 +623,7 @@ impl Store {
             }
             let regrouped = old.kind == ConditionKind::SourceFault
                 && fault_lane(&old.lane, &observation.lanes).is_some_and(|lane| lane != old.lane);
-            if regrouped || out_of_scope(&old.lane, &observation.lanes) {
+            if regrouped || out_of_scope(&old, &observation.lanes) {
                 transaction.execute("DELETE FROM guard_conditions WHERE coordinator=?1 AND program=?2 AND id=?3", params![entry.coordinator, program, id]).map_err(error)?;
                 continue;
             }
@@ -772,6 +772,7 @@ impl Store {
         let mut lines = Vec::new();
         let mut staffing_claims = 0;
         let mut staffing_lines = false;
+        let mut ownership_line = false;
         let active_roster =
             active_roster_matches(&transaction, &entry.coordinator, program, &report.inventory)?;
         if !active_roster {
@@ -838,6 +839,9 @@ impl Store {
             ) {
                 staffing_lines = true;
             }
+            if finding.kind == ConditionKind::SourceFault && finding.lane == "ownership_baseline" {
+                ownership_line = true;
+            }
             let single_prompt = reported_once(finding);
             finding.reminders = finding.reminders.saturating_add(1);
             finding.next_prompt_ms = Some(now.saturating_add(COOLDOWN_MS));
@@ -871,6 +875,8 @@ impl Store {
         transaction.commit().map_err(error)?;
         let guidance = if staffing_lines {
             "Take one bounded action for these findings within the configured scope. The ready pool is shared and finite: assign each ticket at most once through the existing workflow, then refresh the check after a committed assignment. Excess lanes may remain idle when the pool is exhausted. Verify uptake with the next scheduled coordinator check."
+        } else if ownership_line {
+            "Run the ownership reconciliation named above; route the other evidence faults once to their owners; do not push work on them."
         } else {
             "These are evidence faults: route each once to its owner; do not push work on them."
         };
@@ -971,12 +977,20 @@ fn fault_lane<'a>(source: &str, lanes: &'a [super::LaneObservation]) -> Option<&
     })
 }
 
-/// A lane address, or a `<source>:<lane>` key, naming a lane that left the scoped lane set.
+/// A stored condition naming a lane that left the scoped lane set.
 ///
-/// The candidate must share a host or team with a scoped lane so that three-segment source
-/// keys such as `probe:<name>:<host>` are not mistaken for lanes.
+/// Staffing conditions hold an exact lane address. A source-fault key must share a host or
+/// team with a scoped lane so that three-segment keys such as `probe:<name>:<host>` are not
+/// mistaken for lanes.
 #[implements("FR-054-AC-13")]
-fn out_of_scope(key: &str, lanes: &[super::LaneObservation]) -> bool {
+fn out_of_scope(finding: &Finding, lanes: &[super::LaneObservation]) -> bool {
+    if lanes.is_empty() {
+        return false;
+    }
+    let key = finding.lane.as_str();
+    if finding.kind != ConditionKind::SourceFault {
+        return !lanes.iter().any(|lane| lane.lane.eq_ignore_ascii_case(key));
+    }
     let segments = key.split(':').collect::<Vec<_>>();
     let Some(candidate) = segments
         .len()

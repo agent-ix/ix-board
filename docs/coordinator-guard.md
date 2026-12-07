@@ -205,6 +205,7 @@ A lane that cannot be classified keeps the fleet reason, for example `Unknown (p
 A source fault other than `ownership_baseline` is reported once.
 It stays open in `ix-board coordinator check` and is not repeated.
 A prompt that holds only source faults asks you to route each one once to its owner and push no work.
+If one of them is `ownership_baseline`, the prompt asks you to run the ownership reconciliation and route the others once.
 Conditions for lanes that left the scope are deleted at the next check.
 
 `NO_READY_WORK` permits the coordinator to finish its turn while the scheduler continues checking.
