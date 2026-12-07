@@ -378,6 +378,7 @@ pub fn record_event(
         .and_then(|url| crate::fleet::live::PromHttp::new(url, config.host_timeout).ok());
     let live = crate::fleet::capacity::LiveMeasurementSource {
         config,
+        github: None,
         prometheus: prometheus
             .as_ref()
             .map(|query| query as &dyn crate::fleet::live::PromQuery),
@@ -453,6 +454,7 @@ pub fn mark_draining(
         .and_then(|url| crate::fleet::live::PromHttp::new(url, config.host_timeout).ok());
     let live = crate::fleet::capacity::LiveMeasurementSource {
         config,
+        github: None,
         prometheus: prometheus
             .as_ref()
             .map(|query| query as &dyn crate::fleet::live::PromQuery),

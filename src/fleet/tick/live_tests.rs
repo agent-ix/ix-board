@@ -63,6 +63,11 @@ fn live_ready_buffer_requires_configured_projects() {
         lanes: Vec::new(),
         classes: BTreeMap::new(),
         host_lane_counts: BTreeMap::new(),
+        github: Arc::new(crate::fleet::github::PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            None,
+            Duration::from_secs(1),
+        )),
     };
     let error = sources.need_ready_tickets().unwrap_err();
     assert!(matches!(error, Unread::Failed(_)));
@@ -160,6 +165,11 @@ fn live_tick_hosts_come_from_registry_lanes_without_fleet_hosts() {
         lanes: Vec::new(),
         classes: BTreeMap::new(),
         host_lane_counts: BTreeMap::from([("host-a".to_owned(), 2), ("host-c".to_owned(), 1)]),
+        github: Arc::new(crate::fleet::github::PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            None,
+            Duration::from_secs(1),
+        )),
     };
     assert_eq!(sources.hosts(), ["host-a", "host-c"]);
 }
@@ -220,6 +230,7 @@ fn overload_events_read_only_headroom_series() {
     let prometheus = HeadroomProm(std::sync::Mutex::new(Vec::new()));
     let source = crate::fleet::capacity::LiveMeasurementSource {
         config: &config,
+        github: None,
         prometheus: Some(&prometheus),
     };
     let at_ms = host_now_ms();

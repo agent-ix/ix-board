@@ -32,6 +32,8 @@ struct LiveSources {
     report: Arc<FleetReport>,
     /// The relay snapshot `report` was built from, for registry-lease evidence.
     leases: Option<RelaySnapshot>,
+    /// GitHub pull-request facts, read once per tick for every reader that needs them.
+    github: Arc<crate::fleet::github::PullRequestReads>,
 }
 
 fn live_sources(
@@ -67,6 +69,9 @@ fn live_sources(
             .collect(),
         report: Arc::new(report.clone()),
         leases,
+        github: Arc::new(crate::fleet::github::PullRequestReads::live(
+            config.host_timeout,
+        )),
     }
 }
 
@@ -101,7 +106,7 @@ impl TickSources for LiveSources {
 
     #[implements("FR-038-AC-5")]
     fn lane_prs(&self) -> Result<super::LanePrRead, Unread> {
-        let read = super::pr::read_live(self.timeout, &self.config, &self.lanes)
+        let read = super::pr::read_live(self.timeout, &self.config, &self.lanes, &self.github)
             .map_err(|error| Unread::Failed(SourceError(error)))?;
         Ok(super::LanePrRead {
             items: read.items,
@@ -307,6 +312,7 @@ impl TickSources for LiveSources {
             .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
         let source = LiveMeasurementSource {
             config: &self.config,
+            github: Some(&self.github),
             prometheus: prometheus
                 .as_ref()
                 .map(|query| query as &dyn live::PromQuery),
@@ -374,6 +380,7 @@ impl TickSources for LiveSources {
         overload_samples(
             &crate::fleet::capacity::LiveMeasurementSource {
                 config: &self.config,
+                github: None,
                 prometheus: prometheus
                     .as_ref()
                     .map(|query| query as &dyn live::PromQuery),

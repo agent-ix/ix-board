@@ -1920,6 +1920,7 @@ fn run_fleet_capacity_window(
         .map_err(|error| Error::Fleet(FleetError::Tick(error.to_string())))?;
     let source = LiveMeasurementSource {
         config: &config,
+        github: None,
         prometheus: prometheus
             .as_ref()
             .map(|query| query as &dyn ix_board::fleet::live::PromQuery),
