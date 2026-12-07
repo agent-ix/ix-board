@@ -592,6 +592,9 @@ On macOS and Linux, install `lsof` and `ps`; inspection runs without elevated ri
 `process_evidence_scope: current_user` identifies the invoking user's process inventory.
 Missing live cwd records, failed process commands, and unavailable build environments
 leave evidence incomplete. Exited processes do not block an otherwise complete inventory.
+On Linux, processes whose `/proc/<pid>/cwd` the user cannot read (non-dumpable or credential-changed
+helpers such as session and agent processes) are outside the `current_user` scope; the output
+reports them as `uninspectable=N`. A process running a build command is never excluded.
 Exit status is 0 when clear,
 1 when findings exist, 2 when required evidence is unavailable, and 3 on unsupported Windows.
 
@@ -663,8 +666,7 @@ comes from ix-build's own series, so no host policy is configured. Exit status i
 authentication is ready, process evidence is complete, no dev-directory process is found and the
 telemetry is complete, whether admission is Eligible or Ineligible (a host at capacity is a valid
 observation). It is 1 for failed authentication, missing or incomplete telemetry (admission
-Unknown), incomplete process evidence, or a dev-directory process. Configure the current host with
-`IX_BOARD_HOST` when Herdr server identity cannot be resolved.
+Unknown), incomplete process evidence, or a dev-directory process. Configure the current host with `IX_BOARD_HOST` when the label cannot be resolved; without it the label comes from `HERDR_SERVER`, the Herdr identity, `HOSTNAME`, then the operating-system node name (first label, lowercased), so a cron or service context still resolves.
 
 ## ix-board fleet status
 

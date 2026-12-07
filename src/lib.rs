@@ -17,6 +17,7 @@ pub mod fleet;
 mod focus_activity;
 pub mod host_check;
 pub mod host_hygiene;
+pub mod http_text;
 mod hygiene;
 pub mod lane_event;
 mod linear;

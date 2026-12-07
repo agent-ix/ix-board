@@ -769,7 +769,7 @@ pub trait PromQuery: Send + Sync {
 #[derive(Clone)]
 pub struct PromHttp {
     base: String,
-    client: reqwest::blocking::Client,
+    timeout: Duration,
 }
 
 impl PromHttp {
@@ -777,16 +777,14 @@ impl PromHttp {
     ///
     /// # Errors
     ///
-    /// The client could not be built.
+    /// `base` is not a valid URL or carries credentials (userinfo).
+    #[implements("FR-048-AC-19")]
     pub fn new(base: &str, timeout: Duration) -> Result<Self, SourceError> {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| SourceError(format!("prometheus client: {e}")))?;
+        crate::http_text::reject_userinfo(base)
+            .map_err(|e| SourceError(format!("prometheus: {e}")))?;
         Ok(Self {
             base: base.trim_end_matches('/').to_owned(),
-            client,
+            timeout,
         })
     }
 }
@@ -805,43 +803,30 @@ fn prometheus_timestamp(timestamp_ms: i64) -> Result<String, SourceError> {
     ))
 }
 
+impl PromHttp {
+    /// GETs `/api/v1/query` with `params` through the shared bounded text transport.
+    #[implements("FR-048-AC-19")]
+    fn get(&self, params: &[(&str, &str)]) -> Result<String, SourceError> {
+        let url = reqwest::Url::parse_with_params(&format!("{}/api/v1/query", self.base), params)
+            .map_err(|e| SourceError(format!("prometheus: {e}")))?;
+        crate::http_text::fetch_text(url.as_str(), self.timeout).map_err(|e| match e {
+            crate::http_text::FetchError::Status(status) => {
+                SourceError(format!("prometheus: HTTP {status}"))
+            }
+            other => SourceError(format!("prometheus: {other}")),
+        })
+    }
+}
+
 impl PromQuery for PromHttp {
     fn query(&self, expr: &str) -> Result<String, SourceError> {
-        let response = self
-            .client
-            .get(format!("{}/api/v1/query", self.base))
-            .query(&[("query", expr)])
-            .send()
-            .map_err(|e| SourceError(format!("prometheus: {e}")))?;
-        if !response.status().is_success() {
-            return Err(SourceError(format!(
-                "prometheus: HTTP {}",
-                response.status()
-            )));
-        }
-        response
-            .text()
-            .map_err(|e| SourceError(format!("prometheus: {e}")))
+        self.get(&[("query", expr)])
     }
 
     #[implements("FR-041-AC-10")]
     fn query_at(&self, expr: &str, timestamp_ms: i64) -> Result<String, SourceError> {
         let timestamp = prometheus_timestamp(timestamp_ms)?;
-        let response = self
-            .client
-            .get(format!("{}/api/v1/query", self.base))
-            .query(&[("query", expr), ("time", timestamp.as_str())])
-            .send()
-            .map_err(|e| SourceError(format!("prometheus: {e}")))?;
-        if !response.status().is_success() {
-            return Err(SourceError(format!(
-                "prometheus: HTTP {}",
-                response.status()
-            )));
-        }
-        response
-            .text()
-            .map_err(|e| SourceError(format!("prometheus: {e}")))
+        self.get(&[("query", expr), ("time", timestamp.as_str())])
     }
 }
 

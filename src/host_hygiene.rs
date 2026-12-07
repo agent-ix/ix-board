@@ -5,7 +5,7 @@
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -291,6 +291,9 @@ pub struct HygieneReport {
     pub orphan_build_processes: Vec<u32>,
     /// Whether process inspection was complete within `process_evidence_scope`.
     pub process_table_complete: bool,
+    /// Sampled processes outside the invoking user's inspectable scope.
+    #[serde(default)]
+    pub uninspectable_processes: u32,
     /// User boundary of the process inventory; legacy reports have unknown scope.
     #[serde(default)]
     pub process_evidence_scope: ProcessEvidenceScope,
@@ -339,18 +342,80 @@ impl HygieneReport {
 /// Collects the invoking user's process references without elevated rights.
 /// Completeness describes that user's live processes, not inaccessible other users.
 #[implements("FR-048-AC-2", "FR-048-AC-3", "FR-048-AC-12")]
-pub fn system_process_table() -> io::Result<ProcessTable> {
+pub fn system_process_table(protected: &[PathBuf]) -> io::Result<ProcessTable> {
+    system_process_table_scoped(protected).map(|(table, _)| table)
+}
+
+/// Collects the invoking user's process table and the count of processes excluded from it.
+///
+/// On Linux a sampled process whose `/proc/<pid>/cwd` link cannot be read by the invoking user
+/// (permission denied) or that has exited (not found) lies outside the `current_user` evidence
+/// scope. A process running a build command, or whose command line names a relative path or a
+/// path under one of `protected`, is never excluded.
+#[implements("FR-048-AC-2", "FR-048-AC-3", "FR-048-AC-12", "FR-048-AC-18")]
+pub fn system_process_table_scoped(protected: &[PathBuf]) -> io::Result<(ProcessTable, u32)> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        native_process_table()
+        native_process_table(protected)
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
-        Ok(ProcessTable {
-            processes: Vec::new(),
-            complete: false,
-        })
+        let _ = protected;
+        Ok((
+            ProcessTable {
+                processes: Vec::new(),
+                complete: false,
+            },
+            0,
+        ))
     }
+}
+
+/// Reports whether a command line holds a relative path or a path under a protected directory.
+///
+/// Each whitespace-separated word, and the value after any `=` in it, is checked.
+fn names_protected_path(command: &[u8], protected: &[PathBuf]) -> bool {
+    String::from_utf8_lossy(command)
+        .split_whitespace()
+        .flat_map(|word| [Some(word), word.split_once('=').map(|(_, value)| value)])
+        .flatten()
+        .any(|word| {
+            let relative = !word.starts_with(['/', '-']) && word.contains('/');
+            relative
+                || protected
+                    .iter()
+                    .any(|root| Path::new(word).starts_with(root))
+        })
+}
+
+/// Selects sampled processes the invoking user cannot inspect, which fall outside its scope.
+///
+/// A readlink failing with permission denied or not found excludes a process unless its command
+/// is a build command, is unknown, or names a relative path or a path under `protected` (the
+/// hygiene root or the user's development directory); any other failure leaves it in scope.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[implements("FR-048-AC-18")]
+fn uninspectable_pids(
+    commands: &BTreeMap<u32, Vec<u8>>,
+    protected: &[PathBuf],
+    mut read_cwd: impl FnMut(u32) -> io::Result<PathBuf>,
+) -> BTreeSet<u32> {
+    commands
+        .iter()
+        .filter(|(_, command)| {
+            !command.is_empty()
+                && !is_build_command(command)
+                && !names_protected_path(command, protected)
+        })
+        .filter(|(pid, _)| {
+            matches!(
+                read_cwd(**pid).map_err(|error| error.kind()),
+                Err(io::ErrorKind::PermissionDenied | io::ErrorKind::NotFound)
+            )
+        })
+        .map(|(pid, _)| *pid)
+        .collect()
 }
 
 /// Reads the platform mount table into a portable source/mountpoint/type form.
@@ -497,7 +562,7 @@ pub fn mount_filesystem_matches(left: &Path, right: &Path, mounts: &[MountEntry]
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[implements("FR-048-AC-3")]
 #[implements("FR-048-AC-12")]
-fn native_process_table() -> io::Result<ProcessTable> {
+fn native_process_table(protected: &[PathBuf]) -> io::Result<(ProcessTable, u32)> {
     let uid = rustix::process::geteuid().as_raw();
     // Metadata has no command arguments, so embedded argument newlines cannot
     // masquerade as missing or malformed process records.
@@ -505,11 +570,11 @@ fn native_process_table() -> io::Result<ProcessTable> {
         .args(["-axo", "pid=,uid=,stat="])
         .output()?;
     if !inventory.status.success() {
-        return Ok(ProcessTable::default());
+        return Ok((ProcessTable::default(), 0));
     }
     let sampled = owner_process_ids(&inventory.stdout, uid)?;
     if sampled.is_empty() {
-        return Ok(ProcessTable::default());
+        return Ok((ProcessTable::default(), 0));
     }
     let pids = sampled
         .iter()
@@ -530,10 +595,20 @@ fn native_process_table() -> io::Result<ProcessTable> {
         .args(["-p", &pids, "-o", "pid=,uid=,stat="])
         .output()?;
     let live = owner_process_ids(&remaining.stdout, uid)?;
-    let commands = live
+    let mut commands = live
         .into_iter()
         .map(|pid| (pid, arguments_by_pid.get(&pid).cloned().unwrap_or_default()))
         .collect::<BTreeMap<_, _>>();
+    #[cfg(target_os = "linux")]
+    let excluded = uninspectable_pids(&commands, protected, |pid| {
+        std::fs::read_link(format!("/proc/{pid}/cwd"))
+    });
+    #[cfg(target_os = "macos")]
+    let excluded = {
+        let _ = protected;
+        BTreeSet::<u32>::new()
+    };
+    commands.retain(|pid, _| !excluded.contains(pid));
     let mut environments = BTreeMap::new();
     for (pid, command) in &commands {
         if is_build_command(command) {
@@ -555,14 +630,15 @@ fn native_process_table() -> io::Result<ProcessTable> {
             }
         }
     }
-    Ok(parse_native_process_output(
+    let table = parse_native_process_output(
         &output.stdout,
         &commands,
         &environments,
         remaining.status.success()
             && matches!(output.status.code(), Some(0 | 1))
             && output.stderr.is_empty(),
-    ))
+    );
+    Ok((table, u32::try_from(excluded.len()).unwrap_or(u32::MAX)))
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -1399,6 +1475,66 @@ mod tests {
         assert_eq!(table.processes[0].cmdline, commands[&13]);
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    #[trace("FR-048-AC-18")]
+    fn unreadable_or_vanished_cwd_leaves_scope_but_build_and_unknown_commands_stay() {
+        let commands = BTreeMap::from([
+            (1, b"sshd-session: user@notty".to_vec()),
+            (2, b"cargo build".to_vec()),
+            (3, b"editor".to_vec()),
+            (4, b"gone".to_vec()),
+            (5, b"other".to_vec()),
+            (6, Vec::new()),
+            (7, b"./target/release/svc --serve".to_vec()),
+            (8, b"/work/root/x/target/debug/t".to_vec()),
+            (9, b"tool --out=/work/root/x/target/out".to_vec()),
+            (10, b"tool target/debug/relative".to_vec()),
+        ]);
+        let protected = [PathBuf::from("/work/root")];
+        let excluded = uninspectable_pids(&commands, &protected, |pid| match pid {
+            1 | 2 | 6 | 7 | 8 | 9 | 10 => Err(io::ErrorKind::PermissionDenied.into()),
+            4 => Err(io::ErrorKind::NotFound.into()),
+            5 => Err(io::Error::other("read failed")),
+            _ => Ok(PathBuf::from("/work")),
+        });
+        assert_eq!(
+            excluded,
+            BTreeSet::from([1, 4]),
+            "relative and protected-path commands stay in scope"
+        );
+        let held = BTreeMap::from([(8, commands[&8].clone())]);
+        let table = parse_native_process_output(b"", &held, &BTreeMap::new(), true);
+        assert!(
+            !table.complete,
+            "an unreadable protected-path process keeps evidence incomplete"
+        );
+        let mut in_scope = commands.clone();
+        in_scope.retain(|pid, _| !excluded.contains(pid));
+        let table = parse_native_process_output(
+            b"p2\nfcwd\nn/work\np3\nfcwd\nn/work\np5\nfcwd\nn/work\np6\nfcwd\nn/work\n",
+            &in_scope,
+            &BTreeMap::from([(2, Vec::new())]),
+            true,
+        );
+        assert!(
+            !table.complete,
+            "an empty command line keeps evidence incomplete"
+        );
+        let mut build_unreadable = BTreeMap::from([(2, b"cargo build".to_vec())]);
+        build_unreadable.retain(|pid, _| !excluded.contains(pid));
+        let table = parse_native_process_output(
+            b"p2\nfcwd\nn/work\n",
+            &build_unreadable,
+            &BTreeMap::new(),
+            true,
+        );
+        assert!(
+            !table.complete,
+            "a build process without readable environ stays incomplete"
+        );
+    }
+
     #[test]
     #[trace("FR-048-AC-11")]
     fn target_discovery_reaches_three_levels_without_backups_symlinks_or_mount_crossings() {
@@ -1580,7 +1716,7 @@ mod tests {
             .current_dir(&target)
             .spawn()
             .unwrap();
-        let result = system_process_table();
+        let result = system_process_table(&[]);
         let _ = child.kill();
         let _ = child.wait();
         let table = result.unwrap();
@@ -2413,6 +2549,7 @@ mod tests {
             prunable_worktrees: Vec::new(),
             orphan_build_processes: Vec::new(),
             process_table_complete: true,
+            uninspectable_processes: 0,
             process_evidence_scope: ProcessEvidenceScope::CurrentUser,
             mount_table_complete: true,
             unsupported: false,

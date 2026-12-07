@@ -2129,35 +2129,10 @@ fn prometheus_federate_url(settings: Option<&toml::Value>, host: Option<&str>) -
 
 #[implements("FR-048-AC-7", "FR-048-AC-9")]
 fn fetch_metrics_text(url: &str) -> Result<String, Error> {
-    const MAX_METRICS_BYTES: u64 = 8 * 1024 * 1024;
-    let mut response = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?
-        .get(url)
-        .send()
-        .map_err(|error| Error::ProgramReview {
-            message: format!("metrics request failed: {}", error.without_url()),
-        })?
-        .error_for_status()
-        .map_err(|error| Error::ProgramReview {
-            message: format!("metrics response failed: {}", error.without_url()),
-        })?;
-    let mut bytes = Vec::new();
-    response
-        .by_ref()
-        .take(MAX_METRICS_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| Error::ProgramReview {
-            message: format!("cannot read metrics exposition: {error}"),
-        })?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_METRICS_BYTES {
-        return Err(Error::ProgramReview {
-            message: "metrics exposition exceeds 8 MiB".to_owned(),
-        });
-    }
-    String::from_utf8(bytes).map_err(|error| Error::ProgramReview {
-        message: format!("metrics exposition is not UTF-8: {error}"),
+    ix_board::http_text::fetch_text(url, std::time::Duration::from_secs(15)).map_err(|error| {
+        Error::ProgramReview {
+            message: error.to_string(),
+        }
     })
 }
 
@@ -3956,7 +3931,7 @@ fn run_hygiene(
         apply_clean_decision, canonicalize_worktree_root, clean_decision,
         cleanup_owned_by_current_user, discover_targets, free_disk_bytes, is_build_command,
         mount_safety, mount_table_covers, newest_mtime_under, recheck_clean_decision,
-        system_mount_table, system_process_table,
+        system_mount_table, system_process_table, system_process_table_scoped,
     };
     use std::time::{Duration, SystemTime};
 
@@ -3978,6 +3953,7 @@ fn run_hygiene(
             prunable_worktrees: Vec::new(),
             orphan_build_processes: Vec::new(),
             process_table_complete: false,
+            uninspectable_processes: 0,
             process_evidence_scope: ProcessEvidenceScope::Unknown,
             mount_table_complete: false,
             unsupported: true,
@@ -4021,7 +3997,8 @@ fn run_hygiene(
     let mtime_scan_entries = config.mtime_scan_entries.unwrap_or(100_000);
     let mtime_scan_duration = Duration::from_millis(config.mtime_scan_duration_ms.unwrap_or(2_000));
     let free_bytes = free_disk_bytes(&root).ok();
-    let processes = system_process_table().unwrap_or_default();
+    let (processes, uninspectable) =
+        system_process_table_scoped(std::slice::from_ref(&root)).unwrap_or_default();
     let mounts = system_mount_table().ok();
     let root_mount_safety = if mounts
         .as_ref()
@@ -4097,7 +4074,7 @@ fn run_hygiene(
             .unwrap_or_else(|_| SystemTime::now());
         let mut decision = clean_decision(&target, &worktree, now, modified, &policy, &processes);
         if apply && decision.eligible {
-            let latest = system_process_table().unwrap_or_default();
+            let latest = system_process_table(std::slice::from_ref(&root)).unwrap_or_default();
             let newest_modified =
                 newest_mtime_under(&target, mtime_scan_entries, mtime_scan_duration)
                     .unwrap_or_else(|_| SystemTime::now());
@@ -4128,6 +4105,7 @@ fn run_hygiene(
         prunable_worktrees,
         orphan_build_processes,
         process_table_complete: processes.complete,
+        uninspectable_processes: uninspectable,
         process_evidence_scope: ProcessEvidenceScope::CurrentUser,
         mount_table_complete,
         unsupported: false,
@@ -4147,7 +4125,8 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         AuthCheck, AuthState, auth_state, dev_process_findings, find_executable, host_exit_code,
     };
     use ix_board::host_hygiene::{
-        Eligibility, eligibility, normalize_host_label, parse_build_metrics, system_process_table,
+        Eligibility, eligibility, normalize_host_label, parse_build_metrics,
+        system_process_table_scoped,
     };
     use std::process::Command;
 
@@ -4238,22 +4217,33 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
 
     let mut metrics = None;
     let mut admission = Eligibility::Unknown;
-    if let Some(host) = host.as_deref()
-        && let Some(url) = prometheus_federate_url(settings.as_ref(), Some(host))
-        && let Ok(text) = fetch_metrics_text(&url)
-    {
-        let rows = parse_build_metrics(&text);
-        if let Some(row) = rows.get(&normalize_host_label(host)) {
-            admission = eligibility(row, None);
-            metrics = Some(row.clone());
-        }
+    let mut telemetry_error = None;
+    match host.as_deref() {
+        None => telemetry_error = Some("host label unresolved".to_owned()),
+        Some(host) => match prometheus_federate_url(settings.as_ref(), Some(host)) {
+            None => telemetry_error = Some("prometheus url not configured".to_owned()),
+            Some(url) => match fetch_metrics_text(&url) {
+                Err(Error::ProgramReview { message }) => telemetry_error = Some(message),
+                Err(error) => telemetry_error = Some(error.to_string()),
+                Ok(text) => {
+                    let rows = parse_build_metrics(&text);
+                    if let Some(row) = rows.get(&normalize_host_label(host)) {
+                        admission = eligibility(row, None);
+                        metrics = Some(row.clone());
+                    } else {
+                        telemetry_error = Some("no series for this host".to_owned());
+                    }
+                }
+            },
+        },
     }
 
-    let process_table = system_process_table().unwrap_or_default();
     let dev_root = std::env::var_os("HOME")
         .map(PathBuf::from)
         .map(|home| home.join("dev"))
         .unwrap_or_else(|| PathBuf::from("/dev-root-unavailable"));
+    let (process_table, uninspectable) =
+        system_process_table_scoped(std::slice::from_ref(&dev_root)).unwrap_or_default();
     let dev_processes = dev_process_findings(&dev_root, &process_table);
     let exit_code = host_exit_code(
         &auth,
@@ -4270,6 +4260,8 @@ fn run_host_check() -> ix_board::host_check::HostCheckReport {
         admission,
         dev_processes,
         process_table_complete: process_table.complete,
+        uninspectable_processes: uninspectable,
+        telemetry_error,
         exit_code,
     }
 }
@@ -4307,16 +4299,26 @@ fn resolve_host_label() -> Option<String> {
                     .and_then(serde_json::Value::as_str)
                     .map(|value| value.split(':').next().unwrap_or(value).to_owned())
             }),
-        std::env::var("HOSTNAME")
-            .ok()
-            .map(|name| name.split('.').next().unwrap_or(&name).to_owned()),
+        std::env::var("HOSTNAME").ok().map(|name| short_name(&name)),
+        Some(short_name(
+            &rustix::system::uname().nodename().to_string_lossy(),
+        )),
     ];
+    first_host_label(candidates)
+}
+
+/// First dot-separated label of a node name.
+#[implements("FR-050-AC-7")]
+fn short_name(name: &str) -> String {
+    name.split('.').next().unwrap_or_default().to_owned()
+}
+
+/// Picks the first non-empty candidate, trimmed and lowercased.
+#[implements("FR-050-AC-1", "FR-050-AC-7")]
+fn first_host_label(candidates: impl IntoIterator<Item = Option<String>>) -> Option<String> {
     candidates.into_iter().flatten().find_map(|candidate| {
-        let normalized = candidate.trim().to_lowercase();
-        if normalized.is_empty() {
-            return None;
-        }
-        Some(normalized)
+        let label = candidate.trim().to_lowercase();
+        (!label.is_empty()).then_some(label)
     })
 }
 
@@ -4428,7 +4430,7 @@ fn run_build_status(
         .collect())
 }
 
-#[implements("FR-050-AC-1")]
+#[implements("FR-050-AC-1", "FR-050-AC-8")]
 #[implements("FR-048-AC-12")]
 #[implements("FR-019-AC-6", "FR-019-AC-9")]
 #[implements("FR-051-AC-1", "FR-051-AC-3")]
@@ -4512,7 +4514,7 @@ fn render_human(output: &Output) -> String {
         Output::FleetSelfTest(report) => format!("fleet self-test: exit={} mismatches={} unknown={}", report.exit_code, report.mismatches.len(), report.unknown.join("; ")),
         Output::Hygiene(report) => {
             format!(
-                "{} hygiene: free={} floor={} targets={} process_evidence_complete={} process_evidence_scope={:?} unsupported={}",
+                "{} hygiene: free={} floor={} targets={} process_evidence_complete={} uninspectable={} process_evidence_scope={:?} unsupported={}",
                 report.host,
                 report
                     .free_bytes
@@ -4520,6 +4522,7 @@ fn render_human(output: &Output) -> String {
                 report.free_floor_bytes,
                 report.targets.len(),
                 report.process_table_complete,
+                report.uninspectable_processes,
                 report.process_evidence_scope,
                 report.unsupported,
             ) + &report
@@ -4590,9 +4593,16 @@ fn render_human(output: &Output) -> String {
                     report.admission,
                 ));
             } else {
-                lines.push(format!("build telemetry unavailable admission={:?}", report.admission));
+                lines.push(format!(
+                    "build telemetry unavailable reason={} admission={:?}",
+                    report.telemetry_error.as_deref().unwrap_or("unknown"),
+                    report.admission
+                ));
             }
-            lines.push(format!("process_evidence_complete={}", report.process_table_complete));
+            lines.push(format!(
+                "process_evidence_complete={} uninspectable={}",
+                report.process_table_complete, report.uninspectable_processes
+            ));
             lines.extend(report.dev_processes.iter().map(|finding| {
                 format!("dev_process pid={} executable={} cwd={}", finding.pid, finding.executable, finding.cwd.display())
             }));
@@ -5574,6 +5584,38 @@ fn render_chunk(chunk: &ProjectChunk) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[trace("FR-050-AC-7")]
+    fn host_label_prefers_explicit_sources_and_falls_back_to_the_node_name() {
+        let order = [
+            Some("  Explicit-Host ".to_owned()),
+            Some("server".to_owned()),
+            None,
+            Some("shell".to_owned()),
+            Some("node".to_owned()),
+        ];
+        assert_eq!(
+            crate::first_host_label(order).as_deref(),
+            Some("explicit-host")
+        );
+        assert_eq!(
+            crate::first_host_label([
+                None,
+                Some(" ".to_owned()),
+                None,
+                None,
+                Some("node".to_owned())
+            ])
+            .as_deref(),
+            Some("node")
+        );
+        assert_eq!(crate::first_host_label([None, None]), None);
+        assert_eq!(crate::short_name("node-1.example.test"), "node-1");
+        assert!(
+            !crate::short_name(&rustix::system::uname().nodename().to_string_lossy()).is_empty()
+        );
+    }
+
     #[trace("FR-041-AC-7")]
     #[test]
     fn saturation_writer_retains_registry_hosts_even_when_their_lease_is_unavailable() {
@@ -5864,7 +5906,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-050-AC-1", "FR-050-AC-2")]
+    #[trace("FR-050-AC-1", "FR-050-AC-2", "FR-050-AC-8")]
     #[trace("FR-051-AC-1", "FR-051-AC-3")]
     fn host_check_text_contains_safe_statuses_without_credential_material() {
         let report = ix_board::host_check::HostCheckReport {
@@ -5886,6 +5928,8 @@ mod tests {
             admission: ix_board::host_hygiene::Eligibility::Unknown,
             dev_processes: Vec::new(),
             process_table_complete: true,
+            uninspectable_processes: 0,
+            telemetry_error: Some("fixture failure".to_owned()),
             exit_code: 1,
         };
         let text = render_human(&Output::HostCheck(report));
@@ -5894,6 +5938,9 @@ mod tests {
         assert!(!text.contains("LINEAR_API_KEY"));
         assert!(text.contains("stability host-a 1h requests=0 completed=0"));
         assert!(text.contains("queue host-a 24h class=all"));
+        assert!(
+            text.contains("build telemetry unavailable reason=fixture failure admission=Unknown")
+        );
     }
 
     #[trace("FR-047-AC-7")]

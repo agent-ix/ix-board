@@ -35,6 +35,10 @@ use ix-build lease evidence instead of identifying a shell wrapper by its name.
   unused. Windows is unsupported.
   Unprivileged inspection reconciles `lsof` paths and `ps` commands for the invoking
   user's sampled live PIDs. Build environments are required for cargo/rustc processes.
+  On Linux, processes the user cannot inspect (non-dumpable or credential-changed helpers whose
+  `/proc/<pid>/cwd` is unreadable, and exited processes) fall outside that scope like other
+  users' processes; the report counts them as `uninspectable`, and a build-command process is
+  never excluded.
   The report labels this evidence `current_user`; cleanup requires targets and
   containing worktrees owned by that user, in a root reserved for that account.
 - **Clean.** `hygiene clean --host H` is a dry run unless `--apply` is passed. A target directory
@@ -83,6 +87,9 @@ use ix-build lease evidence instead of identifying a shell wrapper by its name.
 | FR-048-AC-15 | Settings that carry `hygiene.hosts.<host>.max_load1` or `heavy_gate_slots` are refused with a message naming the key and the ix-build series that replaced it; no compatibility reading remains. | Test |
 | FR-048-AC-16 | The parser reads `ix_build_running`, the sum of `ix_build_queue_depth_by_reason`, `ix_build_owner_running` owners, `ix_build_units_used`, `ix_build_units_capacity` and `ix_build_policy_maximum_load`, and both Linux and macOS node-exporter memory names, from a fixture captured from real federate output. | Test |
 | FR-048-AC-17 | Admission is Eligible when load is below `ix_build_policy_maximum_load` and `ix_build_units_used` is below `ix_build_units_capacity`, Ineligible when either limit is reached, and Unknown when a series is missing, unset (zero) or stale. | Test |
+| FR-048-AC-18 | On Linux, a sampled same-user process whose `/proc/<pid>/cwd` link cannot be read (permission denied) or no longer exists (not found) is outside the `current_user` evidence scope and is excluded from the table, and its count is reported as `uninspectable`. A process running a build command, whose command is unknown, or whose command line names a relative path or a path under the hygiene root (or, for host check, the development directory) is never excluded; any other read failure, or a readable cwd missing from lsof, leaves the evidence incomplete. | Test |
+| FR-048-AC-19 | Prometheus reads (the host-check federate read, `build status`, `agents` lease reads and every Prometheus API query) go through one bounded text GET. On macOS it runs `/usr/bin/curl` as a child process without a shell, with `-q` first (so no `.curlrc` applies), then `-sS --max-time --max-redirs 0 --proto =http,https --max-filesize`, `-w` to read the status code, and the URL after `--`, and a capped stdout read, because Local Network privacy blocks LAN requests from an unbundled executable run by a LaunchAgent; a non-zero exit renders as `metrics request failed: curl exit N: <first stderr line>`. On both transports only a 2xx status is accepted; a redirect or other status is an error (`prometheus: HTTP <status>` for the API client), and a URL carrying userinfo is refused. Other platforms use the in-process client. | Test |
+| FR-048-AC-20 | The launchd templates' `PATH` includes `/usr/sbin:/sbin` so `lsof` resolves from a launchd job. | Test |
 
 ## Traceability
 
