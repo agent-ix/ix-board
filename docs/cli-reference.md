@@ -570,10 +570,13 @@ Options:
   -h, --help                         Print help
 ```
 
-`--json` prints `{"programs":[...]}`, one `program show` object per registered program (an empty
-list when none is registered), and exits 0. `--mine` keeps the programs the rule above picks for
-the caller, all of them when several match. A program whose scope file cannot be loaded is left
-out with a warning on stderr.
+`--json` prints `{"programs":[...],"unreadable":[...]}` and exits 0. `programs` holds one
+`program show` object per loadable registered program; `unreadable` holds
+`{"program","path","error"}` for each registered program whose scope file cannot be loaded, which
+is also warned about on stderr and printed in text output. Both lists are empty when nothing is
+registered. `--mine` keeps the programs the rule above picks for the caller, all of them when
+several match, and lists as unreadable only the files that may be the caller's: their raw
+roster, roles or workspace match the caller, or they are not TOML at all.
 
 ## ix-board program create
 

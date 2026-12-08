@@ -807,6 +807,44 @@ fn no_rung_is_sent_to_the_worker_lane_and_rungs_two_and_three_follow() {
     assert_eq!(in_view, vec![0], "rung 1 is not in the escalation views");
 }
 
+#[trace("FR-038-AC-17", "FR-039-AC-15")]
+#[test]
+fn a_tick_that_recorded_rung_one_shows_it_in_no_metric_or_ladder_view() {
+    let rig = Rig::new(300);
+    rig.tick(&report(T0, vec![stuck_lane()], vec![]));
+    let at = T0 + 300_000;
+    rig.tick(&report(at, vec![stuck_lane()], vec![]));
+    assert_eq!(
+        rung_one_rows(&rig),
+        vec![("minder".to_owned(), 0)],
+        "the tick recorded rung 1"
+    );
+    let text = tick_metrics(&rig.path(), at + 1000, 300_000).unwrap();
+    assert!(
+        text.contains("ix_fleet_tick_actions{kind=\"ladder_rung\"} 0"),
+        "{text}"
+    );
+    for view in [
+        "ladder_rungs_emitted",
+        "escalation_rung",
+        "orchestrator_rungs_emitted",
+    ] {
+        let count = rig.sql(&format!("SELECT COUNT(*) FROM {view} WHERE rung=1"), |r| {
+            r.get::<_, i64>(0).unwrap()
+        });
+        assert_eq!(count, vec![0], "{view}");
+    }
+    let minder_rows = rig.sql(
+        "SELECT COUNT(*) FROM minder_addressed_actions WHERE kind='ladder_rung'",
+        |r| r.get::<_, i64>(0).unwrap(),
+    );
+    assert_eq!(
+        minder_rows,
+        vec![0],
+        "rung 1 is no action addressed to anyone"
+    );
+}
+
 #[trace("FR-038-AC-7")]
 #[test]
 fn the_tick_metric_reads_the_last_committed_tick_and_is_omitted_when_older_than_two_intervals() {

@@ -670,29 +670,59 @@ fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result
     Ok(shown(&program, scope))
 }
 
-/// `program list [--mine]`: every registered program, or the ones the selection rule picks for
-/// the caller. A program whose scope file cannot be loaded is reported on stderr and left out.
-#[implements("FR-055-AC-20")]
+/// `program list [--mine]`.
 fn list_programs(mine: bool) -> Result<Output, Error> {
     let settings = ix_board::settings_value().map_err(|error| Error::Program {
         message: error.to_string(),
     })?;
-    let names = if mine {
-        let address = program_registry::caller_address().map_err(|reason| Error::Program {
-            message: format!("program list --mine: the caller is unknown ({reason})"),
-        })?;
-        program_registry::candidates(settings.as_ref(), &address).chosen
+    let caller = if mine {
+        Some(
+            program_registry::caller_address().map_err(|reason| Error::Program {
+                message: format!("program list --mine: the caller is unknown ({reason})"),
+            })?,
+        )
     } else {
-        program_registry::program_names(settings.as_ref())
+        None
     };
-    let mut programs = Vec::new();
+    let list = program_list(settings.as_ref(), caller.as_deref());
+    for entry in &list.unreadable {
+        eprintln!("program list: {}", entry.error);
+    }
+    Ok(Output::ProgramList(list))
+}
+
+/// Every registered program, or with `caller` the ones that may be the caller's: those the
+/// selection rule picks from the raw files, and files that are not TOML at all. A program
+/// whose scope file cannot be loaded is listed under `unreadable`, never dropped silently.
+#[implements("FR-055-AC-20")]
+fn program_list(settings: Option<&toml::Value>, caller: Option<&str>) -> ProgramList {
+    let names = program_registry::program_names(settings);
+    let names: Vec<String> = match caller {
+        Some(address) => {
+            let found = program_registry::candidates(settings, address);
+            names
+                .into_iter()
+                .filter(|name| found.chosen.contains(name) || found.unreadable.contains(name))
+                .collect()
+        }
+        None => names,
+    };
+    let mut list = ProgramList {
+        programs: Vec::new(),
+        unreadable: Vec::new(),
+    };
     for name in names {
-        match program_registry::resolve(settings.as_ref(), &name) {
-            Ok(program) => programs.push(ProgramShow::of(&program)),
-            Err(error) => eprintln!("program list: {error}"),
+        match program_registry::resolve(settings, &name) {
+            Ok(program) => list.programs.push(ProgramShow::of(&program)),
+            Err(error) => list.unreadable.push(UnreadableProgram {
+                path: program_registry::registered_scope_path(settings, &name)
+                    .map(|path| path.display().to_string()),
+                program: name,
+                error: error.to_string(),
+            }),
         }
     }
-    Ok(Output::ProgramList(ProgramList { programs }))
+    list
 }
 
 /// `program list --json`.
@@ -700,18 +730,36 @@ fn list_programs(mine: bool) -> Result<Output, Error> {
 pub struct ProgramList {
     /// The listed programs, in registry order.
     pub programs: Vec<ProgramShow>,
+    /// Registered programs whose scope file cannot be loaded.
+    pub unreadable: Vec<UnreadableProgram>,
+}
+
+/// A registered program whose scope file cannot be loaded.
+#[derive(Debug, Serialize)]
+pub struct UnreadableProgram {
+    /// The registered program name.
+    pub program: String,
+    /// Its registered scope path, if any.
+    pub path: Option<String>,
+    /// Why it cannot be loaded.
+    pub error: String,
 }
 
 /// Text of `program list`.
 pub fn render_program_list(list: &ProgramList) -> String {
-    if list.programs.is_empty() {
-        return "no programs".to_owned();
+    let mut parts: Vec<String> = list.programs.iter().map(render_program).collect();
+    if list.programs.is_empty() && list.unreadable.is_empty() {
+        parts.push("no programs".to_owned());
     }
-    list.programs
-        .iter()
-        .map(render_program)
-        .collect::<Vec<_>>()
-        .join("\n\n")
+    for entry in &list.unreadable {
+        parts.push(format!(
+            "unreadable: {} ({}): {}",
+            entry.program,
+            entry.path.as_deref().unwrap_or("no scope path"),
+            entry.error
+        ));
+    }
+    parts.join("\n\n")
 }
 
 /// `program show` of a program after its scope file was rewritten.
@@ -1028,24 +1076,103 @@ label = "Parser"
     #[test]
     #[trace("FR-055-AC-20")]
     fn program_list_json_is_an_object_of_program_show_objects() {
-        let empty = ProgramList {
-            programs: Vec::new(),
-        };
+        let empty = program_list(None, None);
         assert_eq!(
             serde_json::to_value(&empty).unwrap(),
-            json!({"programs": []})
+            json!({"programs": [], "unreadable": []})
         );
+        assert_eq!(render_program_list(&empty), "no programs");
         let dir = tempfile::tempdir().unwrap();
         let program = program_at(dir.path());
-        let listed = ProgramList {
-            programs: vec![ProgramShow::of(&program)],
-        };
-        let value = serde_json::to_value(&listed).unwrap();
+        let config = registry(&[("EXAMPLE", program.scope_path())]);
+        let value = serde_json::to_value(program_list(Some(&config), None)).unwrap();
         assert_eq!(value["programs"][0]["program"], "EXAMPLE");
         assert_eq!(
             value["programs"][0]["lanes"][0]["address"],
             "host-b:example:lane-1"
         );
+        assert_eq!(value["unreadable"], json!([]));
+    }
+
+    fn registry(programs: &[(&str, &Path)]) -> toml::Value {
+        let text: String = programs
+            .iter()
+            .map(|(name, path)| {
+                format!(
+                    "[programs.{name}]\nscope = {:?}\n",
+                    path.display().to_string()
+                )
+            })
+            .collect();
+        toml::from_str(&text).unwrap()
+    }
+
+    #[test]
+    #[trace("FR-055-AC-20")]
+    fn program_list_names_unreadable_programs_and_mine_only_those_that_may_be_the_callers() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = program_at(dir.path());
+        // A version-1 file listing the caller, an invalid TOML file, and another program's
+        // version-1 file in a different workspace.
+        let own = dir.path().join("OWN.toml");
+        std::fs::write(
+            &own,
+            "program = \"OWN\"\nherdr_workspace = \"other\"\n[[lanes]]\naddress = \"host-c:mine:me\"\n",
+        )
+        .unwrap();
+        let broken = dir.path().join("BROKEN.toml");
+        std::fs::write(&broken, "this is not toml [").unwrap();
+        let elsewhere = dir.path().join("ELSEWHERE.toml");
+        std::fs::write(
+            &elsewhere,
+            "program = \"ELSEWHERE\"\nherdr_workspace = \"far\"\n",
+        )
+        .unwrap();
+        let config = registry(&[
+            ("EXAMPLE", good.scope_path()),
+            ("OWN", &own),
+            ("BROKEN", &broken),
+            ("ELSEWHERE", &elsewhere),
+        ]);
+        let unreadable = |list: &ProgramList| -> Vec<String> {
+            let mut names: Vec<String> = list
+                .unreadable
+                .iter()
+                .map(|entry| entry.program.clone())
+                .collect();
+            names.sort();
+            names
+        };
+        let all = program_list(Some(&config), None);
+        assert_eq!(all.programs.len(), 1);
+        assert_eq!(unreadable(&all), ["BROKEN", "ELSEWHERE", "OWN"]);
+        let entry = all
+            .unreadable
+            .iter()
+            .find(|entry| entry.program == "OWN")
+            .unwrap();
+        assert_eq!(
+            entry.path.as_deref(),
+            Some(own.display().to_string().as_str())
+        );
+        assert!(entry.error.contains("version"), "{}", entry.error);
+        let value = serde_json::to_value(&all).unwrap();
+        assert_eq!(value["unreadable"].as_array().unwrap().len(), 3);
+        assert!(
+            value["unreadable"][0]["path"].is_string()
+                && value["unreadable"][0]["error"].is_string()
+        );
+        let text = render_program_list(&all);
+        assert!(text.contains("unreadable: BROKEN"), "{text}");
+        // Mine: the own v1 file matches by roster, the non-TOML file may be the caller's, the
+        // other program's broken file is not listed.
+        let mine = program_list(Some(&config), Some("host-c:mine:me"));
+        assert!(mine.programs.is_empty());
+        assert_eq!(unreadable(&mine), ["BROKEN", "OWN"]);
+        // A caller of EXAMPLE gets both lists: its program and the file that may be its own.
+        let example = program_list(Some(&config), Some("host-b:example:lane-1"));
+        assert_eq!(example.programs.len(), 1);
+        assert_eq!(unreadable(&example), ["BROKEN"]);
     }
 
     #[test]

@@ -298,6 +298,45 @@ fn takes_value(arg: &clap::Arg) -> bool {
     arg.get_num_args().is_some_and(|range| range.takes_values())
 }
 
+/// A placeholder in subcommand position at `at`: an alternation such as `<status|plan>` is
+/// checked once per alternative, and the first finding of any alternative is reported; an
+/// opaque placeholder such as `<name>` stands for an unknown subcommand, so nothing after it is
+/// checked.
+fn each_alternative(
+    words: &[String],
+    at: usize,
+    mut check: impl FnMut(&[String]) -> Result<(), String>,
+) -> Result<(), String> {
+    for alternative in alternatives(&words[at]) {
+        let mut substituted = words.to_vec();
+        substituted[at] = alternative;
+        check(&substituted)?;
+    }
+    Ok(())
+}
+
+/// The alternatives of `<a|b>` or `a|b` when every part is a plain subcommand word; none for an
+/// opaque placeholder.
+fn alternatives(word: &str) -> Vec<String> {
+    let inner = word.trim_start_matches('<').trim_end_matches('>');
+    if !inner.contains('|') {
+        return Vec::new();
+    }
+    let parts: Vec<&str> = inner.split('|').collect();
+    let plain = |part: &&str| {
+        !part.is_empty()
+            && part.chars().any(char::is_lowercase)
+            && part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+    };
+    if parts.iter().all(plain) {
+        parts.into_iter().map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Checks the words of one ix-board invocation against the clap command tree.
 #[implements("FR-056-AC-2")]
 fn check_clap(root: &clap::Command, words: &[String]) -> Result<(), String> {
@@ -305,9 +344,6 @@ fn check_clap(root: &clap::Command, words: &[String]) -> Result<(), String> {
     let mut ancestors: Vec<&clap::Command> = Vec::new();
     let mut path = vec![root.get_name().to_owned()];
     let mut index = 0;
-    // After a placeholder in subcommand position the path is unknown, but flags are still
-    // checked against the command reached so far.
-    let mut path_ended = false;
     while index < words.len() {
         let word = &words[index];
         index += 1;
@@ -340,13 +376,13 @@ fn check_clap(root: &clap::Command, words: &[String]) -> Result<(), String> {
             {
                 index += 1;
             }
-        } else if command.has_subcommands() && !path_ended {
+        } else if command.has_subcommands() {
             if let Some(sub) = command.find_subcommand(word) {
                 ancestors.push(command);
                 command = sub;
                 path.push(sub.get_name().to_owned());
             } else if placeholder(word) {
-                path_ended = true;
+                return each_alternative(words, index - 1, |words| check_clap(root, words));
             } else {
                 return Err(format!("`{}` has no subcommand {word}", path.join(" ")));
             }
@@ -391,7 +427,7 @@ fn parse_help(help: &str) -> (Vec<String>, Vec<String>) {
 fn check_help(help: &mut dyn HelpSource, words: &[String]) -> Result<(), String> {
     let mut path: Vec<String> = Vec::new();
     let (mut commands, mut flags) = parse_help(&help.help(&path)?);
-    for word in words {
+    for (at, word) in words.iter().enumerate() {
         if let Some(flag) = word.strip_prefix("--") {
             let name = flag.split_once('=').map_or(flag, |(name, _)| name);
             if name.is_empty() || placeholder(name) {
@@ -411,7 +447,7 @@ fn check_help(help: &mut dyn HelpSource, words: &[String]) -> Result<(), String>
                 path.push(word.clone());
                 (commands, flags) = parse_help(&help.help(&path)?);
             } else if placeholder(word) {
-                commands.clear();
+                return each_alternative(words, at, |words| check_help(help, words));
             } else {
                 let shown = std::iter::once("agent-msg".to_owned())
                     .chain(path.iter().cloned())
@@ -624,12 +660,13 @@ mod tests {
 
     #[trace("FR-056-AC-2")]
     #[test]
-    fn flags_after_a_placeholder_are_still_checked() {
+    fn flags_after_an_alternation_are_checked_per_alternative_and_skipped_after_an_opaque_placeholder()
+     {
         let root = tree();
         let mut help = agent_msg();
-        let text = "`ix-board <command> --nope`\n`ix-board scope <name> --json`\n`agent-msg <cmd> --bogus`\n";
+        let text = "`ix-board scope <show|set> --program QSL`\n`ix-board scope <show|set> --nope`\n`ix-board scope <name> --nope`\n`ix-board <command> --nope`\n`ix-board scope <show|bogus> --json`\n`agent-msg <send|whoami> --urgent`\n`agent-msg <cmd> --bogus`\n";
         let (count, findings) = check_text(Path::new("SKILL.md"), text, &root, &mut help);
-        assert_eq!(count, 3);
+        assert_eq!(count, 7);
         let shown: Vec<(usize, &str)> = findings
             .iter()
             .map(|f| (f.line, f.reason.as_str()))
@@ -637,8 +674,10 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (1, "`ix-board` has no flag --nope"),
-                (3, "`agent-msg` has no flag --bogus"),
+                (1, "`ix-board scope set` has no flag --program"),
+                (2, "`ix-board scope show` has no flag --nope"),
+                (5, "`ix-board scope` has no subcommand bogus"),
+                (6, "`agent-msg whoami` has no flag --urgent"),
             ]
         );
     }

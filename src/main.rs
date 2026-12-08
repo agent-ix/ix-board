@@ -6853,6 +6853,33 @@ mod plugin_skills {
             ix_board::skills_check::render(&report)
         );
     }
+
+    #[trace("FR-056-AC-2")]
+    #[test]
+    fn an_alternation_of_real_subcommands_is_checked_per_alternative() {
+        let root = <Cli as clap::CommandFactory>::command();
+        let check = |text: &str| {
+            ix_board::skills_check::check_text(
+                std::path::Path::new("SKILL.md"),
+                text,
+                &root,
+                &mut NoAgentMsg,
+            )
+            .1
+            .into_iter()
+            .map(|finding| finding.reason)
+            .collect::<Vec<_>>()
+        };
+        assert!(check("`ix-board scope <status|plan> --program QSL`\n").is_empty());
+        assert_eq!(
+            check("`ix-board scope <status|plan> --nope`\n"),
+            ["`ix-board scope status` has no flag --nope"]
+        );
+        assert!(
+            check("`ix-board scope <name> --nope`\n").is_empty(),
+            "an opaque placeholder skips flag checking"
+        );
+    }
 }
 
 #[cfg(test)]

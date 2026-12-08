@@ -685,7 +685,8 @@ impl From<std::io::Error> for CreateError {
 }
 
 /// The scope path `[programs.<program>]` registers, matched ignoring case.
-fn registered_scope_path(settings: Option<&toml::Value>, program: &str) -> Option<PathBuf> {
+#[must_use]
+pub fn registered_scope_path(settings: Option<&toml::Value>, program: &str) -> Option<PathBuf> {
     settings?
         .get("programs")?
         .as_table()?
