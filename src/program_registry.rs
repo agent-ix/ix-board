@@ -138,10 +138,16 @@ impl ProgramDefinition {
             .ok_or_else(|| self.missing("coordinator", tool))
     }
 
-    /// Linear project names, in scope-file order.
-    #[implements("FR-019-AC-7")]
-    pub fn project_names(&self) -> Vec<String> {
-        self.scope.projects.iter().map(|p| p.name.clone()).collect()
+    /// The `kind:id` keys of the program scope's initiative and project references, in order.
+    #[implements("FR-019-AC-7", "FR-055-AC-3")]
+    pub fn scope_selectors(&self) -> Vec<String> {
+        self.scope
+            .work_scope()
+            .refs
+            .iter()
+            .filter(|r| r.kind != crate::work_scope::ScopeRefKind::Ticket)
+            .map(crate::work_scope::ScopeRef::key)
+            .collect()
     }
 
     /// GitHub `owner/name` repositories, in scope-file order.
@@ -290,6 +296,175 @@ pub fn resolve_configured(program: &str) -> Result<ProgramDefinition, RegistryEr
     resolve(settings.as_ref(), program)
 }
 
+/// Every registered program name, in registry order.
+#[must_use]
+pub fn program_names(settings: Option<&toml::Value>) -> Vec<String> {
+    settings
+        .and_then(|file| file.get("programs"))
+        .and_then(toml::Value::as_table)
+        .map(|table| table.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Picks the program a command serves: `explicit` when given, else the one registered program
+/// whose Herdr workspace is `caller_workspace` (FR-055).
+///
+/// # Errors
+///
+/// `explicit` does not resolve; or no workspace was given, or no single program has it, with the
+/// registered programs listed.
+#[implements("FR-055-AC-9")]
+pub fn select(
+    settings: Option<&toml::Value>,
+    explicit: Option<&str>,
+    caller_workspace: Result<String, String>,
+) -> Result<ProgramDefinition, RegistryError> {
+    if let Some(program) = explicit {
+        return resolve(settings, program);
+    }
+    let names = program_names(settings);
+    let listed = if names.is_empty() {
+        "none are registered".to_owned()
+    } else {
+        format!("registered programs: {}", names.join(", "))
+    };
+    let workspace = caller_workspace.map_err(|reason| RegistryError::Entry {
+        program: "*".to_owned(),
+        message: format!("pass --program: the caller's Herdr workspace is unknown ({reason}); {listed}"),
+    })?;
+    let mut matching = Vec::new();
+    for name in &names {
+        let program = resolve(settings, name)?;
+        if program.herdr_workspace().eq_ignore_ascii_case(&workspace) {
+            matching.push(program);
+        }
+    }
+    if matching.len() == 1 {
+        return Ok(matching.remove(0));
+    }
+    Err(RegistryError::Entry {
+        program: "*".to_owned(),
+        message: format!(
+            "pass --program: {} registered programs use Herdr workspace {workspace:?}; {listed}",
+            matching.len()
+        ),
+    })
+}
+
+/// The Herdr workspace of the calling session, from `agent-msg whoami`.
+///
+/// # Errors
+///
+/// The caller has no verified `server:workspace:tab` address.
+pub fn caller_workspace() -> Result<String, String> {
+    let address = caller_address()?;
+    address
+        .split(':')
+        .nth(1)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("caller address {address:?} has no workspace"))
+}
+
+/// The verified `server:workspace:tab` address of the calling session, from `agent-msg whoami`.
+///
+/// # Errors
+///
+/// `agent-msg` fails or reports no location address.
+pub fn caller_address() -> Result<String, String> {
+    let identity = crate::relay_identity::current(std::time::Duration::from_secs(10))
+        .map_err(|error| error.0)?;
+    identity
+        .address
+        .filter(|address| crate::relay_address::is_valid(address))
+        .ok_or_else(|| "agent-msg whoami reports no server:workspace:tab address".to_owned())
+}
+
+/// [`select`] over the configuration file on disk and the calling session's workspace.
+///
+/// # Errors
+///
+/// As [`select`], or the configuration file cannot be read.
+pub fn select_configured(explicit: Option<&str>) -> Result<ProgramDefinition, RegistryError> {
+    let settings =
+        crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
+    let workspace = if explicit.is_some() {
+        Err(String::new())
+    } else {
+        caller_workspace()
+    };
+    select(settings.as_ref(), explicit, workspace)
+}
+
+/// The text of a configuration file with `[programs.<program>] scope = <path>` appended, so the
+/// rest of the file, comments included, is kept byte for byte.
+///
+/// # Errors
+///
+/// The program is already registered, the path is not absolute, or the result does not parse.
+#[implements("FR-055-AC-10")]
+pub fn registered_text(existing: &str, program: &str, scope: &Path) -> Result<String, String> {
+    if !scope.is_absolute() {
+        return Err(format!("scope path {} must be absolute", scope.display()));
+    }
+    let parsed: toml::Value =
+        toml::from_str(existing).map_err(|error| format!("configuration does not parse: {error}"))?;
+    if program_names(Some(&parsed))
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(program))
+    {
+        return Err(format!("program {program} is already registered"));
+    }
+    let mut text = existing.to_owned();
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let key = toml::Value::String(program.to_owned()).to_string();
+    let path = toml::Value::String(scope.display().to_string()).to_string();
+    text.push_str(&format!("\n[programs.{key}]\nscope = {path}\n"));
+    toml::from_str::<toml::Value>(&text)
+        .map_err(|error| format!("registering {program} would break the configuration: {error}"))?;
+    Ok(text)
+}
+
+/// Writes a new scope file for `scope.program` at `scope_path` and registers it in the
+/// configuration file. Nothing is written when either step would fail.
+///
+/// # Errors
+///
+/// The scope file exists, the program is registered, or a file cannot be written.
+#[implements("FR-055-AC-10")]
+pub fn create(scope: &ProgramScope, scope_path: &Path) -> Result<ProgramDefinition, RegistryError> {
+    let entry = |message: String| RegistryError::Entry {
+        program: scope.program.clone(),
+        message,
+    };
+    let config = crate::settings::path()
+        .ok_or_else(|| entry("no ix-board configuration path (set HOME or IX_BOARD_CONFIG_PATH)".into()))?;
+    let existing = match std::fs::read_to_string(&config) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(entry(format!("{}: {error}", config.display()))),
+    };
+    let text = registered_text(&existing, &scope.program, scope_path).map_err(entry)?;
+    if scope_path.exists() {
+        return Err(entry(format!("{} already exists", scope_path.display())));
+    }
+    if let Some(parent) = scope_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| entry(error.to_string()))?;
+    }
+    scope
+        .save(scope_path)
+        .map_err(|error| entry(error.to_string()))?;
+    if let Some(parent) = config.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| entry(error.to_string()))?;
+    }
+    let staging = config.with_extension("toml.writing");
+    std::fs::write(&staging, text)
+        .and_then(|()| std::fs::rename(&staging, &config))
+        .map_err(|error| entry(format!("{}: {error}", config.display())))?;
+    Ok(ProgramDefinition::new(scope_path.to_owned(), false, scope.clone()))
+}
+
 /// Refuses the retired `[coordinator.programs]` table.
 ///
 /// # Errors
@@ -315,50 +490,76 @@ pub fn refuse_retired_coordinator_programs(
     Ok(())
 }
 
-/// Two-way difference between a program's `[[lanes]]` and the relay registry (FR-019).
+/// One roster lane and whether the relay registry holds it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RosterLane {
+    /// Lane address.
+    pub address: String,
+    /// Tickets worked at once.
+    pub slots: u32,
+    /// Whether a session is registered at the address; absent when the registry is unreadable.
+    pub registered: Option<bool>,
+}
+
+/// A program's lane roster compared with the relay registry (FR-019).
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct LaneDrift {
+pub struct LaneList {
     /// Program name.
     pub program: String,
     /// Herdr workspace whose registrations were compared.
     pub workspace: String,
+    /// The roster in scope-file order.
+    pub lanes: Vec<RosterLane>,
     /// Registered sessions in the workspace that are neither a listed lane nor a role.
     pub unlisted: Vec<String>,
-    /// Listed lanes with no registration.
-    pub unregistered: Vec<String>,
+    /// Why the registry could not be compared, when it could not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registry_error: Option<String>,
 }
 
-impl LaneDrift {
-    /// True when both lists are empty.
-    pub fn is_clean(&self) -> bool {
-        self.unlisted.is_empty() && self.unregistered.is_empty()
-    }
-}
-
-/// Compares the program's lanes with the registered `server:workspace:tab` addresses.
+/// Lists the program's lanes against the registered `server:workspace:tab` addresses, or against
+/// no registry when `registered` is an error.
 #[implements("FR-019-AC-9")]
-pub fn lane_drift(
+pub fn lane_list(
     program: &ProgramDefinition,
-    registered: impl IntoIterator<Item = String>,
-) -> LaneDrift {
+    registered: Result<Vec<String>, String>,
+) -> LaneList {
     let workspace = program.herdr_workspace().to_owned();
-    let registered: BTreeSet<String> = registered
-        .into_iter()
-        .map(|address| address.to_lowercase())
-        .collect();
+    let roles: BTreeSet<String> = program.leads().iter().map(|a| a.to_lowercase()).collect();
     let listed: BTreeSet<String> = program
         .lane_addresses()
         .iter()
-        .map(|address| address.to_lowercase())
+        .map(|a| a.to_lowercase())
         .collect();
-    let roles: BTreeSet<String> = program
-        .leads()
+    let (registry, registry_error) = match registered {
+        Ok(addresses) => (
+            Some(
+                addresses
+                    .into_iter()
+                    .map(|a| a.to_lowercase())
+                    .collect::<BTreeSet<_>>(),
+            ),
+            None,
+        ),
+        Err(error) => (None, Some(error)),
+    };
+    let lanes = program
+        .scope()
+        .lanes
         .iter()
-        .map(|address| address.to_lowercase())
+        .map(|lane| RosterLane {
+            address: lane.address.clone(),
+            slots: lane.slots.unwrap_or(1),
+            registered: registry
+                .as_ref()
+                .map(|set| set.contains(&lane.address.to_lowercase())),
+        })
         .collect();
-    let unlisted = registered
+    let unlisted = registry
         .iter()
+        .flatten()
         .filter(|address| {
             address
                 .split(':')
@@ -368,61 +569,84 @@ pub fn lane_drift(
         .filter(|address| !listed.contains(*address) && !roles.contains(*address))
         .cloned()
         .collect();
-    let unregistered = listed.difference(&registered).cloned().collect();
-    LaneDrift {
+    LaneList {
         program: program.name().to_owned(),
         workspace,
+        lanes,
         unlisted,
-        unregistered,
+        registry_error,
     }
 }
 
-/// Reads the relay registry and compares it with the program's lanes.
+/// Reads the relay registry and lists the program's lanes against it. A registry that cannot be
+/// read completely is reported in the list, not as a failure.
+#[implements("FR-019-AC-9")]
+pub fn registered_lane_list(program: &ProgramDefinition, timeout: std::time::Duration) -> LaneList {
+    lane_list(program, registered_addresses(timeout))
+}
+
+/// Every verified `server:workspace:tab` address in the relay registry.
 ///
 /// # Errors
 ///
-/// The relay cannot be reached or reports registrations it could not read; a partial registry
-/// never yields a drift report.
-#[implements("FR-019-AC-9")]
-pub fn registered_lane_drift(
-    program: &ProgramDefinition,
-    timeout: std::time::Duration,
-) -> Result<LaneDrift, String> {
+/// The relay cannot be reached, or some registrations could not be read.
+pub fn registered_addresses(timeout: std::time::Duration) -> Result<Vec<String>, String> {
     use relay_core::config::{CoreFlags, load_core};
     let settings = load_core(CoreFlags::default()).map_err(|error| error.to_string())?;
     let mut relay = relay_core::Relay::connect(&settings.url.value, timeout)
         .map_err(|error| error.to_string())?
         .with_prefix(settings.prefix.value.clone());
     let agents = relay.agents().map_err(|error| error.to_string())?;
-    registry_drift(
-        program,
-        agents
-            .registrations
-            .iter()
-            .filter_map(relay_core::Registration::full_address)
-            .map(|address| address.to_string()),
-        agents.skipped.len(),
-    )
+    if !agents.skipped.is_empty() {
+        return Err(format!(
+            "relay registry is incomplete: {} registrations could not be read",
+            agents.skipped.len()
+        ));
+    }
+    Ok(agents
+        .registrations
+        .iter()
+        .filter_map(relay_core::Registration::full_address)
+        .map(|address| address.to_string())
+        .collect())
 }
 
-/// Compares the program's lanes with a registry listing that skipped `skipped` registrations it
-/// could not read.
+/// Adds `address` to the roster, or removes it; the scope file is rewritten in place.
 ///
 /// # Errors
 ///
-/// Any registration was skipped: a partial registry never yields a drift report.
-#[implements("FR-019-AC-9")]
-pub fn registry_drift(
+/// The address is malformed, already listed (add) or not listed (remove), or the file cannot be
+/// written.
+#[implements("FR-055-AC-10")]
+pub fn edit_roster(
     program: &ProgramDefinition,
-    registered: impl IntoIterator<Item = String>,
-    skipped: usize,
-) -> Result<LaneDrift, String> {
-    if skipped > 0 {
-        return Err(format!(
-            "relay registry is incomplete: {skipped} registrations could not be read"
-        ));
+    address: &str,
+    add: Option<Option<u32>>,
+) -> Result<ProgramScope, RegistryError> {
+    let entry = |message: String| RegistryError::Entry {
+        program: program.name().to_owned(),
+        message,
+    };
+    let mut scope = program.scope().clone();
+    let at = scope
+        .lanes
+        .iter()
+        .position(|lane| lane.address.eq_ignore_ascii_case(address));
+    match (add, at) {
+        (Some(_), Some(_)) => return Err(entry(format!("lane {address} is already listed"))),
+        (Some(slots), None) => scope.lanes.push(crate::program_review::LaneRef {
+            address: address.to_owned(),
+            slots,
+        }),
+        (None, Some(index)) => {
+            scope.lanes.remove(index);
+        }
+        (None, None) => return Err(entry(format!("lane {address} is not listed"))),
     }
-    Ok(lane_drift(program, registered))
+    scope
+        .save(program.scope_path())
+        .map_err(|error| entry(error.to_string()))?;
+    Ok(scope)
 }
 
 #[cfg(test)]
@@ -430,16 +654,22 @@ mod tests {
     use super::*;
     use ix_trace_rs::trace;
 
-    const SCOPE: &str = r#"program = "EXAMPLE"
+    const SCOPE: &str = r#"version = 2
+program = "EXAMPLE"
 linear_team = "EX"
 coordinator = "host-a:example:lead"
 orchestrator = "host-a:example:orchestrator"
 planner = "host-a:example:plan"
 plan = "/plans/example.md"
 
-[[projects]]
-name = "Example project"
-primary_initiative = "Example initiative"
+[scope]
+set_by = "host-a:example:lead"
+set_at = "2026-12-08T00:00:00Z"
+
+[[scope.refs]]
+kind = "project"
+id = "p-1"
+label = "Example project"
 
 [[repos]]
 name = "example-org/example-repo"
@@ -447,12 +677,10 @@ purpose = "example"
 
 [[lanes]]
 address = "host-b:example:lane-1"
-owns = "worker"
 slots = 2
 
 [[lanes]]
 address = "host-c:example:lane-2"
-owns = "worker"
 "#;
 
     fn write_scope(dir: &Path, text: &str) -> PathBuf {
@@ -487,7 +715,7 @@ owns = "worker"
         assert!(program.enforce());
         assert_eq!(program.linear_team("retro").unwrap(), "EX");
         assert_eq!(program.coordinator("guard").unwrap(), "host-a:example:lead");
-        assert_eq!(program.project_names(), ["Example project"]);
+        assert_eq!(program.scope_selectors(), ["project:p-1"]);
         assert_eq!(program.repositories(), ["example-org/example-repo"]);
         assert_eq!(
             program.lane_addresses(),
@@ -517,14 +745,14 @@ owns = "worker"
             resolve(None, "EXAMPLE"),
             Err(RegistryError::Missing { .. })
         ));
-        let bare = write_scope(dir.path(), "program = \"EXAMPLE\"\n");
+        let bare = write_scope(dir.path(), "version = 2\nprogram = \"EXAMPLE\"\n");
         let program = resolve(Some(&settings(&bare, "")), "EXAMPLE").unwrap();
         let error = program.linear_team("retro").unwrap_err().to_string();
         assert!(
             error.contains("linear_team") && error.contains("retro"),
             "{error}"
         );
-        let other = write_scope(dir.path(), "program = \"OTHER\"\n");
+        let other = write_scope(dir.path(), "version = 2\nprogram = \"OTHER\"\n");
         let error = resolve(Some(&settings(&other, "")), "EXAMPLE").unwrap_err();
         assert!(error.to_string().contains("names program"), "{error}");
         let relative: toml::Value =
@@ -559,13 +787,14 @@ owns = "worker"
         for bad in [
             "program = \"EXAMPLE\"\ncoordinator = \"lead\"\n",
             "program = \"EXAMPLE\"\nlinear_team = \" \"\n",
-            "program = \"EXAMPLE\"\n[[lanes]]\naddress = \"a:example:b\"\nowns = \"x\"\nslots = 0\n",
-            "program = \"EXAMPLE\"\n[[lanes]]\naddress = \"a:example:b\"\nowns = \"x\"\n[[lanes]]\naddress = \"A:EXAMPLE:B\"\nowns = \"y\"\n",
-            "program = \"EXAMPLE\"\ncoordinator = \"a:example:b\"\n[[lanes]]\naddress = \"a:example:b\"\nowns = \"x\"\n",
+            "program = \"EXAMPLE\"\n[[lanes]]\naddress = \"a:example:b\"\nslots = 0\n",
+            "program = \"EXAMPLE\"\n[[lanes]]\naddress = \"a:example:b\"\n[[lanes]]\naddress = \"A:EXAMPLE:B\"\n",
+            "program = \"EXAMPLE\"\ncoordinator = \"a:example:b\"\n[[lanes]]\naddress = \"a:example:b\"\n",
             "program = \"EXAMPLE\"\nminder = \"a:example:b\"\n",
+            "program = \"EXAMPLE\"\n[[lanes]]\naddress = \"a:example:b\"\nowns = \"x\"\n",
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let path = write_scope(dir.path(), bad);
+            let path = write_scope(dir.path(), &format!("version = 2\n{bad}"));
             assert!(ProgramScope::load(&path).is_err(), "{bad}");
         }
     }
@@ -577,8 +806,8 @@ owns = "worker"
         let revision = base.guard_revision();
         let edited = SCOPE
             .replace("Example project", "Another project")
+            .replace("id = \"p-1\"", "id = \"p-2\"")
             .replace("example-org/example-repo", "example-org/other")
-            .replace("owns = \"worker\"", "owns = \"something else\"")
             .replace("slots = 2", "slots = 3")
             .replace(
                 "plan = \"/plans/example.md\"",
@@ -591,7 +820,7 @@ owns = "worker"
                 .unwrap();
         assert_eq!(reordered.guard_revision(), revision);
         let lane_added: ProgramScope = toml::from_str(&format!(
-            "{SCOPE}\n[[lanes]]\naddress = \"host-c:example:lane-3\"\nowns = \"worker\"\n"
+            "{SCOPE}\n[[lanes]]\naddress = \"host-c:example:lane-3\"\n"
         ))
         .unwrap();
         assert_ne!(lane_added.guard_revision(), revision);
@@ -610,14 +839,13 @@ owns = "worker"
         let revision = base.membership_revision();
         let edited: ProgramScope = toml::from_str(
             &SCOPE
-                .replace("owns = \"worker\"", "owns = \"something else\"")
                 .replace("slots = 2", "slots = 3")
                 .replace("host-a:example:plan", "host-a:example:plan-2"),
         )
         .unwrap();
         assert_eq!(edited.membership_revision(), revision);
         for (from, to) in [
-            ("Example project", "Another project"),
+            ("id = \"p-1\"", "id = \"p-2\""),
             ("example-org/example-repo", "example-org/other"),
             ("linear_team = \"EX\"", "linear_team = \"OTHER\""),
         ] {
@@ -630,50 +858,81 @@ owns = "worker"
     }
 
     #[test]
-    #[trace("FR-019-AC-9")]
-    fn lane_drift_lists_unlisted_registrations_and_unregistered_lanes() {
-        let drift = registry_drift(
-            &example(),
-            [
-                "host-b:example:lane-1".to_owned(),
-                "host-b:EXAMPLE:lane-9".to_owned(),
-                "host-a:example:lead".to_owned(),
-                "host-a:other:lane-1".to_owned(),
-            ],
-            0,
-        )
-        .unwrap();
-        assert_eq!(drift.workspace, "EXAMPLE");
-        assert_eq!(drift.unlisted, ["host-b:example:lane-9"]);
-        assert_eq!(drift.unregistered, ["host-c:example:lane-2"]);
-        assert!(!drift.is_clean());
-        let clean = registry_drift(
-            &example(),
-            [
-                "host-b:example:lane-1".to_owned(),
-                "host-c:example:lane-2".to_owned(),
-            ],
-            0,
-        )
-        .unwrap();
-        assert!(clean.is_clean());
+    #[trace("FR-055-AC-8")]
+    fn an_old_scope_file_is_refused_with_the_rewrite_instruction() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_scope(dir.path(), "program = \"EXAMPLE\"\n");
+        let error = ProgramScope::load(&path).unwrap_err().to_string();
+        assert!(error.contains("no version") && error.contains("scope set"), "{error}");
+        let path = write_scope(dir.path(), "version = 1\nprogram = \"EXAMPLE\"\n");
+        let error = ProgramScope::load(&path).unwrap_err().to_string();
+        assert!(error.contains("version 1"), "{error}");
     }
 
     #[test]
     #[trace("FR-019-AC-9")]
-    fn an_incomplete_registry_is_an_error_and_not_a_drift_report() {
-        let error = registry_drift(
+    fn lane_list_reports_registration_and_unlisted_sessions() {
+        let list = lane_list(
             &example(),
-            [
+            Ok(vec![
                 "host-b:example:lane-1".to_owned(),
-                "host-c:example:lane-2".to_owned(),
-            ],
-            2,
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("incomplete") && error.contains('2'),
-            "{error}"
+                "host-b:EXAMPLE:lane-9".to_owned(),
+                "host-a:example:lead".to_owned(),
+                "host-a:other:lane-1".to_owned(),
+            ]),
         );
+        assert_eq!(list.workspace, "EXAMPLE");
+        assert_eq!(list.unlisted, ["host-b:example:lane-9"]);
+        assert_eq!(list.lanes[0].registered, Some(true));
+        assert_eq!(list.lanes[0].slots, 2);
+        assert_eq!(list.lanes[1].registered, Some(false));
+        let unread = lane_list(&example(), Err("relay down".into()));
+        assert_eq!(unread.lanes.len(), 2);
+        assert_eq!(unread.lanes[1].registered, None);
+        assert_eq!(unread.registry_error.as_deref(), Some("relay down"));
+    }
+
+    #[test]
+    #[trace("FR-055-AC-9")]
+    fn the_caller_workspace_selects_the_program_unless_one_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_scope(dir.path(), SCOPE);
+        let config = settings(&path, "");
+        let found = select(Some(&config), None, Ok("example".into())).unwrap();
+        assert_eq!(found.name(), "EXAMPLE");
+        let error = select(Some(&config), None, Ok("other".into())).unwrap_err().to_string();
+        assert!(error.contains("--program") && error.contains("EXAMPLE"), "{error}");
+        let error = select(Some(&config), None, Err("no relay".into())).unwrap_err().to_string();
+        assert!(error.contains("no relay") && error.contains("EXAMPLE"), "{error}");
+        assert!(select(Some(&config), Some("example"), Err(String::new())).is_ok());
+    }
+
+    #[test]
+    #[trace("FR-055-AC-10")]
+    fn registering_appends_an_entry_and_keeps_the_file() {
+        let existing = "# my settings\n[fleet]\nloop_stops = 3\n";
+        let text = registered_text(existing, "NEW", Path::new("/scopes/NEW.toml")).unwrap();
+        assert!(text.starts_with(existing));
+        let parsed: toml::Value = toml::from_str(&text).unwrap();
+        assert_eq!(parsed["programs"]["NEW"]["scope"].as_str(), Some("/scopes/NEW.toml"));
+        assert!(registered_text(&text, "new", Path::new("/scopes/x.toml")).is_err());
+        assert!(registered_text(existing, "NEW", Path::new("NEW.toml")).is_err());
+    }
+
+    #[test]
+    #[trace("FR-055-AC-10")]
+    fn roster_edits_rewrite_the_scope_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_scope(dir.path(), SCOPE);
+        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        edit_roster(&program, "host-d:example:lane-3", Some(None)).unwrap();
+        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        assert_eq!(program.lane_addresses().len(), 3);
+        assert!(edit_roster(&program, "HOST-D:example:lane-3", Some(None)).is_err());
+        edit_roster(&program, "host-b:example:lane-1", None).unwrap();
+        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        assert_eq!(program.lane_addresses(), ["host-c:example:lane-2", "host-d:example:lane-3"]);
+        assert_eq!(program.scope_selectors(), ["project:p-1"]);
+        assert!(edit_roster(&program, "host-b:example:lane-1", None).is_err());
     }
 }

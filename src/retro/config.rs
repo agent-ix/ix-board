@@ -297,7 +297,7 @@ impl RetroConfig {
         Ok(Self {
             department: None,
             linear_teams: vec![program.linear_team("retro")?.to_owned()],
-            projects: program.project_names(),
+            projects: program.scope_selectors(),
             gate_tickets: Vec::new(),
             repos: program.repositories(),
             herdr_teams: vec![program.herdr_workspace().to_owned()],

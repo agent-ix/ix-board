@@ -89,8 +89,9 @@ mod tests {
             last_event_ms: Some(990),
             evidence: Vec::new(),
             compile_seconds: None,
-            focus: None,
-            lane_focus: None,
+            observed: None,
+            scope: None,
+            current: None,
             pause: None,
             thresholds_defaulted: false,
             schema_version: SCHEMA_VERSION,
@@ -280,12 +281,11 @@ pub struct RelaySnapshot {
     pub lane_registry_absent: bool,
     /// Operator pauses in force at `now_ms`, keyed by lower-case lane address (FR-076).
     pub lane_pauses: BTreeMap<String, relay_work_wire::LanePauseRecord>,
-    /// Lane focus records set by the session now registered at the lane, keyed by lower-case
-    /// lane address; the private summary is dropped (FR-057).
-    pub lane_focuses: BTreeMap<String, relay_work_wire::LaneFocus>,
+    /// Lane scopes, keyed by lower-case lane address (FR-055).
+    pub lane_scopes: BTreeMap<String, crate::work_scope::Scope>,
     /// Hook events with working directory and branch, from the same activity stream read, keyed
     /// by lower-case lane address (FR-037).
-    pub focus_events: BTreeMap<String, Vec<super::focus::FocusEvent>>,
+    pub observed_events: BTreeMap<String, Vec<super::observed::ObservedEvent>>,
 }
 
 /// The relay `ix.fleet.config` values of one host.
@@ -387,8 +387,10 @@ pub enum DefectKind {
     Contradiction,
     /// A lane is known to have only closed-pane history.
     ClosedPaneHistory,
-    /// The lane focus record names one ticket and the lane's branch names another.
-    FocusMismatch,
+    /// The lane's observed ticket is outside its lane scope.
+    OutOfScope,
+    /// Two lanes' scopes share a project or initiative reference.
+    ScopeOverlap,
     /// The latest run of a cadence job failed.
     CadenceFailed,
 }
@@ -469,10 +471,12 @@ pub struct LaneRow {
     pub evidence: Vec<Evidence>,
     /// Cumulative compile seconds, when the series reported it.
     pub compile_seconds: Option<f64>,
-    /// The focus derived from the lane's hook events (FR-037), when the lane has any.
-    pub focus: Option<String>,
-    /// The relay lane focus record of the session now at the lane, without its summary.
-    pub lane_focus: Option<relay_work_wire::LaneFocus>,
+    /// The ticket observed from the lane's hook events (FR-037), when there is one.
+    pub observed: Option<String>,
+    /// The lane scope held in the relay (FR-055).
+    pub scope: Option<crate::work_scope::Scope>,
+    /// The first ticket reference of the lane scope.
+    pub current: Option<String>,
     /// The operator pause in force, when the row is `PAUSED`.
     pub pause: Option<relay_work_wire::LanePauseRecord>,
     /// The class used the documented relay defaults because the relay thresholds were not read.
@@ -1202,15 +1206,19 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
             last_event_ms: last.map(|e| e.server_ms),
             evidence,
             compile_seconds: series.and_then(|s| s.compile_seconds.get(&key).copied()),
-            focus: None,
-            lane_focus: relay.lane_focuses.get(&key).cloned(),
+            observed: None,
+            scope: relay.lane_scopes.get(&key).cloned(),
+            current: relay
+                .lane_scopes
+                .get(&key)
+                .and_then(|s| s.current().map(str::to_owned)),
             pause: relay.lane_pauses.get(&key).cloned(),
             thresholds_defaulted: defaulted,
             schema_version: SCHEMA_VERSION,
         };
         apply_pause(&mut row);
-        if let Some(events) = relay.focus_events.get(&key) {
-            lane_focus_check(&mut ctx, &mut row, events);
+        if let Some(events) = relay.observed_events.get(&key) {
+            observed_check(&mut ctx, &mut row, events);
         }
         rows.push(row);
     }
@@ -1233,8 +1241,12 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
                 source: "relay.registry".to_owned(),
             }],
             compile_seconds: None,
-            focus: None,
-            lane_focus: relay.lane_focuses.get(&key).cloned(),
+            observed: None,
+            scope: relay.lane_scopes.get(&key).cloned(),
+            current: relay
+                .lane_scopes
+                .get(&key)
+                .and_then(|s| s.current().map(str::to_owned)),
             pause: relay.lane_pauses.get(&key).cloned(),
             thresholds_defaulted: false,
             schema_version: SCHEMA_VERSION,
@@ -1242,6 +1254,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
         apply_pause(&mut row);
         rows.push(row);
     }
+    overlap_check(&mut ctx, &rows);
     let mut report = finish(relay.now_ms, rows, ctx.defects);
     for (host, reading) in &reads {
         if let Ok(reading) = reading
@@ -1283,32 +1296,75 @@ pub(crate) fn apply_pause(row: &mut LaneRow) {
     row.reason = None;
 }
 
-/// Sets the row's focus to the one ticket its hook events name, else none, and compares
-/// it with the relay lane focus.
-/// When the focus record names a ticket and the branch names another, the row gets a
-/// `focus_mismatch` notice naming both; neither one is chosen over the other.
-#[implements("FR-037-AC-1", "FR-037-AC-9")]
-fn lane_focus_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::focus::FocusEvent]) {
-    let window_ms = i64::try_from(ctx.cfg.focus_window.as_millis()).unwrap_or(i64::MAX);
-    let target = row
-        .lane_focus
-        .as_ref()
-        .filter(|focus| focus.target.kind == relay_work_wire::FocusTargetKind::Ticket)
-        .map(|focus| focus.target.id.clone());
-    let keys = super::assign::focus_keys(&ctx.cfg.team_keys, target.as_slice());
-    let derived = super::focus::derive(events, ctx.now_ms, window_ms, None, &keys);
-    row.focus = derived.ticket().map(str::to_owned);
-    if let (Some(target), Some(branch)) = (target, derived.ticket())
-        && !branch.eq_ignore_ascii_case(&target)
-    {
+/// Sets the row's observed ticket to the one ticket its hook events name, else none, and
+/// compares it with the lane scope: an observed ticket outside the scope is an `out_of_scope`
+/// notice naming both. A scope with project or initiative references is decided against the
+/// cached Linear snapshot, and not at all without one.
+#[implements("FR-037-AC-1", "FR-037-AC-9", "FR-055-AC-7")]
+fn observed_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::observed::ObservedEvent]) {
+    let window_ms = i64::try_from(ctx.cfg.observed_window.as_millis()).unwrap_or(i64::MAX);
+    let tickets = row.scope.as_ref().map(crate::work_scope::Scope::tickets).unwrap_or_default();
+    let keys = super::assign::ticket_keys(&ctx.cfg.team_keys, &tickets);
+    let derived = super::observed::derive(events, ctx.now_ms, window_ms, None, &keys);
+    row.observed = derived.ticket().map(str::to_owned);
+    let (Some(scope), Some(observed)) = (&row.scope, derived.ticket()) else {
+        return;
+    };
+    let only_tickets = scope
+        .refs
+        .iter()
+        .all(|r| r.kind == crate::work_scope::ScopeRefKind::Ticket);
+    let inside = if only_tickets {
+        tickets.iter().any(|t| t.eq_ignore_ascii_case(observed))
+    } else if let Some(snapshot) = &ctx.cfg.membership {
+        scope.contains(snapshot, observed)
+    } else {
+        return;
+    };
+    if !inside {
         let (host, lane) = (row.host.clone(), row.lane.clone());
+        let shown: Vec<String> = scope.refs.iter().map(crate::work_scope::ScopeRef::key).collect();
         ctx.defect(
-            DefectKind::FocusMismatch,
-            "relay.lane_focus",
+            DefectKind::OutOfScope,
+            "relay.lane_scope",
             Some(&host),
             Some(&lane),
-            format!("focus_mismatch: lane focus record names {target}; branch names {branch}"),
+            format!(
+                "out_of_scope: observed ticket {observed} is outside the lane scope {}",
+                shown.join(",")
+            ),
         );
+    }
+}
+
+/// One `scope_overlap` notice for each pair of lanes whose scopes share a project or initiative
+/// reference, naming both lanes and the shared references.
+#[implements("FR-055-AC-7")]
+fn overlap_check(ctx: &mut Ctx<'_>, rows: &[LaneRow]) {
+    let scoped: Vec<(&LaneRow, &crate::work_scope::Scope)> = rows
+        .iter()
+        .filter_map(|row| row.scope.as_ref().map(|scope| (row, scope)))
+        .collect();
+    for (index, (left, left_scope)) in scoped.iter().enumerate() {
+        for (right, right_scope) in &scoped[index + 1..] {
+            let shared = left_scope.shared_refs(right_scope);
+            if shared.is_empty() {
+                continue;
+            }
+            let shown: Vec<String> = shared.iter().map(ToString::to_string).collect();
+            ctx.defect(
+                DefectKind::ScopeOverlap,
+                "relay.lane_scope",
+                Some(&left.host),
+                Some(&left.lane),
+                format!(
+                    "scope_overlap: lanes {} and {} share {}",
+                    left.lane,
+                    right.lane,
+                    shown.join("; ")
+                ),
+            );
+        }
     }
 }
 
@@ -1340,7 +1396,8 @@ fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> Flee
             defect.kind,
             DefectKind::StaleRegistration
                 | DefectKind::RelayMetricsUnavailable
-                | DefectKind::FocusMismatch
+                | DefectKind::OutOfScope
+                | DefectKind::ScopeOverlap
         );
         if informational {
             notices.push(defect.clone());

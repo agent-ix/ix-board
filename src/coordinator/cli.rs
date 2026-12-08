@@ -221,8 +221,8 @@ fn emit_report(report: &Report, json: bool) {
             );
         }
         for lane in &report.lanes {
-            if let Some(check) = &lane.focus_check {
-                println!("focus {}: {check}", lane.lane);
+            if let Some(check) = &lane.out_of_scope {
+                println!("{}: {check}", lane.lane);
             }
         }
         for reason in &report.inventory.unavailable {

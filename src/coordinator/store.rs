@@ -236,20 +236,7 @@ impl Store {
                 "scoped inventory expired or is future dated at observation completion".into(),
             );
         }
-        let heads = observation
-            .lanes
-            .iter()
-            .map(|lane| {
-                (
-                    lane.lane.clone(),
-                    remaining_assignments(&observation, lane)
-                        .and_then(|tickets| tickets.into_iter().next()),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
         for lane in &mut observation.lanes {
-            let head = heads.get(&lane.lane).and_then(|head| head.as_deref());
-            lane.focus_check = focus_check(lane, head);
             if lane.pause.is_some() {
                 // A parked lane keeps its queue and order reservations but raises nothing.
                 continue;
@@ -409,7 +396,7 @@ impl Store {
                                 .join(", ")
                         )
                     };
-                    if let Some(check) = &lane.focus_check {
+                    if let Some(check) = &lane.out_of_scope {
                         finding.action.push_str("; ");
                         finding.action.push_str(check);
                     }
@@ -1010,32 +997,15 @@ fn expected_work(lane: &super::LaneObservation, ticket: &str) -> bool {
     lane.unavailable.is_none()
         && matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
         && lane
-            .focus
+            .observed
             .as_deref()
-            .is_some_and(|focus| focus.eq_ignore_ascii_case(ticket))
+            .is_some_and(|observed| observed.eq_ignore_ascii_case(ticket))
 }
 
 /// The operator pauses of the scoped lanes, in lane order.
 #[implements("FR-054-AC-16")]
 fn parked_lanes(lanes: &[super::LaneObservation]) -> Vec<relay_work_wire::LanePauseRecord> {
     lanes.iter().filter_map(|lane| lane.pause.clone()).collect()
-}
-
-/// How the relay lane focus compares with the lane's assigned ticket: `None` when the lane has
-/// no assigned ticket, no focus record, or a focus on that ticket.
-#[implements("FR-054-AC-17")]
-fn focus_check(lane: &super::LaneObservation, head: Option<&str>) -> Option<String> {
-    let (head, target) = (head?, lane.lane_focus.as_ref()?);
-    if target.kind == relay_work_wire::FocusTargetKind::Ticket
-        && target.id.eq_ignore_ascii_case(head)
-    {
-        return None;
-    }
-    Some(format!(
-        "lane focus {}:{} is not its assigned ticket {head}",
-        target.kind.as_str(),
-        target.id
-    ))
 }
 
 fn finding_priority(kind: ConditionKind) -> u8 {

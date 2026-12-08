@@ -86,18 +86,7 @@ impl TickSources for LiveSources {
     fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
         let failed = |e: String| Unread::Failed(SourceError(e));
         let mut relay = connect(self.timeout).map_err(failed)?;
-        let lists = relay
-            .assignments()
-            .map_err(|e| failed(format!("relay assignment lists: {e}")))?;
-        Ok(lists
-            .into_iter()
-            .map(|list| {
-                (
-                    list.lane.to_lowercase(),
-                    list.tickets.into_iter().map(|t| t.reference).collect(),
-                )
-            })
-            .collect())
+        crate::fleet::lane_scope::read_ticket_lists(&mut relay).map_err(failed)
     }
 
     fn host_busy(&self) -> Result<BTreeMap<String, f64>, Unread> {
@@ -685,7 +674,7 @@ pub fn commit_with_sends(
 ) -> Result<TickOutput, FleetError> {
     ledger::action_sends(config, inputs.settings, report, bus);
     let empty_assignments = BTreeMap::new();
-    let focus = match crate::fleet::focus::read_states(
+    let focus = match crate::fleet::observed::read_states(
         config,
         report,
         inputs

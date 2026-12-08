@@ -3,7 +3,7 @@
 
 //! Read-only suggestions for in-scope Linear issues that have no project.
 
-use crate::program_review::{ProgramScope, ProjectPlacement};
+use crate::program_review::ProgramScope;
 use crate::{Issue, Project, WorkflowStateType, WorkspaceSnapshot};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -58,22 +58,23 @@ pub fn find_orphans(
     scope: &ProgramScope,
     snapshot: &WorkspaceSnapshot,
 ) -> Result<OrphansReport, OrphansError> {
-    let mut selected = Vec::new();
-    for placement in &scope.projects {
-        let matches = snapshot
-            .projects
-            .iter()
-            .filter(|project| project.name.eq_ignore_ascii_case(&placement.name))
-            .collect::<Vec<_>>();
-        match matches.as_slice() {
-            [project] => selected.push((*project, placement)),
-            [] => return Err(OrphansError::ProjectNotFound(placement.name.clone())),
-            _ => return Err(OrphansError::ProjectAmbiguous(placement.name.clone())),
+    let work = scope.work_scope();
+    for reference in &work.refs {
+        if reference.kind == crate::work_scope::ScopeRefKind::Project
+            && !snapshot.projects.iter().any(|p| p.id.0 == reference.id)
+        {
+            return Err(OrphansError::ProjectNotFound(reference.to_string()));
         }
     }
+    let ids = work.project_ids(snapshot);
+    let selected: Vec<&Project> = snapshot
+        .projects
+        .iter()
+        .filter(|project| ids.contains(&project.id))
+        .collect();
     let scope_teams = selected
         .iter()
-        .flat_map(|(project, _)| project.team_keys.iter().map(|key| key.0.clone()))
+        .flat_map(|project| project.team_keys.iter().map(|key| key.0.clone()))
         .collect::<BTreeSet<_>>();
     let mut open = Vec::new();
     let mut done = Vec::new();
@@ -96,8 +97,8 @@ pub fn find_orphans(
     done.sort_by(|left, right| left.identifier.cmp(&right.identifier));
     let warnings = selected
         .iter()
-        .filter(|(project, _)| project.team_keys.is_empty())
-        .map(|(project, _)| {
+        .filter(|project| project.team_keys.is_empty())
+        .map(|project| {
             format!(
                 "project {} has no associated teams; its orphan scope cannot be inferred",
                 project.name
@@ -112,10 +113,10 @@ pub fn find_orphans(
     })
 }
 
-fn make_finding(issue: &Issue, projects: &[(&Project, &ProjectPlacement)]) -> OrphanFinding {
+fn make_finding(issue: &Issue, projects: &[&Project]) -> OrphanFinding {
     let mut title_matches = projects
         .iter()
-        .filter_map(|(project, _)| {
+        .filter_map(|project| {
             let prefix = project
                 .identifier
                 .as_deref()
@@ -141,7 +142,7 @@ fn make_finding(issue: &Issue, projects: &[(&Project, &ProjectPlacement)]) -> Or
     } else {
         let team_matches = projects
             .iter()
-            .filter(|(project, _)| {
+            .filter(|project| {
                 project
                     .team_keys
                     .iter()
@@ -150,7 +151,7 @@ fn make_finding(issue: &Issue, projects: &[(&Project, &ProjectPlacement)]) -> Or
             .collect::<Vec<_>>();
         team_matches
             .into_iter()
-            .map(|(project, _)| {
+            .map(|project| {
                 (
                     *project,
                     format!(

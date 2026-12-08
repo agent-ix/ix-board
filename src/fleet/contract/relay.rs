@@ -68,10 +68,10 @@ pub fn event(json: &str, position: usize) -> Result<RawEvent, Violation> {
 ///
 /// A valid event without either focus field is not a focus observation.
 #[implements("FR-053-AC-1", "FR-053-AC-10")]
-pub fn focus_event(
+pub fn observed_event(
     json: &str,
     position: usize,
-) -> Result<Option<(String, crate::fleet::focus::FocusEvent)>, Violation> {
+) -> Result<Option<(String, crate::fleet::observed::ObservedEvent)>, Violation> {
     let raw = event(json, position)?;
     let value: serde_json::Value = serde_json::from_str(json).map_err(|_| {
         Violation::new(
@@ -86,7 +86,7 @@ pub fn focus_event(
     }
     Ok(Some((
         raw.addr,
-        crate::fleet::focus::FocusEvent {
+        crate::fleet::observed::ObservedEvent {
             server_ms: raw.event.server_ms,
             cwd: cwd.unwrap_or_default().to_owned(),
             branch: branch.unwrap_or_default().to_owned(),

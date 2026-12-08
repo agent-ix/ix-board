@@ -32,7 +32,7 @@ pub struct TickCommit<'a> {
     pub session: Option<&'a str>,
     /// Lane (lower case) to the ticket its derived focus names (FR-037), for lanes with an open
     /// `push_next_ticket` condition.
-    pub focus: &'a BTreeMap<String, crate::fleet::focus::Focus>,
+    pub focus: &'a BTreeMap<String, crate::fleet::observed::Observed>,
 }
 
 #[implements("FR-038-AC-24")]
@@ -166,7 +166,7 @@ fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
                     commit
                         .focus
                         .get(&key)
-                        .and_then(crate::fleet::focus::Focus::ticket)
+                        .and_then(crate::fleet::observed::Observed::ticket)
                         .is_some_and(|focus| focus.eq_ignore_ascii_case(ticket))
                 })
         }
@@ -955,8 +955,9 @@ mod tests {
                     last_event_ms: None,
                     evidence: Vec::new(),
                     compile_seconds: None,
-                    focus: None,
-                    lane_focus: None,
+                    observed: None,
+                    scope: None,
+                    current: None,
                     pause: None,
                     thresholds_defaulted: false,
                     schema_version: 1,

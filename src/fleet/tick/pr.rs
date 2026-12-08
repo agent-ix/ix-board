@@ -7,7 +7,6 @@ use super::LanePr;
 use crate::fleet::github::PullRequestReads;
 use crate::{LinearGraphQlSource, PullRequestStatus, ReadService};
 use ix_trace_rs::implements;
-use relay_core::assignment::AssignmentList;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -578,16 +577,16 @@ pub(super) fn read_live(
                 source_basis: "relay_assignment_lists".to_owned(),
                 reason: error,
             });
-            Vec::new()
+            BTreeMap::new()
         }
     };
     let mut assignment_map = BTreeMap::<String, Vec<String>>::new();
-    for list in assignments {
-        for ticket in list.tickets {
+    for (lane, tickets) in assignments {
+        for ticket in tickets {
             assignment_map
-                .entry(ticket_key(&ticket.id))
+                .entry(ticket_key(&ticket))
                 .or_default()
-                .push(list.lane.to_lowercase());
+                .push(lane.clone());
         }
     }
     match crate::fleet::ledger::resolve_path(config) {
@@ -651,15 +650,9 @@ pub(super) fn read_live(
 }
 
 #[implements("FR-041-AC-25")]
-fn read_current_assignments(timeout: Duration) -> Result<Vec<AssignmentList>, String> {
-    let settings = relay_core::config::load_core(relay_core::config::CoreFlags::default())
-        .map_err(|error| error.to_string())?;
-    let mut relay = relay_core::Relay::connect(&settings.url.value, timeout)
-        .map_err(|error| format!("relay connect: {error}"))?
-        .with_prefix(settings.prefix.value.clone());
-    relay
-        .assignments()
-        .map_err(|error| format!("relay assignments: {error}"))
+fn read_current_assignments(timeout: Duration) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut relay = crate::fleet::lane_scope::connect(timeout)?;
+    crate::fleet::lane_scope::read_ticket_lists(&mut relay)
 }
 
 #[cfg(test)]

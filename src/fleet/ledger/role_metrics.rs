@@ -4,7 +4,7 @@
 //! Runtime writers for role-spec ledger evidence (SWM-255).
 
 use super::LedgerError;
-use crate::fleet::{ClassKind, FleetReport, focus::Focus, tick::TickFacts};
+use crate::fleet::{ClassKind, FleetReport, observed::Observed, tick::TickFacts};
 use ix_trace_rs::implements;
 use rusqlite::{Transaction, params};
 use std::collections::{BTreeMap, BTreeSet};
@@ -126,7 +126,7 @@ pub(super) fn record_drift_findings(
     at_ms: i64,
     report: &FleetReport,
     facts: &TickFacts,
-    focuses: &BTreeMap<String, Focus>,
+    focuses: &BTreeMap<String, Observed>,
 ) -> Result<(), LedgerError> {
     let Some(assignments) = facts.assignments.as_ref() else {
         return Ok(());
@@ -135,7 +135,7 @@ pub(super) fn record_drift_findings(
     let mut evaluable = BTreeMap::new();
     for lane in &report.rows {
         let key = lane.lane.to_lowercase();
-        let (Some(Focus::Ticket { ticket }), Some(own)) =
+        let (Some(Observed::Ticket { ticket }), Some(own)) =
             (focuses.get(&key), assignments.get(&key))
         else {
             // Ambiguous or absent focus cannot close an existing finding.
@@ -262,8 +262,9 @@ mod tests {
                     last_event_ms: None,
                     evidence: Vec::new(),
                     compile_seconds: None,
-                    focus: None,
-                    lane_focus: None,
+                    observed: None,
+                    scope: None,
+                    current: None,
                     pause: None,
                     thresholds_defaulted: false,
                     schema_version: 1,
@@ -433,7 +434,7 @@ mod tests {
         };
         let second_ticket = BTreeMap::from([(
             "lane-a".to_owned(),
-            Focus::Ticket {
+            Observed::Ticket {
                 ticket: "SWM-2".to_owned(),
             },
         )]);
@@ -444,7 +445,7 @@ mod tests {
         }
         let ambiguous = BTreeMap::from([(
             "lane-a".to_owned(),
-            Focus::Ambiguous {
+            Observed::Ambiguous {
                 recent: "SWM-1".to_owned(),
                 tickets: vec!["SWM-1".to_owned(), "SWM-2".to_owned()],
             },
@@ -466,7 +467,7 @@ mod tests {
 
         let first_ticket = BTreeMap::from([(
             "lane-a".to_owned(),
-            Focus::Ticket {
+            Observed::Ticket {
                 ticket: "SWM-1".to_owned(),
             },
         )]);
@@ -501,7 +502,7 @@ mod tests {
         };
         let focuses = BTreeMap::from([(
             "lane-a".to_owned(),
-            Focus::Ticket {
+            Observed::Ticket {
                 ticket: "SWM-2".to_owned(),
             },
         )]);

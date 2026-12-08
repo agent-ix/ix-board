@@ -40,6 +40,7 @@ mod settings;
 mod state_path;
 mod summary_cache;
 pub mod team_metrics;
+pub mod work_scope;
 
 /// The parsed ix-board configuration file, if one exists.
 ///
@@ -116,6 +117,9 @@ pub enum Error {
     /// Program scope or roadmap operation failed.
     #[error("program review failed: {message}")]
     ProgramReview { message: String },
+    /// A scope reference is unknown, ambiguous or malformed.
+    #[error("scope: {message}")]
+    ScopeRef { message: String },
     /// Cadence configuration, ledger or job operation failed.
     #[error("cadence failed: {0}")]
     Cadence(String),

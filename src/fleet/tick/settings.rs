@@ -62,8 +62,8 @@ pub struct TickSettings {
     pub busy_targets: BTreeMap<String, f64>,
     /// Host (lower case) to its lane capacity, the bound of a free lane slot.
     pub lane_capacity: BTreeMap<String, u32>,
-    /// Project identifier or name (lower case) to its planner session.
-    pub planners: BTreeMap<String, String>,
+    /// The planner session of every project of the program scope.
+    pub planner: Option<String>,
 }
 
 impl Default for TickSettings {
@@ -79,7 +79,7 @@ impl Default for TickSettings {
             leads: BTreeMap::new(),
             busy_targets: BTreeMap::new(),
             lane_capacity: BTreeMap::new(),
-            planners: BTreeMap::new(),
+            planner: None,
         }
     }
 }
@@ -129,20 +129,17 @@ fn sub<'a>(table: &'a toml::Table, key: &str) -> Result<Option<&'a toml::Table>,
 
 impl TickSettings {
     /// Reads the `[fleet_tick]` table of a parsed configuration file; absent means defaults.
-    /// The orchestrator, minder, lane leads and project planners come from the program named by
-    /// `[fleet].program`: its scope file's `orchestrator`, `coordinator` (the minder and the lead
-    /// of every listed lane) and `planner` (of every listed project).
+    /// The orchestrator, minder, lane leads and planner come from the program the command
+    /// serves, set with [`TickSettings::apply_program`].
     ///
     /// # Errors
     ///
-    /// Refuses an unknown key, a key the program registry replaced, a malformed value and an
-    /// unresolvable program.
+    /// Refuses an unknown key, a key the program registry replaced, and a malformed value.
     #[implements("FR-038-AC-5")]
     #[implements("FR-038-AC-15")]
     #[implements("FR-038-AC-27")]
     pub fn from_toml(file: Option<&toml::Value>) -> Result<Self, FleetError> {
         let mut out = Self::default();
-        out.read_program(file)?;
         let Some(table) = file
             .and_then(|f| f.get("fleet_tick"))
             .and_then(toml::Value::as_table)
@@ -183,34 +180,20 @@ impl TickSettings {
         Ok(out)
     }
 
-    /// Fills the roles, leads and planners from the `[fleet].program` registry entry.
-    #[implements("FR-038-AC-27")]
-    fn read_program(&mut self, file: Option<&toml::Value>) -> Result<(), FleetError> {
-        let Some(name) = file
-            .and_then(|f| f.get("fleet"))
-            .and_then(|fleet| fleet.get("program"))
-            .and_then(toml::Value::as_str)
-        else {
-            return Ok(());
-        };
-        let program = crate::program_registry::resolve(file, name)
-            .map_err(|error| FleetError::Config(error.to_string()))?;
+    /// Fills the roles, leads and planner from the program's scope file.
+    #[implements("FR-038-AC-27", "FR-055-AC-9")]
+    pub fn apply_program(&mut self, program: &crate::program_registry::ProgramDefinition) {
         let scope = program.scope();
         self.orchestrator.clone_from(&scope.orchestrator);
         self.minder.clone_from(&scope.coordinator);
+        self.leads.clear();
         if let Some(coordinator) = &scope.coordinator {
             for lane in &scope.lanes {
                 self.leads
                     .insert(lane.address.to_lowercase(), coordinator.clone());
             }
         }
-        if let Some(planner) = &scope.planner {
-            for project in &scope.projects {
-                self.planners
-                    .insert(project.name.to_lowercase(), planner.clone());
-            }
-        }
-        Ok(())
+        self.planner.clone_from(&scope.planner);
     }
 
     /// The role configured for a session address.
@@ -233,29 +216,29 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-27", "FR-019-AC-8")]
-    fn roles_leads_and_planners_come_from_the_fleet_program_and_old_keys_are_refused() {
+    fn roles_leads_and_planner_come_from_the_program_and_old_keys_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let scope = dir.path().join("QSL.toml");
         std::fs::write(
             &scope,
-            "program = \"QSL\"\ncoordinator = \"host-a:QSL:arch\"\n\
+            "version = 2\nprogram = \"QSL\"\ncoordinator = \"host-a:QSL:arch\"\n\
              orchestrator = \"host-a:QSL:orch\"\nplanner = \"host-a:QSL:plan\"\n\
-             [[projects]]\nname = \"Example Project\"\nprimary_initiative = \"Example initiative\"\n\
-             [[lanes]]\naddress = \"host-b:QSL:Lane-1\"\nowns = \"worker\"\n",
+             [[lanes]]\naddress = \"host-b:QSL:Lane-1\"\n",
         )
         .unwrap();
         let registry = format!(
-            "[programs.QSL]\nscope = {:?}\n[fleet]\nprogram = \"QSL\"\n",
+            "[programs.QSL]\nscope = {:?}\n",
             scope.display().to_string()
         );
         let settings: toml::Value =
             toml::from_str(&format!("{registry}[fleet_tick]\ndrain_cap_secs = 60\n")).unwrap();
-        let tick = TickSettings::from_toml(Some(&settings)).unwrap();
+        let mut tick = TickSettings::from_toml(Some(&settings)).unwrap();
+        tick.apply_program(&crate::program_registry::resolve(Some(&settings), "QSL").unwrap());
         assert_eq!(tick.orchestrator.as_deref(), Some("host-a:QSL:orch"));
         assert_eq!(tick.minder.as_deref(), Some("host-a:QSL:arch"));
         assert_eq!(tick.role_of("HOST-A:qsl:arch"), "minder");
         assert_eq!(tick.leads["host-b:qsl:lane-1"], "host-a:QSL:arch");
-        assert_eq!(tick.planners["example project"], "host-a:QSL:plan");
+        assert_eq!(tick.planner.as_deref(), Some("host-a:QSL:plan"));
         assert_eq!(tick.drain_cap, Duration::from_secs(60));
         for key in ["orchestrator", "minder", "leads", "planners"] {
             let value = if matches!(key, "leads" | "planners") {
