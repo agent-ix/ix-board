@@ -20,6 +20,10 @@ ix-board scope set --program QSL "QSL Core" "QSL Compiler, Runtime & Tooling" --
 ix-board scope show --program QSL
 ```
 
+A separate workstream (a second set of work for the same coordinator) is a separate program: `ix-board program create ACCEPT --coordinator <server:workspace:tab> --workspace <W> --linear-team <TEAM>`, then `ix-board scope set --program ACCEPT <refs> --description "…"`. Never start sessions or tabs for it.
+
+The factory panel shows the caller's program scope. "Set the factory panel to X" means `ix-board scope set --program P X`.
+
 Every program review command takes `--program <P>`; the default is the program whose Herdr workspace is the caller's. Check the scoped initiatives, projects and GitHub repositories, and see projects in the scoped initiatives that the scope does not hold:
 
 ```bash

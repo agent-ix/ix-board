@@ -66,7 +66,16 @@ quota_reserve = 0.1
 ```
 
 `IX_BOARD_CACHE_TTL_SECONDS` overrides the file lifetime. It must be a positive
-integer. `IX_BOARD_LINEAR_PLAN_TIER`, `IX_BOARD_LINEAR_AUTH_MODE`,
+integer.
+
+When another ix-board process is refreshing the cache, a foreground command
+waits for that refresh to finish and then reads it, reporting progress on
+stderr every ten seconds. It waits at most 120 seconds;
+`IX_BOARD_REFRESH_LOCK_WAIT_SECONDS` (a positive integer) changes the limit. The
+coordinator guard behind the Stop hook stays fast and waits at most five
+seconds. A holder that has exited releases the lock at once.
+
+`IX_BOARD_LINEAR_PLAN_TIER`, `IX_BOARD_LINEAR_AUTH_MODE`,
 `IX_BOARD_LINEAR_QUOTA_SHARE`, and `IX_BOARD_LINEAR_QUOTA_RESERVE` override Linear settings.
 The default tier is `free`; supported tiers are `free`, `basic`, `business`, and
 `enterprise`. Auth modes are `api_key` and `oauth`, with `api_key` the default.

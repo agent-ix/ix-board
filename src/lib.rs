@@ -175,13 +175,15 @@ pub enum Error {
     RefreshLockTimeout,
     /// The refresh lock wait expired, with diagnostic owner metadata.
     #[error(
-        "Linear refresh lock timed out after 5s at {path}; recorded holder {holder}; refresh in progress, retry after that process completes or check its status; do not delete a held lock file"
+        "Linear refresh lock timed out after {waited_secs}s at {path}; recorded holder {holder}; refresh in progress, retry after that process completes or check its status; do not delete a held lock file"
     )]
     RefreshLockHeld {
         /// Adjacent operating-system lock file.
         path: PathBuf,
         /// Recorded PID, or unknown for legacy writers.
         holder: String,
+        /// How long the caller waited: 120 s for a foreground command, 5 s for a bounded read.
+        waited_secs: u64,
     },
     /// An explicit cache lifetime was malformed or nonpositive.
     #[error("cache TTL must be a positive integer number of seconds")]
