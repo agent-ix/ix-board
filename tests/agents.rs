@@ -1617,7 +1617,7 @@ fn a_team_outside_the_fleet_program_is_classified_with_its_own_program_lanes_or_
         fs::write(
             &path,
             format!(
-                "program='{program}'\ncoordinator='host-a:{workspace}:plan'\n[[projects]]\nname='P'\nprimary_initiative='P'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:{workspace}:code'\nowns='demo'\n"
+                "version=2\nprogram='{program}'\ncoordinator='host-a:{workspace}:plan'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:{workspace}:code'\n[scope]\nset_by='a:b:c'\nset_at_ms=0\n[[scope.refs]]\nkind='project'\nid='p'\nlabel='P'\n"
             ),
         )
         .unwrap();

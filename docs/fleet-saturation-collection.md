@@ -66,11 +66,11 @@ and local rolling-hour reservations. The journal retains the latest attempt in
 Inspect these local records to distinguish server limits, local headroom, permission,
 transport, and validation failures. Credentials, repository contents, and response bodies are excluded from diagnostics.
 
-## Upgrading to work snapshot v2
+## Work snapshot v3
 
-The team exporter reads relay work snapshots of version 2, which carry lane focus and the pause object.
-Its journal at the exporter configuration's `state_path` changed with it. In the cached scope state (`state` table), `scope_compatible` is now `focus_compatible` and `reported_scope` is now `focus_targets`. Retained `scope` change events (`events` table) no longer decode.
-A journal written by an older binary does not load, and the exporter fails.
+The team exporter reads relay work snapshots of version 3, which carry each lane's scope and the pause object.
+Its journal at the exporter configuration's `state_path` keeps `scope_compatible` and `scope_targets` in the `state` table and counts `scope_revisions`.
+A journal written by a binary that read version 2 snapshots does not load, and the exporter fails.
 After installing the new binary, stop the exporter and clear both tables once:
 
 ```sh

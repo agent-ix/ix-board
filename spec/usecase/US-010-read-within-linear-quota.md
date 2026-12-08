@@ -40,6 +40,6 @@ provenance:
 
 ### US-010-EX-3: Require fresh evidence explicitly
 
-- **Given** a named-focus operation requiring a strict freshness bound
+- **Given** a bounded read requiring a strict freshness bound
 - **When** fresh evidence cannot be obtained within its deadline
 - **Then** it fails without publishing stale evidence

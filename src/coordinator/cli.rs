@@ -25,9 +25,9 @@ const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
 pub enum Command {
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
-        /// Program key in the coordinator configuration.
+        /// Registered program; by default the one listing the caller, else the one using its workspace.
         #[arg(long)]
-        program: String,
+        program: Option<String>,
         /// Total refresh deadline, including source processes and state writes.
         #[arg(long, default_value = "30s", value_parser = parse_timeout)]
         timeout: u64,
@@ -37,9 +37,9 @@ pub enum Command {
     },
     /// Read Claude Stop input and atomically claim at most one cached reminder.
     Hook {
-        /// Program key in the coordinator configuration.
+        /// Registered program; by default the one listing the caller, else the one using its workspace.
         #[arg(long)]
-        program: String,
+        program: Option<String>,
         /// Refresh bounded scoped evidence after exact native caller preflight.
         #[arg(long)]
         refresh: bool,
@@ -49,9 +49,9 @@ pub enum Command {
     },
     /// Explicit operator retry of one unresolved escalated condition.
     Retry {
-        /// Program key in the coordinator configuration.
+        /// Registered program; by default the one listing the caller, else the one using its workspace.
         #[arg(long)]
-        program: String,
+        program: Option<String>,
         /// Stable condition ID from the report.
         #[arg(long)]
         condition: String,
@@ -67,6 +67,40 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
     Ok(seconds)
 }
 
+/// The named program, else the registered program whose Herdr workspace is the caller's.
+#[implements("FR-055-AC-9")]
+fn program_name(
+    explicit: Option<String>,
+) -> Result<String, crate::program_registry::RegistryError> {
+    match explicit {
+        Some(program) => Ok(program),
+        None => crate::program_registry::select_configured(None)
+            .map(|program| program.name().to_owned()),
+    }
+}
+
+/// [`program_name`] for `check` and `retry`: no program for the caller's workspace exits 2,
+/// with `{"error":"no_program","workspace":…}` on stdout under `--json`; any other selection
+/// failure exits 3.
+#[implements("FR-055-AC-16")]
+fn program_or_exit(explicit: Option<String>, json: bool) -> Result<String, ExitCode> {
+    program_name(explicit).map_err(|error| {
+        eprintln!("{error}");
+        match error {
+            crate::program_registry::RegistryError::NoProgram { workspace, .. } => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"error": "no_program", "workspace": workspace})
+                    );
+                }
+                ExitCode::from(2)
+            }
+            _ => ExitCode::from(3),
+        }
+    })
+}
+
 /// Run an already parsed coordinator command with stable JSON and exit semantics.
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
@@ -76,7 +110,10 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             refresh,
             timeout,
         } => {
-            let output = match hook(&program, refresh, Duration::from_secs(timeout)) {
+            let output = match program_name(program)
+                .map_err(|error| GuardError::Configuration(error.to_string()))
+                .and_then(|program| hook(&program, refresh, Duration::from_secs(timeout)))
+            {
                 Ok(output) => output,
                 Err(error) => {
                     eprintln!("{error}");
@@ -92,6 +129,10 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             timeout,
             deadline_worker,
         } => {
+            let program = match program_or_exit(program, json) {
+                Ok(program) => program,
+                Err(code) => return code,
+            };
             let timeout = Duration::from_secs(timeout);
             let report = if deadline_worker {
                 refresh(&program, timeout)
@@ -103,18 +144,24 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             emit_report(&report, json);
             ExitCode::from(report.exit_code())
         }
-        Command::Retry { program, condition } => match retry(&program, &condition) {
-            Ok(report) => {
-                emit_report(&report, json);
-                ExitCode::SUCCESS
+        Command::Retry { program, condition } => {
+            let program = match program_or_exit(program, json) {
+                Ok(program) => program,
+                Err(code) => return code,
+            };
+            match retry(&program, &condition) {
+                Ok(report) => {
+                    emit_report(&report, json);
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    let report = failure_report(&program, &error.to_string());
+                    emit_report(&report, json);
+                    ExitCode::from(1)
+                }
             }
-            Err(error) => {
-                eprintln!("{error}");
-                let report = failure_report(&program, &error.to_string());
-                emit_report(&report, json);
-                ExitCode::from(1)
-            }
-        },
+        }
     }
 }
 
@@ -221,8 +268,8 @@ fn emit_report(report: &Report, json: bool) {
             );
         }
         for lane in &report.lanes {
-            if let Some(check) = &lane.focus_check {
-                println!("focus {}: {check}", lane.lane);
+            if let Some(check) = &lane.out_of_scope {
+                println!("{}: {check}", lane.lane);
             }
         }
         for reason in &report.inventory.unavailable {

@@ -408,7 +408,7 @@ fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
         (JobKind::RetroSnapshot, [root, sub, ..]) => root == "retro" && sub == "snapshot",
         (JobKind::FleetTick, [root, sub, ..]) => root == "fleet" && sub == "tick",
         (JobKind::Hygiene, [root, sub, rest @ ..]) => {
-            (root == "focus" && sub == "hygiene")
+            (root == "scope" && sub == "hygiene")
                 || (root == "hygiene" && sub == "check" && !rest.iter().any(|arg| arg == "--apply"))
                 || (root == "hygiene" && sub == "clean")
         }

@@ -1,6 +1,6 @@
 ---
 id: US-004
-title: Review status and ready work for a focus
+title: Review status and ready work for a scope
 type: US
 relationships:
   - target: "ix://agent-ix/ix-board/FR-010"
@@ -10,33 +10,33 @@ relationships:
   - target: "ix://agent-ix/ix-board/FR-012"
     type: traces_to
 ---
-# US-004: Review status and ready work for a focus
+# US-004: Review status and ready work for a scope
 
 ## Story
 
 **As a** team lead
-**I want** to inspect status, blockers, and ready work for an inline focus
+**I want** to inspect status, blockers, and ready work for an inline scope
 **So that** I can see project and milestone progress and choose eligible work.
 
 ## Acceptance Examples (Illustrative)
 
-### US-004-EX-1: Check a focus before planning
+### US-004-EX-1: Check a scope before planning
 
-- **Given** a focus containing projects, milestones, focus issues, and
+- **Given** a scope containing projects, milestones, scope issues, and
   cross-team blockers
-- **When** the team lead requests focus status
+- **When** the team lead requests scope status
 - **Then** ix-board shows project and milestone progress, target dates,
-  open issues by state and in-progress issues for resolved focus members,
-  each focus issue's blocker states with roots attributed to each shared
-  blocker, and the focus issues eligible for the ready queue
+  open issues by state and in-progress issues for resolved scope members,
+  each scope issue's blocker states with roots attributed to each shared
+  blocker, and the scope issues eligible for the ready queue
 
-### US-004-EX-2: Verify the live IR focus against Linear
+### US-004-EX-2: Verify the live IR scope against Linear
 
 - **Given** the initiative selector `Contract IR: build layers → V1 Kani MVP`
   together with the explicit issue selector QSL-20, and a separate expected
   result obtained from an independent `linear api` read
 - **When** the delivery acceptance check compares that expected result with
-  `focus status`
+  `scope status`
 - **Then** the check confirms that the currently eligible issue IR-453 appears
   in the ready queue and that QSL-20's incoming `blocked-by` relations are
   listed, and records the query, comparison result, verification time, and
@@ -49,7 +49,7 @@ relationships:
 
 - **Given** a two-project initiative with completed milestones, active M1/M2
   work, and later backlog milestones
-- **When** the lead selects M1 and M2 as work milestones in focus status
+- **When** the lead selects M1 and M2 as work milestones in scope status
 - **Then** the blocker and ready sections show work relevant to M1/M2 while
   the progress counts still cover every milestone
 - **And** an empty selected ready queue says so and identifies how many
@@ -57,9 +57,9 @@ relationships:
 
 ## Notes (Informative)
 
-FR-010 and FR-011 own focus selection, expansion, and blocker-layer membership.
+FR-010 and FR-011 own scope selection, expansion, and blocker-layer membership.
 FR-001 and FR-002 own ready eligibility, ordering, blocker closure, and error
-behavior. FR-012 composes those results into one focus status view and defines
+behavior. FR-012 composes those results into one scope status view and defines
 the per-project and per-milestone progress presentation. The live IR/QSL
 comparison is a delivery verification against current independent Linear
 records; it does not freeze those issue IDs as product behavior.

@@ -27,10 +27,10 @@ GitHub catalogs; SWM-103 adds a live program roadmap with derived project
 progress. SWM-104 adds read-only reconciliation between Linear project issue
 state and linked GitHub pull requests (FR-021). SWM-112 adds a read-only report
 of unprojected issues in a program scope (FR-023). SWM-33 adds inline planner
-focus inputs that expand initiatives, projects, and issues into Linear issue
-sets and blocker layers. SWM-34 adds focus status, blocker-state, and
-ready-queue reporting. SWM-35 adds a focus hygiene report and a comparison
-with the last successful report for that focus.
+scope inputs that expand initiatives, projects, and issues into Linear issue
+sets and blocker layers. SWM-34 adds scope status, blocker-state, and
+ready-queue reporting. SWM-35 adds a scope hygiene report and a comparison
+with the last successful report for that scope.
 
 ## Scope
 
@@ -46,19 +46,17 @@ with the last successful report for that focus.
 - The warm-cache latency target and team-leader skill handoff.
 - `project set-status` for `Started`/`Paused` and `project set-priority` for
   supported Linear project priority values; these are ix-board's only writes.
-- Inline planner focus inputs that expand selected Linear initiatives,
+- Inline planner scope inputs that expand selected Linear initiatives,
   projects, and issues into a deduplicated issue set and blocker layers (FR-011).
-- Focus status by project and milestone, blocker-state details, and the ready
-  queue restricted to focus issues (FR-012).
-- Recently closed focus tickets and linked GitHub pull-request activity inside a
-  time window, carried by focus status and focus report (FR-045).
-- Focus hygiene findings for missing project/milestone assignment, overdue
+- Scope status by project and milestone, blocker-state details, and the ready
+  queue restricted to scope issues (FR-012).
+- Recently closed scope tickets and linked GitHub pull-request activity inside a
+  time window, carried by scope status (FR-045).
+- Scope hygiene findings for missing project/milestone assignment, overdue
   milestones, linked GitHub pull request status, stale issues, and duplicate
   title groups, plus a diff from the most recent successful report (FR-013).
-- Dependency-ordered handoff chunks from a focus, with per-issue readiness and
+- Dependency-ordered handoff chunks from a scope, with per-issue readiness and
   acceptance excerpts (FR-014).
-- A versioned JSON focus record with canonical selectors and status facts for
-  clients that choose their own storage or transport (FR-016).
 - `agents` reports lifecycle activity verdicts (working, waiting, waiting-stuck,
   prompt, asking, idle, unknown) mapped from the fleet engine class, nullable direct/nested active-worker
   counts and source uncertainty for named herdr workspaces on every machine
@@ -105,8 +103,8 @@ with the last successful report for that focus.
 - Combining retro metrics into a single health score, and scoring subjective
   qualities such as brief clarity or role discipline; the retro commands report
   structured measures only.
-- Reading or writing GitHub Issues as part of planner focus resolution.
-- Reading or writing GitHub Issues as part of focus hygiene; GitHub is queried
+- Reading or writing GitHub Issues as part of planner scope resolution.
+- Reading or writing GitHub Issues as part of scope hygiene; GitHub is queried
   only for pull requests linked by structured Linear attachments.
 - Compatibility layers, legacy readers, or migration shims, except the explicitly
   retained deprecated nullable `live_subagents` alias in
@@ -124,23 +122,23 @@ and search across tickets and projects. SWM-3 adds narrow project controls:
 the queue order defined by FR-001. SWM-4 adds a read-only drift report for the
 configured leads. SWM-102 and SWM-103 add scope validation and live roadmap
 reports. SWM-104 adds read-only project-to-pull-request reconciliation through
-FR-021. SWM-33 adds inline focus expansion from structured Linear
-records; SWM-34 composes that focus with project and milestone status, blocker
+FR-021. SWM-33 adds inline scope expansion from structured Linear
+records; SWM-34 composes that scope with project and milestone status, blocker
 states, and the FR-001 ready queue. The library obtains structured source
 records through Linear GraphQL and caches read results locally.
 
 ### Intended Users
 
 - Team leaders use the CLI and team-leader skill to inspect team and project work.
-- Team planners use inline focus selectors to resolve their planned
+- Team planners use inline scope selectors to resolve their planned
   initiatives, projects, issues, and blockers.
-- Team leads use `focus status` to inspect progress, blockers, and ready work
-  within the selected focus.
-- Team planners use inline focus selectors and hygiene reports to inspect
+- Team leads use `scope status` to inspect progress, blockers, and ready work
+  within the selected scope.
+- Team planners use inline scope selectors and hygiene reports to inspect
   planned work, correct tracking gaps, and see changes since a prior report.
-- Team leads use `focus plan-chunk` to hand off an ordered slice of open focus
+- Team leads use `scope plan` to hand off an ordered slice of open scope
   issues with their readiness and dependency context.
-- Program reviewers use `scope check` to validate a declared program boundary
+- Program reviewers use `program check` to validate a declared program boundary
   and `roadmap` to report initiative and project progress from live records;
   `orphans` reports unprojected issues and scoped project suggestions.
 - Library consumers rely on the same deterministic read results and queue rules.
@@ -168,14 +166,13 @@ preserving strict bounded reads, and uses native summaries for
 The use case US-001 traces to FR-001 through FR-007 and NFR-001. US-002 traces
 to FR-008 and FR-009, which depend on the queue and structured-data boundary.
 US-003 traces to FR-010 and FR-011, reusing FR-001/FR-002 blocker semantics.
-US-004 traces to FR-010 through FR-012, composing the existing focus expansion
+US-004 traces to FR-010 through FR-012, composing the existing scope expansion
 and queue rules into a status result.
-US-005 traces to FR-013, which uses the canonical focus from FR-011 and the
+US-005 traces to FR-013, which uses the canonical scope from FR-011 and the
 structured-source boundary in FR-005.
-US-006 traces to FR-010, FR-011, FR-012, and FR-014, composing focus
+US-006 traces to FR-010, FR-011, FR-012, and FR-014, composing scope
 membership, blocker layers, and readiness into an ordered handoff slice.
-US-007 traces to FR-016, which packages a canonical focus and status for
-shared clients without choosing a storage service. US-008 traces to FR-019,
+US-008 traces to FR-019,
 FR-020, and FR-023 for validating a declared program scope, building its live
 roadmap, and finding unprojected issues. US-001 also traces to FR-021, which
 reconciles a selected project's Linear issues and attachments with GitHub
@@ -191,7 +188,7 @@ Functional acceptance criteria include fixture checks for each drift signal,
 queue rules, and cache behavior; NFR-001 specifies a lightweight warm-cache
 fixture benchmark.
 
-SWM-208 adds US-011 and FR-034 through FR-043: FR-034 lane classes and source defects, FR-035 assign, FR-036 plan coverage, FR-037 hook-derived focus and drift inputs (constraining FR-008), FR-038 tick actions, FR-039 ledger, FR-040 calibration, FR-041 saturation, FR-042 replay, FR-043 script replacement. SWM-637 rebuilds FR-034 lane classes on the session's own turn lifecycle and adds FR-053 for the source adapters and their contracts check. SWM-252, SWM-255, SWM-256, SWM-257 and SWM-258 extend FR-035 to FR-039 and FR-041 with the evidence the dev-team orchestrator and minder role specs evaluate (capacity discovery history and measurement-source provenance, tick ladder and undetermined action) and add FR-044 for cycle events and the dialog answer log. FR-018 gains the SWM-210 evidence-completeness rules and FR-033 serves the fleet gauges.
+SWM-208 adds US-011 and FR-034 through FR-043: FR-034 lane classes and source defects, FR-035 assign, FR-036 plan coverage, FR-037 hook-derived scope and drift inputs (constraining FR-008), FR-038 tick actions, FR-039 ledger, FR-040 calibration, FR-041 saturation, FR-042 replay, FR-043 script replacement. SWM-637 rebuilds FR-034 lane classes on the session's own turn lifecycle and adds FR-053 for the source adapters and their contracts check. SWM-252, SWM-255, SWM-256, SWM-257 and SWM-258 extend FR-035 to FR-039 and FR-041 with the evidence the dev-team orchestrator and minder role specs evaluate (capacity discovery history and measurement-source provenance, tick ladder and undetermined action) and add FR-044 for cycle events and the dialog answer log. FR-018 gains the SWM-210 evidence-completeness rules and FR-033 serves the fleet gauges.
 
 ## References
 

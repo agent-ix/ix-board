@@ -1136,6 +1136,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "yaml_serde",
 ]
 
@@ -1899,8 +1900,8 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "relay-core"
-version = "0.7.0"
-source = "git+https://github.com/agent-ix/ix-relay?rev=551f79af0d348aa7ed272383ee753aba3afd64c3#551f79af0d348aa7ed272383ee753aba3afd64c3"
+version = "0.8.0"
+source = "git+https://github.com/agent-ix/ix-relay?rev=5c8bcb0c4b02329de8d6b1d44a275186305550be#5c8bcb0c4b02329de8d6b1d44a275186305550be"
 dependencies = [
  "gethostname",
  "ix-cli-kit",
@@ -1918,8 +1919,8 @@ dependencies = [
 
 [[package]]
 name = "relay-work-wire"
-version = "0.7.0"
-source = "git+https://github.com/agent-ix/ix-relay?rev=551f79af0d348aa7ed272383ee753aba3afd64c3#551f79af0d348aa7ed272383ee753aba3afd64c3"
+version = "0.8.0"
+source = "git+https://github.com/agent-ix/ix-relay?rev=5c8bcb0c4b02329de8d6b1d44a275186305550be#5c8bcb0c4b02329de8d6b1d44a275186305550be"
 dependencies = [
  "serde",
 ]

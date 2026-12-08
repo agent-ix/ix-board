@@ -27,7 +27,7 @@ scripts or stored tallies.
 ### US-008-EX-1: Check a program boundary
 
 - **Given** a program scope file with initiatives, projects, and repositories
-- **When** I run `ix-board scope check`
+- **When** I run `ix-board program check`
 - **Then** ix-board reports missing and unplaced entries using live catalogs
   and identifies repository checks that could not be verified
 

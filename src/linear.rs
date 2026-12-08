@@ -7,11 +7,10 @@ use ix_cli_kit::secrets::{AppScope, CredentialBackend, SecretKey, SecretStore, S
 use ix_trace_rs::implements;
 
 use crate::{
-    CatalogEvidence, Clock, Deadline, DriftConfig, DriftEvidence, DriftTicket, Error,
-    HistoricalProject, Initiative, Issue, IssueId, IssueTransition, Milestone, Project, ProjectId,
-    ProjectMutationSource, ProjectPriority, ProjectRunStatus, ProjectStatusCategory,
-    PullRequestFact, PullRequestStatus, SystemClock, TeamKey, WorkflowStateType, WorkspaceSnapshot,
-    WorkspaceSource, issue_is_open,
+    Clock, Deadline, DriftConfig, DriftEvidence, DriftTicket, Error, HistoricalProject, Initiative,
+    Issue, IssueId, IssueTransition, Milestone, Project, ProjectId, ProjectMutationSource,
+    ProjectPriority, ProjectRunStatus, ProjectStatusCategory, PullRequestFact, PullRequestStatus,
+    SystemClock, TeamKey, WorkflowStateType, WorkspaceSnapshot, WorkspaceSource, issue_is_open,
 };
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -1686,17 +1685,6 @@ impl WorkspaceSource for LinearGraphQlSource {
     fn fetch_workspace_bounded(&self, deadline: &Deadline<'_>) -> Result<WorkspaceSnapshot, Error> {
         self.fetch_workspace_within(Some(deadline))
             .map_err(Error::legacy_rate_limit)
-    }
-
-    fn catalog_evidence(&self) -> CatalogEvidence {
-        // Every project is read with its initiatives, and a project with more than
-        // the page of initiatives fails the read instead of being truncated. The
-        // projects and issues connections hide archived records, so nothing else
-        // is enumerated authoritatively.
-        CatalogEvidence {
-            initiative_links: true,
-            ..CatalogEvidence::default()
-        }
     }
 }
 
@@ -3449,7 +3437,7 @@ mod tests {
 
     #[trace("FR-011-AC-3", "FR-011-AC-5", "FR-011-AC-6")]
     #[test]
-    fn paginated_relations_preserve_transitive_focus_blocker_order() {
+    fn paginated_relations_preserve_transitive_scope_blocker_order() {
         let mut hub = relation_issue("hub");
         hub["relations"] = relation_page(vec![], true, serde_json::json!("out"));
         hub["inverseRelations"] = relation_page(vec![], true, serde_json::json!("in"));
@@ -3463,12 +3451,12 @@ mod tests {
         let source = LinearGraphQlSource::with_endpoint("test-key", endpoint).unwrap();
         let mut service =
             ReadService::open(source, &directory.path().join("cache.sqlite3")).unwrap();
-        let selection = crate::FocusSelection {
+        let selection = crate::ScopeSelectors {
             issues: vec!["dependent".to_owned()],
             ..Default::default()
         };
         let expansion = service
-            .focus_expand(&selection)
+            .scope_expand(&selection)
             .expect("complete blocker closure");
         assert_eq!(
             expansion.blocker_layers,
@@ -3478,7 +3466,7 @@ mod tests {
                 vec!["dependent".to_owned()]
             ]
         );
-        assert_eq!(service.focus_expand(&selection).unwrap(), expansion);
+        assert_eq!(service.scope_expand(&selection).unwrap(), expansion);
         assert_eq!(server.join().unwrap().len(), 4);
     }
 
@@ -4116,7 +4104,7 @@ mod tests {
             "initiatives": connection(serde_json::json!([]))
         });
         let issue_response: Value = serde_json::from_str(include_str!(
-            "../tests/fixtures/focus-activity/linear-issues.json"
+            "../tests/fixtures/scope-activity/linear-issues.json"
         ))
         .expect("decode Linear activity fixture");
         let (endpoint, server) = mock_linear(vec![

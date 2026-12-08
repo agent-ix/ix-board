@@ -14,10 +14,11 @@ mod classify;
 mod config;
 pub mod contract;
 pub mod evidence;
-pub mod focus;
 pub mod github;
+pub mod lane_scope;
 pub mod ledger;
 pub mod live;
+pub mod observed;
 mod render;
 mod report;
 pub mod saturation;
@@ -88,6 +89,14 @@ pub enum FleetError {
     /// The tick could not evaluate the fleet and committed nothing.
     #[error("fleet tick could not evaluate: {0}")]
     Tick(String),
+    /// No registered program uses the caller's Herdr workspace, and none was named.
+    #[error("{message}")]
+    NoProgram {
+        /// The caller's Herdr workspace.
+        workspace: String,
+        /// The full diagnostic.
+        message: String,
+    },
 }
 
 /// A source that could not be read; the text is the defect reason.

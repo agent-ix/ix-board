@@ -5,6 +5,10 @@ use ix_trace_rs::implements;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
+/// The journal schema version. Version 2 stores scope state named `scope_*`; a version-1 journal
+/// is refused.
+pub const JOURNAL_VERSION: i64 = 2;
+
 /// SQLite journal with an enforced page ceiling and atomic state/event checkpoints.
 pub struct Journal {
     connection: Connection,
@@ -68,15 +72,21 @@ impl Journal {
         tx.commit()?;
         Ok(true)
     }
-    /// Opens a versioned store, refusing newer schemas without changing them.
+    /// Opens a versioned store, refusing a journal of any other schema version without changing
+    /// it.
+    #[implements("FR-033-AC-17")]
     pub fn open(path: &Path, config: &Config) -> Result<Self, Error> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let connection = Connection::open(path)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version > 1 {
-            return Err(Error::Invalid("unsupported journal schema"));
+        if version != 0 && version != JOURNAL_VERSION {
+            return Err(Error::JournalVersion {
+                path: path.to_owned(),
+                found: version,
+                expected: JOURNAL_VERSION,
+            });
         }
         connection.pragma_update(None, "journal_mode", "DELETE")?;
         connection.pragma_update(None, "synchronous", "FULL")?;
@@ -92,7 +102,8 @@ impl Journal {
         if actual.saturating_mul(page_size) > config.max_bytes {
             return Err(Error::Invalid("SQLite refused the requested page limit"));
         }
-        connection.execute_batch("CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, body TEXT NOT NULL); CREATE INDEX IF NOT EXISTS event_time ON events(at_ms); CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL); PRAGMA user_version=1;")?;
+        connection.execute_batch("CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, at_ms INTEGER NOT NULL, body TEXT NOT NULL); CREATE INDEX IF NOT EXISTS event_time ON events(at_ms); CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL); ")?;
+        connection.pragma_update(None, "user_version", JOURNAL_VERSION)?;
         Ok(Self {
             connection,
             max_bytes: config.max_bytes,

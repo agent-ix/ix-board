@@ -21,11 +21,10 @@ const RELAY_OWNED: [&str; 6] = [
 ];
 /// Default orchestrator cycle, ten minutes (FR-039).
 const DEFAULT_CYCLE_SECS: u64 = 600;
-const KNOWN: [&str; 21] = [
+const KNOWN: [&str; 20] = [
     "command_output_limit_bytes",
     "activity",
-    "program",
-    "focus_window_secs",
+    "observed_window_secs",
     "ledger_path",
     "ledger_retention_days",
     "ledger_lock_wait_secs",
@@ -46,18 +45,22 @@ const KNOWN: [&str; 21] = [
 ];
 
 /// `[fleet]` keys replaced by the program registry, with the place that replaced each.
-const MOVED: [(&str, &str); 3] = [
+const MOVED: [(&str, &str); 4] = [
+    (
+        "program",
+        "pass --program P to the command; without it the program is the one listing the caller as a lane or role, else the one using its Herdr workspace",
+    ),
     (
         "team_keys",
-        "set [fleet].program; the key is the program scope file's linear_team",
+        "pass --program P; the key is the program scope file's linear_team",
     ),
     (
         "saturation_projects",
-        "set [fleet].program; the projects are the program scope file's [[projects]]",
+        "pass --program P; the projects are the program scope file's [scope]",
     ),
     (
         "github_repositories",
-        "set [fleet].program; the repositories are the program scope file's [[repos]]",
+        "pass --program P; the repositories are the program scope file's [[repos]]",
     ),
 ];
 
@@ -128,13 +131,13 @@ pub struct FleetConfig {
     pub cycle_interval: Duration,
     /// Grace of `open_cycles`; unset means one cycle plus one tick.
     pub grace: Option<Duration>,
-    /// The registered program the fleet serves (`[fleet].program`); unset means none.
+    /// The registered program the fleet serves, from `--program`; unset means none.
     pub program: Option<String>,
     /// Linear team keys a ticket identifier is recognised by in branch and directory names
     /// (FR-037): the program's `linear_team`. The keys of an assignment are always recognised.
     pub team_keys: Vec<String>,
-    /// The focus window of FR-037; ten minutes by default.
-    pub focus_window: Duration,
+    /// The observed-ticket window of FR-037; ten minutes by default.
+    pub observed_window: Duration,
     /// Explicit host build-slot, memory-reserve and thermal limits.
     pub capacity_limits: BTreeMap<String, HostCapacityLimits>,
     /// Ramp-up duration after adding a lane (default 30 minutes).
@@ -145,11 +148,15 @@ pub struct FleetConfig {
     pub saturation_window: Duration,
     /// Ready-ticket target per needed lane.
     pub saturation_queue_depth: u32,
-    /// Linear projects whose ready tickets feed fleet buffer demand: the program's projects.
+    /// The `kind:id` initiative and project references whose projects feed fleet buffer
+    /// demand: the program scope.
     pub saturation_projects: Vec<String>,
     /// GitHub repositories scanned for ticket identifiers in open PR titles and branches: the
     /// program's repositories.
     pub github_repositories: Vec<String>,
+    /// The cached Linear snapshot lane scopes with project or initiative references are decided
+    /// against; filled at run time, never read from the configuration file.
+    pub membership: Option<std::sync::Arc<crate::WorkspaceSnapshot>>,
 }
 
 impl Default for FleetConfig {
@@ -175,7 +182,7 @@ impl Default for FleetConfig {
             grace: None,
             program: None,
             team_keys: Vec::new(),
-            focus_window: Duration::from_mins(10),
+            observed_window: Duration::from_mins(10),
             capacity_limits: BTreeMap::new(),
             capacity_rampup: Duration::from_secs(30 * 60),
             capacity_window_min: Duration::from_secs(60 * 60),
@@ -183,6 +190,7 @@ impl Default for FleetConfig {
             saturation_queue_depth: 2,
             saturation_projects: Vec::new(),
             github_repositories: Vec::new(),
+            membership: None,
         }
     }
 }
@@ -200,6 +208,99 @@ fn secs(table: &toml::Table, key: &str, into: &mut Duration) -> Result<(), Fleet
 }
 
 impl FleetConfig {
+    /// Serves `program`: its Linear team, scope, repositories and lane roster.
+    ///
+    /// # Errors
+    ///
+    /// The program's repositories are not at most 20 unique owner/repository names.
+    #[implements("FR-055-AC-9", "FR-041-AC-26")]
+    pub fn apply_program(
+        &mut self,
+        program: &crate::program_registry::ProgramDefinition,
+    ) -> Result<(), FleetError> {
+        self.program = Some(program.name().to_owned());
+        self.team_keys = program.scope().linear_team.iter().cloned().collect();
+        self.saturation_projects = program.scope_selectors();
+        self.github_repositories = program.repositories();
+        self.scope_lanes = Some(program.lane_addresses());
+        let mut unique_repositories = self.github_repositories.clone();
+        unique_repositories.sort();
+        unique_repositories.dedup();
+        if self.github_repositories.len() > 20
+            || unique_repositories.len() != self.github_repositories.len()
+            || self.github_repositories.iter().any(|repository| {
+                let mut parts = repository.split('/');
+                let owner = parts.next().unwrap_or_default();
+                let name = parts.next().unwrap_or_default();
+                parts.next().is_some()
+                    || owner.is_empty()
+                    || name.is_empty()
+                    || !owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    || !name
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            })
+        {
+            return Err(FleetError::Config(
+                "the program's [[repos]] must hold at most 20 unique owner/repository names for the fleet"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The program a fleet command serves: `--program`, else the registered program whose
+    /// `herdr_workspace` is the caller's. `None` only when no program is registered and none was
+    /// named.
+    ///
+    /// # Errors
+    ///
+    /// The named program is not registered, or programs are registered and none matches the
+    /// caller's workspace.
+    #[implements("FR-055-AC-9")]
+    pub fn select_program(
+        file: Option<&toml::Value>,
+        explicit: Option<&str>,
+    ) -> Result<Option<crate::program_registry::ProgramDefinition>, FleetError> {
+        if explicit.is_none() && crate::program_registry::program_names(file).is_empty() {
+            return Ok(None);
+        }
+        let workspace = if explicit.is_some() {
+            Err(String::new())
+        } else {
+            crate::program_registry::caller_address()
+        };
+        crate::program_registry::select(file, explicit, workspace)
+            .map(Some)
+            .map_err(|error| match error {
+                crate::program_registry::RegistryError::NoProgram { ref workspace, .. } => {
+                    FleetError::NoProgram {
+                        workspace: workspace.clone(),
+                        message: error.to_string(),
+                    }
+                }
+                other => FleetError::Config(other.to_string()),
+            })
+    }
+
+    /// Loads the configuration and applies the selected program, if any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_toml`], [`Self::select_program`] and [`Self::apply_program`].
+    pub fn for_program(
+        file: Option<&toml::Value>,
+        env_prometheus: Option<String>,
+        explicit: Option<&str>,
+    ) -> Result<(Self, Option<crate::program_registry::ProgramDefinition>), FleetError> {
+        let mut config = Self::from_toml(file, env_prometheus)?;
+        let program = Self::select_program(file, explicit)?;
+        if let Some(program) = &program {
+            config.apply_program(program)?;
+        }
+        Ok((config, program))
+    }
+
     /// Reads the `[fleet]` table of a parsed configuration file. `env_prometheus` is
     /// `IX_PROMETHEUS_URL` and beats the file; `IX_BOARD_LEDGER_PATH` beats `ledger_path`. The
     /// ledger environment is read here, at configuration load, and nowhere else, so a
@@ -207,8 +308,8 @@ impl FleetConfig {
     ///
     /// # Errors
     ///
-    /// Refuses a relay-owned threshold, a key the program registry replaced, an unknown key, a
-    /// malformed value and an unresolvable `program`.
+    /// Refuses a relay-owned threshold, a key the program registry replaced, an unknown key, or a
+    /// malformed value.
     #[implements("FR-034-AC-29", "FR-041-AC-5", "FR-041-AC-26")]
     pub fn from_toml(
         file: Option<&toml::Value>,
@@ -244,25 +345,7 @@ impl FleetConfig {
                 .get("prometheus_url")
                 .and_then(toml::Value::as_str)
                 .map(str::to_owned);
-            config.program = table
-                .get("program")
-                .map(|value| {
-                    value
-                        .as_str()
-                        .filter(|name| !name.trim().is_empty())
-                        .map(str::to_owned)
-                        .ok_or_else(|| FleetError::Config("program must be a program name".into()))
-                })
-                .transpose()?;
-            if let Some(program) = &config.program {
-                let program = crate::program_registry::resolve(file, program)
-                    .map_err(|error| FleetError::Config(error.to_string()))?;
-                config.team_keys = program.scope().linear_team.iter().cloned().collect();
-                config.saturation_projects = program.project_names();
-                config.github_repositories = program.repositories();
-                config.scope_lanes = Some(program.lane_addresses());
-            }
-            secs(table, "focus_window_secs", &mut config.focus_window)?;
+            secs(table, "observed_window_secs", &mut config.observed_window)?;
             if let Some(value) = table.get("loop_stops") {
                 config.loop_stops = value
                     .as_integer()
@@ -298,29 +381,6 @@ impl FleetConfig {
                 "saturation_window_secs",
                 &mut config.saturation_window,
             )?;
-            let mut unique_repositories = config.github_repositories.clone();
-            unique_repositories.sort();
-            unique_repositories.dedup();
-            if config.github_repositories.len() > 20
-                || unique_repositories.len() != config.github_repositories.len()
-                || config.github_repositories.iter().any(|repository| {
-                    let mut parts = repository.split('/');
-                    let owner = parts.next().unwrap_or_default();
-                    let name = parts.next().unwrap_or_default();
-                    parts.next().is_some()
-                        || owner.is_empty()
-                        || name.is_empty()
-                        || !owner.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-                        || !name
-                            .chars()
-                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-                })
-            {
-                return Err(FleetError::Config(
-                    "the program's [[repos]] must hold at most 20 unique owner/repository names for the fleet"
-                        .to_owned(),
-                ));
-            }
             if let Some(value) = table.get("saturation_queue_depth") {
                 config.saturation_queue_depth = value
                     .as_integer()
@@ -532,14 +592,15 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-041-AC-26", "FR-019-AC-8")]
-    fn fleet_program_supplies_projects_repositories_and_team_keys_and_old_keys_are_refused() {
+    #[trace("FR-041-AC-26", "FR-019-AC-8", "FR-055-AC-9")]
+    fn a_program_supplies_scope_repositories_and_team_keys_and_old_keys_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let scope = dir.path().join("QSL.toml");
         std::fs::write(
             &scope,
-            "program = \"QSL\"\nlinear_team = \"QSL\"\n\
-             [[projects]]\nname = \"Example project\"\nprimary_initiative = \"Example initiative\"\n\
+            "version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n\
+             [scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n\
+             [[scope.refs]]\nkind = \"initiative\"\nid = \"i-1\"\n\
              [[repos]]\nname = \"example-org/example-repo\"\npurpose = \"compiler\"\n",
         )
         .unwrap();
@@ -547,17 +608,19 @@ mod tests {
             "[programs.QSL]\nscope = {:?}\n",
             scope.display().to_string()
         );
-        let settings: toml::Value =
-            toml::from_str(&format!("{registry}[fleet]\nprogram = \"QSL\"\n")).unwrap();
-        let config = FleetConfig::from_toml(Some(&settings), None).unwrap();
+        let settings: toml::Value = toml::from_str(&registry).unwrap();
+        let mut config = FleetConfig::from_toml(Some(&settings), None).unwrap();
+        let program = crate::program_registry::resolve(Some(&settings), "qsl").unwrap();
+        config.apply_program(&program).unwrap();
         assert_eq!(config.program.as_deref(), Some("QSL"));
         assert_eq!(config.team_keys, ["QSL"]);
-        assert_eq!(config.saturation_projects, ["Example project"]);
+        assert_eq!(config.saturation_projects, ["initiative:i-1"]);
         assert_eq!(config.github_repositories, ["example-org/example-repo"]);
-        for (key, value) in [
-            ("team_keys", "[\"QSL\"]"),
-            ("saturation_projects", "[\"Example project\"]"),
-            ("github_repositories", "[\"agent-ix/x\"]"),
+        for (key, value, place) in [
+            ("program", "\"QSL\"", "--program"),
+            ("team_keys", "[\"QSL\"]", "--program"),
+            ("saturation_projects", "[\"Example project\"]", "--program"),
+            ("github_repositories", "[\"agent-ix/x\"]", "--program"),
         ] {
             let settings: toml::Value =
                 toml::from_str(&format!("{registry}[fleet]\n{key} = {value}\n")).unwrap();
@@ -566,15 +629,9 @@ mod tests {
                 panic!("{key} must be refused");
             };
             assert!(
-                message.contains(&format!("fleet.{key} was removed"))
-                    && message.contains("[fleet].program"),
+                message.contains(&format!("fleet.{key} was removed")) && message.contains(place),
                 "{message}"
             );
         }
-        let settings: toml::Value = toml::from_str("[fleet]\nprogram = \"SWM\"\n").unwrap();
-        let Err(FleetError::Config(message)) = FleetConfig::from_toml(Some(&settings), None) else {
-            panic!("an unregistered program must be refused");
-        };
-        assert!(message.contains("[programs.SWM]"), "{message}");
     }
 }

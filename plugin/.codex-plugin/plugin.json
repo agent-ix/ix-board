@@ -1,6 +1,6 @@
 {
   "name": "ix-board",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Linear project and task planning plus structured early-alpha feedback using ix-board.",
   "author": {
     "name": "Agent IX",
@@ -19,7 +19,7 @@
   "interface": {
     "displayName": "ix-board",
     "shortDescription": "Plan Linear projects and tasks with ix-board.",
-    "longDescription": "Use deterministic ix-board CLI results for ready work, project context, blockers, focus reports, and early-alpha feedback.",
+    "longDescription": "Use deterministic ix-board CLI results for ready work, project context, blockers, scope reports, and early-alpha feedback.",
     "developerName": "Agent IX",
     "category": "Productivity",
     "capabilities": [
@@ -28,7 +28,7 @@
     ],
     "defaultPrompt": [
       "Plan the next work for this project.",
-      "Show the blockers and ready tasks for this focus.",
+      "Show the blockers and ready tasks for this scope.",
       "Report this ix-board friction to Alpha Feedback."
     ]
   }

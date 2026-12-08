@@ -1,13 +1,93 @@
-# Focus
+# Scope
 
-A focus is the part of a workspace a report covers. You select it on the command
-line with initiatives, projects, milestones and issues. ix-board resolves the
-selection to a set of issues and the blockers they depend on, then builds a
-report from that set.
+A scope is the part of a workspace a program or a lane covers, and the part a
+report covers. It is an ordered list of references: `initiative:<uuid>`,
+`project:<uuid>` and ticket identifiers such as `QSL-123`. Each reference keeps
+the name or title it had when it was set. A stored scope also has an optional
+description, the address that set it (`set_by`) and when (`set_at_ms`).
+
+## Owners
+
+Each stored scope has one owner.
+
+| Owner | Where the scope lives | Set by |
+| --- | --- | --- |
+| Program | `[scope]` in the program's scope file | `ix-board scope set --program P` |
+| Lane | ix-relay lane scope | `ix-board scope set --lane ADDR`, or `ix-board fleet assign` |
+
+```bash
+ix-board scope set --program QSL "QSL Core" QSL-12 --description "Compiler alpha"
+ix-board scope set --lane host-b:QSL:code project:6a1f… QSL-40
+ix-board scope show --program QSL --json
+ix-board scope clear --lane host-b:QSL:code
+```
+
+With neither `--program` nor `--lane`, `scope set`, `show` and `clear` use the
+caller's own lane (`agent-msg whoami`).
+
+`scope set` resolves each argument against the cached Linear snapshot.
+`kind:value` fixes the kind (`initiative:`, `project:`, `ticket:`). A bare ticket
+identifier is a ticket. Any other value matches an initiative or project UUID,
+identifier or name exactly, ignoring case. No match, or more than one, is an
+error that lists the candidates; a reference named twice is an error.
+`scope resolve` runs the same resolution and writes nothing:
+
+```bash
+ix-board scope resolve "QSL Core" QSL-12 --json
+```
+
+```json
+{"refs":[{"kind":"initiative","id":"…","label":"QSL Core"},{"kind":"ticket","id":"QSL-12","label":"Parser cleanup"}]}
+```
+
+An unknown or ambiguous name exits non-zero and prints
+`{"error":"unknown"|"ambiguous","input":"…","candidates":[{"kind":…,"id":…,"label":…}]}`
+on standard output.
+
+## Recreating a scope file
+
+This ix-board reads scope files with `version = 2` only and converts nothing. An older file is
+refused with a message naming its version. Recreate it with commands; nobody edits the TOML by
+hand:
+
+1. Move the old file aside, for example `mv QSL.toml QSL.toml.v1`.
+2. Create the program again at the same path. The registry entry that already points at that
+   path is kept:
+
+   ```bash
+   ix-board program create QSL --coordinator host-a:QSL:arch --workspace QSL \
+     --linear-team QSL --path /path/to/QSL.toml
+   ```
+
+3. Set the other roles: `ix-board program set QSL --orchestrator host-a:QSL:orch --planner host-a:QSL:plan`.
+4. Add each lane: `ix-board program lane add QSL host-b:QSL:code-1 --slots 2`.
+5. Add each repository: `ix-board program repo add QSL agent-ix/quire --purpose "spec tooling"`.
+6. Set the program scope: `ix-board scope set --program QSL "QSL Core" QSL-12`.
+
+Every one of these commands writes the file through one writer: it locks `<file>.lock`, reads
+the file again, validates the result and replaces the file atomically, keeping comments and
+the layout of keys it does not change. `program create` refuses a file that exists.
+
+## Membership
+
+A ticket is in a scope when a ticket reference names it or one of its
+ancestors, when its project is a project reference, or when its project belongs
+to an initiative reference.
+
+The first ticket reference of a lane scope is the lane's current ticket. `fleet
+status` shows each lane's `scope` and `current`, and the explicit ticket
+references of every lane scope are reserved to that lane. Two checks read lane
+scopes:
+
+- `out_of_scope`: the ticket a lane is observed working on (from its branch or
+  working directory) is not in its scope.
+- `scope_overlap`: two lanes' scopes share an initiative or project reference.
 
 ## Selectors
 
-Every focus command accepts the same repeatable flags.
+Every report command (`scope status`, `scope plan`, `scope hygiene`, `scope
+expand`) takes either a stored scope (`--program P` or `--lane ADDR`) or the
+same repeatable inline flags.
 
 | Flag | Accepts | Selects |
 | --- | --- | --- |
@@ -21,18 +101,18 @@ to case. A project UUID or identifier takes precedence over a project that has
 the same name. A milestone name that occurs in more than one project fails and
 lists the candidates; qualify it as `<project identifier or name>/<milestone
 name>` to choose one. A slash may appear inside either name. A selector that
-matches nothing, or an empty focus, is an error and produces no partial report.
+matches nothing, or an empty scope, is an error and produces no partial report.
 
 Parent and child issues are related by parent links, which are separate from
 blocker relations. A selected issue includes its descendants.
 
 ## Blocker layers
 
-For every issue in the focus, ix-board follows the full transitive `blocked-by`
+For every issue in the scope, ix-board follows the full transitive `blocked-by`
 graph. The closure includes blockers from other projects and teams, and blockers
 that are completed or canceled. Layer 0 holds issues without blockers. Every
 other issue is one layer above its deepest blocker. Blockers that are not part of
-the focus stay visible and are marked as blocker-only. A blocker without a record
+the scope stay visible and are marked as blocker-only. A blocker without a record
 still takes layer 0, so nothing that waits on it is in layer 0 (see
 [unavailable references](#unavailable-references)). A dependency cycle is an
 error.
@@ -69,7 +149,7 @@ keeps its layer without a row.
 The `warnings` member is omitted when there is nothing to report, and terminal
 output lists the same entries under `Warnings:`. `status` counts the selected
 issues that no project row holds, including issues without a project, in
-`outside_projects`, so project rows plus that group equal the whole focus. Their
+`outside_projects`, so project rows plus that group equal the whole scope. Their
 activity events name the project `<uuid> (unavailable)` or `no project`. `next`
 prints its warnings as diagnostics on standard error, in the format set by
 `--diagnostics-format`, and `agents` lists them in `ready_queue_warnings`. A
@@ -82,54 +162,53 @@ until one of its issues changes or the daily full reconciliation runs.
 
 ## Work milestones
 
-`--work-milestone` narrows the work that `focus status` and `focus plan-chunk`
-consider, without changing which issues are in the focus. It accepts an exact
+`--work-milestone` narrows the work that `scope status` and `scope plan`
+consider, without changing which issues are in the scope. It accepts an exact
 milestone ID or name among the selected projects and can be repeated. Blocker
 roots and ready issues are limited to issues in those milestones. The full
 prerequisite closure of those issues stays visible, and progress counts keep the
-whole focus as their denominator. A value that matches no milestone in the
-focus fails before any report is printed.
+whole scope as their denominator. A value that matches no milestone in the
+scope fails before any report is printed.
 
-Use `--milestone` when the milestone belongs in the saved focus. Use
-`--work-milestone` for a temporary view of a broader focus.
+Use `--milestone` when the milestone belongs in the scope. Use
+`--work-milestone` for a temporary view of a broader scope.
 
 ## Reports
 
 ### status
 
 ```bash
-ix-board focus status --initiative "Initiative name"
+ix-board scope status --initiative "Initiative name"
 ```
 
 For each selected project and each milestone, `status` reports the target date,
 leaf progress, the open issue count by state, and the issues in progress. It
-then lists blocker layers with each blocker's state and the focus issues that
-depend on it, followed by the ready queue for the focus.
+then lists blocker layers with each blocker's state and the scope issues that
+depend on it, followed by the ready queue for the scope.
 
 - Progress counts leaf tasks. Completed leaves count as done, canceled and
   duplicate leaves are excluded, and parent issues are not counted. A group with
   no leaves has a null percentage.
 - Open counts by state include parent issues.
-- A project with some of its issues outside the focus is labeled
-  `(selected focus only)`.
+- A project with some of its issues outside the scope is labeled
+  `(selected scope only)`.
 - The ready queue applies the [readiness rules](how-it-works.md#readiness) to
-  focus issues only.
+  scope issues only.
 - `--closed-since <duration>` (default `48h`; units s, m, h) sets the window for
   recent activity. Each project, milestone and no-milestone group lists
   `recently_closed` issues (completed inside the window, newest first, at most
   50), and the top-level `activity` list holds merged, closed and opened events
   (newest first, at most 200, one per kind, issue and pull request). Every
-  focus issue carries `assignee`, `started_at`, `completed_at` and `prs`: the
+  scope issue carries `assignee`, `started_at`, `completed_at` and `prs`: the
   GitHub pull requests Linear has attached, with `repo`, `number`, `status`
   (`open`, `draft`, `merged`, `closed`, or `unknown` when Linear gave no
   metadata), `draft`, `created_at` and `merged_at`. A ticket whose attachments
-  Linear truncated still reports the pull requests it returned. `focus report`
-  accepts the same flag.
+  Linear truncated still reports the pull requests it returned.
 
 Example output, with invented names:
 
 ```text
-Focus snapshot fetched at 2026-10-28T09:12:03Z (2 min ago)
+Scope snapshot fetched at 2026-10-28T09:12:03Z (2 min ago)
 Project ENG-P1 — Billing rewrite
   Target date: 2026-11-30
   Progress: 6/14 leaf tasks, excluding parents (42.9%)
@@ -144,17 +223,17 @@ Project ENG-P1 — Billing rewrite
 Blocker layers:
   0:
     ENG-17 [Coding / Open] roots: ENG-41 — Ledger schema
-Ready focus issues:
+Ready scope issues:
   ENG-44 — Tax rules (project ENG-P1 is Started; …)
 ```
 
 ### hygiene
 
 ```bash
-ix-board focus hygiene --project "Project name" --stale-days 30
+ix-board scope hygiene --project "Project name" --stale-days 30
 ```
 
-`hygiene` checks every issue in the focus, including completed ones, and prints
+`hygiene` checks every issue in the scope, including completed ones, and prints
 five groups of findings and a diff.
 
 | Group | Finding |
@@ -173,47 +252,33 @@ Each group prints `checked` or `incomplete`. A group is incomplete when a source
 it needs is missing, for example when `GITHUB_TOKEN` is not set for the pull
 request check. An incomplete group never means that nothing was found.
 
-The diff compares the focus with the previous successful report for the same
-workspace and selectors. It lists issues that entered or left the focus, were
+The diff compares the scope with the previous successful report for the same
+workspace and selectors. It lists issues that entered or left the scope, were
 created or closed, and changed state, project, milestone or blockers. The first
 run has no baseline, so the diff is `unavailable` with reason `no_prior_report`.
 ix-board keeps only the latest baseline and replaces it only after a complete
 read.
 
-### plan-chunk
+### plan
 
 ```bash
-ix-board focus plan-chunk --initiative "Initiative name" --size 5
+ix-board scope plan --initiative "Initiative name" --size 5
 ```
 
-`plan-chunk` lists the open issues of the focus in dependency order, for handing
+`scope plan` lists the open issues of the scope in dependency order, for handing
 a block of work to the next lead. Rows are ordered by blocker layer, then project
 order, then milestone order within the project (issues without a milestone
 last), then issue identifier. `--size` limits the number of rows; without it the
-chunk holds every open focus issue.
+chunk holds every open scope issue.
 
 Each row shows the issue, its layer, its milestone, whether it is ready and why,
-the open focus issues it unblocks, and an acceptance-criteria excerpt. The
+the open scope issues it unblocks, and an acceptance-criteria excerpt. The
 excerpt is the first 280 characters under the first heading named `Acceptance
 Criteria`, or null when there is none. Rows for issues that are not ready, such
 as one in `Todo`, say so and give the reason.
 
-### report
-
-```bash
-ix-board --json focus report --initiative "Initiative name"
-```
-
-`report` prints a versioned JSON record (`FocusRecord`) with the canonical
-selection as typed Linear IDs, the report time, and the full `focus status`
-result, all computed from one snapshot. Another client can validate and store
-the record. The command does not send the record anywhere.
-
 ### expand
 
-`focus expand` prints the resolved projects, milestones, issues and blocker
+`scope expand` prints the resolved projects, milestones, issues and blocker
 layers without status or readiness, which is useful for checking what a set of
 selectors covers.
-
-Library consumers that store selections with exclusions can use named
-selections and bounded reads; see [named selections](named-focus.md).

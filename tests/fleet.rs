@@ -6,6 +6,7 @@
 use ix_board::fleet::activity::{Input as ActivityInput, Observation as ActivityObservation};
 use ix_board::fleet::live::{self, PromQuery, PrometheusSeries};
 use ix_board::fleet::*;
+use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_trace_rs::trace;
 use relay_core::fleet::HostLaneList;
 use relay_core::receipts::{
@@ -1484,8 +1485,8 @@ fn an_operator_pause_classes_the_lane_paused_with_until_reason_and_writer() {
     );
 }
 
-fn focus_event(secs_ago: u64, branch: &str) -> focus::FocusEvent {
-    focus::FocusEvent {
+fn branch_event(secs_ago: u64, branch: &str) -> observed::ObservedEvent {
+    observed::ObservedEvent {
         server_ms: ms_ago(secs_ago),
         cwd: format!("/work/{branch}"),
         branch: branch.to_owned(),
@@ -1493,23 +1494,96 @@ fn focus_event(secs_ago: u64, branch: &str) -> focus::FocusEvent {
     }
 }
 
-fn focus_record(lane: &str, ticket: &str) -> relay_work_wire::LaneFocus {
-    relay_work_wire::LaneFocus {
-        lane: lane.to_owned(),
-        session: "sid".to_owned(),
-        target: relay_work_wire::FocusTarget {
-            kind: relay_work_wire::FocusTargetKind::Ticket,
-            id: ticket.to_owned(),
-            label: None,
-        },
-        summary: None,
-        set_at_ms: ms_ago(120),
+fn lane_scope(refs: &[(ScopeRefKind, &str)]) -> Scope {
+    Scope::new(
+        refs.iter()
+            .map(|(kind, id)| ScopeRef {
+                kind: *kind,
+                id: (*id).to_owned(),
+                label: None,
+            })
+            .collect(),
+        None,
+        "h:w:orch",
+    )
+}
+
+/// A snapshot holding `tickets` in project p-9 and initiative i-9, fetched at `fetched_at`.
+fn membership_snapshot(tickets: &[&str], fetched_at: i64) -> ix_board::WorkspaceSnapshot {
+    let issues = tickets
+        .iter()
+        .map(|identifier| {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("id-{identifier}"), "identifier": identifier,
+                "title": "t", "description": null, "state": "Todo",
+                "state_name": "Todo", "state_type": "unstarted",
+                "parent_id": null, "team_key": "SWM",
+                "assignee_id": null, "assignee_name": null, "project_id": "p-9",
+                "project_milestone_id": null, "priority": 0.0, "sort_order": 0.0, "blocked_by": [],
+                "created_at": null, "updated_at": null, "attachment_urls": [],
+                "attachments_complete": true,
+            }))
+            .unwrap()
+        })
+        .collect();
+    ix_board::WorkspaceSnapshot {
+        projects: Vec::new(),
+        issues,
+        fetched_at,
     }
 }
 
-#[trace("FR-037-AC-9")]
+#[trace("FR-037-AC-6")]
 #[test]
-fn a_focus_record_and_a_branch_naming_different_tickets_raise_focus_mismatch() {
+fn a_project_or_initiative_scope_leaves_a_ticket_missing_from_the_snapshot_unresolved() {
+    let mut world = World::one_host(
+        &["h:w:p", "h:w:i"],
+        vec![
+            raw("h:w:p", HookKind::PostTool, 5),
+            raw("h:w:i", HookKind::PostTool, 5),
+        ],
+    );
+    world.relay.lane_scopes = BTreeMap::from([
+        (
+            "h:w:p".to_owned(),
+            lane_scope(&[(ScopeRefKind::Project, "p-1")]),
+        ),
+        (
+            "h:w:i".to_owned(),
+            lane_scope(&[(ScopeRefKind::Initiative, "i-1")]),
+        ),
+    ]);
+    world.relay.observed_events = BTreeMap::from([
+        ("h:w:p".to_owned(), vec![branch_event(30, "swm-50-new")]),
+        ("h:w:i".to_owned(), vec![branch_event(30, "swm-9-old")]),
+    ]);
+    world.cfg.team_keys = vec!["SWM".to_owned()];
+    // SWM-50 was created after the snapshot; SWM-9 is in it, in project p-9.
+    world.cfg.membership = Some(Arc::new(membership_snapshot(&["SWM-9"], NOW / 1000)));
+    let outside = |report: &FleetReport| -> Vec<String> {
+        report
+            .notices
+            .iter()
+            .filter(|notice| notice.kind == DefectKind::OutOfScope)
+            .filter_map(|notice| notice.lane.clone())
+            .collect()
+    };
+    assert_eq!(
+        outside(&world.run()),
+        ["h:w:i"],
+        "the new ticket is unresolved"
+    );
+    // The same snapshot read long after it was fetched decides nothing.
+    world.cfg.membership = Some(Arc::new(membership_snapshot(&["SWM-9"], NOW / 1000 - 7200)));
+    assert!(
+        outside(&world.run()).is_empty(),
+        "an old snapshot leaves both unresolved"
+    );
+}
+
+#[trace("FR-037-AC-9", "FR-055-AC-6", "FR-055-AC-7")]
+#[test]
+fn an_observed_ticket_outside_the_lane_scope_raises_out_of_scope() {
     let mut world = World::one_host(
         &["h:w:wrong", "h:w:right", "h:w:none"],
         vec![
@@ -1518,30 +1592,54 @@ fn a_focus_record_and_a_branch_naming_different_tickets_raise_focus_mismatch() {
             raw("h:w:none", HookKind::PostTool, 5),
         ],
     );
-    world.relay.lane_focuses = BTreeMap::from([
-        ("h:w:wrong".to_owned(), focus_record("h:w:wrong", "SWM-1")),
-        ("h:w:right".to_owned(), focus_record("h:w:right", "SWM-2")),
+    world.relay.lane_scopes = BTreeMap::from([
+        (
+            "h:w:wrong".to_owned(),
+            lane_scope(&[(ScopeRefKind::Ticket, "SWM-1")]),
+        ),
+        (
+            "h:w:right".to_owned(),
+            lane_scope(&[
+                (ScopeRefKind::Ticket, "SWM-2"),
+                (ScopeRefKind::Ticket, "SWM-4"),
+            ]),
+        ),
     ]);
-    world.relay.focus_events = BTreeMap::from([
-        ("h:w:wrong".to_owned(), vec![focus_event(30, "swm-9-other")]),
-        ("h:w:right".to_owned(), vec![focus_event(30, "swm-2-fix")]),
-        ("h:w:none".to_owned(), vec![focus_event(30, "swm-3-x")]),
+    world.relay.observed_events = BTreeMap::from([
+        (
+            "h:w:wrong".to_owned(),
+            vec![branch_event(30, "swm-9-other")],
+        ),
+        ("h:w:right".to_owned(), vec![branch_event(30, "swm-4-fix")]),
+        ("h:w:none".to_owned(), vec![branch_event(30, "swm-3-x")]),
     ]);
+    // Without a snapshot holding the observed ticket it is unresolved and raises nothing.
+    assert!(
+        !world
+            .run()
+            .notices
+            .iter()
+            .any(|notice| notice.kind == DefectKind::OutOfScope)
+    );
+    world.cfg.membership = Some(Arc::new(membership_snapshot(
+        &["SWM-9", "SWM-4"],
+        NOW / 1000,
+    )));
     let report = world.run();
-    let mismatches: Vec<_> = report
+    let outside: Vec<_> = report
         .notices
         .iter()
-        .filter(|notice| notice.kind == DefectKind::FocusMismatch)
+        .filter(|notice| notice.kind == DefectKind::OutOfScope)
         .collect();
-    assert_eq!(mismatches.len(), 1, "{:?}", report.notices);
-    assert_eq!(mismatches[0].lane.as_deref(), Some("h:w:wrong"));
-    assert!(mismatches[0].reason.contains("names SWM-1"));
-    assert!(mismatches[0].reason.contains("branch names SWM-9"));
+    assert_eq!(outside.len(), 1, "{:?}", report.notices);
+    assert_eq!(outside[0].lane.as_deref(), Some("h:w:wrong"));
+    assert!(outside[0].reason.contains("observed ticket SWM-9"));
+    assert!(outside[0].reason.contains("ticket:SWM-1"));
     assert!(
         !report
             .defects
             .iter()
-            .any(|defect| defect.kind == DefectKind::FocusMismatch)
+            .any(|defect| defect.kind == DefectKind::OutOfScope)
     );
     let row = |lane: &str| {
         report
@@ -1550,27 +1648,63 @@ fn a_focus_record_and_a_branch_naming_different_tickets_raise_focus_mismatch() {
             .find(|row| row.lane == lane)
             .expect("row")
     };
-    assert_eq!(row("h:w:wrong").focus.as_deref(), Some("SWM-9"));
+    assert_eq!(row("h:w:wrong").observed.as_deref(), Some("SWM-9"));
+    assert_eq!(row("h:w:wrong").current.as_deref(), Some("SWM-1"));
+    assert_eq!(row("h:w:right").observed.as_deref(), Some("SWM-4"));
     assert_eq!(
-        row("h:w:wrong")
-            .lane_focus
-            .as_ref()
-            .map(|focus| focus.target.id.as_str()),
-        Some("SWM-1"),
-        "neither focus is chosen over the other"
+        row("h:w:right").current.as_deref(),
+        Some("SWM-2"),
+        "the first ticket reference is current"
     );
-    assert_eq!(row("h:w:right").focus.as_deref(), Some("SWM-2"));
-    assert_eq!(row("h:w:none").lane_focus, None);
-    assert_eq!(
-        row("h:w:none").focus,
-        None,
-        "no single ticket leaves focus null"
-    );
+    assert_eq!(row("h:w:none").scope, None);
+    assert_eq!(row("h:w:none").observed, None);
     let text = render_text(&report);
     assert!(
-        text.contains("focus=ticket:SWM-1  branch_focus=SWM-9"),
+        text.contains("scope=ticket:SWM-1  current=SWM-1  observed=SWM-9"),
         "{text}"
     );
+}
+
+#[trace("FR-055-AC-7")]
+#[test]
+fn lanes_sharing_a_project_or_initiative_raise_scope_overlap() {
+    let mut world = World::one_host(
+        &["h:w:a", "h:w:b", "h:w:c"],
+        vec![
+            raw("h:w:a", HookKind::PostTool, 5),
+            raw("h:w:b", HookKind::PostTool, 5),
+            raw("h:w:c", HookKind::PostTool, 5),
+        ],
+    );
+    world.relay.lane_scopes = BTreeMap::from([
+        (
+            "h:w:a".to_owned(),
+            lane_scope(&[
+                (ScopeRefKind::Project, "p-1"),
+                (ScopeRefKind::Ticket, "SWM-1"),
+            ]),
+        ),
+        (
+            "h:w:b".to_owned(),
+            lane_scope(&[
+                (ScopeRefKind::Ticket, "SWM-1"),
+                (ScopeRefKind::Project, "p-1"),
+            ]),
+        ),
+        (
+            "h:w:c".to_owned(),
+            lane_scope(&[(ScopeRefKind::Project, "p-2")]),
+        ),
+    ]);
+    let report = world.run();
+    let overlaps: Vec<_> = report
+        .notices
+        .iter()
+        .filter(|notice| notice.kind == DefectKind::ScopeOverlap)
+        .collect();
+    assert_eq!(overlaps.len(), 1, "{:?}", report.notices);
+    assert!(overlaps[0].reason.contains("h:w:a and h:w:b"));
+    assert!(overlaps[0].reason.contains("project:p-1"));
 }
 
 #[trace("FR-034-AC-47")]

@@ -30,9 +30,9 @@ pub struct TickCommit<'a> {
     pub orders: &'a StandingOrders,
     /// The session address that ran the tick.
     pub session: Option<&'a str>,
-    /// Lane (lower case) to the ticket its derived focus names (FR-037), for lanes with an open
+    /// Lane (lower case) to the ticket its observed ticket names (FR-037), for lanes with an open
     /// `push_next_ticket` condition.
-    pub focus: &'a BTreeMap<String, crate::fleet::focus::Focus>,
+    pub observed: &'a BTreeMap<String, crate::fleet::observed::Observed>,
 }
 
 #[implements("FR-038-AC-24")]
@@ -132,7 +132,7 @@ fn record_lane_leads(
 /// Whether positive evidence says an action was executed when its condition cleared.
 /// `answer_dialog` expects the lane out of BLOCKED; `investigate_lane` expects a determined
 /// class (neither UNKNOWN nor UNREACHABLE) with no lane-scoped evidence defect;
-/// `push_next_ticket` expects the lane WORKING with its FR-037 focus on the pushed ticket,
+/// `push_next_ticket` expects the lane WORKING with its FR-037 observed ticket on the pushed ticket,
 /// the head of its FR-072 list (the tick leaves the list unchanged).
 #[implements("FR-038-AC-10", "FR-039-AC-6")]
 fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
@@ -164,10 +164,10 @@ fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
             row.class == ClassKind::Working
                 && pushed.is_some_and(|ticket| {
                     commit
-                        .focus
+                        .observed
                         .get(&key)
-                        .and_then(crate::fleet::focus::Focus::ticket)
-                        .is_some_and(|focus| focus.eq_ignore_ascii_case(ticket))
+                        .and_then(crate::fleet::observed::Observed::ticket)
+                        .is_some_and(|observed| observed.eq_ignore_ascii_case(ticket))
                 })
         }
         _ => false,
@@ -377,7 +377,7 @@ impl Ledger {
             run_ms,
             report,
             facts,
-            commit.focus,
+            commit.observed,
         )?;
         let first_seen = reconcile_defects(&tx, &report.defects, run_ms, false, Reader::Tick)?;
         super::record_failed_probe_ticks(&tx, &report.defects, Some(tick_id), run_ms, false)?;
@@ -676,6 +676,7 @@ pub fn tick_metrics(
          WHERE emitted_at <= ?1 AND tick_id IS NOT NULL
            AND ((kind <> 'ladder_rung' AND (resolved_at IS NULL OR resolved_at > ?1))
              OR (kind = 'ladder_rung' AND emitted_at = ?1
+               AND target_role <> 'minder'
                AND NOT (rung = 2 AND target_role = 'lead' AND target_addr IS NULL)))
          GROUP BY kind",
     )?;
@@ -726,7 +727,7 @@ mod tests {
         };
         let settings = TickSettings::default();
         let orders = StandingOrders::Missing;
-        let focus = BTreeMap::new();
+        let observed = BTreeMap::new();
         let event = |active| crate::fleet::tick::OverloadEventSample {
             host: "host-a".to_owned(),
             cause: "thermal_limit_breach".to_owned(),
@@ -750,7 +751,7 @@ mod tests {
                     facts: &facts,
                     orders: &orders,
                     session: None,
-                    focus: &focus,
+                    observed: &observed,
                 })
                 .unwrap();
         }
@@ -784,7 +785,7 @@ mod tests {
         };
         let settings = TickSettings::default();
         let orders = StandingOrders::Missing;
-        let focus = BTreeMap::new();
+        let observed = BTreeMap::new();
         let facts = TickFacts {
             need_ready_tickets: Some(vec![NeedReadyTickets {
                 project: "SWM".to_owned(),
@@ -802,7 +803,7 @@ mod tests {
                 facts: &facts,
                 orders: &orders,
                 session: None,
-                focus: &focus,
+                observed: &observed,
             })
             .unwrap();
         assert_eq!(emitted.actions.len(), 1);
@@ -825,7 +826,7 @@ mod tests {
                 facts: &reduced,
                 orders: &orders,
                 session: None,
-                focus: &focus,
+                observed: &observed,
             })
             .unwrap();
         assert_eq!(persisted.actions[0].id, emitted.actions[0].id);
@@ -841,7 +842,7 @@ mod tests {
                 facts: &empty,
                 orders: &orders,
                 session: None,
-                focus: &focus,
+                observed: &observed,
             })
             .unwrap();
 
@@ -907,7 +908,7 @@ mod tests {
                 facts: &facts,
                 orders: &StandingOrders::Missing,
                 session: None,
-                focus: &BTreeMap::new(),
+                observed: &BTreeMap::new(),
             })
             .unwrap();
         let event_basis: String = ledger
@@ -955,8 +956,9 @@ mod tests {
                     last_event_ms: None,
                     evidence: Vec::new(),
                     compile_seconds: None,
-                    focus: None,
-                    lane_focus: None,
+                    observed: None,
+                    scope: None,
+                    current: None,
                     pause: None,
                     thresholds_defaulted: false,
                     schema_version: 1,
@@ -986,7 +988,7 @@ mod tests {
         let settings = TickSettings::default();
         let orders = StandingOrders::Missing;
         let facts = TickFacts::default();
-        let focus = BTreeMap::new();
+        let observed = BTreeMap::new();
         for report in [
             report(10_000, &[("host-a:workspace:a", ClassKind::Working)]),
             report(
@@ -1012,7 +1014,7 @@ mod tests {
                     facts: &facts,
                     orders: &orders,
                     session: None,
-                    focus: &focus,
+                    observed: &observed,
                 })
                 .unwrap();
         }
@@ -1055,7 +1057,7 @@ mod tests {
                 facts: &facts,
                 orders: &orders,
                 session: None,
-                focus: &focus,
+                observed: &observed,
             })
             .unwrap();
         let removed: (String, String) = ledger

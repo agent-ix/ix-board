@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Guard schema version shared by the producer, cache and hook.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 const CACHE_MAX_AGE_MS: i64 = 120_000;
 const MAX_GAP_MS: i64 = 600_000;
 const IDLE_AFTER_MS: i64 = 600_000;
@@ -136,9 +136,9 @@ pub struct LaneObservation {
     pub lane: String,
     /// Shared fleet class spelling.
     pub class: crate::fleet::ClassKind,
-    /// Derived focus, if known.
-    pub focus: Option<String>,
-    /// Complete FR-072 assignment list, or absent when unreadable.
+    /// The ticket observed from the lane's branch or working directory, if known.
+    pub observed: Option<String>,
+    /// The lane's reserved tickets (its scope's ticket references), or absent when unreadable.
     pub assignments: Option<Vec<String>>,
     /// Source failure prevents this lane from authorizing an idle push.
     pub unavailable: Option<String>,
@@ -148,10 +148,10 @@ pub struct LaneObservation {
     pub idle_proven_since_ms: Option<i64>,
     /// The operator pause in force; a paused lane is parked and gets no finding or fault.
     pub pause: Option<relay_work_wire::LanePauseRecord>,
-    /// The target of the relay lane focus record set by the lane's current session.
-    pub lane_focus: Option<relay_work_wire::FocusTarget>,
-    /// How the lane focus compares with the lane's assigned ticket, when they differ.
-    pub focus_check: Option<String>,
+    /// The lane scope held in the relay (FR-055).
+    pub scope: Option<crate::work_scope::Scope>,
+    /// The observed ticket is outside the lane scope, naming both.
+    pub out_of_scope: Option<String>,
 }
 
 /// Current scope inventory. Unavailable fields are never interpreted as empty.

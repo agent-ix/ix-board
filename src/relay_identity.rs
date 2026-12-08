@@ -92,13 +92,10 @@ mod tests {
         assert!(!identity.matches(genuine, "draco:qsl:arch", None));
         let other: NativeIdentity = serde_json::from_value(serde_json::json!({"name":"draco:qsl:lane","address":"draco:qsl:lane","source":"location"})).expect("other lane wire");
         assert!(!other.matches(genuine, "draco:qsl:arch", Some("w1:p1")));
-        let writer = relay_core::assignment::AssignWriter::from_config(
-            &serde_json::from_value(serde_json::json!({"orchestrator":true}))
-                .expect("configured role"),
+        let writer = crate::fleet::assign::AssignCaller::new(
             &"draco".parse().expect("machine"),
             genuine.full_address(),
-        )
-        .expect("configured writer");
+        );
         assert_eq!(
             writer.name, "draco:qsl:arch",
             "normal fleet assignments record the same genuine coordinator used by roster transition verification"
@@ -114,13 +111,8 @@ mod tests {
         );
         let alias: NativeIdentity = serde_json::from_value(serde_json::json!({"name":"draco:qsl:arch","address":"draco:qsl:arch","source":"alias"})).expect("alias wire");
         assert!(!alias.matches(genuine, "draco:qsl:arch", Some("w1:p1")));
-        let generic = relay_core::assignment::AssignWriter::from_config(
-            &serde_json::from_value(serde_json::json!({"orchestrator":true}))
-                .expect("configured role"),
-            &"draco".parse().expect("machine"),
-            None,
-        )
-        .expect("headless fallback");
+        let generic =
+            crate::fleet::assign::AssignCaller::new(&"draco".parse().expect("machine"), None);
         assert_eq!(generic.name, "orchestrator@draco");
     }
 }

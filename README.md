@@ -3,7 +3,7 @@
 ix-board is a command-line tool that reads a Linear workspace and answers
 planning questions from its structured data.
 
-It reports the ready queue for a team, status and hygiene for a chosen focus,
+It reports the ready queue for a team, status and hygiene for a chosen scope,
 and program reviews across initiatives, projects and GitHub pull requests. It
 reads workflow states, priorities, orders and blocker relations, and treats
 ticket descriptions and comments as data. Team leads and planners use the CLI
@@ -11,7 +11,7 @@ directly or through the ix-board plugin for Claude Code and Codex.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.svg">
-  <img alt="ix-board reads Linear into a SQLite snapshot that expires after 5 minutes. Four command groups read that snapshot: ready queue, focus, program review, and agents and drift. GitHub pull requests and Herdr agent panes are read directly by the commands that need them. Every command prints text or JSON, and the Claude Code and Codex plugin skills read the JSON." src="docs/images/overview-light.svg">
+  <img alt="ix-board reads Linear into a SQLite snapshot that expires after 5 minutes. Four command groups read that snapshot: ready queue, scope, program review, and agents and drift. GitHub pull requests and Herdr agent panes are read directly by the commands that need them. Every command prints text or JSON, and the Claude Code and Codex plugin skills read the JSON." src="docs/images/overview-light.svg">
 </picture>
 
 > **Status: early alpha.** The commands, their output and the JSON schemas are
@@ -63,12 +63,14 @@ ix-board next --team ENG                       # ready queue for a team
 ix-board project-chunk "Project name"          # goal, milestones, open tickets, blocker layers
 ix-board search "dependency graph"             # search projects and issues
 ix-board issues ENG-12 ENG-13                  # exact states for several issues
-ix-board focus status --initiative "Initiative name"
-ix-board focus hygiene --project "Project name"
-ix-board focus plan-chunk --project "Project name" --size 5
-ix-board scope check --scope program.toml
-ix-board roadmap --scope program.toml
-ix-board reconcile "Project name" --scope program.toml
+ix-board scope status --initiative "Initiative name"
+ix-board scope hygiene --project "Project name"
+ix-board scope plan --project "Project name" --size 5
+ix-board scope set --program QSL "Initiative name" QSL-12
+ix-board program show QSL
+ix-board program check QSL
+ix-board roadmap --program QSL
+ix-board reconcile "Project name" --program QSL
 ix-board agents "Team name"
 ix-board coordinator check --program QSL --json
 ix-board drift --config drift-config.json --evidence drift-evidence.json
@@ -100,26 +102,28 @@ A ticket is ready when all of these hold:
 
 [How it works](docs/how-it-works.md) describes the rules and the cache.
 
-## Focus
+## Scope
 
-A focus is a set of initiatives, projects, milestones and issues selected on the
-command line. The selectors form a union, and each report reads the resulting
-issue set and its blocker layers.
+A scope is an ordered list of initiatives, projects and tickets. A program keeps
+one in its scope file and a lane keeps one in ix-relay; set either with `ix-board
+scope set`. Reports take a stored scope (`--program`, `--lane`) or inline
+selectors, and read the resulting issue set and its blocker layers.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/focus-dark.svg">
-  <img alt="A focus is a union of initiative, project, milestone and issue selectors. ix-board resolves it to a deduplicated set of issues with their blocker layers. The status, hygiene, plan-chunk and report commands read that set." src="docs/images/focus-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/scope-dark.svg">
+  <img alt="A scope is a union of initiative, project, milestone and issue selectors. ix-board resolves it to a deduplicated set of issues with their blocker layers. The status, hygiene, plan and expand commands read that set." src="docs/images/scope-light.svg">
 </picture>
 
 | Command | Output |
 | --- | --- |
-| `focus status` | Progress by project and milestone, blockers, and ready issues |
-| `focus hygiene` | Missing scope, overdue milestones, pull request mismatches, stale issues, near-duplicate titles, and changes since the last report |
-| `focus plan-chunk` | Open issues in dependency order with readiness and acceptance criteria |
-| `focus report` | A versioned JSON record for other clients |
-| `focus expand` | The resolved issues and blocker layers |
+| `scope status` | Progress by project and milestone, blockers, and ready issues |
+| `scope hygiene` | Missing scope, overdue milestones, pull request mismatches, stale issues, near-duplicate titles, and changes since the last report |
+| `scope plan` | Open issues in dependency order with readiness and acceptance criteria |
+| `scope expand` | The resolved issues and blocker layers |
 
-See [focus](docs/focus.md) for the selector grammar and report contents.
+| `scope set`, `show`, `clear`, `resolve` | Store, read and remove a program or lane scope |
+
+See [scope](docs/scope.md) for the selector grammar and report contents.
 
 `ix-board host check` runs a no-argument local authentication, ix-build
 capacity, and process check. See [host check](docs/host-check.md) for cadence
@@ -132,7 +136,7 @@ initiatives, projects, repositories and lanes. The file holds names only; counts
 
 | Command | Question |
 | --- | --- |
-| `scope check` | Do the listed initiatives, projects and repositories exist, and which projects are unplaced? |
+| `program check` | Do the listed initiatives, projects and repositories exist, and which projects are unplaced? |
 | `roadmap` | What is each project's progress and last activity? |
 | `orphans` | Which open and completed tickets have no project? |
 | `chain` | What blocks this ticket or program, across teams? |
@@ -182,16 +186,16 @@ low.
 | Skill | Use |
 | --- | --- |
 | `ix-board-planning` | Ready queues, project context, blockers and program review |
-| `focus-status` | Progress, blockers and ready work for a focus |
-| `focus-hygiene` | Findings and changes since the last report |
+| `scope-status` | Progress, blockers and ready work for a scope |
+| `scope-hygiene` | Findings and changes since the last report |
 | `plan-chunk` | An ordered handoff for the next lead |
+| `coordinator-guard` | Worker obligations of a configured coordinator |
 | `ix-board-alpha-feedback` | Recording verified bugs and gaps |
 
 ## Documentation
 
 - [How it works](docs/how-it-works.md)
-- [Focus](docs/focus.md)
-- [Named selections and bounded reads](docs/named-focus.md)
+- [Scope](docs/scope.md)
 - [Program review](docs/program-review.md)
 - [Agents and drift](docs/agents-and-drift.md)
 - [Retro: snapshot, delta and backfill](docs/retro.md)

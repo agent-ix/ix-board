@@ -5,7 +5,7 @@
 
 use crate::{
     Error, WorkspaceSnapshot,
-    hygiene::FocusBaseline,
+    hygiene::ScopeBaseline,
     read_bound::{Deadline, decode_within},
 };
 use ix_trace_rs::implements;
@@ -140,6 +140,42 @@ impl Clock for SystemClock {
     }
 }
 
+/// Layout version of the snapshot and hygiene-baseline tables, kept in `PRAGMA user_version`.
+/// A cache of any other version is discarded and rebuilt on open; nothing is converted.
+pub(crate) const CACHE_VERSION: i64 = 1;
+
+/// Drops the snapshot and every hygiene-baseline table of a cache whose layout version is not
+/// [`CACHE_VERSION`], so the next read fetches a new snapshot and the next hygiene run starts
+/// without a baseline. Tables other modules keep in the same file are left alone.
+#[implements("FR-055-AC-15")]
+fn discard_other_versions(connection: &Connection) -> Result<(), Error> {
+    let found: i64 = connection
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(Error::Cache)?;
+    if found == CACHE_VERSION {
+        return Ok(());
+    }
+    let tables: Vec<String> = connection
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table'
+             AND (name = 'workspace_snapshot' OR name LIKE '%_hygiene_baseline')",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map([], |row| row.get(0))?
+                .collect::<Result<_, _>>()
+        })
+        .map_err(Error::Cache)?;
+    for table in tables {
+        connection
+            .execute_batch(&format!("DROP TABLE IF EXISTS \"{table}\";"))
+            .map_err(Error::Cache)?;
+    }
+    connection
+        .pragma_update(None, "user_version", CACHE_VERSION)
+        .map_err(Error::Cache)
+}
+
 /// SQLite-backed cache for a single workspace snapshot.
 pub(crate) struct SnapshotCache {
     connection: Connection,
@@ -153,6 +189,7 @@ impl SnapshotCache {
     pub(crate) fn open(path: &Path, cache_key: &str) -> Result<Self, Error> {
         restrict_permissions(path)?;
         let connection = Connection::open(path).map_err(Error::Cache)?;
+        discard_other_versions(&connection)?;
         connection
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS workspace_snapshot (
@@ -160,12 +197,12 @@ impl SnapshotCache {
                     fetched_at INTEGER NOT NULL,
                     payload BLOB NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS focus_hygiene_baseline (
+                CREATE TABLE IF NOT EXISTS scope_hygiene_baseline (
                     workspace_key TEXT NOT NULL,
-                    focus_key TEXT NOT NULL,
+                    scope_key TEXT NOT NULL,
                     report_time TEXT NOT NULL,
                     payload BLOB NOT NULL,
-                    PRIMARY KEY (workspace_key, focus_key)
+                    PRIMARY KEY (workspace_key, scope_key)
                 );",
             )
             .map_err(Error::Cache)?;
@@ -424,10 +461,10 @@ impl SnapshotCache {
         Ok(())
     }
 
-    pub(crate) fn hygiene_baseline(&self, focus_key: &str) -> Result<Option<FocusBaseline>, Error> {
+    pub(crate) fn hygiene_baseline(&self, scope_key: &str) -> Result<Option<ScopeBaseline>, Error> {
         let payload = self.connection.query_row(
-            "SELECT payload FROM focus_hygiene_baseline WHERE workspace_key = ?1 AND focus_key = ?2",
-            params![self.cache_key, focus_key],
+            "SELECT payload FROM scope_hygiene_baseline WHERE workspace_key = ?1 AND scope_key = ?2",
+            params![self.cache_key, scope_key],
             |row| row.get::<_, Vec<u8>>(0),
         ).optional().map_err(Error::Cache)?;
         payload
@@ -437,18 +474,18 @@ impl SnapshotCache {
 
     pub(crate) fn replace_hygiene_baseline(
         &mut self,
-        focus_key: &str,
-        baseline: &FocusBaseline,
+        scope_key: &str,
+        baseline: &ScopeBaseline,
     ) -> Result<(), Error> {
         let payload = serde_json::to_vec(baseline).map_err(Error::CacheEncode)?;
         let transaction = self.connection.transaction().map_err(Error::Cache)?;
         transaction
             .execute(
-                "INSERT INTO focus_hygiene_baseline(workspace_key, focus_key, report_time, payload)
+                "INSERT INTO scope_hygiene_baseline(workspace_key, scope_key, report_time, payload)
              VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(workspace_key, focus_key) DO UPDATE SET
+             ON CONFLICT(workspace_key, scope_key) DO UPDATE SET
                report_time = excluded.report_time, payload = excluded.payload",
-                params![self.cache_key, focus_key, baseline.report_time, payload],
+                params![self.cache_key, scope_key, baseline.report_time, payload],
             )
             .map_err(Error::Cache)?;
         transaction.commit().map_err(Error::Cache)
@@ -779,7 +816,7 @@ pub(crate) fn restrict_permissions(_path: &Path) -> Result<(), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FocusBaseline, FocusBaselineIssue, IssueId, WorkflowStateType};
+    use crate::{IssueId, ScopeBaseline, ScopeBaselineIssue, WorkflowStateType};
     use ix_trace_rs::trace;
 
     #[cfg(unix)]
@@ -1082,15 +1119,15 @@ mod tests {
 
     /// Trace: FR-013-AC-7
     #[test]
-    fn tc_013_07_baseline_upsert_is_per_workspace_and_canonical_focus() {
+    fn tc_013_07_baseline_upsert_is_per_workspace_and_canonical_scope() {
         let directory = tempfile::tempdir().expect("cache dir");
         let path = directory.path().join("linear.sqlite3");
         let mut cache = SnapshotCache::open(&path, "workspace-one").expect("open cache");
-        let saved = FocusBaseline {
+        let saved = ScopeBaseline {
             report_time: "2026-02-01T00:00:00Z".to_owned(),
-            issues: vec![FocusBaselineIssue {
+            issues: vec![ScopeBaselineIssue {
                 id: IssueId("IR-1".to_owned()),
-                in_focus: true,
+                in_scope: true,
                 state: "Todo".to_owned(),
                 state_type: WorkflowStateType::Started,
                 project_id: None,
@@ -1110,13 +1147,13 @@ mod tests {
         assert_eq!(
             cache
                 .hygiene_baseline("[\"project:p2\"]")
-                .expect("other focus"),
+                .expect("other scope"),
             None
         );
         cache
             .replace_hygiene_baseline(
                 "[\"project:p1\"]",
-                &FocusBaseline {
+                &ScopeBaseline {
                     report_time: "2026-02-02T00:00:00Z".to_owned(),
                     issues: vec![],
                 },
@@ -1126,7 +1163,7 @@ mod tests {
             cache
                 .hygiene_baseline("[\"project:p1\"]")
                 .expect("read replaced"),
-            Some(FocusBaseline {
+            Some(ScopeBaseline {
                 report_time: "2026-02-02T00:00:00Z".to_owned(),
                 issues: vec![]
             })
@@ -1137,6 +1174,45 @@ mod tests {
                 .hygiene_baseline("[\"project:p1\"]")
                 .expect("workspace isolation"),
             None
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-15")]
+    fn a_cache_of_another_layout_version_is_discarded_and_rebuilt() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cache.sqlite3");
+        let old = Connection::open(&path).unwrap();
+        old.execute_batch(
+            "CREATE TABLE workspace_snapshot(cache_key TEXT PRIMARY KEY, fetched_at INTEGER,
+               payload BLOB);
+             INSERT INTO workspace_snapshot VALUES('k', 1, x'00');
+             CREATE TABLE old_hygiene_baseline(payload BLOB);
+             CREATE TABLE linear_shared_quota(value INTEGER);",
+        )
+        .unwrap();
+        drop(old);
+        let cache = SnapshotCache::open(&path, "k").expect("open discards the old layout");
+        assert_eq!(cache.last_complete().unwrap(), None);
+        let connection = Connection::open(&path).unwrap();
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, CACHE_VERSION);
+        let tables: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            tables,
+            [
+                "linear_shared_quota",
+                "scope_hygiene_baseline",
+                "workspace_snapshot"
+            ]
         );
     }
 }

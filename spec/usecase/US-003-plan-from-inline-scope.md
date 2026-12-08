@@ -1,6 +1,6 @@
 ---
 id: US-003
-title: Plan work from an inline focus
+title: Plan work from an inline scope
 type: US
 relationships:
   - target: "ix://agent-ix/ix-board/FR-010"
@@ -8,19 +8,19 @@ relationships:
   - target: "ix://agent-ix/ix-board/FR-011"
     type: traces_to
 ---
-# US-003: Plan work from an inline focus
+# US-003: Plan work from an inline scope
 
 ## Story
 
 **As a** team planner
-**I want** to define an inline focus from initiatives, projects, and tickets
+**I want** to define an inline scope from initiatives, projects, and tickets
 and expand it to their issues and blocker layers
 **So that** planning queries can use a consistent, current view of the work I
 am responsible for.
 
 ## Acceptance Examples (Illustrative)
 
-### US-003-EX-1: Expand a mixed focus
+### US-003-EX-1: Expand a mixed scope
 
 - **Given** an initiative, project, and explicit tickets with overlapping issue
   membership
@@ -39,7 +39,7 @@ am responsible for.
 
 FR-010 owns selector membership and ticket-descendant behavior. FR-001 and
 FR-002 own blocker evaluation and blocker-layer traversal semantics. FR-011
-combines those existing behaviors into the inline focus-expansion result.
+combines those existing behaviors into the inline scope-expansion result.
 
 ## Delivery Verification
 
@@ -47,7 +47,7 @@ Before SWM-33 is accepted, verify the delivered binary on host-b:
 
 - `command -v ix-board` returns the path to the installed executable.
 - `ix-board --version` exits successfully.
-- `ix-board focus expand --help` exits successfully.
+- `ix-board scope expand --help` exits successfully.
 
 This verifies the binary is installed on PATH and runnable; the installation
 method is outside this use case.

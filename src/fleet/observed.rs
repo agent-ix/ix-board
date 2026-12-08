@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Lane focus derived on read from hook events (FR-037): the ticket named by the branch, else
+//! The observed ticket derived on read from hook events (FR-037): the ticket named by the branch, else
 //! by the worktree directory, of the lane's recent tool-call events. No self-report is read and
 //! nothing is stored.
 
@@ -13,7 +13,7 @@ use serde::Serialize;
 use super::assign::AssignBus;
 use super::{FleetConfig, FleetReport};
 
-/// Derive current lane focus from one shared relay event read without recording assignments.
+/// Derive current observed ticket from one shared relay event read without recording assignments.
 ///
 /// # Errors
 ///
@@ -24,7 +24,7 @@ pub fn read_states(
     report: &FleetReport,
     assignments: &BTreeMap<String, Vec<String>>,
     bus: &mut dyn AssignBus,
-) -> Result<BTreeMap<String, Focus>, String> {
+) -> Result<BTreeMap<String, Observed>, String> {
     let lanes = report
         .rows
         .iter()
@@ -39,25 +39,25 @@ pub(crate) fn derive_states(
     config: &FleetConfig,
     report: &FleetReport,
     assignments: &BTreeMap<String, Vec<String>>,
-    activity: &BTreeMap<String, Vec<FocusEvent>>,
-) -> BTreeMap<String, Focus> {
-    let window_ms = i64::try_from(config.focus_window.as_millis()).unwrap_or(i64::MAX);
-    let mut focus = BTreeMap::new();
+    activity: &BTreeMap<String, Vec<ObservedEvent>>,
+) -> BTreeMap<String, Observed> {
+    let window_ms = i64::try_from(config.observed_window.as_millis()).unwrap_or(i64::MAX);
+    let mut observed = BTreeMap::new();
     for row in &report.rows {
         let key = row.lane.to_lowercase();
         let tickets = assignments.get(&key).map_or(&[][..], Vec::as_slice);
         let Some(events) = activity.get(&key) else {
             continue;
         };
-        let keys = super::assign::focus_keys(&config.team_keys, tickets);
-        focus.insert(key, derive(events, report.run_ms, window_ms, None, &keys));
+        let keys = super::assign::ticket_keys(&config.team_keys, tickets);
+        observed.insert(key, derive(events, report.run_ms, window_ms, None, &keys));
     }
-    focus
+    observed
 }
 
 /// One hook event of a lane with the location it touched.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FocusEvent {
+pub struct ObservedEvent {
     /// Relay server time, Unix milliseconds.
     pub server_ms: i64,
     /// The working directory of the event.
@@ -68,10 +68,10 @@ pub struct FocusEvent {
     pub session: String,
 }
 
-/// The focus of a lane at one moment.
+/// The observed ticket of a lane at one moment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum Focus {
+pub enum Observed {
     /// Exactly one ticket in the window.
     Ticket {
         /// The ticket identifier.
@@ -91,8 +91,8 @@ pub enum Focus {
     },
 }
 
-impl Focus {
-    /// The focused ticket when the focus is unambiguous.
+impl Observed {
+    /// The observed ticket when it is unambiguous.
     #[must_use]
     pub fn ticket(&self) -> Option<&str> {
         match self {
@@ -158,7 +158,7 @@ pub fn ticket_in(text: &str, keys: &[String]) -> Option<String> {
 /// The ticket of one event. An event whose working directory is not a git worktree (no branch)
 /// names no ticket: FR-037 reads the directory name only for a worktree.
 #[implements("FR-037-AC-1")]
-pub(super) fn event_ticket(event: &FocusEvent, keys: &[String]) -> Option<String> {
+pub(super) fn event_ticket(event: &ObservedEvent, keys: &[String]) -> Option<String> {
     if event.branch.is_empty() {
         return None;
     }
@@ -170,20 +170,20 @@ pub(super) fn event_ticket(event: &FocusEvent, keys: &[String]) -> Option<String
     })
 }
 
-/// The focus at `at_ms` over the events inside `window_ms` before it, and not before
+/// The observed ticket at `at_ms` over the events inside `window_ms` before it, and not before
 /// `not_before_ms` when given (confirmation of an order considers only the events after the
 /// order was sent, so a lane that left another ticket is not held ambiguous by the window).
 #[must_use]
 #[implements("FR-037-AC-1", "FR-037-AC-2")]
 pub fn derive(
-    events: &[FocusEvent],
+    events: &[ObservedEvent],
     at_ms: i64,
     window_ms: i64,
     not_before_ms: Option<i64>,
     keys: &[String],
-) -> Focus {
+) -> Observed {
     let floor = (at_ms - window_ms).max(not_before_ms.map_or(i64::MIN, |ms| ms - 1));
-    let mut inside: Vec<&FocusEvent> = events
+    let mut inside: Vec<&ObservedEvent> = events
         .iter()
         .filter(|e| e.server_ms <= at_ms && e.server_ms > floor)
         .collect();
@@ -198,7 +198,7 @@ pub fn derive(
     match tickets.as_slice() {
         [] => {
             let in_worktree = inside.iter().any(|e| !e.branch.is_empty());
-            Focus::None {
+            Observed::None {
                 reason: if in_worktree {
                     "no_ticket"
                 } else {
@@ -206,10 +206,10 @@ pub fn derive(
                 },
             }
         }
-        [one] => Focus::Ticket {
+        [one] => Observed::Ticket {
             ticket: one.clone(),
         },
-        [.., recent] => Focus::Ambiguous {
+        [.., recent] => Observed::Ambiguous {
             recent: recent.clone(),
             tickets: tickets.clone(),
         },
@@ -225,8 +225,8 @@ mod tests {
         vec!["SWM".into()]
     }
 
-    fn event(ms: i64, cwd: &str, branch: &str) -> FocusEvent {
-        FocusEvent {
+    fn event(ms: i64, cwd: &str, branch: &str) -> ObservedEvent {
+        ObservedEvent {
             server_ms: ms,
             cwd: cwd.into(),
             branch: branch.into(),
@@ -234,7 +234,7 @@ mod tests {
         }
     }
 
-    fn focus_report(lanes: &[&str], at_ms: i64) -> FleetReport {
+    fn observed_report(lanes: &[&str], at_ms: i64) -> FleetReport {
         FleetReport {
             schema_version: super::super::SCHEMA_VERSION,
             complete: true,
@@ -254,8 +254,9 @@ mod tests {
                     last_event_ms: None,
                     evidence: Vec::new(),
                     compile_seconds: None,
-                    focus: Some("SWM-999".into()),
-                    lane_focus: None,
+                    observed: Some("SWM-999".into()),
+                    scope: None,
+                    current: None,
                     pause: None,
                     thresholds_defaulted: false,
                     schema_version: 3,
@@ -271,16 +272,16 @@ mod tests {
 
     #[test]
     #[trace("FR-037-AC-1", "FR-037-AC-4", "FR-054-AC-2", "FR-054-AC-6")]
-    fn shared_focus_read_uses_hook_branches_and_directories_instead_of_reported_focus() {
+    fn shared_observed_read_uses_hook_branches_and_directories_instead_of_reported_tickets() {
         let config = FleetConfig {
             team_keys: keys(),
-            focus_window: std::time::Duration::from_millis(1000),
+            observed_window: std::time::Duration::from_millis(1000),
             ..FleetConfig::default()
         };
         let branch_lane = "draco:qsl:code";
         let directory_lane = "draco:qsl:review";
         let missing_lane = "draco:qsl:unreadable";
-        let report = focus_report(&[branch_lane, directory_lane, missing_lane], 200);
+        let report = observed_report(&[branch_lane, directory_lane, missing_lane], 200);
         let assignments = BTreeMap::from([(branch_lane.to_owned(), vec!["IR-42".into()])]);
         let activity = BTreeMap::from([
             (
@@ -294,17 +295,17 @@ mod tests {
         ]);
         let states = derive_states(&config, &report, &assignments, &activity);
         assert_eq!(
-            states.get(branch_lane).and_then(Focus::ticket),
+            states.get(branch_lane).and_then(Observed::ticket),
             Some("IR-42"),
             "assignment team keys and hook branch determine the exact uptake ticket"
         );
         assert_eq!(
-            states.get(directory_lane).and_then(Focus::ticket),
+            states.get(directory_lane).and_then(Observed::ticket),
             Some("SWM-43")
         );
         assert!(
             !states.contains_key(missing_lane),
-            "a missing event read cannot become a self-reported focus"
+            "a missing event read cannot become a self-reported ticket"
         );
     }
 
@@ -334,7 +335,7 @@ mod tests {
         let events = [event(1, "/w", "swm-1-a"), event(100, "/w", "swm-2-b")];
         assert!(matches!(
             derive(&events, 100, 1_000, None, &keys()),
-            Focus::Ambiguous { ref recent, ref tickets }
+            Observed::Ambiguous { ref recent, ref tickets }
                 if recent == "SWM-2" && tickets == &["SWM-1", "SWM-2"]
         ));
         assert_eq!(
@@ -343,19 +344,19 @@ mod tests {
         );
         assert_eq!(
             derive(&[event(1, "", "")], 1, 10, None, &keys()),
-            Focus::None {
+            Observed::None {
                 reason: "no_worktree"
             }
         );
         assert_eq!(
             derive(&[event(1, "/tmp/swm-9", "")], 1, 10, None, &keys()),
-            Focus::None {
+            Observed::None {
                 reason: "no_worktree"
             }
         );
         assert_eq!(
             derive(&[event(1, "/tmp", "main")], 1, 10, None, &keys()),
-            Focus::None {
+            Observed::None {
                 reason: "no_ticket"
             }
         );
@@ -367,7 +368,7 @@ mod tests {
         let events = [event(10, "/w", "swm-999-x"), event(200, "/w", "swm-211-y")];
         assert!(matches!(
             derive(&events, 300, 600_000, None, &keys()),
-            Focus::Ambiguous { .. }
+            Observed::Ambiguous { .. }
         ));
         assert_eq!(
             derive(&events, 300, 600_000, Some(100), &keys()).ticket(),

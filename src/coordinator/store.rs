@@ -56,9 +56,21 @@ impl Store {
         connection
             .busy_timeout(Duration::from_millis(250))
             .map_err(error)?;
-        connection.execute_batch("PRAGMA foreign_keys=ON;
+        discard_other_versions(&connection)?;
+        connection
+            .execute_batch(
+                "PRAGMA foreign_keys=ON;
             CREATE TABLE IF NOT EXISTS guard_meta(version INTEGER NOT NULL);
-            INSERT INTO guard_meta SELECT 2 WHERE NOT EXISTS(SELECT 1 FROM guard_meta);
+",
+            )
+            .map_err(error)?;
+        connection
+            .execute(
+                "INSERT INTO guard_meta SELECT ?1 WHERE NOT EXISTS(SELECT 1 FROM guard_meta)",
+                [SCHEMA_VERSION],
+            )
+            .map_err(error)?;
+        connection.execute_batch("
             CREATE TABLE IF NOT EXISTS guard_reports(coordinator TEXT NOT NULL,program TEXT NOT NULL,report TEXT NOT NULL,PRIMARY KEY(coordinator,program));
             CREATE TABLE IF NOT EXISTS guard_conditions(coordinator TEXT NOT NULL,program TEXT NOT NULL,id TEXT NOT NULL,finding TEXT NOT NULL,PRIMARY KEY(coordinator,program,id));
             CREATE TABLE IF NOT EXISTS guard_binding_hints(coordinator TEXT NOT NULL,program TEXT NOT NULL,binding TEXT NOT NULL,PRIMARY KEY(coordinator,program));
@@ -236,20 +248,7 @@ impl Store {
                 "scoped inventory expired or is future dated at observation completion".into(),
             );
         }
-        let heads = observation
-            .lanes
-            .iter()
-            .map(|lane| {
-                (
-                    lane.lane.clone(),
-                    remaining_assignments(&observation, lane)
-                        .and_then(|tickets| tickets.into_iter().next()),
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
         for lane in &mut observation.lanes {
-            let head = heads.get(&lane.lane).and_then(|head| head.as_deref());
-            lane.focus_check = focus_check(lane, head);
             if lane.pause.is_some() {
                 // A parked lane keeps its queue and order reservations but raises nothing.
                 continue;
@@ -409,7 +408,7 @@ impl Store {
                                 .join(", ")
                         )
                     };
-                    if let Some(check) = &lane.focus_check {
+                    if let Some(check) = &lane.out_of_scope {
                         finding.action.push_str("; ");
                         finding.action.push_str(check);
                     }
@@ -875,6 +874,36 @@ fn apply_suppression(finding: &mut Finding, now: i64) {
     }
 }
 
+/// Drops every table of a store written at another schema version, so it is rebuilt empty.
+/// The store only caches state; nothing is converted.
+#[implements("FR-054-AC-21")]
+fn discard_other_versions(connection: &Connection) -> Result<(), GuardError> {
+    let has_meta: bool = connection
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='guard_meta')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(error)?;
+    if !has_meta {
+        return Ok(());
+    }
+    let version: Option<u32> = connection
+        .query_row("SELECT version FROM guard_meta", [], |row| row.get(0))
+        .optional()
+        .map_err(error)?;
+    if version.is_none_or(|version| version == SCHEMA_VERSION) {
+        return Ok(());
+    }
+    connection
+        .execute_batch(
+            "DROP TABLE IF EXISTS guard_reports; DROP TABLE IF EXISTS guard_conditions;
+             DROP TABLE IF EXISTS guard_binding_hints; DROP TABLE IF EXISTS guard_prompt_budget;
+             DROP TABLE IF EXISTS guard_meta;",
+        )
+        .map_err(error)
+}
+
 fn read_report(
     connection: &Connection,
     coordinator: &str,
@@ -1010,32 +1039,15 @@ fn expected_work(lane: &super::LaneObservation, ticket: &str) -> bool {
     lane.unavailable.is_none()
         && matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
         && lane
-            .focus
+            .observed
             .as_deref()
-            .is_some_and(|focus| focus.eq_ignore_ascii_case(ticket))
+            .is_some_and(|observed| observed.eq_ignore_ascii_case(ticket))
 }
 
 /// The operator pauses of the scoped lanes, in lane order.
 #[implements("FR-054-AC-16")]
 fn parked_lanes(lanes: &[super::LaneObservation]) -> Vec<relay_work_wire::LanePauseRecord> {
     lanes.iter().filter_map(|lane| lane.pause.clone()).collect()
-}
-
-/// How the relay lane focus compares with the lane's assigned ticket: `None` when the lane has
-/// no assigned ticket, no focus record, or a focus on that ticket.
-#[implements("FR-054-AC-17")]
-fn focus_check(lane: &super::LaneObservation, head: Option<&str>) -> Option<String> {
-    let (head, target) = (head?, lane.lane_focus.as_ref()?);
-    if target.kind == relay_work_wire::FocusTargetKind::Ticket
-        && target.id.eq_ignore_ascii_case(head)
-    {
-        return None;
-    }
-    Some(format!(
-        "lane focus {}:{} is not its assigned ticket {head}",
-        target.kind.as_str(),
-        target.id
-    ))
 }
 
 fn finding_priority(kind: ConditionKind) -> u8 {
@@ -1080,6 +1092,33 @@ mod generation_race_tests {
             }
         });
         true
+    }
+
+    #[test]
+    #[trace("FR-054-AC-21")]
+    fn a_store_of_another_schema_version_is_discarded_and_rebuilt() {
+        let directory = tempfile::tempdir().expect("scratch state");
+        let path = directory.path().join("guard.sqlite3");
+        drop(Store::open(&path).expect("new store"));
+        let old = Connection::open(&path).expect("old store");
+        old.execute_batch(
+            "UPDATE guard_meta SET version=2;
+             INSERT INTO guard_reports VALUES('a:b:c','qsl','{\"schema_version\":2,\"lanes\":[{\"focus\":null}]}');",
+        )
+        .expect("plant an old report");
+        drop(old);
+        let store = Store::open(&path).expect("an old store is discarded, not refused");
+        assert!(
+            store
+                .read("a:b:c", "qsl")
+                .expect("no decode error")
+                .is_none()
+        );
+        let version: u32 = store
+            .0
+            .query_row("SELECT version FROM guard_meta", [], |row| row.get(0))
+            .expect("version");
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     #[test]

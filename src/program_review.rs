@@ -4,6 +4,7 @@
 //! Program-level scope files and a live initiative/project roadmap.
 
 use crate::scope::classify_leaves;
+use crate::work_scope::{Scope, ScopeRefKind};
 use crate::{Error, Initiative, Issue, Project, WorkflowStateType, WorkspaceSnapshot};
 use ix_trace_rs::implements;
 use reqwest::blocking::Client;
@@ -14,10 +15,15 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 use thiserror::Error as ThisError;
 
-/// One program's definition: membership, lanes, Linear team and roles (FR-019).
+/// The only scope-file version this build reads and writes.
+pub const SCOPE_FILE_VERSION: i64 = 2;
+
+/// One program's definition: scope, lanes, Linear team and roles (FR-019, FR-055).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramScope {
+    /// Scope-file version; only [`SCOPE_FILE_VERSION`] is read.
+    pub version: i64,
     pub program: String,
     /// Linear team key of the program's tickets, such as `QSL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -37,16 +43,13 @@ pub struct ProgramScope {
     /// Location of the program's plan document.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
-    #[serde(default)]
-    pub initiatives: Vec<NamedRef>,
-    #[serde(default)]
-    pub projects: Vec<ProjectPlacement>,
+    /// What the program covers, set with `scope set --program`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
     #[serde(default)]
     pub repos: Vec<RepositoryRef>,
     #[serde(default)]
     pub lanes: Vec<LaneRef>,
-    #[serde(default)]
-    pub out_of_scope: Vec<String>,
 }
 
 const GITHUB_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -56,21 +59,6 @@ fn github_client(timeout: Duration) -> Result<Client, reqwest::Error> {
         .user_agent("ix-board")
         .timeout(timeout)
         .build()
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct NamedRef {
-    pub name: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectPlacement {
-    pub name: String,
-    pub primary_initiative: String,
-    #[serde(default)]
-    pub also_in: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -87,8 +75,6 @@ pub struct RepositoryRef {
 pub struct LaneRef {
     /// Relay address in `server:workspace:tab` form.
     pub address: String,
-    /// What this lane owns in the program.
-    pub owns: String,
     /// Number of tickets the lane works at once; one when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots: Option<u32>,
@@ -124,31 +110,104 @@ impl From<ProgramReviewError> for Error {
 }
 
 impl ProgramScope {
+    /// Reads and validates a version-2 scope file.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read or parsed, has another version, or fails validation.
+    #[implements("FR-019-AC-1", "FR-055-AC-8")]
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ProgramReviewError> {
-        let scope: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
+        Self::parse(&std::fs::read_to_string(path)?)
+    }
+
+    /// Parses and validates scope-file text.
+    ///
+    /// # Errors
+    ///
+    /// As [`ProgramScope::load`].
+    #[implements("FR-019-AC-1", "FR-055-AC-8")]
+    pub fn parse(text: &str) -> Result<Self, ProgramReviewError> {
+        let value: toml::Value = toml::from_str(text)?;
+        let version = value.get("version").and_then(toml::Value::as_integer);
+        if version != Some(SCOPE_FILE_VERSION) {
+            let found = version.map_or_else(|| "no version".to_owned(), |v| format!("version {v}"));
+            return Err(ProgramReviewError::InvalidScope(format!(
+                "scope file has {found}; this ix-board reads version {SCOPE_FILE_VERSION} only and \
+                 converts nothing: move the file aside, then recreate the program with \
+                 `ix-board program create <P> --coordinator ADDR --workspace WS --path <this file>`, \
+                 `program set`, `program lane add`, `program repo add` and \
+                 `scope set --program <P>` (see docs/scope.md, \"Recreating a scope file\")"
+            )));
+        }
+        let scope: Self = toml::from_str(text)?;
         scope.validate()?;
         Ok(scope)
     }
 
+    /// Writes this scope as a new file at `path` through the scope-file writer.
+    ///
+    /// # Errors
+    ///
+    /// The file exists (there is no overwrite), the scope is invalid, or it cannot be written.
+    #[implements("FR-055-AC-3", "FR-055-AC-8", "FR-055-AC-19")]
+    pub fn create_new(&self, path: impl AsRef<Path>) -> Result<(), ProgramReviewError> {
+        let path = path.as_ref();
+        self.validate()?;
+        let text = self.render()?;
+        crate::file_write::edit(path, |existing| match existing {
+            Some(_) => Err(ProgramReviewError::InvalidScope(format!(
+                "{} already exists; move it aside first",
+                path.display()
+            ))),
+            None => Ok((text, ())),
+        })
+    }
+
+    /// Edits the scope file at `path` under its lock: reads it again, applies `change`,
+    /// validates the result and replaces the file, keeping the comments and layout of every
+    /// key the change leaves alone. Returns the saved scope.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read or is invalid, `change` refuses, the result is invalid, or the
+    /// file cannot be written; the file is then unchanged.
+    #[implements("FR-055-AC-3", "FR-055-AC-17", "FR-055-AC-19")]
+    pub fn edit(
+        path: impl AsRef<Path>,
+        change: impl FnOnce(&mut Self) -> Result<(), ProgramReviewError>,
+    ) -> Result<Self, ProgramReviewError> {
+        let path = path.as_ref();
+        crate::file_write::edit(path, |existing| {
+            let existing = existing.ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("{} does not exist", path.display()),
+                )
+            })?;
+            let mut scope = Self::parse(&existing)?;
+            change(&mut scope)?;
+            scope.validate()?;
+            let text = crate::file_write::merge_toml(&existing, &scope.render()?)
+                .map_err(ProgramReviewError::InvalidScope)?;
+            Ok((text, scope))
+        })
+    }
+
+    fn render(&self) -> Result<String, ProgramReviewError> {
+        toml::to_string_pretty(self)
+            .map_err(|error| ProgramReviewError::InvalidScope(error.to_string()))
+    }
+
     fn validate(&self) -> Result<(), ProgramReviewError> {
+        if self.version != SCOPE_FILE_VERSION {
+            return Err(ProgramReviewError::InvalidScope(format!(
+                "version must be {SCOPE_FILE_VERSION}"
+            )));
+        }
         if self.program.trim().is_empty() {
             return Err(ProgramReviewError::InvalidScope(
                 "program name must not be empty".to_owned(),
             ));
-        }
-        let mut seen_projects = BTreeSet::new();
-        for project in &self.projects {
-            if project.name.trim().is_empty() || project.primary_initiative.trim().is_empty() {
-                return Err(ProgramReviewError::InvalidScope(
-                    "each project needs a name and primary_initiative".to_owned(),
-                ));
-            }
-            if !seen_projects.insert(project.name.to_lowercase()) {
-                return Err(ProgramReviewError::InvalidScope(format!(
-                    "project {} is placed more than once",
-                    project.name
-                )));
-            }
         }
         for repo in &self.repos {
             if !valid_repo_path(&repo.name) || repo.purpose.trim().is_empty() {
@@ -160,9 +219,9 @@ impl ProgramScope {
         }
         let mut seen_lanes = BTreeSet::new();
         for lane in &self.lanes {
-            if !crate::relay_address::is_valid(&lane.address) || lane.owns.trim().is_empty() {
+            if !crate::relay_address::is_valid(&lane.address) {
                 return Err(ProgramReviewError::InvalidScope(format!(
-                    "lane {:?} needs server:workspace:tab and an ownership description",
+                    "lane {:?} needs a server:workspace:tab address",
                     lane.address
                 )));
             }
@@ -223,6 +282,30 @@ impl ProgramScope {
         self.herdr_workspace.as_deref().unwrap_or(&self.program)
     }
 
+    /// The program scope, or an empty one when none is set.
+    #[must_use]
+    pub fn work_scope(&self) -> Scope {
+        self.scope.clone().unwrap_or_default()
+    }
+
+    /// A new version-2 scope file with roles and no scope.
+    #[must_use]
+    pub fn new(program: &str) -> Self {
+        Self {
+            version: SCOPE_FILE_VERSION,
+            program: program.to_owned(),
+            linear_team: None,
+            herdr_workspace: None,
+            coordinator: None,
+            orchestrator: None,
+            planner: None,
+            plan: None,
+            scope: None,
+            repos: Vec::new(),
+            lanes: Vec::new(),
+        }
+    }
+
     /// Hash of the parts the coordinator guard depends on: the program
     /// name, the coordinator and the worker lane addresses. Projects, repositories, lane
     /// descriptions, slots and comments do not change it.
@@ -247,14 +330,15 @@ impl ProgramScope {
         )
     }
 
-    /// Hash of the program's membership: its Linear team, project names and repositories. Lane
+    /// Hash of the program's membership: its Linear team, scope references and repositories. Lane
     /// descriptions, slots, roles and comments do not change it.
     #[implements("FR-054-AC-20")]
     pub fn membership_revision(&self) -> String {
         let projects: BTreeSet<String> = self
-            .projects
+            .scope
             .iter()
-            .map(|project| project.name.to_lowercase())
+            .flat_map(|scope| &scope.refs)
+            .map(|reference| reference.key().to_lowercase())
             .collect();
         let repos: BTreeSet<String> = self
             .repos
@@ -263,7 +347,7 @@ impl ProgramScope {
             .collect();
         // Counts separate the two name lists so a name cannot move between them unnoticed.
         hash_parts(
-            b"program-membership-v1\0",
+            b"program-membership-v2\0",
             [
                 self.linear_team
                     .as_deref()
@@ -324,7 +408,6 @@ pub struct ScopeCheckReport {
     pub missing_initiatives: Vec<String>,
     pub missing_projects: Vec<String>,
     pub missing_repositories: Vec<String>,
-    pub unplaced_projects: Vec<String>,
     /// The scope file's `plan`, shown for reference; it does not affect validity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
@@ -335,7 +418,6 @@ impl ScopeCheckReport {
         self.missing_initiatives.is_empty()
             && self.missing_projects.is_empty()
             && self.missing_repositories.is_empty()
-            && self.unplaced_projects.is_empty()
     }
 }
 
@@ -438,66 +520,39 @@ fn github_cli_token() -> Option<String> {
     (!token.is_empty()).then_some(token)
 }
 
-/// Deterministic catalog validation, used for both live checks and recorded fixtures.
+/// Deterministic catalog validation, used for both live checks and recorded fixtures: every
+/// initiative and project reference of the program scope must name a live record.
 #[implements("FR-019-AC-2", "FR-019-AC-6")]
 pub fn validate_scope_catalog(
     scope: &ProgramScope,
     initiatives: &[Initiative],
     projects: &[Project],
 ) -> ScopeCheckReport {
-    let mut required_initiatives: Vec<String> =
-        scope.initiatives.iter().map(|i| i.name.clone()).collect();
-    required_initiatives.extend(scope.projects.iter().flat_map(|project| {
-        std::iter::once(project.primary_initiative.clone()).chain(project.also_in.iter().cloned())
-    }));
-    required_initiatives.sort_by_key(|name| name.to_lowercase());
-    required_initiatives.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
-    let scoped_initiatives = required_initiatives.clone();
-
-    let missing_initiatives = required_initiatives
-        .into_iter()
-        .filter(|wanted| {
-            !initiatives
-                .iter()
-                .any(|known| same_name(&known.name, wanted))
-        })
-        .collect();
-    let missing_projects = scope
-        .projects
-        .iter()
-        .filter(|wanted| {
-            !projects
-                .iter()
-                .any(|known| same_name(&known.name, &wanted.name))
-        })
-        .map(|item| item.name.clone())
-        .collect();
-
-    let placed: BTreeSet<String> = scope
-        .projects
-        .iter()
-        .map(|project| project.name.to_lowercase())
-        .collect();
-    let unplaced_projects = projects
-        .iter()
-        .filter(|project| {
-            project.initiatives.iter().any(|initiative| {
-                scoped_initiatives
-                    .iter()
-                    .any(|listed| same_name(listed, &initiative.name))
-            })
-        })
-        .filter(|project| !placed.contains(&project.name.to_lowercase()))
-        .map(|project| project.name.clone())
-        .collect();
+    let refs = scope.scope.iter().flat_map(|s| &s.refs);
+    let shown = |r: &crate::work_scope::ScopeRef| r.to_string();
     let mut report = ScopeCheckReport {
-        missing_initiatives,
-        missing_projects,
+        missing_initiatives: refs
+            .clone()
+            .filter(|r| r.kind == ScopeRefKind::Initiative)
+            .filter(|r| {
+                !initiatives.iter().any(|known| known.id == r.id)
+                    && !projects
+                        .iter()
+                        .flat_map(|p| &p.initiatives)
+                        .any(|known| known.id == r.id)
+            })
+            .map(shown)
+            .collect(),
+        missing_projects: refs
+            .filter(|r| r.kind == ScopeRefKind::Project)
+            .filter(|r| !projects.iter().any(|known| known.id.0 == r.id))
+            .map(shown)
+            .collect(),
         missing_repositories: Vec::new(),
-        unplaced_projects,
         plan: scope.plan.clone(),
     };
-    report.unplaced_projects.sort();
+    report.missing_initiatives.sort();
+    report.missing_projects.sort();
     report
 }
 
@@ -523,17 +578,8 @@ pub struct ProgramRoadmap {
     pub initiatives_without_projects: Vec<String>,
     pub projects_in_multiple_initiatives: Vec<String>,
     pub projects_missing_from_scope: Vec<String>,
-    pub project_membership_mismatches: Vec<ProjectInitiativeMismatch>,
     pub missing_scope_initiatives: Vec<String>,
     pub missing_scope_projects: Vec<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectInitiativeMismatch {
-    pub project: String,
-    pub missing_from_linear: Vec<String>,
-    pub missing_from_scope: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -614,6 +660,61 @@ pub fn build_roadmap(
     report
 }
 
+/// The initiatives and projects a program scope selects for the roadmap: its initiative
+/// references with their projects, and its project references with their initiatives.
+struct ScopedRoadmap {
+    initiative_ids: BTreeSet<String>,
+    project_ids: BTreeSet<String>,
+    missing_initiatives: Vec<String>,
+    missing_projects: Vec<String>,
+}
+
+impl ScopedRoadmap {
+    #[implements("FR-020-AC-2")]
+    fn new(file: &ProgramScope, initiatives: &[Initiative], workspace: &WorkspaceSnapshot) -> Self {
+        let mut out = Self {
+            initiative_ids: BTreeSet::new(),
+            project_ids: BTreeSet::new(),
+            missing_initiatives: Vec::new(),
+            missing_projects: Vec::new(),
+        };
+        for reference in file.scope.iter().flat_map(|scope| &scope.refs) {
+            let label = reference
+                .label
+                .clone()
+                .unwrap_or_else(|| reference.id.clone());
+            match reference.kind {
+                ScopeRefKind::Initiative => {
+                    if !initiatives.iter().any(|i| i.id == reference.id) {
+                        out.missing_initiatives.push(label);
+                        continue;
+                    }
+                    out.initiative_ids.insert(reference.id.clone());
+                    out.project_ids.extend(
+                        workspace
+                            .projects
+                            .iter()
+                            .filter(|p| p.initiatives.iter().any(|i| i.id == reference.id))
+                            .map(|p| p.id.0.clone()),
+                    );
+                }
+                ScopeRefKind::Project => {
+                    let Some(project) = workspace.projects.iter().find(|p| p.id.0 == reference.id)
+                    else {
+                        out.missing_projects.push(label);
+                        continue;
+                    };
+                    out.project_ids.insert(project.id.0.clone());
+                    out.initiative_ids
+                        .extend(project.initiatives.iter().map(|i| i.id.clone()));
+                }
+                ScopeRefKind::Ticket => {}
+            }
+        }
+        out
+    }
+}
+
 /// Build one row per project from a live workspace snapshot. Scope placement
 /// names the primary initiative; remaining memberships are rendered as `also_in`.
 fn group_roadmap(
@@ -632,66 +733,23 @@ fn group_roadmap(
                 .or_insert_with(|| member.name.clone());
         }
     }
-    let selected_initiatives: Vec<&Initiative> = match scope {
-        Some(scope) => {
-            let mut names: Vec<String> = scope
-                .initiatives
-                .iter()
-                .map(|item| item.name.clone())
-                .collect();
-            names.extend(scope.projects.iter().flat_map(|project| {
-                std::iter::once(project.primary_initiative.clone())
-                    .chain(project.also_in.iter().cloned())
-            }));
-            initiatives
-                .iter()
-                .filter(|initiative| names.iter().any(|name| same_name(name, &initiative.name)))
-                .collect()
-        }
+    let scoped = scope.map(|file| ScopedRoadmap::new(file, initiatives, workspace));
+    let selected_initiatives: Vec<&Initiative> = match &scoped {
+        Some(scoped) => initiatives
+            .iter()
+            .filter(|initiative| scoped.initiative_ids.contains(&initiative.id))
+            .collect(),
         None => initiatives.iter().collect(),
     };
     let selected_names = selected_initiatives
         .iter()
         .map(|initiative| initiative.name.clone())
         .collect::<BTreeSet<_>>();
-    let mut missing_scope_initiatives = scope
-        .into_iter()
-        .flat_map(|scope| {
-            scope
-                .initiatives
-                .iter()
-                .map(|item| item.name.clone())
-                .chain(scope.projects.iter().flat_map(|placement| {
-                    std::iter::once(placement.primary_initiative.clone())
-                        .chain(placement.also_in.iter().cloned())
-                }))
-        })
-        .filter(|name| {
-            !initiatives
-                .iter()
-                .any(|initiative| same_name(&initiative.name, name))
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
+    let (mut missing_scope_initiatives, mut missing_scope_projects) = scoped
+        .as_ref()
+        .map(|s| (s.missing_initiatives.clone(), s.missing_projects.clone()))
+        .unwrap_or_default();
     sort_names(&mut missing_scope_initiatives);
-    let mut missing_scope_projects = scope
-        .into_iter()
-        .flat_map(|scope| {
-            scope
-                .projects
-                .iter()
-                .map(|placement| placement.name.clone())
-        })
-        .filter(|name| {
-            !workspace
-                .projects
-                .iter()
-                .any(|project| same_name(&project.name, name))
-        })
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
     sort_names(&mut missing_scope_projects);
 
     let mut result = GroupedRoadmap {
@@ -703,7 +761,6 @@ fn group_roadmap(
             initiatives_without_projects: Vec::new(),
             projects_in_multiple_initiatives: Vec::new(),
             projects_missing_from_scope: Vec::new(),
-            project_membership_mismatches: Vec::new(),
             missing_scope_initiatives,
             missing_scope_projects,
         },
@@ -715,12 +772,10 @@ fn group_roadmap(
             if !assigned.insert(project.id.0.clone()) {
                 continue;
             }
-            let declared = scope.and_then(|file| {
-                file.projects
-                    .iter()
-                    .find(|item| same_name(&item.name, &project.name))
-            });
-            if scope.is_some() && declared.is_none() {
+            let declared = scoped
+                .as_ref()
+                .is_none_or(|s| s.project_ids.contains(&project.id.0));
+            if !declared {
                 assigned.remove(&project.id.0);
                 continue;
             }
@@ -731,22 +786,19 @@ fn group_roadmap(
                 .collect();
             memberships.sort_by(|left, right| compare_names(left, right));
             memberships.dedup_by(|a, b| same_name(a, b));
-            let primary = declared
-                .map(|item| item.primary_initiative.as_str())
-                .or_else(|| memberships.first().map(String::as_str));
+            let primary = memberships
+                .iter()
+                .find(|name| scoped.is_none() || selected_names.contains(*name))
+                .map(String::as_str);
             if !primary.is_some_and(|name| same_name(name, &initiative.name)) {
                 assigned.remove(&project.id.0);
                 continue;
             }
-            let mut also_in = declared
-                .map(|item| item.also_in.clone())
-                .unwrap_or_else(|| {
-                    memberships
-                        .iter()
-                        .filter(|name| !same_name(name, &initiative.name))
-                        .cloned()
-                        .collect()
-                });
+            let mut also_in: Vec<String> = memberships
+                .iter()
+                .filter(|name| !same_name(name, &initiative.name))
+                .cloned()
+                .collect();
             sort_names(&mut also_in);
             if memberships.len() > 1 {
                 result
@@ -779,11 +831,9 @@ fn group_roadmap(
         if assigned.contains(&project.id.0) {
             continue;
         }
-        let included = scope.is_none_or(|file| {
-            file.projects
-                .iter()
-                .any(|item| same_name(&item.name, &project.name))
-        });
+        let included = scoped
+            .as_ref()
+            .is_none_or(|s| s.project_ids.contains(&project.id.0));
         if project.initiatives.is_empty() && included {
             result.unplaced_projects.push(SourceRow {
                 source_id: project.id.0.clone(),
@@ -803,47 +853,6 @@ fn group_roadmap(
                 .push(project.name.clone());
         }
     }
-    if let Some(scope) = scope {
-        for placement in &scope.projects {
-            let Some(project) = workspace
-                .projects
-                .iter()
-                .find(|project| same_name(&project.name, &placement.name))
-            else {
-                continue;
-            };
-            let expected = std::iter::once(placement.primary_initiative.as_str())
-                .chain(placement.also_in.iter().map(String::as_str))
-                .collect::<BTreeSet<_>>();
-            let actual = project
-                .initiatives
-                .iter()
-                .map(|initiative| initiative.name.as_str())
-                .collect::<BTreeSet<_>>();
-            let mut missing_from_linear = expected
-                .iter()
-                .filter(|name| !actual.iter().any(|actual| same_name(name, actual)))
-                .map(|name| (*name).to_owned())
-                .collect::<Vec<_>>();
-            let mut missing_from_scope = actual
-                .iter()
-                .filter(|name| !expected.iter().any(|expected| same_name(name, expected)))
-                .map(|name| (*name).to_owned())
-                .collect::<Vec<_>>();
-            sort_names(&mut missing_from_linear);
-            sort_names(&mut missing_from_scope);
-            if !missing_from_linear.is_empty() || !missing_from_scope.is_empty() {
-                result
-                    .report
-                    .project_membership_mismatches
-                    .push(ProjectInitiativeMismatch {
-                        project: project.name.clone(),
-                        missing_from_linear,
-                        missing_from_scope,
-                    });
-            }
-        }
-    }
     result.initiatives.sort_by(|left, right| {
         compare_names(&left.name, &right.name).then_with(|| left.source_id.cmp(&right.source_id))
     });
@@ -855,10 +864,6 @@ fn group_roadmap(
     sort_names(&mut result.report.projects_in_multiple_initiatives);
     result.report.projects_in_multiple_initiatives.dedup();
     sort_names(&mut result.report.projects_missing_from_scope);
-    result
-        .report
-        .project_membership_mismatches
-        .sort_by(|left, right| compare_names(&left.project, &right.project));
     result
 }
 
@@ -938,8 +943,6 @@ pub struct SummaryRoadmap {
     pub projects_in_multiple_initiatives: Vec<String>,
     /// Live projects omitted from the selected scope.
     pub projects_missing_from_scope: Vec<String>,
-    /// Declared and live membership differences.
-    pub project_membership_mismatches: Vec<ProjectInitiativeMismatch>,
     /// Scope-declared initiatives absent from Linear.
     pub missing_scope_initiatives: Vec<String>,
     /// Scope-declared projects absent from Linear.
@@ -991,7 +994,7 @@ pub struct SummaryRoadmapProject {
     pub done: Option<usize>,
     /// Canceled and duplicate leaf tasks, not part of `total`; null when unavailable.
     pub canceled: Option<usize>,
-    /// Countable leaf tasks (`done` plus `open`), as `focus status` counts them; null
+    /// Countable leaf tasks (`done` plus `open`), as `scope status` counts them; null
     /// when counts are unavailable.
     pub total: Option<usize>,
     /// Where the counts came from; null when counts are unavailable.
@@ -1015,7 +1018,7 @@ const CACHED_COUNTS_SOURCE: &str = "ix_board_cached_issue_leaf_tasks";
 
 impl SummaryRoadmap {
     /// Fills each project row's leaf-task counts from an already-held issue snapshot,
-    /// with the FR-010 leaf classification `focus status` uses. It reads nothing from
+    /// with the FR-010 leaf classification `scope status` uses. It reads nothing from
     /// Linear. `observed_at` is when that snapshot's source read began.
     pub fn count_from_issues(&mut self, detail: &WorkspaceSnapshot, observed_at: &str) {
         let members = detail
@@ -1223,7 +1226,6 @@ pub fn build_summary_roadmap(
         initiatives_without_projects: grouping.report.initiatives_without_projects,
         projects_in_multiple_initiatives: grouping.report.projects_in_multiple_initiatives,
         projects_missing_from_scope: grouping.report.projects_missing_from_scope,
-        project_membership_mismatches: grouping.report.project_membership_mismatches,
         missing_scope_initiatives: grouping.report.missing_scope_initiatives,
         missing_scope_projects: grouping.report.missing_scope_projects,
     }
@@ -1237,16 +1239,8 @@ mod tests {
     fn scope() -> ProgramScope {
         toml::from_str(
             r#"
+version = 2
 program = "QSL"
-out_of_scope = ["Sapho"]
-
-[[initiatives]]
-name = "QSL Core"
-
-[[projects]]
-name = "Compiler"
-primary_initiative = "QSL Core"
-also_in = []
 
 [[repos]]
 name = "agent-ix/quire"
@@ -1254,10 +1248,31 @@ purpose = "QSpec tooling"
 
 [[lanes]]
 address = "host-c:QSL:program-review"
-owns = "program review"
+
+[scope]
+set_by = "host-c:QSL:plan"
+set_at_ms = 0
+
+[[scope.refs]]
+kind = "project"
+id = "Compiler"
+label = "Compiler"
 "#,
         )
         .unwrap()
+    }
+
+    fn with_refs(mut file: ProgramScope, refs: &[(ScopeRefKind, &str, &str)]) -> ProgramScope {
+        let scope = file.scope.get_or_insert_with(Default::default);
+        scope.refs = refs
+            .iter()
+            .map(|(kind, id, label)| crate::work_scope::ScopeRef {
+                kind: *kind,
+                id: (*id).to_owned(),
+                label: Some((*label).to_owned()),
+            })
+            .collect();
+        file
     }
 
     #[test]
@@ -1333,37 +1348,52 @@ count=17"#
     }
 
     #[test]
-    /// Trace: FR-019-AC-1
+    /// Trace: FR-019-AC-1, FR-055-AC-1
     fn scope_loader_reads_the_documented_toml_format() {
-        let input = r#"program = "QSL"
-[[initiatives]]
-name = "QSL Core"
-[[projects]]
-name = "Compiler"
-primary_initiative = "QSL Core"
+        let input = r#"version = 2
+program = "QSL"
 [[repos]]
 name = "agent-ix/quire"
 purpose = "Spec tooling"
 [[lanes]]
 address = "host-c:QSL:program-review"
-owns = "program review"
+[scope]
+description = "the compiler"
+set_by = "host-c:QSL:plan"
+set_at_ms = 1
+[[scope.refs]]
+kind = "project"
+id = "0b9b2c1e-0000-4000-8000-000000000001"
+label = "Compiler"
 "#;
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), input).unwrap();
         let loaded = ProgramScope::load(file.path()).unwrap();
         assert_eq!(loaded.program, "QSL");
-        assert_eq!(loaded.projects[0].primary_initiative, "QSL Core");
+        let scope = loaded.scope.as_ref().unwrap();
+        assert_eq!(scope.refs[0].kind, ScopeRefKind::Project);
+        assert_eq!(scope.refs[0].label.as_deref(), Some("Compiler"));
+        std::fs::write(file.path(), "program = \"QSL\"\n").unwrap();
+        let refused = ProgramScope::load(file.path()).unwrap_err().to_string();
+        assert!(refused.contains("version 2"), "{refused}");
     }
 
     #[test]
     /// Trace: FR-019-AC-2
-    fn catalog_check_reports_missing_projects_and_unplaced_projects() {
-        let scope = scope();
+    fn catalog_check_reports_missing_initiative_and_project_refs() {
+        let scope = with_refs(
+            scope(),
+            &[
+                (ScopeRefKind::Project, "Compiler", "Compiler"),
+                (ScopeRefKind::Initiative, "9", "Gone"),
+                (ScopeRefKind::Initiative, "2", "QSL Core"),
+            ],
+        );
         let initiatives = vec![initiative("QSL Core", "2")];
         let projects = vec![project("Runtime", vec![initiative("QSL Core", "2")])];
         let report = validate_scope_catalog(&scope, &initiatives, &projects);
-        assert_eq!(report.missing_projects, ["Compiler"]);
-        assert_eq!(report.unplaced_projects, ["Runtime"]);
+        assert_eq!(report.missing_projects, ["project:Compiler (Compiler)"]);
+        assert_eq!(report.missing_initiatives, ["initiative:9 (Gone)"]);
         assert!(!report.is_valid());
     }
 
@@ -1454,20 +1484,14 @@ owns = "program review"
         let ecosystem = initiative("QSL Ecosystem", "4");
         let zulu = project("Zulu", vec![core.clone(), ecosystem.clone()]);
         let alpha = project("Alpha", Vec::new());
-        let mut file = scope();
-        file.projects.push(ProjectPlacement {
-            name: "Zulu".into(),
-            primary_initiative: "QSL Core".into(),
-            also_in: vec!["QSL Ecosystem".into()],
-        });
-        file.projects.push(ProjectPlacement {
-            name: "Alpha".into(),
-            primary_initiative: "QSL Core".into(),
-            also_in: Vec::new(),
-        });
-        file.initiatives.push(NamedRef {
-            name: "QSL Empty".into(),
-        });
+        let file = with_refs(
+            scope(),
+            &[
+                (ScopeRefKind::Project, "Zulu", "Zulu"),
+                (ScopeRefKind::Project, "Alpha", "Alpha"),
+                (ScopeRefKind::Initiative, "8", "QSL Empty"),
+            ],
+        );
         let initiatives = [initiative("QSL Empty", "8"), ecosystem, core];
         let workspace = WorkspaceSnapshot {
             projects: vec![zulu, alpha],
@@ -1487,7 +1511,7 @@ owns = "program review"
             report.initiatives_without_projects,
             ["QSL Ecosystem", "QSL Empty"]
         );
-        assert!(report.unplaced_projects.is_empty());
+        assert_eq!(report.unplaced_projects[0].name, "Alpha");
         assert_eq!(report.projects_in_multiple_initiatives, ["Zulu"]);
         let unscoped = build_roadmap(&initiatives, &workspace, None);
         assert_eq!(unscoped.unplaced_projects[0].name, "Alpha");
@@ -1547,29 +1571,19 @@ owns = "program review"
 
     #[test]
     /// Trace: FR-020-AC-6
-    fn scoped_roadmap_reports_projects_outside_scope_and_membership_mismatches() {
-        let core = initiative("QSL Core", "2");
+    fn scoped_roadmap_reports_projects_of_scoped_initiatives_outside_scope() {
         let ecosystem = initiative("QSL Ecosystem", "4");
         let compiler = project("Compiler", vec![ecosystem.clone()]);
-        let runtime = project("Runtime", vec![core.clone()]);
+        let runtime = project("Runtime", vec![ecosystem.clone()]);
         let workspace = WorkspaceSnapshot {
             projects: vec![compiler, runtime],
             issues: Vec::new(),
             fetched_at: 0,
         };
 
-        let report = build_roadmap(&[core], &workspace, Some(&scope()));
+        let report = build_roadmap(&[ecosystem], &workspace, Some(&scope()));
 
         assert_eq!(report.projects_missing_from_scope, ["Runtime"]);
-        assert_eq!(report.project_membership_mismatches.len(), 1);
-        assert_eq!(
-            report.project_membership_mismatches[0],
-            ProjectInitiativeMismatch {
-                project: "Compiler".to_owned(),
-                missing_from_linear: vec!["QSL Core".to_owned()],
-                missing_from_scope: vec!["QSL Ecosystem".to_owned()],
-            }
-        );
     }
 
     #[test]
@@ -1581,15 +1595,14 @@ owns = "program review"
             issues: Vec::new(),
             fetched_at: 0,
         };
-        let mut scope = scope();
-        scope.initiatives.push(NamedRef {
-            name: "Missing Initiative".to_owned(),
-        });
-        scope.projects.push(ProjectPlacement {
-            name: "Missing Project".to_owned(),
-            primary_initiative: "Missing Initiative".to_owned(),
-            also_in: Vec::new(),
-        });
+        let scope = with_refs(
+            scope(),
+            &[
+                (ScopeRefKind::Project, "Compiler", "Compiler"),
+                (ScopeRefKind::Initiative, "missing-i", "Missing Initiative"),
+                (ScopeRefKind::Project, "missing-p", "Missing Project"),
+            ],
+        );
 
         let report = build_roadmap(&[core], &workspace, Some(&scope));
 
@@ -1601,37 +1614,19 @@ owns = "program review"
     /// Trace: FR-020-AC-4, FR-020-AC-6
     fn scoped_roadmap_diagnostic_names_sort_case_insensitively_with_stable_ties() {
         let core = initiative("QSL Core", "2");
-        let gamma = initiative("QSL Gamma", "3");
-        let epsilon = initiative("QSL epsilon", "4");
-        let mut file = scope();
-        file.initiatives.extend([
-            NamedRef {
-                name: "zeta Initiative".into(),
-            },
-            NamedRef {
-                name: "alpha Initiative".into(),
-            },
-        ]);
-        file.projects[0] = ProjectPlacement {
-            name: "zeta Compiler".into(),
-            primary_initiative: "QSL Omega".into(),
-            also_in: vec!["QSL beta".into(), "QSL Delta".into()],
-        };
-        file.projects.push(ProjectPlacement {
-            name: "Alpha Compiler".into(),
-            primary_initiative: "qsl alpha".into(),
-            also_in: Vec::new(),
-        });
-        for name in ["zeta Project", "alpha Project", "Alpha Project"] {
-            file.projects.push(ProjectPlacement {
-                name: name.into(),
-                primary_initiative: "QSL Core".into(),
-                also_in: Vec::new(),
-            });
-        }
+        let file = with_refs(
+            scope(),
+            &[
+                (ScopeRefKind::Initiative, "z", "zeta Initiative"),
+                (ScopeRefKind::Initiative, "a", "alpha Initiative"),
+                (ScopeRefKind::Project, "Alpha Compiler", "Alpha Compiler"),
+                (ScopeRefKind::Project, "zp", "zeta Project"),
+                (ScopeRefKind::Project, "ap", "alpha Project"),
+                (ScopeRefKind::Project, "Ap", "Alpha Project"),
+            ],
+        );
         let workspace = WorkspaceSnapshot {
             projects: vec![
-                project("zeta Compiler", vec![gamma, epsilon]),
                 project("Alpha Compiler", vec![core.clone()]),
                 project("zeta Runtime", vec![core.clone()]),
                 project("alpha Runtime", vec![core.clone()]),
@@ -1645,14 +1640,7 @@ owns = "program review"
 
         assert_eq!(
             report.missing_scope_initiatives,
-            [
-                "alpha Initiative",
-                "qsl alpha",
-                "QSL beta",
-                "QSL Delta",
-                "QSL Omega",
-                "zeta Initiative"
-            ]
+            ["alpha Initiative", "zeta Initiative"]
         );
         assert_eq!(
             report.missing_scope_projects,
@@ -1661,26 +1649,6 @@ owns = "program review"
         assert_eq!(
             report.projects_missing_from_scope,
             ["Alpha Runtime", "alpha Runtime", "zeta Runtime"]
-        );
-        assert_eq!(
-            report
-                .project_membership_mismatches
-                .iter()
-                .map(|mismatch| mismatch.project.as_str())
-                .collect::<Vec<_>>(),
-            ["Alpha Compiler", "zeta Compiler"]
-        );
-        assert_eq!(
-            report.project_membership_mismatches[0].missing_from_linear,
-            ["qsl alpha"]
-        );
-        assert_eq!(
-            report.project_membership_mismatches[1].missing_from_linear,
-            ["QSL beta", "QSL Delta", "QSL Omega"]
-        );
-        assert_eq!(
-            report.project_membership_mismatches[1].missing_from_scope,
-            ["QSL epsilon", "QSL Gamma"]
         );
     }
 
@@ -1706,17 +1674,7 @@ owns = "program review"
             lower_alpha.clone(),
             upper_alpha.clone(),
         ];
-        let mut file = scope();
-        file.projects[0] = ProjectPlacement {
-            name: "Scoped".into(),
-            primary_initiative: "QSL Core".into(),
-            also_in: vec![
-                "QSL zeta".into(),
-                "QSL beta".into(),
-                "qsl alpha".into(),
-                "QSL Alpha".into(),
-            ],
-        };
+        let file = with_refs(scope(), &[(ScopeRefKind::Project, "Scoped", "Scoped")]);
         let scoped_workspace = WorkspaceSnapshot {
             projects: vec![project("Scoped", memberships.clone())],
             issues: Vec::new(),
@@ -1726,15 +1684,12 @@ owns = "program review"
         let scoped_project = scoped
             .initiatives
             .iter()
-            .find(|row| row.name == "QSL Core")
+            .find(|row| row.name == "qsl alpha")
             .unwrap()
             .projects
             .first()
             .unwrap();
-        assert_eq!(
-            scoped_project.also_in,
-            ["QSL Alpha", "qsl alpha", "QSL beta", "QSL zeta"]
-        );
+        assert_eq!(scoped_project.also_in, ["QSL beta", "QSL Core", "QSL zeta"]);
 
         let unscoped_workspace = WorkspaceSnapshot {
             projects: vec![project(

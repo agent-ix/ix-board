@@ -132,7 +132,7 @@ pub(crate) fn resolve_milestone_id(
     resolve_milestone_id_in_projects(snapshot, value, None)
 }
 
-/// The same selector grammar restricted to projects already in a focus.
+/// The same selector grammar restricted to projects already in a scope.
 pub(crate) fn resolve_milestone_id_in_projects(
     snapshot: &WorkspaceSnapshot,
     value: &str,
@@ -395,7 +395,7 @@ pub fn select_scope(
         });
     }
     // Selected tickets contribute their containing projects for status rows,
-    // after full-project issue expansion so ticket focus stays partial.
+    // after full-project issue expansion so ticket scope stays partial.
     result.project_ids.extend(
         result
             .issue_ids

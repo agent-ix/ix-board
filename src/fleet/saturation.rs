@@ -1057,7 +1057,7 @@ pub fn read_live(
 
 fn saturation_projects_missing() -> crate::fleet::FleetError {
     crate::fleet::FleetError::Config(
-        "fleet.saturation_projects must list the Linear projects that supply the ready buffer"
+        "the program scope must name the initiatives or projects that supply the ready buffer; pass --program P"
             .to_owned(),
     )
 }
@@ -1087,8 +1087,6 @@ pub fn read_with_report(
     use crate::fleet::Coverage;
     use crate::fleet::live::PromHttp;
     use crate::{LinearGraphQlSource, ReadService, WorkflowStateType};
-    use relay_core::Relay;
-    use relay_core::config::{CoreFlags, load_core};
     use std::collections::{BTreeSet, HashMap};
 
     if config.saturation_projects.is_empty() {
@@ -1117,14 +1115,10 @@ pub fn read_with_report(
         ));
     }
 
-    let relay_settings = load_core(CoreFlags::default())
-        .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?;
-    let mut relay = Relay::connect(&relay_settings.url.value, config.host_timeout)
-        .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?
-        .with_prefix(relay_settings.prefix.value.clone());
-    let assignments = relay
-        .assignments()
-        .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?;
+    let mut relay = crate::fleet::lane_scope::connect(config.host_timeout)
+        .map_err(crate::fleet::FleetError::Tick)?;
+    let assignments = crate::fleet::lane_scope::read_ticket_lists(&mut relay)
+        .map_err(crate::fleet::FleetError::Tick)?;
     let assignment_evidence_available = true;
 
     let source = LinearGraphQlSource::from_env()
@@ -1134,37 +1128,24 @@ pub fn read_with_report(
     let workspace = service
         .workspace_snapshot()
         .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?;
-    let selected: BTreeSet<String> = config
-        .saturation_projects
-        .iter()
-        .map(|project| project.to_lowercase())
-        .collect();
-    let mut project_keys = HashMap::new();
-    let mut matched_projects = BTreeSet::new();
-    for project in &workspace.projects {
-        let key = project
-            .identifier
-            .as_deref()
-            .unwrap_or(&project.name)
-            .to_owned();
-        let key_lower = key.to_lowercase();
-        let name_lower = project.name.to_lowercase();
-        if selected.contains(&key_lower) || selected.contains(&name_lower) {
-            project_keys.insert(project.id.0.clone(), key);
-            if selected.contains(&key_lower) {
-                matched_projects.insert(key_lower);
-            }
-            if selected.contains(&name_lower) {
-                matched_projects.insert(name_lower);
-            }
-        }
-    }
-    let missing_projects: Vec<_> = selected.difference(&matched_projects).cloned().collect();
+    let (selected_ids, missing_projects) =
+        crate::work_scope::expand_selectors(&workspace, &config.saturation_projects);
     if !missing_projects.is_empty() {
         return Err(crate::fleet::FleetError::Config(format!(
-            "fleet.saturation_projects not found in the Linear workspace: {}",
+            "program scope references not found in the Linear workspace: {}",
             missing_projects.join(", ")
         )));
+    }
+    let mut project_keys = HashMap::new();
+    for project in &workspace.projects {
+        if selected_ids.contains(&project.id) {
+            let key = project
+                .identifier
+                .as_deref()
+                .unwrap_or(&project.name)
+                .to_owned();
+            project_keys.insert(project.id.0.clone(), key);
+        }
     }
     let issue_map: HashMap<String, _> = workspace
         .issues
@@ -1180,19 +1161,10 @@ pub fn read_with_report(
     let reachable_lanes = capacity_lanes(report);
     let assignment_keys = assignments
         .iter()
-        .map(|list| {
+        .map(|(lane, tickets)| {
             (
-                list.lane.to_lowercase(),
-                list.tickets
-                    .iter()
-                    .map(|ticket| {
-                        if ticket.id.trim().is_empty() {
-                            ticket.reference.trim().to_lowercase()
-                        } else {
-                            ticket.id.trim().to_lowercase()
-                        }
-                    })
-                    .collect(),
+                lane.clone(),
+                tickets.iter().map(|t| t.trim().to_lowercase()).collect(),
             )
         })
         .collect::<Vec<_>>();
@@ -1200,17 +1172,12 @@ pub fn read_with_report(
     let mut supplied_lanes = BTreeSet::new();
     let mut queued_behind_first = BTreeSet::new();
     let mut lane_project: BTreeMap<String, String> = BTreeMap::new();
-    for list in assignments {
-        let lane = list.lane.to_lowercase();
+    for (lane, tickets) in assignments {
         if !reachable_lanes.contains(&lane) {
             continue;
         }
-        for (position, ticket) in list.tickets.into_iter().enumerate() {
-            let key = if ticket.id.trim().is_empty() {
-                ticket.reference.trim().to_lowercase()
-            } else {
-                ticket.id.trim().to_lowercase()
-            };
+        for (position, ticket) in tickets.into_iter().enumerate() {
+            let key = ticket.trim().to_lowercase();
             let issue = issue_map.get(&key);
             if issue.is_some_and(|issue| is_unfinished_assignment(issue)) {
                 supplied_lanes.insert(lane.clone());
@@ -1278,16 +1245,7 @@ pub fn read_with_report(
         let Some(key) = project_keys.get(&project.id.0) else {
             continue;
         };
-        let aliases = [
-            key.as_str(),
-            project.identifier.as_deref().unwrap_or_default(),
-            project.name.as_str(),
-        ];
-        if let Some(planner) = aliases
-            .iter()
-            .filter_map(|alias| settings.planners.get(&alias.to_lowercase()))
-            .next()
-        {
+        if let Some(planner) = &settings.planner {
             planners.insert(key.to_lowercase(), planner.clone());
         }
     }
@@ -1947,8 +1905,9 @@ mod tests {
                 last_event_ms: None,
                 evidence: Vec::new(),
                 compile_seconds: None,
-                focus: None,
-                lane_focus: None,
+                observed: None,
+                scope: None,
+                current: None,
                 pause: None,
                 thresholds_defaulted: false,
                 schema_version: 1,
@@ -1998,8 +1957,9 @@ mod tests {
             last_event_ms: None,
             evidence: Vec::new(),
             compile_seconds: None,
-            focus: None,
-            lane_focus: None,
+            observed: None,
+            scope: None,
+            current: None,
             pause: None,
             thresholds_defaulted: false,
             schema_version: 1,

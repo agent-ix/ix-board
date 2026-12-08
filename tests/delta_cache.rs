@@ -650,12 +650,12 @@ fn a_delta_adds_a_milestone_that_only_a_changed_issue_names() {
     assert_eq!(milestones[0].target_date.as_deref(), Some("2026-12-01"));
 
     let expansion = reader
-        .focus_expand(&ix_board::FocusSelection {
+        .scope_expand(&ix_board::ScopeSelectors {
             milestones: vec!["New milestone".to_owned()],
             ..Default::default()
         })
         .expect("the new milestone resolves");
-    assert_eq!(expansion.focus_issues.len(), 1);
+    assert_eq!(expansion.scope_issues.len(), 1);
     assert!(expansion.warnings.is_empty());
     assert_eq!(
         expansion.projects[0].milestones[0].issues[0].identifier,

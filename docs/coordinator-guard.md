@@ -28,16 +28,13 @@ Program keys and relay addresses ignore case. Label spaces are preserved.
 
 The scope file uses the [program scope format](program-review.md#scope-file).
 It names the coordinator's verified three-part relay address.
-List the exact projects, repositories and worker lanes that this coordinator owns.
-Exclude the coordinator itself from worker lanes.
+List the repositories and worker lanes that this coordinator owns, and set the
+program scope with `ix-board scope set --program QSL`. Exclude the coordinator itself from worker lanes.
 
 ```toml
+version = 2
 program = "QSL"
 coordinator = "host-a:QSL:plan"
-
-[[projects]]
-name = "QSL Compiler, Runtime & Tooling"
-primary_initiative = "QSL Core"
 
 [[repos]]
 name = "agent-ix/filament-spec-language"
@@ -45,13 +42,21 @@ purpose = "Compiler and runtime work"
 
 [[lanes]]
 address = "host-b:QSL:code"
-owns = "Compiler and runtime tickets"
+
+[scope]
+set_by = "host-a:QSL:plan"
+set_at_ms = 1765152000000
+
+[[scope.refs]]
+kind = "project"
+id = "00000000-0000-4000-8000-000000000002"
+label = "QSL Compiler, Runtime & Tooling"
 ```
 
-The collector resolves projects against a complete bounded Linear snapshot.
+The collector resolves the scope's projects against a complete bounded Linear snapshot.
 It checks current lane assignments, open pull requests, branches and blocker references before identifying unowned ready work.
 The `[[lanes]]` list is the roster: the check evaluates exactly those lanes and no others.
-A lane's tickets come only from its ix-relay assignment list.
+A lane's tickets come only from the ticket references of its ix-relay lane scope.
 A shared human assignee alone does not establish worker ownership. Branch-only ownership remains uncertain until reconciled.
 Missing projects, lanes, references or source coverage produce `UNKNOWN`.
 
@@ -95,13 +100,13 @@ While the pause is in force, the check parks the lane:
 - it is listed under `parked` with the end time, reason and who paused it.
 
 
-The lane keeps its assignment list.
+The lane keeps its lane scope.
 Findings it had before the pause are kept with their reminder counts and come back when the pause ends.
 A pause does not change the scope revision.
 
-### Lane focus and assignment
+### Lane scope and observed ticket
 
-When a lane has an assigned ticket and its `agent-msg focus` names something else, the lane carries `focus_check`, for example `lane focus ticket:SWM-7 is not its assigned ticket SWM-1`.
+When the ticket a lane is observed working on (from its branch or working directory) is outside its lane scope, the lane carries `out_of_scope`, for example `out_of_scope: observed ticket SWM-7 is outside the lane scope ticket:SWM-1`.
 An assigned-idle finding for the lane adds that line to its action.
 The check adds no finding, fault or prompt of its own.
 

@@ -10,9 +10,9 @@ use std::time::{Duration, Instant};
 use ix_trace_rs::implements;
 use relay_core::Relay;
 use relay_core::config::{CoreFlags, load_core};
-use relay_work_wire::{LaneFocus, LanePauseRecord};
+use relay_work_wire::LanePauseRecord;
 
-use crate::fleet::focus::Focus;
+use crate::fleet::observed::Observed;
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, Sources, live};
 use crate::program_review::ProgramScope;
 use crate::{LinearGraphQlSource, ReadPolicy, ReadService, WorkflowStateType};
@@ -86,11 +86,11 @@ pub(super) fn collect(
     let scope = ProgramScope::load(&entry.scope)
         .map_err(|error| GuardError::Configuration(error.to_string()))?;
     if !scope.program.eq_ignore_ascii_case(program)
-        || scope.projects.is_empty()
+        || scope.work_scope().refs.is_empty()
         || scope.lanes.is_empty()
     {
         return Err(GuardError::Configuration(
-            "scope must match the program and explicitly list projects and worker lanes".into(),
+            "scope file must match the program, set a [scope] and list worker lanes".into(),
         ));
     }
     let lane_names: BTreeSet<String> = scope
@@ -156,10 +156,18 @@ pub(super) fn collect(
                 Err(error) => Arc::new(live::UnavailablePrometheus(error.to_string())),
             }
         });
-    let (pauses, focuses) = relay_snapshot.as_ref().map_or_else(
-        |_| (BTreeMap::new(), BTreeMap::new()),
-        |snapshot| (snapshot.lane_pauses.clone(), snapshot.lane_focuses.clone()),
-    );
+    let pauses = relay_snapshot
+        .as_ref()
+        .map_or_else(|_| BTreeMap::new(), |snapshot| snapshot.lane_pauses.clone());
+    // Ownership comes only from the explicit ticket references of the lane scopes (FR-055).
+    let scopes: Result<BTreeMap<String, crate::work_scope::Scope>, String> =
+        match relay_snapshot.as_ref() {
+            Ok(snapshot) => match snapshot.source_errors.get("relay.lane_scope") {
+                Some(error) => Err(error.clone()),
+                None => Ok(snapshot.lane_scopes.clone()),
+            },
+            Err(error) => Err(error.0.clone()),
+        };
     let sources = Sources {
         relay: relay_snapshot,
         series,
@@ -196,27 +204,24 @@ pub(super) fn collect(
             None
         }
     };
-    // Ownership comes only from the FR-072 assignment lists.
-    let assignments = match relay.assignments() {
-        Ok(lists) => Some(
-            lists
+    let assignments = match &scopes {
+        Ok(scopes) => Some(
+            crate::fleet::lane_scope::ticket_lists(scopes)
                 .into_iter()
-                .map(|list| {
+                .map(|(lane, tickets)| {
                     (
-                        list.lane.to_lowercase(),
-                        list.tickets
-                            .into_iter()
-                            .map(|ticket| ticket.id.to_uppercase())
-                            .collect::<Vec<_>>(),
+                        lane,
+                        tickets.iter().map(|t| t.to_uppercase()).collect::<Vec<_>>(),
                     )
                 })
                 .collect::<BTreeMap<_, _>>(),
         ),
         Err(error) => {
-            faults.insert("assignments".into(), bounded(&error.to_string(), 1000));
+            faults.insert("assignments".into(), bounded(error, 1000));
             None
         }
     };
+    let scopes = scopes.unwrap_or_default();
     timing("binding_and_assignments", started.elapsed());
     let independent = Instant::now();
     // The one fleet engine collects and classifies the scoped lanes while the inventory reads.
@@ -235,26 +240,29 @@ pub(super) fn collect(
         Ok::<_, GuardError>((report, inventory))
     })?;
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
-    let focus_states = match (assignments.as_ref(), &lane_events) {
+    let observed_states = match (assignments.as_ref(), &lane_events) {
         (Some(assignments), Ok(events)) => {
-            crate::fleet::focus::derive_states(&config, &report, assignments, events)
+            crate::fleet::observed::derive_states(&config, &report, assignments, events)
         }
         (Some(_), Err(reason)) => {
-            faults.insert("lane_focus".into(), bounded(reason, 1000));
+            faults.insert("lane_observed".into(), bounded(reason, 1000));
             BTreeMap::new()
         }
         (None, _) => BTreeMap::new(),
     };
-    let lanes = lane_observations(
+    let mut lanes = lane_observations(
         &report,
         &lane_names,
         assignments.as_ref(),
-        &focus_states,
-        (&pauses, &focuses),
+        &observed_states,
+        (&pauses, &scopes),
         &mut faults,
     );
     let inventory = match inventory_result {
-        Ok(inventory) => inventory,
+        Ok((inventory, snapshot)) => {
+            mark_out_of_scope(&mut lanes, &snapshot, local_now);
+            inventory
+        }
         Err(error) => Inventory {
             observed_ms: local_now,
             ready: Vec::new(),
@@ -338,10 +346,10 @@ fn lane_observations(
     report: &FleetReport,
     lane_names: &BTreeSet<String>,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
-    focus_states: &BTreeMap<String, Focus>,
-    (pauses, focuses): (
+    observed_states: &BTreeMap<String, Observed>,
+    (pauses, scopes): (
         &BTreeMap<String, LanePauseRecord>,
-        &BTreeMap<String, LaneFocus>,
+        &BTreeMap<String, crate::work_scope::Scope>,
     ),
     faults: &mut BTreeMap<String, String>,
 ) -> Vec<LaneObservation> {
@@ -389,9 +397,9 @@ fn lane_observations(
                 } else {
                     row.map_or(ClassKind::Unknown, |row| row.class)
                 },
-                focus: focus_states
+                observed: observed_states
                     .get(name)
-                    .and_then(|focus| focus.ticket())
+                    .and_then(|observed| observed.ticket())
                     .map(str::to_owned),
                 assignments: assignments
                     .as_ref()
@@ -400,8 +408,8 @@ fn lane_observations(
                 idle_epoch: idle.map(|idle| idle.epoch.clone()),
                 idle_proven_since_ms: idle.and_then(|idle| idle.proven_since_ms),
                 pause,
-                lane_focus: focuses.get(name.as_str()).map(|focus| focus.target.clone()),
-                focus_check: None,
+                scope: scopes.get(name.as_str()).cloned(),
+                out_of_scope: None,
             }
         })
         .collect()
@@ -420,7 +428,7 @@ fn inventory(
     scope: &ProgramScope,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
     timeout: Duration,
-) -> Result<Inventory, GuardError> {
+) -> Result<(Inventory, crate::WorkspaceSnapshot), GuardError> {
     let started = Instant::now();
     let (snapshot, github) = std::thread::scope(|workers| {
         let github_read = workers.spawn(|| {
@@ -445,6 +453,34 @@ fn inventory(
         github.as_ref().map_err(String::as_str),
         super::now_ms(),
     )
+    .map(|inventory| (inventory, snapshot))
+}
+
+/// Names, on each lane, an observed ticket that is outside the lane scope (FR-055).
+#[implements("FR-054-AC-17", "FR-055-AC-7", "FR-037-AC-6")]
+pub(crate) fn mark_out_of_scope(
+    lanes: &mut [LaneObservation],
+    snapshot: &crate::WorkspaceSnapshot,
+    now_ms: i64,
+) {
+    for lane in lanes {
+        let (Some(scope), Some(observed)) = (&lane.scope, &lane.observed) else {
+            continue;
+        };
+        if scope.membership(Some(snapshot), now_ms, observed)
+            == crate::work_scope::Membership::Outside
+        {
+            let refs: Vec<String> = scope
+                .refs
+                .iter()
+                .map(crate::work_scope::ScopeRef::key)
+                .collect();
+            lane.out_of_scope = Some(format!(
+                "out_of_scope: observed ticket {observed} is outside the lane scope {}",
+                refs.join(",")
+            ));
+        }
+    }
 }
 
 #[implements("FR-054-AC-2", "FR-054-AC-8")]
@@ -475,25 +511,13 @@ fn evaluate_inventory(
             "workspace inventory is stale or future dated".into(),
         ));
     }
-    let project_ids = scope
-        .projects
-        .iter()
-        .map(|placement| {
-            crate::reconcile::resolve_project(snapshot, &placement.name)
-                .map(|project| project.id.clone())
-                .map_err(|error| GuardError::Source(error.to_string()))
-        })
-        .collect::<Result<BTreeSet<_>, _>>()?;
+    let members = scope.work_scope().members(snapshot);
     let scoped = snapshot
         .issues
         .iter()
-        .filter(|issue| {
-            issue
-                .project_id
-                .as_ref()
-                .is_some_and(|id| project_ids.contains(id))
-        })
+        .filter(|issue| members.contains(&issue.identifier.to_ascii_uppercase()))
         .collect::<Vec<_>>();
+    let in_scope: BTreeSet<&str> = scoped.iter().map(|i| i.identifier.as_str()).collect();
     let mut unavailable = Vec::new();
     if assignments.is_none() {
         unavailable.push("complete fleet assignment ownership unavailable".into());
@@ -515,7 +539,7 @@ fn evaluate_inventory(
         .map(|issue| issue.id.clone())
         .collect();
     unavailable.extend(
-        crate::reference_warnings::focus_warnings(
+        crate::reference_warnings::scope_warnings(
             snapshot,
             &member_ids,
             crate::read_bound::Budget::unbounded(),
@@ -527,10 +551,7 @@ fn evaluate_inventory(
     // The queue excludes unresolved prerequisites; the shared warning pass above preserves
     // that uncertainty so exclusion cannot be mistaken for scope exhaustion.
     let queue = crate::ready_queue_for(snapshot, |issue| {
-        issue
-            .project_id
-            .as_ref()
-            .is_some_and(|id| project_ids.contains(id))
+        in_scope.contains(issue.identifier.as_str())
     })
     .map_err(|error| GuardError::Source(error.to_string()))?;
     let github = match github {
@@ -659,38 +680,38 @@ fn bounded(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::program_review::{ProjectPlacement, RepositoryRef};
+    use crate::program_review::RepositoryRef;
     use crate::reconcile::ReconcileEvidence;
     use crate::{Issue, Project, ProjectId, TeamKey, WorkspaceSnapshot};
     use ix_trace_rs::trace;
 
-    struct EventBus(Vec<crate::fleet::focus::FocusEvent>);
+    struct EventBus(Vec<crate::fleet::observed::ObservedEvent>);
 
     impl crate::fleet::assign::AssignBus for EventBus {
         fn registry(&mut self) -> Result<crate::fleet::assign::RegistryView, String> {
-            panic!("focus reads must use the already scoped report")
+            panic!("observed reads must use the already scoped report")
         }
-        fn assignments(&mut self) -> Result<Vec<relay_core::assignment::AssignmentList>, String> {
-            panic!("focus reads must use the already fetched assignment lists")
+        fn lane_scopes(&mut self) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
+            panic!("observed reads must use the already fetched lane scopes")
         }
-        fn send(&mut self, _: &relay_core::Message) -> Result<Vec<relay_core::AgentName>, String> {
-            panic!("focus reads must not send")
+        fn assign(
+            &mut self,
+            _: &str,
+            _: &crate::work_scope::Scope,
+            _: &relay_core::Message,
+        ) -> Result<i64, crate::fleet::assign::AssignFailure> {
+            panic!("observed reads must not assign")
         }
         fn receipt_history(
             &mut self,
             _: i64,
         ) -> Result<(Vec<relay_core::receipts::ReceiptEvent>, Vec<String>), String> {
-            panic!("focus reads must not inspect unrelated receipts")
+            panic!("observed reads must not inspect unrelated receipts")
         }
-        fn write_list(
+        fn lane_events(
             &mut self,
-            _: &relay_core::assignment::AssignWriter,
             _: &str,
-            _: Vec<relay_core::assignment::AssignedTicket>,
-        ) -> Result<relay_core::assignment::AssignmentList, String> {
-            panic!("focus reads must not write assignment lists")
-        }
-        fn lane_events(&mut self, _: &str) -> Result<Vec<crate::fleet::focus::FocusEvent>, String> {
+        ) -> Result<Vec<crate::fleet::observed::ObservedEvent>, String> {
             Ok(self.0.clone())
         }
     }
@@ -713,8 +734,9 @@ mod tests {
                 last_event_ms: None,
                 evidence: Vec::new(),
                 compile_seconds: None,
-                focus: None,
-                lane_focus: None,
+                observed: None,
+                scope: None,
+                current: None,
                 pause: None,
                 thresholds_defaulted: false,
                 schema_version: crate::fleet::SCHEMA_VERSION,
@@ -785,6 +807,7 @@ mod tests {
             initiatives: Vec::new(),
         };
         let scope = ProgramScope {
+            version: crate::program_review::SCOPE_FILE_VERSION,
             program: "qsl".into(),
             linear_team: None,
             herdr_workspace: None,
@@ -792,18 +815,20 @@ mod tests {
             orchestrator: None,
             planner: None,
             plan: None,
-            initiatives: Vec::new(),
-            projects: vec![ProjectPlacement {
-                name: project.name.clone(),
-                primary_initiative: "scope".into(),
-                also_in: Vec::new(),
-            }],
+            scope: Some(crate::work_scope::Scope::new(
+                vec![crate::work_scope::ScopeRef {
+                    kind: crate::work_scope::ScopeRefKind::Project,
+                    id: project.id.0.clone(),
+                    label: Some(project.name.clone()),
+                }],
+                None,
+                "test",
+            )),
             repos: vec![RepositoryRef {
                 name: "agent-ix/reconcile-demo".into(),
                 purpose: "ownership".into(),
             }],
             lanes: Vec::new(),
-            out_of_scope: Vec::new(),
         };
         (
             scope,
@@ -946,7 +971,7 @@ mod tests {
 
     #[test]
     #[trace("FR-037-AC-1", "FR-054-AC-2", "FR-054-AC-6")]
-    fn native_hook_focus_flows_through_the_live_mapper_and_resolves_assigned_idle() {
+    fn native_hook_observed_ticket_flows_through_the_live_mapper_and_resolves_assigned_idle() {
         let directory = tempfile::tempdir().expect("scratch directory");
         let mut store = super::super::store::Store::open(&directory.path().join("guard.sqlite3"))
             .expect("scratch store");
@@ -960,14 +985,14 @@ mod tests {
             let idle = LaneObservation {
                 lane: "draco:qsl:code".into(),
                 class: ClassKind::Idle,
-                focus: None,
+                observed: None,
                 assignments: Some(vec!["SWM-101".into()]),
                 unavailable: None,
                 idle_epoch: Some("native-closed-turn".into()),
                 idle_proven_since_ms: None,
                 pause: None,
-                lane_focus: None,
-                focus_check: None,
+                scope: None,
+                out_of_scope: None,
             };
             last = Some(
                 store
@@ -980,18 +1005,18 @@ mod tests {
         let at = 1_900_000;
         let report = lane_report(ClassKind::Working, at);
         assert_eq!(
-            report.rows[0].focus, None,
-            "fleet rows do not derive focus themselves"
+            report.rows[0].observed, None,
+            "fleet rows do not derive the observed ticket themselves"
         );
         let assignments = BTreeMap::from([("draco:qsl:code".into(), vec!["SWM-101".into()])]);
         let names = BTreeSet::from(["draco:qsl:code".into()]);
-        let mut bus = EventBus(vec![crate::fleet::focus::FocusEvent {
+        let mut bus = EventBus(vec![crate::fleet::observed::ObservedEvent {
             server_ms: at - 1,
             cwd: "/work/SWM-999".into(),
             branch: "swm-101-implementation".into(),
             session: String::new(),
         }]);
-        let states = crate::fleet::focus::read_states(
+        let states = crate::fleet::observed::read_states(
             &FleetConfig::default(),
             &report,
             &assignments,
@@ -1008,7 +1033,7 @@ mod tests {
             &mut faults,
         );
         assert!(faults.is_empty());
-        assert_eq!(mapped[0].focus.as_deref(), Some("SWM-101"));
+        assert_eq!(mapped[0].observed.as_deref(), Some("SWM-101"));
         let observation = guard_observation(at, mapped);
         let recovered = store
             .observe("qsl", &entry, observation)
@@ -1029,13 +1054,13 @@ mod tests {
         for events in [
             Vec::new(),
             vec![
-                crate::fleet::focus::FocusEvent {
+                crate::fleet::observed::ObservedEvent {
                     server_ms: 1_899_000,
                     cwd: "/work".into(),
                     branch: "swm-101-first".into(),
                     session: String::new(),
                 },
-                crate::fleet::focus::FocusEvent {
+                crate::fleet::observed::ObservedEvent {
                     server_ms: 1_899_500,
                     cwd: "/work".into(),
                     branch: "swm-102-second".into(),
@@ -1043,7 +1068,7 @@ mod tests {
                 },
             ],
         ] {
-            let states = crate::fleet::focus::read_states(
+            let states = crate::fleet::observed::read_states(
                 &FleetConfig::default(),
                 &report,
                 &assignments,
@@ -1059,8 +1084,8 @@ mod tests {
                 &mut BTreeMap::new(),
             );
             assert_eq!(
-                mapped[0].focus, None,
-                "unproven exact focus cannot confirm an assignment"
+                mapped[0].observed, None,
+                "an unproven observed ticket cannot confirm an assignment"
             );
         }
     }
@@ -1263,25 +1288,23 @@ mod rollout_tests {
         let names = BTreeSet::from(["draco:qsl:code".to_owned(), "titan:qsl:code".to_owned()]);
         let pauses =
             BTreeMap::from([("titan:qsl:code".to_owned(), pause_record("titan:qsl:code"))]);
-        let focus = LaneFocus {
-            lane: "draco:qsl:code".into(),
-            session: "sid".into(),
-            target: relay_work_wire::FocusTarget {
-                kind: relay_work_wire::FocusTargetKind::Ticket,
+        let scope = crate::work_scope::Scope::new(
+            vec![crate::work_scope::ScopeRef {
+                kind: crate::work_scope::ScopeRefKind::Ticket,
                 id: "QSL-7".into(),
                 label: None,
-            },
-            summary: None,
-            set_at_ms: 1,
-        };
-        let focuses = BTreeMap::from([("draco:qsl:code".to_owned(), focus)]);
+            }],
+            None,
+            "test",
+        );
+        let scopes = BTreeMap::from([("draco:qsl:code".to_owned(), scope)]);
         let mut faults = BTreeMap::new();
         let lanes = lane_observations(
             &report,
             &names,
             None,
             &BTreeMap::new(),
-            (&pauses, &focuses),
+            (&pauses, &scopes),
             &mut faults,
         );
         assert!(faults.is_empty(), "{faults:?}");
@@ -1298,7 +1321,10 @@ mod rollout_tests {
             .expect("lane");
         assert_eq!(working.class, ClassKind::Working);
         assert_eq!(
-            working.lane_focus.as_ref().map(|target| target.id.as_str()),
+            working
+                .scope
+                .as_ref()
+                .and_then(crate::work_scope::Scope::current),
             Some("QSL-7")
         );
     }

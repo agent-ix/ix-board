@@ -22,8 +22,9 @@ fn row(lane: &str, class: ClassKind) -> LaneRow {
         last_event_ms: None,
         evidence: Vec::new(),
         compile_seconds: None,
-        focus: None,
-        lane_focus: None,
+        observed: None,
+        scope: None,
+        current: None,
         pause: None,
         thresholds_defaulted: false,
         schema_version: 1,
@@ -400,11 +401,7 @@ fn a_new_ledger_is_built_at_the_current_version_and_every_other_version_is_refus
         );
     }
     assert_eq!(count(&path, "PRAGMA user_version"), VERSION);
-    for table in [
-        "order_focus_at_deadline",
-        "relay_order_snapshot",
-        "relay_order",
-    ] {
+    for table in ["relay_order_snapshot", "relay_order"] {
         assert_eq!(
             count(
                 &path,

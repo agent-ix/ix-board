@@ -293,7 +293,7 @@ fn tc_010_02_unknown_ambiguous_and_cyclic_scope_is_refused() {
 
 /// Trace: FR-010-AC-5
 #[test]
-fn team_boundary_includes_unprojected_work_and_intersects_project_focus() {
+fn team_boundary_includes_unprojected_work_and_intersects_project_scope() {
     let mut foreign = issue("AGE-1", Some("SWM-1"), WorkflowStateType::Started);
     foreign.team_key = TeamKey("AGE".into());
     let mut unprojected = issue("SWM-3", None, WorkflowStateType::Started);
@@ -324,14 +324,14 @@ fn team_boundary_includes_unprojected_work_and_intersects_project_focus() {
     );
     assert_eq!(all.done, 1);
     selection.projects = vec!["Product".into()];
-    let focused = select_scope(&snapshot, &selection).unwrap();
-    assert_eq!(focused.issue_ids.len(), 2);
-    assert_eq!(focused.leaf_ids, [IssueId("SWM-2".into())].into());
+    let scoped = select_scope(&snapshot, &selection).unwrap();
+    assert_eq!(scoped.issue_ids.len(), 2);
+    assert_eq!(scoped.leaf_ids, [IssueId("SWM-2".into())].into());
     selection.projects.clear();
     selection.initiatives = vec!["Delivery".into()];
     assert_eq!(
         select_scope(&snapshot, &selection).unwrap().issue_ids,
-        focused.issue_ids
+        scoped.issue_ids
     );
     selection.initiatives.clear();
     selection.tickets = vec!["SWM-1".into()];
@@ -351,7 +351,7 @@ fn team_boundary_includes_unprojected_work_and_intersects_project_focus() {
 
 /// Trace: FR-010-AC-6
 #[test]
-fn project_focus_does_not_expand_into_descendants_in_other_projects() {
+fn project_scope_does_not_expand_into_descendants_in_other_projects() {
     let mut moved_child = issue("SWM-2", Some("SWM-3"), WorkflowStateType::Started);
     moved_child.project_id = Some(ProjectId("q".into()));
     let mut other = project("q", "Other");
@@ -370,18 +370,18 @@ fn project_focus_does_not_expand_into_descendants_in_other_projects() {
         team: Some(TeamKey("SWM".into())),
         ..Default::default()
     };
-    let focused = select_scope(&snapshot, &selection).unwrap();
+    let scoped = select_scope(&snapshot, &selection).unwrap();
     assert_eq!(
-        focused.issue_ids,
+        scoped.issue_ids,
         [IssueId("SWM-1".into()), IssueId("SWM-3".into())].into()
     );
-    assert_eq!(focused.project_ids, [ProjectId("p".into())].into());
-    assert!(focused.leaf_ids.is_empty());
+    assert_eq!(scoped.project_ids, [ProjectId("p".into())].into());
+    assert!(scoped.leaf_ids.is_empty());
     selection.projects.clear();
     selection.initiatives = vec!["Delivery".into()];
     assert_eq!(
         select_scope(&snapshot, &selection).unwrap().issue_ids,
-        focused.issue_ids
+        scoped.issue_ids
     );
     selection.initiatives.clear();
     selection.projects = vec!["Product".into()];

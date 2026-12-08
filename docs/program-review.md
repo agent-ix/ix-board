@@ -1,89 +1,45 @@
 # Program review
 
 Program review commands compare a program's plan with the live state of Linear
-and GitHub. They share a TOML scope file and are read-only.
+and GitHub. They read the program's scope file and are read-only.
 
-## Scope file
+## Programs
 
-The scope file names the initiatives, projects, repositories and lanes of a
-program. It holds membership and ownership. It does not hold counts, commit
+A program is one scope file, registered once in the ix-board configuration. The
+scope file names the program's Linear team, Herdr workspace, roles, repositories
+and lanes, and holds the program's [scope](scope.md): an ordered list of
+initiative, project and ticket references. It does not hold counts, commit
 hashes or versions, because those come from live data.
 
-```toml
-program = "QSL"
-out_of_scope = ["Sapho"]
-
-[[initiatives]]
-name = "QSL Core"
-
-[[projects]]
-name = "QSL Compiler, Runtime & Tooling"
-primary_initiative = "QSL Core"
-also_in = []
-
-[[repos]]
-name = "agent-ix/quire"
-purpose = "QSpec tooling and language requirements"
-
-[[lanes]]
-address = "host-c:QSL:program-review"
-owns = "cross-lane QSL review"
-```
-
-| Key | Meaning |
-| --- | --- |
-| `program` | The program name |
-| `out_of_scope` | Names of work that is deliberately excluded |
-| `[[initiatives]]` | Initiatives in the program, by name |
-| `[[projects]]` | Projects in the program. `primary_initiative` is the initiative that lists the project. `also_in` names other initiatives that include it |
-| `[[repos]]` | GitHub repositories as `owner/name`, with a one-line `purpose` |
-| `[[lanes]]` | Relay addresses in `server:workspace:tab` form and what each lane owns |
-
-The scope file can also name the program's Linear team, Herdr workspace and
-roles. See [Program registry](#program-registry).
-
-Unknown keys are rejected. A project appears once, under its primary
-initiative, and its other memberships are shown beside it. Every project in a
-reviewed initiative should be in the file, and every in-scope ticket should
-belong to a project.
-
-## scope check
+Create, inspect and edit programs with `ix-board program`:
 
 ```bash
-ix-board scope check --scope program.toml
-ix-board scope check --program EXAMPLE
+ix-board program create EXAMPLE --coordinator host-a:example:lead --workspace example --linear-team EX
+ix-board program lane add EXAMPLE host-b:example:lane-1
+ix-board scope set --program EXAMPLE "Example initiative" --description "Example work"
+ix-board program show EXAMPLE --json
+ix-board program check EXAMPLE
 ```
 
-`scope check` confirms that each listed initiative and project exists in Linear
-and each repository exists on GitHub. `--program` reads the scope file from the
-[program registry](#program-registry). It reports projects in the program's
-initiatives that the file has not placed. GitHub probes time out after 20
-seconds and the error names the repository. The command exits non-zero when the
-scope is invalid.
+`program create` writes a new scope file and appends `[programs.<P>]` to the
+configuration, leaving the rest of the file byte for byte. `program lane add`
+and `program lane remove` rewrite the `[[lanes]]` roster. `scope set --program`
+writes the `[scope]` table. `program show` prints the program's roles, lanes,
+repositories and scope; without a name it shows the caller's program.
 
-## Program registry
+Commands that take `--program P` default to the registered program that lists
+the caller in `[[lanes]]` or as `coordinator`, `orchestrator` or `planner`; if
+none does, to the program whose `herdr_workspace` is the caller's Herdr
+workspace. No match exits 2 (`no_program`); more than one match exits 3 and
+lists the candidates. `program list --mine` shows every match.
 
-One scope file defines a program. The ix-board configuration lists each program
-once, under `[programs.<P>]`, and points at its scope file. Retro, fleet, fleet
-tick, cadence, the team metrics exporter and the coordinator guard take a
-program name. They read the program's projects, repositories, lanes, Linear team
-and roles from the scope file. They keep only their own settings.
-
-Register the program in `~/.config/ix-board/config.toml`:
-
-```toml
-[programs.EXAMPLE]
-scope = "/home/user/programs/example.toml"   # absolute path
-enforce = true                              # coordinator guard; default false
-```
-
-An entry holds only `scope` and `enforce`. Program names ignore case. The scope
-file must name the same program.
+## Scope file
 
 A full scope file, also in
 [examples/program/example.toml](../examples/program/example.toml):
 
 ```toml
+version = 2
 program = "EXAMPLE"
 linear_team = "EX"
 herdr_workspace = "example"      # default: the program name
@@ -91,14 +47,6 @@ coordinator = "host-a:example:lead"
 orchestrator = "host-a:example:orchestrator"
 planner = "host-a:example:plan"
 plan = "/home/user/plans/example.md"
-out_of_scope = ["Example work kept for later"]
-
-[[initiatives]]
-name = "Example initiative"
-
-[[projects]]
-name = "Example project one"
-primary_initiative = "Example initiative"
 
 [[repos]]
 name = "example-org/example-service"
@@ -106,14 +54,63 @@ purpose = "Service code"
 
 [[lanes]]
 address = "host-b:example:lane-1"
-owns = "Worker lane"
 slots = 2
+
+[scope]
+description = "The example initiative"
+set_by = "host-a:example:orchestrator"
+set_at_ms = 1765152000000
+
+[[scope.refs]]
+kind = "initiative"
+id = "00000000-0000-4000-8000-000000000001"
+label = "Example initiative"
 ```
 
-Roles are `server:workspace:tab` addresses. A role is not a worker lane, so do
-not list it under `[[lanes]]`. A lane may appear only once. `slots` must be at
-least 1; it is checked, and nothing schedules from it yet. `scope check` prints
-`plan`; no tool reads it.
+| Key | Meaning |
+| --- | --- |
+| `version` | Always `2`. Any other value, or none, is refused with a message to set the scope with `ix-board scope set --program P` |
+| `program` | The program name; it must match the registry entry |
+| `[[repos]]` | GitHub repositories as `owner/name`, with a one-line `purpose` |
+| `[[lanes]]` | Worker lane relay addresses in `server:workspace:tab` form |
+| `[scope]` | The program scope. Written by `ix-board scope set --program P` |
+
+Unknown keys are rejected. Roles are `server:workspace:tab` addresses. A role
+is not a worker lane, so do not list it under `[[lanes]]`. A lane may appear
+only once. `slots` must be at least 1; it is checked, and nothing schedules
+from it yet. `program check` prints `plan`; no tool reads it.
+
+Register the program in `~/.config/ix-board/config.toml` (`program create` does
+this):
+
+```toml
+[programs.EXAMPLE]
+scope = "/home/user/programs/example.toml"   # absolute path
+enforce = true                              # coordinator guard; default false
+```
+
+An entry holds only `scope` and `enforce`. Program names ignore case.
+
+## program check
+
+```bash
+ix-board program check EXAMPLE
+ix-board program check --scope program.toml
+```
+
+`program check` confirms that each initiative and project reference of the
+scope exists in Linear and each repository exists on GitHub. `--scope` checks a
+scope file that is not registered. It reports projects in the scoped
+initiatives that the scope does not hold. GitHub probes time out after 20
+seconds and the error names the repository. The command exits non-zero when the
+scope is invalid.
+
+## Program registry
+
+Retro, fleet, fleet tick, cadence, the team metrics exporter and the
+coordinator guard take a program name. They read the program's projects,
+repositories, lanes, Linear team and roles from the scope file. They keep only
+their own settings.
 
 ### Which tool reads which field
 
@@ -121,97 +118,67 @@ least 1; it is checked, and nothing schedules from it yet. `scope check` prints
 | --- | --- |
 | `program` | Every tool; it must match the registry entry. Retro stores and cadence runs are kept under the name in lower case |
 | `linear_team` | Retro (Linear team), fleet (team keys), coordinator guard (team keys), exporter (team selector) |
-| `herdr_workspace` | Retro (utilization), exporter (workspace), `scope lanes` |
+| `herdr_workspace` | Program selection, retro (utilization), exporter (workspace), `program lane list` |
 | `coordinator` | Coordinator guard, fleet tick (minder and lane lead), retro and exporter leads |
-| `orchestrator` | Fleet tick (orchestrator), retro and exporter leads |
+| `orchestrator` | `fleet assign` (the only caller it accepts), fleet tick (orchestrator), retro and exporter leads |
 | `planner` | Fleet tick (planner of every project), retro and exporter leads |
-| `[[projects]]` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `scope check` |
-| `[[repos]]` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `scope check` |
-| `[[lanes]]` | Coordinator guard, fleet tick leads, `scope lanes` |
-| `[[initiatives]]`, `out_of_scope` | `scope check`, `roadmap` |
-| `plan` | `scope check` prints it |
+| `[scope]` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `program check`, `roadmap`, `orphans`, `chain`, `scope status|plan|hygiene|expand --program` |
+| `[[repos]]` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `program check`, `reconcile` |
+| `[[lanes]]` | Coordinator guard, fleet status and tick, `program lane list` |
+| `plan` | `program check` prints it |
+
+The projects of a scope are its project references and the projects of its
+initiative references.
 
 Each tool names the program:
 
 | Tool | Where |
 | --- | --- |
 | Coordinator guard | `coordinator check --program P`; `[coordinator]` keeps only `state_path` |
-| Fleet and fleet tick | `[fleet].program = "P"` |
+| Fleet status, tick and saturation | `--program P`, else the caller's program |
+| `next` | `--program P` (its `linear_team`), or `--team T` |
 | Retro | `"program": "P"` in the retro file, or `retro snapshot --program P` |
 | Cadence | `"program": "P"` on each job; `cadence due --program P` |
 | Team metrics exporter | `"program": "P"` on each scope |
 
 The coordinator guard keeps two revisions of the scope file. The guard
 revision covers the program name, the coordinator and the set of lane
-addresses. The membership revision covers `linear_team`, the projects and the
-repositories. Changing either one discards the cached report and restarts idle
-runs.
+addresses. The membership revision covers `linear_team`, the scope references
+and the repositories. Changing either one discards the cached report and
+restarts idle runs.
 
-The scope file's `[[lanes]]` list is the only roster. With `[fleet].program`
-set, `fleet status`, `fleet tick` and the coordinator guard evaluate exactly
-those lanes. A registered lane outside the list has no row. A listed lane with
-no relay registration is `DEAD(not_registered)`.
+The scope file's `[[lanes]]` list is the only roster. `fleet status`, `fleet
+tick` and the coordinator guard evaluate exactly those lanes. A registered lane
+outside the list has no row. A listed lane with no relay registration is
+`DEAD(not_registered)`.
 
 ### Check lanes against the relay
 
 ```bash
-ix-board scope lanes --program EXAMPLE
+ix-board program lane list EXAMPLE
 ```
 
-`scope lanes` reads the relay registry. It lists sessions registered in the
-program's Herdr workspace that are neither a lane nor a role. It also lists
-lanes that have no registration. It exits zero only when both lists are empty.
-If the relay registry cannot be read in full, it reports an error.
-
-### Move from the old keys
-
-The tools refuse the old keys. Each error names the key and its new place.
-Move them by hand on every host that runs ix-board, and install the new binary
-in the same step:
-
-1. Write the scope file, or add the new fields to the existing one. Each host
-   needs the scope file at the path its registry entry names.
-2. Replace `[coordinator.programs.P]` with `[programs.P]`. Keep `scope` and
-   `enforce`. Move `coordinator` to the scope file.
-3. In `[fleet]`, remove `team_keys`, `saturation_projects`, `lanes`, `hosts` and
-   `github_repositories`. Add `program = "P"`. Put missing projects under
-   `[[projects]]`, missing repositories under `[[repos]]` and every lane under `[[lanes]]`.
-4. In `[fleet_tick]`, remove `orchestrator`, `minder`, `leads` and `planners`.
-   Set `orchestrator`, `coordinator` and `planner` in the scope file. The
-   coordinator is the minder and the lead of every lane.
-5. In each retro file, replace `team`, `linear_teams`, `projects`, `repos`,
-   `herdr_teams` and `relay_leads` with `"program": "P"`. The store stays under
-   the program name in lower case, so existing history carries over.
-6. In the cadence manifest, remove `team` from each job. Change
-   `retro snapshot --team T` and `retro delta --team T` to `--program P`. Runs
-   are kept under the program name in lower case, so job history carries over.
-7. In the exporter configuration, add `"program": "P"` to each scope. Remove
-   `leads`, `herdr_teams` and `selectors.team`.
-8. Re-render the scheduler units, because `cadence due` no longer takes
-   `--team`. On macOS run `ix-board-install-launchd --program P --force`, then
-   reload each changed job with `launchctl bootout` and `launchctl bootstrap`.
-   On Linux copy `deploy/systemd-user/` again and run
-   `systemctl --user daemon-reload`. Edit or remove any unit you wrote by hand
-   that passes `--team`.
-9. Restart the team metrics exporter so it loads the new configuration.
-10. Run `ix-board scope check --program P` and `ix-board scope lanes --program P`.
+`program lane list` reads the relay registry. It lists sessions registered in
+the program's Herdr workspace that are neither a lane nor a role, and lanes
+that have no registration. It always exits zero; a registry that cannot be read
+in full is reported in the list.
 
 ## roadmap
 
 ```bash
 ix-board roadmap
-ix-board roadmap --scope program.toml
+ix-board roadmap --program EXAMPLE
 ```
 
 `roadmap` lists initiatives with their projects. It reads Linear's project and
 initiative catalogs and makes no issue requests. Each project row shows its
 status and Linear's progress percentage, plus leaf task counts when the local
 cache holds an issue snapshot. A shared project is listed once, under its
-primary initiative, with its other initiatives noted. The report also names
-projects without an initiative and initiatives without projects. With `--scope`,
-it covers only the declared initiatives and projects, and it reports projects
-missing from the file and mismatches between the file and Linear's initiative
-memberships. Without `--scope`, it covers the whole workspace.
+first initiative, with its other initiatives noted. The report also names
+projects without an initiative and initiatives without projects. With `--program`,
+it covers only the scoped initiatives and projects, and it reports projects of
+the scoped initiatives that the scope does not hold. Without `--program`, it
+covers the whole workspace.
 
 With `--json`, every initiative and project entry carries `id` (the Linear UUID)
 and `identifier` (the Linear slug, or null). Each initiative also carries
@@ -229,9 +196,9 @@ ix-board --json roadmap | jq '.result
   | {id, identifier, name, done, total}'
 ```
 
-`done`, `total`, `open` and `canceled` count leaf tasks the way `focus status`
+`done`, `total`, `open` and `canceled` count leaf tasks the way `scope status`
 does. `counts_source` and `counts_observed_at` say where they came from and when
-those issues were read. `roadmap` never reads issues itself, so run a focus
+those issues were read. `roadmap` never reads issues itself, so run a scope
 command first, or again when the counts are older than you want. Without a cached
 issue snapshot, or for a project the snapshot does not hold, the counts are null
 and `counts_unavailable_reason` says why. The slug is output only; selectors do
@@ -245,7 +212,7 @@ QSL Core
 ## orphans
 
 ```bash
-ix-board orphans --scope program.toml
+ix-board orphans --program EXAMPLE
 ```
 
 `orphans` lists open and completed tickets that have no project, in the teams of
@@ -259,11 +226,11 @@ because Linear rejects that move. The command makes no changes.
 
 ```bash
 ix-board chain ENG-123
-ix-board chain --scope program.toml
+ix-board chain --program EXAMPLE
 ```
 
 `chain` follows blockers across teams. With an issue, it expands that issue's
-blockers. With `--scope` and no issue, it starts from every open ticket in the
+blockers. With `--program` and no issue, it starts from every open ticket in the
 scope's projects. The report lists root blockers, root blockers that have no
 assignee or lane, each distinct blocker path with the state, team, assignee and
 age of each ticket, and any cycles. A ticket whose blocker records are partly
@@ -277,12 +244,12 @@ result as complete.
 ## reconcile
 
 ```bash
-ix-board reconcile "Project name" --scope program.toml --stale-days 14
+ix-board reconcile "Project name" --program EXAMPLE --stale-days 14
 ```
 
 `reconcile` compares a project's tickets with GitHub pull requests and
 branches. Pull requests come from structured attachment URLs on the tickets;
-`--scope` adds the scope's repositories to the branch search. The report has five
+`--program` adds the program's repositories to the branch search. The report has five
 groups:
 
 | Group | Meaning |

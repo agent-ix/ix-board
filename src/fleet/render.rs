@@ -19,7 +19,7 @@ fn class_text(row: &LaneRow) -> String {
     }
 }
 
-/// The operator pause and the lane focus of a row, as text appended to its line.
+/// The operator pause, scope and observed ticket of a row, as text appended to its line.
 #[implements("FR-034-AC-45", "FR-037-AC-9")]
 fn lane_notes(row: &LaneRow) -> String {
     let mut notes = String::new();
@@ -34,16 +34,19 @@ fn lane_notes(row: &LaneRow) -> String {
             pause.reason.as_deref().unwrap_or("-")
         );
     }
-    if let Some(focus) = &row.lane_focus {
-        let _ = write!(
-            notes,
-            "  focus={}:{}",
-            focus.target.kind.as_str(),
-            focus.target.id
-        );
+    if let Some(scope) = &row.scope {
+        let refs: Vec<String> = scope
+            .refs
+            .iter()
+            .map(crate::work_scope::ScopeRef::key)
+            .collect();
+        let _ = write!(notes, "  scope={}", refs.join(","));
     }
-    if let Some(derived) = &row.focus {
-        let _ = write!(notes, "  branch_focus={derived}");
+    if let Some(current) = &row.current {
+        let _ = write!(notes, "  current={current}");
+    }
+    if let Some(observed) = &row.observed {
+        let _ = write!(notes, "  observed={observed}");
     }
     notes
 }

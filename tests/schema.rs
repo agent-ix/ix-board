@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use ix_board::{
-    DriftReport, FocusHygieneReport, FocusPlanChunk, FocusRecord, FocusStatus, PrScopeSignal,
-    Project, ReadyItem,
+    DriftReport, PrScopeSignal, Project, ReadyItem, ScopeHygieneReport, ScopePlanChunk, ScopeStatus,
 };
 use ix_trace_rs::trace;
 
@@ -13,10 +12,9 @@ fn public_api_models_have_structural_json_schemas() {
     let ready = serde_json::to_value(schemars::schema_for!(ReadyItem)).unwrap();
     let drift = serde_json::to_value(schemars::schema_for!(DriftReport)).unwrap();
     let scope = serde_json::to_value(schemars::schema_for!(PrScopeSignal)).unwrap();
-    let focus_status = serde_json::to_value(schemars::schema_for!(FocusStatus)).unwrap();
-    let focus_record = serde_json::to_value(schemars::schema_for!(FocusRecord)).unwrap();
-    let focus_hygiene = serde_json::to_value(schemars::schema_for!(FocusHygieneReport)).unwrap();
-    let focus_chunk = serde_json::to_value(schemars::schema_for!(FocusPlanChunk)).unwrap();
+    let scope_status = serde_json::to_value(schemars::schema_for!(ScopeStatus)).unwrap();
+    let scope_hygiene = serde_json::to_value(schemars::schema_for!(ScopeHygieneReport)).unwrap();
+    let scope_chunk = serde_json::to_value(schemars::schema_for!(ScopePlanChunk)).unwrap();
 
     assert_eq!(project["type"], "object");
     assert!(project["properties"]["status"].is_object());
@@ -26,25 +24,9 @@ fn public_api_models_have_structural_json_schemas() {
     assert!(drift["$defs"]["LeadDriftReport"]["properties"]["signals"].is_object());
     assert!(scope["properties"]["availability"].is_object());
     assert!(scope["properties"]["missing_sources"].is_object());
-    assert!(focus_status["properties"]["projects"].is_object());
-    assert!(focus_record["properties"]["schema_version"].is_object());
-    assert!(focus_record["properties"]["selection"].is_object());
-    assert!(focus_record["properties"]["status"].is_object());
-    assert!(focus_hygiene["properties"]["issue_refs"].is_object());
-    assert!(focus_chunk["properties"]["issues"].is_object());
-}
-
-#[trace("FR-016-AC-2", "FR-012-AC-11")]
-#[test]
-fn named_focus_wire_types_have_structural_json_schemas() {
-    let selection = serde_json::to_value(schemars::schema_for!(ix_board::NamedSelection)).unwrap();
-    let batch = serde_json::to_value(schemars::schema_for!(ix_board::NamedBatch)).unwrap();
-    assert_eq!(selection["type"], "object");
-    assert!(selection["properties"]["include"].is_object());
-    assert!(selection["properties"]["exclude"].is_object());
-    assert!(batch["properties"]["selections"].is_object());
-    assert!(batch["properties"]["teams"].is_object());
-    assert!(batch["$defs"]["SelectionSummary"]["properties"]["members"].is_object());
+    assert!(scope_status["properties"]["projects"].is_object());
+    assert!(scope_hygiene["properties"]["issue_refs"].is_object());
+    assert!(scope_chunk["properties"]["issues"].is_object());
 }
 
 #[trace("FR-018-AC-7", "FR-018-AC-23")]

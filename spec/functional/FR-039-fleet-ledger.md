@@ -33,7 +33,7 @@ and left unchanged. There are no migrations: the user resets the ledger by delet
 
 ### Tables
 
-`lane_interval` (lane, host, class, reason, started_at, ended_at, focus), `idle_minutes` view
+`lane_interval` (lane, host, class, reason, started_at, ended_at, observed), `idle_minutes` view
 (lane, host, day, minutes per non-WORKING class, and minutes while ready work existed), `action`
 (id, tick id, kind, lane, project, requested_count, emitted_at, executed_at, resolved_at),
 `defect`, `assignment_history` (lane, ticket, assigned_at, replaced_at, sender_role,
@@ -53,11 +53,11 @@ sender_addr; written by `fleet assign`, [FR-035](./FR-035-fleet-assign.md)),
 - **Time.** All times are relay server time ([FR-034](./FR-034-fleet-lane-status.md)).
 - **Time to action.** The command computes `executed_at` as the first transition of
   the target lane into the action's expected state after emission: `push_next_ticket`
-  expects the lane focus ([FR-037](./FR-037-fleet-focus-and-drift.md)) to match the pushed ticket, `answer_dialog` expects the lane out of BLOCKED after an
+  expects the lane scope ([FR-037](./FR-037-fleet-observed-ticket-and-drift.md)) to match the pushed ticket, `answer_dialog` expects the lane out of BLOCKED after an
   `answer_dialog` action was emitted (a fallback to `escalate_block` is not execution) and
   `investigate_lane` expects a determined class (neither UNKNOWN nor UNREACHABLE) with no
   lane-scoped evidence defect ([FR-038](./FR-038-fleet-tick.md)). Only positive evidence sets
-  `executed_at`: a `push_next_ticket` is executed when the lane is WORKING with its derived focus on the
+  `executed_at`: a `push_next_ticket` is executed when the lane is WORKING with its derived scope on the
   pushed ticket (the head of its FR-072 list), never for any WORKING lane. A push is judged only in the tick its condition resolves, against the list head of that tick, so an execution can be missed but is never falsely credited.
   A lane already in the expected state at emission does not count. An action aimed
   at a lead or a project (`escalate_*`, `need_ready_tickets`, `fix_source`) has no
@@ -97,8 +97,8 @@ successful measurement and its lane-attributed output commit before the open hol
 | `plan_coverage_tick` | tick id, `unowned_ready_count`, `short_queue_count`, `stale_assignment_count`, `unavailable_lists` | `fleet tick` ([FR-036](./FR-036-fleet-plan-coverage.md)) |
 | `plan_coverage_gap` | gap id, `kind` (`unowned_ready`, `short_queue`, `stale_assignment`), subject (ticket or lane), detail, `opened_tick`, `opened_at`, `closed_tick`, `closed_at` | `fleet tick` ([FR-036](./FR-036-fleet-plan-coverage.md)) |
 | `lane_tick` | run sequence, `source` (`status` or `tick`), tick id (empty for a `status` row), lane, host, class, reason, `remaining_assigned`, `ready_work_available`, `observed_ms` (relay time of the run), evidence | `fleet tick` and `fleet status`; a `status` row leaves `remaining_assigned` and `ready_work_available` empty |
-| `drift_finding` | finding id, lane, rule, focus, `opened_tick`, `opened_at`, `closed_at`, evidence times | `fleet tick` ([FR-037](./FR-037-fleet-focus-and-drift.md)) |
-| `action` | `severity`, `due_by`, `target_role` (`lane`, `lead`, `orchestrator`, `planner`, `host`), `target_addr`, `condition_started_at`, `parent_action_id`, `rung` (0 to 3), `project` and `requested_count`, beside the columns above | `fleet tick` ([FR-038](./FR-038-fleet-tick.md)) |
+| `drift_finding` | finding id, lane, rule, observed ticket (`observed`), `opened_tick`, `opened_at`, `closed_at`, evidence times | `fleet tick` ([FR-037](./FR-037-fleet-observed-ticket-and-drift.md)) |
+| `action` | `severity`, `due_by`, `target_role` (`lane`, `lead`, `orchestrator`, `planner`, `host`, and `minder` for the never-sent rung 1), `target_addr`, `condition_started_at`, `parent_action_id`, `rung` (0 to 3), `project` and `requested_count`, beside the columns above | `fleet tick` ([FR-038](./FR-038-fleet-tick.md)) |
 | `action_send` | `action_id`, `sent_at`, `sender_addr`, `recipient_addr`, unique receipt id | `fleet tick` and `fleet status`, matched from queued relay receipts by the configured minder sender and recipient; one receipt satisfies at most one action, oldest action first |
 | `tick` | `session_addr` and `session_role`, beside the columns above | `fleet tick` |
 | `session_turn` | `session_addr`, `session_role`, `started_at` | `fleet tick` and `fleet status`, from hook `prompt` events of the configured minder and orchestrator addresses. **Deferred to SWM-255**: not written yet |
@@ -193,7 +193,7 @@ in [FR-041](./FR-041-fleet-saturation.md); `answer_dialog_latency_max` and
 | `drift_findings` | `drift_finding` rows |
 | `drift_finding_open_cycles_max` | maximum `open_cycles` over `drift_finding` rows |
 | `drift_lane_minutes_share` | minutes of `drift_finding` overlapping `lane_interval` class `WORKING`, over all `WORKING` lane minutes |
-| `ladder_rungs_emitted` | `action` rows with `rung` 1 to 3, plus the `rung` 0 row of each condition that has a ladder |
+| `ladder_rungs_emitted` | `action` rows with `rung` 2 or 3, plus the `rung` 0 row of each condition that has a ladder |
 | `escalation_rung` | `ladder_rungs_emitted` joined with `action_send`: action id, `condition_started_at`, `rung`, `target_role`, `target_addr`, `emitted_at`, `sent_at` |
 | `orchestrator_rungs_emitted` | `ladder_rungs_emitted` with `target_role` `orchestrator` |
 | `orchestrator_rung_open_cycles_max` | maximum `open_cycles` between `emitted_at` and `resolved_at` of `orchestrator_rungs_emitted` rows; the condition clearing resolves the rung |
@@ -220,7 +220,7 @@ in [FR-041](./FR-041-fleet-saturation.md); `answer_dialog_latency_max` and
 | FR-039-AC-3 | Two concurrent writers serialize under the lock with strictly increasing sequence numbers; a writer that cannot take the lock in the bound fails without writing. | Test |
 | FR-039-AC-4 | A simulated crash between interval write and cursor update leaves the previous committed state. | Test |
 | FR-039-AC-5 | A ledger path inside a project git work tree is refused. A home-rooted repository permits untracked paths under the resolved XDG state/data directories (including their defaults); tracked paths and nested project repositories are refused. | Test |
-| FR-039-AC-6 | The `executed_at` of a `push_next_ticket` equals the first transition of the target lane into WORKING with focus on the pushed ticket, and WORKING on another ticket gives none; that of an `answer_dialog` equals the first transition out of BLOCKED after an emitted answer, and an `escalate_block` fallback gives none; that of an `investigate_lane` equals the first transition to a determined class (not UNKNOWN or UNREACHABLE) with no lane-scoped evidence defect; a lane already in the expected state at emission has none until a later transition; an action aimed at a lead or project has none and resolves when its condition clears. | Test |
+| FR-039-AC-6 | The `executed_at` of a `push_next_ticket` equals the first transition of the target lane into WORKING with scope on the pushed ticket, and WORKING on another ticket gives none; that of an `answer_dialog` equals the first transition out of BLOCKED after an emitted answer, and an `escalate_block` fallback gives none; that of an `investigate_lane` equals the first transition to a determined class (not UNKNOWN or UNREACHABLE) with no lane-scoped evidence defect; a lane already in the expected state at emission has none until a later transition; an action aimed at a lead or project has none and resolves when its condition clears. | Test |
 | FR-039-AC-7 | `fleet ledger query` returns idle minutes per lane per day and actions with time-to-action in text and JSON without writing. | Test |
 | FR-039-AC-8 | An unsupported schema version is refused with no change, retention prunes only eligible rows older than the configured age while preserving open intervals and capacity history, and replaced assignments, defects and ground-truth samples are stored with their timestamps. | Test |
 | FR-039-AC-9 | A new ledger is built in one transaction under the writer lock; a ledger of any other version is refused without a change. | Test |
@@ -239,4 +239,4 @@ in [FR-041](./FR-041-fleet-saturation.md); `answer_dialog_latency_max` and
 
 - [FR-033](./FR-033-team-flow-effort-export.md) journal pattern; [FR-034](./FR-034-fleet-lane-status.md) classifications and relay-server-time rule.
 - ix-relay receipts ([FR-067](https://github.com/agent-ix/ix-relay)) feed `action_send`; ix-relay FR-068 hook `prompt` events feed `session_turn`.
-- Tables written under [FR-041](./FR-041-fleet-saturation.md) (`capacity_*`, `host_output_sample`) and [FR-044](./FR-044-fleet-cycle-and-dialog-answer-log.md) (`cycle_event`, `dialog_answer`) are owned by those requirements, which depend on this one; the views over them are defined there. [FR-036](./FR-036-fleet-plan-coverage.md) and [FR-037](./FR-037-fleet-focus-and-drift.md) write `plan_coverage_*` and `drift_finding` through this ledger.
+- Tables written under [FR-041](./FR-041-fleet-saturation.md) (`capacity_*`, `host_output_sample`) and [FR-044](./FR-044-fleet-cycle-and-dialog-answer-log.md) (`cycle_event`, `dialog_answer`) are owned by those requirements, which depend on this one; the views over them are defined there. [FR-036](./FR-036-fleet-plan-coverage.md) and [FR-037](./FR-037-fleet-observed-ticket-and-drift.md) write `plan_coverage_*` and `drift_finding` through this ledger.

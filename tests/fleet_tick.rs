@@ -38,8 +38,9 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>) -> LaneRow {
         last_event_ms: None,
         evidence: Vec::new(),
         compile_seconds: None,
-        focus: None,
-        lane_focus: None,
+        observed: None,
+        scope: None,
+        current: None,
         pause: None,
         thresholds_defaulted: false,
         schema_version: 1,
@@ -96,7 +97,7 @@ struct Rig {
     settings: TickSettings,
     orders: StandingOrders,
     facts: TickFacts,
-    focus: BTreeMap<String, ix_board::fleet::focus::Focus>,
+    observed: BTreeMap<String, ix_board::fleet::observed::Observed>,
 }
 
 impl Rig {
@@ -118,7 +119,7 @@ impl Rig {
             settings,
             orders: StandingOrders::Missing,
             facts: TickFacts::default(),
-            focus: BTreeMap::new(),
+            observed: BTreeMap::new(),
         }
     }
 
@@ -145,7 +146,7 @@ impl Rig {
                 facts: &self.facts,
                 orders: &self.orders,
                 session: None,
-                focus: &self.focus,
+                observed: &self.observed,
             })
             .unwrap()
     }
@@ -176,6 +177,15 @@ fn rungs(out: &TickOutput) -> Vec<(u8, Option<String>, String)> {
         .iter()
         .map(|a| (a.rung.unwrap(), a.target.addr.clone(), a.reason.clone()))
         .collect()
+}
+
+/// Rung-1 rows (the minder's own action) recorded in the ledger: (target role, sent).
+fn rung_one_rows(rig: &Rig) -> Vec<(String, i64)> {
+    rig.sql(
+        "SELECT a.target_role, (SELECT COUNT(*) FROM action_send s WHERE s.action_id=a.id)
+         FROM action a WHERE a.kind='ladder_rung' AND a.rung=1 ORDER BY a.id",
+        |r| (r.get::<_, String>(0).unwrap(), r.get::<_, i64>(1).unwrap()),
+    )
 }
 
 fn stuck_lane() -> LaneRow {
@@ -583,8 +593,11 @@ fn ladder(interval: u64) {
     let id = one(&first, ActionKind::EscalateStuck).id;
     assert!(rungs(&first).is_empty(), "rung 0 is the action itself");
     assert!(rungs(&tick(0).clone()).is_empty());
-    let r1 = rungs(&tick(1));
-    assert_eq!(r1, vec![(1, Some(LANE.to_owned()), "worker".to_owned())]);
+    assert!(
+        rungs(&tick(1)).is_empty(),
+        "rung 1 is the minder's own action: recorded, never sent"
+    );
+    assert_eq!(rung_one_rows(&rig), vec![("minder".to_owned(), 0)]);
     let r2 = rungs(&tick(2));
     assert_eq!(r2, vec![(2, Some(LEAD.to_owned()), "lead".to_owned())]);
     // A missed tick: the next tick is at 4 intervals, the condition persists, rung 3 is due.
@@ -614,12 +627,14 @@ fn the_ladder_sends_each_rung_once_at_one_two_and_three_intervals_at_both_interv
 fn a_rung_is_emitted_in_the_first_tick_at_or_after_its_time() {
     let rig = Rig::new(300);
     rig.tick(&report(T0, vec![stuck_lane()], vec![]));
-    let early = rig.tick(&report(T0 + 299_999, vec![stuck_lane()], vec![]));
+    let early = rig.tick(&report(T0 + 599_999, vec![stuck_lane()], vec![]));
     assert!(rungs(&early).is_empty());
-    let exact = rig.tick(&report(T0 + 300_000, vec![stuck_lane()], vec![]));
+    let exact = rig.tick(&report(T0 + 600_000, vec![stuck_lane()], vec![]));
     assert_eq!(rungs(&exact).len(), 1);
     // After a long gap the overdue rungs 2 and 3 come together, once.
-    let gap = rig.tick(&report(T0 + 3_000_000, vec![stuck_lane()], vec![]));
+    let other = Rig::new(300);
+    other.tick(&report(T0, vec![stuck_lane()], vec![]));
+    let gap = other.tick(&report(T0 + 3_000_000, vec![stuck_lane()], vec![]));
     let mut numbers: Vec<u8> = rungs(&gap).iter().map(|r| r.0).collect();
     numbers.sort_unstable();
     assert_eq!(numbers, vec![2, 3]);
@@ -671,7 +686,7 @@ fn rungs_ignore_earlier_messages_end_with_the_condition_and_never_address_the_ow
         ));
     }
     let addrs = rig.sql(
-        "SELECT DISTINCT target_addr FROM action WHERE target_addr IS NOT NULL",
+        "SELECT DISTINCT target_addr FROM action WHERE target_addr IS NOT NULL AND NOT (kind='ladder_rung' AND rung=1)",
         |r| r.get::<_, String>(0).unwrap(),
     );
     let allowed = [LANE, "h:w:2", "h:w:3", LEAD, "lead:w:2", ORCH];
@@ -680,9 +695,10 @@ fn rungs_ignore_earlier_messages_end_with_the_condition_and_never_address_the_ow
         "{addrs:?}"
     );
     assert!(!addrs.iter().any(|a| a == MINDER));
-    let roles = rig.sql("SELECT DISTINCT target_role FROM action", |r| {
-        r.get::<_, String>(0).unwrap()
-    });
+    let roles = rig.sql(
+        "SELECT DISTINCT target_role FROM action WHERE NOT (kind='ladder_rung' AND rung=1)",
+        |r| r.get::<_, String>(0).unwrap(),
+    );
     assert!(
         roles
             .iter()
@@ -713,10 +729,7 @@ fn a_lane_with_no_lead_gets_the_orchestrator_as_owner_and_rung_three_falls_throu
         assert_eq!(a.reason, "lead_unresolved");
     }
     let r1 = rig.tick(&report(T0 + 300_000, vec![stuck_lane()], vec![]));
-    assert_eq!(
-        rungs(&r1).iter().map(|r| r.0).collect::<Vec<_>>(),
-        vec![1, 1]
-    );
+    assert!(rungs(&r1).is_empty(), "rung 1 is recorded, not sent");
     let r2 = rig.tick(&report(T0 + 600_000, vec![stuck_lane()], vec![]));
     let sent: Vec<_> = rungs(&r2);
     assert_eq!(sent.len(), 2);
@@ -752,7 +765,7 @@ fn a_lane_with_no_lead_gets_the_orchestrator_as_owner_and_rung_three_falls_throu
 
 #[trace("FR-038-AC-17")]
 #[test]
-fn a_blocked_lane_skips_rung_one_and_gets_rungs_two_and_three() {
+fn no_rung_is_sent_to_the_worker_lane_and_rungs_two_and_three_follow() {
     let mut rig = Rig::new(300);
     rig.settings.leads.insert(LANE.to_owned(), LEAD.to_owned());
     let lane = || vec![blocked("login")];
@@ -760,8 +773,9 @@ fn a_blocked_lane_skips_rung_one_and_gets_rungs_two_and_three() {
     let one_interval = rig.tick(&report(T0 + 300_000, lane(), vec![]));
     assert!(
         rungs(&one_interval).is_empty(),
-        "no relay message to a blocked pane"
+        "no relay message to the lane"
     );
+    assert_eq!(rung_one_rows(&rig), vec![("minder".to_owned(), 0)]);
     let two = rig.tick(&report(T0 + 600_000, lane(), vec![]));
     assert_eq!(
         rungs(&two),
@@ -777,12 +791,57 @@ fn a_blocked_lane_skips_rung_one_and_gets_rungs_two_and_three() {
         |r| r.get::<_, i64>(0).unwrap(),
     );
     assert_eq!(sent_to_lane, vec![0]);
-    // A lane that is not blocked still gets rung 1.
+    // A lane that is not blocked gets no rung 1 message either.
     let other = Rig::new(300);
     other.tick(&report(T0, vec![stuck_lane()], vec![]));
+    assert!(rungs(&other.tick(&report(T0 + 300_000, vec![stuck_lane()], vec![]))).is_empty());
+    assert_eq!(rung_one_rows(&other), vec![("minder".to_owned(), 0)]);
+    let to_lane = other.sql(
+        "SELECT COUNT(*) FROM action WHERE kind='ladder_rung' AND target_role='lane'",
+        |r| r.get::<_, i64>(0).unwrap(),
+    );
+    assert_eq!(to_lane, vec![0]);
+    let in_view = other.sql("SELECT COUNT(*) FROM escalation_rung WHERE rung=1", |r| {
+        r.get::<_, i64>(0).unwrap()
+    });
+    assert_eq!(in_view, vec![0], "rung 1 is not in the escalation views");
+}
+
+#[trace("FR-038-AC-17", "FR-039-AC-15")]
+#[test]
+fn a_tick_that_recorded_rung_one_shows_it_in_no_metric_or_ladder_view() {
+    let rig = Rig::new(300);
+    rig.tick(&report(T0, vec![stuck_lane()], vec![]));
+    let at = T0 + 300_000;
+    rig.tick(&report(at, vec![stuck_lane()], vec![]));
     assert_eq!(
-        rungs(&other.tick(&report(T0 + 300_000, vec![stuck_lane()], vec![])))[0].0,
-        1
+        rung_one_rows(&rig),
+        vec![("minder".to_owned(), 0)],
+        "the tick recorded rung 1"
+    );
+    let text = tick_metrics(&rig.path(), at + 1000, 300_000).unwrap();
+    assert!(
+        text.contains("ix_fleet_tick_actions{kind=\"ladder_rung\"} 0"),
+        "{text}"
+    );
+    for view in [
+        "ladder_rungs_emitted",
+        "escalation_rung",
+        "orchestrator_rungs_emitted",
+    ] {
+        let count = rig.sql(&format!("SELECT COUNT(*) FROM {view} WHERE rung=1"), |r| {
+            r.get::<_, i64>(0).unwrap()
+        });
+        assert_eq!(count, vec![0], "{view}");
+    }
+    let minder_rows = rig.sql(
+        "SELECT COUNT(*) FROM minder_addressed_actions WHERE kind='ladder_rung'",
+        |r| r.get::<_, i64>(0).unwrap(),
+    );
+    assert_eq!(
+        minder_rows,
+        vec![0],
+        "rung 1 is no action addressed to anyone"
     );
 }
 
@@ -982,13 +1041,13 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
         executed_of(&rig, ActionKind::InvestigateLane)[1],
         (None, Some(T0 + 8000))
     );
-    // push_next_ticket: executed when the lane WORKS with its focus on the pushed ticket, never
+    // push_next_ticket: executed when the lane WORKS with its observed ticket on the pushed ticket, never
     // for any WORKING lane.
     rig.assign(LANE, &["SWM-1"]);
     rig.tick(&report(T0 + 9000, vec![idle(LANE)], vec![]));
-    rig.focus.insert(
+    rig.observed.insert(
         LANE.to_owned(),
-        ix_board::fleet::focus::Focus::Ticket {
+        ix_board::fleet::observed::Observed::Ticket {
             ticket: "SWM-9".to_owned(),
         },
     );
@@ -999,9 +1058,9 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
         "working on another ticket is not execution"
     );
     rig.tick(&report(T0 + 10_500, vec![idle(LANE)], vec![]));
-    rig.focus.insert(
+    rig.observed.insert(
         LANE.to_owned(),
-        ix_board::fleet::focus::Focus::Ticket {
+        ix_board::fleet::observed::Observed::Ticket {
             ticket: "swm-1".to_owned(),
         },
     );
@@ -1094,7 +1153,7 @@ fn a_tick_records_its_session_address_and_configured_role() {
                 facts: &rig.facts,
                 orders: &rig.orders,
                 session,
-                focus: &rig.focus,
+                observed: &rig.observed,
             })
             .unwrap();
     };
@@ -1183,11 +1242,11 @@ fn a_dead_lane_and_an_idle_lane_with_an_empty_list_route_to_the_orchestrator() {
     assert!(of(&out, ActionKind::RouteIdleLane).is_empty());
     // The ladder follows and ends with the condition.
     let later = rig.tick(&report(T0 + 300_000, rows(), vec![]));
-    assert_eq!(
-        rungs(&later).len(),
-        3,
-        "the push, idle route and dead route each get rung 1"
+    assert!(
+        rungs(&later).is_empty(),
+        "rung 1 of the push, idle route and dead route is recorded, not sent"
     );
+    assert_eq!(rung_one_rows(&rig).len(), 3);
     let cleared = rig.tick(&report(
         T0 + 600_000,
         vec![working(LANE), working("h:w:3")],
@@ -1398,7 +1457,7 @@ fn a_status_run_between_two_ticks_neither_closes_nor_resets_a_tick_owned_defect(
 }
 
 struct FakeBus {
-    events: Vec<ix_board::fleet::focus::FocusEvent>,
+    events: Vec<ix_board::fleet::observed::ObservedEvent>,
 }
 
 impl ix_board::fleet::assign::AssignBus for FakeBus {
@@ -1409,11 +1468,20 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
             registrations: Vec::new(),
         })
     }
-    fn assignments(&mut self) -> Result<Vec<relay_core::assignment::AssignmentList>, String> {
-        Ok(Vec::new())
+    fn lane_scopes(
+        &mut self,
+    ) -> Result<std::collections::BTreeMap<String, ix_board::work_scope::Scope>, String> {
+        Ok(std::collections::BTreeMap::new())
     }
-    fn send(&mut self, _: &relay_core::Message) -> Result<Vec<relay_core::AgentName>, String> {
-        Err("a tick sends nothing".to_owned())
+    fn assign(
+        &mut self,
+        _: &str,
+        _: &ix_board::work_scope::Scope,
+        _: &relay_core::Message,
+    ) -> Result<i64, ix_board::fleet::assign::AssignFailure> {
+        Err(ix_board::fleet::assign::AssignFailure::NotSent(
+            "a tick assigns nothing".to_owned(),
+        ))
     }
     fn receipt_history(
         &mut self,
@@ -1421,27 +1489,22 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
     ) -> Result<(Vec<relay_core::receipts::ReceiptEvent>, Vec<String>), String> {
         Ok((Vec::new(), Vec::new()))
     }
-    fn write_list(
+    fn lane_events(
         &mut self,
-        _: &relay_core::assignment::AssignWriter,
         _: &str,
-        _: Vec<relay_core::assignment::AssignedTicket>,
-    ) -> Result<relay_core::assignment::AssignmentList, String> {
-        Err("a tick writes no list".to_owned())
-    }
-    fn lane_events(&mut self, _: &str) -> Result<Vec<ix_board::fleet::focus::FocusEvent>, String> {
+    ) -> Result<Vec<ix_board::fleet::observed::ObservedEvent>, String> {
         Ok(self.events.clone())
     }
 }
 
 #[trace("FR-039-AC-6")]
 #[test]
-fn a_tick_reads_focus_through_the_shared_commit() {
+fn a_tick_reads_observed_tickets_through_the_shared_commit() {
     let mut rig = Rig::new(300);
     rig.assign(LANE, &["SWM-1"]);
     rig.tick(&report(T0, vec![idle(LANE)], vec![]));
     let mut bus = FakeBus {
-        events: vec![ix_board::fleet::focus::FocusEvent {
+        events: vec![ix_board::fleet::observed::ObservedEvent {
             server_ms: T0 + 200_000,
             cwd: "/w/ix-board-swm-1".to_owned(),
             branch: "swm-1-thing".to_owned(),
@@ -1458,7 +1521,7 @@ fn a_tick_reads_focus_through_the_shared_commit() {
     let out = ix_board::fleet::tick::commit_with_sends(&rig.config, &mut status, &inputs, &mut bus)
         .unwrap();
     assert!(out.actions.is_empty());
-    // The pushed lane works on the pushed ticket by derived focus: executed.
+    // The pushed lane works on the pushed ticket by observed ticket: executed.
     assert_eq!(
         executed_of(&rig, ActionKind::PushNextTicket),
         vec![(Some(T0 + 300_000), Some(T0 + 300_000))]

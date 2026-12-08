@@ -81,24 +81,18 @@ pub fn resolve_issue<'a>(
         .ok_or_else(|| ChainError::IssueNotFound(selector.to_owned()))
 }
 
-/// Resolve all project issues explicitly listed in a program scope.
+/// The open issues of the projects a program scope covers.
 pub fn open_scope_issues<'a>(
     snapshot: &'a WorkspaceSnapshot,
     scope: &ProgramScope,
 ) -> Result<Vec<&'a Issue>, ChainError> {
-    let mut project_ids = BTreeSet::<ProjectId>::new();
-    for placement in &scope.projects {
-        let projects = snapshot
-            .projects
-            .iter()
-            .filter(|project| project.name.eq_ignore_ascii_case(&placement.name))
-            .collect::<Vec<_>>();
-        match projects.as_slice() {
-            [project] => {
-                project_ids.insert(project.id.clone());
-            }
-            [] => return Err(ChainError::ProjectNotFound(placement.name.clone())),
-            _ => return Err(ChainError::ProjectNotFound(placement.name.clone())),
+    let work = scope.work_scope();
+    let project_ids: BTreeSet<ProjectId> = work.project_ids(snapshot);
+    for reference in &work.refs {
+        if reference.kind == crate::work_scope::ScopeRefKind::Project
+            && !snapshot.projects.iter().any(|p| p.id.0 == reference.id)
+        {
+            return Err(ChainError::ProjectNotFound(reference.to_string()));
         }
     }
     let mut issues = snapshot
@@ -505,23 +499,26 @@ mod tests {
     fn scope() -> ProgramScope {
         toml::from_str(
             r#"
+version = 2
 program = "Review"
-
-[[projects]]
-name = "Review Project"
-primary_initiative = "Review"
 
 [[lanes]]
 address = "host-c:QSL:code"
-owns = "QSL work"
 
 [[lanes]]
 address = "host-a:IR:code"
-owns = "IR work"
 
 [[lanes]]
 address = "host-c:ECZ:code"
-owns = "ECZ work"
+
+[scope]
+set_by = "host-c:QSL:plan"
+set_at_ms = 0
+
+[[scope.refs]]
+kind = "project"
+id = "project-chain"
+label = "Review Project"
 "#,
         )
         .expect("recorded program scope")

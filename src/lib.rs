@@ -13,8 +13,8 @@ pub mod chain;
 pub mod coordinator;
 mod drift;
 pub mod failure_clusters;
+pub mod file_write;
 pub mod fleet;
-mod focus_activity;
 pub mod host_check;
 pub mod host_hygiene;
 pub mod http_text;
@@ -22,8 +22,6 @@ mod hygiene;
 mod linear;
 pub mod linear_summary;
 mod model;
-mod named_focus;
-mod named_selection;
 pub mod orphans;
 pub mod program_registry;
 pub mod program_review;
@@ -36,10 +34,13 @@ mod relay_address;
 mod relay_identity;
 pub mod retro;
 mod scope;
+mod scope_activity;
 mod settings;
+pub mod skills_check;
 mod state_path;
 mod summary_cache;
 pub mod team_metrics;
+pub mod work_scope;
 
 /// The parsed ix-board configuration file, if one exists.
 ///
@@ -49,17 +50,6 @@ pub mod team_metrics;
 pub fn settings_value() -> Result<Option<toml::Value>, Error> {
     settings::load()
 }
-pub use named_focus::{
-    BatchState, CatalogEvidence, CountAvailability, InitiativeLink, InitiativeRow, LeafCounts,
-    ListKind, MemberOutcome, MemberReport, NamedBatch, NamedFocusRequest, PartialReason,
-    ProjectRow, SelectionState, SelectionSummary, TeamSummary, TicketRow, UnionCause, UnknownFact,
-    evaluate_named_batch,
-};
-pub use named_selection::{
-    NAMED_SELECTION_SCHEMA_VERSION, NamedMember, NamedMemberInput, NamedSelection,
-    NamedSelectionInput, ResolvedNamedInput, ResolvedNamedSelection, canonicalize_named_selection,
-    decode_named_selection,
-};
 use read_bound::Budget;
 pub use read_bound::{Deadline, ReadPolicy};
 pub use reference_warnings::ReferenceWarning;
@@ -79,36 +69,33 @@ pub use drift::{
     VeeringSignal, VeeringTicket, evaluate_drift, evaluate_drift_file, render_drift_text,
 };
 pub use hygiene::{
-    DuplicateTitleFinding, FocusBaseline, FocusBaselineIssue, FocusChange, FocusHygieneReport,
-    FocusMembershipChange, GroupStatus, HygieneError, HygieneGroup, IssueReference,
+    DuplicateTitleFinding, GroupStatus, HygieneError, HygieneGroup, IssueReference,
     MissingScopeFinding, OverdueMilestoneFinding, PullRequestFinding, PullRequestMismatchKind,
+    ScopeBaseline, ScopeBaselineIssue, ScopeChange, ScopeHygieneReport, ScopeMembershipChange,
     StaleIssueFinding, TITLE_PAIR_LIMIT,
 };
 pub use linear::{LinearGraphQlSource, MarkerComment};
 pub use model::{
-    ChunkIssue, FocusActivity, FocusActivityKind, FocusActivityPr, FocusBlocker, FocusExpansion,
-    FocusIssue, FocusIssueClassification, FocusMember, FocusMilestone, FocusMilestoneStatus,
-    FocusPlanChunk, FocusPlanIssue, FocusProgress, FocusProject, FocusProjectMembership,
-    FocusProjectStatus, FocusRecord, FocusSelection, FocusStateCount, FocusStatus,
-    FocusUnmilestonedStatus, Initiative, Issue, IssueBatch, IssueId, Milestone, NextStep, Project,
-    ProjectChunk, ProjectCompletion, ProjectId, ProjectPriority, ProjectRunStatus,
-    ProjectStatusCategory, PullRequestFact, PullRequestStatus, ReadyItem, SearchKind, SearchResult,
-    TeamKey, WorkflowStateType, WorkspaceSnapshot,
+    ChunkIssue, Initiative, Issue, IssueBatch, IssueId, Milestone, NextStep, Project, ProjectChunk,
+    ProjectCompletion, ProjectId, ProjectPriority, ProjectRunStatus, ProjectStatusCategory,
+    PullRequestFact, PullRequestStatus, ReadyItem, ScopeActivity, ScopeActivityKind,
+    ScopeActivityPr, ScopeBlocker, ScopeExpansion, ScopeIssue, ScopeIssueClassification,
+    ScopeMember, ScopeMilestone, ScopeMilestoneStatus, ScopePlanChunk, ScopePlanIssue,
+    ScopeProgress, ScopeProject, ScopeProjectMembership, ScopeProjectStatus, ScopeSelectors,
+    ScopeStateCount, ScopeStatus, ScopeUnmilestonedStatus, SearchKind, SearchResult, TeamKey,
+    WorkflowStateType, WorkspaceSnapshot,
 };
 
-pub use focus_activity::DEFAULT_CLOSED_SINCE_SECONDS;
-use focus_activity::{
-    ActivityWindow, finish_activity, focus_issue_with_state, project_events, recently_closed,
-};
 use ix_trace_rs::implements;
 use model::{compare_f64, issue_is_open};
+pub use scope_activity::DEFAULT_CLOSED_SINCE_SECONDS;
+use scope_activity::{
+    ActivityWindow, finish_activity, project_events, recently_closed, scope_issue_with_state,
+};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use thiserror::Error as ThisError;
-
-/// Current ix-board focus record JSON contract.
-pub const FOCUS_RECORD_SCHEMA_VERSION: u32 = 2;
 
 /// Errors returned by the library's read and cache boundaries.
 #[derive(Debug, ThisError)]
@@ -116,6 +103,26 @@ pub enum Error {
     /// Program scope or roadmap operation failed.
     #[error("program review failed: {message}")]
     ProgramReview { message: String },
+    /// A program could not be selected or its scope file could not be loaded.
+    #[error("{message}")]
+    Program {
+        /// The registry diagnostic.
+        message: String,
+    },
+    /// No registered program uses the caller's Herdr workspace, and none was named.
+    #[error("{message}")]
+    NoProgram {
+        /// The caller's Herdr workspace.
+        workspace: String,
+        /// The full diagnostic, with the registered programs.
+        message: String,
+    },
+    /// A scope reference is unknown, ambiguous or malformed.
+    #[error("scope: {message}")]
+    ScopeRef { message: String },
+    /// A scope name matches no reference, or more than one.
+    #[error("scope: {0}")]
+    UnresolvedScopeRef(Box<work_scope::Unresolved>),
     /// Cadence configuration, ledger or job operation failed.
     #[error("cadence failed: {0}")]
     Cadence(String),
@@ -206,7 +213,7 @@ pub enum Error {
     #[error("Linear CLI credential probe failed")]
     LinearCliUnavailable,
     /// A requested work milestone did not match a milestone in the selected projects.
-    #[error("work milestone {selector:?} not found in the selected focus projects")]
+    #[error("work milestone {selector:?} not found in the selected scope projects")]
     WorkMilestoneNotFound { selector: String },
     /// The shared credential store could not resolve the Linear key.
     #[error("Linear credential error: {0}")]
@@ -340,25 +347,25 @@ pub enum Error {
     #[error("dependency graph contains a cycle involving: {issues}")]
     DependencyCycle { issues: String },
     /// No inline initiative, project, or issue selector was supplied.
-    #[error("focus requires at least one --initiative, --project, or --issue selector")]
-    EmptyFocus,
-    /// An issue's required structured focus data was unavailable.
-    #[error("focus plan data is incomplete for {issue}: missing {field}")]
-    FocusPlanIncomplete {
+    #[error("scope requires at least one --initiative, --project, or --issue selector")]
+    EmptyScope,
+    /// An issue's required structured scope data was unavailable.
+    #[error("scope plan data is incomplete for {issue}: missing {field}")]
+    ScopePlanIncomplete {
         /// Issue whose source record was incomplete.
         issue: String,
         /// Missing structured field or related record.
         field: &'static str,
     },
-    /// A focus hygiene report exceeded a deterministic resource bound.
-    #[error("focus hygiene title candidates exceeded resource limit {limit}")]
-    FocusHygieneResourceLimit { limit: usize },
+    /// A scope hygiene report exceeded a deterministic resource bound.
+    #[error("scope hygiene title candidates exceeded resource limit {limit}")]
+    ScopeHygieneResourceLimit { limit: usize },
     /// A required source record for the hygiene report was incomplete.
-    #[error("focus hygiene record is unavailable: {issue}")]
-    FocusHygieneIncomplete { issue: String },
+    #[error("scope hygiene record is unavailable: {issue}")]
+    ScopeHygieneIncomplete { issue: String },
     /// The report timestamp or stale threshold is invalid.
-    #[error("focus hygiene requires an RFC 3339 report timestamp and positive stale threshold")]
-    InvalidFocusHygieneTime,
+    #[error("scope hygiene requires an RFC 3339 report timestamp and positive stale threshold")]
+    InvalidScopeHygieneTime,
     /// An issue references a milestone absent from its selected project's records. Reads
     /// no longer return this: they report [`ReferenceWarning::UnavailableMilestone`].
     #[error("issue {issue} references unavailable milestone {milestone} in project {project}")]
@@ -384,36 +391,6 @@ pub enum Error {
     InvalidReadPolicy {
         /// Which rule the policy broke.
         reason: &'static str,
-    },
-    /// A named selection document has a version this library does not read.
-    #[error("unsupported named selection schema version {found}; supported version is {supported}")]
-    UnsupportedSchemaVersion {
-        /// Version found in the document.
-        found: i64,
-        /// The only version the named-selection decoder reads.
-        supported: u32,
-    },
-    /// A version 3 named selection document could not be decoded or is not canonical.
-    #[error("invalid named selection: {message}")]
-    InvalidNamedSelection {
-        /// What was wrong with the document.
-        message: String,
-    },
-    /// Two selections in one batch carry the same caller key.
-    #[error("named selection key {key:?} is used more than once")]
-    DuplicateSelectionKey {
-        /// The repeated key.
-        key: String,
-    },
-    /// A named member cannot belong to the selection's team or project.
-    #[error("{kind} {identifier:?} cannot be a member of this selection: {outcome:?}")]
-    NamedMemberRejected {
-        /// Member kind.
-        kind: &'static str,
-        /// Identifier the caller supplied.
-        identifier: String,
-        /// Why the member was refused.
-        outcome: MemberOutcome,
     },
 }
 
@@ -468,12 +445,6 @@ pub trait WorkspaceSource: Send + Sync {
         _deadline: &Deadline<'_>,
     ) -> Result<WorkspaceSnapshot, Error> {
         Err(Error::BoundUnsupported)
-    }
-
-    /// What this source's snapshots enumerate authoritatively. The default claims
-    /// nothing, so an absent record is reported `Unavailable`, never `Missing`.
-    fn catalog_evidence(&self) -> CatalogEvidence {
-        CatalogEvidence::default()
     }
 }
 
@@ -833,49 +804,49 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         })
     }
 
-    /// Resolves inline initiative, project, milestone, and issue selectors into a focus expansion.
-    pub fn focus_expand(&mut self, selection: &FocusSelection) -> Result<FocusExpansion, Error> {
+    /// Resolves inline initiative, project, milestone, and issue selectors into a scope expansion.
+    pub fn scope_expand(&mut self, selection: &ScopeSelectors) -> Result<ScopeExpansion, Error> {
         if selection.initiatives.is_empty()
             && selection.projects.is_empty()
             && selection.milestones.is_empty()
             && selection.issues.is_empty()
         {
-            return Err(Error::EmptyFocus);
+            return Err(Error::EmptyScope);
         }
         let snapshot = self.snapshot()?;
-        make_focus_expansion(&snapshot, selection)
+        make_scope_expansion(&snapshot, selection)
     }
 
-    /// Returns focus status, complete blocker attribution, and eligible ready work.
-    pub fn focus_status(&mut self, selection: &FocusSelection) -> Result<FocusStatus, Error> {
-        self.focus_status_for_milestones(selection, &[])
+    /// Returns scope status, complete blocker attribution, and eligible ready work.
+    pub fn scope_status(&mut self, selection: &ScopeSelectors) -> Result<ScopeStatus, Error> {
+        self.scope_status_for_milestones(selection, &[])
     }
 
     /// Returns full project progress, limiting blocker roots and ready work to named milestones.
-    pub fn focus_status_for_milestones(
+    pub fn scope_status_for_milestones(
         &mut self,
-        selection: &FocusSelection,
+        selection: &ScopeSelectors,
         work_milestones: &[String],
-    ) -> Result<FocusStatus, Error> {
-        self.focus_status_windowed(selection, work_milestones, DEFAULT_CLOSED_SINCE_SECONDS)
+    ) -> Result<ScopeStatus, Error> {
+        self.scope_status_windowed(selection, work_milestones, DEFAULT_CLOSED_SINCE_SECONDS)
     }
 
-    /// Like [`Self::focus_status_for_milestones`], reporting closures and PR events from the last `closed_since_seconds`.
-    pub fn focus_status_windowed(
+    /// Like [`Self::scope_status_for_milestones`], reporting closures and PR events from the last `closed_since_seconds`.
+    pub fn scope_status_windowed(
         &mut self,
-        selection: &FocusSelection,
+        selection: &ScopeSelectors,
         work_milestones: &[String],
         closed_since_seconds: u64,
-    ) -> Result<FocusStatus, Error> {
+    ) -> Result<ScopeStatus, Error> {
         if selection.initiatives.is_empty()
             && selection.projects.is_empty()
             && selection.milestones.is_empty()
             && selection.issues.is_empty()
         {
-            return Err(Error::EmptyFocus);
+            return Err(Error::EmptyScope);
         }
         let snapshot = self.snapshot()?;
-        make_focus_status(
+        make_scope_status(
             &snapshot,
             selection,
             work_milestones,
@@ -886,81 +857,46 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         )
     }
 
-    /// Produces one versioned record with canonical selectors and focus status.
-    pub fn focus_record(&mut self, selection: &FocusSelection) -> Result<FocusRecord, Error> {
-        self.focus_record_windowed(selection, DEFAULT_CLOSED_SINCE_SECONDS)
-    }
-
-    /// Like [`Self::focus_record`], reporting closures and PR events from the last `closed_since_seconds`.
-    pub fn focus_record_windowed(
+    /// Returns a dependency-ordered handoff of open scope issues, optionally bounded by size.
+    pub fn scope_plan_chunk(
         &mut self,
-        selection: &FocusSelection,
-        closed_since_seconds: u64,
-    ) -> Result<FocusRecord, Error> {
-        if selection.initiatives.is_empty()
-            && selection.projects.is_empty()
-            && selection.milestones.is_empty()
-            && selection.issues.is_empty()
-        {
-            return Err(Error::EmptyFocus);
-        }
-        let snapshot = self.snapshot()?;
-        Ok(FocusRecord {
-            schema_version: FOCUS_RECORD_SCHEMA_VERSION,
-            selection: canonical_selectors(&snapshot, selection)?,
-            reported_at: self.clock.now_epoch_seconds(),
-            status: make_focus_status(
-                &snapshot,
-                selection,
-                &[],
-                ActivityWindow {
-                    now: self.clock.now_epoch_seconds(),
-                    closed_since_seconds,
-                },
-            )?,
-        })
-    }
-
-    /// Returns a dependency-ordered handoff of open focus issues, optionally bounded by size.
-    pub fn focus_plan_chunk(
-        &mut self,
-        selection: &FocusSelection,
+        selection: &ScopeSelectors,
         size: Option<std::num::NonZeroUsize>,
-    ) -> Result<FocusPlanChunk, Error> {
-        self.focus_plan_chunk_for_milestones(selection, size, &[])
+    ) -> Result<ScopePlanChunk, Error> {
+        self.scope_plan_chunk_for_milestones(selection, size, &[])
     }
 
-    /// Returns a handoff for selected milestones and any focus-member prerequisites.
-    pub fn focus_plan_chunk_for_milestones(
+    /// Returns a handoff for selected milestones and any scope-member prerequisites.
+    pub fn scope_plan_chunk_for_milestones(
         &mut self,
-        selection: &FocusSelection,
+        selection: &ScopeSelectors,
         size: Option<std::num::NonZeroUsize>,
         work_milestones: &[String],
-    ) -> Result<FocusPlanChunk, Error> {
+    ) -> Result<ScopePlanChunk, Error> {
         if selection.initiatives.is_empty()
             && selection.projects.is_empty()
             && selection.milestones.is_empty()
             && selection.issues.is_empty()
         {
-            return Err(Error::EmptyFocus);
+            return Err(Error::EmptyScope);
         }
         let snapshot = self.snapshot()?;
-        make_focus_plan_chunk(&snapshot, selection, size, work_milestones)
+        make_scope_plan_chunk(&snapshot, selection, size, work_milestones)
     }
 
-    /// Returns a deterministic focus hygiene report from the current snapshot.
-    pub fn focus_hygiene(
+    /// Returns a deterministic scope hygiene report from the current snapshot.
+    pub fn scope_hygiene(
         &mut self,
-        selection: &FocusSelection,
+        selection: &ScopeSelectors,
         report_time: &str,
         stale_days: u32,
-    ) -> Result<FocusHygieneReport, Error> {
+    ) -> Result<ScopeHygieneReport, Error> {
         if selection.initiatives.is_empty()
             && selection.projects.is_empty()
             && selection.milestones.is_empty()
             && selection.issues.is_empty()
         {
-            return Err(Error::EmptyFocus);
+            return Err(Error::EmptyScope);
         }
         let snapshot = self.snapshot()?;
         let scope = select_scope(
@@ -974,19 +910,19 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
             },
         )?;
         if scope.issue_ids.is_empty() && scope.project_ids.is_empty() {
-            return Err(Error::EmptyFocus);
+            return Err(Error::EmptyScope);
         }
-        let canonical_focus = canonical_selectors(&snapshot, selection)?
+        let canonical_scope = canonical_selectors(&snapshot, selection)?
             .into_iter()
             .map(|member| match member {
-                FocusMember::Initiative(id) => format!("initiative:{id}"),
-                FocusMember::Project(id) => format!("project:{id}"),
-                FocusMember::Milestone(id) => format!("milestone:{id}"),
-                FocusMember::Issue(id) => format!("issue:{id}"),
+                ScopeMember::Initiative(id) => format!("initiative:{id}"),
+                ScopeMember::Project(id) => format!("project:{id}"),
+                ScopeMember::Milestone(id) => format!("milestone:{id}"),
+                ScopeMember::Issue(id) => format!("issue:{id}"),
             })
             .collect::<Vec<_>>();
-        let focus_key = serde_json::to_string(&canonical_focus).map_err(Error::CacheEncode)?;
-        let (prior, prior_unavailable) = match self.cache.hygiene_baseline(&focus_key) {
+        let scope_key = serde_json::to_string(&canonical_scope).map_err(Error::CacheEncode)?;
+        let (prior, prior_unavailable) = match self.cache.hygiene_baseline(&scope_key) {
             Ok(prior) => (prior, None),
             Err(Error::CacheDecode(_)) => (None, Some("prior baseline is unreadable".to_owned())),
             Err(error) => return Err(error),
@@ -994,7 +930,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         let mut report = hygiene::build_report(
             &snapshot,
             &scope.issue_ids,
-            canonical_focus,
+            canonical_scope,
             report_time,
             stale_days,
             prior
@@ -1004,21 +940,21 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         )
         .map_err(|error| match error {
             hygiene::HygieneError::ResourceLimit { limit } => {
-                Error::FocusHygieneResourceLimit { limit }
+                Error::ScopeHygieneResourceLimit { limit }
             }
             hygiene::HygieneError::IncompleteSnapshot { issue } => {
-                Error::FocusHygieneIncomplete { issue }
+                Error::ScopeHygieneIncomplete { issue }
             }
-            hygiene::HygieneError::InvalidTime => Error::InvalidFocusHygieneTime,
+            hygiene::HygieneError::InvalidTime => Error::InvalidScopeHygieneTime,
         })?;
         report.warnings =
-            reference_warnings::focus_warnings(&snapshot, &scope.issue_ids, Budget::unbounded())?;
-        let baseline = FocusBaseline {
+            reference_warnings::scope_warnings(&snapshot, &scope.issue_ids, Budget::unbounded())?;
+        let baseline = ScopeBaseline {
             report_time: report.report_time.clone(),
             issues: std::mem::take(&mut report.baseline),
         };
         if report.baseline_advance {
-            self.cache.replace_hygiene_baseline(&focus_key, &baseline)?;
+            self.cache.replace_hygiene_baseline(&scope_key, &baseline)?;
         }
         report.baseline = baseline.issues;
         Ok(report)
@@ -1082,117 +1018,6 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         )
     }
 
-    /// Bounded read followed by [`evaluate_named_batch`] over that one snapshot, using
-    /// the source's own catalog evidence.
-    ///
-    /// One deadline, started after the source's credentials are ready and before the
-    /// cache lookup, covers the cache lookup and decode, the source read, the catalog
-    /// evidence, the selection validation and the whole evaluation, including its
-    /// ancestry, closure, readiness and per-selection traversals. Each of those checks
-    /// the same deadline as it goes and again before this returns, so a batch is never
-    /// returned after it has expired: the caller receives [`Error::ReadTimeout`] and has
-    /// nothing to publish. The caller persists or publishes the result after this returns.
-    pub fn named_batch_bounded(
-        &mut self,
-        policy: &ReadPolicy,
-        requests: &[NamedFocusRequest],
-    ) -> Result<NamedBatch, Error> {
-        self.admit_bounded(policy)?;
-        let clock: &dyn Clock = &self.clock;
-        let deadline = Deadline::start(clock, policy.deadline);
-        let snapshot = read_within(
-            &self.source,
-            &mut self.cache,
-            clock,
-            policy,
-            &deadline,
-            &mut self.outcome,
-        )?;
-        let evidence = self.source.catalog_evidence();
-        deadline.remaining()?;
-        let batch =
-            named_focus::evaluate_batch(&snapshot, &evidence, requests, Budget::within(&deadline))?;
-        deadline.remaining()?;
-        Ok(batch)
-    }
-
-    /// Bounded read followed by [`canonicalize_named_selection`] over that one snapshot:
-    /// the way to turn a person's names and identifiers into a canonical
-    /// [`NamedSelection`] before storing or publishing it.
-    ///
-    /// One deadline, started after the source's credentials are ready and before the
-    /// cache lookup, covers the cache lookup and decode, the source read, and the whole
-    /// resolution: every name, identifier, team, project, initiative, milestone and
-    /// ticket scan, and the ordering of each member list. Each of those checks the same
-    /// deadline as it goes, and it is checked again before this returns, so a document is
-    /// never returned after the deadline has expired. The snapshot is at most
-    /// `policy.max_age` old, as for [`ReadService::workspace_snapshot_bounded`].
-    ///
-    /// The result is exactly what [`canonicalize_named_selection`] returns for the same
-    /// snapshot and input. A timeout, or a member that is missing, ambiguous, of another
-    /// team or owned by another project, returns the error and no document. Nothing is
-    /// stored or published here: the caller does that after this returns, outside the
-    /// deadline.
-    pub fn canonicalize_named_selection_bounded(
-        &mut self,
-        policy: &ReadPolicy,
-        input: &NamedSelectionInput,
-    ) -> Result<NamedSelection, Error> {
-        self.admit_bounded(policy)?;
-        let clock: &dyn Clock = &self.clock;
-        let deadline = Deadline::start(clock, policy.deadline);
-        let snapshot = read_within(
-            &self.source,
-            &mut self.cache,
-            clock,
-            policy,
-            &deadline,
-            &mut self.outcome,
-        )?;
-        deadline.remaining()?;
-        let selection =
-            named_selection::canonicalize_within(&snapshot, input, Budget::within(&deadline))?;
-        deadline.remaining()?;
-        Ok(selection)
-    }
-
-    /// [`ReadService::canonicalize_named_selection_bounded`] that also returns what every
-    /// input occurrence resolved to, so a caller can attach its own labels or original
-    /// reference text without resolving a second time.
-    ///
-    /// It is the same call: one deadline started before the cache lookup, one snapshot,
-    /// one resolution pass, and the same canonical ordering. Capturing the associations
-    /// and the final success check run under that same deadline, so nothing is returned
-    /// after it has expired. `selection` equals what
-    /// [`ReadService::canonicalize_named_selection_bounded`] returns. `associations`
-    /// holds each occurrence of `include`, then of `exclude`, exactly once and in input
-    /// order, identified by [`ListKind`] and index; see [`ResolvedNamedSelection`]. A
-    /// timeout or any bad member returns the error with neither a selection nor
-    /// associations.
-    pub fn resolve_named_selection_bounded(
-        &mut self,
-        policy: &ReadPolicy,
-        input: &NamedSelectionInput,
-    ) -> Result<ResolvedNamedSelection, Error> {
-        self.admit_bounded(policy)?;
-        let clock: &dyn Clock = &self.clock;
-        let deadline = Deadline::start(clock, policy.deadline);
-        let snapshot = read_within(
-            &self.source,
-            &mut self.cache,
-            clock,
-            policy,
-            &deadline,
-            &mut self.outcome,
-        )?;
-        deadline.remaining()?;
-        let resolved =
-            named_selection::resolve_within(&snapshot, input, Budget::within(&deadline))?;
-        deadline.remaining()?;
-        Ok(resolved)
-    }
-
-    /// Refuses an invalid policy or a source that cannot honor a bound, before any read.
     fn admit_bounded(&mut self, policy: &ReadPolicy) -> Result<(), Error> {
         self.outcome = RefreshOutcome::Unknown;
         policy.validate()?;
@@ -1564,25 +1389,25 @@ fn unavailable_label(id: &str) -> String {
 
 fn canonical_selectors(
     snapshot: &WorkspaceSnapshot,
-    selection: &FocusSelection,
-) -> Result<Vec<FocusMember>, Error> {
+    selection: &ScopeSelectors,
+) -> Result<Vec<ScopeMember>, Error> {
     let mut selectors = BTreeSet::new();
     for value in &selection.initiatives {
         let id = scope::resolve_initiative_id(snapshot, value)?;
-        selectors.insert(FocusMember::Initiative(id));
+        selectors.insert(ScopeMember::Initiative(id));
     }
     for value in &selection.projects {
-        selectors.insert(FocusMember::Project(
+        selectors.insert(ScopeMember::Project(
             scope::resolve_project_id(snapshot, value)?.0,
         ));
     }
     for value in &selection.milestones {
-        selectors.insert(FocusMember::Milestone(scope::resolve_milestone_id(
+        selectors.insert(ScopeMember::Milestone(scope::resolve_milestone_id(
             snapshot, value,
         )?));
     }
     for value in &selection.issues {
-        selectors.insert(FocusMember::Issue(
+        selectors.insert(ScopeMember::Issue(
             scope::resolve_ticket_id(snapshot, value)?.0,
         ));
     }
@@ -1663,7 +1488,7 @@ fn make_project_chunk(
         .filter(|issue| issue_is_open(issue))
         .collect::<Vec<_>>();
     let layers = dependency_layers(snapshot, &open_project_issues)?;
-    let warnings = reference_warnings::focus_warnings(
+    let warnings = reference_warnings::scope_warnings(
         snapshot,
         &open_project_issues
             .iter()
@@ -1689,16 +1514,16 @@ fn make_project_chunk(
     })
 }
 
-fn make_focus_expansion(
+fn make_scope_expansion(
     snapshot: &WorkspaceSnapshot,
-    selection: &FocusSelection,
-) -> Result<FocusExpansion, Error> {
+    selection: &ScopeSelectors,
+) -> Result<ScopeExpansion, Error> {
     if selection.initiatives.is_empty()
         && selection.projects.is_empty()
         && selection.milestones.is_empty()
         && selection.issues.is_empty()
     {
-        return Err(Error::EmptyFocus);
+        return Err(Error::EmptyScope);
     }
 
     let scope_selection = ScopeSelection {
@@ -1728,14 +1553,14 @@ fn make_focus_expansion(
         .iter()
         .map(|issue| (issue.id.clone(), issue))
         .collect();
-    let focus_issues = summarize_issues(&scope.issue_ids, &issues_by_id)?;
+    let scope_issues = summarize_issues(&scope.issue_ids, &issues_by_id)?;
     let issue_selector_issues = summarize_issues(&issue_selector_scope.issue_ids, &issues_by_id)?;
-    let focus_roots = scope
+    let scope_roots = scope
         .issue_ids
         .iter()
         .filter_map(|id| issues_by_id.get(id).copied())
         .collect::<Vec<_>>();
-    let blocker_layers = dependency_layers(snapshot, &focus_roots)?;
+    let blocker_layers = dependency_layers(snapshot, &scope_roots)?;
 
     let mut projects = Vec::new();
     for project in snapshot
@@ -1749,7 +1574,7 @@ fn make_focus_expansion(
         });
         let mut milestones = milestone_records
             .into_iter()
-            .map(|milestone| FocusMilestone {
+            .map(|milestone| ScopeMilestone {
                 id: milestone.id.clone(),
                 name: milestone.name.clone(),
                 description: milestone.description.clone(),
@@ -1760,7 +1585,7 @@ fn make_focus_expansion(
         for issue in snapshot.issues.iter().filter(|issue| {
             scope.issue_ids.contains(&issue.id) && issue.project_id.as_ref() == Some(&project.id)
         }) {
-            let summary = focus_issue(issue);
+            let summary = scope_issue(issue);
             // An issue whose milestone this project does not hold stays at project
             // level (FR-046).
             match milestones
@@ -1777,7 +1602,7 @@ fn make_focus_expansion(
                 .sort_by(|left, right| left.identifier.cmp(&right.identifier));
         }
         project_level_issues.sort_by(|left, right| left.identifier.cmp(&right.identifier));
-        projects.push(FocusProject {
+        projects.push(ScopeProject {
             id: project.id.clone(),
             identifier: project
                 .identifier
@@ -1794,24 +1619,24 @@ fn make_focus_expansion(
             .then_with(|| left.id.cmp(&right.id))
     });
     let warnings =
-        reference_warnings::focus_warnings(snapshot, &scope.issue_ids, Budget::unbounded())?;
-    Ok(FocusExpansion {
+        reference_warnings::scope_warnings(snapshot, &scope.issue_ids, Budget::unbounded())?;
+    Ok(ScopeExpansion {
         fetched_at: snapshot.fetched_at,
         projects,
-        focus_issues,
+        scope_issues,
         issue_selector_issues,
         blocker_layers,
         warnings,
     })
 }
 
-fn make_focus_status(
+fn make_scope_status(
     snapshot: &WorkspaceSnapshot,
-    selection: &FocusSelection,
+    selection: &ScopeSelectors,
     work_milestones: &[String],
     window: ActivityWindow,
-) -> Result<FocusStatus, Error> {
-    let expansion = make_focus_expansion(snapshot, selection)?;
+) -> Result<ScopeStatus, Error> {
+    let expansion = make_scope_expansion(snapshot, selection)?;
     let scope = select_scope(
         snapshot,
         &ScopeSelection {
@@ -1822,8 +1647,8 @@ fn make_focus_status(
             tickets: selection.issues.clone(),
         },
     )?;
-    if expansion.focus_issues.is_empty() && scope.project_ids.is_empty() {
-        return Err(Error::EmptyFocus);
+    if expansion.scope_issues.is_empty() && scope.project_ids.is_empty() {
+        return Err(Error::EmptyScope);
     }
     let issues_by_id: BTreeMap<_, _> = snapshot
         .issues
@@ -1860,9 +1685,9 @@ fn make_focus_status(
         .filter(|project| scope.project_ids.contains(&project.id))
         .map(|project| {
             let membership = if full_project_ids.contains(&project.id) {
-                FocusProjectMembership::FullProject
+                ScopeProjectMembership::FullProject
             } else {
-                FocusProjectMembership::PartialFocus
+                ScopeProjectMembership::PartialScope
             };
             let member_issues = snapshot
                 .issues
@@ -1880,7 +1705,7 @@ fn make_focus_status(
             let milestone_status = milestones
                 .into_iter()
                 .filter(|milestone| {
-                    membership == FocusProjectMembership::FullProject
+                    membership == ScopeProjectMembership::FullProject
                         || selected_milestone_ids.contains(&milestone.id)
                         || member_issues.iter().any(|issue| {
                             issue.project_milestone_id.as_deref() == Some(milestone.id.as_str())
@@ -1894,7 +1719,7 @@ fn make_focus_status(
                             issue.project_milestone_id.as_deref() == Some(&milestone.id)
                         })
                         .collect::<Vec<_>>();
-                    FocusMilestoneStatus {
+                    ScopeMilestoneStatus {
                         id: milestone.id.clone(),
                         name: milestone.name.clone(),
                         target_date: milestone.target_date.clone(),
@@ -1916,7 +1741,7 @@ fn make_focus_status(
                         .any(|m| issue.project_milestone_id.as_ref() == Some(&m.id))
                 })
                 .collect::<Vec<_>>();
-            FocusProjectStatus {
+            ScopeProjectStatus {
                 id: project.id.clone(),
                 identifier: project
                     .identifier
@@ -1952,7 +1777,7 @@ fn make_focus_status(
                     .is_some_and(|id| row_ids.contains(id))
         })
         .collect::<Vec<_>>();
-    // They belong to no project row, but their events are still focus activity (FR-045).
+    // They belong to no project row, but their events are still scope activity (FR-045).
     for issue in &outside {
         let project = match &issue.project_id {
             Some(id) => unavailable_label(&id.0),
@@ -1979,7 +1804,7 @@ fn make_focus_status(
         })
         .cloned()
         .collect::<BTreeSet<_>>();
-    let focus_roots = work_ids
+    let scope_roots = work_ids
         .iter()
         .map(|id| {
             issues_by_id
@@ -1990,7 +1815,7 @@ fn make_focus_status(
                 })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let blocker_layers = focus_blocker_layers(snapshot, &focus_roots)?;
+    let blocker_layers = scope_blocker_layers(snapshot, &scope_roots)?;
     let ready_queue = ready_queue_for(snapshot, |issue| work_ids.contains(&issue.id))?;
     let excluded_ready_count = if work_milestones.is_empty() {
         0
@@ -2002,7 +1827,7 @@ fn make_focus_status(
     let mut work_milestones = work_milestones.to_vec();
     work_milestones.sort();
     work_milestones.dedup();
-    Ok(FocusStatus {
+    Ok(ScopeStatus {
         fetched_at: snapshot.fetched_at,
         work_milestones,
         excluded_ready_count,
@@ -2019,8 +1844,8 @@ fn unmilestoned_status(
     issues: &[&Issue],
     leaf_ids: &BTreeSet<IssueId>,
     window: ActivityWindow,
-) -> FocusUnmilestonedStatus {
-    FocusUnmilestonedStatus {
+) -> ScopeUnmilestonedStatus {
+    ScopeUnmilestonedStatus {
         open_by_state: open_state_counts(issues),
         in_progress: started_issues(issues),
         recently_closed: recently_closed(issues, window),
@@ -2050,12 +1875,12 @@ fn resolve_work_milestones(
     Ok(ids)
 }
 
-fn make_focus_plan_chunk(
+fn make_scope_plan_chunk(
     snapshot: &WorkspaceSnapshot,
-    selection: &FocusSelection,
+    selection: &ScopeSelectors,
     size: Option<std::num::NonZeroUsize>,
     work_milestones: &[String],
-) -> Result<FocusPlanChunk, Error> {
+) -> Result<ScopePlanChunk, Error> {
     let scope = select_scope(
         snapshot,
         &ScopeSelection {
@@ -2067,7 +1892,7 @@ fn make_focus_plan_chunk(
         },
     )?;
     if scope.issue_ids.is_empty() && scope.project_ids.is_empty() {
-        return Err(Error::EmptyFocus);
+        return Err(Error::EmptyScope);
     }
 
     let issues: HashMap<_, _> = snapshot
@@ -2129,21 +1954,21 @@ fn make_focus_plan_chunk(
             .then_with(|| left.identifier.cmp(&right.identifier))
             .then_with(|| left.id.cmp(&right.id))
     });
-    let unblocks_by_id = focus_unblocks(&candidates, &issues);
+    let unblocks_by_id = scope_unblocks(&candidates, &issues);
 
     let rows =
         candidates
             .iter()
             .map(|issue| {
                 let layer = layer_by_id.get(&issue.id).copied().ok_or_else(|| {
-                    Error::FocusPlanIncomplete {
+                    Error::ScopePlanIncomplete {
                         issue: issue.identifier.clone(),
                         field: "dependency layer",
                     }
                 })?;
                 let milestone = plan_milestone(issue, &projects);
                 let (ready, reasons) = plan_readiness(issue, &projects, &issues)?;
-                Ok(FocusPlanIssue {
+                Ok(ScopePlanIssue {
                     identifier: issue.identifier.clone(),
                     title: issue.title.clone(),
                     milestone,
@@ -2163,8 +1988,8 @@ fn make_focus_plan_chunk(
         None => rows,
     };
     let warnings =
-        reference_warnings::focus_warnings(snapshot, &scope.issue_ids, Budget::unbounded())?;
-    Ok(FocusPlanChunk {
+        reference_warnings::scope_warnings(snapshot, &scope.issue_ids, Budget::unbounded())?;
+    Ok(ScopePlanChunk {
         fetched_at: snapshot.fetched_at,
         warnings,
         work_milestones: {
@@ -2309,11 +2134,11 @@ fn plan_readiness(
     Ok((ready, reasons))
 }
 
-fn focus_unblocks(
+fn scope_unblocks(
     candidates: &[&Issue],
     issues: &HashMap<&IssueId, &Issue>,
 ) -> BTreeMap<IssueId, BTreeSet<String>> {
-    let focus_ids = candidates
+    let scope_ids = candidates
         .iter()
         .map(|issue| issue.id.clone())
         .collect::<BTreeSet<_>>();
@@ -2328,7 +2153,7 @@ fn focus_unblocks(
             let Some(blocker) = issues.get(&id).copied() else {
                 continue;
             };
-            if focus_ids.contains(&id) && id != dependent.id {
+            if scope_ids.contains(&id) && id != dependent.id {
                 unblocks
                     .entry(id.clone())
                     .or_default()
@@ -2468,7 +2293,7 @@ fn atx_heading_title(line: &str) -> Option<&str> {
     Some(title)
 }
 
-fn open_state_counts(issues: &[&Issue]) -> Vec<FocusStateCount> {
+fn open_state_counts(issues: &[&Issue]) -> Vec<ScopeStateCount> {
     let mut counts = BTreeMap::<&str, usize>::new();
     for issue in issues.iter().copied().filter(|issue| {
         !matches!(
@@ -2480,19 +2305,19 @@ fn open_state_counts(issues: &[&Issue]) -> Vec<FocusStateCount> {
     }
     counts
         .into_iter()
-        .map(|(state, count)| FocusStateCount {
+        .map(|(state, count)| ScopeStateCount {
             state: state.to_owned(),
             count,
         })
         .collect()
 }
 
-fn started_issues(issues: &[&Issue]) -> Vec<FocusIssue> {
+fn started_issues(issues: &[&Issue]) -> Vec<ScopeIssue> {
     let mut rows = issues
         .iter()
         .copied()
         .filter(|issue| issue.state_type == WorkflowStateType::Started)
-        .map(|issue| focus_issue_with_state(issue, issue.state_name.clone()))
+        .map(|issue| scope_issue_with_state(issue, issue.state_name.clone()))
         .collect::<Vec<_>>();
     rows.sort_by(|left, right| {
         left.identifier
@@ -2502,7 +2327,7 @@ fn started_issues(issues: &[&Issue]) -> Vec<FocusIssue> {
     rows
 }
 
-fn leaf_progress(issues: &[&Issue], leaf_ids: &BTreeSet<IssueId>) -> FocusProgress {
+fn leaf_progress(issues: &[&Issue], leaf_ids: &BTreeSet<IssueId>) -> ScopeProgress {
     let leaves = issues
         .iter()
         .copied()
@@ -2513,34 +2338,34 @@ fn leaf_progress(issues: &[&Issue], leaf_ids: &BTreeSet<IssueId>) -> FocusProgre
         .filter(|issue| issue.state_type == WorkflowStateType::Completed)
         .count();
     let total = leaves.len();
-    FocusProgress {
+    ScopeProgress {
         done,
         total,
         completed_percent: (total != 0).then(|| (done as f64 / total as f64) * 100.0),
     }
 }
 
-fn focus_blocker_layers(
+fn scope_blocker_layers(
     snapshot: &WorkspaceSnapshot,
-    focus_roots: &[&Issue],
-) -> Result<Vec<Vec<FocusBlocker>>, Error> {
-    focus_blocker_layers_within(snapshot, focus_roots, Budget::unbounded())
+    scope_roots: &[&Issue],
+) -> Result<Vec<Vec<ScopeBlocker>>, Error> {
+    scope_blocker_layers_within(snapshot, scope_roots, Budget::unbounded())
 }
 
-/// [`focus_blocker_layers`] that stops with [`Error::ReadTimeout`] once `budget` has expired.
-fn focus_blocker_layers_within(
+/// [`scope_blocker_layers`] that stops with [`Error::ReadTimeout`] once `budget` has expired.
+fn scope_blocker_layers_within(
     snapshot: &WorkspaceSnapshot,
-    focus_roots: &[&Issue],
+    scope_roots: &[&Issue],
     budget: Budget<'_>,
-) -> Result<Vec<Vec<FocusBlocker>>, Error> {
-    let layers = dependency_layers_within(snapshot, focus_roots, budget)?;
+) -> Result<Vec<Vec<ScopeBlocker>>, Error> {
+    let layers = dependency_layers_within(snapshot, scope_roots, budget)?;
     let issues: HashMap<_, _> = snapshot
         .issues
         .iter()
         .map(|issue| (&issue.id, issue))
         .collect();
     let mut roots_by_blocker = BTreeMap::<IssueId, BTreeSet<String>>::new();
-    for root in focus_roots {
+    for root in scope_roots {
         let mut pending = root.blocked_by.clone();
         let mut visited = BTreeSet::new();
         while let Some(id) = pending.pop() {
@@ -2570,20 +2395,20 @@ fn focus_blocker_layers_within(
                 .map(|(id, issue)| {
                     budget.check()?;
                     let classification = match issue.state_type {
-                        WorkflowStateType::Completed => FocusIssueClassification::Completed,
-                        WorkflowStateType::Canceled => FocusIssueClassification::Canceled,
+                        WorkflowStateType::Completed => ScopeIssueClassification::Completed,
+                        WorkflowStateType::Canceled => ScopeIssueClassification::Canceled,
                         WorkflowStateType::Triage
                         | WorkflowStateType::Backlog
                         | WorkflowStateType::Unstarted
                         | WorkflowStateType::Started
-                        | WorkflowStateType::Duplicate => FocusIssueClassification::Open,
+                        | WorkflowStateType::Duplicate => ScopeIssueClassification::Open,
                     };
-                    Ok(FocusBlocker {
+                    Ok(ScopeBlocker {
                         identifier: issue.identifier.clone(),
                         title: issue.title.clone(),
                         state: issue.state_name.clone(),
                         classification,
-                        focus_root_ids: roots_by_blocker
+                        scope_root_ids: roots_by_blocker
                             .get(&id)
                             .into_iter()
                             .flat_map(|roots| roots.iter().cloned())
@@ -2598,14 +2423,14 @@ fn focus_blocker_layers_within(
 fn summarize_issues(
     ids: &BTreeSet<IssueId>,
     issues: &BTreeMap<IssueId, &Issue>,
-) -> Result<Vec<FocusIssue>, Error> {
+) -> Result<Vec<ScopeIssue>, Error> {
     let mut summaries = ids
         .iter()
         .map(|id| {
             issues
                 .get(id)
                 .copied()
-                .map(focus_issue)
+                .map(scope_issue)
                 .ok_or_else(|| Error::MissingDependency {
                     issue: id.0.clone(),
                 })
@@ -2619,8 +2444,8 @@ fn summarize_issues(
     Ok(summaries)
 }
 
-fn focus_issue(issue: &Issue) -> FocusIssue {
-    focus_issue_with_state(issue, issue.state.clone())
+fn scope_issue(issue: &Issue) -> ScopeIssue {
+    scope_issue_with_state(issue, issue.state.clone())
 }
 
 fn dependency_layers(

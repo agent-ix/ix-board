@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Deterministic hygiene findings and focus snapshot differences.
+//! Deterministic hygiene findings and scope snapshot differences.
 
 use crate::{Issue, IssueId, ProjectId, ReferenceWarning, WorkflowStateType, WorkspaceSnapshot};
 use schemars::JsonSchema;
@@ -131,24 +131,24 @@ impl PullRequestMismatchKind {
     }
 }
 
-/// Focus membership transition.
+/// Scope membership transition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum FocusMembershipChange {
-    /// Issue entered the current focus.
-    EnteredFocus,
-    /// Issue left the current focus.
-    LeftFocus,
+pub enum ScopeMembershipChange {
+    /// Issue entered the current scope.
+    EnteredScope,
+    /// Issue left the current scope.
+    LeftScope,
 }
 
-/// A previous or current focus issue record used by the diff.
+/// A previous or current scope issue record used by the diff.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusBaselineIssue {
+pub struct ScopeBaselineIssue {
     /// Stable Linear issue ID.
     pub id: IssueId,
-    /// Whether it belonged to the focus at this report.
-    pub in_focus: bool,
+    /// Whether it belonged to the scope at this report.
+    pub in_scope: bool,
     /// Workflow display name.
     pub state: String,
     /// Workflow category.
@@ -161,24 +161,24 @@ pub struct FocusBaselineIssue {
     pub blocked_by: Vec<IssueId>,
 }
 
-/// Successful report state stored for one workspace and canonical focus.
+/// Successful report state stored for one workspace and canonical scope.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusBaseline {
+pub struct ScopeBaseline {
     /// RFC 3339 UTC time of the prior successful report.
     pub report_time: String,
-    /// Complete records for all issues in the prior focus.
-    pub issues: Vec<FocusBaselineIssue>,
+    /// Complete records for all issues in the prior scope.
+    pub issues: Vec<ScopeBaselineIssue>,
 }
 
-/// One kind of change for a focus issue.
+/// One kind of change for a scope issue.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum FocusChange {
-    /// The issue entered or left focus.
+pub enum ScopeChange {
+    /// The issue entered or left scope.
     Membership {
         issue_id: IssueId,
-        change: FocusMembershipChange,
+        change: ScopeMembershipChange,
     },
     /// An issue's workflow state changed.
     State {
@@ -212,21 +212,21 @@ pub enum FocusChange {
     Closed { issue_id: IssueId },
 }
 
-/// Calculated hygiene groups plus their current per-focus baseline.
+/// Calculated hygiene groups plus their current per-scope baseline.
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusHygieneReport {
+pub struct ScopeHygieneReport {
     /// RFC 3339 UTC report time.
     pub report_time: String,
     /// Canonical selectors encoded as kind/ID pairs.
-    pub canonical_focus: Vec<String>,
+    pub canonical_scope: Vec<String>,
     /// Stale threshold in days.
     pub stale_days: u32,
     /// Human-readable identities keyed by the UUIDs referenced in findings.
     pub issue_refs: BTreeMap<IssueId, IssueReference>,
     /// Issues missing project or milestone assignment.
     pub missing_scope: HygieneGroup<MissingScopeFinding>,
-    /// Overdue milestones with open focus issues.
+    /// Overdue milestones with open scope issues.
     pub overdue_milestones: HygieneGroup<OverdueMilestoneFinding>,
     /// Linked pull requests with state mismatches or incomplete lookup evidence.
     pub pull_requests: HygieneGroup<PullRequestFinding>,
@@ -235,13 +235,13 @@ pub struct FocusHygieneReport {
     /// Similar title components.
     pub near_duplicate_titles: HygieneGroup<DuplicateTitleFinding>,
     /// Changes since the previous successful report.
-    pub diff: HygieneGroup<FocusChange>,
-    /// Unavailable references of the focus; omitted when there are none.
+    pub diff: HygieneGroup<ScopeChange>,
+    /// Unavailable references of the scope; omitted when there are none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ReferenceWarning>,
     /// Current snapshot to persist after a complete Linear diff.
     #[serde(skip)]
-    pub baseline: Vec<FocusBaselineIssue>,
+    pub baseline: Vec<ScopeBaselineIssue>,
     #[serde(skip)]
     pub(crate) baseline_advance: bool,
 }
@@ -251,7 +251,7 @@ pub struct FocusHygieneReport {
 pub enum HygieneError {
     /// The deterministic title candidate cap was exceeded.
     ResourceLimit { limit: usize },
-    /// Required focus record data was unavailable.
+    /// Required scope record data was unavailable.
     IncompleteSnapshot { issue: String },
     /// The report timestamp or threshold was invalid.
     InvalidTime,
@@ -260,13 +260,13 @@ pub enum HygieneError {
 /// Build a deterministic report from a complete Linear snapshot and optional successful baseline.
 pub fn build_report(
     snapshot: &WorkspaceSnapshot,
-    focused_ids: &BTreeSet<IssueId>,
-    canonical_focus: Vec<String>,
+    scopeed_ids: &BTreeSet<IssueId>,
+    canonical_scope: Vec<String>,
     report_time: &str,
     stale_days: u32,
-    prior: Option<(&str, &[FocusBaselineIssue])>,
+    prior: Option<(&str, &[ScopeBaselineIssue])>,
     prior_unavailable: Option<String>,
-) -> Result<FocusHygieneReport, HygieneError> {
+) -> Result<ScopeHygieneReport, HygieneError> {
     let Some(report_epoch) = timestamp_epoch(report_time) else {
         return Err(HygieneError::InvalidTime);
     };
@@ -278,7 +278,7 @@ pub fn build_report(
         .iter()
         .map(|issue| (issue.id.clone(), issue))
         .collect();
-    let focused = focused_ids
+    let scoped = scopeed_ids
         .iter()
         .map(|id| {
             issues
@@ -291,7 +291,7 @@ pub fn build_report(
         .collect::<Result<Vec<_>, _>>()?;
     let today = report_time.get(..10).ok_or(HygieneError::InvalidTime)?;
 
-    let missing_scope = focused
+    let missing_scope = scoped
         .iter()
         .filter_map(|issue| {
             let mut missing_fields = Vec::new();
@@ -317,7 +317,7 @@ pub fn build_report(
             if target_date >= today {
                 continue;
             }
-            let mut open_issue_ids = focused
+            let mut open_issue_ids = scoped
                 .iter()
                 .filter(|issue| {
                     issue.project_id.as_ref() == Some(&project.id)
@@ -349,7 +349,7 @@ pub fn build_report(
         .ok_or(HygieneError::InvalidTime)?;
     let mut stale = Vec::new();
     let mut stale_reasons = Vec::new();
-    for issue in focused.iter().filter(|issue| !terminal(issue)) {
+    for issue in scoped.iter().filter(|issue| !terminal(issue)) {
         let Some(updated_at) = issue.updated_at.as_deref() else {
             stale_reasons.push(format!("updatedAt unavailable for {}", issue.identifier));
             continue;
@@ -368,8 +368,8 @@ pub fn build_report(
         }
     }
 
-    let duplicates = duplicate_groups(&focused)?;
-    let current_baseline = focused
+    let duplicates = duplicate_groups(&scoped)?;
+    let current_baseline = scoped
         .iter()
         .map(|issue| baseline_issue(issue, true))
         .collect::<Vec<_>>();
@@ -378,7 +378,7 @@ pub fn build_report(
     } else if let Some((prior_time, prior_issues)) = prior {
         compare_baselines(
             snapshot,
-            focused_ids,
+            scopeed_ids,
             prior_time,
             prior_issues,
             &current_baseline,
@@ -409,17 +409,18 @@ pub fn build_report(
         .chain(diff_reasons)
         .collect::<Vec<_>>();
     if created_time_unavailable {
-        diff_reasons.push("createdAt unavailable or invalid for a newly focused issue".to_owned());
+        diff_reasons
+            .push("createdAt unavailable or invalid for a issue new to the scope".to_owned());
     }
     let baseline_advance = stale_reasons.is_empty() && diff_reasons.is_empty();
-    let mut report = FocusHygieneReport {
+    let mut report = ScopeHygieneReport {
         report_time: report_time.to_owned(),
-        canonical_focus,
+        canonical_scope,
         stale_days,
         issue_refs: BTreeMap::new(),
         missing_scope: available(missing_scope),
         overdue_milestones: available(overdue),
-        pull_requests: pull_request_group(&focused),
+        pull_requests: pull_request_group(&scoped),
         stale_issues: group_with_reasons(stale, stale_reasons),
         near_duplicate_titles: available(duplicates),
         diff: if !diff_reasons.is_empty() {
@@ -793,13 +794,13 @@ fn terminal(issue: &Issue) -> bool {
     )
 }
 
-fn baseline_issue(issue: &Issue, in_focus: bool) -> FocusBaselineIssue {
+fn baseline_issue(issue: &Issue, in_scope: bool) -> ScopeBaselineIssue {
     let mut blocked_by = issue.blocked_by.clone();
     blocked_by.sort();
     blocked_by.dedup();
-    FocusBaselineIssue {
+    ScopeBaselineIssue {
         id: issue.id.clone(),
-        in_focus,
+        in_scope,
         state: issue.state_name.clone(),
         state_type: issue.state_type,
         project_id: issue.project_id.clone(),
@@ -810,11 +811,11 @@ fn baseline_issue(issue: &Issue, in_focus: bool) -> FocusBaselineIssue {
 
 fn compare_baselines(
     snapshot: &WorkspaceSnapshot,
-    focused_ids: &BTreeSet<IssueId>,
+    scopeed_ids: &BTreeSet<IssueId>,
     prior_time: &str,
-    prior: &[FocusBaselineIssue],
-    current_focus: &[FocusBaselineIssue],
-) -> Result<Vec<FocusChange>, HygieneError> {
+    prior: &[ScopeBaselineIssue],
+    current_scope: &[ScopeBaselineIssue],
+) -> Result<Vec<ScopeChange>, HygieneError> {
     if timestamp_epoch(prior_time).is_none() {
         return Err(HygieneError::InvalidTime);
     }
@@ -825,14 +826,14 @@ fn compare_baselines(
     let all_ids = old
         .keys()
         .cloned()
-        .chain(focused_ids.iter().cloned())
+        .chain(scopeed_ids.iter().cloned())
         .collect::<BTreeSet<_>>();
     let records: BTreeMap<_, _> = snapshot
         .issues
         .iter()
         .map(|issue| (issue.id.clone(), issue))
         .collect();
-    let current: BTreeMap<_, _> = current_focus
+    let current: BTreeMap<_, _> = current_scope
         .iter()
         .map(|issue| (issue.id.clone(), issue))
         .collect();
@@ -852,10 +853,10 @@ fn compare_baselines(
             .unwrap_or_else(|| baseline_issue(issue, false));
         match old_issue {
             None => {
-                if current_issue.in_focus {
-                    changes.push(FocusChange::Membership {
+                if current_issue.in_scope {
+                    changes.push(ScopeChange::Membership {
                         issue_id: id.clone(),
-                        change: FocusMembershipChange::EnteredFocus,
+                        change: ScopeMembershipChange::EnteredScope,
                     });
                 }
                 let created_after_baseline = issue
@@ -865,31 +866,31 @@ fn compare_baselines(
                     .zip(timestamp_epoch(prior_time))
                     .is_some_and(|(created, baseline)| created > baseline);
                 if created_after_baseline {
-                    changes.push(FocusChange::Created {
+                    changes.push(ScopeChange::Created {
                         issue_id: id.clone(),
                     });
                     if terminal(issue) {
-                        changes.push(FocusChange::Closed {
+                        changes.push(ScopeChange::Closed {
                             issue_id: id.clone(),
                         });
                     }
                 }
             }
             Some(old_issue) => {
-                if old_issue.in_focus != current_issue.in_focus {
-                    changes.push(FocusChange::Membership {
+                if old_issue.in_scope != current_issue.in_scope {
+                    changes.push(ScopeChange::Membership {
                         issue_id: id.clone(),
-                        change: if current_issue.in_focus {
-                            FocusMembershipChange::EnteredFocus
+                        change: if current_issue.in_scope {
+                            ScopeMembershipChange::EnteredScope
                         } else {
-                            FocusMembershipChange::LeftFocus
+                            ScopeMembershipChange::LeftScope
                         },
                     });
                 }
                 if old_issue.state != current_issue.state
                     || old_issue.state_type != current_issue.state_type
                 {
-                    changes.push(FocusChange::State {
+                    changes.push(ScopeChange::State {
                         issue_id: id.clone(),
                         old: old_issue.state.clone(),
                         old_category: old_issue.state_type,
@@ -898,21 +899,21 @@ fn compare_baselines(
                     });
                 }
                 if old_issue.project_id != current_issue.project_id {
-                    changes.push(FocusChange::Project {
+                    changes.push(ScopeChange::Project {
                         issue_id: id.clone(),
                         old: old_issue.project_id.clone(),
                         current: current_issue.project_id.clone(),
                     });
                 }
                 if old_issue.milestone_id != current_issue.milestone_id {
-                    changes.push(FocusChange::Milestone {
+                    changes.push(ScopeChange::Milestone {
                         issue_id: id.clone(),
                         old: old_issue.milestone_id.clone(),
                         current: current_issue.milestone_id.clone(),
                     });
                 }
                 if old_issue.blocked_by != current_issue.blocked_by {
-                    changes.push(FocusChange::Blockers {
+                    changes.push(ScopeChange::Blockers {
                         issue_id: id.clone(),
                         old: old_issue.blocked_by.clone(),
                         current: current_issue.blocked_by.clone(),
@@ -923,7 +924,7 @@ fn compare_baselines(
                     WorkflowStateType::Completed | WorkflowStateType::Canceled
                 ) && terminal(issue)
                 {
-                    changes.push(FocusChange::Closed {
+                    changes.push(ScopeChange::Closed {
                         issue_id: id.clone(),
                     });
                 }
@@ -938,27 +939,27 @@ fn compare_baselines(
     Ok(changes)
 }
 
-fn change_rank(change: &FocusChange) -> u8 {
+fn change_rank(change: &ScopeChange) -> u8 {
     match change {
-        FocusChange::Blockers { .. } => 0,
-        FocusChange::Closed { .. } => 1,
-        FocusChange::Created { .. } => 2,
-        FocusChange::Membership { .. } => 3,
-        FocusChange::Milestone { .. } => 4,
-        FocusChange::Project { .. } => 5,
-        FocusChange::State { .. } => 6,
+        ScopeChange::Blockers { .. } => 0,
+        ScopeChange::Closed { .. } => 1,
+        ScopeChange::Created { .. } => 2,
+        ScopeChange::Membership { .. } => 3,
+        ScopeChange::Milestone { .. } => 4,
+        ScopeChange::Project { .. } => 5,
+        ScopeChange::State { .. } => 6,
     }
 }
 
-fn change_issue_id(change: &FocusChange) -> &IssueId {
+fn change_issue_id(change: &ScopeChange) -> &IssueId {
     match change {
-        FocusChange::Membership { issue_id, .. }
-        | FocusChange::State { issue_id, .. }
-        | FocusChange::Project { issue_id, .. }
-        | FocusChange::Milestone { issue_id, .. }
-        | FocusChange::Blockers { issue_id, .. }
-        | FocusChange::Created { issue_id }
-        | FocusChange::Closed { issue_id } => issue_id,
+        ScopeChange::Membership { issue_id, .. }
+        | ScopeChange::State { issue_id, .. }
+        | ScopeChange::Project { issue_id, .. }
+        | ScopeChange::Milestone { issue_id, .. }
+        | ScopeChange::Blockers { issue_id, .. }
+        | ScopeChange::Created { issue_id }
+        | ScopeChange::Closed { issue_id } => issue_id,
     }
 }
 
@@ -1209,8 +1210,8 @@ mod tests {
         }
     }
 
-    fn baseline(issue: &Issue, in_focus: bool) -> FocusBaselineIssue {
-        baseline_issue(issue, in_focus)
+    fn baseline(issue: &Issue, in_scope: bool) -> ScopeBaselineIssue {
+        baseline_issue(issue, in_scope)
     }
 
     /// Trace: FR-013-AC-1, FR-013-AC-2, FR-013-AC-12
@@ -1368,10 +1369,10 @@ mod tests {
             related[1].clone(),
             related[2].clone(),
         ]);
-        let focused_ids = [related[0].id.clone(), related[1].id.clone()].into();
-        let focused_report = build_report(
+        let scopeed_ids = [related[0].id.clone(), related[1].id.clone()].into();
+        let scopeed_report = build_report(
             &all,
-            &focused_ids,
+            &scopeed_ids,
             vec![],
             "2026-02-01T00:00:00Z",
             30,
@@ -1380,14 +1381,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            focused_report.near_duplicate_titles.findings[0]
+            scopeed_report.near_duplicate_titles.findings[0]
                 .issue_ids
                 .len(),
             2
         );
-        assert!(focused_report.issue_refs.contains_key(&related[0].id));
-        assert!(focused_report.issue_refs.contains_key(&related[1].id));
-        assert!(!focused_report.issue_refs.contains_key(&related[2].id));
+        assert!(scopeed_report.issue_refs.contains_key(&related[0].id));
+        assert!(scopeed_report.issue_refs.contains_key(&related[1].id));
+        assert!(!scopeed_report.issue_refs.contains_key(&related[2].id));
         let below = issue("IR-4", "hash digest token", WorkflowStateType::Started);
         assert!(duplicate_groups(&[&related[0], &below]).unwrap().is_empty());
         let five_tokens = issue(
@@ -1597,13 +1598,13 @@ mod tests {
     /// Trace: FR-013-AC-3, FR-013-AC-7, FR-013-AC-8
     #[test]
     fn tc_013_10_attachment_incompleteness_is_limited_to_the_pr_group() {
-        let focused = issue("IR-1", "focused", WorkflowStateType::Started);
+        let scoped = issue("IR-1", "scoped", WorkflowStateType::Started);
         let mut unrelated = issue("PLAT-1", "unrelated", WorkflowStateType::Started);
         unrelated.attachments_complete = false;
-        let snapshot = workspace_snapshot(vec![focused.clone(), unrelated]);
+        let snapshot = workspace_snapshot(vec![scoped.clone(), unrelated]);
         let report = build_report(
             &snapshot,
-            &[focused.id.clone()].into(),
+            &[scoped.id.clone()].into(),
             vec![],
             "2026-02-01T00:00:00Z",
             30,
@@ -1614,12 +1615,12 @@ mod tests {
         assert_eq!(report.pull_requests.availability, GroupStatus::Available);
         assert!(report.baseline_advance);
 
-        let mut incomplete_focus = focused.clone();
-        incomplete_focus.attachments_complete = false;
-        let incomplete_snapshot = workspace_snapshot(vec![incomplete_focus.clone()]);
+        let mut incomplete_scope = scoped.clone();
+        incomplete_scope.attachments_complete = false;
+        let incomplete_snapshot = workspace_snapshot(vec![incomplete_scope.clone()]);
         let incomplete_report = build_report(
             &incomplete_snapshot,
-            &[incomplete_focus.id.clone()].into(),
+            &[incomplete_scope.id.clone()].into(),
             vec![],
             "2026-02-02T00:00:00Z",
             30,
@@ -1636,7 +1637,7 @@ mod tests {
 
     /// Trace: FR-013-AC-6, FR-013-AC-9
     #[test]
-    fn tc_013_05_prior_only_issue_reports_left_focus_and_changed_fields() {
+    fn tc_013_05_prior_only_issue_reports_left_scope_and_changed_fields() {
         let mut old = issue("IR-1", "old", WorkflowStateType::Started);
         old.blocked_by = vec![IssueId("IR-2".into())];
         let mut current = old.clone();
@@ -1660,15 +1661,15 @@ mod tests {
         );
         assert!(changes.iter().any(|change| matches!(
             change,
-            FocusChange::Membership {
-                change: FocusMembershipChange::LeftFocus,
+            ScopeChange::Membership {
+                change: ScopeMembershipChange::LeftScope,
                 ..
             }
         )));
-        assert!(changes.iter().any(|change| matches!(change, FocusChange::Project { current: Some(ProjectId(id)), .. } if id == "p2")));
+        assert!(changes.iter().any(|change| matches!(change, ScopeChange::Project { current: Some(ProjectId(id)), .. } if id == "p2")));
         assert!(changes.iter().any(|change| matches!(
             change,
-            FocusChange::State {
+            ScopeChange::State {
                 current_category: WorkflowStateType::Completed,
                 ..
             }
@@ -1676,10 +1677,10 @@ mod tests {
         assert!(
             changes
                 .iter()
-                .any(|change| matches!(change, FocusChange::Milestone { current: None, .. }))
+                .any(|change| matches!(change, ScopeChange::Milestone { current: None, .. }))
         );
         assert!(changes.iter().any(
-            |change| matches!(change, FocusChange::Blockers { current, .. } if current.is_empty())
+            |change| matches!(change, ScopeChange::Blockers { current, .. } if current.is_empty())
         ));
 
         let mut category_only = issue("IR-3", "same label", WorkflowStateType::Started);
@@ -1696,7 +1697,7 @@ mod tests {
         .unwrap();
         assert!(category_changes.iter().any(|change| matches!(
             change,
-            FocusChange::State {
+            ScopeChange::State {
                 old,
                 old_category: WorkflowStateType::Started,
                 current,
@@ -1723,14 +1724,14 @@ mod tests {
         assert_eq!(
             changes
                 .iter()
-                .filter(|change| matches!(change, FocusChange::Created { .. }))
+                .filter(|change| matches!(change, ScopeChange::Created { .. }))
                 .count(),
             1
         );
         assert_eq!(
             changes
                 .iter()
-                .filter(|change| matches!(change, FocusChange::Closed { .. }))
+                .filter(|change| matches!(change, ScopeChange::Closed { .. }))
                 .count(),
             1
         );
@@ -1739,8 +1740,8 @@ mod tests {
                 .iter()
                 .filter(|change| matches!(
                     change,
-                    FocusChange::Membership {
-                        change: FocusMembershipChange::EnteredFocus,
+                    ScopeChange::Membership {
+                        change: ScopeMembershipChange::EnteredScope,
                         ..
                     }
                 ))
@@ -1798,7 +1799,7 @@ mod tests {
         )
         .unwrap();
         assert!(complete.diff.findings.iter().any(|finding| {
-            matches!(finding, FocusChange::Membership { issue_id, change: FocusMembershipChange::LeftFocus } if issue_id == &prior_only.id)
+            matches!(finding, ScopeChange::Membership { issue_id, change: ScopeMembershipChange::LeftScope } if issue_id == &prior_only.id)
         }));
         assert_eq!(
             complete
@@ -1826,7 +1827,7 @@ mod tests {
 
     /// Trace: FR-013-AC-7, FR-013-AC-8
     #[test]
-    fn tc_013_11_invalid_created_at_for_new_focus_blocks_diff_and_baseline() {
+    fn tc_013_11_invalid_created_at_for_new_scope_blocks_diff_and_baseline() {
         let mut current = issue(
             "IR-3",
             "new with invalid timestamp",

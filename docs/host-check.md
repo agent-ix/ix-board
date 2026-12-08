@@ -57,7 +57,7 @@ policy from ix-build's own series (`ix_build_policy_maximum_load`, `ix_build_uni
 | `status-qsl.sh` | `agents QSL` | Read the QSL lane state directly. |
 | `monitor.sh` | cadence `host_check` and `fleet_tick`; `agents QSL`; `next --team QSL`; `reconcile <project>` | Replace its host, lane, ready-queue and PR views with their structured ix-board reads. |
 | `watchdog.sh` | scheduled `cadence due --program <P> --manifest <file>` | Use due/overdue status from the persistent cadence ledger. |
-| `plan-check.sh` | `focus status`, `next --team QSL`, `reconcile <project>` | Run only the structured views needed for the plan. |
+| `plan-check.sh` | `scope status`, `next --team QSL`, `reconcile <project>` | Run only the structured views needed for the plan. |
 | `rss-watch.sh` | `host check` | Delete the polling/kill script; host check reports suspicious quire/quoin/rg working directories without killing processes. |
 | `defect-rate.sh` | `retro eval --config <file>` | Use configured retro metrics and evidence sources. |
 | `probe-linux.sh` | `host check` / cadence `host_check` | Replaced by the same host-local command on Linux, macOS and WSL. |

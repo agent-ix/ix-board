@@ -43,10 +43,12 @@ The guard reads its program from the program registry of [FR-019](FR-019-program
 coordinator's three-part relay address, and `[coordinator]` holds only the persistent state path.
 The guard SHALL refuse a configuration that still has `[coordinator.programs]` with an error
 that names the registry. The scope file `[[lanes]]` is the only roster: the guard evaluates
-exactly those lanes. Lane ownership of tickets comes only from the ix-relay FR-072 assignment lists.
+exactly those lanes. Lane ownership of tickets comes only from the explicit ticket references of
+each lane scope ([FR-055](FR-055-one-scope.md)), read through relay-core. `check` and `retry` take
+`--program`; without it the program is the one whose Herdr workspace is the caller's (FR-055).
 
 The guard revision SHALL hash the program name, the coordinator and the set of worker lane
-addresses. The guard SHALL also compute a membership revision of the program's Linear team,
+addresses. The guard SHALL also compute a membership revision of the program's Linear team, scope references,
 projects and repositories, which the check reads. A cached report and its idle runs SHALL be
 valid only for the guard revision and the membership revision they were observed with, so editing
 either resets them. The scope's explicit projects and lanes fence the check. Missing or
@@ -59,9 +61,9 @@ started, attached to an open PR or represented by a live branch is not unowned w
 NO_READY_WORK requires complete scope, lane, assignment, blocker, PR and branch inventory; it is
 scoped absence of unowned ready work, never permission to widen scope.
 
-The coordinator store has schema version 2. A store of any other version is refused with the
-message `unsupported coordinator store version; delete the state database to reset it`. There is
-no migration.
+The coordinator store has schema version 3 and holds only cached state. A store of any other
+version is discarded on open: its report, condition, binding-hint and prompt-budget tables are
+dropped and rebuilt empty. Nothing is converted.
 
 Continuous idle is the run of fresh IDLE observations sharing the same native session and
 known turn-close identity, not the newest relay event's age. The idle proof comes from the
@@ -85,7 +87,7 @@ operator command; acknowledgements are not recovery.
 
 A lane under an operator pause ([ix-relay FR-076](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-076-operator-lane-pause.md)) that is in force at relay time is parked. A parked lane is classed `PAUSED`, even when it has no registration or fleet row. It gets no finding and no source fault, and its conditions stay stored, unreported and with their reminder counts, until the pause ends. It is left out of completeness and of the WAITING test. The report lists it under `parked` with lane, end time, reason and writer. Its assignment list stays as it is. A pause does not change the scope revision.
 
-When a lane has an assigned ticket and its current relay lane focus record names another target, the lane carries a `focus_check` line naming both, and an assigned-idle finding for the lane adds that line to its action. The check adds no finding, fault or prompt of its own.
+When a lane's observed ticket is outside its lane scope, the lane carries an `out_of_scope` line naming both, and an assigned-idle finding for the lane adds that line to its action (FR-055).
 
 ## Acceptance Criteria
 
@@ -104,12 +106,13 @@ When a lane has an assigned ticket and its current relay lane focus record names
 | FR-054-AC-11 | The coordinator's genuine native identity is read from the relay (`agent-msg whoami`) and matched to its verified relay registration by session and pane; an alias, a stale registration or another session's registration is not the coordinator. | Test |
 | FR-054-AC-12 | A missing or mismatched cached hint permits at most one bounded genuine leased-directory lookup. Only the exact configured coordinator/native session/pane match authorizes a full refresh within the remaining deadline; a fresh same-caller post-refresh binding remains mandatory for a claim. Wrong, unavailable, ambiguous, inherited or focused-pane associations cannot authorize that refresh. Non-main/continuation/observation-mode inputs skip the lookup; bootstrap never resets budgets. | Test |
 | FR-054-AC-13 | Every fault keyed `<source>:<lane>` for a scoped lane, matched ignoring case, forms one source-fault condition for that lane with one reminder budget; its action names each source and reason. Other sources remain one condition each. A lane-class investigation keeps the more specific fleet or unavailability reason. Stored conditions for a lane address outside the current scoped lanes are deleted on observation. | Test |
-| FR-054-AC-14 | Relay lane focus records carry the session that wrote them, decoded through the relay contract, so a lane's focus is read with its writing session. | Test |
+| FR-054-AC-14 | Lane scopes are read through relay-core with the session-independent lane address, so a lane's reserved tickets are its explicit ticket references. | Test |
 | FR-054-AC-16 | A scoped lane with an operator pause in force at relay time is `PAUSED` whatever its fleet evidence, including no registration. It gets no finding and no source fault, its own fleet defects and the host defects of a host whose scoped lanes are all paused are dropped, and stored conditions for it are neither reported nor deleted and keep their reminder counts. It is left out of `complete` and of WAITING, and it is listed under the report's `parked` field with lane, `until_ms`, reason and writer. The report's scope revision is the same with and without the pause. | Test |
-| FR-054-AC-17 | When a lane's relay lane focus record names a target other than the lane's first remaining assigned ticket, the lane's `focus_check` names both, and an assigned-idle finding for the lane ends its action with that text. A focus on the assigned ticket, ignoring case, no focus record, or no assigned ticket gives no `focus_check`. The check adds no finding, fault, prompt or change of result. | Test |
+| FR-054-AC-17 | When a lane's observed ticket is outside its lane scope, the lane's `out_of_scope` line names both, and an assigned-idle finding for the lane ends its action with that line. | Test |
 | FR-054-AC-18 | The guard revision is a hash of the lower-case program name, the lower-case coordinator address and the set of lower-case worker lane addresses. Editing projects, repositories, initiatives, lane `owns` text, lane slots, the plan, other roles or comments leaves it unchanged; adding, removing or renaming a lane, or changing the coordinator, changes it. | Test |
 | FR-054-AC-19 | The guard resolves `--program` through `[programs.<P>]` (case-insensitive, unique): it takes `scope` and `enforce` from the entry and `coordinator` from the scope file, and `[coordinator]` accepts only `state_path`. A configuration with `[coordinator.programs]`, or a registry entry with `coordinator`, is refused with an error naming the new place; a scope file without `coordinator` is refused with an error naming that field. | Test |
 | FR-054-AC-20 | The membership revision is a hash of the lower-case `linear_team`, the set of lower-case project names and the set of lower-case repository names; editing lanes, roles, `owns`, slots, the plan or comments leaves it unchanged. A cached report and the idle continuity of its lanes are keyed by both revisions: after a project, repository or `linear_team` edit the Stop hook does not claim from the earlier report, and an idle lane starts a new idle run. | Test |
+| FR-054-AC-21 | A coordinator store of another schema version (an earlier build's cached report with retired field names) is discarded on open and rebuilt empty; refresh then succeeds without a decode error. | Test |
 ## Operational Limits
 
 The scheduled check is required: Stop cannot wake an already idle coordinator and does not run
@@ -126,7 +129,7 @@ creating repeated staffing prompts or owner requests.
 - [FR-019](FR-019-program-scope-check.md): the program registry and the scope file.
 - [FR-001](FR-001-ready-queue.md): structured readiness and queue ordering.
 - [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
-- [FR-037](FR-037-fleet-focus-and-drift.md): shared hook-derived ticket focus for uptake verification.
+- [FR-037](FR-037-fleet-observed-ticket-and-drift.md): shared hook-derived ticket scope for uptake verification.
 - [ix-relay FR-072](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-072-ordered-lane-assignment-list.md): versioned current assignment records.
 - [ix-relay FR-076](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-076-operator-lane-pause.md): operator lane pauses read at relay time.
-- [ix-relay FR-057](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-057-lane-focus-is-explicit-and-visible.md): the typed lane focus record of the current session.
+- ix-relay lane scopes (SWM-797): the lane scope of each lane.

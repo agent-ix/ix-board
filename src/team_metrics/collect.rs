@@ -569,9 +569,11 @@ impl Collector {
                         .into_iter()
                         .map(|i| {
                             let leaf = summary.leaf_ids.contains(&i.id);
+                            let facts = crate::work_scope::TicketFacts::of(workspace, &i);
                             (
                                 i.id.0,
                                 Member {
+                                    facts,
                                     ticket: i.identifier,
                                     state: i.state_type,
                                     leaf,
@@ -946,6 +948,7 @@ mod tests {
         };
         let mut state = ScopeState::default();
         let member = |state| Member {
+            facts: crate::work_scope::TicketFacts::default(),
             ticket: "QSL-12".into(),
             state,
             leaf: true,

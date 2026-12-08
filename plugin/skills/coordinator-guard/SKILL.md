@@ -8,7 +8,7 @@ description: Check a configured coordinator's worker obligations with ix-board a
 Run `/coordinator-guard <program>` on a coordinator with an explicit `[coordinator]` configuration.
 [Setup and Stop hook configuration](https://github.com/agent-ix/ix-board/blob/main/docs/coordinator-guard.md) define the shared state path, program scope and single periodic wakeup.
 
-The program scope file's `[[lanes]]` list is the roster. The check evaluates exactly those lanes, and a lane's tickets come only from its ix-relay assignment list.
+The program scope file's `[[lanes]]` list is the roster. The check evaluates exactly those lanes, and a lane's tickets come only from the ticket references of its ix-relay lane scope.
 Uncertain evidence remains `UNKNOWN`. Never infer free lanes from missing data or use a private gather loop.
 If the check reports `unsupported coordinator store version`, delete the state database at `[coordinator] state_path`; the next check creates a new one.
 
@@ -20,7 +20,7 @@ If the check reports `unsupported coordinator store version`, delete the state d
 5. An escalated finding is one persistent open action keyed by `id`. Route it once to its configured owner, keep it visible, and continue independent work. The operator may explicitly retry it with `ix-board coordinator retry --program <program> --condition <id> --json`.
    Source faults are evidence problems: one condition per scoped lane lists every source and reason. A source fault is prompted once, then stays open in check. Route it once to its owner and never push work on it.
    A lane under an operator pause is listed in `parked`. It has no findings or faults and does not count against `WAITING` or `complete`. Leave it parked until the pause ends; do not remove it from the scope.
-   A lane `focus_check` says the lane focus is not its assigned ticket. Check whether the lane took up its assignment.
+   A lane whose `out_of_scope` is set is working on a ticket outside its lane scope. Check whether the lane took up its assignment, or set its scope with `ix-board scope set --lane <lane>`.
 6. Scheduled invocations run this check only. On initial setup, inspect the supported scheduler and the actual prompt behavior for this program. Reuse its existing minder or coordinator wakeup regardless of skill name, preserving the configured cadence, including a standing 30-minute schedule. Create only a missing wakeup at that cadence; do not add a five-minute job beside an existing 30-minute wakeup. Preserve separate check-in and audit schedules and existing relay hooks. Use existing shared monitoring for a missing checker heartbeat or dead session.
 
 For fresh end-of-turn evidence, use the shared Stop adapter `ix-board coordinator hook --program <program> --refresh --timeout 30s` with a Claude hook timeout above that deadline. It honors observation mode, native session/pane identity, continuation suppression and the existing reminder budget. This refresh adds no scheduler job. Cached-only hook mode requires a check at most two minutes old.

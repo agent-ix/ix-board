@@ -504,6 +504,7 @@ struct Scope<'a> {
     frame: Frame,
     snapshot: &'a WorkspaceSnapshot,
     project_issues: Vec<&'a Issue>,
+    project_ids: BTreeSet<crate::ProjectId>,
     project_error: Option<String>,
     path: Result<Vec<&'a Issue>, String>,
 }
@@ -512,19 +513,11 @@ impl<'a> Scope<'a> {
     fn new(config: &'a RetroConfig, snapshot: &'a WorkspaceSnapshot, frame: Frame) -> Self {
         let mut project_ids = BTreeSet::new();
         let mut project_error = None;
-        for name in &config.projects {
-            let found = snapshot
-                .projects
-                .iter()
-                .filter(|project| project.name.eq_ignore_ascii_case(name))
-                .map(|project| project.id.clone())
-                .collect::<Vec<_>>();
-            if found.is_empty() {
-                project_error
-                    .get_or_insert_with(|| format!("project {name:?} not found in Linear"));
-            }
-            project_ids.extend(found);
+        let (found, missing) = crate::work_scope::expand_selectors(snapshot, &config.projects);
+        if let Some(name) = missing.first() {
+            project_error.get_or_insert_with(|| format!("project {name:?} not found in Linear"));
         }
+        project_ids.extend(found);
         let project_issues = snapshot
             .issues
             .iter()
@@ -540,6 +533,7 @@ impl<'a> Scope<'a> {
             frame,
             snapshot,
             project_issues,
+            project_ids,
             project_error,
             path: path_issues(config, snapshot, frame),
         }
@@ -983,7 +977,8 @@ fn issue_scope(
                 .filter(|issue| issue_is_open(issue))
                 .count();
             let mut chunk_open = 0;
-            for project in &config.projects {
+            for project in &scope.project_ids {
+                let project = &project.0;
                 chunk_open += sources
                     .linear
                     .project_open_count(project)
@@ -1877,7 +1872,7 @@ mod selected_tests {
             std::path::PathBuf::from("/TEST.toml"),
             false,
             toml::from_str(&format!(
-                "program = \"TEST\"\nlinear_team = \"TEST\"\n{extra}"
+                "version = 2\nprogram = \"TEST\"\nlinear_team = \"TEST\"\n{extra}"
             ))
             .unwrap(),
         )
@@ -1889,7 +1884,7 @@ mod selected_tests {
         let config = RetroConfig::parse(
             std::path::Path::new("eval.json"),
             r#"{"program":"TEST","gate_tickets":[]}"#,
-            &test_program("[[projects]]\nname = \"P\"\nprimary_initiative = \"I\"\n"),
+            &test_program("[scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n[[scope.refs]]\nkind = \"project\"\nid = \"project-1\"\n"),
         )
         .expect("parse retro config");
         let issue = |id: &str, number: u64| Issue {

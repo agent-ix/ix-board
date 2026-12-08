@@ -30,7 +30,7 @@ fn registry(dir: &Path, extra: &str) -> PathBuf {
         let scope = dir.join(format!("{program}.toml"));
         std::fs::write(
             &scope,
-            format!("program = \"{program}\"\nlinear_team = \"{team}\"\n"),
+            format!("version = 2\nprogram = \"{program}\"\nlinear_team = \"{team}\"\n"),
         )
         .unwrap();
         config.push_str(&format!(
@@ -317,7 +317,7 @@ fn cadence_run_releases_ledger_for_fleet_tick_and_concurrent_due() {
 
 #[test]
 #[trace("FR-049-AC-3")]
-fn cadence_hygiene_job_runs_the_focus_hygiene_argv() {
+fn cadence_hygiene_job_runs_the_scope_hygiene_argv() {
     let directory = tempfile::tempdir().unwrap();
     let manifest_path = directory.path().join("cadence.json");
     let ledger_path = directory.path().join("ledger.sqlite3");
@@ -327,7 +327,7 @@ fn cadence_hygiene_job_runs_the_focus_hygiene_argv() {
             "id": "hygiene",
             "interval_secs": 3600,
             "kind": "hygiene",
-            "command": ["focus", "hygiene", "--help"],
+            "command": ["scope", "hygiene", "--help"],
             "owner_role": "minder"
         }]
     });
@@ -341,10 +341,10 @@ fn cadence_hygiene_job_runs_the_focus_hygiene_argv() {
         .unwrap();
     assert!(
         output.status.success(),
-        "cadence did not run focus hygiene: {}",
+        "cadence did not run scope hygiene: {}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: ix-board focus hygiene"));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: ix-board scope hygiene"));
     let ledger = Ledger::open(&ledger_path, &FleetConfig::default()).unwrap();
     let result = ledger
         .cadence_last_run("QSL", "qsl", "hygiene")
@@ -568,7 +568,7 @@ fn cadence_run_records_a_child_failure() {
             "id": "hygiene-fail",
             "interval_secs": 3600,
             "kind": "hygiene",
-            "command": ["focus", "hygiene", "--not-a-real-option"],
+            "command": ["scope", "hygiene", "--not-a-real-option"],
             "owner_role": "minder"
         }]
     });

@@ -180,9 +180,9 @@ impl<'a> Records<'a> {
     }
 }
 
-/// Warnings for a focus: each member's project, milestone and ancestry references, and
+/// Warnings for a scope: each member's project, milestone and ancestry references, and
 /// the blocker closure the members root. Sorted and without duplicates.
-pub(crate) fn focus_warnings(
+pub(crate) fn scope_warnings(
     snapshot: &WorkspaceSnapshot,
     member_ids: &BTreeSet<IssueId>,
     budget: Budget<'_>,
