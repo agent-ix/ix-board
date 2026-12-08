@@ -71,7 +71,8 @@ integer.
 When another ix-board process is refreshing the cache, a foreground command
 waits for that refresh to finish and then reads it, reporting progress on
 stderr every ten seconds. It waits at most 120 seconds;
-`IX_BOARD_REFRESH_LOCK_WAIT_SECONDS` (a positive integer) changes the limit. The
+`IX_BOARD_REFRESH_LOCK_WAIT_SECONDS` changes the limit; it must be an integer
+from 1 to 600, and any other value is refused with an error. The
 coordinator guard behind the Stop hook stays fast and waits at most five
 seconds. A holder that has exited releases the lock at once.
 

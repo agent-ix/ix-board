@@ -188,6 +188,11 @@ pub enum Error {
     /// An explicit cache lifetime was malformed or nonpositive.
     #[error("cache TTL must be a positive integer number of seconds")]
     InvalidCacheTtl,
+    /// `IX_BOARD_REFRESH_LOCK_WAIT_SECONDS` is not an integer from 1 to 600.
+    #[error(
+        "IX_BOARD_REFRESH_LOCK_WAIT_SECONDS must be a positive integer number of seconds, at most 600"
+    )]
+    InvalidRefreshLockWait,
     /// The selected settings file is unreadable or malformed.
     #[error("ix-board configuration is unreadable or malformed")]
     InvalidConfiguration,

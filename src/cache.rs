@@ -24,15 +24,33 @@ pub(crate) const ORDINARY_REFRESH_LOCK_WAIT: Duration = Duration::from_secs(120)
 /// How often a waiting foreground command reports progress on stderr.
 const REFRESH_LOCK_PROGRESS: Duration = Duration::from_secs(10);
 
-/// The foreground refresh-lock wait: `IX_BOARD_REFRESH_LOCK_WAIT_SECONDS` when it is a positive
-/// integer, otherwise [`ORDINARY_REFRESH_LOCK_WAIT`].
+/// The longest foreground refresh-lock wait `IX_BOARD_REFRESH_LOCK_WAIT_SECONDS` may set.
+const MAX_REFRESH_LOCK_WAIT_SECONDS: u64 = 600;
+
+/// The foreground refresh-lock wait from `IX_BOARD_REFRESH_LOCK_WAIT_SECONDS`, or
+/// [`ORDINARY_REFRESH_LOCK_WAIT`] when it is unset.
 #[implements("FR-004-AC-25")]
-fn foreground_refresh_lock_wait() -> Duration {
-    std::env::var("IX_BOARD_REFRESH_LOCK_WAIT_SECONDS")
+fn foreground_refresh_lock_wait() -> Result<Duration, Error> {
+    match std::env::var("IX_BOARD_REFRESH_LOCK_WAIT_SECONDS") {
+        Ok(value) => refresh_lock_wait(Some(&value)),
+        Err(std::env::VarError::NotPresent) => refresh_lock_wait(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidRefreshLockWait),
+    }
+}
+
+/// Reads a refresh-lock wait override: an integer from 1 to 600 seconds; anything else is
+/// refused.
+#[implements("FR-004-AC-25")]
+fn refresh_lock_wait(value: Option<&str>) -> Result<Duration, Error> {
+    let Some(value) = value else {
+        return Ok(ORDINARY_REFRESH_LOCK_WAIT);
+    };
+    value
+        .parse::<u64>()
         .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|seconds| *seconds > 0)
-        .map_or(ORDINARY_REFRESH_LOCK_WAIT, Duration::from_secs)
+        .filter(|seconds| (1..=MAX_REFRESH_LOCK_WAIT_SECONDS).contains(seconds))
+        .map(Duration::from_secs)
+        .ok_or(Error::InvalidRefreshLockWait)
 }
 
 /// Validates the database and its lock before transport and snapshot readers share it.
@@ -618,7 +636,11 @@ impl RefreshLock {
             .open(&lock_path)
             .map_err(Error::CachePermissions)?;
         let started = Instant::now();
-        let foreground_limit = foreground_refresh_lock_wait();
+        let limit = if deadline.is_some() {
+            LEGACY_BUSY_TIMEOUT
+        } else {
+            foreground_refresh_lock_wait()?
+        };
         let mut announced: Option<Instant> = None;
         loop {
             if let Some(deadline) = deadline {
@@ -653,11 +675,6 @@ impl RefreshLock {
             // A bounded read (the coordinator guard behind the Stop hook) must stay fast and
             // keeps the short wait; a foreground command waits for a live holder's refresh to
             // finish and then reuses it. A dead holder's lock is released by the OS at once.
-            let limit = if deadline.is_some() {
-                LEGACY_BUSY_TIMEOUT
-            } else {
-                foreground_limit
-            };
             let left = limit.saturating_sub(started.elapsed());
             if left.is_zero() {
                 let holder = read_lock_owner(&mut file).diagnostic();
@@ -919,6 +936,34 @@ mod tests {
         assert_eq!(
             select_cache_path(None, &preferred, &fallback).unwrap(),
             fallback
+        );
+    }
+
+    #[test]
+    #[trace("FR-004-AC-25")]
+    fn refresh_lock_wait_override_is_an_integer_from_one_to_six_hundred_seconds() {
+        assert_eq!(refresh_lock_wait(None).unwrap(), ORDINARY_REFRESH_LOCK_WAIT);
+        assert_eq!(
+            refresh_lock_wait(Some("1")).unwrap(),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            refresh_lock_wait(Some("600")).unwrap(),
+            Duration::from_secs(600)
+        );
+        for bad in ["0", "-5", "601", "1.5", "", " 5", "ten"] {
+            assert!(
+                matches!(
+                    refresh_lock_wait(Some(bad)),
+                    Err(Error::InvalidRefreshLockWait)
+                ),
+                "{bad:?}"
+            );
+        }
+        assert!(
+            Error::InvalidRefreshLockWait
+                .to_string()
+                .contains("IX_BOARD_REFRESH_LOCK_WAIT_SECONDS")
         );
     }
 
