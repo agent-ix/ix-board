@@ -107,7 +107,7 @@ const MOVED: [(&str, &str); 6] = [
     ),
     (
         "projects",
-        "set `program`; the projects are the program scope file's [[projects]]",
+        "set `program`; the projects are the program scope file's [scope] refs",
     ),
     (
         "repos",

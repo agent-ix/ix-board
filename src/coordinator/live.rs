@@ -665,7 +665,7 @@ fn bounded(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::program_review::{ProjectPlacement, RepositoryRef};
+    use crate::program_review::RepositoryRef;
     use crate::reconcile::ReconcileEvidence;
     use crate::{Issue, Project, ProjectId, TeamKey, WorkspaceSnapshot};
     use ix_trace_rs::trace;
@@ -674,27 +674,24 @@ mod tests {
 
     impl crate::fleet::assign::AssignBus for EventBus {
         fn registry(&mut self) -> Result<crate::fleet::assign::RegistryView, String> {
-            panic!("focus reads must use the already scoped report")
+            panic!("observed reads must use the already scoped report")
         }
-        fn assignments(&mut self) -> Result<Vec<relay_core::assignment::AssignmentList>, String> {
-            panic!("focus reads must use the already fetched assignment lists")
+        fn lane_scopes(
+            &mut self,
+        ) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
+            panic!("observed reads must use the already fetched lane scopes")
         }
         fn send(&mut self, _: &relay_core::Message) -> Result<Vec<relay_core::AgentName>, String> {
-            panic!("focus reads must not send")
+            panic!("observed reads must not send")
         }
         fn receipt_history(
             &mut self,
             _: i64,
         ) -> Result<(Vec<relay_core::receipts::ReceiptEvent>, Vec<String>), String> {
-            panic!("focus reads must not inspect unrelated receipts")
+            panic!("observed reads must not inspect unrelated receipts")
         }
-        fn write_list(
-            &mut self,
-            _: &relay_core::assignment::AssignWriter,
-            _: &str,
-            _: Vec<relay_core::assignment::AssignedTicket>,
-        ) -> Result<relay_core::assignment::AssignmentList, String> {
-            panic!("focus reads must not write assignment lists")
+        fn write_scope(&mut self, _: &str, _: &crate::work_scope::Scope) -> Result<i64, String> {
+            panic!("observed reads must not write lane scopes")
         }
         fn lane_events(&mut self, _: &str) -> Result<Vec<crate::fleet::observed::ObservedEvent>, String> {
             Ok(self.0.clone())
@@ -792,6 +789,7 @@ mod tests {
             initiatives: Vec::new(),
         };
         let scope = ProgramScope {
+            version: crate::program_review::SCOPE_FILE_VERSION,
             program: "qsl".into(),
             linear_team: None,
             herdr_workspace: None,
@@ -799,18 +797,20 @@ mod tests {
             orchestrator: None,
             planner: None,
             plan: None,
-            initiatives: Vec::new(),
-            projects: vec![ProjectPlacement {
-                name: project.name.clone(),
-                primary_initiative: "scope".into(),
-                also_in: Vec::new(),
-            }],
+            scope: Some(crate::work_scope::Scope::new(
+                vec![crate::work_scope::ScopeRef {
+                    kind: crate::work_scope::ScopeRefKind::Project,
+                    id: project.id.0.clone(),
+                    label: Some(project.name.clone()),
+                }],
+                None,
+                "test",
+            )),
             repos: vec![RepositoryRef {
                 name: "agent-ix/reconcile-demo".into(),
                 purpose: "ownership".into(),
             }],
             lanes: Vec::new(),
-            out_of_scope: Vec::new(),
         };
         (
             scope,
@@ -967,14 +967,14 @@ mod tests {
             let idle = LaneObservation {
                 lane: "draco:qsl:code".into(),
                 class: ClassKind::Idle,
-                focus: None,
+                observed: None,
                 assignments: Some(vec!["SWM-101".into()]),
                 unavailable: None,
                 idle_epoch: Some("native-closed-turn".into()),
                 idle_proven_since_ms: None,
                 pause: None,
-                lane_focus: None,
-                focus_check: None,
+                scope: None,
+                out_of_scope: None,
             };
             last = Some(
                 store
@@ -987,8 +987,8 @@ mod tests {
         let at = 1_900_000;
         let report = lane_report(ClassKind::Working, at);
         assert_eq!(
-            report.rows[0].focus, None,
-            "fleet rows do not derive focus themselves"
+            report.rows[0].observed, None,
+            "fleet rows do not derive the observed ticket themselves"
         );
         let assignments = BTreeMap::from([("draco:qsl:code".into(), vec!["SWM-101".into()])]);
         let names = BTreeSet::from(["draco:qsl:code".into()]);
@@ -1015,7 +1015,7 @@ mod tests {
             &mut faults,
         );
         assert!(faults.is_empty());
-        assert_eq!(mapped[0].focus.as_deref(), Some("SWM-101"));
+        assert_eq!(mapped[0].observed.as_deref(), Some("SWM-101"));
         let observation = guard_observation(at, mapped);
         let recovered = store
             .observe("qsl", &entry, observation)
@@ -1066,8 +1066,8 @@ mod tests {
                 &mut BTreeMap::new(),
             );
             assert_eq!(
-                mapped[0].focus, None,
-                "unproven exact focus cannot confirm an assignment"
+                mapped[0].observed, None,
+                "an unproven observed ticket cannot confirm an assignment"
             );
         }
     }
@@ -1270,18 +1270,16 @@ mod rollout_tests {
         let names = BTreeSet::from(["draco:qsl:code".to_owned(), "titan:qsl:code".to_owned()]);
         let pauses =
             BTreeMap::from([("titan:qsl:code".to_owned(), pause_record("titan:qsl:code"))]);
-        let focus = LaneFocus {
-            lane: "draco:qsl:code".into(),
-            session: "sid".into(),
-            target: relay_work_wire::FocusTarget {
-                kind: relay_work_wire::FocusTargetKind::Ticket,
+        let scope = crate::work_scope::Scope::new(
+            vec![crate::work_scope::ScopeRef {
+                kind: crate::work_scope::ScopeRefKind::Ticket,
                 id: "QSL-7".into(),
                 label: None,
-            },
-            summary: None,
-            set_at_ms: 1,
-        };
-        let focuses = BTreeMap::from([("draco:qsl:code".to_owned(), focus)]);
+            }],
+            None,
+            "test",
+        );
+        let focuses = BTreeMap::from([("draco:qsl:code".to_owned(), scope)]);
         let mut faults = BTreeMap::new();
         let lanes = lane_observations(
             &report,
@@ -1305,7 +1303,7 @@ mod rollout_tests {
             .expect("lane");
         assert_eq!(working.class, ClassKind::Working);
         assert_eq!(
-            working.lane_focus.as_ref().map(|target| target.id.as_str()),
+            working.scope.as_ref().and_then(crate::work_scope::Scope::current),
             Some("QSL-7")
         );
     }

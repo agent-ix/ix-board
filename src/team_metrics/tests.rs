@@ -519,7 +519,7 @@ fn bootstrap_never_invents_historical_stage_starts() {
             observed_at_ms: 5000,
             binding: binding(),
             assignments: vec![assignment("coder", AssignmentStatus::Running)],
-            focus: None,
+            scope: None,
             paused: None,
         },
     );
@@ -611,23 +611,22 @@ fn completed_stages_do_not_leak_into_a_disjoint_scope_with_the_same_lead() {
     assert!(state.scopes["factory:disjoint"].stages.is_empty());
 }
 
-fn lane_focus(kind: relay_work_wire::FocusTargetKind, id: &str) -> relay_work_wire::LaneFocus {
-    relay_work_wire::LaneFocus {
-        lane: "host-a:QSL:code".into(),
-        session: "parent".into(),
-        target: relay_work_wire::FocusTarget {
+fn lane_scope(kind: relay_work_wire::ScopeRefKind, id: &str) -> relay_work_wire::LaneScope {
+    relay_work_wire::LaneScope {
+        refs: vec![relay_work_wire::ScopeRef {
             kind,
             id: id.into(),
             label: None,
-        },
-        summary: None,
+        }],
+        description: None,
+        set_by: "host-a:QSL:plan".into(),
         set_at_ms: 900,
     }
 }
 
-fn focus_snapshot(
+fn scope_snapshot(
     at: i64,
-    focus: Option<relay_work_wire::LaneFocus>,
+    scope: Option<relay_work_wire::LaneScope>,
     paused: Option<relay_work_wire::Pause>,
 ) -> relay_work_wire::Snapshot {
     relay_work_wire::Snapshot {
@@ -635,7 +634,7 @@ fn focus_snapshot(
         observed_at_ms: at,
         binding: binding(),
         assignments: vec![],
-        focus,
+        scope,
         paused,
     }
 }
@@ -652,51 +651,50 @@ fn parent_working(at: i64) -> Vec<ExecutionSample> {
 
 #[trace("FR-033-AC-2", "FR-033-AC-7", "FR-033-AC-15")]
 #[test]
-fn a_lead_focused_outside_the_scope_has_unknown_parent_attribution() {
-    use relay_work_wire::FocusTargetKind;
-    for focus in [
+fn a_lead_scoped_outside_the_team_scope_has_unknown_parent_attribution() {
+    use relay_work_wire::ScopeRefKind;
+    for lane in [
         None,
-        Some(lane_focus(FocusTargetKind::Project, "another-project")),
-        Some(lane_focus(FocusTargetKind::Ticket, "QSL-99")),
-        Some(lane_focus(FocusTargetKind::Named, "QSL-12")),
+        Some(lane_scope(ScopeRefKind::Project, "another-project")),
+        Some(lane_scope(ScopeRefKind::Ticket, "QSL-99")),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let config = config(dir.path());
         let mut state = state(&config);
-        state.bootstrap(&config, &focus_snapshot(1000, focus.clone(), None));
+        state.bootstrap(&config, &scope_snapshot(1000, lane.clone(), None));
         state.observe(&config, &parent_working(1000), 1000, true);
         let scope = &state.scopes["factory:completion"];
-        assert_eq!(scope.unattributed_executing_agents, 1, "{focus:?}");
-        assert!(!scope.lifecycle_ok, "{focus:?}");
-        assert!(!scope.totals.contains_key("execution_seconds"), "{focus:?}");
+        assert_eq!(scope.unattributed_executing_agents, 1, "{lane:?}");
+        assert!(!scope.lifecycle_ok, "{lane:?}");
+        assert!(!scope.totals.contains_key("execution_seconds"), "{lane:?}");
     }
 }
 
 #[trace("FR-033-AC-2", "FR-033-AC-15")]
 #[test]
-fn a_lead_focused_on_a_scope_ticket_or_selected_project_is_attributed() {
-    use relay_work_wire::FocusTargetKind;
+fn a_lead_scoped_to_a_scope_ticket_or_selected_project_is_attributed() {
+    use relay_work_wire::ScopeRefKind;
     let dir = tempfile::tempdir().unwrap();
     let mut config = config(dir.path());
     config.scopes[0].selectors.projects = vec!["project-a".into()];
-    for focus in [
-        lane_focus(FocusTargetKind::Ticket, "qsl-12"),
-        lane_focus(FocusTargetKind::Project, "project-a"),
+    for lane in [
+        lane_scope(ScopeRefKind::Ticket, "qsl-12"),
+        lane_scope(ScopeRefKind::Project, "project-a"),
     ] {
         let mut state = state(&config);
-        state.bootstrap(&config, &focus_snapshot(1000, Some(focus.clone()), None));
+        state.bootstrap(&config, &scope_snapshot(1000, Some(lane.clone()), None));
         state.observe(&config, &parent_working(1000), 1000, true);
         assert_eq!(
             state.scopes["factory:completion"].unattributed_executing_agents, 0,
-            "{focus:?}"
+            "{lane:?}"
         );
     }
 }
 
 #[trace("FR-033-AC-15")]
 #[test]
-fn snapshot_v2_pause_object_and_focus_changes_are_counted_per_session() {
-    use relay_work_wire::FocusTargetKind;
+fn snapshot_pause_object_and_scope_changes_are_counted_per_session() {
+    use relay_work_wire::ScopeRefKind;
     let dir = tempfile::tempdir().unwrap();
     let config = config(dir.path());
     let mut state = state(&config);
@@ -706,35 +704,35 @@ fn snapshot_v2_pause_object_and_focus_changes_are_counted_per_session() {
         by: "host-a:QSL:plan".into(),
         at_ms: 900,
     };
-    let first = lane_focus(FocusTargetKind::Ticket, "QSL-12");
+    let first = lane_scope(ScopeRefKind::Ticket, "QSL-12");
     state.bootstrap(
         &config,
-        &focus_snapshot(1000, Some(first.clone()), Some(pause.clone())),
+        &scope_snapshot(1000, Some(first.clone()), Some(pause.clone())),
     );
     let scope = &state.scopes["factory:completion"];
     assert!(scope.pauses["host-a:qsl:code"]);
-    assert!(!scope.totals.contains_key("focus_revisions"));
+    assert!(!scope.totals.contains_key("scope_revisions"));
 
     state.bootstrap(
         &config,
-        &focus_snapshot(2000, Some(first), Some(pause.clone())),
+        &scope_snapshot(2000, Some(first), Some(pause.clone())),
     );
     assert!(
         !state.scopes["factory:completion"]
             .totals
-            .contains_key("focus_revisions")
+            .contains_key("scope_revisions")
     );
 
-    let second = lane_focus(FocusTargetKind::Ticket, "QSL-13");
-    state.bootstrap(&config, &focus_snapshot(6000, Some(second), Some(pause)));
+    let second = lane_scope(ScopeRefKind::Ticket, "QSL-13");
+    state.bootstrap(&config, &scope_snapshot(6000, Some(second), Some(pause)));
     let scope = &state.scopes["factory:completion"];
-    assert_eq!(scope.totals["focus_revisions"], 1.0);
+    assert_eq!(scope.totals["scope_revisions"], 1.0);
     assert!(
         !scope.pauses["host-a:qsl:code"],
         "a pause at or past until_ms has ended"
     );
 
-    state.bootstrap(&config, &focus_snapshot(7000, None, None));
+    state.bootstrap(&config, &scope_snapshot(7000, None, None));
     assert!(!state.scopes["factory:completion"].pauses["host-a:qsl:code"]);
 }
 
@@ -971,7 +969,7 @@ fn scope_team_leads_and_workspace_come_from_the_program_and_old_keys_are_refused
     let scope = dir.path().join("QSL.toml");
     std::fs::write(
         &scope,
-        "program = \"QSL\"\nlinear_team = \"QSL\"\nherdr_workspace = \"qsl-ws\"\n\
+        "version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\nherdr_workspace = \"qsl-ws\"\n\
          coordinator = \"host-a:QSL:arch\"\nplanner = \"host-a:QSL:plan\"\n",
     )
     .unwrap();

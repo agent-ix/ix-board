@@ -1,9 +1,16 @@
+version = 2
 program = "Review"
 
-[[projects]]
-name = "qsl language spec"
-primary_initiative = "QSL"
+[scope]
+set_by = "host-c:QSL:plan"
+set_at_ms = 0
 
-[[projects]]
-name = "infra"
-primary_initiative = "Tooling"
+[[scope.refs]]
+kind = "project"
+id = "project-qsl"
+label = "QSL Language Spec"
+
+[[scope.refs]]
+kind = "project"
+id = "project-infra"
+label = "Infra"

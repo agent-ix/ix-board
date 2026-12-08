@@ -1197,16 +1197,8 @@ mod tests {
     fn scope() -> ProgramScope {
         toml::from_str(
             r#"
+version = 2
 program = "QSL"
-out_of_scope = ["Sapho"]
-
-[[initiatives]]
-name = "QSL Core"
-
-[[projects]]
-name = "Compiler"
-primary_initiative = "QSL Core"
-also_in = []
 
 [[repos]]
 name = "agent-ix/quire"
@@ -1214,10 +1206,31 @@ purpose = "QSpec tooling"
 
 [[lanes]]
 address = "host-c:QSL:program-review"
-owns = "program review"
+
+[scope]
+set_by = "host-c:QSL:plan"
+set_at_ms = 0
+
+[[scope.refs]]
+kind = "project"
+id = "Compiler"
+label = "Compiler"
 "#,
         )
         .unwrap()
+    }
+
+    fn with_refs(mut file: ProgramScope, refs: &[(ScopeRefKind, &str, &str)]) -> ProgramScope {
+        let scope = file.scope.get_or_insert_with(Default::default);
+        scope.refs = refs
+            .iter()
+            .map(|(kind, id, label)| crate::work_scope::ScopeRef {
+                kind: *kind,
+                id: (*id).to_owned(),
+                label: Some((*label).to_owned()),
+            })
+            .collect();
+        file
     }
 
     #[test]
@@ -1293,37 +1306,52 @@ count=17"#
     }
 
     #[test]
-    /// Trace: FR-019-AC-1
+    /// Trace: FR-019-AC-1, FR-055-AC-1
     fn scope_loader_reads_the_documented_toml_format() {
-        let input = r#"program = "QSL"
-[[initiatives]]
-name = "QSL Core"
-[[projects]]
-name = "Compiler"
-primary_initiative = "QSL Core"
+        let input = r#"version = 2
+program = "QSL"
 [[repos]]
 name = "agent-ix/quire"
 purpose = "Spec tooling"
 [[lanes]]
 address = "host-c:QSL:program-review"
-owns = "program review"
+[scope]
+description = "the compiler"
+set_by = "host-c:QSL:plan"
+set_at_ms = 1
+[[scope.refs]]
+kind = "project"
+id = "0b9b2c1e-0000-4000-8000-000000000001"
+label = "Compiler"
 "#;
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), input).unwrap();
         let loaded = ProgramScope::load(file.path()).unwrap();
         assert_eq!(loaded.program, "QSL");
-        assert_eq!(loaded.projects[0].primary_initiative, "QSL Core");
+        let scope = loaded.scope.as_ref().unwrap();
+        assert_eq!(scope.refs[0].kind, ScopeRefKind::Project);
+        assert_eq!(scope.refs[0].label.as_deref(), Some("Compiler"));
+        std::fs::write(file.path(), "program = \"QSL\"\n").unwrap();
+        let refused = ProgramScope::load(file.path()).unwrap_err().to_string();
+        assert!(refused.contains("version 2"), "{refused}");
     }
 
     #[test]
     /// Trace: FR-019-AC-2
-    fn catalog_check_reports_missing_projects_and_unplaced_projects() {
-        let scope = scope();
+    fn catalog_check_reports_missing_initiative_and_project_refs() {
+        let scope = with_refs(
+            scope(),
+            &[
+                (ScopeRefKind::Project, "Compiler", "Compiler"),
+                (ScopeRefKind::Initiative, "9", "Gone"),
+                (ScopeRefKind::Initiative, "2", "QSL Core"),
+            ],
+        );
         let initiatives = vec![initiative("QSL Core", "2")];
         let projects = vec![project("Runtime", vec![initiative("QSL Core", "2")])];
         let report = validate_scope_catalog(&scope, &initiatives, &projects);
-        assert_eq!(report.missing_projects, ["Compiler"]);
-        assert_eq!(report.unplaced_projects, ["Runtime"]);
+        assert_eq!(report.missing_projects, ["project:Compiler (Compiler)"]);
+        assert_eq!(report.missing_initiatives, ["initiative:9 (Gone)"]);
         assert!(!report.is_valid());
     }
 
@@ -1414,20 +1442,14 @@ owns = "program review"
         let ecosystem = initiative("QSL Ecosystem", "4");
         let zulu = project("Zulu", vec![core.clone(), ecosystem.clone()]);
         let alpha = project("Alpha", Vec::new());
-        let mut file = scope();
-        file.projects.push(ProjectPlacement {
-            name: "Zulu".into(),
-            primary_initiative: "QSL Core".into(),
-            also_in: vec!["QSL Ecosystem".into()],
-        });
-        file.projects.push(ProjectPlacement {
-            name: "Alpha".into(),
-            primary_initiative: "QSL Core".into(),
-            also_in: Vec::new(),
-        });
-        file.initiatives.push(NamedRef {
-            name: "QSL Empty".into(),
-        });
+        let file = with_refs(
+            scope(),
+            &[
+                (ScopeRefKind::Project, "Zulu", "Zulu"),
+                (ScopeRefKind::Project, "Alpha", "Alpha"),
+                (ScopeRefKind::Initiative, "8", "QSL Empty"),
+            ],
+        );
         let initiatives = [initiative("QSL Empty", "8"), ecosystem, core];
         let workspace = WorkspaceSnapshot {
             projects: vec![zulu, alpha],
@@ -1447,7 +1469,7 @@ owns = "program review"
             report.initiatives_without_projects,
             ["QSL Ecosystem", "QSL Empty"]
         );
-        assert!(report.unplaced_projects.is_empty());
+        assert_eq!(report.unplaced_projects[0].name, "Alpha");
         assert_eq!(report.projects_in_multiple_initiatives, ["Zulu"]);
         let unscoped = build_roadmap(&initiatives, &workspace, None);
         assert_eq!(unscoped.unplaced_projects[0].name, "Alpha");
@@ -1507,29 +1529,19 @@ owns = "program review"
 
     #[test]
     /// Trace: FR-020-AC-6
-    fn scoped_roadmap_reports_projects_outside_scope_and_membership_mismatches() {
-        let core = initiative("QSL Core", "2");
+    fn scoped_roadmap_reports_projects_of_scoped_initiatives_outside_scope() {
         let ecosystem = initiative("QSL Ecosystem", "4");
         let compiler = project("Compiler", vec![ecosystem.clone()]);
-        let runtime = project("Runtime", vec![core.clone()]);
+        let runtime = project("Runtime", vec![ecosystem.clone()]);
         let workspace = WorkspaceSnapshot {
             projects: vec![compiler, runtime],
             issues: Vec::new(),
             fetched_at: 0,
         };
 
-        let report = build_roadmap(&[core], &workspace, Some(&scope()));
+        let report = build_roadmap(&[ecosystem], &workspace, Some(&scope()));
 
         assert_eq!(report.projects_missing_from_scope, ["Runtime"]);
-        assert_eq!(report.project_membership_mismatches.len(), 1);
-        assert_eq!(
-            report.project_membership_mismatches[0],
-            ProjectInitiativeMismatch {
-                project: "Compiler".to_owned(),
-                missing_from_linear: vec!["QSL Core".to_owned()],
-                missing_from_scope: vec!["QSL Ecosystem".to_owned()],
-            }
-        );
     }
 
     #[test]
@@ -1541,15 +1553,14 @@ owns = "program review"
             issues: Vec::new(),
             fetched_at: 0,
         };
-        let mut scope = scope();
-        scope.initiatives.push(NamedRef {
-            name: "Missing Initiative".to_owned(),
-        });
-        scope.projects.push(ProjectPlacement {
-            name: "Missing Project".to_owned(),
-            primary_initiative: "Missing Initiative".to_owned(),
-            also_in: Vec::new(),
-        });
+        let scope = with_refs(
+            scope(),
+            &[
+                (ScopeRefKind::Project, "Compiler", "Compiler"),
+                (ScopeRefKind::Initiative, "missing-i", "Missing Initiative"),
+                (ScopeRefKind::Project, "missing-p", "Missing Project"),
+            ],
+        );
 
         let report = build_roadmap(&[core], &workspace, Some(&scope));
 
@@ -1561,37 +1572,19 @@ owns = "program review"
     /// Trace: FR-020-AC-4, FR-020-AC-6
     fn scoped_roadmap_diagnostic_names_sort_case_insensitively_with_stable_ties() {
         let core = initiative("QSL Core", "2");
-        let gamma = initiative("QSL Gamma", "3");
-        let epsilon = initiative("QSL epsilon", "4");
-        let mut file = scope();
-        file.initiatives.extend([
-            NamedRef {
-                name: "zeta Initiative".into(),
-            },
-            NamedRef {
-                name: "alpha Initiative".into(),
-            },
-        ]);
-        file.projects[0] = ProjectPlacement {
-            name: "zeta Compiler".into(),
-            primary_initiative: "QSL Omega".into(),
-            also_in: vec!["QSL beta".into(), "QSL Delta".into()],
-        };
-        file.projects.push(ProjectPlacement {
-            name: "Alpha Compiler".into(),
-            primary_initiative: "qsl alpha".into(),
-            also_in: Vec::new(),
-        });
-        for name in ["zeta Project", "alpha Project", "Alpha Project"] {
-            file.projects.push(ProjectPlacement {
-                name: name.into(),
-                primary_initiative: "QSL Core".into(),
-                also_in: Vec::new(),
-            });
-        }
+        let file = with_refs(
+            scope(),
+            &[
+                (ScopeRefKind::Initiative, "z", "zeta Initiative"),
+                (ScopeRefKind::Initiative, "a", "alpha Initiative"),
+                (ScopeRefKind::Project, "Alpha Compiler", "Alpha Compiler"),
+                (ScopeRefKind::Project, "zp", "zeta Project"),
+                (ScopeRefKind::Project, "ap", "alpha Project"),
+                (ScopeRefKind::Project, "Ap", "Alpha Project"),
+            ],
+        );
         let workspace = WorkspaceSnapshot {
             projects: vec![
-                project("zeta Compiler", vec![gamma, epsilon]),
                 project("Alpha Compiler", vec![core.clone()]),
                 project("zeta Runtime", vec![core.clone()]),
                 project("alpha Runtime", vec![core.clone()]),
@@ -1605,14 +1598,7 @@ owns = "program review"
 
         assert_eq!(
             report.missing_scope_initiatives,
-            [
-                "alpha Initiative",
-                "qsl alpha",
-                "QSL beta",
-                "QSL Delta",
-                "QSL Omega",
-                "zeta Initiative"
-            ]
+            ["alpha Initiative", "zeta Initiative"]
         );
         assert_eq!(
             report.missing_scope_projects,
@@ -1621,26 +1607,6 @@ owns = "program review"
         assert_eq!(
             report.projects_missing_from_scope,
             ["Alpha Runtime", "alpha Runtime", "zeta Runtime"]
-        );
-        assert_eq!(
-            report
-                .project_membership_mismatches
-                .iter()
-                .map(|mismatch| mismatch.project.as_str())
-                .collect::<Vec<_>>(),
-            ["Alpha Compiler", "zeta Compiler"]
-        );
-        assert_eq!(
-            report.project_membership_mismatches[0].missing_from_linear,
-            ["qsl alpha"]
-        );
-        assert_eq!(
-            report.project_membership_mismatches[1].missing_from_linear,
-            ["QSL beta", "QSL Delta", "QSL Omega"]
-        );
-        assert_eq!(
-            report.project_membership_mismatches[1].missing_from_scope,
-            ["QSL epsilon", "QSL Gamma"]
         );
     }
 
@@ -1666,17 +1632,7 @@ owns = "program review"
             lower_alpha.clone(),
             upper_alpha.clone(),
         ];
-        let mut file = scope();
-        file.projects[0] = ProjectPlacement {
-            name: "Scoped".into(),
-            primary_initiative: "QSL Core".into(),
-            also_in: vec![
-                "QSL zeta".into(),
-                "QSL beta".into(),
-                "qsl alpha".into(),
-                "QSL Alpha".into(),
-            ],
-        };
+        let file = with_refs(scope(), &[(ScopeRefKind::Project, "Scoped", "Scoped")]);
         let scoped_workspace = WorkspaceSnapshot {
             projects: vec![project("Scoped", memberships.clone())],
             issues: Vec::new(),
@@ -1686,15 +1642,12 @@ owns = "program review"
         let scoped_project = scoped
             .initiatives
             .iter()
-            .find(|row| row.name == "QSL Core")
+            .find(|row| row.name == "qsl alpha")
             .unwrap()
             .projects
             .first()
             .unwrap();
-        assert_eq!(
-            scoped_project.also_in,
-            ["QSL Alpha", "qsl alpha", "QSL beta", "QSL zeta"]
-        );
+        assert_eq!(scoped_project.also_in, ["QSL beta", "QSL Core", "QSL zeta"]);
 
         let unscoped_workspace = WorkspaceSnapshot {
             projects: vec![project(

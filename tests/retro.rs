@@ -507,7 +507,7 @@ fn base_rig() -> Rig {
             issues: issues(),
             fetched_at: 0,
         })),
-        project_counts: BTreeMap::from([("Alpha".to_owned(), 4)]),
+        project_counts: BTreeMap::from([("p1".to_owned(), 4)]),
         histories: histories(),
         markers: Some(Ok(vec![
             "<!-- reviewer repo=agent-ix/x quoin=quoin 0.28.1 id=SR-1 method=code-review pr=x#101 -->".to_owned(),
@@ -550,7 +550,7 @@ fn config_with(extra: &str) -> RetroConfig {
 }
 
 /// The SWM program fixture: Linear team, one project and one repository.
-const SWM_SCOPE: &str = "program = \"SWM\"\nlinear_team = \"SWM\"\ncoordinator = \"a:b:c\"\n[[projects]]\nname = \"Alpha\"\nprimary_initiative = \"I\"\n[[repos]]\nname = \"agent-ix/x\"\npurpose = \"fixture\"\n";
+const SWM_SCOPE: &str = "version = 2\nprogram = \"SWM\"\nlinear_team = \"SWM\"\ncoordinator = \"a:b:c\"\n[[repos]]\nname = \"agent-ix/x\"\npurpose = \"fixture\"\n[scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n[[scope.refs]]\nkind = \"project\"\nid = \"p1\"\nlabel = \"Alpha\"\n";
 
 /// Writes the SWM scope file and an ix-board configuration that registers it.
 fn registry_config(dir: &Path) -> PathBuf {
@@ -869,7 +869,7 @@ fn force_pushes_reopened_and_main_red_follow_the_fixture() {
 #[test]
 fn scope_metrics_and_stale_issues_ignore_recently_updated_pull_requests() {
     let mut rig = base_rig();
-    rig.project_counts.insert("Alpha".to_owned(), 7);
+    rig.project_counts.insert("p1".to_owned(), 7);
     let record = snapshot(&rig);
     // Open SWM issues without a project: SWM-7. Without a milestone: SWM-3 and SWM-7.
     assert_eq!(value(&record, "issues_without_project"), Some(1.0));
@@ -938,7 +938,7 @@ fn retro_config_auto_detects_team_herdr_and_gate_log_sources() {
     let config = RetroConfig::parse(
         Path::new("retro.json"),
         r#"{"program":"QSL","gate_tickets":[]}"#,
-        &program("program = \"QSL\"\nlinear_team = \"QSL\"\n"),
+        &program("version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n"),
     )
     .unwrap();
     assert_eq!(config.herdr_teams, ["QSL"]);
@@ -1249,7 +1249,7 @@ fn keys_moved_to_the_program_registry_are_refused_and_the_program_is_resolved() 
             .starts_with(dir.path().join("swm"))
     );
     assert_eq!(config.linear_teams, ["SWM"]);
-    assert_eq!(config.projects, ["Alpha"]);
+    assert_eq!(config.projects, ["project:p1"]);
     assert_eq!(config.repos, ["agent-ix/x"]);
     assert_eq!(config.herdr_teams, ["SWM"]);
     assert_eq!(config.relay_leads, ["a:b:c"]);
@@ -3784,7 +3784,7 @@ fn configured_native_http_and_export_file_flow_through_snapshot_store_and_missin
     let scope_path = root.path().join("QSL.toml");
     std::fs::write(
         &scope_path,
-        "program = \"QSL\"\nlinear_team = \"QSL\"\n[[repos]]\nname = \"fixture/repo\"\npurpose = \"fixture\"\n",
+        "version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n[[repos]]\nname = \"fixture/repo\"\npurpose = \"fixture\"\n",
     )
     .unwrap();
     let settings: toml::Value = toml::from_str(&format!(

@@ -595,7 +595,7 @@ mod tests {
         std::fs::write(
             &scope,
             "version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n\
-             [scope]\nset_by = \"a:b:c\"\nset_at = \"2026-12-08T00:00:00Z\"\n\
+             [scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n\
              [[scope.refs]]\nkind = \"initiative\"\nid = \"i-1\"\n\
              [[repos]]\nname = \"example-org/example-repo\"\npurpose = \"compiler\"\n",
         )

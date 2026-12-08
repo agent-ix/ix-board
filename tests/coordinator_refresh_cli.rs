@@ -38,7 +38,7 @@ fn refresh_flags_keep_skip_cases_valid_json_without_creating_state_or_attempts()
         let config = directory.path().join("config.toml");
         let scope = directory.path().join("scope.toml");
         let state = directory.path().join("guard.sqlite3");
-        std::fs::write(&scope, "program='demo'\ncoordinator='host-a:demo:plan'\n[[projects]]\nname='Demo'\nprimary_initiative='Demo'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\nowns='demo'\n")
+        std::fs::write(&scope, "version=2\nprogram='demo'\ncoordinator='host-a:demo:plan'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\n[scope]\nset_by='a:b:c'\nset_at_ms=0\n[[scope.refs]]\nkind='project'\nid='demo'\nlabel='Demo'\n")
             .expect("explicit scope");
         std::fs::write(&config, format!(
             "[coordinator]\nstate_path={state:?}\n[programs.demo]\nscope={scope:?}\nenforce={enforce}\n"

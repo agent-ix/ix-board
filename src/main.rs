@@ -912,6 +912,8 @@ fn output_outcome(output: &Output) -> Outcome {
         }
         Output::Fleet(_) => Outcome::Ok,
         Output::FleetAssign(report) if report.succeeded() => Outcome::Ok,
+        // Sent but not stored: a distinct exit so the caller reruns `scope set`, never resends.
+        Output::FleetAssign(report) if report.scope_write_error.is_some() => Outcome::Partial,
         Output::FleetAssign(_) => Outcome::Internal,
         // A committed tick succeeded; per-host defects are in its `complete` field and
         // `unavailable` list, not in the exit status.
@@ -5294,7 +5296,7 @@ mod tests {
         );
     }
     use super::{
-        Cli, Command, FocusCommand, HostCommand, Output, ProgramRoadmap, ProgramScopeCommand,
+        Cli, Command, HostCommand, Output, ProgramRoadmap, scope_cli::{LaneCommand, ProgramCommand, ScopeCommand},
         encode_output_json, format_issue_ref, format_snapshot_time_at,
         linear_credential_error_state, output_outcome, prunable_paths_from_git_output,
         render_chain, render_closed, render_focus_status, render_human, render_orphans,
@@ -5968,7 +5970,6 @@ mod tests {
             initiatives_without_projects: Vec::new(),
             projects_in_multiple_initiatives: Vec::new(),
             projects_missing_from_scope: Vec::new(),
-            project_membership_mismatches: Vec::new(),
             missing_scope_initiatives: Vec::new(),
             missing_scope_projects: Vec::new(),
         };
@@ -6110,55 +6111,76 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-019-AC-9")]
-    fn lane_drift_exits_non_zero_and_matching_lanes_exit_zero() {
-        let drift = |unlisted: &[&str], unregistered: &[&str]| {
-            Output::ProgramLaneDrift(ix_board::program_registry::LaneDrift {
-                program: "EXAMPLE".into(),
-                workspace: "EXAMPLE".into(),
-                unlisted: unlisted.iter().map(|lane| (*lane).to_owned()).collect(),
-                unregistered: unregistered.iter().map(|lane| (*lane).to_owned()).collect(),
-            })
-        };
-        assert_eq!(output_outcome(&drift(&[], &[])), Outcome::Ok);
-        for drifted in [
-            drift(&["host-a:example:lane-9"], &[]),
-            drift(&[], &["host-b:example:lane-1"]),
-        ] {
-            assert_eq!(output_outcome(&drifted), Outcome::Partial);
-            assert_ne!(output_outcome(&drifted).code(), 0);
-        }
+    #[trace("FR-019-AC-9", "FR-055-AC-10")]
+    fn program_lane_list_reports_unregistered_lanes_and_exits_zero() {
+        let list = Output::ProgramLanes(ix_board::program_registry::LaneList {
+            program: "EXAMPLE".into(),
+            workspace: "EXAMPLE".into(),
+            lanes: vec![ix_board::program_registry::RosterLane {
+                address: "host-b:example:lane-1".into(),
+                slots: 1,
+                registered: Some(false),
+            }],
+            unlisted: vec!["host-a:example:lane-9".into()],
+            registry_error: None,
+        });
+        assert_eq!(output_outcome(&list), Outcome::Ok);
+        let text = render_human(&list);
+        assert!(text.contains("lane host-b:example:lane-1 slots=1 unregistered"), "{text}");
+        assert!(text.contains("unlisted session host-a:example:lane-9"), "{text}");
     }
 
     #[test]
-    #[trace("FR-019-AC-9", "FR-024-AC-26", "FR-049-AC-13")]
+    #[trace("FR-019-AC-9", "FR-024-AC-26", "FR-049-AC-13", "FR-055-AC-5", "FR-055-AC-10")]
     fn program_commands_take_a_registered_program_name() {
-        let check = Cli::try_parse_from(["ix-board", "scope", "check", "--program", "QSL"])
-            .expect("parse scope check --program");
+        let check = Cli::try_parse_from(["ix-board", "program", "check", "QSL"])
+            .expect("parse program check");
         assert!(matches!(
             check.command,
-            Command::Scope { command: ProgramScopeCommand::Check { scope: None, program: Some(program) } }
+            Command::Program { command: ProgramCommand::Check { scope: None, program: Some(program) } }
                 if program == "QSL"
         ));
         assert!(
+            Cli::try_parse_from(["ix-board", "program", "check", "QSL", "--scope", "x.toml"])
+                .is_err()
+        );
+        let lanes = Cli::try_parse_from(["ix-board", "program", "lane", "list", "QSL"])
+            .expect("parse program lane list");
+        assert!(matches!(
+            lanes.command,
+            Command::Program { command: ProgramCommand::Lane { command: LaneCommand::List { program, timeout: 20 } } }
+                if program == "QSL"
+        ));
+        let show = Cli::try_parse_from(["ix-board", "program", "show"]).expect("caller's program");
+        assert!(matches!(
+            show.command,
+            Command::Program { command: ProgramCommand::Show { program: None } }
+        ));
+        assert!(Cli::try_parse_from(["ix-board", "scope", "show", "--program", "QSL"]).is_ok());
+        assert!(
             Cli::try_parse_from([
-                "ix-board",
-                "scope",
-                "check",
-                "--program",
-                "QSL",
-                "--scope",
-                "x.toml"
+                "ix-board", "scope", "show", "--program", "QSL", "--lane", "a:b:c"
             ])
             .is_err()
         );
-        let lanes = Cli::try_parse_from(["ix-board", "scope", "lanes", "--program", "QSL"])
-            .expect("parse scope lanes");
-        assert!(matches!(
-            lanes.command,
-            Command::Scope { command: ProgramScopeCommand::Lanes { program, timeout: 20 } }
-                if program == "QSL"
-        ));
+        assert!(Cli::try_parse_from(["ix-board", "scope", "status", "--lane", "a:b:c"]).is_ok());
+        assert!(
+            Cli::try_parse_from([
+                "ix-board", "scope", "status", "--program", "QSL", "--project", "P"
+            ])
+            .is_err()
+        );
+        assert!(Cli::try_parse_from(["ix-board", "scope", "set", "--program", "QSL"]).is_err());
+        assert!(Cli::try_parse_from(["ix-board", "focus", "status"]).is_err());
+        for args in [
+            &["ix-board", "fleet", "status", "--program", "QSL"][..],
+            &["ix-board", "fleet", "tick", "--program", "QSL"],
+            &["ix-board", "fleet", "saturation", "--program", "QSL"],
+            &["ix-board", "next", "--program", "QSL"],
+            &["ix-board", "coordinator", "check"],
+        ] {
+            assert!(Cli::try_parse_from(args).is_ok(), "{args:?}");
+        }
         assert!(Cli::try_parse_from(["ix-board", "retro", "snapshot", "--program", "QSL"]).is_ok());
         assert!(Cli::try_parse_from(["ix-board", "retro", "snapshot", "--team", "qsl"]).is_err());
         assert!(Cli::try_parse_from(["ix-board", "cadence", "due", "--program", "QSL"]).is_ok());
@@ -6178,18 +6200,17 @@ mod tests {
 
     /// Trace: FR-021-AC-3, FR-023-AC-1
     #[test]
-    fn program_review_commands_accept_the_scope_file_option() {
-        let scope =
-            Cli::try_parse_from(["ix-board", "scope", "check", "--scope", "sample-team.toml"])
-                .expect("parse scope check");
+    fn program_review_commands_accept_the_program_option() {
+        let scope = Cli::try_parse_from(["ix-board", "program", "check", "--scope", "team.toml"])
+            .expect("parse program check --scope");
         assert!(
-            matches!(scope.command, Command::Scope { command: ProgramScopeCommand::Check { scope: Some(scope), program: None } } if scope.to_str() == Some("sample-team.toml"))
+            matches!(scope.command, Command::Program { command: ProgramCommand::Check { scope: Some(scope), program: None } } if scope.to_str() == Some("team.toml"))
         );
 
-        let roadmap = Cli::try_parse_from(["ix-board", "roadmap", "--scope", "sample-team.toml"])
+        let roadmap = Cli::try_parse_from(["ix-board", "roadmap", "--program", "QSL"])
             .expect("parse scoped roadmap");
         assert!(
-            matches!(roadmap.command, Command::Roadmap { scope: Some(scope) } if scope.to_str() == Some("sample-team.toml"))
+            matches!(roadmap.command, Command::Roadmap { program: Some(program) } if program == "QSL")
         );
         assert!(Cli::try_parse_from(["ix-board", "roadmap"]).is_ok());
 
@@ -6197,8 +6218,8 @@ mod tests {
             "ix-board",
             "reconcile",
             "SWM",
-            "--scope",
-            "sample-team.toml",
+            "--program",
+            "QSL",
             "--stale-days",
             "21",
         ])
@@ -6207,9 +6228,9 @@ mod tests {
             reconcile.command,
             Command::Reconcile {
                 project,
-                scope: Some(scope),
+                program: Some(program),
                 stale_days: 21
-            } if project == "SWM" && scope.to_str() == Some("sample-team.toml")
+            } if project == "SWM" && program == "QSL"
         ));
         assert!(Cli::try_parse_from(["ix-board", "reconcile", "SWM"]).is_ok());
         assert!(
@@ -6219,20 +6240,20 @@ mod tests {
         let chain = Cli::try_parse_from(["ix-board", "chain", "TEST-42"])
             .expect("parse single issue chain");
         assert!(
-            matches!(chain.command, Command::Chain { issue: Some(issue), scope: None } if issue == "TEST-42")
+            matches!(chain.command, Command::Chain { issue: Some(issue), program: None } if issue == "TEST-42")
         );
-        let scoped_chain = Cli::try_parse_from(["ix-board", "chain", "--scope", "program.toml"])
+        let scoped_chain = Cli::try_parse_from(["ix-board", "chain", "--program", "QSL"])
             .expect("parse scoped chain");
         assert!(
-            matches!(scoped_chain.command, Command::Chain { issue: None, scope: Some(scope) } if scope.to_str() == Some("program.toml"))
+            matches!(scoped_chain.command, Command::Chain { issue: None, program: Some(program) } if program == "QSL")
         );
         assert!(Cli::try_parse_from(["ix-board", "chain"]).is_err());
-        let orphans = Cli::try_parse_from(["ix-board", "orphans", "--scope", "program.toml"])
+        let orphans = Cli::try_parse_from(["ix-board", "orphans", "--program", "QSL"])
             .expect("parse scoped orphans");
         assert!(
-            matches!(orphans.command, Command::Orphans { scope } if scope.to_str() == Some("program.toml"))
+            matches!(orphans.command, Command::Orphans { program: Some(program) } if program == "QSL")
         );
-        assert!(Cli::try_parse_from(["ix-board", "orphans"]).is_err());
+        assert!(Cli::try_parse_from(["ix-board", "orphans"]).is_ok());
     }
 
     /// Trace: FR-021-AC-3
@@ -6357,28 +6378,19 @@ mod tests {
 
     #[test]
     /// Trace: FR-020-AC-6
-    fn roadmap_reports_scope_coverage_and_initiative_membership_breaks() {
+    fn roadmap_reports_scope_coverage_and_missing_scope_refs() {
         let report = ProgramRoadmap {
             initiatives: Vec::new(),
             unplaced_projects: Vec::new(),
             initiatives_without_projects: Vec::new(),
             projects_in_multiple_initiatives: Vec::new(),
             projects_missing_from_scope: vec!["Runtime".to_owned()],
-            project_membership_mismatches: vec![
-                ix_board::program_review::ProjectInitiativeMismatch {
-                    project: "Compiler".to_owned(),
-                    missing_from_linear: vec!["TEST Core".to_owned()],
-                    missing_from_scope: vec!["TEST Ecosystem".to_owned()],
-                },
-            ],
             missing_scope_initiatives: vec!["Missing Initiative".to_owned()],
             missing_scope_projects: vec!["Missing Project".to_owned()],
         };
         let human = render_roadmap(&report);
         for message in [
             "missing from scope file: Runtime",
-            "scope project missing Linear initiative membership: Compiler | TEST Core",
-            "Linear initiative membership missing from scope file: Compiler | TEST Ecosystem",
             "initiative listed in scope file but missing from Linear: Missing Initiative",
             "project listed in scope file but missing from Linear: Missing Project",
         ] {
@@ -6389,10 +6401,6 @@ mod tests {
         }
         let json = serde_json::to_value(Output::ProgramRoadmap(report)).unwrap();
         assert_eq!(json["projects_missing_from_scope"][0], "Runtime");
-        assert_eq!(
-            json["project_membership_mismatches"][0]["project"],
-            "Compiler"
-        );
         assert_eq!(json["missing_scope_initiatives"][0], "Missing Initiative");
         assert_eq!(json["missing_scope_projects"][0], "Missing Project");
     }
@@ -6461,10 +6469,10 @@ mod tests {
 
     /// Trace: FR-011-AC-1
     #[test]
-    fn focus_expand_accepts_repeated_combined_selectors() {
+    fn scope_expand_accepts_repeated_combined_selectors() {
         let cli = Cli::try_parse_from([
             "ix-board",
-            "focus",
+            "scope",
             "expand",
             "--initiative",
             "Delivery",
@@ -6482,26 +6490,21 @@ mod tests {
         .expect("parse repeated selectors");
         assert!(matches!(
             cli.command,
-            Command::Focus {
-                command: FocusCommand::Expand {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                }
-            } if initiatives == ["Delivery"]
-                && projects == ["SWM-P1", "SWM-P2"]
-                && milestones == ["M1 Spec"]
-                && issues == ["SWM-1", "SWM-2"]
+            Command::Scope {
+                command: ScopeCommand::Expand { selectors }
+            } if selectors.initiatives == ["Delivery"]
+                && selectors.projects == ["SWM-P1", "SWM-P2"]
+                && selectors.milestones == ["M1 Spec"]
+                && selectors.issues == ["SWM-1", "SWM-2"]
         ));
     }
 
     /// Trace: FR-012-AC-1
     #[test]
-    fn focus_status_accepts_repeated_combined_selectors() {
+    fn scope_status_accepts_repeated_combined_selectors() {
         let cli = Cli::try_parse_from([
             "ix-board",
-            "focus",
+            "scope",
             "status",
             "--initiative",
             "Delivery",
@@ -6515,17 +6518,15 @@ mod tests {
         .expect("parse focus status selectors");
         assert!(matches!(
             cli.command,
-            Command::Focus {
-                command: FocusCommand::Status {
-                    initiatives,
-                    projects,
-                    issues,
+            Command::Scope {
+                command: ScopeCommand::Status {
+                    selectors,
                     work_milestones,
                     ..
                 }
-            } if initiatives == ["Delivery"]
-                && projects == ["SWM-P1"]
-                && issues == ["SWM-1"]
+            } if selectors.initiatives == ["Delivery"]
+                && selectors.projects == ["SWM-P1"]
+                && selectors.issues == ["SWM-1"]
                 && work_milestones == ["M1"]
         ));
     }
@@ -6534,14 +6535,14 @@ mod tests {
     #[test]
     fn closed_since_defaults_to_48h_and_closed_issues_render_with_merged_pr() {
         let parse = |extra: &[&str]| {
-            let mut args = vec!["ix-board", "focus", "status", "--project", "SWM-P1"];
+            let mut args = vec!["ix-board", "scope", "status", "--project", "SWM-P1"];
             args.extend_from_slice(extra);
             match Cli::try_parse_from(args)
                 .expect("parse focus status")
                 .command
             {
-                Command::Focus {
-                    command: FocusCommand::Status { closed_since, .. },
+                Command::Scope {
+                    command: ScopeCommand::Status { closed_since, .. },
                 } => closed_since,
                 other => panic!("unexpected command {other:?}"),
             }
@@ -6577,11 +6578,11 @@ mod tests {
 
     /// Trace: FR-014-AC-3
     #[test]
-    fn focus_plan_chunk_accepts_repeated_selectors_and_positive_size_only() {
+    fn scope_plan_accepts_repeated_selectors_and_positive_size_only() {
         let cli = Cli::try_parse_from([
             "ix-board",
-            "focus",
-            "plan-chunk",
+            "scope",
+            "plan",
             "--initiative",
             "Delivery",
             "--project",
@@ -6596,18 +6597,15 @@ mod tests {
         .expect("parse plan chunk");
         assert!(matches!(
             cli.command,
-            Command::Focus {
-                command: FocusCommand::PlanChunk {
-                    initiatives,
-                    projects,
-                    issues,
+            Command::Scope {
+                command: ScopeCommand::Plan {
+                    selectors,
                     work_milestones,
                     size: Some(size),
-                    ..
                 }
-            } if initiatives == ["Delivery"]
-                && projects == ["IR-P1"]
-                && issues == ["IR-317"]
+            } if selectors.initiatives == ["Delivery"]
+                && selectors.projects == ["IR-P1"]
+                && selectors.issues == ["IR-317"]
                 && work_milestones == ["M1"]
                 && size.get() == 4
         ));
@@ -6615,8 +6613,8 @@ mod tests {
             assert!(
                 Cli::try_parse_from([
                     "ix-board",
-                    "focus",
-                    "plan-chunk",
+                    "scope",
+                    "plan",
                     "--project",
                     "IR-P1",
                     "--size",
@@ -6629,10 +6627,10 @@ mod tests {
 
     /// Trace: FR-013-AC-4
     #[test]
-    fn focus_hygiene_accepts_positive_stale_days_and_rejects_zero() {
+    fn scope_hygiene_accepts_positive_stale_days_and_rejects_zero() {
         let cli = Cli::try_parse_from([
             "ix-board",
-            "focus",
+            "scope",
             "hygiene",
             "--project",
             "IR-P1",
@@ -6641,12 +6639,12 @@ mod tests {
         ])
         .expect("positive stale days");
         assert!(
-            matches!(cli.command, Command::Focus { command: FocusCommand::Hygiene { stale_days: 45, projects, .. } } if projects == ["IR-P1"])
+            matches!(cli.command, Command::Scope { command: ScopeCommand::Hygiene { stale_days: 45, selectors } } if selectors.projects == ["IR-P1"])
         );
         assert!(
             Cli::try_parse_from([
                 "ix-board",
-                "focus",
+                "scope",
                 "hygiene",
                 "--project",
                 "IR-P1",
@@ -6670,10 +6668,11 @@ mod fleet_assign_output {
             sender_addr: "test-server:test-workspace:test-lead".into(),
             lane: "test-server:test-workspace:test-lane".into(),
             tickets: vec!["SWM-211".into()],
+            scope: ix_board::work_scope::Scope::default(),
             sent_at_ms: 2,
-            list_version: Some(1),
+            scope_set_at_ms: Some(1),
             previous_tickets: vec![],
-            list_write_error: None,
+            scope_write_error: None,
             defects: vec![],
         }
     }
@@ -6686,19 +6685,20 @@ mod fleet_assign_output {
         assert_eq!(output_outcome(&Output::FleetAssign(sent)).code(), 0);
     }
 
-    #[trace("FR-035-AC-3")]
+    #[trace("FR-035-AC-3", "FR-055-AC-8")]
     #[trace("FR-035-AC-14")]
     #[test]
-    fn a_list_or_ledger_failure_after_the_send_exits_with_the_internal_code() {
+    fn a_scope_or_ledger_failure_after_the_send_exits_non_zero_and_distinctly() {
         let mut failed = report();
-        failed.list_write_error = Some("the tickets were sent but the list write failed".into());
+        failed.scope_write_error = Some("sent, scope not stored; do not resend".into());
         assert_eq!(
             output_outcome(&Output::FleetAssign(failed.clone())).code(),
-            4
+            Outcome::Partial.code()
         );
-        assert!(
-            render_human(&Output::FleetAssign(failed)).contains("error: the tickets were sent")
-        );
+        assert_ne!(Outcome::Partial.code(), 0);
+        let text = render_human(&Output::FleetAssign(failed));
+        assert!(text.starts_with("sent, scope not stored "), "{text}");
+        assert!(text.contains("do not resend"), "{text}");
         let mut ledger = report();
         ledger.defects.push(AssignDefect {
             kind: "ledger_unwritable".into(),

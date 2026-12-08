@@ -69,7 +69,7 @@ fn failed_live_source_persists_unknown_and_refresh_attempt_without_consuming_fle
     let config = directory.path().join("config.toml");
     let scope = directory.path().join("scope.toml");
     let state = directory.path().join("guard.sqlite3");
-    std::fs::write(&scope, "program='demo'\ncoordinator='host-a:demo:plan'\n[[projects]]\nname='Demo'\nprimary_initiative='Demo'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\nowns='demo'\n").expect("explicit scope");
+    std::fs::write(&scope, "version=2\nprogram='demo'\ncoordinator='host-a:demo:plan'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\n[scope]\nset_by='a:b:c'\nset_at_ms=0\n[[scope.refs]]\nkind='project'\nid='demo'\nlabel='Demo'\n").expect("explicit scope");
     let config_text = format!(
         "[coordinator]\nstate_path={:?}\n[programs.demo]\nscope={:?}\n",
         state, scope

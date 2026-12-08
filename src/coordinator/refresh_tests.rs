@@ -60,14 +60,14 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
         lanes: vec![LaneObservation {
             lane: "draco:refresh-test:code".into(),
             class: ClassKind::Unknown,
-            focus: None,
+            observed: None,
             assignments: Some(Vec::new()),
             unavailable: Some("worker evidence unavailable".into()),
             idle_epoch: None,
             idle_proven_since_ms: None,
             pause: None,
-            lane_focus: None,
-            focus_check: None,
+            scope: None,
+            out_of_scope: None,
         }],
         inventory: Inventory {
             observed_ms: at,

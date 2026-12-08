@@ -1410,8 +1410,10 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
             registrations: Vec::new(),
         })
     }
-    fn assignments(&mut self) -> Result<Vec<relay_core::assignment::AssignmentList>, String> {
-        Ok(Vec::new())
+    fn lane_scopes(
+        &mut self,
+    ) -> Result<std::collections::BTreeMap<String, ix_board::work_scope::Scope>, String> {
+        Ok(std::collections::BTreeMap::new())
     }
     fn send(&mut self, _: &relay_core::Message) -> Result<Vec<relay_core::AgentName>, String> {
         Err("a tick sends nothing".to_owned())
@@ -1422,13 +1424,8 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
     ) -> Result<(Vec<relay_core::receipts::ReceiptEvent>, Vec<String>), String> {
         Ok((Vec::new(), Vec::new()))
     }
-    fn write_list(
-        &mut self,
-        _: &relay_core::assignment::AssignWriter,
-        _: &str,
-        _: Vec<relay_core::assignment::AssignedTicket>,
-    ) -> Result<relay_core::assignment::AssignmentList, String> {
-        Err("a tick writes no list".to_owned())
+    fn write_scope(&mut self, _: &str, _: &ix_board::work_scope::Scope) -> Result<i64, String> {
+        Err("a tick writes no scope".to_owned())
     }
     fn lane_events(&mut self, _: &str) -> Result<Vec<ix_board::fleet::observed::ObservedEvent>, String> {
         Ok(self.events.clone())

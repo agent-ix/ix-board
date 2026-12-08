@@ -13,8 +13,6 @@ use thiserror::Error as ThisError;
 pub enum OrphansError {
     #[error("project in program scope not found: {0}")]
     ProjectNotFound(String),
-    #[error("project in program scope is ambiguous: {0}")]
-    ProjectAmbiguous(String),
     #[error(transparent)]
     Linear(#[from] crate::Error),
 }
@@ -241,30 +239,12 @@ mod tests {
     fn missing_scope_project_is_an_error() {
         let snapshot = WorkspaceSnapshot::default();
         let scope: ProgramScope = toml::from_str(
-            "program = 'Review'\n[[projects]]\nname = 'Missing'\nprimary_initiative = 'Review'\n",
+            "version = 2\nprogram = 'Review'\n[scope]\nset_by = 'a:b:c'\nset_at_ms = 0\n[[scope.refs]]\nkind = 'project'\nid = 'missing'\nlabel = 'Missing'\n",
         )
         .unwrap();
         assert!(matches!(
             find_orphans(&scope, &snapshot),
-            Err(OrphansError::ProjectNotFound(name)) if name == "Missing"
-        ));
-    }
-
-    /// Trace: FR-023-AC-1
-    #[test]
-    fn ambiguous_scope_project_is_an_error() {
-        let mut snapshot: WorkspaceSnapshot =
-            serde_json::from_str(include_str!("../tests/fixtures/orphans/workspace.json"))
-                .expect("recorded Linear fixture");
-        snapshot.projects.push(snapshot.projects[0].clone());
-        let scope: ProgramScope = toml::from_str(
-            "program = 'Review'\n[[projects]]\nname = 'qsl language spec'\nprimary_initiative = 'Review'\n",
-        )
-        .unwrap();
-
-        assert!(matches!(
-            find_orphans(&scope, &snapshot),
-            Err(OrphansError::ProjectAmbiguous(name)) if name == "qsl language spec"
+            Err(OrphansError::ProjectNotFound(name)) if name == "project:missing (Missing)"
         ));
     }
 }

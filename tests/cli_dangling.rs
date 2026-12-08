@@ -190,7 +190,7 @@ fn disordered() -> WorkspaceSnapshot {
 fn terminal_warnings_are_sorted_and_listed_once() {
     let cache = Cache::new();
     cache.seed_detail(disordered());
-    let (stdout, _) = cache.run(&["focus", "status", "--project", "p1"]);
+    let (stdout, _) = cache.run(&["scope", "status", "--project", "p1"]);
     let (_, warnings) = stdout.split_once("Warnings:\n").expect("warnings section");
     assert_eq!(
         warnings.trim_end().lines().collect::<Vec<_>>(),

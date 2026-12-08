@@ -289,10 +289,11 @@ mod tests {
             sender_addr: "host-a:team:orchestrator".to_owned(),
             lane: "host-a:team:lane".to_owned(),
             tickets: vec!["SWM-1".to_owned(), "SWM-2".to_owned()],
+            scope: crate::work_scope::Scope::default(),
             sent_at_ms: 10,
-            list_version: Some(1),
+            scope_set_at_ms: Some(1),
             previous_tickets: Vec::new(),
-            list_write_error: None,
+            scope_write_error: None,
             defects: Vec::new(),
         };
         ledger.record_assignment(&report).unwrap();

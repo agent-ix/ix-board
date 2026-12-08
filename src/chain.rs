@@ -499,23 +499,26 @@ mod tests {
     fn scope() -> ProgramScope {
         toml::from_str(
             r#"
+version = 2
 program = "Review"
-
-[[projects]]
-name = "Review Project"
-primary_initiative = "Review"
 
 [[lanes]]
 address = "host-c:QSL:code"
-owns = "QSL work"
 
 [[lanes]]
 address = "host-a:IR:code"
-owns = "IR work"
 
 [[lanes]]
 address = "host-c:ECZ:code"
-owns = "ECZ work"
+
+[scope]
+set_by = "host-c:QSL:plan"
+set_at_ms = 0
+
+[[scope.refs]]
+kind = "project"
+id = "project-chain"
+label = "Review Project"
 "#,
         )
         .expect("recorded program scope")

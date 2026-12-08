@@ -47,14 +47,14 @@ fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
     LaneObservation {
         lane: LANE.into(),
         class,
-        focus: None,
+        observed: None,
         assignments: Some(ticket.into_iter().map(str::to_owned).collect()),
         unavailable: None,
         idle_epoch: Some("closed-turn-1".into()),
         idle_proven_since_ms: None,
         pause: None,
-        lane_focus: None,
-        focus_check: None,
+        scope: None,
+        out_of_scope: None,
     }
 }
 
@@ -436,7 +436,7 @@ fn only_fresh_work_on_expected_ticket_confirms_recovery() {
     let id = initial.findings[0].id.clone();
     assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_some());
     let mut wrong_focus = lane(ClassKind::Working, Some("SWM-1"));
-    wrong_focus.focus = Some("SWM-2".into());
+    wrong_focus.observed = Some("SWM-2".into());
     let wrong = store
         .observe(
             PROGRAM,
@@ -469,7 +469,7 @@ fn only_fresh_work_on_expected_ticket_confirms_recovery() {
             .any(|finding| finding.id == id && finding.reminders == 1)
     );
     let mut expected = lane(ClassKind::Waiting, Some("SWM-1"));
-    expected.focus = Some("SWM-1".into());
+    expected.observed = Some("SWM-1".into());
     let recovered = store
         .observe(
             PROGRAM,
@@ -1655,56 +1655,36 @@ fn a_finding_held_while_its_lane_is_paused_keeps_its_reminder_budget() {
 }
 
 #[test]
-#[trace("FR-054-AC-17")]
-fn lane_focus_on_another_ticket_is_named_in_the_finding_without_new_blocking() {
+#[trace("FR-054-AC-17", "FR-055-AC-7")]
+fn an_out_of_scope_observed_ticket_is_named_in_the_finding_without_new_blocking() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let mut store =
         open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
-    let focused = |at: i64, id: &str| {
+    let check = "out_of_scope: observed ticket SWM-7 is outside the lane scope ticket:SWM-1";
+    let outside = |at: i64| {
         let mut idle = lane(ClassKind::Idle, Some("SWM-1"));
-        idle.lane_focus = Some(relay_work_wire::FocusTarget {
-            kind: relay_work_wire::FocusTargetKind::Ticket,
-            id: id.into(),
-            label: None,
-        });
+        idle.out_of_scope = Some(check.to_owned());
         observation(at, vec![idle], &["SWM-99"])
     };
     store
-        .observe(PROGRAM, &entry(true), focused(START, "SWM-7"))
+        .observe(PROGRAM, &entry(true), outside(START))
         .expect("first");
     let report = store
-        .observe(PROGRAM, &entry(true), focused(START + 10 * MINUTE, "SWM-7"))
+        .observe(PROGRAM, &entry(true), outside(START + 10 * MINUTE))
         .expect("mature");
-    let check = "lane focus ticket:SWM-7 is not its assigned ticket SWM-1";
-    assert_eq!(report.lanes[0].focus_check.as_deref(), Some(check));
+    assert_eq!(report.lanes[0].out_of_scope.as_deref(), Some(check));
     assert_eq!(report.findings.len(), 1);
     assert!(report.findings[0].action.ends_with(check));
     assert_eq!(report.result, ResultKind::ActionRequired);
 
-    let matching = store
-        .observe(PROGRAM, &entry(true), focused(START + 15 * MINUTE, "swm-1"))
-        .expect("same ticket");
-    assert_eq!(matching.lanes[0].focus_check, None);
-    assert!(!matching.findings[0].action.contains("lane focus"));
-
-    let mut working = lane(ClassKind::Working, Some("SWM-1"));
-    working.lane_focus = Some(relay_work_wire::FocusTarget {
-        kind: relay_work_wire::FocusTargetKind::Project,
-        id: "project-uuid".into(),
-        label: None,
-    });
-    let waiting = store
+    let inside = store
         .observe(
             PROGRAM,
             &entry(true),
-            observation(START + 20 * MINUTE, vec![working], &[]),
+            observation(START + 15 * MINUTE, vec![lane(ClassKind::Idle, Some("SWM-1"))], &["SWM-99"]),
         )
-        .expect("working lane");
-    assert_eq!(
-        waiting.lanes[0].focus_check.as_deref(),
-        Some("lane focus project:project-uuid is not its assigned ticket SWM-1")
-    );
-    assert_eq!(waiting.result, ResultKind::Waiting);
+        .expect("inside");
+    assert!(!inside.findings[0].action.contains("out_of_scope"));
 }
 
 #[test]
@@ -1714,8 +1694,8 @@ fn guard_reads_its_program_from_the_registry_and_refuses_coordinator_programs() 
     let scope = directory.path().join("QSL.toml");
     std::fs::write(
         &scope,
-        "program = \"QSL\"\ncoordinator = \"host-a:QSL:Arch\"\n\
-         [[lanes]]\naddress = \"host-b:QSL:lane-1\"\nowns = \"worker\"\n",
+        "version = 2\nprogram = \"QSL\"\ncoordinator = \"host-a:QSL:Arch\"\n\
+         [[lanes]]\naddress = \"host-b:QSL:lane-1\"\n",
     )
     .unwrap();
     let state = directory.path().join("guard.sqlite3");
@@ -1741,7 +1721,7 @@ fn guard_reads_its_program_from_the_registry_and_refuses_coordinator_programs() 
             && message.contains("[programs.<P>]"),
         "{message}"
     );
-    std::fs::write(&scope, "program = \"QSL\"\n").unwrap();
+    std::fs::write(&scope, "version = 2\nprogram = \"QSL\"\n").unwrap();
     let message = super::load_from(Some(&file), "QSL")
         .unwrap_err()
         .to_string();
@@ -1754,16 +1734,18 @@ fn membership_edits_reset_the_cached_report_and_idle_runs() {
     use crate::program_review::ProgramScope;
     let scope = |extra: &str| -> ProgramScope {
         toml::from_str(&format!(
-            "program = \"EXAMPLE\"\nlinear_team = \"EX\"\ncoordinator = \"host-a:team:lead\"\n\
-             {extra}\n[[projects]]\nname = \"Example project\"\nprimary_initiative = \"Example\"\n\n[[repos]]\n\
+            "version = 2\nprogram = \"EXAMPLE\"\nlinear_team = \"EX\"\ncoordinator = \"host-a:team:lead\"\n\
+             [[repos]]\n\
              name = \"example-org/example\"\npurpose = \"example\"\n\n[[lanes]]\n\
-             address = \"host-b:team:lane-1\"\nowns = \"worker\"\n"
+             address = \"host-b:team:lane-1\"\n\
+             [scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n\
+             [[scope.refs]]\nkind = \"project\"\nid = \"p-1\"\n{extra}"
         ))
         .expect("example scope")
     };
     let before = scope("");
     let after =
-        scope("\n[[projects]]\nname = \"Another project\"\nprimary_initiative = \"Example\"\n");
+        scope("[[scope.refs]]\nkind = \"project\"\nid = \"p-2\"\n");
     assert_eq!(before.guard_revision(), after.guard_revision());
     assert_ne!(before.report_revision(), after.report_revision());
 

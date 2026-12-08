@@ -1900,7 +1900,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "relay-core"
 version = "0.8.0"
-source = "git+https://github.com/agent-ix/ix-relay?rev=2744abfd66e2f47571eeafc7a5209ad29e7fc3c2#2744abfd66e2f47571eeafc7a5209ad29e7fc3c2"
+source = "git+https://github.com/agent-ix/ix-relay?rev=5c8bcb0c4b02329de8d6b1d44a275186305550be#5c8bcb0c4b02329de8d6b1d44a275186305550be"
 dependencies = [
  "gethostname",
  "ix-cli-kit",
@@ -1919,7 +1919,7 @@ dependencies = [
 [[package]]
 name = "relay-work-wire"
 version = "0.8.0"
-source = "git+https://github.com/agent-ix/ix-relay?rev=2744abfd66e2f47571eeafc7a5209ad29e7fc3c2#2744abfd66e2f47571eeafc7a5209ad29e7fc3c2"
+source = "git+https://github.com/agent-ix/ix-relay?rev=5c8bcb0c4b02329de8d6b1d44a275186305550be#5c8bcb0c4b02329de8d6b1d44a275186305550be"
 dependencies = [
  "serde",
 ]

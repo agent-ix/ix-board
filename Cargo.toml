@@ -24,8 +24,8 @@ path = "src/bin/ix-team-exporter.rs"
 [dependencies]
 ix-build = { git = "https://github.com/agent-ix/dev-tools", rev = "40f1c4eb645be0cdcaa6843361302c8a0ae73050" }
 serde_yaml = { package = "yaml_serde", version = "=0.10.7" }
-relay-work-wire = { git = "https://github.com/agent-ix/ix-relay", rev = "2744abfd66e2f47571eeafc7a5209ad29e7fc3c2" }
-relay-core = { git = "https://github.com/agent-ix/ix-relay", rev = "2744abfd66e2f47571eeafc7a5209ad29e7fc3c2" }
+relay-work-wire = { git = "https://github.com/agent-ix/ix-relay", rev = "5c8bcb0c4b02329de8d6b1d44a275186305550be" }
+relay-core = { git = "https://github.com/agent-ix/ix-relay", rev = "5c8bcb0c4b02329de8d6b1d44a275186305550be" }
 redis = { version = "=1.8.3", default-features = false, features = ["streams"] }
 # Shared CLI foundation: exit taxonomy, stream discipline, canonical JSON,
 # version provenance, config precedence. Follow main; Cargo.lock records the

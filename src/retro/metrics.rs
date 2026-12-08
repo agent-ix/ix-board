@@ -1872,7 +1872,7 @@ mod selected_tests {
             std::path::PathBuf::from("/TEST.toml"),
             false,
             toml::from_str(&format!(
-                "program = \"TEST\"\nlinear_team = \"TEST\"\n{extra}"
+                "version = 2\nprogram = \"TEST\"\nlinear_team = \"TEST\"\n{extra}"
             ))
             .unwrap(),
         )
@@ -1884,7 +1884,7 @@ mod selected_tests {
         let config = RetroConfig::parse(
             std::path::Path::new("eval.json"),
             r#"{"program":"TEST","gate_tickets":[]}"#,
-            &test_program("[[projects]]\nname = \"P\"\nprimary_initiative = \"I\"\n"),
+            &test_program("[scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n[[scope.refs]]\nkind = \"project\"\nid = \"project-1\"\n"),
         )
         .expect("parse retro config");
         let issue = |id: &str, number: u64| Issue {

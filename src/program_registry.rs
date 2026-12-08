@@ -687,7 +687,7 @@ plan = "/plans/example.md"
 
 [scope]
 set_by = "host-a:example:lead"
-set_at = "2026-12-08T00:00:00Z"
+set_at_ms = 0
 
 [[scope.refs]]
 kind = "project"

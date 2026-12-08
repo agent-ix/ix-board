@@ -797,19 +797,11 @@ fn empty_milestone_is_a_valid_saved_focus_member() {
         milestones: vec!["M1 Spec".to_owned()],
         ..Default::default()
     };
-    let record = reads
-        .focus_record(&selection)
-        .expect("empty milestone record");
-    assert_eq!(
-        record.selection,
-        [ix_board::FocusMember::Milestone("m1".to_owned())]
-    );
-    assert_eq!(record.status.projects[0].progress.total, 0);
-    assert!(record.status.ready_queue.is_empty());
-    assert_eq!(
-        serde_json::to_value(&record).unwrap()["selection"][0],
-        serde_json::json!({"kind": "milestone", "id": "m1"})
-    );
+    let status = reads
+        .focus_status(&selection)
+        .expect("empty milestone status");
+    assert_eq!(status.projects[0].progress.total, 0);
+    assert!(status.ready_queue.is_empty());
 }
 
 /// Trace: FR-012-AC-1, FR-012-AC-2, FR-012-AC-3, FR-012-AC-4, FR-012-AC-5, FR-012-AC-7, FR-016-AC-4
@@ -900,36 +892,15 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
             ..Default::default()
         })
         .expect("focus status");
-    let record = reads
-        .focus_record(&ix_board::FocusSelection {
-            projects: vec!["SWM-P1".to_owned()],
-            ..Default::default()
-        })
-        .expect("focus record");
-    assert_eq!(record.schema_version, ix_board::FOCUS_RECORD_SCHEMA_VERSION);
-    assert_eq!(
-        record.selection,
-        [ix_board::FocusMember::Project("p1".to_owned())]
-    );
     let milestone_selection = ix_board::FocusSelection {
         milestones: vec!["First".to_owned()],
         ..Default::default()
     };
-    let milestone_record = reads
-        .focus_record(&milestone_selection)
-        .expect("milestone record");
-    assert_eq!(
-        milestone_record.selection,
-        [ix_board::FocusMember::Milestone("m1".to_owned())]
-    );
-    assert_eq!(milestone_record.status.projects[0].progress.done, 1);
-    assert_eq!(milestone_record.status.projects[0].progress.total, 3);
-    assert_eq!(
-        milestone_record.status,
-        reads.focus_status(&milestone_selection).unwrap()
-    );
-    assert_eq!(record.reported_at, 9_000);
-    assert_eq!(record.status, status);
+    let milestone_status = reads
+        .focus_status(&milestone_selection)
+        .expect("milestone status");
+    assert_eq!(milestone_status.projects[0].progress.done, 1);
+    assert_eq!(milestone_status.projects[0].progress.total, 3);
     assert_eq!(status.fetched_at, 9_000);
     let project = &status.projects[0];
     assert_eq!(project.target_date.as_deref(), Some("2026-10-30"));
@@ -1124,16 +1095,9 @@ fn qualified_milestones_resolve_collisions_and_label_partial_project_rows() {
         ],
         ..Default::default()
     };
-    let record = reads.focus_record(&selected).unwrap();
-    assert_eq!(
-        record.selection,
-        [
-            ix_board::FocusMember::Milestone("m1".into()),
-            ix_board::FocusMember::Milestone("m2".into())
-        ]
-    );
-    assert_eq!(record.status.projects.len(), 2);
-    for project in &record.status.projects {
+    let selected_status = reads.focus_status(&selected).unwrap();
+    assert_eq!(selected_status.projects.len(), 2);
+    for project in &selected_status.projects {
         assert_eq!(
             project.membership,
             ix_board::FocusProjectMembership::PartialFocus

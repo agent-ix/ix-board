@@ -3,7 +3,7 @@
 //! The version 3 named selection document, its decoder and its schema (FR-016).
 
 use ix_board::{
-    Error, FOCUS_RECORD_SCHEMA_VERSION, FocusRecord, Initiative, Issue, IssueId, MemberOutcome,
+    Error, Initiative, Issue, IssueId, MemberOutcome,
     Milestone, NAMED_SELECTION_SCHEMA_VERSION, NamedMember, NamedMemberInput, NamedSelection,
     NamedSelectionInput, Project, ProjectId, TeamKey, WorkflowStateType, WorkspaceSnapshot,
     canonicalize_named_selection, decode_named_selection,
@@ -143,9 +143,6 @@ fn other_versions_are_unsupported_and_checked_before_any_other_member() {
             "projects": [], "blocker_layers": [], "ready_queue": []
         }
     });
-    // The legacy record still deserializes exactly as before.
-    let legacy: FocusRecord = serde_json::from_value(record.clone()).expect("version 2 record");
-    assert_eq!(legacy.schema_version, FOCUS_RECORD_SCHEMA_VERSION);
     match decode(&record) {
         Err(Error::UnsupportedSchemaVersion { found, supported }) => {
             assert_eq!((found, supported), (2, 3));
@@ -182,8 +179,6 @@ fn other_versions_are_unsupported_and_checked_before_any_other_member() {
             Err(Error::InvalidNamedSelection { .. })
         ));
     }
-    // The legacy record type is unchanged for a version 3 document: it still refuses it.
-    assert!(serde_json::from_value::<FocusRecord>(valid()).is_err());
 }
 
 fn kind_literal(variant: &Value) -> String {
@@ -197,7 +192,7 @@ fn kind_literal(variant: &Value) -> String {
 
 #[trace("FR-016-AC-2", "FR-016-AC-5", "FR-016-AC-10")]
 #[test]
-fn the_named_selection_schema_is_strict_and_the_version_two_schema_is_unchanged() {
+fn the_named_selection_schema_is_strict() {
     let schema = serde_json::to_value(schemars::schema_for!(NamedSelection)).expect("schema");
     let required = schema["required"]
         .as_array()
@@ -224,23 +219,6 @@ fn the_named_selection_schema_is_strict_and_the_version_two_schema_is_unchanged(
             assert!(required.contains(&json!("project_id")));
         }
     }
-    // The version 2 schema is exported separately and keeps exactly its own members.
-    let record = serde_json::to_value(schemars::schema_for!(FocusRecord)).expect("schema");
-    let mut members = record["required"]
-        .as_array()
-        .expect("required")
-        .iter()
-        .filter_map(Value::as_str)
-        .collect::<Vec<_>>();
-    members.sort_unstable();
-    assert_eq!(
-        members,
-        ["reported_at", "schema_version", "selection", "status"]
-    );
-    assert!(record["properties"].get("team").is_none());
-    assert!(record["properties"].get("include").is_none());
-    assert_eq!(FOCUS_RECORD_SCHEMA_VERSION, 2);
-    assert_ne!(schema, record);
 }
 
 fn project(id: &str, identifier: &str, name: &str, team: &str) -> Project {

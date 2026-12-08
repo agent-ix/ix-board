@@ -299,9 +299,6 @@ fn an_unavailable_milestone_counts_at_project_level_in_every_focus_read() {
         );
         assert!(status.outside_projects.is_none());
 
-        let record = fixture.reads.focus_record(&selection).expect("report");
-        assert_eq!(record.status, status);
-
         let chunk = fixture
             .reads
             .focus_plan_chunk(&selection, None)
@@ -638,13 +635,13 @@ fn a_named_selection_that_depends_on_an_unavailable_record_is_never_complete() {
 #[test]
 fn warning_members_appear_in_json_only_when_there_is_something_to_report() {
     let mut clean = fixture(snapshot(vec![issue("SWM-3", Some("p1"))]));
-    let record = clean
+    let status = clean
         .reads
-        .focus_record(&projects(&["p1"]))
+        .focus_status(&projects(&["p1"]))
         .expect("clean report");
-    let json = serde_json::to_value(&record).expect("record JSON");
+    let json = serde_json::to_value(&status).expect("status JSON");
     for member in ["warnings", "outside_projects"] {
-        assert!(json["status"].get(member).is_none(), "{member} is omitted");
+        assert!(json.get(member).is_none(), "{member} is omitted");
     }
     let expansion = clean
         .reads

@@ -142,7 +142,7 @@ pub struct AssignReport {
     /// The list the lane held before this assignment.
     pub previous_tickets: Vec<String>,
     /// Why the list write failed after the send.
-    pub list_write_error: Option<String>,
+    pub scope_write_error: Option<String>,
     /// Failures that did not stop the command but make its result incomplete.
     pub defects: Vec<AssignDefect>,
 }
@@ -152,7 +152,7 @@ impl AssignReport {
     #[must_use]
     #[implements("FR-035-AC-5", "FR-035-AC-14")]
     pub fn succeeded(&self) -> bool {
-        self.list_write_error.is_none() && self.defects.is_empty()
+        self.scope_write_error.is_none() && self.defects.is_empty()
     }
 }
 
@@ -477,7 +477,7 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
 /// # Errors
 ///
 /// A refusal before any send, or a failed send, as [`AssignError`]. A list-write failure after
-/// an accepted send is an `Ok` report whose `list_write_error` is set.
+/// an accepted send is an `Ok` report whose `scope_write_error` is set.
 #[implements(
     "FR-035-AC-1",
     "FR-035-AC-3",
@@ -607,14 +607,20 @@ pub fn assign(
         sent_at_ms: registry.now_ms,
         scope_set_at_ms: None,
         previous_tickets,
-        list_write_error: None,
+        scope_write_error: None,
         defects: Vec::new(),
     };
     match bus.write_scope(&lane, &scope) {
         Ok(set_at_ms) => report.scope_set_at_ms = Some(set_at_ms),
         Err(error) => {
-            report.list_write_error = Some(format!(
-                "the tickets were sent to {lane} but the scope write failed: {error}"
+            report.scope_write_error = Some(format!(
+                "sent, scope not stored; do not resend; rerun `ix-board scope set --lane {lane} {}`: {error}",
+                scope
+                    .refs
+                    .iter()
+                    .map(crate::work_scope::ScopeRef::key)
+                    .collect::<Vec<_>>()
+                    .join(" ")
             ));
         }
     }
@@ -630,7 +636,13 @@ pub fn assign(
 /// The plain-text rendering of a report.
 #[must_use]
 pub fn render_text(report: &AssignReport) -> String {
-    let status = if report.succeeded() { "sent" } else { "failed" };
+    let status = if report.succeeded() {
+        "sent"
+    } else if report.scope_write_error.is_some() {
+        "sent, scope not stored"
+    } else {
+        "failed"
+    };
     let mut lines = vec![format!(
         "{status} lane={} tickets={}",
         report.lane,
@@ -639,7 +651,7 @@ pub fn render_text(report: &AssignReport) -> String {
     if let Some(set_at_ms) = report.scope_set_at_ms {
         lines.push(format!("scope_set_at_ms: {set_at_ms}"));
     }
-    if let Some(error) = &report.list_write_error {
+    if let Some(error) = &report.scope_write_error {
         lines.push(format!("error: {error}"));
     }
     for defect in &report.defects {
