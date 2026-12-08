@@ -1,6 +1,6 @@
 ---
 name: ix-board-planning
-description: Route Linear project planning, ready queues, project context, and blocker questions to ix-board. For scope status, hygiene, or handoff, use this plugin's dedicated scope-status, scope-hygiene, or plan-chunk skill.
+description: Route Linear project planning, ready queues, project context, and blocker questions to ix-board. Also use to set or show a program or lane scope (what the factory panel shows; "set the factory panel to X"), add or remove lanes, or start a separate workstream (a new program). For scope status, hygiene, or handoff, use this plugin's dedicated scope-status, scope-hygiene, or plan-chunk skill.
 compatibility: Requires an ix-board release with the scope and program commands, and a saved Linear key or LINEAR_API_KEY for live Linear queries.
 ---
 
