@@ -86,9 +86,14 @@ JSON field.
    `planner`; when none does, the programs whose `herdr_workspace` is the caller's Herdr
    workspace. One candidate is the program. Several exit 3 with `pass --program` and the
    candidates. None exits 2 (`no_program`). `[fleet].program` is refused.
-   `program list [--mine] --json` prints `{"programs":[<program show object>…]}` and exits
-   0, also for an empty list; `--mine` keeps the programs the selection rule picks and
-   returns every one of them instead of failing on several.
+   `program list [--mine] --json` prints
+   `{"programs":[<program show object>…],"unreadable":[{"program","path","error"}…]}` and
+   exits 0, also when both lists are empty. `unreadable` holds the registered programs whose
+   scope file cannot be loaded; each is also warned about on stderr, and text output prints
+   them. `--mine` keeps the programs the selection rule picks and returns every one of them
+   instead of failing on several; its `unreadable` holds only files that may be the
+   caller's: the file's raw roster, roles or workspace match the caller, or the file is not
+   TOML at all. A caller of the panel treats a non-empty `unreadable` as an error.
 9. **Version.** The scope file carries `version = 2`. A file without it or with another
    version is refused with a message that names its version and gives the command path:
    move the file aside, then `ix-board program create P …`, `program set`, `program lane
@@ -144,7 +149,7 @@ JSON field.
 | FR-055-AC-17 | `program set` rewrites only the role, workspace and team keys it is given and keeps every other key of the scope file; no key, an empty value or a role that is not `server:workspace:tab` is refused and leaves the file unchanged. | Test |
 | FR-055-AC-18 | `program repo add` appends a `[[repos]]` entry with its purpose and `program repo remove` deletes one; adding a listed repository, removing an unlisted one, an invalid `owner/name` or an empty purpose is refused; `program show` lists each repository with its purpose. | Test |
 | FR-055-AC-19 | Concurrent edits of one scope file through the writer all land; a hand comment and the layout of an unchanged key survive an edit; the temporary file is unique per writer and the configuration write of `program create` uses the same writer. | Test |
-| FR-055-AC-20 | `program list --json` prints every registered program as a `program show` object under `programs` and exits 0 with an empty list when none is registered; `--mine` returns every program the selection rule picks for the caller. | Test |
+| FR-055-AC-20 | `program list --json` prints every loadable registered program as a `program show` object under `programs` and every registered program whose scope file cannot be loaded under `unreadable` (`program`, `path`, `error`), and exits 0, with empty lists when none is registered; `--mine` returns every program the selection rule picks for the caller and lists as unreadable only files whose raw roster, roles or workspace match the caller or that are not TOML, never another program's broken file. | Test |
 
 ## Dependencies
 
