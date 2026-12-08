@@ -728,8 +728,8 @@ fn focus_expansion_unions_selectors_groups_milestones_and_layers_blockers() {
         )
         .expect("hygiene by initiative identifier");
     assert_eq!(
-        hygiene_by_identifier.canonical_focus,
-        hygiene_by_name.canonical_focus
+        hygiene_by_identifier.canonical_scope,
+        hygiene_by_name.canonical_scope
     );
     assert_eq!(
         serde_json::to_value(&hygiene_by_identifier.missing_scope.findings).unwrap(),
@@ -740,7 +740,7 @@ fn focus_expansion_unions_selectors_groups_milestones_and_layers_blockers() {
     assert_eq!(first_result.fetched_at, 100);
     assert_eq!(
         first_result
-            .focus_issues
+            .scope_issues
             .iter()
             .map(|issue| issue.identifier.as_str())
             .collect::<Vec<_>>(),
@@ -976,7 +976,7 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
         shared.classification,
         ix_board::FocusIssueClassification::Completed
     );
-    assert_eq!(shared.focus_root_ids, ["SWM-1", "SWM-2"]);
+    assert_eq!(shared.scope_root_ids, ["SWM-1", "SWM-2"]);
     let transitive = status
         .blocker_layers
         .iter()
@@ -988,7 +988,7 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
         transitive.classification,
         ix_board::FocusIssueClassification::Completed
     );
-    assert_eq!(transitive.focus_root_ids, ["SWM-1", "SWM-2"]);
+    assert_eq!(transitive.scope_root_ids, ["SWM-1", "SWM-2"]);
     let canceled = status
         .blocker_layers
         .iter()
@@ -999,7 +999,7 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
         canceled.classification,
         ix_board::FocusIssueClassification::Canceled
     );
-    assert_eq!(canceled.focus_root_ids, ["SWM-7"]);
+    assert_eq!(canceled.scope_root_ids, ["SWM-7"]);
     assert_eq!(
         reads
             .focus_status(&ix_board::FocusSelection {
@@ -1100,7 +1100,7 @@ fn qualified_milestones_resolve_collisions_and_label_partial_project_rows() {
     for project in &selected_status.projects {
         assert_eq!(
             project.membership,
-            ix_board::FocusProjectMembership::PartialFocus
+            ix_board::FocusProjectMembership::PartialScope
         );
         assert_eq!(project.milestones.len(), 1);
         assert_eq!(project.progress.total, 1);
@@ -1114,7 +1114,7 @@ fn qualified_milestones_resolve_collisions_and_label_partial_project_rows() {
     assert_eq!(issue_only.projects.len(), 1);
     assert_eq!(
         issue_only.projects[0].membership,
-        ix_board::FocusProjectMembership::PartialFocus
+        ix_board::FocusProjectMembership::PartialScope
     );
     assert_eq!(issue_only.projects[0].milestones[0].id, "m2");
     let filtered = reads

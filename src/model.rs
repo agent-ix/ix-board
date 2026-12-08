@@ -423,7 +423,7 @@ pub struct FocusExpansion {
     /// Selected projects and their milestone/project-level issues.
     pub projects: Vec<FocusProject>,
     /// Deduplicated union of all focus issues.
-    pub focus_issues: Vec<FocusIssue>,
+    pub scope_issues: Vec<FocusIssue>,
     /// Issues selected by explicit issue selectors and their descendants.
     pub issue_selector_issues: Vec<FocusIssue>,
     /// Complete blocker closures, prerequisites before dependents.
@@ -584,7 +584,7 @@ pub struct FocusProjectStatus {
 #[serde(rename_all = "snake_case")]
 pub enum FocusProjectMembership {
     FullProject,
-    PartialFocus,
+    PartialScope,
 }
 
 /// Status summary for one selected Linear project milestone.
@@ -659,7 +659,7 @@ pub struct FocusBlocker {
     /// FR-001 classification of the issue state.
     pub classification: FocusIssueClassification,
     /// Sorted stable identifiers of focus issues whose blocker closure contains this issue.
-    pub focus_root_ids: Vec<String>,
+    pub scope_root_ids: Vec<String>,
 }
 
 /// FR-001 open and terminal workflow-state classes.

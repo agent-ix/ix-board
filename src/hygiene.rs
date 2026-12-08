@@ -136,9 +136,9 @@ impl PullRequestMismatchKind {
 #[serde(rename_all = "snake_case")]
 pub enum FocusMembershipChange {
     /// Issue entered the current focus.
-    EnteredFocus,
+    EnteredScope,
     /// Issue left the current focus.
-    LeftFocus,
+    LeftScope,
 }
 
 /// A previous or current focus issue record used by the diff.
@@ -219,7 +219,7 @@ pub struct FocusHygieneReport {
     /// RFC 3339 UTC report time.
     pub report_time: String,
     /// Canonical selectors encoded as kind/ID pairs.
-    pub canonical_focus: Vec<String>,
+    pub canonical_scope: Vec<String>,
     /// Stale threshold in days.
     pub stale_days: u32,
     /// Human-readable identities keyed by the UUIDs referenced in findings.
@@ -261,7 +261,7 @@ pub enum HygieneError {
 pub fn build_report(
     snapshot: &WorkspaceSnapshot,
     focused_ids: &BTreeSet<IssueId>,
-    canonical_focus: Vec<String>,
+    canonical_scope: Vec<String>,
     report_time: &str,
     stale_days: u32,
     prior: Option<(&str, &[FocusBaselineIssue])>,
@@ -414,7 +414,7 @@ pub fn build_report(
     let baseline_advance = stale_reasons.is_empty() && diff_reasons.is_empty();
     let mut report = FocusHygieneReport {
         report_time: report_time.to_owned(),
-        canonical_focus,
+        canonical_scope,
         stale_days,
         issue_refs: BTreeMap::new(),
         missing_scope: available(missing_scope),
@@ -855,7 +855,7 @@ fn compare_baselines(
                 if current_issue.in_focus {
                     changes.push(FocusChange::Membership {
                         issue_id: id.clone(),
-                        change: FocusMembershipChange::EnteredFocus,
+                        change: FocusMembershipChange::EnteredScope,
                     });
                 }
                 let created_after_baseline = issue
@@ -880,9 +880,9 @@ fn compare_baselines(
                     changes.push(FocusChange::Membership {
                         issue_id: id.clone(),
                         change: if current_issue.in_focus {
-                            FocusMembershipChange::EnteredFocus
+                            FocusMembershipChange::EnteredScope
                         } else {
-                            FocusMembershipChange::LeftFocus
+                            FocusMembershipChange::LeftScope
                         },
                     });
                 }
@@ -1661,7 +1661,7 @@ mod tests {
         assert!(changes.iter().any(|change| matches!(
             change,
             FocusChange::Membership {
-                change: FocusMembershipChange::LeftFocus,
+                change: FocusMembershipChange::LeftScope,
                 ..
             }
         )));
@@ -1740,7 +1740,7 @@ mod tests {
                 .filter(|change| matches!(
                     change,
                     FocusChange::Membership {
-                        change: FocusMembershipChange::EnteredFocus,
+                        change: FocusMembershipChange::EnteredScope,
                         ..
                     }
                 ))
@@ -1798,7 +1798,7 @@ mod tests {
         )
         .unwrap();
         assert!(complete.diff.findings.iter().any(|finding| {
-            matches!(finding, FocusChange::Membership { issue_id, change: FocusMembershipChange::LeftFocus } if issue_id == &prior_only.id)
+            matches!(finding, FocusChange::Membership { issue_id, change: FocusMembershipChange::LeftScope } if issue_id == &prior_only.id)
         }));
         assert_eq!(
             complete

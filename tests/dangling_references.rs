@@ -284,7 +284,7 @@ fn an_unavailable_milestone_counts_at_project_level_in_every_focus_read() {
         let expansion = fixture.reads.focus_expand(&selection).expect("expand");
         assert_eq!(project_level(&expansion, "p1"), ["SWM-2", "SWM-3", "SWM-7"]);
         assert_eq!(project_level(&expansion, "p2"), ["SWM-4", "SWM-8", "SWM-9"]);
-        assert_eq!(expansion.focus_issues.len(), 7);
+        assert_eq!(expansion.scope_issues.len(), 7);
 
         let status = fixture.reads.focus_status(&selection).expect("status");
         assert_counts_match_scope(&snapshot, &selection, &status);
@@ -354,7 +354,7 @@ fn issues_outside_every_project_row_are_counted_and_warned() {
         ]
     );
     let expansion = fixture.reads.focus_expand(&selection).expect("expand");
-    assert_eq!(expansion.focus_issues.len(), 3);
+    assert_eq!(expansion.scope_issues.len(), 3);
 }
 
 #[trace("FR-046-AC-3")]
@@ -454,7 +454,7 @@ fn an_unavailable_blocker_blocks_its_dependents_without_failing_any_read() {
     assert!(status.ready_queue.is_empty());
     assert_eq!(status.blocker_layers.len(), 3);
     assert!(status.blocker_layers[0].is_empty());
-    assert_eq!(status.blocker_layers[1][0].focus_root_ids, ["SWM-9"]);
+    assert_eq!(status.blocker_layers[1][0].scope_root_ids, ["SWM-9"]);
     assert_eq!(status.warnings, std::slice::from_ref(&expected));
 
     let chunk = fixture

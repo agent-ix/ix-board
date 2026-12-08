@@ -66,7 +66,7 @@ title, workflow-state display name, and FR-001 state classification
 (`Completed`, `Canceled`, or open). The result SHALL preserve the blocker-layer
 ordering and include blockers from every project and team, including completed
 and canceled blockers. The result SHALL report the aggregate FR-011 blocker
-layers, with each blocker included once in its layer and a `focus_root_ids`
+layers, with each blocker included once in its layer and a `scope_root_ids`
 list sorted by stable Linear issue identifier, naming every resolved focus
 issue whose transitive `blocked_by` closure contains that blocker. Dependency
 cycles SHALL produce the FR-002 error; unavailable records follow
@@ -188,7 +188,7 @@ produce an explicit error and no partial status result.
   open issue counts by state, in-progress issue rows, and leaf progress counts
   and percentage, restricted to resolved focus members.
 - Aggregate blocker layers with each blocker’s current workflow state and
-  classification, plus the sorted `focus_root_ids` attribution list.
+  classification, plus the sorted `scope_root_ids` attribution list.
 - The FR-001 eligible ready queue for focus issues, with deterministic order
   and reasons.
 - The actual snapshot fetch timestamp, preserving cache age under FR-010.
@@ -201,14 +201,14 @@ produce an explicit error and no partial status result.
 |----|----------|--------------|
 | FR-012-AC-1 | Given selected projects and milestones, `scope status` reports each group's target date, open issue counts grouped by workflow-state display name, and in-progress issues (`type=started`) in stable order, considering only resolved focus members assigned to the group. `Completed` and `Canceled` issues are not counted as open; blocker-only issues do not contribute unless they are also focus members. | Test |
 | FR-012-AC-2 | Given project and milestone issue trees with completed, open, canceled, duplicate, and parent issues, progress uses FR-010 leaf classification, reports done/total and percentage, and returns zero counts with a null percentage for an empty countable set. | Test |
-| FR-012-AC-3 | Given two focus issues with a shared transitive blocker and other blockers across projects and teams in open, completed, and canceled states, aggregate layers include the full FR-002 closure, each blocker appears once in its layer, and each blocker row reports its identifier, title, state, FR-001 classification, and sorted `focus_root_ids`. The shared blocker row lists both focus issues in identifier order; other blockers list only the focus issue whose closure contains them. | Test |
+| FR-012-AC-3 | Given two focus issues with a shared transitive blocker and other blockers across projects and teams in open, completed, and canceled states, aggregate layers include the full FR-002 closure, each blocker appears once in its layer, and each blocker row reports its identifier, title, state, FR-001 classification, and sorted `scope_root_ids`. The shared blocker row lists both focus issues in identifier order; other blockers list only the focus issue whose closure contains them. | Test |
 | FR-012-AC-4 | Given focus issues with different project, spec, and blocker eligibility, the ready queue includes exactly the focus issues eligible under FR-001, applies FR-001 ordering, and includes its readiness reasons; blocker-only issues are excluded. | Test |
 | FR-012-AC-5 | Given identical complete Linear records, repeated `scope status` calls return identical project and milestone groups, issue lists, blocker layers, ready queue order, and reasons; the result reports the source snapshot's actual fetch timestamp. | Test |
 | FR-012-AC-6 | An empty focus, incomplete source snapshot, or dependency cycle returns an explicit error and no partial status result. | Test |
 | FR-012-AC-7 | Project focus issues without a milestone appear in `unmilestoned` with open-state, in-progress, and leaf-progress facts; parent issues contribute to open-state counts but not leaf progress, and terminal output explains the difference. The terminal fetch time is readable UTC with age while JSON retains `fetched_at`. | Test |
 | FR-012-AC-8 | A work-milestone selector keeps full project and milestone progress but restricts blocker roots and ready issues to matching milestones, preserving cross-milestone prerequisites; an unknown selector fails explicitly. | Test |
 | FR-012-AC-9 | An empty filtered ready queue reports that it is empty and counts otherwise-ready issues excluded by the selected milestones. | Test |
-| FR-012-AC-10 | A project reached only through milestone or issue focus is marked `partial_focus`, shows only selected or member-bearing milestones, and labels its project totals as selected-focus totals. The work-milestone view filter uses the same name, UUID, qualification, and ambiguity rules as saved milestone focus, but searches only focus projects so an out-of-focus name collision does not block a view. | Test |
+| FR-012-AC-10 | A project reached only through milestone or issue focus is marked `partial_scope`, shows only selected or member-bearing milestones, and labels its project totals as selected-focus totals. The work-milestone view filter uses the same name, UUID, qualification, and ambiguity rules as saved milestone focus, but searches only focus projects so an out-of-focus name collision does not block a view. | Test |
 | FR-012-AC-11 | Given three named selections of two teams and one snapshot, one batch call returns each selection's result with its caller key, one combined result per team, and one snapshot fetch time; repeating the call on identical input returns identical order and values; a call on a changed snapshot returns results that all come from that one snapshot. | Test |
 | FR-012-AC-12 | Given a selection with open, completed, canceled, duplicate and parent issues, the per-selection done, total, remaining-by-stage, ready, and blocked counts equal the FR-010 leaf classification and the FR-001 and FR-002 results for the same leaves; two selections over the same project with different effective sets report their own counts. | Test |
 | FR-012-AC-13 | Given two selections of one team that share project P and one leaf placed under two initiatives, the combined result counts each leaf once, each per-selection row keeps its own count, P carries the shared mark in every placement with the same value for the same leaf scope, and no output field equals a sum of overlapping row totals. | Test |

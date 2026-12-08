@@ -946,7 +946,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         if scope.issue_ids.is_empty() && scope.project_ids.is_empty() {
             return Err(Error::EmptyFocus);
         }
-        let canonical_focus = canonical_selectors(&snapshot, selection)?
+        let canonical_scope = canonical_selectors(&snapshot, selection)?
             .into_iter()
             .map(|member| match member {
                 FocusMember::Initiative(id) => format!("initiative:{id}"),
@@ -955,7 +955,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
                 FocusMember::Issue(id) => format!("issue:{id}"),
             })
             .collect::<Vec<_>>();
-        let focus_key = serde_json::to_string(&canonical_focus).map_err(Error::CacheEncode)?;
+        let focus_key = serde_json::to_string(&canonical_scope).map_err(Error::CacheEncode)?;
         let (prior, prior_unavailable) = match self.cache.hygiene_baseline(&focus_key) {
             Ok(prior) => (prior, None),
             Err(Error::CacheDecode(_)) => (None, Some("prior baseline is unreadable".to_owned())),
@@ -964,7 +964,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         let mut report = hygiene::build_report(
             &snapshot,
             &scope.issue_ids,
-            canonical_focus,
+            canonical_scope,
             report_time,
             stale_days,
             prior
@@ -1698,7 +1698,7 @@ fn make_focus_expansion(
         .iter()
         .map(|issue| (issue.id.clone(), issue))
         .collect();
-    let focus_issues = summarize_issues(&scope.issue_ids, &issues_by_id)?;
+    let scope_issues = summarize_issues(&scope.issue_ids, &issues_by_id)?;
     let issue_selector_issues = summarize_issues(&issue_selector_scope.issue_ids, &issues_by_id)?;
     let focus_roots = scope
         .issue_ids
@@ -1768,7 +1768,7 @@ fn make_focus_expansion(
     Ok(FocusExpansion {
         fetched_at: snapshot.fetched_at,
         projects,
-        focus_issues,
+        scope_issues,
         issue_selector_issues,
         blocker_layers,
         warnings,
@@ -1792,7 +1792,7 @@ fn make_focus_status(
             tickets: selection.issues.clone(),
         },
     )?;
-    if expansion.focus_issues.is_empty() && scope.project_ids.is_empty() {
+    if expansion.scope_issues.is_empty() && scope.project_ids.is_empty() {
         return Err(Error::EmptyFocus);
     }
     let issues_by_id: BTreeMap<_, _> = snapshot
@@ -1832,7 +1832,7 @@ fn make_focus_status(
             let membership = if full_project_ids.contains(&project.id) {
                 FocusProjectMembership::FullProject
             } else {
-                FocusProjectMembership::PartialFocus
+                FocusProjectMembership::PartialScope
             };
             let member_issues = snapshot
                 .issues
@@ -2553,7 +2553,7 @@ fn focus_blocker_layers_within(
                         title: issue.title.clone(),
                         state: issue.state_name.clone(),
                         classification,
-                        focus_root_ids: roots_by_blocker
+                        scope_root_ids: roots_by_blocker
                             .get(&id)
                             .into_iter()
                             .flat_map(|roots| roots.iter().cloned())

@@ -4748,7 +4748,7 @@ fn render_focus(expansion: &FocusExpansion) -> String {
     lines.push("Focus issues:".to_owned());
     lines.extend(
         expansion
-            .focus_issues
+            .scope_issues
             .iter()
             .map(|issue| format!("  {} [{}] {}", issue.identifier, issue.state, issue.title)),
     );
@@ -4797,7 +4797,7 @@ fn render_focus_status(status: &FocusStatus) -> String {
     for project in &status.projects {
         let scope_label = match project.membership {
             FocusProjectMembership::FullProject => "",
-            FocusProjectMembership::PartialFocus => " (selected focus only)",
+            FocusProjectMembership::PartialScope => " (selected scope only)",
         };
         lines.push(format!(
             "Project {} — {}{}",
@@ -4863,7 +4863,7 @@ fn render_focus_status(status: &FocusStatus) -> String {
                 blocker.identifier,
                 blocker.state,
                 blocker.classification,
-                blocker.focus_root_ids.join(", "),
+                blocker.scope_root_ids.join(", "),
                 blocker.title
             )
         }));
@@ -6816,5 +6816,72 @@ mod scope_outcomes {
             value,
             serde_json::json!({"error": "unknown", "input": "Nothing", "candidates": []})
         );
+    }
+}
+
+#[cfg(test)]
+mod no_focus_names {
+    use ix_trace_rs::trace;
+
+    use super::Cli;
+
+    fn command_names(command: &clap::Command, path: &str, out: &mut Vec<String>) {
+        out.push(format!("{path} {}", command.get_name()));
+        out.extend(command.get_all_aliases().map(|alias| format!("{path} alias {alias}")));
+        for arg in command.get_arguments() {
+            out.extend(arg.get_long().map(|long| format!("{path} --{long}")));
+            out.extend(
+                arg.get_all_aliases()
+                    .into_iter()
+                    .flatten()
+                    .map(|alias| format!("{path} --{alias}")),
+            );
+        }
+        for sub in command.get_subcommands() {
+            command_names(sub, &format!("{path} {}", command.get_name()), out);
+        }
+    }
+
+    fn json_names(value: &serde_json::Value, out: &mut Vec<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, child) in map {
+                    if key == "properties" {
+                        if let serde_json::Value::Object(properties) = child {
+                            out.extend(properties.keys().cloned());
+                        }
+                    }
+                    if key == "enum" || key == "const" {
+                        out.push(child.to_string());
+                    }
+                    json_names(child, out);
+                }
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|item| json_names(item, out)),
+            _ => {}
+        }
+    }
+
+    #[trace("FR-055-AC-1")]
+    #[test]
+    fn no_command_flag_or_report_field_is_named_focus() {
+        let mut names = Vec::new();
+        command_names(&<Cli as clap::CommandFactory>::command(), "", &mut names);
+        for schema in [
+            schemars::schema_for!(ix_board::FocusStatus),
+            schemars::schema_for!(ix_board::FocusHygieneReport),
+            schemars::schema_for!(ix_board::FocusPlanChunk),
+            schemars::schema_for!(ix_board::ProjectChunk),
+            schemars::schema_for!(ix_board::DriftReport),
+            schemars::schema_for!(ix_board::agents::AgentsReport),
+        ] {
+            json_names(&serde_json::to_value(schema).unwrap(), &mut names);
+        }
+        let focus: Vec<_> = names
+            .iter()
+            .filter(|name| name.to_ascii_lowercase().contains("focus"))
+            .collect();
+        assert!(focus.is_empty(), "{focus:?}");
+        assert!(<Cli as clap::Parser>::try_parse_from(["ix-board", "focus", "status"]).is_err());
     }
 }

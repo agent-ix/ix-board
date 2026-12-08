@@ -655,7 +655,7 @@ fn a_delta_adds_a_milestone_that_only_a_changed_issue_names() {
             ..Default::default()
         })
         .expect("the new milestone resolves");
-    assert_eq!(expansion.focus_issues.len(), 1);
+    assert_eq!(expansion.scope_issues.len(), 1);
     assert!(expansion.warnings.is_empty());
     assert_eq!(
         expansion.projects[0].milestones[0].issues[0].identifier,
