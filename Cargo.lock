@@ -1117,6 +1117,7 @@ dependencies = [
  "assert_cmd",
  "chrono",
  "clap",
+ "ix-board",
  "ix-build",
  "ix-cli-kit",
  "ix-trace-rs",

@@ -680,6 +680,7 @@ enum Output {
     ProgramLanes(ix_board::program_registry::LaneList),
     ProgramShow(Box<scope_cli::ProgramShow>),
     ProgramList(scope_cli::ProgramList),
+    ProgramDeleted(scope_cli::ProgramDeleted),
     ScopeShow(scope_cli::ScopeShow),
     ScopeResolved(scope_cli::ScopeResolved),
     ScopeUnresolved(Box<ix_board::work_scope::Unresolved>),
@@ -1367,6 +1368,7 @@ fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetRepor
         settings.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
         program,
+        ix_board::fleet::WhenRelayUnreachable::RunUnscoped,
     )?;
     // Lane scopes with project or initiative references are decided against the cached
     // snapshot; fleet status makes no Linear request.
@@ -1574,6 +1576,7 @@ fn run_fleet_saturation(
         settings_value.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
         program,
+        ix_board::fleet::WhenRelayUnreachable::Refuse,
     )?;
     let mut tick_settings = TickSettings::from_toml(settings_value.as_ref())?;
     if let Some(selected) = &selected {
@@ -4388,6 +4391,7 @@ fn render_human(output: &Output) -> String {
         Output::ProgramLanes(list) => scope_cli::render_lanes(list),
         Output::ProgramShow(show) => scope_cli::render_program(show),
         Output::ProgramList(list) => scope_cli::render_program_list(list),
+        Output::ProgramDeleted(deleted) => scope_cli::render_program_deleted(deleted),
         Output::ScopeShow(show) => scope_cli::render_scope_show(show),
         Output::ScopeResolved(resolved) => scope_cli::render_resolved(resolved),
         Output::ScopeUnresolved(unresolved) => unresolved.to_string(),
@@ -4405,9 +4409,6 @@ fn render_human(output: &Output) -> String {
             }
             if lines.is_empty() {
                 lines.push("scope valid".to_owned());
-            }
-            if let Some(plan) = &report.plan {
-                lines.push(format!("plan: {plan}"));
             }
             lines.join("\n")
         }
@@ -6486,25 +6487,6 @@ mod tests {
         assert_eq!(json["projects_missing_from_scope"][0], "Runtime");
         assert_eq!(json["missing_scope_initiatives"][0], "Missing Initiative");
         assert_eq!(json["missing_scope_projects"][0], "Missing Project");
-    }
-
-    #[test]
-    #[trace("FR-019-AC-6")]
-    fn scope_check_shows_the_plan_without_affecting_validity() {
-        let report = ScopeCheckReport {
-            plan: Some("/plans/example.md".to_owned()),
-            ..Default::default()
-        };
-        assert!(report.is_valid());
-        let output = Output::ProgramScopeCheck(report);
-        assert_eq!(output_outcome(&output), Outcome::Ok);
-        assert_eq!(
-            render_human(&output),
-            "scope valid\nplan: /plans/example.md"
-        );
-        let json: serde_json::Value =
-            serde_json::from_str(&encode_output_json(&output).unwrap()).unwrap();
-        assert_eq!(json["plan"], "/plans/example.md");
     }
 
     #[test]

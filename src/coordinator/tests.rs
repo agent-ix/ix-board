@@ -1710,7 +1710,7 @@ fn guard_reads_its_program_from_the_relay_and_refuses_program_tables() {
         state.display().to_string()
     );
     let file: toml::Value = toml::from_str(&text).unwrap();
-    let (config, name, entry) = super::load_from(Some(&file), &programs, "qsl").unwrap();
+    let (config, name, entry) = super::load_from(Some(&file), &programs, "QSL").unwrap();
     assert_eq!(config.state_path, state);
     assert_eq!(name, "qsl");
     assert_eq!(entry.coordinator, "host-a:qsl:arch");

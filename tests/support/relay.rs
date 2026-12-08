@@ -87,6 +87,12 @@ impl TestRelay {
         panic!("redis did not come up");
     }
 
+    /// The program store over this relay.
+    pub fn store(&self) -> ix_board::program_store::RelayStore {
+        ix_board::program_store::RelayStore::open(&self.url, PREFIX, Duration::from_secs(5))
+            .expect("program store")
+    }
+
     /// Points a command at this relay, with no relay configuration file.
     pub fn env<'a>(&self, command: &'a mut Command) -> &'a mut Command {
         command

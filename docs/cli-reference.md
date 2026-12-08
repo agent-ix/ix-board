@@ -508,6 +508,7 @@ Commands:
   list    List the programs as `program show` objects
   show    Show a program's roles, lanes, scope, Herdr workspace and repositories
   create  Create a program in the relay; an existing program is never replaced
+  delete  Delete a program's document at its current revision, valid or not
   check   Check a program scope against Linear and GitHub
   set     Set a program's roles, Herdr workspace, Linear team or enforcement
   lane    Edit or list a program's lane roster
@@ -539,7 +540,7 @@ Options:
 ```
 
 `--json` prints `program`, `linear_team`, `herdr_workspace`, `coordinator`, `orchestrator`,
-`planner`, `plan`, `lanes[{address}]`, `repos[{name,purpose}]`, `scope` (or null), `revision`
+`planner`, `lanes[{address}]`, `repos[{name,purpose}]`, `scope` (or null), `revision`
 (the document's relay revision) and `enforce`.
 
 Without a program name, `program show`, `next`, `orphans`, `coordinator check|retry` and the
@@ -551,9 +552,14 @@ caller (`program list` reports it). Exit status:
 
 - 2 when no program lists the caller or uses its workspace. With `--json`, stdout is
   `{"error":"no_program","workspace":"<workspace>"}`.
-- 3 when the named or chosen program's document is invalid, the relay or the configuration
-  cannot be read, or several programs match; the
-  message lists them and asks for `--program`.
+- 3 when the named or chosen program's document is invalid or does not decode, no program
+  matches and a record that does not decode may be the caller's, the relay or the
+  configuration cannot be read, or several programs match; the message lists them and asks
+  for `--program`. `fleet status` without `--program` is the one exception for a relay that
+  cannot be reached: it runs unscoped and reports the relay as an `unreadable_source` defect.
+
+Program names are case-sensitive. A name that matches no program but differs from one only
+in case exits 3 with `no program X; did you mean Y`.
 
 ## ix-board program list
 
@@ -572,8 +578,8 @@ Options:
 
 `--json` prints `{"programs":[...],"unreadable":[...]}` and exits 0. `programs` holds one
 `program show` object per valid program document in ix-relay; `unreadable` holds
-`{"program","revision","error"}` for each document whose body fails the schema, which is also
-warned about on stderr and printed in text output. Both lists are empty when the relay holds no
+`{"program","revision","error"}` for each document whose body fails the schema, and with a null
+`revision` for each record that does not decode at all, which is also warned about on stderr and printed in text output. Both lists are empty when the relay holds no
 program. `--mine` keeps the programs the rule above picks for the caller, all of them when
 several match, and lists as unreadable only the documents that may be the caller's: their raw
 JSON roster, roles or workspace match the caller.
@@ -702,8 +708,34 @@ Options:
 
 `program repo add` appends a `repos` entry and `program repo remove` deletes one; both print
 the program as `program show` does. Adding a listed repository, removing an unlisted one, an
-invalid `owner/name` or an empty purpose exits 3 and leaves the file unchanged. Scope files are
-only written by these commands, `program create` and `program lane add|remove`.
+invalid `owner/name` or an empty purpose exits 3 and leaves the document unchanged. Program documents are only written by these
+commands, `program create`, `program set`, `program delete`, `program lane add|remove` and
+`scope set|clear --program`.
+
+## ix-board program delete
+
+```text
+Delete a program's document at its current revision, valid or not
+
+Usage: ix-board program delete [OPTIONS] --revision <REVISION> <PROGRAM>
+
+Arguments:
+  <PROGRAM>  Program
+
+Options:
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --revision <REVISION>          The document's current revision, as `program list` or `program show` prints it
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+  -h, --help                         Print help
+```
+
+Removes the program document only while the relay holds the given revision, whether or not
+it matches the schema, so a program can be created again. `--json` prints
+`{"program","revision"}`. At another revision it exits 3, names the current revision and
+removes nothing; a missing program exits 3 and suggests a name that differs only in case.
+A record that does not decode (`program list` shows its revision as null) cannot be deleted
+this way.
 
 ## ix-board program check
 

@@ -53,24 +53,29 @@ longer register programs (`[programs.<P>]` is refused). Recreate a program with 
 nobody edits the document by hand:
 
 1. Delete any `[programs.<P>]` table from the ix-board configuration, and list the programs
-   the relay holds with `ix-board program list`.
-2. Create the program:
+   the relay holds with `ix-board program list`. A document that fails the schema is listed
+   under `unreadable` with its revision.
+2. If the relay still holds a document for the program, delete it at the revision `program
+   list` printed: `ix-board program delete QSL --revision 3`. The delete is refused, and
+   names the current revision, when the document changed since you read it.
+3. Create the program:
 
    ```bash
    ix-board program create QSL --coordinator host-a:QSL:arch --workspace QSL --linear-team QSL
    ```
 
-3. Set the other roles and the guard mode: `ix-board program set QSL --orchestrator
+4. Set the other roles and the guard mode: `ix-board program set QSL --orchestrator
    host-a:QSL:orch --planner host-a:QSL:plan --enforce false`.
-4. Add each lane: `ix-board program lane add QSL host-b:QSL:code-1 --slots 2`.
-5. Add each repository: `ix-board program repo add QSL agent-ix/quire --purpose "spec tooling"`.
-6. Set the program scope: `ix-board scope set --program QSL "QSL Core" QSL-12`.
+5. Add each lane: `ix-board program lane add QSL host-b:QSL:code-1 --slots 2`.
+6. Add each repository: `ix-board program repo add QSL agent-ix/quire --purpose "spec tooling"`.
+7. Set the program scope: `ix-board scope set --program QSL "QSL Core" QSL-12`.
 
 Each of these commands reads the document and its revision, applies the change, validates
 the whole document and writes it only if the relay still holds that revision. When another
 writer got there first it reads again and retries a few times; if writers keep colliding the
-command fails and writes nothing. `program create` refuses a program that exists under any
-letter case.
+command fails and writes nothing. Program names are case-sensitive: `QSL` and `qsl` are
+different names, a command given the wrong case is refused with `did you mean`, and
+`program create` refuses a name that differs from an existing one only in case.
 
 ## Membership
 

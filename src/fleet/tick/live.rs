@@ -577,8 +577,12 @@ pub fn run_with_timeout(
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
     let started = Instant::now();
-    let (mut config, selected) =
-        FleetConfig::for_program(file, std::env::var("IX_PROMETHEUS_URL").ok(), program)?;
+    let (mut config, selected) = FleetConfig::for_program(
+        file,
+        std::env::var("IX_PROMETHEUS_URL").ok(),
+        program,
+        crate::fleet::WhenRelayUnreachable::Refuse,
+    )?;
     config.cadence_jobs = cadence_jobs(config.program.as_deref());
     let budget = TickBudget {
         started,

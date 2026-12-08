@@ -157,7 +157,7 @@ fn concurrent_edits_through_the_relay_revision_check_all_land() {
         for writer in 0..4 {
             let relay = &relay;
             threads.spawn(move || {
-                let mut connection = relay.connect();
+                let mut connection = relay.store();
                 for lane in 0..3 {
                     program_registry::edit_roster(
                         &mut connection,
@@ -171,8 +171,214 @@ fn concurrent_edits_through_the_relay_revision_check_all_land() {
             });
         }
     });
-    let programs = Programs::read(&mut relay.connect()).unwrap();
+    let programs = Programs::read(&mut relay.store()).unwrap();
     let stored = program_registry::resolve(&programs, "DEMO").unwrap();
     assert_eq!(stored.lane_addresses().len(), 12, "no edit was lost");
     assert_eq!(stored.revision(), 13);
+}
+
+/// Writes a program record the relay could never have written: its revision does not decode.
+fn corrupt(relay: &TestRelay, name: &str) {
+    let mut connection = redis::Client::open(relay.url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let key = format!("{}program:{name}", relay_support::PREFIX);
+    let _: () = redis::cmd("HSET")
+        .arg(&key)
+        .arg("revision")
+        .arg("x")
+        .arg("body")
+        .arg("{}")
+        .query(&mut connection)
+        .unwrap();
+    let _: () = redis::cmd("SADD")
+        .arg(format!("{}programs", relay_support::PREFIX))
+        .arg(name)
+        .query(&mut connection)
+        .unwrap();
+}
+
+#[trace(
+    "FR-019-AC-7",
+    "FR-055-AC-8",
+    "FR-055-AC-10",
+    "FR-055-AC-20",
+    "FR-055-AC-21"
+)]
+#[test]
+fn names_are_case_sensitive_and_a_program_is_replaced_by_delete_and_create() {
+    let relay = TestRelay::with_programs([]);
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let run = |args: &[&str]| ix_board(&relay, &config, args);
+    let create = |name: &str| {
+        run(&[
+            "program",
+            "create",
+            name,
+            "--coordinator",
+            "host-a:demo:lead",
+            "--workspace",
+            "demo",
+        ])
+    };
+    assert!(create("Demo").status.success());
+    let variant = create("DEMO");
+    assert!(!variant.status.success());
+    assert!(
+        String::from_utf8_lossy(&variant.stderr).contains("program names are case-sensitive"),
+        "{variant:?}"
+    );
+    let shown = run(&["program", "show", "demo"]);
+    assert!(!shown.status.success());
+    assert!(
+        String::from_utf8_lossy(&shown.stderr).contains("no program demo; did you mean Demo?"),
+        "{shown:?}"
+    );
+
+    // A document in another schema version is listed with its revision, deleted at that
+    // revision only, and recreated.
+    relay
+        .connect()
+        .put_program_doc(
+            "OLD",
+            None,
+            &serde_json::json!({"version": 2, "program": "OLD"}),
+            "someone",
+        )
+        .unwrap();
+    let listed = json(&run(&["--json", "program", "list"]));
+    assert_eq!(listed["unreadable"][0]["program"], "OLD");
+    assert_eq!(listed["unreadable"][0]["revision"], 1);
+    let edit = run(&["program", "set", "OLD", "--linear-team", "OL"]);
+    assert!(
+        String::from_utf8_lossy(&edit.stderr).contains("program delete OLD --revision 1"),
+        "{edit:?}"
+    );
+    let stale = run(&["program", "delete", "OLD", "--revision", "2"]);
+    assert!(!stale.status.success());
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("is at revision 1, not 2"),
+        "{stale:?}"
+    );
+    let deleted = run(&["--json", "program", "delete", "OLD", "--revision", "1"]);
+    assert!(deleted.status.success(), "{deleted:?}");
+    assert_eq!(
+        json(&deleted),
+        serde_json::json!({"program": "OLD", "revision": 1})
+    );
+    assert!(create("OLD").status.success());
+    let listed = json(&run(&["--json", "program", "list"]));
+    assert_eq!(listed["programs"].as_array().unwrap().len(), 2);
+    assert_eq!(listed["unreadable"], serde_json::json!([]));
+}
+
+#[trace("FR-055-AC-16", "FR-055-AC-20")]
+#[test]
+fn a_record_that_does_not_decode_is_listed_and_the_other_programs_keep_working() {
+    let mut program = ProgramScope::new("DEMO");
+    program.coordinator = Some("host-a:demo:lead".to_owned());
+    let relay = TestRelay::with_programs([program]);
+    corrupt(&relay, "ZZZ");
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let run = |args: &[&str]| ix_board(&relay, &config, args);
+    let listed = run(&["--json", "program", "list"]);
+    assert!(listed.status.success(), "{listed:?}");
+    let listed = json(&listed);
+    assert_eq!(listed["programs"][0]["program"], "DEMO");
+    assert_eq!(listed["unreadable"][0]["program"], "ZZZ");
+    assert_eq!(listed["unreadable"][0]["revision"], Value::Null);
+    let set = run(&["program", "set", "DEMO", "--linear-team", "DM"]);
+    assert!(set.status.success(), "{set:?}");
+    let shown = run(&["program", "show", "ZZZ"]);
+    assert!(
+        String::from_utf8_lossy(&shown.stderr).contains("does not decode"),
+        "{shown:?}"
+    );
+}
+
+/// A directory holding an `agent-msg` that reports `address` as the caller.
+fn caller(dir: &std::path::Path, address: &str) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = bin.join("agent-msg");
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\necho '{{\"name\":\"{address}\",\"address\":\"{address}\",\"source\":\"location\"}}'\n"
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+#[trace("FR-055-AC-16")]
+#[test]
+fn fleet_commands_refuse_the_callers_unreadable_program_and_only_status_runs_without_a_relay() {
+    let relay = TestRelay::with_programs([]);
+    relay
+        .connect()
+        .put_program_doc(
+            "OWN",
+            None,
+            &serde_json::json!({
+                "version": 2,
+                "program": "OWN",
+                "lanes": [{"address": "host-b:own:lane-1"}]
+            }),
+            "someone",
+        )
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let bin = caller(dir.path(), "host-b:own:lane-1");
+    let fleet = |args: &[&str], url: Option<&str>| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"));
+        relay.env(&mut command);
+        if let Some(url) = url {
+            command.env("IX_RELAY_URL", url);
+        }
+        command
+            .env("IX_BOARD_CONFIG_PATH", &config)
+            .env("IX_BOARD_LEDGER_PATH", dir.path().join("ledger.sqlite3"))
+            .env("PATH", &bin)
+            .env_remove("IX_PROMETHEUS_URL")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["fleet", "status"][..],
+        &["fleet", "saturation"],
+        &["fleet", "tick", "--timeout", "5s"],
+    ] {
+        let output = fleet(args, None);
+        assert_eq!(output.status.code(), Some(3), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("program OWN"),
+            "{args:?}: {output:?}"
+        );
+    }
+    let unreachable = Some("redis://127.0.0.1:1");
+    let status = fleet(&["--json", "fleet", "status"], unreachable);
+    let report: Value = serde_json::from_slice(&status.stdout).unwrap();
+    assert_eq!(report["defects"][0]["source"], "relay", "{status:?}");
+    for args in [
+        &["fleet", "saturation"][..],
+        &["fleet", "tick", "--timeout", "5s"],
+    ] {
+        let output = fleet(args, unreachable);
+        assert_eq!(output.status.code(), Some(3), "{args:?}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("programs live in the relay"),
+            "{args:?}: {output:?}"
+        );
+    }
 }

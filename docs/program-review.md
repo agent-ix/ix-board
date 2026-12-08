@@ -21,7 +21,9 @@ ix-board program show EXAMPLE --json
 ix-board program check EXAMPLE
 ```
 
-`program create` writes a new document and refuses a program that exists.
+`program create` writes a new document and refuses a program that exists or a
+name that differs from an existing one only in case. `program delete P --revision N`
+removes a document at that revision, so a program can be created again.
 `program set` changes roles, workspace, team and `--enforce`. `program lane add`
 and `program lane remove` rewrite the `lanes` roster. `scope set --program`
 writes `scope`. Every edit checks the document's revision and retries when
@@ -49,7 +51,6 @@ A full program document, also in
   "coordinator": "host-a:example:lead",
   "orchestrator": "host-a:example:orchestrator",
   "planner": "host-a:example:plan",
-  "plan": "/home/user/plans/example.md",
   "scope": {
     "refs": [
       {
@@ -85,12 +86,14 @@ A full program document, also in
 Unknown keys are rejected. Roles are `server:workspace:tab` addresses. A role
 is not a worker lane, so do not list it under `lanes`. A lane may appear
 only once. `slots` must be at least 1; it is checked, and nothing schedules
-from it yet. `program check` prints `plan`; no tool reads it.
+from it yet.
 
-Program names ignore case. The ix-board configuration does not register programs:
-a `[programs.<P>]` table is refused with a message that programs live in the relay.
-`program list` shows every program the relay holds, and lists a document that fails
-the schema under `unreadable` with its revision and error.
+Program names are case-sensitive, as the relay compares them. The ix-board
+configuration does not register programs: a `[programs.<P>]` table is refused with a
+message that programs live in the relay. `program list` shows every program the relay
+holds, and lists a document that fails the schema under `unreadable` with its revision
+and error; a record that does not decode at all is listed there with a null revision.
+`program delete P --revision N` removes a document, valid or not, at that revision.
 
 ## program check
 
@@ -124,7 +127,6 @@ their own settings.
 | `scope` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `program check`, `roadmap`, `orphans`, `chain`, `scope status|plan|hygiene|expand --program` |
 | `repos` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `program check`, `reconcile` |
 | `lanes` | Coordinator guard, fleet status and tick, `program lane list` |
-| `plan` | `program check` prints it |
 | `enforce` | Coordinator guard (block or observe) |
 
 The projects of a scope are its project references and the projects of its

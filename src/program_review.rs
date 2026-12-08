@@ -42,9 +42,6 @@ pub struct ProgramScope {
     /// Relay address of the planner that supplies the program's projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planner: Option<String>,
-    /// Location of the program's plan document.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
     /// What the program covers, set with `scope set --program`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
@@ -193,7 +190,6 @@ impl ProgramScope {
         for (field, value) in [
             ("linear_team", &self.linear_team),
             ("herdr_workspace", &self.herdr_workspace),
-            ("plan", &self.plan),
         ] {
             if value.as_ref().is_some_and(|value| value.trim().is_empty()) {
                 return Err(ProgramReviewError::InvalidScope(format!(
@@ -252,7 +248,6 @@ impl ProgramScope {
             coordinator: None,
             orchestrator: None,
             planner: None,
-            plan: None,
             scope: None,
             repos: Vec::new(),
             lanes: Vec::new(),
@@ -361,9 +356,6 @@ pub struct ScopeCheckReport {
     pub missing_initiatives: Vec<String>,
     pub missing_projects: Vec<String>,
     pub missing_repositories: Vec<String>,
-    /// The program's `plan`, shown for reference; it does not affect validity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
 }
 
 impl ScopeCheckReport {
@@ -502,7 +494,6 @@ pub fn validate_scope_catalog(
             .map(shown)
             .collect(),
         missing_repositories: Vec::new(),
-        plan: scope.plan.clone(),
     };
     report.missing_initiatives.sort();
     report.missing_projects.sort();

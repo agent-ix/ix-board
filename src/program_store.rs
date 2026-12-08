@@ -4,9 +4,10 @@
 //! Where program records live: one versioned JSON document per program in the relay, shared by
 //! every host (FR-055). The relay checks only the name, the size and the revision; ix-board owns
 //! the body's schema ([`crate::program_review::ProgramScope`]). This module is the one place
-//! ix-board talks to the relay's program documents.
+//! ix-board talks to the relay's program documents. Names are compared exactly, case included,
+//! as the relay compares them.
 
-use std::collections::BTreeMap;
+use std::time::Duration;
 
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -25,6 +26,25 @@ pub struct ProgramRecord {
     pub updated_by: String,
     /// When the relay stored this revision, in Unix milliseconds.
     pub updated_at_ms: i64,
+}
+
+/// A stored program record that does not decode at all: its revision or body is not what the
+/// relay writes.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BrokenRecord {
+    /// Program name.
+    pub name: String,
+    /// Why it does not decode.
+    pub error: String,
+}
+
+/// Every program record, in name order: the ones that decode and the ones that do not.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listing {
+    /// Records that decode.
+    pub records: Vec<ProgramRecord>,
+    /// Records that do not decode; listed, never dropped.
+    pub broken: Vec<BrokenRecord>,
 }
 
 /// A refused or failed program-document read or write. Nothing was written.
@@ -48,26 +68,30 @@ pub enum StoreError {
         /// The current revision.
         current: u64,
     },
+    /// The stored record does not decode.
+    #[error("the relay record does not decode: {0}")]
+    Broken(String),
     /// The relay cannot be reached or refused for another reason.
     #[error("relay: {0}")]
     Relay(String),
 }
 
-/// Program-document storage: the relay in production, [`MemoryStore`] in tests.
+/// Program-document storage: the relay in production, an in-memory store in tests.
 pub trait ProgramStore {
-    /// One program's document, if it exists.
+    /// One program's document, if it exists; the name is compared exactly.
     ///
     /// # Errors
     ///
-    /// The relay cannot be read.
+    /// The relay cannot be read, or the record does not decode.
     fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError>;
 
-    /// Every program document, sorted by name.
+    /// Every program record, in name order. A record that does not decode is listed under
+    /// [`Listing::broken`] and the others are still read.
     ///
     /// # Errors
     ///
     /// The relay cannot be read.
-    fn list(&mut self) -> Result<Vec<ProgramRecord>, StoreError>;
+    fn list(&mut self) -> Result<Listing, StoreError>;
 
     /// Creates the document (`expected` `None`) or replaces the one at revision `expected`.
     ///
@@ -83,15 +107,13 @@ pub trait ProgramStore {
         body: &serde_json::Value,
         updated_by: &str,
     ) -> Result<ProgramRecord, StoreError>;
-}
 
-/// Connects to the relay named by the standard ix-relay settings.
-///
-/// # Errors
-///
-/// The settings cannot be read or the relay cannot be reached.
-pub fn connect() -> Result<relay_core::Relay, StoreError> {
-    crate::fleet::lane_scope::connect(std::time::Duration::from_secs(10)).map_err(StoreError::Relay)
+    /// Removes the document at revision `expected`; `false` when the program has none.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::RevisionMismatch`] with nothing removed, or the relay refuses.
+    fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError>;
 }
 
 fn store_error(error: relay_core::Error) -> StoreError {
@@ -104,6 +126,7 @@ fn store_error(error: relay_core::Error) -> StoreError {
         relay_core::Error::ProgramDoc(ProgramDocError::RevisionMismatch { current }) => {
             StoreError::RevisionMismatch { current }
         }
+        error @ relay_core::Error::Decode { .. } => StoreError::Broken(error.to_string()),
         other => StoreError::Relay(other.to_string()),
     }
 }
@@ -118,19 +141,84 @@ fn record(doc: relay_core::program::ProgramDoc) -> ProgramRecord {
     }
 }
 
-impl ProgramStore for relay_core::Relay {
+/// The relay's program documents: relay-core for every document read and write, and one plain
+/// Redis connection that reads the relay's set of program names (`{prefix}programs`, ix-relay
+/// FR-077), so one record that does not decode cannot hide the others.
+pub struct RelayStore {
+    relay: relay_core::Relay,
+    index: redis::Connection,
+    index_key: String,
+}
+
+impl RelayStore {
+    /// Connects to the relay named by the standard ix-relay settings; `timeout` bounds the
+    /// connection and each read.
+    ///
+    /// # Errors
+    ///
+    /// The settings cannot be read or the relay cannot be reached.
+    pub fn connect(timeout: Duration) -> Result<Self, StoreError> {
+        let settings = relay_core::config::load_core(relay_core::config::CoreFlags::default())
+            .map_err(|error| StoreError::Relay(error.to_string()))?;
+        Self::open(&settings.url.value, &settings.prefix.value, timeout)
+    }
+
+    /// Connects to the relay at `url` with key `prefix`.
+    ///
+    /// # Errors
+    ///
+    /// The relay cannot be reached.
+    pub fn open(url: &str, prefix: &str, timeout: Duration) -> Result<Self, StoreError> {
+        let relay_failure = |error: String| StoreError::Relay(format!("relay connect: {error}"));
+        let relay = relay_core::Relay::connect(url, timeout)
+            .map_err(|error| relay_failure(error.to_string()))?
+            .with_prefix(prefix.to_owned());
+        let index = redis::Client::open(url)
+            .and_then(|client| client.get_connection_with_timeout(timeout))
+            .map_err(|error| relay_failure(error.to_string()))?;
+        index
+            .set_read_timeout(Some(timeout))
+            .and_then(|()| index.set_write_timeout(Some(timeout)))
+            .map_err(|error| relay_failure(error.to_string()))?;
+        Ok(Self {
+            relay,
+            index,
+            index_key: format!("{prefix}programs"),
+        })
+    }
+}
+
+impl ProgramStore for RelayStore {
     #[implements("FR-055-AC-19")]
     fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
-        self.program_doc(name)
+        self.relay
+            .program_doc(name)
             .map(|doc| doc.map(record))
             .map_err(store_error)
     }
 
-    #[implements("FR-055-AC-19")]
-    fn list(&mut self) -> Result<Vec<ProgramRecord>, StoreError> {
-        self.program_docs()
-            .map(|docs| docs.into_iter().map(record).collect())
-            .map_err(store_error)
+    #[implements("FR-055-AC-20")]
+    fn list(&mut self) -> Result<Listing, StoreError> {
+        let mut names: Vec<String> = redis::cmd("SMEMBERS")
+            .arg(&self.index_key)
+            .query(&mut self.index)
+            .map_err(|error| StoreError::Relay(format!("program names: {error}")))?;
+        names.sort();
+        let mut listing = Listing::default();
+        for name in names
+            .into_iter()
+            .filter(|name| relay_core::program::is_program_name(name))
+        {
+            match self.relay.program_doc(&name) {
+                Ok(Some(doc)) => listing.records.push(record(doc)),
+                Ok(None) => {}
+                Err(error) => match store_error(error) {
+                    StoreError::Broken(error) => listing.broken.push(BrokenRecord { name, error }),
+                    error => return Err(error),
+                },
+            }
+        }
+        Ok(listing)
     }
 
     #[implements("FR-055-AC-19")]
@@ -141,27 +229,59 @@ impl ProgramStore for relay_core::Relay {
         body: &serde_json::Value,
         updated_by: &str,
     ) -> Result<ProgramRecord, StoreError> {
-        self.put_program_doc(name, expected, body, updated_by)
+        self.relay
+            .put_program_doc(name, expected, body, updated_by)
             .map(record)
+            .map_err(store_error)
+    }
+
+    #[implements("FR-055-AC-21")]
+    fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
+        self.relay
+            .delete_program_doc(name, expected)
             .map_err(store_error)
     }
 }
 
-/// Program documents held in memory, with the relay's create and revision rules.
+/// Program documents held in memory, with the relay's create, revision and delete rules.
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStore {
-    records: BTreeMap<String, ProgramRecord>,
+    records: std::collections::BTreeMap<String, ProgramRecord>,
+    broken: std::collections::BTreeMap<String, String>,
     /// Writes that fail with a revision mismatch before reaching the store, to test retries.
     pub conflicts: u32,
 }
 
+#[cfg(any(test, feature = "test-support"))]
+impl MemoryStore {
+    /// Stores a record that does not decode, as a corrupted relay record.
+    pub fn insert_broken(&mut self, name: &str, error: &str) {
+        self.broken.insert(name.to_owned(), error.to_owned());
+    }
+}
+
+#[cfg(any(test, feature = "test-support"))]
 impl ProgramStore for MemoryStore {
     fn get(&mut self, name: &str) -> Result<Option<ProgramRecord>, StoreError> {
+        if let Some(error) = self.broken.get(name) {
+            return Err(StoreError::Broken(error.clone()));
+        }
         Ok(self.records.get(name).cloned())
     }
 
-    fn list(&mut self) -> Result<Vec<ProgramRecord>, StoreError> {
-        Ok(self.records.values().cloned().collect())
+    fn list(&mut self) -> Result<Listing, StoreError> {
+        Ok(Listing {
+            records: self.records.values().cloned().collect(),
+            broken: self
+                .broken
+                .iter()
+                .map(|(name, error)| BrokenRecord {
+                    name: name.clone(),
+                    error: error.clone(),
+                })
+                .collect(),
+        })
     }
 
     fn put(
@@ -198,5 +318,13 @@ impl ProgramStore for MemoryStore {
         };
         self.records.insert(name.to_owned(), record.clone());
         Ok(record)
+    }
+
+    fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
+        match self.records.get(name).map(|record| record.revision) {
+            None => Ok(false),
+            Some(current) if current != expected => Err(StoreError::RevisionMismatch { current }),
+            Some(_) => Ok(self.records.remove(name).is_some()),
+        }
     }
 }

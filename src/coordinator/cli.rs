@@ -344,10 +344,13 @@ fn hook(program: &str, refresh: bool, timeout: Duration) -> Result<HookOutput, G
     if !is_main_stop(&input) {
         return Ok(HookOutput::default());
     }
-    let (config, name, entry) = super::load(program)?;
+    // The program read shares the hook's deadline with the refresh.
+    let started = Instant::now();
+    let (config, name, entry) = super::load_within(program, timeout)?;
     if !entry.enforce {
         return Ok(HookOutput::default());
     }
+    let timeout = timeout.saturating_sub(started.elapsed());
     let local_machine =
         relay_core::machine_name().map_err(|error| GuardError::Configuration(error.to_string()))?;
     if entry.coordinator.split(':').next() != Some(local_machine.as_str()) {

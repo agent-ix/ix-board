@@ -678,12 +678,17 @@ fn job_team_is_the_lower_case_program_name_and_a_manifest_team_is_refused() {
     let settings = settings(directory.path());
     let loaded = ix_board::cadence::load_manifest_from(&path, &settings).unwrap();
     // The ledger key is the program name, not the Linear team, so run history recorded under
-    // `qsl` carries over whatever the scope file's linear_team is.
+    // `qsl` carries over whatever the program's linear_team is.
     assert_eq!(loaded.jobs[0].team, "qsl");
     assert_eq!(
-        ix_board::cadence::program_team(&settings, "qsl").unwrap(),
-        ix_board::cadence::program_team(&settings, "QSL").unwrap()
+        ix_board::cadence::program_team(&settings, "QSL").unwrap(),
+        "qsl"
     );
+    // Program names are case-sensitive.
+    let other_case = ix_board::cadence::program_team(&settings, "qsl")
+        .unwrap_err()
+        .to_string();
+    assert!(other_case.contains("did you mean QSL"), "{other_case}");
     let message = ix_board::cadence::load_manifest_from(&path, &Default::default())
         .unwrap_err()
         .to_string();

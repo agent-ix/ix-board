@@ -144,6 +144,14 @@ pub enum ProgramCommand {
         #[arg(long)]
         linear_team: Option<String>,
     },
+    /// Delete a program's document at its current revision, valid or not.
+    Delete {
+        /// Program.
+        program: String,
+        /// The document's current revision, as `program list` or `program show` prints it.
+        #[arg(long)]
+        revision: u64,
+    },
     /// Check a program scope against Linear and GitHub.
     Check {
         /// Program.
@@ -284,8 +292,6 @@ pub struct ProgramShow {
     pub orchestrator: Option<String>,
     /// Planner address.
     pub planner: Option<String>,
-    /// Plan file.
-    pub plan: Option<String>,
     /// The lane roster.
     pub lanes: Vec<LaneRef>,
     /// Repositories with their purpose.
@@ -308,7 +314,6 @@ impl ProgramShow {
             coordinator: file.coordinator.clone(),
             orchestrator: file.orchestrator.clone(),
             planner: file.planner.clone(),
-            plan: file.plan.clone(),
             lanes: file.lanes.clone(),
             repos: file.repos.clone(),
             scope: file.scope.clone(),
@@ -394,7 +399,9 @@ impl Owner {
             })?;
         }
         match self {
-            Self::Program(program) => write_program_scope(&mut relay()?, program.name(), scope),
+            Self::Program(program) => {
+                write_program_scope(&mut programs_store()?, program.name(), scope)
+            }
             Self::Lane(lane) => {
                 let mut relay = relay()?;
                 if let Some(scope) = &scope {
@@ -450,6 +457,10 @@ fn refuse_reserved(
 
 fn relay_error(message: String) -> Error {
     Error::Fleet(ix_board::fleet::FleetError::Relay(message))
+}
+
+fn programs_store() -> Result<ix_board::program_store::RelayStore, Error> {
+    program_registry::connect().map_err(Error::from)
 }
 
 fn relay() -> Result<relay_core::Relay, Error> {
@@ -573,9 +584,13 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             scope.coordinator = Some(coordinator);
             scope.herdr_workspace = Some(workspace);
             scope.linear_team = linear_team;
-            let created =
-                program_registry::create(&mut relay()?, &scope, &setter()).map_err(review)?;
+            let created = program_registry::create(&mut programs_store()?, &scope, &setter())
+                .map_err(review)?;
             Ok(Output::ProgramShow(Box::new(ProgramShow::of(&created))))
+        }
+        ProgramCommand::Delete { program, revision } => {
+            program_registry::delete(&mut programs_store()?, &program, revision).map_err(review)?;
+            Ok(Output::ProgramDeleted(ProgramDeleted { program, revision }))
         }
         ProgramCommand::Check { program } => {
             let scope = program_registry::resolve_configured(&program)
@@ -607,8 +622,9 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 linear_team,
                 enforce,
             };
-            let edited = program_registry::set_fields(&mut relay()?, &program, &setter(), fields)
-                .map_err(review)?;
+            let edited =
+                program_registry::set_fields(&mut programs_store()?, &program, &setter(), fields)
+                    .map_err(review)?;
             Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
         }
         ProgramCommand::Repo { command } => {
@@ -620,9 +636,14 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 } => (program, repo, Some(purpose)),
                 RepoCommand::Remove { program, repo } => (program, repo, None),
             };
-            let edited =
-                program_registry::edit_repos(&mut relay()?, &program, &setter(), &repo, purpose)
-                    .map_err(review)?;
+            let edited = program_registry::edit_repos(
+                &mut programs_store()?,
+                &program,
+                &setter(),
+                &repo,
+                purpose,
+            )
+            .map_err(review)?;
             Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
         }
         ProgramCommand::Lane { command } => match command {
@@ -646,8 +667,9 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
 }
 
 fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result<Output, Error> {
-    let edited = program_registry::edit_roster(&mut relay()?, program, &setter(), address, add)
-        .map_err(review)?;
+    let edited =
+        program_registry::edit_roster(&mut programs_store()?, program, &setter(), address, add)
+            .map_err(review)?;
     Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
 }
 
@@ -672,7 +694,8 @@ fn list_programs(mine: bool) -> Result<Output, Error> {
 
 /// Every program, or with `caller` the ones the selection rule picks for the caller from the
 /// raw documents. A program whose document does not match the schema is listed under
-/// `unreadable`, never dropped silently.
+/// `unreadable`, never dropped silently, and so is a record that does not decode at all, which
+/// may be anyone's.
 #[implements("FR-055-AC-20")]
 fn program_list(programs: &Programs, caller: Option<&str>) -> ProgramList {
     let chosen = caller.map(|address| program_registry::candidates(programs, address).chosen);
@@ -691,12 +714,40 @@ fn program_list(programs: &Programs, caller: Option<&str>) -> ProgramList {
             Ok(program) => list.programs.push(ProgramShow::of(&program)),
             Err(error) => list.unreadable.push(UnreadableProgram {
                 program: record.name.clone(),
-                revision: record.revision,
+                revision: Some(record.revision),
                 error: error.to_string(),
             }),
         }
     }
+    list.unreadable
+        .extend(programs.broken().iter().map(|record| UnreadableProgram {
+            program: record.name.clone(),
+            revision: None,
+            error: format!(
+                "program {}: the relay record does not decode: {}",
+                record.name, record.error
+            ),
+        }));
+    list.unreadable
+        .sort_by(|left, right| left.program.cmp(&right.program));
     list
+}
+
+/// `program delete`.
+#[derive(Debug, Serialize)]
+pub struct ProgramDeleted {
+    /// The deleted program.
+    pub program: String,
+    /// The revision it was deleted at.
+    pub revision: u64,
+}
+
+/// Text of `program delete`.
+pub fn render_program_deleted(deleted: &ProgramDeleted) -> String {
+    format!(
+        "deleted program {} at revision {}",
+        deleted.program, deleted.revision
+    )
 }
 
 /// `program list --json`.
@@ -713,8 +764,8 @@ pub struct ProgramList {
 pub struct UnreadableProgram {
     /// The program name.
     pub program: String,
-    /// The document revision.
-    pub revision: u64,
+    /// The document revision; null when the relay record does not decode.
+    pub revision: Option<u64>,
     /// Why it cannot be read.
     pub error: String,
 }
@@ -726,10 +777,13 @@ pub fn render_program_list(list: &ProgramList) -> String {
         parts.push("no programs".to_owned());
     }
     for entry in &list.unreadable {
-        parts.push(format!(
-            "unreadable: {} (revision {}): {}",
-            entry.program, entry.revision, entry.error
-        ));
+        parts.push(match entry.revision {
+            Some(revision) => format!(
+                "unreadable: {} (revision {revision}): {}",
+                entry.program, entry.error
+            ),
+            None => format!("unreadable: {}: {}", entry.program, entry.error),
+        });
     }
     parts.join("\n\n")
 }
@@ -780,7 +834,6 @@ pub fn render_program(show: &ProgramShow) -> String {
         ("coordinator", &show.coordinator),
         ("orchestrator", &show.orchestrator),
         ("planner", &show.planner),
-        ("plan", &show.plan),
     ] {
         if let Some(value) = value {
             lines.push(format!("{field}: {value}"));
@@ -927,7 +980,7 @@ mod tests {
             set_at_ms: 42,
         };
         assert_eq!(
-            write_program_scope(&mut store, "example", Some(scope.clone())).unwrap(),
+            write_program_scope(&mut store, "EXAMPLE", Some(scope.clone())).unwrap(),
             Some(scope.clone())
         );
         let stored = reload(&mut store);
@@ -1100,7 +1153,7 @@ mod tests {
             .iter()
             .find(|entry| entry.program == "OWN")
             .unwrap();
-        assert_eq!(entry.revision, 4);
+        assert_eq!(entry.revision, Some(4));
         assert!(entry.error.contains("version 2"), "{}", entry.error);
         let value = serde_json::to_value(&all).unwrap();
         assert_eq!(value["unreadable"].as_array().unwrap().len(), 3);

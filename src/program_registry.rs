@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
 use crate::program_review::ProgramScope;
-use crate::program_store::{ProgramRecord, ProgramStore, StoreError};
+use crate::program_store::{BrokenRecord, ProgramRecord, ProgramStore, StoreError};
 
 /// How many times a program edit re-reads and retries after another writer changed it.
 const EDIT_ATTEMPTS: u32 = 8;
@@ -26,16 +26,15 @@ pub enum RegistryError {
     /// The relay cannot be read or written.
     #[error("programs live in the relay, which cannot be used: {0}")]
     Store(String),
-    /// No program of that name.
-    #[error(
-        "program {program:?} does not exist (programs: {}); create it with `ix-board program create`",
-        listed(registered)
-    )]
+    /// No program of that name, compared exactly.
+    #[error("{}", missing_message(program, registered, similar.as_deref()))]
     Missing {
         /// Requested program name.
         program: String,
         /// Every program.
         registered: Vec<String>,
+        /// A program whose name differs from the requested one only in case.
+        similar: Option<String>,
     },
     /// A refused selection or edit.
     #[error("program {program}: {message}")]
@@ -74,6 +73,19 @@ pub enum RegistryError {
         /// The tool that needs it.
         tool: &'static str,
     },
+}
+
+fn missing_message(program: &str, registered: &[String], similar: Option<&str>) -> String {
+    match similar {
+        Some(similar) => format!(
+            "no program {program}; did you mean {similar}? Program names are case-sensitive"
+        ),
+        None => format!(
+            "program {program:?} does not exist (programs: {}); create it with `ix-board program \
+             create`",
+            listed(registered)
+        ),
+    }
 }
 
 impl From<StoreError> for RegistryError {
@@ -250,13 +262,23 @@ pub fn refuse_program_tables(settings: Option<&toml::Value>) -> Result<(), Strin
 #[derive(Clone, Debug, Default)]
 pub struct Programs {
     records: Vec<ProgramRecord>,
+    broken: Vec<BrokenRecord>,
 }
 
 impl Programs {
     /// The given documents.
     #[must_use]
     pub fn new(records: Vec<ProgramRecord>) -> Self {
-        Self { records }
+        Self {
+            records,
+            broken: Vec::new(),
+        }
+    }
+
+    /// The given documents and records that do not decode.
+    #[must_use]
+    pub fn with_broken(records: Vec<ProgramRecord>, broken: Vec<BrokenRecord>) -> Self {
+        Self { records, broken }
     }
 
     /// Documents for already built programs, each at revision 1.
@@ -286,7 +308,8 @@ impl Programs {
     ///
     /// The store cannot be read.
     pub fn read(store: &mut dyn ProgramStore) -> Result<Self, RegistryError> {
-        Ok(Self::new(store.list()?))
+        let listing = store.list()?;
+        Ok(Self::with_broken(listing.records, listing.broken))
     }
 
     /// Every document the relay holds. A configuration that still registers programs is
@@ -297,15 +320,43 @@ impl Programs {
     /// The configuration cannot be read or registers programs, or the relay cannot be reached
     /// or read.
     pub fn load() -> Result<Self, RegistryError> {
-        crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
-        let mut relay = crate::program_store::connect()?;
-        Self::read(&mut relay)
+        Self::load_within(RELAY_TIMEOUT)
     }
 
-    /// Every program name, sorted.
+    /// [`Self::load`] with `timeout` bounding the relay connection and each read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    pub fn load_within(timeout: std::time::Duration) -> Result<Self, RegistryError> {
+        Self::read(&mut connect_within(timeout)?)
+    }
+
+    /// Every program name, including records that do not decode, sorted.
     #[must_use]
     pub fn names(&self) -> Vec<String> {
-        self.records.iter().map(|r| r.name.clone()).collect()
+        let mut names: Vec<String> = self
+            .records
+            .iter()
+            .map(|r| r.name.clone())
+            .chain(self.broken.iter().map(|b| b.name.clone()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Records that do not decode.
+    #[must_use]
+    pub fn broken(&self) -> &[BrokenRecord] {
+        &self.broken
+    }
+
+    /// A program whose name differs from `name` only in case.
+    #[must_use]
+    pub fn similar(&self, name: &str) -> Option<String> {
+        self.names()
+            .into_iter()
+            .find(|other| other != name && other.eq_ignore_ascii_case(name))
     }
 
     /// The documents.
@@ -315,10 +366,41 @@ impl Programs {
     }
 
     fn record(&self, name: &str) -> Option<&ProgramRecord> {
-        self.records
-            .iter()
-            .find(|record| record.name.eq_ignore_ascii_case(name))
+        self.records.iter().find(|record| record.name == name)
     }
+
+    fn missing(&self, name: &str) -> RegistryError {
+        RegistryError::Missing {
+            program: name.to_owned(),
+            registered: self.names(),
+            similar: self.similar(name),
+        }
+    }
+}
+
+/// How long a program read may take to connect and to read.
+const RELAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The relay's program documents. A configuration that still registers programs is refused
+/// first, so no command reads programs from two places.
+///
+/// # Errors
+///
+/// The configuration cannot be read or registers programs, or the relay cannot be reached.
+pub fn connect_within(
+    timeout: std::time::Duration,
+) -> Result<crate::program_store::RelayStore, RegistryError> {
+    crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
+    Ok(crate::program_store::RelayStore::connect(timeout)?)
+}
+
+/// [`connect_within`] with the default timeout.
+///
+/// # Errors
+///
+/// As [`connect_within`].
+pub fn connect() -> Result<crate::program_store::RelayStore, RegistryError> {
+    connect_within(RELAY_TIMEOUT)
 }
 
 /// Validates one program document.
@@ -332,33 +414,73 @@ pub fn definition(record: &ProgramRecord) -> Result<ProgramDefinition, RegistryE
         .map(|scope| ProgramDefinition::new(record.revision, scope))
         .map_err(|error| RegistryError::Invalid {
             program: record.name.clone(),
-            message: error.to_string(),
+            message: format!(
+                "{error}; to replace it, delete it with `ix-board program delete {} --revision {}` \
+                 and recreate it with the program commands (docs/scope.md, \"Recreating a \
+                 program\")",
+                record.name, record.revision
+            ),
         })
 }
 
-/// Resolves `program`, matched ignoring case.
+fn broken(record: &BrokenRecord) -> RegistryError {
+    RegistryError::Invalid {
+        program: record.name.clone(),
+        message: format!("the relay record does not decode: {}", record.error),
+    }
+}
+
+/// Resolves `program`, matched exactly, case included.
 ///
 /// # Errors
 ///
-/// No such program, or its document does not match the program schema.
+/// No such program (naming one that differs only in case), or its document does not decode or
+/// does not match the program schema.
 #[implements("FR-019-AC-7", "FR-019-AC-8")]
 pub fn resolve(programs: &Programs, program: &str) -> Result<ProgramDefinition, RegistryError> {
+    if let Some(record) = programs.broken.iter().find(|b| b.name == program) {
+        return Err(broken(record));
+    }
     let record = programs
         .record(program)
-        .ok_or_else(|| RegistryError::Missing {
-            program: program.to_owned(),
-            registered: programs.names(),
-        })?;
+        .ok_or_else(|| programs.missing(program))?;
     definition(record)
+}
+
+/// Reads one program from `store` by its exact name; no other document is read unless it is
+/// missing, when the names are read to suggest one that differs only in case.
+///
+/// # Errors
+///
+/// As [`resolve`], or the store cannot be read.
+#[implements("FR-019-AC-7")]
+pub fn fetch(
+    store: &mut dyn ProgramStore,
+    program: &str,
+) -> Result<ProgramDefinition, RegistryError> {
+    match store.get(program) {
+        Ok(Some(record)) => definition(&record),
+        Ok(None) => Err(Programs::read(store)?.missing(program)),
+        Err(StoreError::Broken(error)) => Err(broken(&BrokenRecord {
+            name: program.to_owned(),
+            error,
+        })),
+        Err(StoreError::InvalidName) => Err(RegistryError::Missing {
+            program: program.to_owned(),
+            registered: Programs::read(store)?.names(),
+            similar: None,
+        }),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// Resolves `program` from the relay.
 ///
 /// # Errors
 ///
-/// As [`resolve`], or the relay cannot be read.
+/// As [`fetch`], or the relay cannot be read.
 pub fn resolve_configured(program: &str) -> Result<ProgramDefinition, RegistryError> {
-    resolve(&Programs::load()?, program)
+    fetch(&mut connect()?, program)
 }
 
 impl From<RegistryError> for crate::Error {
@@ -461,6 +583,20 @@ pub fn select(
     let found = candidates(programs, &address);
     match found.chosen.as_slice() {
         [name] => resolve(programs, name),
+        [] if !programs.broken.is_empty() => Err(RegistryError::Entry {
+            program: "*".to_owned(),
+            message: format!(
+                "no readable program lists the caller {address}, and these program records do not \
+                 decode and may be the caller's: {}; pass --program, or delete them with \
+                 `ix-board program delete`",
+                programs
+                    .broken
+                    .iter()
+                    .map(|record| record.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }),
         [] => Err(RegistryError::NoProgram {
             workspace: found.workspace,
             registered: names,
@@ -545,13 +681,6 @@ pub fn caller_address() -> Result<String, String> {
         .ok_or_else(|| "agent-msg whoami reports no server:workspace:tab address".to_owned())
 }
 
-/// Who writes a program document: the caller's verified address, else the local user.
-#[must_use]
-pub fn writer() -> String {
-    caller_address()
-        .unwrap_or_else(|_| std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned()))
-}
-
 /// [`select`] over the relay's programs and the calling session's address.
 ///
 /// # Errors
@@ -612,11 +741,21 @@ pub fn create(
         message,
     };
     let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
-    if let Some(existing) = Programs::read(store)?.record(&scope.program) {
+    let names = Programs::read(store)?.names();
+    if names.contains(&scope.program) {
+        return Err(entry(
+            "already exists; change it with `program set`, `program lane`, `program repo` and \
+             `scope set --program`, or delete it with `program delete`"
+                .to_owned(),
+        ));
+    }
+    if let Some(other) = names
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case(&scope.program))
+    {
         return Err(entry(format!(
-            "program {} already exists; change it with `program set`, `program lane`, \
-             `program repo` and `scope set --program`",
-            existing.name
+            "program {other} exists; program names are case-sensitive and a name that differs \
+             from another only in case is refused"
         )));
     }
     match store.put(&scope.program, None, &body, updated_by) {
@@ -645,16 +784,9 @@ pub fn edit(
 ) -> Result<ProgramDefinition, RegistryError> {
     for attempt in 0..EDIT_ATTEMPTS {
         if attempt > 0 {
-            // Back off a little, by a varying amount, so concurrent writers stop colliding.
-            let jitter = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.subsec_nanos() % 20);
-            std::thread::sleep(std::time::Duration::from_millis(u64::from(
-                10 * attempt + jitter,
-            )));
+            std::thread::sleep(backoff(attempt));
         }
-        let programs = Programs::read(store)?;
-        let current = resolve(&programs, program)?;
+        let current = fetch(store, program)?;
         let name = current.name().to_owned();
         let entry = |message: String| RegistryError::Entry {
             program: name.clone(),
@@ -677,6 +809,46 @@ pub fn edit(
         ),
     })
 }
+/// How long an edit waits before its `attempt`th retry: 10 ms per attempt plus 0 to 19 ms drawn
+/// at random, so writers that collided stop colliding.
+#[implements("FR-055-AC-19")]
+fn backoff(attempt: u32) -> std::time::Duration {
+    use std::hash::{BuildHasher, Hasher};
+    // A fresh `RandomState` is randomly keyed on every platform.
+    let jitter = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+        % 20;
+    std::time::Duration::from_millis(u64::from(10 * attempt) + jitter)
+}
+
+/// Deletes the program document at `revision`, valid or not, so a program can be recreated.
+///
+/// # Errors
+///
+/// The program does not exist (naming one that differs only in case), the document is at
+/// another revision (named; nothing is deleted), or the store refuses.
+#[implements("FR-055-AC-21")]
+pub fn delete(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    revision: u64,
+) -> Result<(), RegistryError> {
+    let entry = |message: String| RegistryError::Entry {
+        program: program.to_owned(),
+        message,
+    };
+    match store.delete(program, revision) {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(StoreError::InvalidName) => Err(Programs::read(store)?.missing(program)),
+        Err(StoreError::RevisionMismatch { current }) => Err(entry(format!(
+            "is at revision {current}, not {revision}; nothing was deleted (read the revision \
+             with `ix-board program list`)"
+        ))),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// One roster lane and whether the relay registry holds it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -956,7 +1128,6 @@ mod tests {
   "coordinator": "host-a:example:lead",
   "orchestrator": "host-a:example:orchestrator",
   "planner": "host-a:example:plan",
-  "plan": "/plans/example.md",
   "scope": {
     "set_by": "host-a:example:lead",
     "set_at_ms": 0,
@@ -1001,7 +1172,7 @@ mod tests {
     #[trace("FR-019-AC-6", "FR-019-AC-7")]
     fn a_program_document_resolves_with_its_fields() {
         let programs = Programs::of([scope_of(SCOPE)]);
-        let program = resolve(&programs, "example").unwrap();
+        let program = resolve(&programs, "EXAMPLE").unwrap();
         assert_eq!(program.name(), "EXAMPLE");
         assert_eq!(program.revision(), 1);
         assert!(program.enforce());
@@ -1023,7 +1194,6 @@ mod tests {
             ]
         );
         assert_eq!(program.scope().lanes[0].slots, Some(2));
-        assert_eq!(program.scope().plan.as_deref(), Some("/plans/example.md"));
     }
 
     #[test]
@@ -1176,7 +1346,10 @@ mod tests {
             let error = create(&mut store, &ProgramScope::new(name), "x")
                 .unwrap_err()
                 .to_string();
-            assert!(error.contains("already exists"), "{error}");
+            assert!(
+                error.contains("already exists") || error.contains("program EXAMPLE exists"),
+                "{error}"
+            );
         }
         assert_eq!(reread(&mut store).revision(), 1, "nothing was replaced");
         let mut bad = ProgramScope::new("BAD");
@@ -1192,7 +1365,7 @@ mod tests {
         store.conflicts = 2;
         let edited = set_fields(
             &mut store,
-            "example",
+            "EXAMPLE",
             "host-a:example:lead",
             ProgramFields {
                 planner: Some("host-a:example:plan-2".into()),
@@ -1291,7 +1464,7 @@ mod tests {
             error.contains("no relay") && error.contains("EXAMPLE"),
             "{error}"
         );
-        assert!(select(&programs, Some("example"), Err(String::new())).is_ok());
+        assert!(select(&programs, Some("EXAMPLE"), Err(String::new())).is_ok());
     }
 
     #[test]
@@ -1470,5 +1643,145 @@ mod tests {
         edit_repos(&mut store, "EXAMPLE", "x", "example-org/example-repo", None).unwrap();
         assert_eq!(reread(&mut store).repositories(), ["example-org/second"]);
         assert!(edit_repos(&mut store, "EXAMPLE", "x", "example-org/example-repo", None).is_err());
+    }
+
+    #[test]
+    #[trace("FR-019-AC-7", "FR-054-AC-19", "FR-055-AC-8", "FR-055-AC-10")]
+    fn names_are_case_sensitive_and_a_case_variant_is_suggested_and_refused() {
+        let mut store = store();
+        // Two documents that differ only in case, as a race of two creates could leave them.
+        let mut upper = scope_of(SCOPE);
+        upper.program = "Example".to_owned();
+        upper.linear_team = Some("UP".to_owned());
+        store
+            .put("Example", None, &upper.to_body().unwrap(), "x")
+            .unwrap();
+        let programs = Programs::read(&mut store).unwrap();
+        assert_eq!(
+            resolve(&programs, "EXAMPLE")
+                .unwrap()
+                .scope()
+                .linear_team
+                .as_deref(),
+            Some("EX")
+        );
+        assert_eq!(
+            resolve(&programs, "Example")
+                .unwrap()
+                .scope()
+                .linear_team
+                .as_deref(),
+            Some("UP")
+        );
+        let missing = resolve(&programs, "example").unwrap_err().to_string();
+        assert!(
+            missing.contains("no program example; did you mean EXAMPLE?"),
+            "{missing}"
+        );
+        let fetched = fetch(&mut store, "example").unwrap_err().to_string();
+        assert!(fetched.contains("did you mean"), "{fetched}");
+        // Each document stays reachable and editable by its exact name.
+        set_fields(
+            &mut store,
+            "Example",
+            "x",
+            ProgramFields {
+                linear_team: Some("UP2".to_owned()),
+                ..ProgramFields::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            fetch(&mut store, "EXAMPLE")
+                .unwrap()
+                .scope()
+                .linear_team
+                .as_deref(),
+            Some("EX")
+        );
+        // A new name that differs from an existing one only in case is refused.
+        let mut lower = scope_of(SCOPE);
+        lower.program = "example".to_owned();
+        let refused = create(&mut store, &lower, "x").unwrap_err().to_string();
+        assert!(
+            refused.contains("program EXAMPLE exists; program names are case-sensitive"),
+            "{refused}"
+        );
+        assert_eq!(Programs::read(&mut store).unwrap().names().len(), 2);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-16", "FR-055-AC-20")]
+    fn a_record_that_does_not_decode_is_isolated_from_the_other_programs() {
+        let mut store = store();
+        store.insert_broken("ZZZ", "bad revision");
+        let programs = Programs::read(&mut store).unwrap();
+        assert_eq!(programs.names(), ["EXAMPLE", "ZZZ"]);
+        assert!(resolve(&programs, "EXAMPLE").is_ok());
+        edit_roster(
+            &mut store,
+            "EXAMPLE",
+            "x",
+            "host-d:example:lane-3",
+            Some(None),
+        )
+        .unwrap();
+        let broken = resolve(&programs, "ZZZ").unwrap_err().to_string();
+        assert!(broken.contains("does not decode"), "{broken}");
+        let fetched = fetch(&mut store, "ZZZ").unwrap_err().to_string();
+        assert!(fetched.contains("does not decode"), "{fetched}");
+        // A caller no readable program lists may own the broken record: exit 3, never "none".
+        let chosen = select(&programs, None, Ok("host-q:other:lane".to_owned())).unwrap_err();
+        assert!(
+            matches!(&chosen, RegistryError::Entry { message, .. } if message.contains("ZZZ")),
+            "{chosen}"
+        );
+        // The caller's own program is still chosen.
+        let own = select(&programs, None, Ok("host-b:example:lane-1".to_owned())).unwrap();
+        assert_eq!(own.name(), "EXAMPLE");
+    }
+
+    #[test]
+    #[trace("FR-055-AC-21")]
+    fn delete_removes_a_document_only_at_its_current_revision_valid_or_not() {
+        let mut store = store();
+        let mismatch = delete(&mut store, "EXAMPLE", 2).unwrap_err().to_string();
+        assert!(
+            mismatch.contains("is at revision 1, not 2; nothing was deleted"),
+            "{mismatch}"
+        );
+        assert!(fetch(&mut store, "EXAMPLE").is_ok());
+        let missing = delete(&mut store, "example", 1).unwrap_err().to_string();
+        assert!(missing.contains("did you mean EXAMPLE"), "{missing}");
+        delete(&mut store, "EXAMPLE", 1).unwrap();
+        assert!(Programs::read(&mut store).unwrap().names().is_empty());
+        // A document that fails the schema is deleted the same way, then recreated.
+        store
+            .put(
+                "OLD",
+                None,
+                &serde_json::json!({"version": 2, "program": "OLD"}),
+                "x",
+            )
+            .unwrap();
+        let invalid = fetch(&mut store, "OLD").unwrap_err().to_string();
+        assert!(
+            invalid.contains("ix-board program delete OLD --revision 1"),
+            "{invalid}"
+        );
+        delete(&mut store, "OLD", 1).unwrap();
+        create(&mut store, &ProgramScope::new("OLD"), "x").unwrap();
+        assert_eq!(fetch(&mut store, "OLD").unwrap().revision(), 1);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-19")]
+    fn retry_backoff_grows_and_varies() {
+        let delays: BTreeSet<u128> = (0..50).map(|_| backoff(3).as_millis()).collect();
+        assert!(
+            delays.iter().all(|delay| (30..50).contains(delay)),
+            "{delays:?}"
+        );
+        assert!(delays.len() > 1, "the jitter never varies: {delays:?}");
     }
 }

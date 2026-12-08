@@ -239,9 +239,19 @@ impl Report {
 
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-19")]
 pub(crate) fn load(program: &str) -> Result<(Config, String, Program), GuardError> {
+    load_within(program, std::time::Duration::from_secs(10))
+}
+
+/// [`load`] with `timeout` bounding the relay connection and each program read, so a Stop hook
+/// stays inside its `--timeout`.
+#[implements("FR-054-AC-7", "FR-054-AC-19")]
+pub(crate) fn load_within(
+    program: &str,
+    timeout: std::time::Duration,
+) -> Result<(Config, String, Program), GuardError> {
     let file =
         crate::settings_value().map_err(|error| GuardError::Configuration(error.to_string()))?;
-    let programs = crate::program_registry::Programs::load()
+    let programs = crate::program_registry::Programs::load_within(timeout)
         .map_err(|error| GuardError::Source(error.to_string()))?;
     load_from(file.as_ref(), &programs, program)
 }
