@@ -26,9 +26,13 @@ incremental reads; a longer lifetime is not the quota remedy.
 Before refreshing a dataset, the coordinator SHALL acquire an exclusive OS file
 lock adjacent to the shared SQLite file and recheck freshness and quota state
 after acquisition. The lock SHALL cover refresh and atomic publication; lock
-ownership SHALL be released by RAII and process termination. An ordinary wait
-SHALL last at most five seconds; a bounded wait SHALL also respect its remaining
-deadline. Waiters SHALL reuse a completed refresh rather than duplicate it. A
+ownership SHALL be released by RAII and process termination. An ordinary
+(foreground) wait for a live holder SHALL last until the holder's refresh
+finishes, at most 120 seconds (`IX_BOARD_REFRESH_LOCK_WAIT_SECONDS` overrides
+it), reporting progress on stderr at once and every ten seconds; a bounded wait
+(the coordinator guard behind the Stop hook, which stays fast by contract) SHALL last at
+most five seconds and SHALL also respect its remaining deadline. Waiters SHALL
+reuse a completed refresh rather than duplicate it. A
 forced refresh SHALL bypass TTL only, never quota, locking, or freshness recheck
 against a refresh completed after the operation began.
 
@@ -93,8 +97,9 @@ ordinary reads adopt the coordinated TTL and explicitly labeled fallback above.
 Cache recovery (SWM-399): default path selection verifies restricted permissions,
 SQLite writes and the adjacent lock file. Permission/read-only failures select a
 private per-user temporary cache automatically; corruption and lock contention
-remain errors. An explicit override never silently falls back. Ordinary refresh
-lock waits remain bounded to five seconds and identify the lock path and owner PID.
+remain errors. An explicit override never silently falls back. Refresh lock waits
+remain bounded (120 seconds ordinary, five seconds bounded) and identify the lock
+path and owner PID.
 
 ## Inputs
 
@@ -136,11 +141,12 @@ lock waits remain bounded to five seconds and identify the lock path and owner P
 | FR-004-AC-17 | A source that cannot honor a bound returns the explicit unsupported-bound error before any source read; its legacy read method still works unchanged. | Test |
 | FR-004-AC-18 | A structured RATELIMITED response during a bounded read returns the existing typed rate-limit error with its cooldown, not a timeout, and the library does not retry or sleep; a deadline that expires first returns the timeout. | Test |
 | FR-004-AC-19 | Given a cache that is locked for longer than the deadline, a bounded read returns the typed timeout within the deadline and does not read the source; a refreshed entry is written to the cache only before expiry. | Test |
-| FR-004-AC-20 | Two separately launched processes read the same expired dataset concurrently; exactly one source refresh occurs and the waiter reuses it after rechecking. A held lock causes ordinary fallback/error within five seconds, and terminating the owner releases the OS lock without a stale lockfile preventing recovery. | Test |
+| FR-004-AC-20 | Two separately launched processes read the same expired dataset concurrently; exactly one source refresh occurs and the waiter reuses it after rechecking. A lock held past the wait limit causes ordinary fallback/error at that limit, and terminating the owner releases the OS lock without a stale lockfile preventing recovery. | Test |
 | FR-004-AC-21 | A summary refresh, failed refresh, or fallback never advances detail freshness; pre-provenance snapshots have unknown age and fail bounded freshness checks. Fallback preserves unavailable components and does not invent zero values. | Test |
 | FR-004-AC-22 | If the default cache or its adjacent lock is inaccessible or read-only, automatic selection opens a writable private per-user temporary cache. An explicit IX_BOARD_CACHE_PATH failure names the path and ownership/permission or override fix. Corrupt databases and contention are reported without silently switching caches. | Test |
-| FR-004-AC-23 | A held refresh lock reports its path, recorded holder PID and age within five seconds; absent legacy holder metadata is explicitly unknown. Stale metadata cannot prevent acquisition after the OS releases the lock. Bounded reads retain their operation deadline. | Test |
+| FR-004-AC-23 | A held refresh lock reports its path, recorded holder PID and age when the wait starts; absent legacy holder metadata is explicitly unknown. Stale metadata cannot prevent acquisition after the OS releases the lock. Bounded reads retain their operation deadline. | Test |
 | FR-004-AC-24 | A dead-holder fixture is detected and its released OS lock is taken over without waiting for the timeout; the waiting caller can complete its status update. Contention emits an immediate stderr diagnostic with holder PID, age and lock path; an unreleased lock yields an explicit bounded failure, never a silent pending status update. A held OS lock is never bypassed by unlinking its file. | Test |
+| FR-004-AC-25 | A foreground read waiting on a live holder whose refresh takes longer than five seconds keeps waiting, reports progress on stderr, and then reuses the holder's published refresh without a second source fetch; only past 120 seconds (or `IX_BOARD_REFRESH_LOCK_WAIT_SECONDS`) does it fail with the holder named. A bounded read still gives up within five seconds and its deadline. | Test |
 
 ## Dependencies
 
