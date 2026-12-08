@@ -8,14 +8,14 @@
 
 use ix_board::fleet::FleetConfig;
 use ix_board::fleet::assign::{
-    AssignBus, AssignCaller, AssignError, AssignLedger, AssignReport, AssignRequest, NoLedger, RegistryView,
-    assign, render_text,
+    AssignBus, AssignCaller, AssignError, AssignLedger, AssignReport, AssignRequest, NoLedger,
+    RegistryView, assign, render_text,
 };
-use ix_board::fleet::observed::ObservedEvent;
 use ix_board::fleet::ledger::AssignSink;
+use ix_board::fleet::observed::ObservedEvent;
+use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_board::{Issue, IssueBatch, IssueId, ProjectId, TeamKey, WorkflowStateType};
 use ix_trace_rs::trace;
-use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use relay_core::fleet::FleetLane;
 use relay_core::receipts::ReceiptEvent;
 use relay_core::{AgentName, HerdrPlaceIds, Message, Place, Registration, Relay};
@@ -459,7 +459,14 @@ fn a_non_orchestrator_an_own_lane_a_stale_host_and_no_recipient_refuse_before_an
         ..req.clone()
     };
     assert!(matches!(
-        assign(&mut bus, &mut NoLedger, &unrostered, &issues, &orchestrator()).unwrap_err(),
+        assign(
+            &mut bus,
+            &mut NoLedger,
+            &unrostered,
+            &issues,
+            &orchestrator()
+        )
+        .unwrap_err(),
         AssignError::NotOrchestrator(_)
     ));
     let own = AssignRequest {

@@ -29,7 +29,9 @@ pub(crate) fn path() -> Option<PathBuf> {
         .or_else(|| {
             std::env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config"))
+                })
                 .map(|directory| directory.join("ix-board/config.toml"))
         })
 }

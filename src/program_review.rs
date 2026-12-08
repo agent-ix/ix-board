@@ -640,7 +640,10 @@ impl ScopedRoadmap {
             missing_projects: Vec::new(),
         };
         for reference in file.scope.iter().flat_map(|scope| &scope.refs) {
-            let label = reference.label.clone().unwrap_or_else(|| reference.id.clone());
+            let label = reference
+                .label
+                .clone()
+                .unwrap_or_else(|| reference.id.clone());
             match reference.kind {
                 ScopeRefKind::Initiative => {
                     if !initiatives.iter().any(|i| i.id == reference.id) {

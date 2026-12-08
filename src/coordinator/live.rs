@@ -209,7 +209,10 @@ pub(super) fn collect(
             crate::fleet::lane_scope::ticket_lists(scopes)
                 .into_iter()
                 .map(|(lane, tickets)| {
-                    (lane, tickets.iter().map(|t| t.to_uppercase()).collect::<Vec<_>>())
+                    (
+                        lane,
+                        tickets.iter().map(|t| t.to_uppercase()).collect::<Vec<_>>(),
+                    )
                 })
                 .collect::<BTreeMap<_, _>>(),
         ),
@@ -455,13 +458,20 @@ fn inventory(
 
 /// Names, on each lane, an observed ticket that is outside the lane scope (FR-055).
 #[implements("FR-054-AC-17", "FR-055-AC-7")]
-pub(crate) fn mark_out_of_scope(lanes: &mut [LaneObservation], snapshot: &crate::WorkspaceSnapshot) {
+pub(crate) fn mark_out_of_scope(
+    lanes: &mut [LaneObservation],
+    snapshot: &crate::WorkspaceSnapshot,
+) {
     for lane in lanes {
         let (Some(scope), Some(observed)) = (&lane.scope, &lane.observed) else {
             continue;
         };
         if !scope.contains(snapshot, observed) {
-            let refs: Vec<String> = scope.refs.iter().map(crate::work_scope::ScopeRef::key).collect();
+            let refs: Vec<String> = scope
+                .refs
+                .iter()
+                .map(crate::work_scope::ScopeRef::key)
+                .collect();
             lane.out_of_scope = Some(format!(
                 "out_of_scope: observed ticket {observed} is outside the lane scope {}",
                 refs.join(",")
@@ -537,7 +547,9 @@ fn evaluate_inventory(
     );
     // The queue excludes unresolved prerequisites; the shared warning pass above preserves
     // that uncertainty so exclusion cannot be mistaken for scope exhaustion.
-    let queue = crate::ready_queue_for(snapshot, |issue| in_scope.contains(issue.identifier.as_str()))
+    let queue = crate::ready_queue_for(snapshot, |issue| {
+        in_scope.contains(issue.identifier.as_str())
+    })
     .map_err(|error| GuardError::Source(error.to_string()))?;
     let github = match github {
         Ok(evidence) => Some(evidence),
@@ -676,9 +688,7 @@ mod tests {
         fn registry(&mut self) -> Result<crate::fleet::assign::RegistryView, String> {
             panic!("observed reads must use the already scoped report")
         }
-        fn lane_scopes(
-            &mut self,
-        ) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
+        fn lane_scopes(&mut self) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
             panic!("observed reads must use the already fetched lane scopes")
         }
         fn send(&mut self, _: &relay_core::Message) -> Result<Vec<relay_core::AgentName>, String> {
@@ -693,7 +703,10 @@ mod tests {
         fn write_scope(&mut self, _: &str, _: &crate::work_scope::Scope) -> Result<i64, String> {
             panic!("observed reads must not write lane scopes")
         }
-        fn lane_events(&mut self, _: &str) -> Result<Vec<crate::fleet::observed::ObservedEvent>, String> {
+        fn lane_events(
+            &mut self,
+            _: &str,
+        ) -> Result<Vec<crate::fleet::observed::ObservedEvent>, String> {
             Ok(self.0.clone())
         }
     }
@@ -1303,7 +1316,10 @@ mod rollout_tests {
             .expect("lane");
         assert_eq!(working.class, ClassKind::Working);
         assert_eq!(
-            working.scope.as_ref().and_then(crate::work_scope::Scope::current),
+            working
+                .scope
+                .as_ref()
+                .and_then(crate::work_scope::Scope::current),
             Some("QSL-7")
         );
     }

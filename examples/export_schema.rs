@@ -4,8 +4,8 @@
 //! Emit the JSON Schema of an ix-board public wire type for downstream generation.
 
 use ix_board::{
-    DriftReport, FocusHygieneReport, FocusPlanChunk, FocusStatus, NamedBatch,
-    NamedSelection, Project, ProjectChunk, ReadyItem,
+    DriftReport, FocusHygieneReport, FocusPlanChunk, FocusStatus, NamedBatch, NamedSelection,
+    Project, ProjectChunk, ReadyItem,
 };
 
 fn main() {

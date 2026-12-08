@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::work_scope::Scope;
 use ix_trace_rs::implements;
 use relay_core::Relay;
-use crate::work_scope::Scope;
 
 /// Connects to the relay named by the standard ix-relay settings.
 ///

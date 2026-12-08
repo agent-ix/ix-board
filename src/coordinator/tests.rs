@@ -1681,7 +1681,11 @@ fn an_out_of_scope_observed_ticket_is_named_in_the_finding_without_new_blocking(
         .observe(
             PROGRAM,
             &entry(true),
-            observation(START + 15 * MINUTE, vec![lane(ClassKind::Idle, Some("SWM-1"))], &["SWM-99"]),
+            observation(
+                START + 15 * MINUTE,
+                vec![lane(ClassKind::Idle, Some("SWM-1"))],
+                &["SWM-99"],
+            ),
         )
         .expect("inside");
     assert!(!inside.findings[0].action.contains("out_of_scope"));
@@ -1744,8 +1748,7 @@ fn membership_edits_reset_the_cached_report_and_idle_runs() {
         .expect("example scope")
     };
     let before = scope("");
-    let after =
-        scope("[[scope.refs]]\nkind = \"project\"\nid = \"p-2\"\n");
+    let after = scope("[[scope.refs]]\nkind = \"project\"\nid = \"p-2\"\n");
     assert_eq!(before.guard_revision(), after.guard_revision());
     assert_ne!(before.report_revision(), after.report_revision());
 

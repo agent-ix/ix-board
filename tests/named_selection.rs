@@ -3,10 +3,10 @@
 //! The version 3 named selection document, its decoder and its schema (FR-016).
 
 use ix_board::{
-    Error, Initiative, Issue, IssueId, MemberOutcome,
-    Milestone, NAMED_SELECTION_SCHEMA_VERSION, NamedMember, NamedMemberInput, NamedSelection,
-    NamedSelectionInput, Project, ProjectId, TeamKey, WorkflowStateType, WorkspaceSnapshot,
-    canonicalize_named_selection, decode_named_selection,
+    Error, Initiative, Issue, IssueId, MemberOutcome, Milestone, NAMED_SELECTION_SCHEMA_VERSION,
+    NamedMember, NamedMemberInput, NamedSelection, NamedSelectionInput, Project, ProjectId,
+    TeamKey, WorkflowStateType, WorkspaceSnapshot, canonicalize_named_selection,
+    decode_named_selection,
 };
 use ix_trace_rs::trace;
 use serde_json::{Value, json};

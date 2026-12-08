@@ -50,10 +50,7 @@ const MOVED: [(&str, &str); 5] = [
         "program",
         "pass --program P to the command; without it the program is the one whose herdr_workspace is the caller's",
     ),
-    (
-        "focus_window_secs",
-        "use observed_window_secs",
-    ),
+    ("focus_window_secs", "use observed_window_secs"),
     (
         "team_keys",
         "pass --program P; the key is the program scope file's linear_team",

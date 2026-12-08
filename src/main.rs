@@ -20,10 +20,10 @@ use ix_board::reconcile::{
 use ix_board::retro;
 use ix_board::{
     DriftConfig, DriftError, DriftEvidenceFile, DriftReport, Error, FocusExpansion,
-    FocusHygieneReport, FocusPlanChunk, FocusProjectMembership,
-    FocusStatus, IssueBatch, LinearGraphQlSource, NextStep, ProjectChunk, ProjectPriority,
-    ProjectRunStatus, ReadService, ReadyItem, ReferenceWarning, SearchResult, evaluate_drift,
-    evaluate_drift_file, render_drift_text,
+    FocusHygieneReport, FocusPlanChunk, FocusProjectMembership, FocusStatus, IssueBatch,
+    LinearGraphQlSource, NextStep, ProjectChunk, ProjectPriority, ProjectRunStatus, ReadService,
+    ReadyItem, ReferenceWarning, SearchResult, evaluate_drift, evaluate_drift_file,
+    render_drift_text,
 };
 use ix_cli_kit::exit::Outcome;
 use ix_cli_kit::secrets::{AppScope, SecretKey, SecretStore, SecretValue};
@@ -1046,7 +1046,7 @@ fn run(command: Command) -> Result<Output, Error> {
             matches!(command, Some(SaturationCommand::Collect)),
             program.as_deref(),
         )
-            .map(Output::FleetSaturation),
+        .map(Output::FleetSaturation),
         Command::Fleet {
             command:
                 FleetCommand::Assign {
@@ -5296,11 +5296,11 @@ mod tests {
         );
     }
     use super::{
-        Cli, Command, HostCommand, Output, ProgramRoadmap, scope_cli::{LaneCommand, ProgramCommand, ScopeCommand},
-        encode_output_json, format_issue_ref, format_snapshot_time_at,
-        linear_credential_error_state, output_outcome, prunable_paths_from_git_output,
-        render_chain, render_closed, render_focus_status, render_human, render_orphans,
-        render_reconcile, render_roadmap,
+        Cli, Command, HostCommand, Output, ProgramRoadmap, encode_output_json, format_issue_ref,
+        format_snapshot_time_at, linear_credential_error_state, output_outcome,
+        prunable_paths_from_git_output, render_chain, render_closed, render_focus_status,
+        render_human, render_orphans, render_reconcile, render_roadmap,
+        scope_cli::{LaneCommand, ProgramCommand, ScopeCommand},
     };
     use clap::Parser;
     use ix_board::fleet::{Defect, DefectKind, FleetReport};
@@ -6126,12 +6126,24 @@ mod tests {
         });
         assert_eq!(output_outcome(&list), Outcome::Ok);
         let text = render_human(&list);
-        assert!(text.contains("lane host-b:example:lane-1 slots=1 unregistered"), "{text}");
-        assert!(text.contains("unlisted session host-a:example:lane-9"), "{text}");
+        assert!(
+            text.contains("lane host-b:example:lane-1 slots=1 unregistered"),
+            "{text}"
+        );
+        assert!(
+            text.contains("unlisted session host-a:example:lane-9"),
+            "{text}"
+        );
     }
 
     #[test]
-    #[trace("FR-019-AC-9", "FR-024-AC-26", "FR-049-AC-13", "FR-055-AC-5", "FR-055-AC-10")]
+    #[trace(
+        "FR-019-AC-9",
+        "FR-024-AC-26",
+        "FR-049-AC-13",
+        "FR-055-AC-5",
+        "FR-055-AC-10"
+    )]
     fn program_commands_take_a_registered_program_name() {
         let check = Cli::try_parse_from(["ix-board", "program", "check", "QSL"])
             .expect("parse program check");
@@ -6154,19 +6166,33 @@ mod tests {
         let show = Cli::try_parse_from(["ix-board", "program", "show"]).expect("caller's program");
         assert!(matches!(
             show.command,
-            Command::Program { command: ProgramCommand::Show { program: None } }
+            Command::Program {
+                command: ProgramCommand::Show { program: None }
+            }
         ));
         assert!(Cli::try_parse_from(["ix-board", "scope", "show", "--program", "QSL"]).is_ok());
         assert!(
             Cli::try_parse_from([
-                "ix-board", "scope", "show", "--program", "QSL", "--lane", "a:b:c"
+                "ix-board",
+                "scope",
+                "show",
+                "--program",
+                "QSL",
+                "--lane",
+                "a:b:c"
             ])
             .is_err()
         );
         assert!(Cli::try_parse_from(["ix-board", "scope", "status", "--lane", "a:b:c"]).is_ok());
         assert!(
             Cli::try_parse_from([
-                "ix-board", "scope", "status", "--program", "QSL", "--project", "P"
+                "ix-board",
+                "scope",
+                "status",
+                "--program",
+                "QSL",
+                "--project",
+                "P"
             ])
             .is_err()
         );

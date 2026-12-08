@@ -218,7 +218,9 @@ impl Scope {
     #[implements("FR-055-AC-4")]
     pub fn contains(&self, snapshot: &WorkspaceSnapshot, identifier: &str) -> bool {
         let wanted = identifier.to_ascii_uppercase();
-        self.tickets().iter().any(|t| t.eq_ignore_ascii_case(&wanted))
+        self.tickets()
+            .iter()
+            .any(|t| t.eq_ignore_ascii_case(&wanted))
             || self.members(snapshot).contains(&wanted)
     }
 
@@ -238,7 +240,10 @@ impl Scope {
         for issue in &snapshot.issues {
             let upper = issue.identifier.to_ascii_uppercase();
             let mut inside = tickets.contains(&upper)
-                || issue.project_id.as_ref().is_some_and(|p| projects.contains(p));
+                || issue
+                    .project_id
+                    .as_ref()
+                    .is_some_and(|p| projects.contains(p));
             let mut seen = BTreeSet::new();
             let mut parent = issue.parent_id.as_ref();
             while !inside && let Some(id) = parent {
@@ -349,9 +354,10 @@ fn candidates(snapshot: &WorkspaceSnapshot, kinds: &[ScopeRefKind]) -> Vec<Candi
 pub fn resolve_ref(snapshot: &WorkspaceSnapshot, input: &str) -> Result<ScopeRef, Error> {
     let input = input.trim();
     let (kinds, value) = match input.split_once(':') {
-        Some((kind, value)) if ScopeRefKind::parse(kind).is_some() => {
-            (vec![ScopeRefKind::parse(kind).unwrap_or(ScopeRefKind::Ticket)], value.trim())
-        }
+        Some((kind, value)) if ScopeRefKind::parse(kind).is_some() => (
+            vec![ScopeRefKind::parse(kind).unwrap_or(ScopeRefKind::Ticket)],
+            value.trim(),
+        ),
         _ if is_ticket_identifier(input) => (vec![ScopeRefKind::Ticket], input),
         _ => (vec![ScopeRefKind::Initiative, ScopeRefKind::Project], input),
     };
@@ -379,7 +385,10 @@ pub fn resolve_ref(snapshot: &WorkspaceSnapshot, input: &str) -> Result<ScopeRef
     let all = candidates(snapshot, &kinds);
     let mut exact: Vec<ScopeRef> = Vec::new();
     for candidate in &all {
-        if candidate.aliases.iter().any(|a| a.eq_ignore_ascii_case(value))
+        if candidate
+            .aliases
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(value))
             && !exact.iter().any(|r| r.same(&candidate.reference))
         {
             exact.push(candidate.reference.clone());
@@ -463,7 +472,10 @@ impl std::fmt::Display for Unresolved {
 ///
 /// No input, an unresolvable input, or a duplicate reference.
 #[implements("FR-055-AC-2")]
-pub fn resolve_refs(snapshot: &WorkspaceSnapshot, inputs: &[String]) -> Result<Vec<ScopeRef>, Error> {
+pub fn resolve_refs(
+    snapshot: &WorkspaceSnapshot,
+    inputs: &[String],
+) -> Result<Vec<ScopeRef>, Error> {
     if inputs.is_empty() {
         return Err(Error::ScopeRef {
             message: "a scope needs at least one initiative, project or ticket".to_owned(),
@@ -600,7 +612,12 @@ mod tests {
         let snapshot = snapshot();
         let refs = resolve_refs(
             &snapshot,
-            &["parser".into(), "QSL-1".into(), "QSL-999".into(), "initiative:Language".into()],
+            &[
+                "parser".into(),
+                "QSL-1".into(),
+                "QSL-999".into(),
+                "initiative:Language".into(),
+            ],
         )
         .unwrap();
         assert_eq!(refs[0].key(), "project:p-1");
@@ -615,7 +632,10 @@ mod tests {
     fn ambiguous_and_unknown_names_list_candidates() {
         let snapshot = snapshot();
         let error = resolve_ref(&snapshot, "Language").unwrap_err().to_string();
-        assert!(error.contains("ambiguous") && error.contains("initiative:i-1"), "{error}");
+        assert!(
+            error.contains("ambiguous") && error.contains("initiative:i-1"),
+            "{error}"
+        );
         assert!(error.contains("project:p-3"), "{error}");
         let error = resolve_ref(&snapshot, "Pars").unwrap_err().to_string();
         assert!(error.contains("project:p-1 (Parser)"), "{error}");
@@ -632,9 +652,15 @@ mod tests {
             None,
             "h:w:t",
         );
-        assert!(lane.contains(&snapshot, "QSL-1"), "initiative project member");
+        assert!(
+            lane.contains(&snapshot, "QSL-1"),
+            "initiative project member"
+        );
         assert!(lane.contains(&snapshot, "qsl-2"), "explicit ticket");
-        assert!(lane.contains(&snapshot, "QSL-3"), "descendant of a ticket ref");
+        assert!(
+            lane.contains(&snapshot, "QSL-3"),
+            "descendant of a ticket ref"
+        );
         assert!(!lane.contains(&snapshot, "QSL-404"));
         assert_eq!(lane.current(), Some("QSL-2"));
         let other = Scope::new(

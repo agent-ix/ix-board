@@ -1303,7 +1303,11 @@ pub(crate) fn apply_pause(row: &mut LaneRow) {
 #[implements("FR-037-AC-1", "FR-037-AC-9", "FR-055-AC-7")]
 fn observed_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::observed::ObservedEvent]) {
     let window_ms = i64::try_from(ctx.cfg.observed_window.as_millis()).unwrap_or(i64::MAX);
-    let tickets = row.scope.as_ref().map(crate::work_scope::Scope::tickets).unwrap_or_default();
+    let tickets = row
+        .scope
+        .as_ref()
+        .map(crate::work_scope::Scope::tickets)
+        .unwrap_or_default();
     let keys = super::assign::ticket_keys(&ctx.cfg.team_keys, &tickets);
     let derived = super::observed::derive(events, ctx.now_ms, window_ms, None, &keys);
     row.observed = derived.ticket().map(str::to_owned);
@@ -1323,7 +1327,11 @@ fn observed_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::observe
     };
     if !inside {
         let (host, lane) = (row.host.clone(), row.lane.clone());
-        let shown: Vec<String> = scope.refs.iter().map(crate::work_scope::ScopeRef::key).collect();
+        let shown: Vec<String> = scope
+            .refs
+            .iter()
+            .map(crate::work_scope::ScopeRef::key)
+            .collect();
         ctx.defect(
             DefectKind::OutOfScope,
             "relay.lane_scope",

@@ -1427,7 +1427,10 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
     fn write_scope(&mut self, _: &str, _: &ix_board::work_scope::Scope) -> Result<i64, String> {
         Err("a tick writes no scope".to_owned())
     }
-    fn lane_events(&mut self, _: &str) -> Result<Vec<ix_board::fleet::observed::ObservedEvent>, String> {
+    fn lane_events(
+        &mut self,
+        _: &str,
+    ) -> Result<Vec<ix_board::fleet::observed::ObservedEvent>, String> {
         Ok(self.events.clone())
     }
 }

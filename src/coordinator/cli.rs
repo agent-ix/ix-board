@@ -133,17 +133,17 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 }
             };
             match retry(&program, &condition) {
-            Ok(report) => {
-                emit_report(&report, json);
-                ExitCode::SUCCESS
+                Ok(report) => {
+                    emit_report(&report, json);
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("{error}");
+                    let report = failure_report(&program, &error.to_string());
+                    emit_report(&report, json);
+                    ExitCode::from(1)
+                }
             }
-            Err(error) => {
-                eprintln!("{error}");
-                let report = failure_report(&program, &error.to_string());
-                emit_report(&report, json);
-                ExitCode::from(1)
-            }
-        }
         }
     }
 }

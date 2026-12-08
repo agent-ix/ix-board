@@ -129,8 +129,7 @@ fn lane_scope_inside(
 ) -> bool {
     scope.refs.iter().any(|reference| {
         let id = reference.id.as_str();
-        let listed =
-            |ids: &[String]| ids.iter().any(|selected| selected.eq_ignore_ascii_case(id));
+        let listed = |ids: &[String]| ids.iter().any(|selected| selected.eq_ignore_ascii_case(id));
         match reference.kind {
             ScopeRefKind::Ticket => {
                 listed(&selected.tickets)

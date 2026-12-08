@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use ix_board::{
-    DriftReport, FocusHygieneReport, FocusPlanChunk, FocusStatus, PrScopeSignal,
-    Project, ReadyItem,
+    DriftReport, FocusHygieneReport, FocusPlanChunk, FocusStatus, PrScopeSignal, Project, ReadyItem,
 };
 use ix_trace_rs::trace;
 

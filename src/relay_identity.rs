@@ -111,7 +111,8 @@ mod tests {
         );
         let alias: NativeIdentity = serde_json::from_value(serde_json::json!({"name":"draco:qsl:arch","address":"draco:qsl:arch","source":"alias"})).expect("alias wire");
         assert!(!alias.matches(genuine, "draco:qsl:arch", Some("w1:p1")));
-        let generic = crate::fleet::assign::AssignCaller::new(&"draco".parse().expect("machine"), None);
+        let generic =
+            crate::fleet::assign::AssignCaller::new(&"draco".parse().expect("machine"), None);
         assert_eq!(generic.name, "orchestrator@draco");
     }
 }

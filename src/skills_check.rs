@@ -71,20 +71,20 @@ impl HelpSource for AgentMsgHelp {
 }
 
 fn run_agent_msg(path: &[String]) -> Result<String, String> {
-                let output = std::process::Command::new("agent-msg")
-                    .args(path)
-                    .arg("--help")
-                    .output()
-                    .map_err(|error| format!("agent-msg cannot run: {error}"))?;
-                if output.status.success() {
-                    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-                } else {
-                    Err(format!(
-                        "`agent-msg {} --help` failed: {}",
-                        path.join(" "),
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    ))
-                }
+    let output = std::process::Command::new("agent-msg")
+        .args(path)
+        .arg("--help")
+        .output()
+        .map_err(|error| format!("agent-msg cannot run: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(format!(
+            "`agent-msg {} --help` failed: {}",
+            path.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
 }
 
 /// An invocation found in a skill file.
@@ -212,7 +212,9 @@ fn invocations_in(code: &str, line: usize, out: &mut Vec<Invocation>) {
     {
         let tail = &rest[at + program.len()..];
         let words = words(tail);
-        let text = format!("{program} {}", words.join(" ")).trim_end().to_owned();
+        let text = format!("{program} {}", words.join(" "))
+            .trim_end()
+            .to_owned();
         out.push(Invocation {
             line,
             program: program.to_owned(),
@@ -265,7 +267,11 @@ fn placeholder(word: &str) -> bool {
         || !word.chars().any(char::is_lowercase)
 }
 
-fn long_flag<'a>(command: &'a clap::Command, ancestors: &[&'a clap::Command], name: &str) -> Option<&'a clap::Arg> {
+fn long_flag<'a>(
+    command: &'a clap::Command,
+    ancestors: &[&'a clap::Command],
+    name: &str,
+) -> Option<&'a clap::Arg> {
     std::iter::once(command)
         .chain(ancestors.iter().rev().copied())
         .flat_map(clap::Command::get_arguments)
@@ -277,7 +283,11 @@ fn long_flag<'a>(command: &'a clap::Command, ancestors: &[&'a clap::Command], na
         })
 }
 
-fn short_flag<'a>(command: &'a clap::Command, ancestors: &[&'a clap::Command], name: char) -> Option<&'a clap::Arg> {
+fn short_flag<'a>(
+    command: &'a clap::Command,
+    ancestors: &[&'a clap::Command],
+    name: char,
+) -> Option<&'a clap::Arg> {
     std::iter::once(command)
         .chain(ancestors.iter().rev().copied())
         .flat_map(clap::Command::get_arguments)
@@ -299,14 +309,19 @@ fn check_clap(root: &clap::Command, words: &[String]) -> Result<(), String> {
         let word = &words[index];
         index += 1;
         if let Some(flag) = word.strip_prefix("--") {
-            let (name, inline) = flag.split_once('=').map_or((flag, false), |(n, _)| (n, true));
+            let (name, inline) = flag
+                .split_once('=')
+                .map_or((flag, false), |(n, _)| (n, true));
             if name.is_empty() || placeholder(name) {
                 continue;
             }
             let Some(arg) = long_flag(command, &ancestors, name) else {
                 return Err(format!("`{}` has no flag --{name}", path.join(" ")));
             };
-            if takes_value(arg) && !inline && words.get(index).is_some_and(|next| !next.starts_with('-')) {
+            if takes_value(arg)
+                && !inline
+                && words.get(index).is_some_and(|next| !next.starts_with('-'))
+            {
                 index += 1;
             }
         } else if let Some(shorts) = word.strip_prefix('-').filter(|s| !s.is_empty()) {
@@ -316,7 +331,10 @@ fn check_clap(root: &clap::Command, words: &[String]) -> Result<(), String> {
             let Some(arg) = short_flag(command, &ancestors, first) else {
                 return Err(format!("`{}` has no flag -{first}", path.join(" ")));
             };
-            if takes_value(arg) && shorts.len() == 1 && words.get(index).is_some_and(|next| !next.starts_with('-')) {
+            if takes_value(arg)
+                && shorts.len() == 1
+                && words.get(index).is_some_and(|next| !next.starts_with('-'))
+            {
                 index += 1;
             }
         } else if command.has_subcommands() {
@@ -344,12 +362,11 @@ fn parse_help(help: &str) -> (Vec<String>, Vec<String>) {
             in_commands = line.trim_end() == "Commands:";
             continue;
         }
-        if in_commands {
-            if let Some(name) = line.split_whitespace().next() {
-                if line.starts_with("  ") {
-                    commands.push(name.trim_end_matches(',').to_owned());
-                }
-            }
+        if in_commands
+            && line.starts_with("  ")
+            && let Some(name) = line.split_whitespace().next()
+        {
+            commands.push(name.trim_end_matches(',').to_owned());
         }
         for piece in line.split(|c: char| c.is_whitespace() || c == ',' || c == '[' || c == ']') {
             if let Some(flag) = piece.strip_prefix("--") {
@@ -378,7 +395,10 @@ fn check_help(help: &mut dyn HelpSource, words: &[String]) -> Result<(), String>
                 continue;
             }
             if !flags.iter().any(|known| known == name) && name != "help" {
-                return Err(format!("`agent-msg {}` has no flag --{name}", path.join(" ")).replace("  ", " "));
+                return Err(
+                    format!("`agent-msg {}` has no flag --{name}", path.join(" "))
+                        .replace("  ", " "),
+                );
             }
         } else if word.starts_with('-') {
             continue;
@@ -500,7 +520,12 @@ mod tests {
 
     fn tree() -> Command {
         let mut root = Command::new("ix-board")
-            .arg(Arg::new("json").long("json").global(true).action(ArgAction::SetTrue))
+            .arg(
+                Arg::new("json")
+                    .long("json")
+                    .global(true)
+                    .action(ArgAction::SetTrue),
+            )
             .subcommand(
                 Command::new("scope")
                     .subcommand(
@@ -574,7 +599,10 @@ mod tests {
         let text = "`ix-board scope show --program <P> --json`\n`ix-board scope set QSL-1 \"Parser work\"`\n`ix-board scope show [--program P | --lane ADDR]`\n`ix-board focus status`\n`ix-board next --program qsl`\n`ix-board <command>`\n";
         let (count, findings) = check_text(Path::new("s/SKILL.md"), text, &root, &mut help);
         assert_eq!(count, 6);
-        let shown: Vec<(usize, &str)> = findings.iter().map(|f| (f.line, f.reason.as_str())).collect();
+        let shown: Vec<(usize, &str)> = findings
+            .iter()
+            .map(|f| (f.line, f.reason.as_str()))
+            .collect();
         assert_eq!(
             shown,
             [
@@ -597,7 +625,10 @@ mod tests {
         let mut help = agent_msg();
         let text = "`agent-msg send --urgent ADDR \"hi\"`\n`agent-msg whoami --json`\n`agent-msg focus set`\n`agent-msg whoami --verbose`\n";
         let (_, findings) = check_text(Path::new("SKILL.md"), text, &root, &mut help);
-        let shown: Vec<(usize, &str)> = findings.iter().map(|f| (f.line, f.reason.as_str())).collect();
+        let shown: Vec<(usize, &str)> = findings
+            .iter()
+            .map(|f| (f.line, f.reason.as_str()))
+            .collect();
         assert_eq!(
             shown,
             [

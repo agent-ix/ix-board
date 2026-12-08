@@ -281,9 +281,8 @@ fn snapshot() -> Result<ix_board::WorkspaceSnapshot, Error> {
 
 /// Who is setting a scope: the caller's verified address, else the local user.
 fn setter() -> String {
-    program_registry::caller_address().unwrap_or_else(|_| {
-        std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned())
-    })
+    program_registry::caller_address()
+        .unwrap_or_else(|_| std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned()))
 }
 
 enum Owner {
@@ -301,7 +300,9 @@ impl Owner {
             (None, None) => program_registry::caller_address()
                 .map(Self::Lane)
                 .map_err(|reason| Error::ScopeRef {
-                    message: format!("pass --program or --lane: the caller's lane is unknown ({reason})"),
+                    message: format!(
+                        "pass --program or --lane: the caller's lane is unknown ({reason})"
+                    ),
                 }),
         }
     }
@@ -353,8 +354,9 @@ impl Owner {
             Self::Lane(lane) => {
                 let mut relay = relay()?;
                 match scope {
-                    Some(scope) => ix_board::fleet::lane_scope::write(&mut relay, lane, &scope)
-                        .map(Some),
+                    Some(scope) => {
+                        ix_board::fleet::lane_scope::write(&mut relay, lane, &scope).map(Some)
+                    }
                     None => ix_board::fleet::lane_scope::clear(&mut relay, lane).map(|_| None),
                 }
                 .map_err(relay_error)
@@ -486,7 +488,8 @@ fn default_scope_path(program: &str) -> Result<PathBuf, Error> {
 pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
     match command {
         ProgramCommand::Show { program } => {
-            let program = program_registry::select_configured(program.as_deref()).map_err(review)?;
+            let program =
+                program_registry::select_configured(program.as_deref()).map_err(review)?;
             Ok(Output::ProgramShow(Box::new(ProgramShow::of(&program))))
         }
         ProgramCommand::Create {
@@ -533,10 +536,12 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             LaneCommand::Remove { program, address } => edit_roster(&program, &address, None),
             LaneCommand::List { program, timeout } => {
                 let program = program_registry::resolve_configured(&program).map_err(review)?;
-                Ok(Output::ProgramLanes(program_registry::registered_lane_list(
-                    &program,
-                    std::time::Duration::from_secs(timeout),
-                )))
+                Ok(Output::ProgramLanes(
+                    program_registry::registered_lane_list(
+                        &program,
+                        std::time::Duration::from_secs(timeout),
+                    ),
+                ))
             }
         },
     }
@@ -605,13 +610,19 @@ pub fn render_program(show: &ProgramShow) -> String {
     match &show.scope {
         Some(scope) => {
             lines.push("scope:".to_owned());
-            lines.extend(render_scope(scope).into_iter().map(|line| format!("  {line}")));
+            lines.extend(
+                render_scope(scope)
+                    .into_iter()
+                    .map(|line| format!("  {line}")),
+            );
         }
         None => lines.push("scope: none".to_owned()),
     }
-    lines.extend(show.lanes.iter().map(|LaneRef { address, slots }| {
-        format!("lane: {address} slots={}", slots.unwrap_or(1))
-    }));
+    lines.extend(
+        show.lanes.iter().map(|LaneRef { address, slots }| {
+            format!("lane: {address} slots={}", slots.unwrap_or(1))
+        }),
+    );
     lines.extend(show.repos.iter().map(|repo| format!("repo: {repo}")));
     lines.join("\n")
 }
@@ -628,7 +639,10 @@ pub fn render_lanes(list: &LaneList) -> String {
             Some(false) => "unregistered",
             None => "registration unknown",
         };
-        lines.push(format!("lane {} slots={} {registered}", lane.address, lane.slots));
+        lines.push(format!(
+            "lane {} slots={} {registered}",
+            lane.address, lane.slots
+        ));
     }
     for address in &list.unlisted {
         lines.push(format!("unlisted session {address}"));

@@ -330,7 +330,9 @@ pub fn select(
     };
     let workspace = caller_workspace.map_err(|reason| RegistryError::Entry {
         program: "*".to_owned(),
-        message: format!("pass --program: the caller's Herdr workspace is unknown ({reason}); {listed}"),
+        message: format!(
+            "pass --program: the caller's Herdr workspace is unknown ({reason}); {listed}"
+        ),
     })?;
     let mut matching = Vec::new();
     for name in &names {
@@ -429,8 +431,8 @@ pub fn registered_text(existing: &str, program: &str, scope: &Path) -> Result<St
     if !scope.is_absolute() {
         return Err(format!("scope path {} must be absolute", scope.display()));
     }
-    let parsed: toml::Value =
-        toml::from_str(existing).map_err(|error| format!("configuration does not parse: {error}"))?;
+    let parsed: toml::Value = toml::from_str(existing)
+        .map_err(|error| format!("configuration does not parse: {error}"))?;
     if program_names(Some(&parsed))
         .iter()
         .any(|name| name.eq_ignore_ascii_case(program))
@@ -461,8 +463,9 @@ pub fn create(scope: &ProgramScope, scope_path: &Path) -> Result<ProgramDefiniti
         program: scope.program.clone(),
         message,
     };
-    let config = crate::settings::path()
-        .ok_or_else(|| entry("no ix-board configuration path (set HOME or IX_BOARD_CONFIG_PATH)".into()))?;
+    let config = crate::settings::path().ok_or_else(|| {
+        entry("no ix-board configuration path (set HOME or IX_BOARD_CONFIG_PATH)".into())
+    })?;
     let existing = match std::fs::read_to_string(&config) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
@@ -485,7 +488,11 @@ pub fn create(scope: &ProgramScope, scope_path: &Path) -> Result<ProgramDefiniti
     std::fs::write(&staging, text)
         .and_then(|()| std::fs::rename(&staging, &config))
         .map_err(|error| entry(format!("{}: {error}", config.display())))?;
-    Ok(ProgramDefinition::new(scope_path.to_owned(), false, scope.clone()))
+    Ok(ProgramDefinition::new(
+        scope_path.to_owned(),
+        false,
+        scope.clone(),
+    ))
 }
 
 /// Refuses the retired `[coordinator.programs]` table.
@@ -545,10 +552,7 @@ pub struct LaneList {
 /// Lists the program's lanes against the registered `server:workspace:tab` addresses, or against
 /// no registry when `registered` is an error.
 #[implements("FR-019-AC-9")]
-pub fn lane_list(
-    program: &ProgramDefinition,
-    registered: Result<Vec<String>, String>,
-) -> LaneList {
+pub fn lane_list(program: &ProgramDefinition, registered: Result<Vec<String>, String>) -> LaneList {
     let workspace = program.herdr_workspace().to_owned();
     let roles: BTreeSet<String> = program.leads().iter().map(|a| a.to_lowercase()).collect();
     let listed: BTreeSet<String> = program
@@ -886,7 +890,10 @@ address = "host-c:example:lane-2"
         let dir = tempfile::tempdir().unwrap();
         let path = write_scope(dir.path(), "program = \"EXAMPLE\"\n");
         let error = ProgramScope::load(&path).unwrap_err().to_string();
-        assert!(error.contains("no version") && error.contains("scope set"), "{error}");
+        assert!(
+            error.contains("no version") && error.contains("scope set"),
+            "{error}"
+        );
         let path = write_scope(dir.path(), "version = 1\nprogram = \"EXAMPLE\"\n");
         let error = ProgramScope::load(&path).unwrap_err().to_string();
         assert!(error.contains("version 1"), "{error}");
@@ -923,10 +930,20 @@ address = "host-c:example:lane-2"
         let config = settings(&path, "");
         let found = select(Some(&config), None, Ok("example".into())).unwrap();
         assert_eq!(found.name(), "EXAMPLE");
-        let error = select(Some(&config), None, Ok("other".into())).unwrap_err().to_string();
-        assert!(error.contains("--program") && error.contains("EXAMPLE"), "{error}");
-        let error = select(Some(&config), None, Err("no relay".into())).unwrap_err().to_string();
-        assert!(error.contains("no relay") && error.contains("EXAMPLE"), "{error}");
+        let error = select(Some(&config), None, Ok("other".into()))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("--program") && error.contains("EXAMPLE"),
+            "{error}"
+        );
+        let error = select(Some(&config), None, Err("no relay".into()))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("no relay") && error.contains("EXAMPLE"),
+            "{error}"
+        );
         assert!(select(Some(&config), Some("example"), Err(String::new())).is_ok());
     }
 
@@ -937,7 +954,10 @@ address = "host-c:example:lane-2"
         let text = registered_text(existing, "NEW", Path::new("/scopes/NEW.toml")).unwrap();
         assert!(text.starts_with(existing));
         let parsed: toml::Value = toml::from_str(&text).unwrap();
-        assert_eq!(parsed["programs"]["NEW"]["scope"].as_str(), Some("/scopes/NEW.toml"));
+        assert_eq!(
+            parsed["programs"]["NEW"]["scope"].as_str(),
+            Some("/scopes/NEW.toml")
+        );
         assert!(registered_text(&text, "new", Path::new("/scopes/x.toml")).is_err());
         assert!(registered_text(existing, "NEW", Path::new("NEW.toml")).is_err());
     }
@@ -954,7 +974,10 @@ address = "host-c:example:lane-2"
         assert!(edit_roster(&program, "HOST-D:example:lane-3", Some(None)).is_err());
         edit_roster(&program, "host-b:example:lane-1", None).unwrap();
         let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
-        assert_eq!(program.lane_addresses(), ["host-c:example:lane-2", "host-d:example:lane-3"]);
+        assert_eq!(
+            program.lane_addresses(),
+            ["host-c:example:lane-2", "host-d:example:lane-3"]
+        );
         assert_eq!(program.scope_selectors(), ["project:p-1"]);
         assert!(edit_roster(&program, "host-b:example:lane-1", None).is_err());
     }

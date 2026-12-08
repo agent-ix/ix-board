@@ -37,10 +37,10 @@ mod relay_identity;
 pub mod retro;
 mod scope;
 mod settings;
+pub mod skills_check;
 mod state_path;
 mod summary_cache;
 pub mod team_metrics;
-pub mod skills_check;
 pub mod work_scope;
 
 /// The parsed ix-board configuration file, if one exists.
@@ -91,11 +91,11 @@ pub use model::{
     ChunkIssue, FocusActivity, FocusActivityKind, FocusActivityPr, FocusBlocker, FocusExpansion,
     FocusIssue, FocusIssueClassification, FocusMember, FocusMilestone, FocusMilestoneStatus,
     FocusPlanChunk, FocusPlanIssue, FocusProgress, FocusProject, FocusProjectMembership,
-    FocusProjectStatus, FocusSelection, FocusStateCount, FocusStatus,
-    FocusUnmilestonedStatus, Initiative, Issue, IssueBatch, IssueId, Milestone, NextStep, Project,
-    ProjectChunk, ProjectCompletion, ProjectId, ProjectPriority, ProjectRunStatus,
-    ProjectStatusCategory, PullRequestFact, PullRequestStatus, ReadyItem, SearchKind, SearchResult,
-    TeamKey, WorkflowStateType, WorkspaceSnapshot,
+    FocusProjectStatus, FocusSelection, FocusStateCount, FocusStatus, FocusUnmilestonedStatus,
+    Initiative, Issue, IssueBatch, IssueId, Milestone, NextStep, Project, ProjectChunk,
+    ProjectCompletion, ProjectId, ProjectPriority, ProjectRunStatus, ProjectStatusCategory,
+    PullRequestFact, PullRequestStatus, ReadyItem, SearchKind, SearchResult, TeamKey,
+    WorkflowStateType, WorkspaceSnapshot,
 };
 
 pub use focus_activity::DEFAULT_CLOSED_SINCE_SECONDS;

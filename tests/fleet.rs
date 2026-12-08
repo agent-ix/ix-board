@@ -1520,10 +1520,16 @@ fn an_observed_ticket_outside_the_lane_scope_raises_out_of_scope() {
         ],
     );
     world.relay.lane_scopes = BTreeMap::from([
-        ("h:w:wrong".to_owned(), lane_scope(&[(ScopeRefKind::Ticket, "SWM-1")])),
+        (
+            "h:w:wrong".to_owned(),
+            lane_scope(&[(ScopeRefKind::Ticket, "SWM-1")]),
+        ),
         (
             "h:w:right".to_owned(),
-            lane_scope(&[(ScopeRefKind::Ticket, "SWM-2"), (ScopeRefKind::Ticket, "SWM-4")]),
+            lane_scope(&[
+                (ScopeRefKind::Ticket, "SWM-2"),
+                (ScopeRefKind::Ticket, "SWM-4"),
+            ]),
         ),
     ]);
     world.relay.observed_events = BTreeMap::from([
@@ -1585,13 +1591,22 @@ fn lanes_sharing_a_project_or_initiative_raise_scope_overlap() {
     world.relay.lane_scopes = BTreeMap::from([
         (
             "h:w:a".to_owned(),
-            lane_scope(&[(ScopeRefKind::Project, "p-1"), (ScopeRefKind::Ticket, "SWM-1")]),
+            lane_scope(&[
+                (ScopeRefKind::Project, "p-1"),
+                (ScopeRefKind::Ticket, "SWM-1"),
+            ]),
         ),
         (
             "h:w:b".to_owned(),
-            lane_scope(&[(ScopeRefKind::Ticket, "SWM-1"), (ScopeRefKind::Project, "p-1")]),
+            lane_scope(&[
+                (ScopeRefKind::Ticket, "SWM-1"),
+                (ScopeRefKind::Project, "p-1"),
+            ]),
         ),
-        ("h:w:c".to_owned(), lane_scope(&[(ScopeRefKind::Project, "p-2")])),
+        (
+            "h:w:c".to_owned(),
+            lane_scope(&[(ScopeRefKind::Project, "p-2")]),
+        ),
     ]);
     let report = world.run();
     let overlaps: Vec<_> = report

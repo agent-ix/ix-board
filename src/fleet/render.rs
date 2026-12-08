@@ -35,7 +35,11 @@ fn lane_notes(row: &LaneRow) -> String {
         );
     }
     if let Some(scope) = &row.scope {
-        let refs: Vec<String> = scope.refs.iter().map(crate::work_scope::ScopeRef::key).collect();
+        let refs: Vec<String> = scope
+            .refs
+            .iter()
+            .map(crate::work_scope::ScopeRef::key)
+            .collect();
         let _ = write!(notes, "  scope={}", refs.join(","));
     }
     if let Some(current) = &row.current {

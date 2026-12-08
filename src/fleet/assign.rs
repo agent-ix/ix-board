@@ -8,14 +8,16 @@
 //! The command talks to the relay through [`AssignBus`], implemented for [`Relay`].
 
 use super::observed::ObservedEvent;
-use crate::work_scope::Scope;
 use crate::model::{Issue, IssueBatch, WorkflowStateType};
+use crate::work_scope::Scope;
 use ix_trace_rs::implements;
 use relay_core::assignment::lane_address;
-use relay_core::scope::MAX_SCOPE_TICKET_BYTES;
 use relay_core::fleet::{FleetLane, fleet_registry};
 use relay_core::receipts::{RECEIPT_PAGE_CAP, ReceiptEvent, ReceiptRequest};
-use relay_core::{ACTIVITY_MAX_EVENTS, Address, AgentName, MachineName, Message, Relay, Target, text};
+use relay_core::scope::MAX_SCOPE_TICKET_BYTES;
+use relay_core::{
+    ACTIVITY_MAX_EVENTS, Address, AgentName, MachineName, Message, Relay, Target, text,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use thiserror::Error as ThisError;
@@ -60,9 +62,7 @@ pub enum AssignError {
         state: String,
     },
     /// The caller is not the orchestrator of the program whose roster lists the lane.
-    #[error(
-        "not_orchestrator: {0}"
-    )]
+    #[error("not_orchestrator: {0}")]
     NotOrchestrator(String),
     /// The caller is the target lane.
     #[error("own_lane: a lane does not write its own assignment list")]
@@ -511,7 +511,9 @@ pub fn assign(
         (Some(orchestrator), caller) => {
             return Err(AssignError::NotOrchestrator(format!(
                 "the program orchestrator is {orchestrator}; the caller is {}",
-                caller.as_ref().map_or_else(|| "unknown".to_owned(), ToString::to_string)
+                caller
+                    .as_ref()
+                    .map_or_else(|| "unknown".to_owned(), ToString::to_string)
             )));
         }
     }
