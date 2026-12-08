@@ -175,7 +175,7 @@ enum Command {
         #[command(subcommand)]
         command: scope_cli::ScopeCommand,
     },
-    /// Show, create and check programs and edit their lane rosters.
+    /// Show, create, check and edit programs: roles, repositories and lane rosters.
     Program {
         #[command(subcommand)]
         command: scope_cli::ProgramCommand,
@@ -6163,7 +6163,9 @@ mod tests {
         "FR-024-AC-26",
         "FR-049-AC-13",
         "FR-055-AC-5",
-        "FR-055-AC-10"
+        "FR-055-AC-10",
+        "FR-055-AC-17",
+        "FR-055-AC-18"
     )]
     fn program_commands_take_a_registered_program_name() {
         let check = Cli::try_parse_from(["ix-board", "program", "check", "QSL"])
@@ -6184,6 +6186,39 @@ mod tests {
             Command::Program { command: ProgramCommand::Lane { command: LaneCommand::List { program, timeout: 20 } } }
                 if program == "QSL"
         ));
+        assert!(
+            Cli::try_parse_from([
+                "ix-board",
+                "program",
+                "set",
+                "QSL",
+                "--planner",
+                "a:b:c",
+                "--linear-team",
+                "Q"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "ix-board",
+                "program",
+                "repo",
+                "add",
+                "QSL",
+                "o/r",
+                "--purpose",
+                "docs"
+            ])
+            .is_ok()
+        );
+        assert!(
+            Cli::try_parse_from(["ix-board", "program", "repo", "add", "QSL", "o/r"]).is_err(),
+            "a repository needs its purpose"
+        );
+        assert!(
+            Cli::try_parse_from(["ix-board", "program", "repo", "remove", "QSL", "o/r"]).is_ok()
+        );
         let show = Cli::try_parse_from(["ix-board", "program", "show"]).expect("caller's program");
         assert!(matches!(
             show.command,

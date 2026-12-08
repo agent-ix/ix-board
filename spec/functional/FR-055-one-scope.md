@@ -59,8 +59,13 @@ JSON field.
    project reference get one `scope_overlap` notice naming the lanes and the shared
    references.
 7. **Programs.** `program show P`, `program create P --coordinator ADDR --workspace WS
-   [--linear-team T]`, `program check P`, `program lane add|remove P ADDR` and
-   `program lane list P` read and write the program registry and scope files. `program
+   [--linear-team T]`, `program check P`, `program set P [--coordinator ADDR] [--orchestrator ADDR]
+   [--planner ADDR] [--workspace WS] [--linear-team T]`, `program repo add P OWNER/NAME
+   --purpose TEXT`, `program repo remove P OWNER/NAME`, `program lane add|remove P ADDR`
+   and `program lane list P` read and write the program registry and scope files, so no
+   agent edits a scope file by hand. `program set` rewrites only the keys it is given;
+   every edit goes through the one scope-file writer, which validates the whole file
+   before replacing it. `program
    create` writes a new version-2 scope file and appends `[programs.P] scope = …` to the
    configuration without changing the rest of it. `program lane list` reports each
    listed lane's registration and the unlisted sessions of the workspace; an unreadable
@@ -78,7 +83,8 @@ JSON field.
     stdout. `scope show --program P|--lane ADDR --json` prints
     `{"owner":{"kind":"program"|"lane","id":…},"scope":<scope>|null}`. `program show [P]
     --json` prints the program's `program`, `linear_team`, `herdr_workspace`,
-    `coordinator`, `orchestrator`, `planner`, `lanes[{address}]` and `scope` (or null);
+    `coordinator`, `orchestrator`, `planner`, `lanes[{address}]`,
+    `repos[{name,purpose}]` and `scope` (or null);
     without P it shows the caller's program.
 11. **Sent, not stored.** When `fleet assign` has sent the message but the lane scope
     write fails, it exits non-zero, reports `sent, scope not stored`, tells the caller
@@ -116,6 +122,8 @@ JSON field.
 | FR-055-AC-14 | A `fleet assign` whose message was sent but whose scope write failed exits non-zero, says `sent, scope not stored` and `do not resend`, names `scope set --lane`, and sends once. | Test |
 | FR-055-AC-15 | The ledger has schema version 14 and no table, view or column named with the retired word; a cache of another layout version is discarded on open and its entries are not served, while other tables in the file are kept. | Test |
 | FR-055-AC-16 | Without `--program`, an invalid or unreadable scope file of another program does not affect selection; the matched program's invalid file is an error; no matching program exits 2 with `{"error":"no_program","workspace":…}` under `--json`, and a load failure exits 3. | Test |
+| FR-055-AC-17 | `program set` rewrites only the role, workspace and team keys it is given and keeps every other key of the scope file; no key, an empty value or a role that is not `server:workspace:tab` is refused and leaves the file unchanged. | Test |
+| FR-055-AC-18 | `program repo add` appends a `[[repos]]` entry with its purpose and `program repo remove` deletes one; adding a listed repository, removing an unlisted one, an invalid `owner/name` or an empty purpose is refused; `program show` lists each repository with its purpose. | Test |
 
 ## Dependencies
 

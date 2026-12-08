@@ -50,9 +50,9 @@
       ]
     },
     {
-      "id": "focus",
+      "id": "scope",
       "width": 860, "height": 262,
-      "label": "A focus is a union of initiative, project, milestone and issue selectors. ix-board resolves it to a deduplicated set of issues with their blocker layers. The status, hygiene, plan-chunk and report commands read that set.",
+      "label": "A scope is a union of initiative, project, milestone and issue selectors. ix-board resolves it to a deduplicated set of issues with their blocker layers. The status, hygiene, plan and expand commands read that set.",
       "items": [
         {"k":"box","at":[0,0,230,52],"role":"ink","title":"--initiative","subs":["UUID, I-10 or name"]},
         {"k":"box","at":[0,66,230,52],"role":"ink","title":"--project","subs":["UUID, identifier or name"]},
@@ -64,7 +64,7 @@
         {"k":"line","points":[[230,158],[262,158]],"arrow":false},
         {"k":"line","points":[[230,224],[262,224]],"arrow":false},
         {"k":"line","points":[[262,125],[297,125]]},
-        {"k":"box","at":[300,86,220,78],"role":"logic","title":"focus issues","subs":["deduplicated union","blocker layers"]},
+        {"k":"box","at":[300,86,220,78],"role":"logic","title":"scope issues","subs":["deduplicated union","blocker layers"]},
         {"k":"text","at":[300,191],"text":"--work-milestone narrows","role":"muted","size":13},
         {"k":"text","at":[300,211],"text":"ready work and handoff roots","role":"muted","size":13},
         {"k":"line","points":[[520,125],[552,125]],"role":"logic","arrow":false},
@@ -74,9 +74,9 @@
         {"k":"line","points":[[552,92],[597,92]],"role":"logic"},
         {"k":"box","at":[600,66,260,52],"role":"evidence","title":"hygiene","subs":["findings · diff"]},
         {"k":"line","points":[[552,158],[597,158]],"role":"logic"},
-        {"k":"box","at":[600,132,260,52],"role":"evidence","title":"plan-chunk","subs":["ordered handoff"]},
+        {"k":"box","at":[600,132,260,52],"role":"evidence","title":"plan","subs":["ordered handoff"]},
         {"k":"line","points":[[552,224],[597,224]],"role":"logic"},
-        {"k":"box","at":[600,198,260,52],"role":"evidence","title":"report","subs":["versioned JSON record"]}
+        {"k":"box","at":[600,198,260,52],"role":"evidence","title":"expand","subs":["issues · prerequisite layers"]}
       ]
     },
     {
@@ -85,12 +85,12 @@
       "let": {
         "groups": [
           {"t":"Ready queue","s":["next · project-chunk","search · issues"],"y":36},
-          {"t":"Focus","s":["expand · status · report","hygiene · plan-chunk"],"y":112},
-          {"t":"Program review","s":["scope check · roadmap · orphans","chain · reconcile"],"y":188},
+          {"t":"Scope","s":["set · show · expand","status · hygiene · plan"],"y":112},
+          {"t":"Program review","s":["program check · roadmap · orphans","chain · reconcile"],"y":188},
           {"t":"Agents and drift","s":["agents · drift"],"y":264}
         ]
       },
-      "label": "ix-board reads Linear into a SQLite snapshot that expires after {cache_minutes} minutes. Four command groups read that snapshot: ready queue, focus, program review, and agents and drift. GitHub pull requests and Herdr agent panes are read directly by the commands that need them. Every command prints text or JSON, and the Claude Code and Codex plugin skills read the JSON.",
+      "label": "ix-board reads Linear into a SQLite snapshot that expires after {cache_minutes} minutes. Four command groups read that snapshot: ready queue, scope, program review, and agents and drift. GitHub pull requests and Herdr agent panes are read directly by the commands that need them. Every command prints text or JSON, and the Claude Code and Codex plugin skills read the JSON.",
       "items": [
         {"k":"rect","at":[220,0,560,340],"role":"faint","dashed":true,"fill":false},
         {"k":"text","at":[240,24],"text":"ix-board","role":"muted","font":"title"},

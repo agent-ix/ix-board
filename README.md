@@ -111,7 +111,7 @@ selectors, and read the resulting issue set and its blocker layers.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/scope-dark.svg">
-  <img alt="A scope is a union of initiative, project, milestone and issue selectors. ix-board resolves it to a deduplicated set of issues with their blocker layers. The status, hygiene and plan commands read that set." src="docs/images/scope-light.svg">
+  <img alt="A scope is a union of initiative, project, milestone and issue selectors. ix-board resolves it to a deduplicated set of issues with their blocker layers. The status, hygiene, plan and expand commands read that set." src="docs/images/scope-light.svg">
 </picture>
 
 | Command | Output |

@@ -9,18 +9,21 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
-const KNOWN: [&str; 7] = [
+const KNOWN: [&str; 6] = [
     "stale_pr_after_secs",
     "drain_build_window_secs",
     "drain_cap_secs",
     "standing_orders_path",
     "default_busy_target",
     "busy_targets",
-    "lane_capacity",
 ];
 
 /// `[fleet_tick]` keys replaced by the program registry, with the place that replaced each.
-const MOVED: [(&str, &str); 4] = [
+const MOVED: [(&str, &str); 5] = [
+    (
+        "lane_capacity",
+        "set lane_capacity under [fleet.capacity_limits.<host>]; fleet tick and saturation read that one setting",
+    ),
     (
         "orchestrator",
         "set [fleet].program; the address is the program scope file's orchestrator",
@@ -60,7 +63,8 @@ pub struct TickSettings {
     pub leads: BTreeMap<String, String>,
     /// Host (lower case) to its busy-ratio target.
     pub busy_targets: BTreeMap<String, f64>,
-    /// Host (lower case) to its lane capacity, the bound of a free lane slot.
+    /// Host (lower case) to its lane capacity, the bound of a free lane slot, from
+    /// `[fleet.capacity_limits.<host>].lane_capacity`.
     pub lane_capacity: BTreeMap<String, u32>,
     /// The planner session of every project of the program scope.
     pub planner: Option<String>,
@@ -127,6 +131,34 @@ fn sub<'a>(table: &'a toml::Table, key: &str) -> Result<Option<&'a toml::Table>,
         .transpose()
 }
 
+/// `lane_capacity` of each `[fleet.capacity_limits.<host>]`, the one lane-capacity setting.
+#[implements("FR-038-AC-29")]
+fn lane_capacities(file: Option<&toml::Value>) -> Result<BTreeMap<String, u32>, FleetError> {
+    let mut out = BTreeMap::new();
+    let Some(limits) = file
+        .and_then(|f| f.get("fleet"))
+        .and_then(|fleet| fleet.get("capacity_limits"))
+        .and_then(toml::Value::as_table)
+    else {
+        return Ok(out);
+    };
+    for (host, entry) in limits {
+        if let Some(value) = entry.get("lane_capacity") {
+            let n = value
+                .as_integer()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| *n > 0)
+                .ok_or_else(|| {
+                    FleetError::Config(format!(
+                        "fleet.capacity_limits.{host}.lane_capacity must be a positive whole number"
+                    ))
+                })?;
+            out.insert(host.to_lowercase(), n);
+        }
+    }
+    Ok(out)
+}
+
 impl TickSettings {
     /// Reads the `[fleet_tick]` table of a parsed configuration file; absent means defaults.
     /// The orchestrator, minder, lane leads and planner come from the program the command
@@ -139,7 +171,10 @@ impl TickSettings {
     #[implements("FR-038-AC-15")]
     #[implements("FR-038-AC-27")]
     pub fn from_toml(file: Option<&toml::Value>) -> Result<Self, FleetError> {
-        let mut out = Self::default();
+        let mut out = Self {
+            lane_capacity: lane_capacities(file)?,
+            ..Self::default()
+        };
         let Some(table) = file
             .and_then(|f| f.get("fleet_tick"))
             .and_then(toml::Value::as_table)
@@ -166,15 +201,6 @@ impl TickSettings {
             for (host, value) in targets {
                 out.busy_targets
                     .insert(host.to_lowercase(), ratio(value, "busy_targets")?);
-            }
-        }
-        if let Some(capacity) = sub(table, "lane_capacity")? {
-            for (host, value) in capacity {
-                let n = value
-                    .as_integer()
-                    .and_then(|n| u32::try_from(n).ok())
-                    .ok_or_else(|| bad("lane_capacity", "whole numbers"))?;
-                out.lane_capacity.insert(host.to_lowercase(), n);
             }
         }
         Ok(out)
@@ -259,6 +285,29 @@ mod tests {
         assert_eq!(
             TickSettings::from_toml(None).unwrap(),
             TickSettings::default()
+        );
+    }
+
+    #[test]
+    #[trace("FR-038-AC-29")]
+    fn lane_capacity_comes_from_capacity_limits_and_the_tick_key_is_refused() {
+        let settings: toml::Value = toml::from_str(
+            "[fleet.capacity_limits.Host-A]\nlane_capacity = 3\nbuild_slots = 2\n[fleet.capacity_limits.host-b]\nbuild_slots = 1\n",
+        )
+        .unwrap();
+        let tick = TickSettings::from_toml(Some(&settings)).unwrap();
+        assert_eq!(
+            tick.lane_capacity,
+            BTreeMap::from([("host-a".to_owned(), 3)])
+        );
+        let old: toml::Value = toml::from_str("[fleet_tick.lane_capacity]\nhost-a = 3\n").unwrap();
+        let Err(FleetError::Config(message)) = TickSettings::from_toml(Some(&old)) else {
+            panic!("the [fleet_tick] lane_capacity key must be refused");
+        };
+        assert!(
+            message.contains("fleet_tick.lane_capacity was removed")
+                && message.contains("capacity_limits"),
+            "{message}"
         );
     }
 }

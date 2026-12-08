@@ -31,7 +31,7 @@ Commands:
   retro          Measure whether a team's work is converging and keep the measurements
   project        Update one of the two supported Linear project fields
   scope          Set, show and report the scope of a program or a lane
-  program        Show, create and check programs and edit their lane rosters
+  program        Show, create, check and edit programs: roles, repositories and lane rosters
   skills         Check skill files against the ix-board and agent-msg command trees
   roadmap        List initiatives and projects with current progress and issue counts
   reconcile      Compare a project's Linear state with its linked GitHub pull requests and branches
@@ -500,7 +500,7 @@ Options:
 ## ix-board program
 
 ```text
-Show, create and check programs and edit their lane rosters
+Show, create, check and edit programs: roles, repositories and lane rosters
 
 Usage: ix-board program [OPTIONS] <COMMAND>
 
@@ -508,7 +508,9 @@ Commands:
   show    Show a program's roles, lanes, scope, Herdr workspace and repositories
   create  Write a new scope file and register it in the ix-board configuration
   check   Check a program scope against Linear and GitHub
+  set     Set a program's roles, Herdr workspace or Linear team in its scope file
   lane    Edit or list a program's lane roster
+  repo    Add or remove a repository of a program
   help    Print this message or the help of the given subcommand(s)
 
 Options:
@@ -536,7 +538,18 @@ Options:
 ```
 
 `--json` prints `program`, `linear_team`, `herdr_workspace`, `coordinator`, `orchestrator`,
-`planner`, `plan`, `lanes[{address}]`, `repos`, `scope` (or null), `scope_path` and `enforce`.
+`planner`, `plan`, `lanes[{address}]`, `repos[{name,purpose}]`, `scope` (or null), `scope_path`
+and `enforce`.
+
+Without a program name, `program show`, `next`, `orphans`, `coordinator check|retry` and the
+`fleet` commands pick the registered program whose scope file names the caller's Herdr
+workspace. Only that program's scope file is loaded in full, so an invalid scope file of another
+program does not affect the caller (`program check` reports it). Exit status:
+
+- 2 when no registered program uses the caller's workspace. With `--json`, stdout is
+  `{"error":"no_program","workspace":"<workspace>"}`.
+- 3 when the named or matched program's scope file cannot be loaded, the configuration cannot be
+  read, or several programs use the workspace.
 
 ## ix-board program create
 
@@ -595,6 +608,74 @@ Options:
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
 ```
+
+## ix-board program set
+
+```text
+Set a program's roles, Herdr workspace or Linear team in its scope file
+
+Usage: ix-board program set [OPTIONS] <PROGRAM>
+
+Arguments:
+  <PROGRAM>  Registered program
+
+Options:
+      --coordinator <COORDINATOR>    Coordinator address server:workspace:tab
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --orchestrator <ORCHESTRATOR>  Orchestrator address server:workspace:tab
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+      --planner <PLANNER>            Planner address server:workspace:tab
+      --workspace <WORKSPACE>        Herdr workspace of the program's sessions
+      --linear-team <LINEAR_TEAM>    Linear team key of the program's tickets
+  -h, --help                         Print help
+```
+
+Rewrites only the given keys of the program's scope file and prints the program as `program show`
+does. With no option, an empty value, or a role that is not `server:workspace:tab`, it exits 3
+and leaves the file unchanged.
+
+## ix-board program repo add
+
+```text
+Add a repository to the program's [[repos]] list
+
+Usage: ix-board program repo add [OPTIONS] --purpose <PURPOSE> <PROGRAM> <REPO>
+
+Arguments:
+  <PROGRAM>  Registered program
+  <REPO>     GitHub repository owner/name
+
+Options:
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --purpose <PURPOSE>            One line on the repository's role in the program
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+  -h, --help                         Print help
+```
+
+## ix-board program repo remove
+
+```text
+Remove a repository from the program's [[repos]] list
+
+Usage: ix-board program repo remove [OPTIONS] <PROGRAM> <REPO>
+
+Arguments:
+  <PROGRAM>  Registered program
+  <REPO>     GitHub repository owner/name
+
+Options:
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+  -h, --help                         Print help
+```
+
+`program repo add` appends a `[[repos]]` entry and `program repo remove` deletes one; both print
+the program as `program show` does. Adding a listed repository, removing an unlisted one, an
+invalid `owner/name` or an empty purpose exits 3 and leaves the file unchanged. Scope files are
+only written by these commands, `program create` and `program lane add|remove`.
 
 ## ix-board program check
 
@@ -1034,7 +1115,7 @@ Options:
 
 The in-fleet ladder: a condition's own action is rung 0, sent in the tick that first emits it. While it persists the tick emits `ladder_rung` actions to the worker (rung 1), the lane's lead (rung 2) and the orchestrator (rung 3) in the first tick at or after 1, 2 and 3 tick intervals. A lane in BLOCKED never gets rung 1. A lane with no configured lead makes the orchestrator the owner (reason `lead_unresolved`) and rung 3 goes out with rung 2's time. The tick never addresses the owner.
 
-Settings come from the `[fleet_tick]` table: `stale_pr_after_secs` (default 3h), `drain_cap_secs` (4h), `drain_build_window_secs` (default 5m), `standing_orders_path`, `default_busy_target` (0.85), and the tables `busy_targets` and `lane_capacity`. `tick_interval_secs` stays under `[fleet]`. The orchestrator, minder, lane leads and project planners come from the selected program (`--program P`, else the caller's program): the scope file's `orchestrator`, its `coordinator` as minder and lead of every `[[lanes]]` entry, and its `planner` for every project. See [Program registry](program-review.md#program-registry).
+Settings come from the `[fleet_tick]` table: `stale_pr_after_secs` (default 3h), `drain_cap_secs` (4h), `drain_build_window_secs` (default 5m), `standing_orders_path`, `default_busy_target` (0.85), and the table `busy_targets`. A free lane slot is bounded by `[fleet.capacity_limits.<host>].lane_capacity`, the same setting saturation reads; `[fleet_tick].lane_capacity` is refused. `tick_interval_secs` stays under `[fleet]`. The orchestrator, minder, lane leads and project planners come from the selected program (`--program P`, else the caller's program): the scope file's `orchestrator`, its `coordinator` as minder and lead of every `[[lanes]]` entry, and its `planner` for every project. See [Program registry](program-review.md#program-registry).
 
 Sources: the ticket references of the lane scopes are read through relay-core; a read failure is a source defect (`tick.assignments`) routed as `fix_source` in the same tick. Host busy ratio comes from `ix_fleet_host_busy_ratio{host}` in the same bounded per-host watcher read used by `fleet status`. A missing, invalid, duplicate or older-than-two-push-interval ratio creates a host-scoped `prometheus.host_busy` defect and disables only that host; the tick does not reread Prometheus for ratios. Ready unassigned work (SWM-212) remains a named seam, so live `add_lane` still waits for its `ready_work()` reader; SWM-281 does not start SWM-212. Lane pull-request activity (SWM-282) remains a named seam until its reader lands. `need_ready_tickets` reads live saturation and writes one action row per owning planner project, including `project`, `requested_count`, and the existing `emitted_at` / `resolved_at` relay timestamps. A source defect becomes `fix_source` in the tick in which it first appears. `investigate_lane` goes to the lead, not the lane, when the lane is BLOCKED. A DEAD lane and an IDLE lane whose scope holds no ticket emit `route_dead_lane` and `route_idle_lane` to the orchestrator. Without `--session` the caller is resolved through the relay from `HERDR_PANE_ID` and this machine's registration. Each tick sets `executed_at` of a `push_next_ticket` when the lane is observed working on the pushed ticket. A defect belongs to the run that reads its source: `fleet status` never closes the `tick.*` defects a tick raises. `answer_dialog` depends on the SWM-226 standing-order file: its machine-readable format is not specified, so a readable file lets the tick emit `answer_dialog` for a BLOCKED(dialog) with the block reason and no order id, and a missing or unreadable file emits `escalate_block`. BLOCKED(question) always emits `escalate_block`. A failed cadence run is a `cadence_failed` defect with source `cadence:<program>/<team>/<job>` and a `fix_source` action; it does not make the report partial. The exporter (`ix-team-exporter`) serves `ix_fleet_tick_timestamp_seconds` and `ix_fleet_tick_actions{kind}` from the last committed tick when its configuration sets `fleet_ledger`, and omits them when that tick is older than twice `fleet_tick_interval_seconds`.
 
@@ -1107,7 +1188,7 @@ Options:
 
 Additional queryable role views: `plan_coverage_gap_rows`, `plan_coverage_gap_open_cycles_max`, `short_queue_open_cycles_max`, `drift_findings`, `drift_finding_open_cycles_max`, `ladder_rungs_emitted`, `escalation_rung`, `orchestrator_rungs_emitted`, `orchestrator_rung_open_cycles_max`, `escalation_rung_send_latency_max`, `escalation_rungs_suppressed`, `add_lane_action_open_cycles_max`, `investigate_lane_actions`, `push_next_ticket_actions`, `answer_dialog_actions`, `escalate_block_actions`, `add_lane_actions`, `investigate_lane_unexecuted_ticks`, `minder_addressed_actions`, `tick_actions_unexecuted_by_minder`, `minder_turns_without_committed_tick`, `cycle_events`, `dialog_answer_violations`, `answer_dialog_latency_max`, `lane_tick_rows`, `lane_span` and `cycle_missed`.
 
-The ledger lives at `IX_BOARD_LEDGER_PATH`, else `[fleet] ledger_path`, else `$XDG_STATE_HOME/ix-board/fleet-ledger.sqlite3` (`~/.local/state/ix-board/fleet-ledger.sqlite3`). A path inside a git work tree, or on a network filesystem (NFS, SMB/CIFS, 9p, a WSL `/mnt/<drive>` path, a Windows UNC share), is refused. Writers take an exclusive lock on `<ledger>.lock` and wait up to `ledger_lock_wait_secs`; on Windows a lock file whose process has exited is broken. The ledger schema version is 13. A new ledger is built at that version. A ledger of any other version is refused without a change; delete the file to reset it. `[fleet]` ledger keys: `ledger_path`, `ledger_retention_days` (default 30; closed and point-in-time rows older than this are pruned, open rows never), `ledger_lock_wait_secs` (default 10), `tick_interval_secs` (default 300), `cycle_interval_secs` (default 600) and `grace_secs` (default cycle plus tick). The tick and cycle intervals and grace are stored on each run, so a changed value applies to later runs only.
+The ledger lives at `IX_BOARD_LEDGER_PATH`, else `[fleet] ledger_path`, else `$XDG_STATE_HOME/ix-board/fleet-ledger.sqlite3` (`~/.local/state/ix-board/fleet-ledger.sqlite3`). A path inside a git work tree, or on a network filesystem (NFS, SMB/CIFS, 9p, a WSL `/mnt/<drive>` path, a Windows UNC share), is refused. Writers take an exclusive lock on `<ledger>.lock` and wait up to `ledger_lock_wait_secs`; on Windows a lock file whose process has exited is broken. The ledger schema version is 14. A new ledger is built at that version. A ledger of any other version is refused without a change; delete the file to reset it. The ticket a lane is observed working on is stored as `observed` (`lane_interval.observed`, `drift_finding.observed` and the `drift_findings` view). `[fleet]` ledger keys: `ledger_path`, `ledger_retention_days` (default 30; closed and point-in-time rows older than this are pruned, open rows never), `ledger_lock_wait_secs` (default 10), `tick_interval_secs` (default 300), `cycle_interval_secs` (default 600) and `grace_secs` (default cycle plus tick). The tick and cycle intervals and grace are stored on each run, so a changed value applies to later runs only.
 
 When the ledger cannot be opened or written, `fleet status` still prints the report and adds one `ledger_unwritable` defect carrying the reason. The report exits 0 while the relay is readable and lane rows remain usable; a failed report with no rows exits 1. An unknown view, a missing ledger or `--since` on an untimed view exits 3.
 

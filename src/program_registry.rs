@@ -769,9 +769,137 @@ pub fn edit_roster(
         }
         (None, None) => return Err(entry(format!("lane {address} is not listed"))),
     }
+    save_edited(program, scope)
+}
+
+/// Scope-file role and identity keys `program set` rewrites; `None` leaves a key as it is.
+#[derive(Clone, Debug, Default)]
+pub struct ProgramFields {
+    /// Coordinator address server:workspace:tab.
+    pub coordinator: Option<String>,
+    /// Orchestrator address server:workspace:tab.
+    pub orchestrator: Option<String>,
+    /// Planner address server:workspace:tab.
+    pub planner: Option<String>,
+    /// Herdr workspace of the program's sessions.
+    pub herdr_workspace: Option<String>,
+    /// Linear team key of the program's tickets.
+    pub linear_team: Option<String>,
+}
+
+/// Rewrites the given role and identity keys of a registered program's scope file with the
+/// scope-file writer and returns the saved file.
+///
+/// # Errors
+///
+/// No key is given, an address is not `server:workspace:tab`, a value is empty, or the file
+/// cannot be written.
+#[implements("FR-055-AC-17")]
+pub fn set_fields(
+    program: &ProgramDefinition,
+    fields: ProgramFields,
+) -> Result<ProgramScope, RegistryError> {
+    let entry = |message: String| RegistryError::Entry {
+        program: program.name().to_owned(),
+        message,
+    };
+    let mut scope = program.scope().clone();
+    let mut changed = false;
+    for (key, value, slot, address) in [
+        (
+            "coordinator",
+            fields.coordinator,
+            &mut scope.coordinator,
+            true,
+        ),
+        (
+            "orchestrator",
+            fields.orchestrator,
+            &mut scope.orchestrator,
+            true,
+        ),
+        ("planner", fields.planner, &mut scope.planner, true),
+        (
+            "herdr_workspace",
+            fields.herdr_workspace,
+            &mut scope.herdr_workspace,
+            false,
+        ),
+        (
+            "linear_team",
+            fields.linear_team,
+            &mut scope.linear_team,
+            false,
+        ),
+    ] {
+        let Some(value) = value else { continue };
+        if value.trim().is_empty() {
+            return Err(entry(format!("{key} must not be empty")));
+        }
+        if address && !crate::relay_address::is_valid(&value) {
+            return Err(entry(format!(
+                "{key} {value:?} needs a server:workspace:tab address"
+            )));
+        }
+        *slot = Some(value);
+        changed = true;
+    }
+    if !changed {
+        return Err(entry(
+            "pass at least one of --coordinator, --orchestrator, --planner, --workspace, --linear-team"
+                .to_owned(),
+        ));
+    }
+    save_edited(program, scope)
+}
+
+/// Adds (`purpose` given) or removes (`None`) a repository in a registered program's
+/// `[[repos]]` list with the scope-file writer and returns the saved file.
+///
+/// # Errors
+///
+/// Adding a listed repository, removing one that is not listed, an invalid `owner/name` or
+/// empty purpose, or the file cannot be written.
+#[implements("FR-055-AC-18")]
+pub fn edit_repos(
+    program: &ProgramDefinition,
+    name: &str,
+    purpose: Option<String>,
+) -> Result<ProgramScope, RegistryError> {
+    let entry = |message: String| RegistryError::Entry {
+        program: program.name().to_owned(),
+        message,
+    };
+    let mut scope = program.scope().clone();
+    let at = scope
+        .repos
+        .iter()
+        .position(|repo| repo.name.eq_ignore_ascii_case(name));
+    match (purpose, at) {
+        (Some(_), Some(_)) => return Err(entry(format!("repository {name} is already listed"))),
+        (Some(purpose), None) => scope.repos.push(crate::program_review::RepositoryRef {
+            name: name.to_owned(),
+            purpose,
+        }),
+        (None, Some(index)) => {
+            scope.repos.remove(index);
+        }
+        (None, None) => return Err(entry(format!("repository {name} is not listed"))),
+    }
+    save_edited(program, scope)
+}
+
+/// Saves an edited copy of a registered program's scope file in place.
+fn save_edited(
+    program: &ProgramDefinition,
+    scope: ProgramScope,
+) -> Result<ProgramScope, RegistryError> {
     scope
         .save(program.scope_path())
-        .map_err(|error| entry(error.to_string()))?;
+        .map_err(|error| RegistryError::Entry {
+            program: program.name().to_owned(),
+            message: error.to_string(),
+        })?;
     Ok(scope)
 }
 
@@ -1129,5 +1257,60 @@ address = "host-c:example:lane-2"
         );
         assert_eq!(program.scope_selectors(), ["project:p-1"]);
         assert!(edit_roster(&program, "host-b:example:lane-1", None).is_err());
+    }
+
+    #[test]
+    #[trace("FR-055-AC-17")]
+    fn program_set_rewrites_only_the_given_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_scope(dir.path(), SCOPE);
+        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        let fields = ProgramFields {
+            orchestrator: Some("host-a:example:orch-2".into()),
+            herdr_workspace: Some("example-2".into()),
+            ..ProgramFields::default()
+        };
+        set_fields(&program, fields).unwrap();
+        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        let scope = program.scope();
+        assert_eq!(scope.orchestrator.as_deref(), Some("host-a:example:orch-2"));
+        assert_eq!(program.herdr_workspace(), "example-2");
+        assert_eq!(scope.coordinator.as_deref(), Some("host-a:example:lead"));
+        assert_eq!(scope.linear_team.as_deref(), Some("EX"));
+        assert_eq!(program.lane_addresses().len(), 2);
+        assert_eq!(program.scope_selectors(), ["project:p-1"]);
+        assert!(set_fields(&program, ProgramFields::default()).is_err());
+        let bad = ProgramFields {
+            planner: Some("not-an-address".into()),
+            ..ProgramFields::default()
+        };
+        assert!(set_fields(&program, bad).is_err());
+        let unchanged = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        assert_eq!(
+            unchanged.scope().planner.as_deref(),
+            Some("host-a:example:plan")
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-18")]
+    fn repo_edits_rewrite_the_repos_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_scope(dir.path(), SCOPE);
+        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        edit_repos(&program, "example-org/second", Some("docs".into())).unwrap();
+        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        assert_eq!(
+            program.repositories(),
+            ["example-org/example-repo", "example-org/second"]
+        );
+        assert_eq!(program.scope().repos[1].purpose, "docs");
+        assert!(edit_repos(&program, "EXAMPLE-ORG/second", Some("x".into())).is_err());
+        assert!(edit_repos(&program, "no-slash", Some("x".into())).is_err());
+        assert!(edit_repos(&program, "example-org/third", Some(" ".into())).is_err());
+        edit_repos(&program, "example-org/example-repo", None).unwrap();
+        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        assert_eq!(program.repositories(), ["example-org/second"]);
+        assert!(edit_repos(&program, "example-org/example-repo", None).is_err());
     }
 }

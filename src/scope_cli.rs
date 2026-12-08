@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use ix_board::program_registry::{self, LaneList, ProgramDefinition};
-use ix_board::program_review::{LaneRef, ProgramScope};
+use ix_board::program_review::{LaneRef, ProgramScope, RepositoryRef};
 use ix_board::work_scope::{Scope, ScopeRef, resolve_refs};
 use ix_board::{Error, LinearGraphQlSource, ReadService, ScopeSelectors};
 use ix_trace_rs::implements;
@@ -149,10 +149,35 @@ pub enum ProgramCommand {
         #[arg(long)]
         scope: Option<PathBuf>,
     },
+    /// Set a program's roles, Herdr workspace or Linear team in its scope file.
+    Set {
+        /// Registered program.
+        program: String,
+        /// Coordinator address server:workspace:tab.
+        #[arg(long)]
+        coordinator: Option<String>,
+        /// Orchestrator address server:workspace:tab.
+        #[arg(long)]
+        orchestrator: Option<String>,
+        /// Planner address server:workspace:tab.
+        #[arg(long)]
+        planner: Option<String>,
+        /// Herdr workspace of the program's sessions.
+        #[arg(long)]
+        workspace: Option<String>,
+        /// Linear team key of the program's tickets.
+        #[arg(long)]
+        linear_team: Option<String>,
+    },
     /// Edit or list a program's lane roster.
     Lane {
         #[command(subcommand)]
         command: LaneCommand,
+    },
+    /// Add or remove a repository of a program.
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
     },
 }
 
@@ -182,6 +207,27 @@ pub enum LaneCommand {
         /// Relay read deadline.
         #[arg(long, default_value = "20s", value_parser = ix_board::agents::parse_duration)]
         timeout: u64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RepoCommand {
+    /// Add a repository to the program's [[repos]] list.
+    Add {
+        /// Registered program.
+        program: String,
+        /// GitHub repository owner/name.
+        repo: String,
+        /// One line on the repository's role in the program.
+        #[arg(long)]
+        purpose: String,
+    },
+    /// Remove a repository from the program's [[repos]] list.
+    Remove {
+        /// Registered program.
+        program: String,
+        /// GitHub repository owner/name.
+        repo: String,
     },
 }
 
@@ -239,8 +285,8 @@ pub struct ProgramShow {
     pub plan: Option<String>,
     /// The lane roster.
     pub lanes: Vec<LaneRef>,
-    /// Repositories, as `owner/name`.
-    pub repos: Vec<String>,
+    /// Repositories with their purpose.
+    pub repos: Vec<RepositoryRef>,
     /// The program scope, null when none is set.
     pub scope: Option<Scope>,
     /// Scope file path.
@@ -261,7 +307,7 @@ impl ProgramShow {
             planner: file.planner.clone(),
             plan: file.plan.clone(),
             lanes: file.lanes.clone(),
-            repos: program.repositories(),
+            repos: file.repos.clone(),
             scope: file.scope.clone(),
             scope_path: program.scope_path().to_owned(),
             enforce: program.enforce(),
@@ -527,6 +573,38 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 freshness: read.freshness,
             })
         }
+        ProgramCommand::Set {
+            program,
+            coordinator,
+            orchestrator,
+            planner,
+            workspace,
+            linear_team,
+        } => {
+            let program = program_registry::resolve_configured(&program).map_err(review)?;
+            let fields = program_registry::ProgramFields {
+                coordinator,
+                orchestrator,
+                planner,
+                herdr_workspace: workspace,
+                linear_team,
+            };
+            let scope = program_registry::set_fields(&program, fields).map_err(review)?;
+            Ok(shown(&program, scope))
+        }
+        ProgramCommand::Repo { command } => {
+            let (program, repo, purpose) = match command {
+                RepoCommand::Add {
+                    program,
+                    repo,
+                    purpose,
+                } => (program, repo, Some(purpose)),
+                RepoCommand::Remove { program, repo } => (program, repo, None),
+            };
+            let program = program_registry::resolve_configured(&program).map_err(review)?;
+            let scope = program_registry::edit_repos(&program, &repo, purpose).map_err(review)?;
+            Ok(shown(&program, scope))
+        }
         ProgramCommand::Lane { command } => match command {
             LaneCommand::Add {
                 program,
@@ -550,8 +628,13 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
 fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result<Output, Error> {
     let program = program_registry::resolve_configured(program).map_err(review)?;
     let scope = program_registry::edit_roster(&program, address, add).map_err(review)?;
+    Ok(shown(&program, scope))
+}
+
+/// `program show` of a program after its scope file was rewritten.
+fn shown(program: &ProgramDefinition, scope: ProgramScope) -> Output {
     let edited = ProgramDefinition::new(program.scope_path().to_owned(), program.enforce(), scope);
-    Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
+    Output::ProgramShow(Box::new(ProgramShow::of(&edited)))
 }
 
 fn render_scope(scope: &Scope) -> Vec<String> {
@@ -623,7 +706,11 @@ pub fn render_program(show: &ProgramShow) -> String {
             format!("lane: {address} slots={}", slots.unwrap_or(1))
         }),
     );
-    lines.extend(show.repos.iter().map(|repo| format!("repo: {repo}")));
+    lines.extend(
+        show.repos
+            .iter()
+            .map(|repo| format!("repo: {} ({})", repo.name, repo.purpose)),
+    );
     lines.join("\n")
 }
 
