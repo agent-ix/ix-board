@@ -1286,7 +1286,7 @@ cargo run --example export_schema -- <TYPE> > <type>.schema.json
 ```
 
 `<TYPE>` is one of `Project`, `ProjectChunk`, `ReadyItem`, `DriftReport`,
-`FocusStatus`, `FocusHygieneReport` or `FocusPlanChunk`. The
+`ScopeStatus`, `ScopeHygieneReport` or `ScopePlanChunk`. The
 schemas describe the serialized shape, including flattened availability fields
 and enum values. Downstream projects can generate TypeScript declarations from
 them without copying the Rust models.

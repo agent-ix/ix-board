@@ -6889,7 +6889,7 @@ mod no_focus_names {
         }
     }
 
-    #[trace("FR-055-AC-1")]
+    #[trace("FR-055-AC-1", "FR-055-AC-15")]
     #[test]
     fn no_command_flag_report_field_or_stored_column_is_named_focus() {
         // The retired word is spelled once, here, to look for it.

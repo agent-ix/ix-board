@@ -156,7 +156,7 @@ sides with source and age.
 
 Each row carries lane, host, class, reason, state age, last event time,
 the evidence list (each fact with source, value or unknown reason, and age), the contradictions,
-the focus ([FR-037](./FR-037-fleet-focus-and-drift.md)) and the evidence-schema version.
+the scope ([FR-037](./FR-037-fleet-scope-and-drift.md)) and the evidence-schema version.
 
 ### Defects, notices and exit code
 

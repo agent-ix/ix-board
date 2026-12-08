@@ -34,7 +34,7 @@ Each initiative and project entry SHALL carry its Linear UUID (`id`) and URL
 slug (`identifier`, null when the source supplies none). Each initiative entry
 SHALL carry `member_project_ids`: the sorted UUIDs of every listed project that
 belongs to it, including projects listed under another primary initiative. The
-slug is a roadmap output; focus selectors take the UUID or name.
+slug is a roadmap output; scope selectors take the UUID or name.
 
 Where the local cache holds an issue snapshot, however old, the command SHALL
 fill each project's `done`, `total`, `open` and `canceled` from that snapshot

@@ -771,7 +771,7 @@ fn scope_expansion_unions_selectors_groups_milestones_and_layers_blockers() {
     assert_eq!(first_result.blocker_layers[2], ["SWM-10"]);
 }
 
-/// Trace: FR-010-AC-8, FR-016-AC-4
+/// Trace: FR-010-AC-8
 #[test]
 fn empty_milestone_is_a_valid_saved_scope_member() {
     let directory = TempDir::new().expect("temporary directory");
@@ -804,7 +804,7 @@ fn empty_milestone_is_a_valid_saved_scope_member() {
     assert!(status.ready_queue.is_empty());
 }
 
-/// Trace: FR-012-AC-1, FR-012-AC-2, FR-012-AC-3, FR-012-AC-4, FR-012-AC-5, FR-012-AC-7, FR-016-AC-4
+/// Trace: FR-012-AC-1, FR-012-AC-2, FR-012-AC-3, FR-012-AC-4, FR-012-AC-5, FR-012-AC-7
 #[test]
 fn scope_status_scopes_progress_blockers_and_ready_work_to_scope_members() {
     let directory = TempDir::new().expect("temporary directory");
@@ -1011,7 +1011,7 @@ fn scope_status_scopes_progress_blockers_and_ready_work_to_scope_members() {
     );
 }
 
-/// Trace: FR-010-AC-8, FR-012-AC-10, FR-016-AC-4
+/// Trace: FR-010-AC-8, FR-012-AC-10
 #[test]
 fn qualified_milestones_resolve_collisions_and_label_partial_project_rows() {
     let directory = TempDir::new().expect("temporary directory");

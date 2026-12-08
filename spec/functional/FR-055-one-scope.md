@@ -54,7 +54,7 @@ JSON field.
    current ticket as `current`. The explicit ticket references of every lane scope
    are the tickets reserved to that lane for the coordinator and the tick.
 6. **Checks.** A lane whose observed ticket (from its branch or working directory,
-   [FR-037](./FR-037-fleet-focus-and-drift.md)) is not in its scope gets an
+   [FR-037](./FR-037-fleet-scope-and-drift.md)) is not in its scope gets an
    `out_of_scope` notice naming both. Two lanes whose scopes share an initiative or
    project reference get one `scope_overlap` notice naming the lanes and the shared
    references.
@@ -84,6 +84,17 @@ JSON field.
     write fails, it exits non-zero, reports `sent, scope not stored`, tells the caller
     not to resend and to rerun `ix-board scope set --lane ADDR <refs>`, and does not
     resend.
+12. **Stored names.** The fleet ledger (schema version 14) names the ticket a lane is observed
+    working on `observed` (`drift_finding.observed`, `lane_interval.observed`); a ledger of another
+    version is refused and is reset by hand. The read cache keeps a layout version; a cache of
+    another version has its snapshot and hygiene-baseline tables discarded and rebuilt on open,
+    and nothing is converted.
+13. **Selecting the caller's program.** Without `--program`, only the registered program whose
+    scope file names the caller's Herdr workspace is loaded in full; another program's file that
+    is invalid or unreadable does not affect the caller. When no registered program uses the
+    workspace the command exits 2 and, with `--json`, prints
+    `{"error":"no_program","workspace":…}` on stdout. A named or matched program whose scope
+    file cannot be loaded exits 3.
 
 ## Acceptance Criteria
 
@@ -103,6 +114,8 @@ JSON field.
 | FR-055-AC-12 | `scope resolve --json` prints the resolved refs and writes nothing; an unknown or ambiguous name exits non-zero with the `error`, `input` and `candidates` JSON on stdout. | Test |
 | FR-055-AC-13 | `scope show --json` prints the owner kind and id with the scope or null, and `program show --json` prints the program's roles, lanes and scope. | Test |
 | FR-055-AC-14 | A `fleet assign` whose message was sent but whose scope write failed exits non-zero, says `sent, scope not stored` and `do not resend`, names `scope set --lane`, and sends once. | Test |
+| FR-055-AC-15 | The ledger has schema version 14 and no table, view or column named with the retired word; a cache of another layout version is discarded on open and its entries are not served, while other tables in the file are kept. | Test |
+| FR-055-AC-16 | Without `--program`, an invalid or unreadable scope file of another program does not affect selection; the matched program's invalid file is an error; no matching program exits 2 with `{"error":"no_program","workspace":…}` under `--json`, and a load failure exits 3. | Test |
 
 ## Dependencies
 

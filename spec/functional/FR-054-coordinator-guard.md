@@ -128,7 +128,7 @@ creating repeated staffing prompts or owner requests.
 - [FR-019](FR-019-program-scope-check.md): the program registry and the scope file.
 - [FR-001](FR-001-ready-queue.md): structured readiness and queue ordering.
 - [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
-- [FR-037](FR-037-fleet-focus-and-drift.md): shared hook-derived ticket focus for uptake verification.
+- [FR-037](FR-037-fleet-scope-and-drift.md): shared hook-derived ticket scope for uptake verification.
 - [ix-relay FR-072](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-072-ordered-lane-assignment-list.md): versioned current assignment records.
 - [ix-relay FR-076](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-076-operator-lane-pause.md): operator lane pauses read at relay time.
 - ix-relay lane scopes (SWM-797): the lane scope of each lane.
