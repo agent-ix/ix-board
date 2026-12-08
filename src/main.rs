@@ -6773,7 +6773,10 @@ mod plugin_skills {
 
     impl ix_board::skills_check::HelpSource for NoAgentMsg {
         fn help(&mut self, path: &[String]) -> Result<String, String> {
-            Err(format!("agent-msg {} is not available in tests", path.join(" ")))
+            Err(format!(
+                "agent-msg {} is not available in tests",
+                path.join(" ")
+            ))
         }
     }
 
@@ -6827,7 +6830,11 @@ mod no_focus_names {
 
     fn command_names(command: &clap::Command, path: &str, out: &mut Vec<String>) {
         out.push(format!("{path} {}", command.get_name()));
-        out.extend(command.get_all_aliases().map(|alias| format!("{path} alias {alias}")));
+        out.extend(
+            command
+                .get_all_aliases()
+                .map(|alias| format!("{path} alias {alias}")),
+        );
         for arg in command.get_arguments() {
             out.extend(arg.get_long().map(|long| format!("{path} --{long}")));
             out.extend(
@@ -6846,10 +6853,10 @@ mod no_focus_names {
         match value {
             serde_json::Value::Object(map) => {
                 for (key, child) in map {
-                    if key == "properties" {
-                        if let serde_json::Value::Object(properties) = child {
-                            out.extend(properties.keys().cloned());
-                        }
+                    if key == "properties"
+                        && let serde_json::Value::Object(properties) = child
+                    {
+                        out.extend(properties.keys().cloned());
                     }
                     if key == "enum" || key == "const" {
                         out.push(child.to_string());

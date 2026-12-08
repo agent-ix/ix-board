@@ -697,7 +697,10 @@ label = "Parser"
         assert_eq!(value["coordinator"], "host-a:example:lead");
         assert_eq!(value["orchestrator"], "host-a:example:orch");
         assert_eq!(value["planner"], "host-a:example:plan");
-        assert_eq!(value["lanes"], json!([{"address": "host-b:example:lane-1"}]));
+        assert_eq!(
+            value["lanes"],
+            json!([{"address": "host-b:example:lane-1"}])
+        );
         assert_eq!(
             value["scope"],
             json!({
