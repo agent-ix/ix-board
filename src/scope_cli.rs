@@ -679,15 +679,13 @@ fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result
 fn list_programs(mine: bool) -> Result<Output, Error> {
     let programs = Programs::load().map_err(Error::from)?;
     let caller = if mine {
-        Some(
-            program_registry::caller_address().map_err(|reason| Error::Program {
-                message: format!("program list --mine: the caller is unknown ({reason})"),
-            })?,
-        )
+        Some(program_registry::caller().map_err(|reason| Error::Program {
+            message: format!("program list --mine: the caller is unknown ({reason})"),
+        })?)
     } else {
         None
     };
-    let list = program_list(&programs, caller.as_deref());
+    let list = program_list(&programs, caller.as_ref());
     for entry in &list.unreadable {
         eprintln!("program list: {}", entry.error);
     }
@@ -698,9 +696,16 @@ fn list_programs(mine: bool) -> Result<Output, Error> {
 /// raw documents. A program whose document does not match the schema is listed under
 /// `unreadable`, never dropped silently, and so is a record that does not decode at all, which
 /// may be anyone's.
-#[implements("FR-055-AC-20")]
-fn program_list(programs: &Programs, caller: Option<&str>) -> ProgramList {
-    let chosen = caller.map(|address| program_registry::candidates(programs, address).chosen);
+#[implements("FR-055-AC-20", "FR-055-AC-22")]
+fn program_list(programs: &Programs, caller: Option<&program_registry::Caller>) -> ProgramList {
+    // A session that is not a placed lead has no identity, so no program is its own; a record
+    // that does not decode may still be anyone's and is listed.
+    let chosen = caller.map(|caller| match caller {
+        program_registry::Caller::Lead(address) => {
+            program_registry::candidates(programs, address).chosen
+        }
+        program_registry::Caller::NotALead => Vec::new(),
+    });
     let mut list = ProgramList {
         programs: Vec::new(),
         unreadable: Vec::new(),
@@ -1122,7 +1127,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-055-AC-20")]
+    #[trace("FR-055-AC-20", "FR-055-AC-22")]
     fn program_list_names_unreadable_programs_and_mine_only_those_that_may_be_the_callers() {
         let mut records = Programs::of([example_scope()]).records().to_vec();
         // An invalid document listing the caller, one sharing the caller's workspace, and
@@ -1169,17 +1174,33 @@ mod tests {
         let text = render_program_list(&all);
         assert!(text.contains("unreadable: OWN (revision 4)"), "{text}");
         // Mine: the invalid document listing the caller is reported; others are not.
-        let mine = program_list(&programs, Some("host-c:mine:me"));
+        let mine = program_list(
+            &programs,
+            Some(&program_registry::Caller::Lead("host-c:mine:me".to_owned())),
+        );
         assert!(mine.programs.is_empty());
         assert_eq!(unreadable(&mine), ["OWN"]);
         // A caller in workspace example matches EXAMPLE and SHARED by workspace: both lists.
-        let shared = program_list(&programs, Some("host-q:example:x"));
+        let shared = program_list(
+            &programs,
+            Some(&program_registry::Caller::Lead(
+                "host-q:example:x".to_owned(),
+            )),
+        );
         assert_eq!(shared.programs.len(), 1);
         assert_eq!(unreadable(&shared), ["SHARED"]);
         // A caller EXAMPLE lists: only its program.
-        let listed = program_list(&programs, Some("host-b:example:lane-1"));
+        let listed = program_list(
+            &programs,
+            Some(&program_registry::Caller::Lead(
+                "host-b:example:lane-1".to_owned(),
+            )),
+        );
         assert_eq!(listed.programs.len(), 1);
         assert!(listed.unreadable.is_empty());
+        // A session that is not a placed lead owns nothing, not even an invalid document.
+        let none = program_list(&programs, Some(&program_registry::Caller::NotALead));
+        assert!(none.programs.is_empty() && none.unreadable.is_empty());
     }
 
     #[test]

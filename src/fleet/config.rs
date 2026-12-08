@@ -267,7 +267,7 @@ impl FleetConfig {
         let workspace = if explicit.is_some() {
             Err(String::new())
         } else {
-            crate::program_registry::caller_address()
+            crate::program_registry::caller()
         };
         crate::program_registry::select(programs, explicit, workspace)
             .map(Some)
@@ -278,6 +278,10 @@ impl FleetConfig {
                         message: error.to_string(),
                     }
                 }
+                crate::program_registry::RegistryError::NotALead { .. } => FleetError::NoProgram {
+                    workspace: String::new(),
+                    message: error.to_string(),
+                },
                 other => FleetError::Config(other.to_string()),
             })
     }
@@ -732,9 +736,14 @@ mod tests {
             updated_by: "x".to_owned(),
             updated_at_ms: 0,
         }]);
-        let chosen =
-            crate::program_registry::select(&programs, None, Ok("host-b:qsl:lane-1".to_owned()))
-                .unwrap_err();
+        let chosen = crate::program_registry::select(
+            &programs,
+            None,
+            Ok(crate::program_registry::Caller::Lead(
+                "host-b:qsl:lane-1".to_owned(),
+            )),
+        )
+        .unwrap_err();
         assert!(
             chosen
                 .to_string()

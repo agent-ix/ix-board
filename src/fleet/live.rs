@@ -1042,7 +1042,12 @@ pub fn collect_receipts(
 /// `None` when the caller is not a registered lane, so the own-lane guard has nothing to compare.
 #[implements("FR-054-AC-11", "FR-054-AC-12")]
 pub fn caller_lane(relay: &mut Relay, machine: &relay_core::MachineName) -> Option<Address> {
-    let identity = crate::relay_identity::current(Duration::from_secs(3)).ok()?;
+    // A session that is not a placed lead has no lane to compare.
+    let crate::relay_identity::Whoami::Lead(identity) =
+        crate::relay_identity::current(Duration::from_secs(3)).ok()?
+    else {
+        return None;
+    };
     let agents = relay.agents().ok()?;
     let now = relay.lane_lists().ok()?.now_ms;
     let address = identity.address.as_deref()?;

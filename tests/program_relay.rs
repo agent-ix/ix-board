@@ -330,19 +330,82 @@ fn a_record_that_does_not_decode_is_listed_and_deleted_and_the_other_programs_ke
 
 /// A directory holding an `agent-msg` that reports `address` as the caller.
 fn caller(dir: &std::path::Path, address: &str) -> std::path::PathBuf {
+    whoami(
+        dir,
+        &format!(r#"{{"name":"{address}","address":"{address}","source":"location"}}"#),
+    )
+}
+
+/// A directory holding an `agent-msg` whose `whoami --json` prints `reply`.
+fn whoami(dir: &std::path::Path, reply: &str) -> std::path::PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let script = bin.join("agent-msg");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\necho '{{\"name\":\"{address}\",\"address\":\"{address}\",\"source\":\"location\"}}'\n"
-        ),
-    )
-    .unwrap();
+    std::fs::write(&script, format!("#!/bin/sh\necho '{reply}'\n")).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     bin
+}
+
+#[trace("FR-055-AC-22")]
+#[test]
+fn a_session_that_is_not_a_placed_lead_has_no_program_of_its_own() {
+    let mut program = ProgramScope::new("DEMO");
+    program.coordinator = Some("host-a:demo:lead".to_owned());
+    program.herdr_workspace = Some("demo".to_owned());
+    let relay = TestRelay::with_programs([program]);
+    corrupt(&relay, "ZZZ");
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let bin = whoami(dir.path(), r#"{"lead":false}"#);
+    let run = |args: &[&str]| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"));
+        relay.env(&mut command);
+        command
+            .env("IX_BOARD_CONFIG_PATH", &config)
+            .env("PATH", &bin)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    // No program is the session's own; a record that does not decode may be anyone's.
+    let mine = run(&["--json", "program", "list", "--mine"]);
+    assert_eq!(mine.status.code(), Some(0), "{mine:?}");
+    let mine = json(&mine);
+    assert_eq!(mine["programs"], serde_json::json!([]));
+    assert_eq!(mine["unreadable"][0]["program"], "ZZZ");
+    assert_eq!(mine["unreadable"].as_array().unwrap().len(), 1);
+    // A default program cannot be chosen: exit 2, no_program, and the reason with the remedy.
+    let shown = run(&["--json", "program", "show"]);
+    assert_eq!(shown.status.code(), Some(2), "{shown:?}");
+    assert_eq!(
+        json(&shown),
+        serde_json::json!({"error": "no_program", "workspace": ""})
+    );
+    let stderr = String::from_utf8_lossy(&shown.stderr);
+    assert!(
+        stderr.contains("not a Herdr-placed lead") && stderr.contains("pass --program P"),
+        "{stderr}"
+    );
+    // A named program still works.
+    let named = run(&["--json", "program", "show", "DEMO"]);
+    assert!(named.status.success(), "{named:?}");
+    // Any third shape is still an invalid answer.
+    let bin = whoami(dir.path(), r#"{"lead":true}"#);
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"));
+    relay.env(&mut command);
+    let bad = command
+        .env("IX_BOARD_CONFIG_PATH", &config)
+        .env("PATH", &bin)
+        .args(["program", "show"])
+        .output()
+        .unwrap();
+    assert_eq!(bad.status.code(), Some(3), "{bad:?}");
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("shared native identity response invalid"),
+        "{bad:?}"
+    );
 }
 
 #[trace("FR-055-AC-16")]
