@@ -39,10 +39,10 @@ default to observation mode and preserve existing hooks and the configured check
 escalated condition.
 
 The guard reads its program from the program registry of [FR-019](FR-019-program-scope-check.md):
-`[programs.<P>]` names the ProgramScope TOML file and `enforce`, the scope file names the
+the program document in the relay names `enforce` and the
 coordinator's three-part relay address, and `[coordinator]` holds only the persistent state path.
 The guard SHALL refuse a configuration that still has `[coordinator.programs]` with an error
-that names the registry. The scope file `[[lanes]]` is the only roster: the guard evaluates
+that programs live in the relay. The document's `lanes` is the only roster: the guard evaluates
 exactly those lanes. Lane ownership of tickets comes only from the explicit ticket references of
 each lane scope ([FR-055](FR-055-one-scope.md)), read through relay-core. `check` and `retry` take
 `--program`; without it the program is the one whose Herdr workspace is the caller's (FR-055).
@@ -110,7 +110,7 @@ When a lane's observed ticket is outside its lane scope, the lane carries an `ou
 | FR-054-AC-16 | A scoped lane with an operator pause in force at relay time is `PAUSED` whatever its fleet evidence, including no registration. It gets no finding and no source fault, its own fleet defects and the host defects of a host whose scoped lanes are all paused are dropped, and stored conditions for it are neither reported nor deleted and keep their reminder counts. It is left out of `complete` and of WAITING, and it is listed under the report's `parked` field with lane, `until_ms`, reason and writer. The report's scope revision is the same with and without the pause. | Test |
 | FR-054-AC-17 | When a lane's observed ticket is outside its lane scope, the lane's `out_of_scope` line names both, and an assigned-idle finding for the lane ends its action with that line. | Test |
 | FR-054-AC-18 | The guard revision is a hash of the lower-case program name, the lower-case coordinator address and the set of lower-case worker lane addresses. Editing projects, repositories, initiatives, lane `owns` text, lane slots, the plan, other roles or comments leaves it unchanged; adding, removing or renaming a lane, or changing the coordinator, changes it. | Test |
-| FR-054-AC-19 | The guard resolves `--program` through `[programs.<P>]` (case-insensitive, unique): it takes `scope` and `enforce` from the entry and `coordinator` from the scope file, and `[coordinator]` accepts only `state_path`. A configuration with `[coordinator.programs]`, or a registry entry with `coordinator`, is refused with an error naming the new place; a scope file without `coordinator` is refused with an error naming that field. | Test |
+| FR-054-AC-19 | The guard resolves `--program` to its program document in the relay (case-insensitive, unique): it takes `enforce` and `coordinator` from the document, and `[coordinator]` accepts only `state_path`. A configuration with `[coordinator.programs]` or `[programs.<P>]` is refused, saying programs live in the relay; a program document without `coordinator` is refused with an error naming that field. | Test |
 | FR-054-AC-20 | The membership revision is a hash of the lower-case `linear_team`, the set of lower-case project names and the set of lower-case repository names; editing lanes, roles, `owns`, slots, the plan or comments leaves it unchanged. A cached report and the idle continuity of its lanes are keyed by both revisions: after a project, repository or `linear_team` edit the Stop hook does not claim from the earlier report, and an idle lane starts a new idle run. | Test |
 | FR-054-AC-21 | A coordinator store of another schema version (an earlier build's cached report with retired field names) is discarded on open and rebuilt empty; refresh then succeeds without a decode error. | Test |
 ## Operational Limits
@@ -126,7 +126,7 @@ creating repeated staffing prompts or owner requests.
 
 ## Dependencies
 
-- [FR-019](FR-019-program-scope-check.md): the program registry and the scope file.
+- [FR-019](FR-019-program-scope-check.md): the program document in the relay.
 - [FR-001](FR-001-ready-queue.md): structured readiness and queue ordering.
 - [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
 - [FR-037](FR-037-fleet-observed-ticket-and-drift.md): shared hook-derived ticket scope for uptake verification.

@@ -23,7 +23,7 @@ return an ordered list of actions for an agent minder to execute. The minder
 executes the list and does not re-derive it. The command SHALL NOT perform any
 action except to record the tick and its emitted actions in the ledger
 ([FR-039](./FR-039-fleet-ledger.md)).
-The orchestrator, minder, lane leads and project planners come from the scope file of the
+The orchestrator, minder, lane leads and project planners come from the program document of the
 selected program (`--program P`, else the caller's program, [FR-055](./FR-055-one-scope.md)) in
 the program registry ([FR-019](./FR-019-program-scope-check.md)).
 
@@ -120,7 +120,7 @@ The public tick command SHALL default to a 45-second total wall-clock deadline, 
 | FR-038-AC-24 | A positive ready-buffer deficit emits one `need_ready_tickets` action per owning planner project and writes its requested ticket count, project, `emitted_at` and eventual `resolved_at` to the action ledger row; the action is resolved only when that project's deficit clears. | Test |
 | FR-038-AC-25 | A slow source cannot hide completed facts; incomplete sources are named and generate source defects. The engine runs with the configured host budget rather than a share of the deadline, and the fact sources share the deadline left after it, less a commit reserve, capped at the host budget. A nonresponsive worker is cancelled at the command deadline; fleet tick --json returns valid JSON on timeout and early source failure, with exit 1 for a deadline, an unreadable relay or no readable lane, or the defined worker error code; a committed tick whose fleet status was partial exits 0 and reports `complete: false`. WAITING lanes receive no idle or stuck action solely from parent hook silence. | Test |
 | FR-038-AC-26 | An IDLE lane with a remaining assigned ticket gets `push_next_ticket` for the first ticket of its list in every tick while it stays IDLE with that assignment; a WORKING lane gets none. | Test |
-| FR-038-AC-27 | For the selected program, the tick's orchestrator is the program's `orchestrator`, its minder is the program's `coordinator`, each `[[lanes]]` entry's lead is the coordinator, and each scope project's planner is the program's `planner`. `[fleet_tick]` `orchestrator`, `minder`, `leads` and `planners` are refused with an error naming the scope file field. | Test |
+| FR-038-AC-27 | For the selected program, the tick's orchestrator is the program's `orchestrator`, its minder is the program's `coordinator`, each `lanes` entry's lead is the coordinator, and each scope project's planner is the program's `planner`. `[fleet_tick]` `orchestrator`, `minder`, `leads` and `planners` are refused with an error naming the scope file field. | Test |
 | FR-038-AC-28 | A cadence job whose latest run failed (`cadence_job_run` outcome `failed`) adds a `cadence_failed` defect with source `cadence:<program>/<team>/<job>` and one `fix_source` action to the orchestrator, and does not make the report partial; a job whose latest run succeeded, a job the current cadence manifest no longer has, and a job of another program add neither. | Test |
 | FR-038-AC-29 | The tick bounds a host's free lane slots by `[fleet.capacity_limits.<host>].lane_capacity`, the setting saturation reads; a `[fleet_tick].lane_capacity` key is refused at configuration load with a message naming the replacement. | Test |
 

@@ -43,8 +43,8 @@ output would have produced unknown and is reported as a row defect naming the so
 
 - **Evaluated lanes.** With a selected program (`--program P`, else the caller's program,
   [FR-055](./FR-055-one-scope.md)), the evaluated lanes are exactly the
-  `[[lanes]]` of that program's scope file ([FR-019](./FR-019-program-scope-check.md)). A
-  registered lane outside the scope file has no row. A scope lane missing from the registry is
+  `lanes` of that program's document ([FR-019](./FR-019-program-scope-check.md)). A
+  registered lane outside the program has no row. A scope lane missing from the registry is
   `DEAD(not_registered)`; when a fresh host probe finds it live it is
   `UNKNOWN(discovered by fresh host probe; registry missing)`. An operator pause still applies
   to such a lane. Without a program, every registered lane is evaluated. The registry is used
@@ -244,7 +244,7 @@ ix-board classification is authoritative for fleet decisions.
 | FR-034-AC-44 | On each host the collector lists `ix-build run`, `ix-build wait` and `ssh … ix-build run` client processes and reads each one's `HERDR_TAB_ID`; a lane whose tab owns a live client is WAITING(build) whatever the ix-build owner string is and whichever host runs the build. ix-build worker and watchdog processes are not clients. Process evidence alone makes the build fact known when `ix-build status` is unreadable. | Test |
 | FR-034-AC-45 | A lane with an operator pause in force at relay time is `PAUSED` whatever its other evidence, before and after the host evidence join; the row carries `pause` with `until_ms`, `reason`, `by` and `at_ms`, an empty `reason`, and an evidence item naming the pause and the class the other evidence gave. A pause past its `until_ms` is not read. A `PAUSED` row is not an `unknown_lane` defect, and the text output shows `PAUSED` with the end time, writer and reason. | Test |
 | FR-034-AC-46 | BLOCKED comes from hook events only: a newest `blocked` hook yields BLOCKED(dialog), a newest `stop` with `last_class=question` yields BLOCKED(question), and a session record newer than that hook clears the block so the turn rules decide; a newest plain `stop` on a closed turn with no owned work is IDLE. | Test |
-| FR-034-AC-47 | With a selected program, only the scope-file `[[lanes]]` are evaluated: a registered lane outside it has no row; a scope lane missing from the registry is DEAD(not_registered), with an operator pause still applied; a scope lane missing from the registry that a fresh host probe finds live is UNKNOWN(discovered by fresh host probe; registry missing). Without a selected program every registered lane is evaluated. A `[fleet]` `lanes` or `hosts` key is refused as unknown. | Test |
+| FR-034-AC-47 | With a selected program, only the program's `lanes` are evaluated: a registered lane outside it has no row; a scope lane missing from the registry is DEAD(not_registered), with an operator pause still applied; a scope lane missing from the registry that a fresh host probe finds live is UNKNOWN(discovered by fresh host probe; registry missing). Without a selected program every registered lane is evaluated. A `[fleet]` `lanes` or `hosts` key is refused as unknown. | Test |
 | FR-034-AC-48 | An IDLE row carries the engine's idle proof (epoch and `proven_since`); any unknown turn, worker or build fact gives no idle proof, and consumers take idleness only from that proof. | Test |
 
 Herdr agent status and titles are not work evidence: they never yield `WAITING` and never

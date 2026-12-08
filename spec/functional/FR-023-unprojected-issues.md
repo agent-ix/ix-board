@@ -10,7 +10,7 @@ relationships:
 
 ## Description
 
-`ix-board orphans --scope <file>` SHALL read the named program scope and one
+`ix-board orphans --program P` SHALL read the named program scope and one
 Linear workspace snapshot, then report unprojected issues belonging to the
 teams associated with projects in that scope. It SHALL separate open issues
 from completed issues, exclude canceled and duplicate issues, and return an
@@ -25,10 +25,10 @@ command SHALL be read-only.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-023-AC-1 | The command requires a scope file, selects the named projects case-insensitively, reports only unprojected issues for their teams, separates open and completed issues, excludes canceled and duplicate issues, and fails when a scoped project is absent or ambiguous. | Test |
+| FR-023-AC-1 | The command requires a program, selects the named projects case-insensitively, reports only unprojected issues for their teams, separates open and completed issues, excludes canceled and duplicate issues, and fails when a scoped project is absent or ambiguous. | Test |
 | FR-023-AC-2 | A title-prefix match is preferred over team association; absent a prefix match, suggestions follow team association. Every suggestion includes a reason and a team-mismatch flag. | Test |
 | FR-023-AC-3 | Text output presents open and completed groups with suggestions, and JSON exposes the same groups and structured suggestion fields. | Test |
 
 ## Dependencies
 
-- The program-scope file format and structured Linear workspace snapshot.
+- The program document format and structured Linear workspace snapshot.

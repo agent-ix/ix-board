@@ -10,7 +10,7 @@ relationships:
 
 ## Description
 
-`ix-board reconcile <project> [--scope <file>] [--stale-days <days>]` SHALL
+`ix-board reconcile <project> [--program P] [--stale-days <days>]` SHALL
 resolve a Linear project by identifier, UUID, or exact case-insensitive name
 and compare its structured issue states and attachment URLs with GitHub pull
 request and branch records. ix-board SHALL enumerate GitHub pull-request
@@ -18,7 +18,7 @@ records across every page for each searched repository. Reconciliation SHALL
 report merged pull requests whose ticket is not terminal, completed tickets
 with no merged pull request, stale Coding or In Progress tickets with no
 linked pull request or matching branch, stale open pull requests, and open
-draft pull requests attached to terminal tickets. A project scope file adds
+draft pull requests attached to terminal tickets. A program adds
 repositories to the branch search; repositories found in structured
 pull-request attachments are also searched.
 
@@ -44,5 +44,5 @@ to 14. It SHALL perform read-only Linear and GitHub operations.
 ## Dependencies
 
 - **Upstream**: [FR-005](FR-005-structured-data-boundary.md) structured
-  Linear records; [FR-010](FR-010-explicit-work-scope.md) program scope files.
+  Linear records; [FR-010](FR-010-explicit-work-scope.md) program documents.
 - **Downstream**: No dependent requirement is currently declared.
