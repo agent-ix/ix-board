@@ -11,13 +11,36 @@ use super::observed::ObservedEvent;
 use crate::work_scope::Scope;
 use crate::model::{Issue, IssueBatch, WorkflowStateType};
 use ix_trace_rs::implements;
-use relay_core::assignment::{AssignWriter, MAX_TICKET_ID_BYTES, lane_address};
+use relay_core::assignment::lane_address;
+use relay_core::scope::MAX_SCOPE_TICKET_BYTES;
 use relay_core::fleet::{FleetLane, fleet_registry};
 use relay_core::receipts::{RECEIPT_PAGE_CAP, ReceiptEvent, ReceiptRequest};
-use relay_core::{ACTIVITY_MAX_EVENTS, AgentName, Message, Relay, Target, text};
+use relay_core::{ACTIVITY_MAX_EVENTS, Address, AgentName, MachineName, Message, Relay, Target, text};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use thiserror::Error as ThisError;
+
+/// Who is assigning: the calling session's lane when it is one, and the name recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignCaller {
+    /// Recorded as the scope's `set_by`.
+    pub name: String,
+    /// The lane of the calling session, when it is one: a lane never assigns to itself.
+    pub lane: Option<Address>,
+}
+
+impl AssignCaller {
+    /// The caller on `machine`, named by its lane when it has one.
+    #[must_use]
+    pub fn new(machine: &MachineName, lane: Option<Address>) -> Self {
+        Self {
+            name: lane
+                .as_ref()
+                .map_or_else(|| format!("orchestrator@{machine}"), ToString::to_string),
+            lane,
+        }
+    }
+}
 
 /// A refusal or failure of `fleet assign`. Nothing was sent and the relay list is unchanged.
 #[derive(Debug, ThisError)]
@@ -114,8 +137,8 @@ pub struct AssignReport {
     pub scope: Scope,
     /// Relay time of the send, Unix milliseconds.
     pub sent_at_ms: i64,
-    /// The list version the write left.
-    pub list_version: Option<u64>,
+    /// Relay time the stored scope was set, Unix milliseconds.
+    pub scope_set_at_ms: Option<i64>,
     /// The list the lane held before this assignment.
     pub previous_tickets: Vec<String>,
     /// Why the list write failed after the send.
@@ -192,13 +215,12 @@ pub trait AssignBus {
         &mut self,
         since_ms: i64,
     ) -> Result<(Vec<ReceiptEvent>, Vec<String>), String>;
-    /// Replaces the lane's scope and returns the version the write left.
+    /// Replaces the lane's scope and returns the relay time the stored scope was set.
     ///
     /// # Errors
     ///
     /// The relay refused the write.
-    fn write_scope(&mut self, writer: &AssignWriter, lane: &str, scope: &Scope)
-    -> Result<u64, String>;
+    fn write_scope(&mut self, lane: &str, scope: &Scope) -> Result<i64, String>;
     /// The hook events of one lane.
     ///
     /// # Errors
@@ -269,13 +291,8 @@ impl AssignBus for Relay {
         .map_err(|e| e.to_string())
     }
 
-    fn write_scope(
-        &mut self,
-        writer: &AssignWriter,
-        lane: &str,
-        scope: &Scope,
-    ) -> Result<u64, String> {
-        super::lane_scope::assign(self, writer, lane, scope)
+    fn write_scope(&mut self, lane: &str, scope: &Scope) -> Result<i64, String> {
+        super::lane_scope::write(self, lane, scope).map(|stored| stored.set_at_ms)
     }
 
     #[implements("FR-053-AC-1")]
@@ -474,16 +491,16 @@ pub fn assign(
     ledger: &mut impl AssignLedger,
     request: &AssignRequest,
     batch: &IssueBatch,
-    writer: &AssignWriter,
+    writer: &AssignCaller,
 ) -> Result<AssignReport, AssignError> {
     let issues = validate_tickets(request, batch)?;
     let ids: Vec<String> = issues.iter().map(|i| i.identifier.clone()).collect();
-    if let Some(long) = ids.iter().find(|id| id.len() > MAX_TICKET_ID_BYTES) {
+    if let Some(long) = ids.iter().find(|id| id.len() > MAX_SCOPE_TICKET_BYTES) {
         return Err(AssignError::Refused(format!(
-            "ticket id {long} is over {MAX_TICKET_ID_BYTES} bytes"
+            "ticket id {long} is over {MAX_SCOPE_TICKET_BYTES} bytes"
         )));
     }
-    match (&request.orchestrator, &writer.caller_lane) {
+    match (&request.orchestrator, &writer.lane) {
         (Some(orchestrator), Some(caller)) if same_lane(orchestrator, &caller.to_string()) => {}
         (None, _) => {
             return Err(AssignError::NotOrchestrator(format!(
@@ -502,7 +519,7 @@ pub fn assign(
         .map_err(|_| AssignError::InvalidLane(request.lane.clone()))?
         .to_string();
     if writer
-        .caller_lane
+        .lane
         .as_ref()
         .is_some_and(|own| same_lane(&own.to_string(), &lane))
     {
@@ -549,6 +566,11 @@ pub fn assign(
             });
         }
     }
+    let mut scope = request.scope.clone();
+    scope.set_by.clone_from(&writer.name);
+    if let Err(error) = relay_core::scope::validate_lane_scope(&(&scope).into()) {
+        return Err(AssignError::Refused(error.to_string()));
+    }
     let body = assignment_text(&lane, &request.scope, &issues);
     if let Some((offset, c)) = text::first_unsafe(&body) {
         return Err(AssignError::Text(format!(
@@ -564,7 +586,7 @@ pub fn assign(
         )));
     }
     let sender: AgentName = writer
-        .caller_lane
+        .lane
         .as_ref()
         .map_or_else(|| "ix-board".parse(), |lane| lane.to_string().parse())
         .map_err(|e: relay_core::Error| AssignError::Refused(e.to_string()))?;
@@ -581,15 +603,15 @@ pub fn assign(
         sender_addr: sender.to_string(),
         lane: lane.clone(),
         tickets: ids.clone(),
-        scope: request.scope.clone(),
+        scope: scope.clone(),
         sent_at_ms: registry.now_ms,
-        list_version: None,
+        scope_set_at_ms: None,
         previous_tickets,
         list_write_error: None,
         defects: Vec::new(),
     };
-    match bus.write_scope(writer, &lane, &request.scope) {
-        Ok(version) => report.list_version = Some(version),
+    match bus.write_scope(&lane, &scope) {
+        Ok(set_at_ms) => report.scope_set_at_ms = Some(set_at_ms),
         Err(error) => {
             report.list_write_error = Some(format!(
                 "the tickets were sent to {lane} but the scope write failed: {error}"
@@ -614,8 +636,8 @@ pub fn render_text(report: &AssignReport) -> String {
         report.lane,
         report.tickets.join(",")
     )];
-    if let Some(version) = report.list_version {
-        lines.push(format!("list_version: {version}"));
+    if let Some(set_at_ms) = report.scope_set_at_ms {
+        lines.push(format!("scope_set_at_ms: {set_at_ms}"));
     }
     if let Some(error) = &report.list_write_error {
         lines.push(format!("error: {error}"));

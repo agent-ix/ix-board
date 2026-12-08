@@ -11,7 +11,7 @@ use ix_board::fleet::assign::{
     AssignBus, AssignError, AssignLedger, AssignReport, AssignRequest, NoLedger, RegistryView,
     assign, render_text,
 };
-use ix_board::fleet::focus::FocusEvent;
+use ix_board::fleet::observed::ObservedEvent;
 use ix_board::fleet::ledger::AssignSink;
 use ix_board::{Issue, IssueBatch, IssueId, ProjectId, TeamKey, WorkflowStateType};
 use ix_trace_rs::trace;
@@ -179,7 +179,7 @@ impl AssignBus for MemBus {
             written_at_ms: 1_000,
         })
     }
-    fn lane_events(&mut self, _: &str) -> Result<Vec<FocusEvent>, String> {
+    fn lane_events(&mut self, _: &str) -> Result<Vec<ObservedEvent>, String> {
         self.calls.push("events");
         Ok(vec![])
     }

@@ -13,9 +13,9 @@ If this plugin is not initialized or an Agent IX command fails, read [the ix-boa
 2. Run the installed ix-board command. Omit `--size` by default so the handoff includes the full returned set of open focus issue rows.
 
    ```bash
-   ix-board focus plan-chunk --initiative <initiative>
-   ix-board focus plan-chunk --project <project>
-   ix-board focus plan-chunk --issue <issue>
+   ix-board scope plan --initiative <initiative>
+   ix-board scope plan --project <project>
+   ix-board scope plan --issue <issue>
    ```
 
    Append `--size <positive-integer>` only when the caller asks for a bounded chunk. Add `--json` when structured output helps preserve each row.

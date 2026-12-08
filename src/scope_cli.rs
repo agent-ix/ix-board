@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Subcommand};
 use ix_board::program_registry::{self, LaneList, ProgramDefinition};
 use ix_board::program_review::{LaneRef, ProgramScope};
-use ix_board::work_scope::{Scope, resolve_refs};
+use ix_board::work_scope::{Scope, ScopeRef, resolve_refs};
 use ix_board::{Error, FocusSelection, LinearGraphQlSource, ReadService};
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -63,6 +63,12 @@ pub enum ScopeCommand {
         #[arg(long)]
         description: Option<String>,
     },
+    /// Resolve names or refs to scope references without writing anything.
+    Resolve {
+        /// Initiative or project names, kind:id refs, or ticket identifiers, in order.
+        #[arg(required = true, num_args = 1..)]
+        refs: Vec<String>,
+    },
     /// Show a program or lane scope.
     Show {
         #[command(flatten)]
@@ -114,8 +120,8 @@ pub enum ScopeCommand {
 pub enum ProgramCommand {
     /// Show a program's roles, lanes, scope, Herdr workspace and repositories.
     Show {
-        /// Registered program.
-        program: String,
+        /// Registered program; the program whose herdr_workspace is the caller's by default.
+        program: Option<String>,
     },
     /// Write a new scope file and register it in the ix-board configuration.
     Create {
@@ -189,32 +195,76 @@ pub enum SkillsCommand {
     },
 }
 
+/// Who owns a scope.
+#[derive(Clone, Debug, Serialize)]
+pub struct ScopeOwner {
+    /// `program` or `lane`.
+    pub kind: &'static str,
+    /// The program name or the lane address.
+    pub id: String,
+}
+
 /// A scope as shown, with its owner.
 #[derive(Debug, Serialize)]
 pub struct ScopeShow {
-    /// `program:<P>` or `lane:<address>`.
-    pub owner: String,
-    /// The scope, absent when none is set.
+    /// The program or lane the scope belongs to.
+    pub owner: ScopeOwner,
+    /// The scope, null when none is set.
     pub scope: Option<Scope>,
+}
+
+/// `scope resolve`: the references the inputs name, in order.
+#[derive(Debug, Serialize)]
+pub struct ScopeResolved {
+    /// The resolved references.
+    pub refs: Vec<ScopeRef>,
 }
 
 /// One program as `program show` and `program create` report it.
 #[derive(Debug, Serialize)]
 pub struct ProgramShow {
+    /// Program name.
+    pub program: String,
+    /// Linear team key of the program's tickets.
+    pub linear_team: Option<String>,
+    /// Herdr workspace of the program's sessions.
+    pub herdr_workspace: String,
+    /// Coordinator address.
+    pub coordinator: Option<String>,
+    /// Orchestrator address; the only caller `fleet assign` accepts.
+    pub orchestrator: Option<String>,
+    /// Planner address.
+    pub planner: Option<String>,
+    /// Plan file.
+    pub plan: Option<String>,
+    /// The lane roster.
+    pub lanes: Vec<LaneRef>,
+    /// Repositories, as `owner/name`.
+    pub repos: Vec<String>,
+    /// The program scope, null when none is set.
+    pub scope: Option<Scope>,
     /// Scope file path.
     pub scope_path: PathBuf,
     /// Whether the coordinator guard enforces.
     pub enforce: bool,
-    /// The scope file.
-    pub definition: ProgramScope,
 }
 
 impl ProgramShow {
     fn of(program: &ProgramDefinition) -> Self {
+        let file = program.scope();
         Self {
+            program: file.program.clone(),
+            linear_team: file.linear_team.clone(),
+            herdr_workspace: file.workspace().to_owned(),
+            coordinator: file.coordinator.clone(),
+            orchestrator: file.orchestrator.clone(),
+            planner: file.planner.clone(),
+            plan: file.plan.clone(),
+            lanes: file.lanes.clone(),
+            repos: program.repositories(),
+            scope: file.scope.clone(),
             scope_path: program.scope_path().to_owned(),
             enforce: program.enforce(),
-            definition: program.scope().clone(),
         }
     }
 }
@@ -257,9 +307,20 @@ impl Owner {
     }
 
     fn label(&self) -> String {
+        let owner = self.owner();
+        format!("{}:{}", owner.kind, owner.id)
+    }
+
+    fn owner(&self) -> ScopeOwner {
         match self {
-            Self::Program(program) => format!("program:{}", program.name()),
-            Self::Lane(lane) => format!("lane:{lane}"),
+            Self::Program(program) => ScopeOwner {
+                kind: "program",
+                id: program.name().to_owned(),
+            },
+            Self::Lane(lane) => ScopeOwner {
+                kind: "lane",
+                id: lane.clone(),
+            },
         }
     }
 
@@ -273,18 +334,28 @@ impl Owner {
         }
     }
 
-    fn write(&self, scope: Option<Scope>) -> Result<(), Error> {
+    /// Writes the scope, or clears it, and returns what is stored.
+    fn write(&self, scope: Option<Scope>) -> Result<Option<Scope>, Error> {
+        if let Some(scope) = &scope {
+            relay_core::scope::validate_lane_scope(&scope.into()).map_err(|error| {
+                Error::ScopeRef {
+                    message: error.to_string(),
+                }
+            })?;
+        }
         match self {
             Self::Program(program) => {
                 let mut file = program.scope().clone();
-                file.scope = scope;
-                file.save(program.scope_path()).map_err(review)
+                file.scope.clone_from(&scope);
+                file.save(program.scope_path()).map_err(review)?;
+                Ok(scope)
             }
             Self::Lane(lane) => {
                 let mut relay = relay()?;
                 match scope {
-                    Some(scope) => ix_board::fleet::lane_scope::write(&mut relay, lane, &scope),
-                    None => ix_board::fleet::lane_scope::clear(&mut relay, lane),
+                    Some(scope) => ix_board::fleet::lane_scope::write(&mut relay, lane, &scope)
+                        .map(Some),
+                    None => ix_board::fleet::lane_scope::clear(&mut relay, lane).map(|_| None),
                 }
                 .map_err(relay_error)
             }
@@ -357,27 +428,32 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
             let owner = Owner::resolve(&owner)?;
             let refs = resolve_refs(&snapshot()?, &refs)?;
             let scope = Scope::new(refs, description, &setter());
-            owner.write(Some(scope.clone()))?;
+            let stored = owner.write(Some(scope))?;
             Ok(Output::ScopeShow(ScopeShow {
-                owner: owner.label(),
-                scope: Some(scope),
+                owner: owner.owner(),
+                scope: stored,
             }))
         }
         ScopeCommand::Show { owner } => {
             let owner = Owner::resolve(&owner)?;
             Ok(Output::ScopeShow(ScopeShow {
                 scope: owner.read()?,
-                owner: owner.label(),
+                owner: owner.owner(),
             }))
         }
         ScopeCommand::Clear { owner } => {
             let owner = Owner::resolve(&owner)?;
             owner.write(None)?;
             Ok(Output::ScopeShow(ScopeShow {
-                owner: owner.label(),
+                owner: owner.owner(),
                 scope: None,
             }))
         }
+        ScopeCommand::Resolve { refs } => match resolve_refs(&snapshot()?, &refs) {
+            Ok(refs) => Ok(Output::ScopeResolved(ScopeResolved { refs })),
+            Err(Error::UnresolvedScopeRef(unresolved)) => Ok(Output::ScopeUnresolved(unresolved)),
+            Err(error) => Err(error),
+        },
         _ => unreachable!("scope reports are dispatched with the Linear read service"),
     }
 }
@@ -410,7 +486,7 @@ fn default_scope_path(program: &str) -> Result<PathBuf, Error> {
 pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
     match command {
         ProgramCommand::Show { program } => {
-            let program = program_registry::resolve_configured(&program).map_err(review)?;
+            let program = program_registry::select_configured(program.as_deref()).map_err(review)?;
             Ok(Output::ProgramShow(Box::new(ProgramShow::of(&program))))
         }
         ProgramCommand::Create {
@@ -474,7 +550,11 @@ fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result
 }
 
 fn render_scope(scope: &Scope) -> Vec<String> {
-    let mut lines = vec![format!("set by {} at {}", scope.set_by, scope.set_at)];
+    let mut lines = vec![format!(
+        "set by {} at {}",
+        scope.set_by,
+        ix_board::work_scope::rfc3339(scope.set_at_ms)
+    )];
     if let Some(description) = &scope.description {
         lines.push(format!("description: {description}"));
     }
@@ -482,11 +562,22 @@ fn render_scope(scope: &Scope) -> Vec<String> {
     lines
 }
 
+/// Text of `scope resolve`.
+pub fn render_resolved(resolved: &ScopeResolved) -> String {
+    resolved
+        .refs
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Text of `scope show|set|clear`.
 pub fn render_scope_show(show: &ScopeShow) -> String {
+    let owner = format!("{}:{}", show.owner.kind, show.owner.id);
     match &show.scope {
-        None => format!("{}: no scope", show.owner),
-        Some(scope) => std::iter::once(format!("{}:", show.owner))
+        None => format!("{owner}: no scope"),
+        Some(scope) => std::iter::once(format!("{owner}:"))
             .chain(render_scope(scope))
             .collect::<Vec<_>>()
             .join("\n"),
@@ -495,36 +586,33 @@ pub fn render_scope_show(show: &ScopeShow) -> String {
 
 /// Text of `program show|create|lane add|lane remove`.
 pub fn render_program(show: &ProgramShow) -> String {
-    let file = &show.definition;
     let mut lines = vec![
-        format!("program {} ({})", file.program, show.scope_path.display()),
-        format!("herdr_workspace: {}", file.workspace()),
+        format!("program {} ({})", show.program, show.scope_path.display()),
+        format!("herdr_workspace: {}", show.herdr_workspace),
     ];
     for (field, value) in [
-        ("linear_team", &file.linear_team),
-        ("plan", &file.plan),
+        ("linear_team", &show.linear_team),
+        ("coordinator", &show.coordinator),
+        ("orchestrator", &show.orchestrator),
+        ("planner", &show.planner),
+        ("plan", &show.plan),
     ] {
         if let Some(value) = value {
             lines.push(format!("{field}: {value}"));
         }
     }
-    lines.extend(file.roles().map(|(role, address)| format!("{role}: {address}")));
     lines.push(format!("enforce: {}", show.enforce));
-    match &file.scope {
+    match &show.scope {
         Some(scope) => {
             lines.push("scope:".to_owned());
             lines.extend(render_scope(scope).into_iter().map(|line| format!("  {line}")));
         }
         None => lines.push("scope: none".to_owned()),
     }
-    lines.extend(file.lanes.iter().map(|LaneRef { address, slots }| {
+    lines.extend(show.lanes.iter().map(|LaneRef { address, slots }| {
         format!("lane: {address} slots={}", slots.unwrap_or(1))
     }));
-    lines.extend(
-        file.repos
-            .iter()
-            .map(|repo| format!("repo: {} ({})", repo.name, repo.purpose)),
-    );
+    lines.extend(show.repos.iter().map(|repo| format!("repo: {repo}")));
     lines.join("\n")
 }
 

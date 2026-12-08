@@ -118,6 +118,9 @@ pub enum Error {
     /// A scope reference is unknown, ambiguous or malformed.
     #[error("scope: {message}")]
     ScopeRef { message: String },
+    /// A scope name matches no reference, or more than one.
+    #[error("scope: {0}")]
+    UnresolvedScopeRef(Box<work_scope::Unresolved>),
     /// Cadence configuration, ledger or job operation failed.
     #[error("cadence failed: {0}")]
     Cadence(String),

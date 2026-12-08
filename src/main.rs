@@ -680,6 +680,8 @@ enum Output {
     ProgramLanes(ix_board::program_registry::LaneList),
     ProgramShow(Box<scope_cli::ProgramShow>),
     ScopeShow(scope_cli::ScopeShow),
+    ScopeResolved(scope_cli::ScopeResolved),
+    ScopeUnresolved(Box<ix_board::work_scope::Unresolved>),
     SkillsCheck(ix_board::skills_check::SkillsReport),
     #[cfg(test)]
     ProgramRoadmap(ProgramRoadmap),
@@ -873,7 +875,9 @@ fn main() -> std::process::ExitCode {
                 | Error::Cadence(_)
                 | Error::Fleet(_)
                 | Error::Assign(_)
-                | Error::Retro(_) => Outcome::Invalid,
+                | Error::Retro(_)
+                | Error::ScopeRef { .. }
+                | Error::UnresolvedScopeRef(_) => Outcome::Invalid,
                 Error::EmptyCredentialInput => Outcome::Invalid,
                 _ => Outcome::Internal,
             })
@@ -929,6 +933,7 @@ fn output_outcome(output: &Output) -> Outcome {
         }
         Output::ProgramScopeCheck(report) if !report.is_valid() => Outcome::Partial,
         Output::SkillsCheck(report) if !report.findings.is_empty() => Outcome::Invalid,
+        Output::ScopeUnresolved(_) => Outcome::Invalid,
         _ => Outcome::Ok,
     }
 }
@@ -1184,7 +1189,8 @@ fn run(command: Command) -> Result<Output, Error> {
             command:
                 command @ (scope_cli::ScopeCommand::Set { .. }
                 | scope_cli::ScopeCommand::Show { .. }
-                | scope_cli::ScopeCommand::Clear { .. }),
+                | scope_cli::ScopeCommand::Clear { .. }
+                | scope_cli::ScopeCommand::Resolve { .. }),
         } => scope_cli::run_owner_command(command),
         Command::Program { command } => scope_cli::run_program(command),
         Command::Skills {
@@ -1800,9 +1806,6 @@ fn run_fleet_assign(
 ) -> Result<ix_board::fleet::assign::AssignReport, Error> {
     use ix_board::fleet::{assign, live};
     let config_error = |e: String| Error::Fleet(ix_board::fleet::FleetError::Config(e));
-    let file = relay_core::config::load_file()
-        .map_err(|e| config_error(e.to_string()))?
-        .unwrap_or(relay_core::config::FileConfig::default());
     let settings = relay_core::config::load_core(relay_core::config::CoreFlags::default())
         .map_err(|e| config_error(e.to_string()))?;
     let board = ix_board::settings_value()?;
@@ -1824,16 +1827,8 @@ fn run_fleet_assign(
             .map_err(|e| assign::AssignError::Relay(format!("connect: {e}")))?
             .with_prefix(settings.prefix.value.clone());
     let caller = live::caller_lane(&mut relay, &settings.machine.value);
-    let writer = relay_core::assignment::AssignWriter::from_config(
-        &file.assign,
-        &settings.machine.value,
-        caller,
-    )
-    .map_err(config_error)?;
-    let set_by = writer
-        .caller_lane
-        .as_ref()
-        .map_or_else(|| writer.name.clone(), ToString::to_string);
+    let writer = assign::AssignCaller::new(&settings.machine.value, caller);
+    let set_by = writer.name.clone();
     let request = assign::AssignRequest {
         lane,
         scope: ix_board::work_scope::Scope::new(resolved, description, &set_by),
@@ -3327,7 +3322,8 @@ fn run_linear(command: Command) -> Result<Output, Error> {
             command:
                 scope_cli::ScopeCommand::Set { .. }
                 | scope_cli::ScopeCommand::Show { .. }
-                | scope_cli::ScopeCommand::Clear { .. },
+                | scope_cli::ScopeCommand::Clear { .. }
+                | scope_cli::ScopeCommand::Resolve { .. },
         }
         | Command::Program { .. }
         | Command::Skills { .. }
@@ -4367,6 +4363,8 @@ fn render_human(output: &Output) -> String {
         Output::ProgramLanes(list) => scope_cli::render_lanes(list),
         Output::ProgramShow(show) => scope_cli::render_program(show),
         Output::ScopeShow(show) => scope_cli::render_scope_show(show),
+        Output::ScopeResolved(resolved) => scope_cli::render_resolved(resolved),
+        Output::ScopeUnresolved(unresolved) => unresolved.to_string(),
         Output::SkillsCheck(report) => ix_board::skills_check::render(report),
         Output::ProgramScopeCheck(report) => {
             let mut lines = Vec::new();

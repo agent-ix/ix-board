@@ -270,12 +270,12 @@ Options:
   -h, --help                         Print help
 ```
 
-## ix-board focus expand
+## ix-board scope expand
 
 ```text
 Expand selectors into focus issues and prerequisite layers
 
-Usage: ix-board focus expand [OPTIONS]
+Usage: ix-board scope expand [OPTIONS]
 
 Options:
       --initiative <INITIATIVES>     Linear initiative UUID, identifier (for example I-10), or exact name; may be repeated
@@ -288,12 +288,12 @@ Options:
   -h, --help                         Print help
 ```
 
-## ix-board focus status
+## ix-board scope status
 
 ```text
 Report project and milestone status, blockers, and ready focus issues
 
-Usage: ix-board focus status [OPTIONS]
+Usage: ix-board scope status [OPTIONS]
 
 Options:
       --initiative <INITIATIVES>
@@ -318,12 +318,12 @@ Options:
           Print help
 ```
 
-## ix-board focus plan-chunk
+## ix-board scope plan
 
 ```text
 Prepare a bounded dependency-ordered handoff chunk for a focus
 
-Usage: ix-board focus plan-chunk [OPTIONS]
+Usage: ix-board scope plan [OPTIONS]
 
 Options:
       --initiative <INITIATIVES>
@@ -348,12 +348,12 @@ Options:
           Print help
 ```
 
-## ix-board focus hygiene
+## ix-board scope hygiene
 
 ```text
 Report hygiene findings and changes for a focus
 
-Usage: ix-board focus hygiene [OPTIONS]
+Usage: ix-board scope hygiene [OPTIONS]
 
 Options:
       --initiative <INITIATIVES>     Linear initiative UUID, identifier (for example I-10), or exact name; may be repeated
@@ -441,12 +441,12 @@ Options:
   -h, --help                         Print help
 ```
 
-## ix-board scope check
+## ix-board program check
 
 ```text
 Check listed records and report unplaced projects
 
-Usage: ix-board scope check [OPTIONS]
+Usage: ix-board program check [OPTIONS]
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
@@ -457,12 +457,12 @@ Options:
   -h, --help                         Print help
 ```
 
-## ix-board scope lanes
+## ix-board program lane list
 
 ```text
 Compare a program's [[lanes]] with the sessions registered in its Herdr workspace
 
-Usage: ix-board scope lanes [OPTIONS] --program <PROGRAM>
+Usage: ix-board program lane list [OPTIONS] --program <PROGRAM>
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
@@ -473,7 +473,7 @@ Options:
   -h, --help                         Print help
 ```
 
-`scope lanes` lists registered sessions in the program's Herdr workspace that are not in
+`program lane list` lists registered sessions in the program's Herdr workspace that are not in
 `[[lanes]]`, and `[[lanes]]` entries with no registration. It exits zero only when both lists are
 empty. See [Program registry](program-review.md#check-lanes-against-the-relay).
 

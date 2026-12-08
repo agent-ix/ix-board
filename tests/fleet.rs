@@ -1484,8 +1484,8 @@ fn an_operator_pause_classes_the_lane_paused_with_until_reason_and_writer() {
     );
 }
 
-fn focus_event(secs_ago: u64, branch: &str) -> focus::FocusEvent {
-    focus::FocusEvent {
+fn focus_event(secs_ago: u64, branch: &str) -> observed::ObservedEvent {
+    observed::ObservedEvent {
         server_ms: ms_ago(secs_ago),
         cwd: format!("/work/{branch}"),
         branch: branch.to_owned(),
@@ -1522,7 +1522,7 @@ fn a_focus_record_and_a_branch_naming_different_tickets_raise_focus_mismatch() {
         ("h:w:wrong".to_owned(), focus_record("h:w:wrong", "SWM-1")),
         ("h:w:right".to_owned(), focus_record("h:w:right", "SWM-2")),
     ]);
-    world.relay.focus_events = BTreeMap::from([
+    world.relay.observed_events = BTreeMap::from([
         ("h:w:wrong".to_owned(), vec![focus_event(30, "swm-9-other")]),
         ("h:w:right".to_owned(), vec![focus_event(30, "swm-2-fix")]),
         ("h:w:none".to_owned(), vec![focus_event(30, "swm-3-x")]),

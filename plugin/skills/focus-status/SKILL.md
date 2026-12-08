@@ -1,6 +1,6 @@
 ---
 name: focus-status
-description: Use when asked "how is this project or initiative going?", for campaign progress by milestone, current work, blockers, or ready tasks. Report ix-board focus status facts and source age.
+description: Use when asked "how is this project or initiative going?", for campaign progress by milestone, current work, blockers, or ready tasks. Report ix-board scope status facts and source age.
 ---
 
 # Focus Status
@@ -14,10 +14,10 @@ If this plugin is not initialized or an Agent IX command fails, read [the ix-boa
 2. Run the installed ix-board CLI with the selected selectors:
 
    ```bash
-   ix-board focus status --initiative <initiative>
-   ix-board focus status --project <project>
-   ix-board focus status --milestone <milestone>
-   ix-board focus status --issue <issue>
+   ix-board scope status --initiative <initiative>
+   ix-board scope status --project <project>
+   ix-board scope status --milestone <milestone>
+   ix-board scope status --issue <issue>
    ```
 
    Combine selectors when the focus requires them. Add `--json` when structured output makes it easier to preserve every returned field.

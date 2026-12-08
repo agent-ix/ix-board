@@ -8,9 +8,7 @@ use std::collections::BTreeMap;
 
 use ix_trace_rs::implements;
 use relay_core::Relay;
-use relay_core::assignment::{AssignWrite, AssignWriter, AssignedTicket};
-
-use crate::work_scope::{Scope, ScopeRef, ScopeRefKind, rfc3339};
+use crate::work_scope::Scope;
 
 /// Connects to the relay named by the standard ix-relay settings.
 ///
@@ -32,33 +30,11 @@ pub fn connect(timeout: std::time::Duration) -> Result<Relay, String> {
 /// The relay could not be read.
 #[implements("FR-055-AC-6")]
 pub fn read_all(relay: &mut Relay) -> Result<BTreeMap<String, Scope>, String> {
-    let lists = relay
-        .assignments()
-        .map_err(|error| format!("relay lane scopes: {error}"))?;
-    Ok(lists
+    Ok(relay
+        .lane_scopes()
+        .map_err(|error| format!("relay lane scopes: {error}"))?
         .into_iter()
-        .map(|list| {
-            let refs = list
-                .tickets
-                .into_iter()
-                .map(|ticket| ScopeRef {
-                    kind: ScopeRefKind::Ticket,
-                    id: if ticket.id.trim().is_empty() {
-                        ticket.reference
-                    } else {
-                        ticket.id
-                    },
-                    label: None,
-                })
-                .collect();
-            let scope = Scope {
-                description: None,
-                set_by: String::new(),
-                set_at: rfc3339(list.written_at_ms),
-                refs,
-            };
-            (list.lane.to_lowercase(), scope)
-        })
+        .map(|(lane, scope)| (lane.to_lowercase(), Scope::from(scope)))
         .collect())
 }
 
@@ -68,7 +44,10 @@ pub fn read_all(relay: &mut Relay) -> Result<BTreeMap<String, Scope>, String> {
 ///
 /// The relay could not be read.
 pub fn read(relay: &mut Relay, lane: &str) -> Result<Option<Scope>, String> {
-    Ok(read_all(relay)?.remove(&lane.to_lowercase()))
+    relay
+        .lane_scope(lane)
+        .map(|scope| scope.map(Scope::from))
+        .map_err(|error| format!("relay lane scope: {error}"))
 }
 
 /// The explicit ticket references of every lane scope: the tickets reserved to each lane, in
@@ -91,50 +70,27 @@ pub fn read_ticket_lists(relay: &mut Relay) -> Result<BTreeMap<String, Vec<Strin
     read_all(relay).map(|scopes| ticket_lists(&scopes))
 }
 
-/// Writes a lane scope as the orchestrator assignment of `writer`.
+/// Writes a lane scope; the relay stamps `set_at_ms` and returns the stored scope.
 ///
 /// # Errors
 ///
-/// The relay refused the write.
-#[implements("FR-055-AC-11")]
-pub fn assign(
-    relay: &mut Relay,
-    writer: &AssignWriter,
-    lane: &str,
-    scope: &Scope,
-) -> Result<u64, String> {
-    let tickets = scope
-        .tickets()
-        .into_iter()
-        .map(|id| AssignedTicket {
-            reference: id.clone(),
-            id,
-        })
-        .collect();
+/// The scope is not valid or the relay refused the write.
+#[implements("FR-055-AC-3", "FR-055-AC-11")]
+pub fn write(relay: &mut Relay, lane: &str, scope: &Scope) -> Result<Scope, String> {
     relay
-        .assign(writer, lane, &AssignWrite::Set(tickets))
-        .map(|list| list.version)
-        .map_err(|error| error.to_string())
+        .set_lane_scope(lane, &scope.into())
+        .map(Scope::from)
+        .map_err(|error| format!("relay lane scope write: {error}"))
 }
 
-/// Writes a lane scope set by the lane or an operator.
+/// Removes a lane scope; `false` when the lane had none.
 ///
 /// # Errors
 ///
 /// The relay refused the write.
-pub fn write(relay: &mut Relay, lane: &str, scope: &Scope) -> Result<(), String> {
-    let _ = (relay, lane, scope);
-    Err(UNSUPPORTED.to_owned())
+#[implements("FR-055-AC-3")]
+pub fn clear(relay: &mut Relay, lane: &str) -> Result<bool, String> {
+    relay
+        .clear_lane_scope(lane)
+        .map_err(|error| format!("relay lane scope clear: {error}"))
 }
-
-/// Removes a lane scope.
-///
-/// # Errors
-///
-/// The relay refused the write.
-pub fn clear(relay: &mut Relay, lane: &str) -> Result<(), String> {
-    let _ = (relay, lane);
-    Err(UNSUPPORTED.to_owned())
-}
-
-const UNSUPPORTED: &str = "this relay-core has no lane scope writes";

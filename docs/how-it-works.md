@@ -10,7 +10,7 @@ fields: workflow states and their types, priorities, manual order, project
 status, milestones, initiative membership, parent links and blocker relations.
 Ticket descriptions and comments are returned as data. ix-board does not change
 its behavior because of their content and does not call a language model. Description
-text is used in two places: `search` matches it, and `focus plan-chunk` shows
+text is used in two places: `search` matches it, and `scope plan` shows
 an acceptance-criteria excerpt from it. Neither affects readiness, ordering or
 focus membership.
 
@@ -81,7 +81,7 @@ belongs to that attempt. Bounded reads retain the decision through this accessor
 while preserving their existing typed errors and strict refusal of stale data. Older envelopes with absent outcome metadata read as unknown.
 
 `IX_BOARD_CACHE_PATH` selects the database path. See [setup](setup.md#cache-location)
-for the default locations. `focus hygiene` also stores its most recent baseline
+for the default locations. `scope hygiene` also stores its most recent baseline
 in the same file.
 
 Quota migration installs a transactional writer fence. Older clients fail before
@@ -103,7 +103,7 @@ and retains the shared quota and refresh coordination.
 
 ## Readiness
 
-`next` and the ready queue in `focus status` apply the same rules. A ticket is
+`next` and the ready queue in `scope status` apply the same rules. A ticket is
 ready when all of these hold:
 
 1. Its project status is `Started`. A `Paused` project and its tickets are
@@ -168,7 +168,7 @@ any repository. See [retro](retro.md).
 Text output is for reading in a terminal. `--json` prints one JSON value on
 stdout, and diagnostics go to stderr (`--diagnostics-format` and `--color` control
 their form). A command exits non-zero when it fails. `issues` also exits
-non-zero when every requested issue is missing, `scope check` when the scope is
+non-zero when every requested issue is missing, `program check` when the scope is
 invalid, and `agents` when a machine could not be read.
 
 The public wire types derive JSON Schema. [CLI reference](cli-reference.md#json-schema-export)

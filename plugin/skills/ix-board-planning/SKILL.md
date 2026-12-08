@@ -38,7 +38,7 @@ owns = "cross-lane QSL review"
 Check the listed initiatives, projects, and GitHub repositories, and see projects in the chosen initiatives that the file has not placed:
 
 ```bash
-ix-board scope check --scope qsl.toml
+ix-board program check --scope qsl.toml
 ix-board roadmap --scope qsl.toml
 ```
 
@@ -73,8 +73,8 @@ Reconcile is read-only. It groups merged PRs with open tickets, completed ticket
    Initiative selectors accept a Linear UUID, visible identifier such as `I-10`, or exact name.
 
    ```bash
-   ix-board focus status --initiative <INITIATIVE>
-   ix-board focus status --project <PROJECT>
+   ix-board scope status --initiative <INITIATIVE>
+   ix-board scope status --project <PROJECT>
    ```
 
    To select a milestone as part of the saved focus, add repeatable `--milestone <ID-OR-EXACT-NAME>`. For a temporary milestone view within a broader focus, use `--work-milestone` as described in `focus-status`.
@@ -82,11 +82,11 @@ Reconcile is read-only. It groups merged PRs with open tickets, completed ticket
 2. For "hand this work off" or "what should the next lead take?", use the `plan-chunk` skill. For "is Linear out of date?" or "what changed?", use the `focus-hygiene` skill:
 
    ```bash
-   ix-board focus plan-chunk --initiative <INITIATIVE>
-   ix-board focus hygiene --initiative <INITIATIVE>
+   ix-board scope plan --initiative <INITIATIVE>
+   ix-board scope hygiene --initiative <INITIATIVE>
    ```
 
-   Use `--project`, `--milestone`, or `--issue` when those are the requested focus. For an active-milestone handoff within a broader focus, add repeatable `--work-milestone <ID-OR-EXACT-NAME>` to `focus plan-chunk`. Hygiene checks linked PRs only when Linear contains structured PR attachments; report unavailable checks and missing links as limits, not clean results.
+   Use `--project`, `--milestone`, or `--issue` when those are the requested focus. For an active-milestone handoff within a broader focus, add repeatable `--work-milestone <ID-OR-EXACT-NAME>` to `scope plan`. Hygiene checks linked PRs only when Linear contains structured PR attachments; report unavailable checks and missing links as limits, not clean results.
 
 3. For a team's ordered ready queue, identify the team key from the user's request or repository context, then run:
 

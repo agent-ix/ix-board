@@ -2,7 +2,7 @@
 
 Library consumers (not the CLI) can store a **named selection**, evaluate many of
 them against one snapshot, and read that snapshot under a deadline. Nothing here
-changes `focus status`, `focus report`, or the existing read methods.
+changes `scope status`, `focus report`, or the existing read methods.
 
 ## Named selection
 

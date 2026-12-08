@@ -1,6 +1,6 @@
 ---
 name: focus-hygiene
-description: Use when asked "is Linear out of date?", "what changed since the last report?", or whether linked PRs disagree with tickets. Report ix-board focus hygiene findings and unavailable checks.
+description: Use when asked "is Linear out of date?", "what changed since the last report?", or whether linked PRs disagree with tickets. Report ix-board scope hygiene findings and unavailable checks.
 ---
 
 # Focus Hygiene
@@ -13,9 +13,9 @@ If this plugin is not initialized or an Agent IX command fails, read [the ix-boa
 2. Run the installed ix-board command. Omit `--stale-days` unless the caller requests a positive override; ix-board's default is 30 days.
 
    ```bash
-   ix-board focus hygiene --initiative <initiative>
-   ix-board focus hygiene --project <project>
-   ix-board focus hygiene --issue <issue>
+   ix-board scope hygiene --initiative <initiative>
+   ix-board scope hygiene --project <project>
+   ix-board scope hygiene --issue <issue>
    ```
 
    For an explicitly requested stale threshold, append `--stale-days <positive-integer>`. Add `--json` when structured output helps preserve all returned findings and availability details.

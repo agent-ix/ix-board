@@ -35,10 +35,10 @@ a read fails.
    Use `ix-board search <QUERY>` to find a project's identifier when a name is
    ambiguous.
 
-5. Commands that read GitHub pull requests need a token. `focus hygiene`
-   reads `GITHUB_TOKEN`, then `GH_TOKEN`. `scope check` reads `GITHUB_TOKEN`,
+5. Commands that read GitHub pull requests need a token. `scope hygiene`
+   reads `GITHUB_TOKEN`, then `GH_TOKEN`. `program check` reads `GITHUB_TOKEN`,
    then `GH_TOKEN`, then `gh auth token`. `reconcile` calls the `gh` CLI, so
-   `gh auth status` must succeed. Without a token, `focus hygiene` reports its
+   `gh auth status` must succeed. Without a token, `scope hygiene` reports its
    pull request group as incomplete.
 
 6. If a command still fails, record the exact command, its exit status and its

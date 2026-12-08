@@ -324,7 +324,7 @@ pub fn render(
             "canceled",
             "reopened",
             "scope_revisions",
-            "focus_revisions",
+            "scope_revisions",
             "state_changes",
             "reported_completions",
             "split_or_reparented",

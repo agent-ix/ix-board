@@ -14,9 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Error, FocusSelection, Issue, ProjectId, WorkspaceSnapshot};
 
-/// Most candidates an unknown or ambiguous reference error lists.
-const MAX_CANDIDATES: usize = 10;
-
 /// What one scope reference names.
 #[derive(
     Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
@@ -61,7 +58,7 @@ pub struct ScopeRef {
     /// The initiative or project UUID, or the ticket identifier.
     pub id: String,
     /// The name or ticket title when the reference was resolved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub label: Option<String>,
 }
 
@@ -86,20 +83,77 @@ impl fmt::Display for ScopeRef {
     }
 }
 
-/// What a program or a lane covers.
+/// What a program or a lane covers: the JSON shape of the relay's `LaneScope`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
+    /// The references in order; the first ticket reference is the current ticket.
+    pub refs: Vec<ScopeRef>,
     /// Optional plain-language description of the work.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub description: Option<String>,
     /// The address or name of who set the scope.
     pub set_by: String,
-    /// When the scope was set, RFC 3339 UTC.
-    pub set_at: String,
-    /// The references in order; the first ticket reference is the current ticket.
-    #[serde(default)]
-    pub refs: Vec<ScopeRef>,
+    /// When the scope was set, Unix milliseconds.
+    pub set_at_ms: i64,
+}
+
+impl From<relay_core::ScopeRefKind> for ScopeRefKind {
+    fn from(kind: relay_core::ScopeRefKind) -> Self {
+        match kind {
+            relay_core::ScopeRefKind::Initiative => Self::Initiative,
+            relay_core::ScopeRefKind::Project => Self::Project,
+            relay_core::ScopeRefKind::Ticket => Self::Ticket,
+        }
+    }
+}
+
+impl From<ScopeRefKind> for relay_core::ScopeRefKind {
+    fn from(kind: ScopeRefKind) -> Self {
+        match kind {
+            ScopeRefKind::Initiative => Self::Initiative,
+            ScopeRefKind::Project => Self::Project,
+            ScopeRefKind::Ticket => Self::Ticket,
+        }
+    }
+}
+
+impl From<relay_core::LaneScope> for Scope {
+    fn from(scope: relay_core::LaneScope) -> Self {
+        Self {
+            refs: scope
+                .refs
+                .into_iter()
+                .map(|r| ScopeRef {
+                    kind: r.kind.into(),
+                    id: r.id,
+                    label: r.label,
+                })
+                .collect(),
+            description: scope.description,
+            set_by: scope.set_by,
+            set_at_ms: scope.set_at_ms,
+        }
+    }
+}
+
+impl From<&Scope> for relay_core::LaneScope {
+    fn from(scope: &Scope) -> Self {
+        Self {
+            refs: scope
+                .refs
+                .iter()
+                .map(|r| relay_core::ScopeRef {
+                    kind: r.kind.into(),
+                    id: r.id.clone(),
+                    label: r.label.clone(),
+                })
+                .collect(),
+            description: scope.description.clone(),
+            set_by: scope.set_by.clone(),
+            set_at_ms: scope.set_at_ms,
+        }
+    }
 }
 
 impl Scope {
@@ -109,7 +163,7 @@ impl Scope {
         Self {
             description: description.filter(|text| !text.trim().is_empty()),
             set_by: set_by.to_owned(),
-            set_at: rfc3339(now_ms()),
+            set_at_ms: now_ms(),
             refs,
         }
     }
@@ -237,13 +291,7 @@ impl Scope {
 /// Whether `text` has the shape of a ticket identifier, such as `QSL-123`.
 #[must_use]
 pub fn is_ticket_identifier(text: &str) -> bool {
-    let Some((key, number)) = text.rsplit_once('-') else {
-        return false;
-    };
-    key.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        && key.chars().all(|c| c.is_ascii_alphanumeric())
-        && !number.is_empty()
-        && number.chars().all(|c| c.is_ascii_digit())
+    relay_core::scope::is_ticket_id(&text.to_ascii_uppercase())
 }
 
 /// One initiative or project a name may match.
@@ -288,18 +336,6 @@ fn candidates(snapshot: &WorkspaceSnapshot, kinds: &[ScopeRefKind]) -> Vec<Candi
         }
     }
     found
-}
-
-fn listed(references: impl IntoIterator<Item = ScopeRef>) -> String {
-    let all: Vec<String> = references.into_iter().map(|r| r.to_string()).collect();
-    if all.is_empty() {
-        return "none".to_owned();
-    }
-    let mut shown = all.iter().take(MAX_CANDIDATES).cloned().collect::<Vec<_>>();
-    if all.len() > MAX_CANDIDATES {
-        shown.push(format!("and {} more", all.len() - MAX_CANDIDATES));
-    }
-    shown.join("; ")
 }
 
 /// Resolves one input to a reference. `kind:value` fixes the kind; a bare ticket identifier is a
@@ -357,19 +393,67 @@ pub fn resolve_ref(snapshot: &WorkspaceSnapshot, input: &str) -> Result<ScopeRef
                 .iter()
                 .filter(|c| c.aliases.iter().any(|a| a.to_lowercase().contains(&needle)))
                 .map(|c| c.reference.clone());
-            Err(Error::ScopeRef {
-                message: format!(
-                    "{input:?} matches no initiative, project or ticket exactly; candidates: {}",
-                    listed(near)
-                ),
-            })
+            Err(Error::UnresolvedScopeRef(Box::new(Unresolved {
+                error: UnresolvedKind::Unknown,
+                input: input.to_owned(),
+                candidates: near.take(MAX_CANDIDATES).collect(),
+            })))
         }
-        _ => Err(Error::ScopeRef {
-            message: format!(
-                "{input:?} is ambiguous; name one with kind:id from: {}",
-                listed(exact)
+        _ => Err(Error::UnresolvedScopeRef(Box::new(Unresolved {
+            error: UnresolvedKind::Ambiguous,
+            input: input.to_owned(),
+            candidates: exact.into_iter().take(MAX_CANDIDATES).collect(),
+        }))),
+    }
+}
+
+/// Most candidates an unknown or ambiguous reference lists.
+const MAX_CANDIDATES: usize = 10;
+
+/// Why a name did not resolve to one reference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum UnresolvedKind {
+    /// Nothing matches exactly.
+    Unknown,
+    /// More than one initiative or project matches exactly.
+    Ambiguous,
+}
+
+/// A name that did not resolve, with the references it may have meant.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Unresolved {
+    /// `unknown` or `ambiguous`.
+    pub error: UnresolvedKind,
+    /// The name as given.
+    pub input: String,
+    /// Near or exact matches, at most ten.
+    pub candidates: Vec<ScopeRef>,
+}
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let listed = if self.candidates.is_empty() {
+            "none".to_owned()
+        } else {
+            self.candidates
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        };
+        match self.error {
+            UnresolvedKind::Unknown => write!(
+                f,
+                "{:?} matches no initiative, project or ticket exactly; candidates: {listed}",
+                self.input
             ),
-        }),
+            UnresolvedKind::Ambiguous => write!(
+                f,
+                "{:?} is ambiguous; name one with kind:id from: {listed}",
+                self.input
+            ),
+        }
     }
 }
 
@@ -458,12 +542,6 @@ pub fn rfc3339(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
         .unwrap_or_default()
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-}
-
-/// Unix milliseconds of RFC 3339 text, or zero when it does not parse.
-#[must_use]
-pub fn parse_rfc3339_ms(text: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(text).map_or(0, |t| t.timestamp_millis())
 }
 
 #[cfg(test)]
@@ -566,6 +644,5 @@ mod tests {
         );
         assert_eq!(lane.shared_refs(&other)[0].key(), "initiative:i-1");
         assert_eq!(lane.shared_refs(&other).len(), 1);
-        assert_eq!(parse_rfc3339_ms(&rfc3339(1_700_000_000_000)), 1_700_000_000_000);
     }
 }

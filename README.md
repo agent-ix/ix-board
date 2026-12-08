@@ -63,10 +63,10 @@ ix-board next --team ENG                       # ready queue for a team
 ix-board project-chunk "Project name"          # goal, milestones, open tickets, blocker layers
 ix-board search "dependency graph"             # search projects and issues
 ix-board issues ENG-12 ENG-13                  # exact states for several issues
-ix-board focus status --initiative "Initiative name"
-ix-board focus hygiene --project "Project name"
-ix-board focus plan-chunk --project "Project name" --size 5
-ix-board scope check --scope program.toml
+ix-board scope status --initiative "Initiative name"
+ix-board scope hygiene --project "Project name"
+ix-board scope plan --project "Project name" --size 5
+ix-board program check --scope program.toml
 ix-board roadmap --scope program.toml
 ix-board reconcile "Project name" --scope program.toml
 ix-board agents "Team name"
@@ -113,11 +113,11 @@ issue set and its blocker layers.
 
 | Command | Output |
 | --- | --- |
-| `focus status` | Progress by project and milestone, blockers, and ready issues |
-| `focus hygiene` | Missing scope, overdue milestones, pull request mismatches, stale issues, near-duplicate titles, and changes since the last report |
-| `focus plan-chunk` | Open issues in dependency order with readiness and acceptance criteria |
+| `scope status` | Progress by project and milestone, blockers, and ready issues |
+| `scope hygiene` | Missing scope, overdue milestones, pull request mismatches, stale issues, near-duplicate titles, and changes since the last report |
+| `scope plan` | Open issues in dependency order with readiness and acceptance criteria |
 | `focus report` | A versioned JSON record for other clients |
-| `focus expand` | The resolved issues and blocker layers |
+| `scope expand` | The resolved issues and blocker layers |
 
 See [focus](docs/focus.md) for the selector grammar and report contents.
 
@@ -132,7 +132,7 @@ initiatives, projects, repositories and lanes. The file holds names only; counts
 
 | Command | Question |
 | --- | --- |
-| `scope check` | Do the listed initiatives, projects and repositories exist, and which projects are unplaced? |
+| `program check` | Do the listed initiatives, projects and repositories exist, and which projects are unplaced? |
 | `roadmap` | What is each project's progress and last activity? |
 | `orphans` | Which open and completed tickets have no project? |
 | `chain` | What blocks this ticket or program, across teams? |

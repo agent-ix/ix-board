@@ -50,11 +50,11 @@ belong to a project.
 ## scope check
 
 ```bash
-ix-board scope check --scope program.toml
-ix-board scope check --program EXAMPLE
+ix-board program check --scope program.toml
+ix-board program check --program EXAMPLE
 ```
 
-`scope check` confirms that each listed initiative and project exists in Linear
+`program check` confirms that each listed initiative and project exists in Linear
 and each repository exists on GitHub. `--program` reads the scope file from the
 [program registry](#program-registry). It reports projects in the program's
 initiatives that the file has not placed. GitHub probes time out after 20
@@ -112,7 +112,7 @@ slots = 2
 
 Roles are `server:workspace:tab` addresses. A role is not a worker lane, so do
 not list it under `[[lanes]]`. A lane may appear only once. `slots` must be at
-least 1; it is checked, and nothing schedules from it yet. `scope check` prints
+least 1; it is checked, and nothing schedules from it yet. `program check` prints
 `plan`; no tool reads it.
 
 ### Which tool reads which field
@@ -121,15 +121,15 @@ least 1; it is checked, and nothing schedules from it yet. `scope check` prints
 | --- | --- |
 | `program` | Every tool; it must match the registry entry. Retro stores and cadence runs are kept under the name in lower case |
 | `linear_team` | Retro (Linear team), fleet (team keys), coordinator guard (team keys), exporter (team selector) |
-| `herdr_workspace` | Retro (utilization), exporter (workspace), `scope lanes` |
+| `herdr_workspace` | Retro (utilization), exporter (workspace), `program lane list` |
 | `coordinator` | Coordinator guard, fleet tick (minder and lane lead), retro and exporter leads |
 | `orchestrator` | Fleet tick (orchestrator), retro and exporter leads |
 | `planner` | Fleet tick (planner of every project), retro and exporter leads |
-| `[[projects]]` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `scope check` |
-| `[[repos]]` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `scope check` |
-| `[[lanes]]` | Coordinator guard, fleet tick leads, `scope lanes` |
-| `[[initiatives]]`, `out_of_scope` | `scope check`, `roadmap` |
-| `plan` | `scope check` prints it |
+| `[[projects]]` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `program check` |
+| `[[repos]]` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `program check` |
+| `[[lanes]]` | Coordinator guard, fleet tick leads, `program lane list` |
+| `[[initiatives]]`, `out_of_scope` | `program check`, `roadmap` |
+| `plan` | `program check` prints it |
 
 Each tool names the program:
 
@@ -155,10 +155,10 @@ no relay registration is `DEAD(not_registered)`.
 ### Check lanes against the relay
 
 ```bash
-ix-board scope lanes --program EXAMPLE
+ix-board program lane list --program EXAMPLE
 ```
 
-`scope lanes` reads the relay registry. It lists sessions registered in the
+`program lane list` reads the relay registry. It lists sessions registered in the
 program's Herdr workspace that are neither a lane nor a role. It also lists
 lanes that have no registration. It exits zero only when both lists are empty.
 If the relay registry cannot be read in full, it reports an error.
@@ -194,7 +194,7 @@ in the same step:
    `systemctl --user daemon-reload`. Edit or remove any unit you wrote by hand
    that passes `--team`.
 9. Restart the team metrics exporter so it loads the new configuration.
-10. Run `ix-board scope check --program P` and `ix-board scope lanes --program P`.
+10. Run `ix-board program check --program P` and `ix-board program lane list --program P`.
 
 ## roadmap
 
@@ -229,7 +229,7 @@ ix-board --json roadmap | jq '.result
   | {id, identifier, name, done, total}'
 ```
 
-`done`, `total`, `open` and `canceled` count leaf tasks the way `focus status`
+`done`, `total`, `open` and `canceled` count leaf tasks the way `scope status`
 does. `counts_source` and `counts_observed_at` say where they came from and when
 those issues were read. `roadmap` never reads issues itself, so run a focus
 command first, or again when the counts are older than you want. Without a cached

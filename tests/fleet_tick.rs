@@ -38,8 +38,9 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>) -> LaneRow {
         last_event_ms: None,
         evidence: Vec::new(),
         compile_seconds: None,
-        focus: None,
-        lane_focus: None,
+        observed: None,
+        scope: None,
+        current: None,
         pause: None,
         thresholds_defaulted: false,
         schema_version: 1,
@@ -96,7 +97,7 @@ struct Rig {
     settings: TickSettings,
     orders: StandingOrders,
     facts: TickFacts,
-    focus: BTreeMap<String, ix_board::fleet::focus::Focus>,
+    focus: BTreeMap<String, ix_board::fleet::observed::Observed>,
 }
 
 impl Rig {
@@ -988,7 +989,7 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
     rig.tick(&report(T0 + 9000, vec![idle(LANE)], vec![]));
     rig.focus.insert(
         LANE.to_owned(),
-        ix_board::fleet::focus::Focus::Ticket {
+        ix_board::fleet::observed::Observed::Ticket {
             ticket: "SWM-9".to_owned(),
         },
     );
@@ -1001,7 +1002,7 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
     rig.tick(&report(T0 + 10_500, vec![idle(LANE)], vec![]));
     rig.focus.insert(
         LANE.to_owned(),
-        ix_board::fleet::focus::Focus::Ticket {
+        ix_board::fleet::observed::Observed::Ticket {
             ticket: "swm-1".to_owned(),
         },
     );
@@ -1398,7 +1399,7 @@ fn a_status_run_between_two_ticks_neither_closes_nor_resets_a_tick_owned_defect(
 }
 
 struct FakeBus {
-    events: Vec<ix_board::fleet::focus::FocusEvent>,
+    events: Vec<ix_board::fleet::observed::ObservedEvent>,
 }
 
 impl ix_board::fleet::assign::AssignBus for FakeBus {
@@ -1429,7 +1430,7 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
     ) -> Result<relay_core::assignment::AssignmentList, String> {
         Err("a tick writes no list".to_owned())
     }
-    fn lane_events(&mut self, _: &str) -> Result<Vec<ix_board::fleet::focus::FocusEvent>, String> {
+    fn lane_events(&mut self, _: &str) -> Result<Vec<ix_board::fleet::observed::ObservedEvent>, String> {
         Ok(self.events.clone())
     }
 }
@@ -1441,7 +1442,7 @@ fn a_tick_reads_focus_through_the_shared_commit() {
     rig.assign(LANE, &["SWM-1"]);
     rig.tick(&report(T0, vec![idle(LANE)], vec![]));
     let mut bus = FakeBus {
-        events: vec![ix_board::fleet::focus::FocusEvent {
+        events: vec![ix_board::fleet::observed::ObservedEvent {
             server_ms: T0 + 200_000,
             cwd: "/w/ix-board-swm-1".to_owned(),
             branch: "swm-1-thing".to_owned(),

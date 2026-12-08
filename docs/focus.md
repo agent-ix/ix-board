@@ -82,7 +82,7 @@ until one of its issues changes or the daily full reconciliation runs.
 
 ## Work milestones
 
-`--work-milestone` narrows the work that `focus status` and `focus plan-chunk`
+`--work-milestone` narrows the work that `scope status` and `scope plan`
 consider, without changing which issues are in the focus. It accepts an exact
 milestone ID or name among the selected projects and can be repeated. Blocker
 roots and ready issues are limited to issues in those milestones. The full
@@ -98,7 +98,7 @@ Use `--milestone` when the milestone belongs in the saved focus. Use
 ### status
 
 ```bash
-ix-board focus status --initiative "Initiative name"
+ix-board scope status --initiative "Initiative name"
 ```
 
 For each selected project and each milestone, `status` reports the target date,
@@ -151,7 +151,7 @@ Ready focus issues:
 ### hygiene
 
 ```bash
-ix-board focus hygiene --project "Project name" --stale-days 30
+ix-board scope hygiene --project "Project name" --stale-days 30
 ```
 
 `hygiene` checks every issue in the focus, including completed ones, and prints
@@ -183,7 +183,7 @@ read.
 ### plan-chunk
 
 ```bash
-ix-board focus plan-chunk --initiative "Initiative name" --size 5
+ix-board scope plan --initiative "Initiative name" --size 5
 ```
 
 `plan-chunk` lists the open issues of the focus in dependency order, for handing
@@ -205,13 +205,13 @@ ix-board --json focus report --initiative "Initiative name"
 ```
 
 `report` prints a versioned JSON record (`FocusRecord`) with the canonical
-selection as typed Linear IDs, the report time, and the full `focus status`
+selection as typed Linear IDs, the report time, and the full `scope status`
 result, all computed from one snapshot. Another client can validate and store
 the record. The command does not send the record anywhere.
 
 ### expand
 
-`focus expand` prints the resolved projects, milestones, issues and blocker
+`scope expand` prints the resolved projects, milestones, issues and blocker
 layers without status or readiness, which is useful for checking what a set of
 selectors covers.
 
