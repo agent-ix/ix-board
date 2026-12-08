@@ -1,6 +1,6 @@
 ---
 name: ix-board-planning
-description: Route Linear project planning, ready queues, project context, and blocker questions to ix-board. For scope status, hygiene, or handoff, use this plugin's dedicated scope-status, scope-hygiene, or plan-chunk skill.
+description: Route Linear project planning, ready queues, project context, and blocker questions to ix-board. Also use to set or show a program or lane scope (what the factory panel shows; "set the factory panel to X"), add or remove lanes, or start a separate workstream (a new program). For scope status, hygiene, or handoff, use this plugin's dedicated scope-status, scope-hygiene, or plan-chunk skill.
 compatibility: Requires an ix-board release with the scope and program commands, and a saved Linear key or LINEAR_API_KEY for live Linear queries.
 ---
 
@@ -22,7 +22,9 @@ ix-board scope show --program QSL
 
 A separate workstream (a second set of work for the same coordinator) is a separate program: `ix-board program create ACCEPT --coordinator <server:workspace:tab> --workspace <W> --linear-team <TEAM>`, then `ix-board scope set --program ACCEPT <refs> --description "…"`. Never start sessions or tabs for it.
 
-The factory panel shows the caller's program scope. "Set the factory panel to X" means `ix-board scope set --program P X`.
+The factory panel shows the caller's program scope. "Set the factory panel to X" means `ix-board scope set --program P X`. A user can override one pane with `/factory scope <name|ref|all>`; only the user types that.
+
+A lane scope is set with `ix-board scope set --lane <server:workspace:tab> <refs> --description "…"` and read with `ix-board scope show --lane <server:workspace:tab>`.
 
 Every program review command takes `--program <P>`; the default is the program whose Herdr workspace is the caller's. Check the scoped initiatives, projects and GitHub repositories, and see projects in the scoped initiatives that the scope does not hold:
 
