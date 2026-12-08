@@ -57,7 +57,9 @@ nobody edits the document by hand:
    under `unreadable` with its revision.
 2. If the relay still holds a document for the program, delete it at the revision `program
    list` printed: `ix-board program delete QSL --revision 3`. The delete is refused, and
-   names the current revision, when the document changed since you read it.
+   names the current revision, when the document changed since you read it. A record that
+   does not decode at all is listed with a null revision; delete it without one:
+   `ix-board program delete QSL`.
 3. Create the program:
 
    ```bash

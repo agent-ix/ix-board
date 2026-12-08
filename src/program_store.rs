@@ -68,6 +68,12 @@ pub enum StoreError {
         /// The current revision.
         current: u64,
     },
+    /// A repair delete named a record that decodes; it is deleted with its revision.
+    #[error("the record is a valid program document")]
+    Decodable,
+    /// The record changed while a repair delete checked it; nothing was removed.
+    #[error("the record changed while it was checked")]
+    Changed,
     /// The stored record does not decode.
     #[error("the relay record does not decode: {0}")]
     Broken(String),
@@ -114,6 +120,15 @@ pub trait ProgramStore {
     ///
     /// [`StoreError::RevisionMismatch`] with nothing removed, or the relay refuses.
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError>;
+
+    /// Removes a record that does not decode, which has no revision to check; `false` when the
+    /// program has no record.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Decodable`] for a valid record, [`StoreError::Changed`] when it changed
+    /// while it was checked, or the relay refuses; nothing is then removed.
+    fn delete_undecodable(&mut self, name: &str) -> Result<bool, StoreError>;
 }
 
 fn store_error(error: relay_core::Error) -> StoreError {
@@ -126,7 +141,9 @@ fn store_error(error: relay_core::Error) -> StoreError {
         relay_core::Error::ProgramDoc(ProgramDocError::RevisionMismatch { current }) => {
             StoreError::RevisionMismatch { current }
         }
-        error @ relay_core::Error::Decode { .. } => StoreError::Broken(error.to_string()),
+        relay_core::Error::ProgramDoc(ProgramDocError::Decodable) => StoreError::Decodable,
+        relay_core::Error::ProgramDoc(ProgramDocError::Changed) => StoreError::Changed,
+        relay_core::Error::ProgramDocRead { source, .. } => StoreError::Broken(source.to_string()),
         other => StoreError::Relay(other.to_string()),
     }
 }
@@ -141,13 +158,9 @@ fn record(doc: relay_core::program::ProgramDoc) -> ProgramRecord {
     }
 }
 
-/// The relay's program documents: relay-core for every document read and write, and one plain
-/// Redis connection that reads the relay's set of program names (`{prefix}programs`, ix-relay
-/// FR-077), so one record that does not decode cannot hide the others.
+/// The relay's program documents, read and written through relay-core.
 pub struct RelayStore {
     relay: relay_core::Relay,
-    index: redis::Connection,
-    index_key: String,
 }
 
 impl RelayStore {
@@ -169,22 +182,10 @@ impl RelayStore {
     ///
     /// The relay cannot be reached.
     pub fn open(url: &str, prefix: &str, timeout: Duration) -> Result<Self, StoreError> {
-        let relay_failure = |error: String| StoreError::Relay(format!("relay connect: {error}"));
         let relay = relay_core::Relay::connect(url, timeout)
-            .map_err(|error| relay_failure(error.to_string()))?
+            .map_err(|error| StoreError::Relay(format!("relay connect: {error}")))?
             .with_prefix(prefix.to_owned());
-        let index = redis::Client::open(url)
-            .and_then(|client| client.get_connection_with_timeout(timeout))
-            .map_err(|error| relay_failure(error.to_string()))?;
-        index
-            .set_read_timeout(Some(timeout))
-            .and_then(|()| index.set_write_timeout(Some(timeout)))
-            .map_err(|error| relay_failure(error.to_string()))?;
-        Ok(Self {
-            relay,
-            index,
-            index_key: format!("{prefix}programs"),
-        })
+        Ok(Self { relay })
     }
 }
 
@@ -199,23 +200,18 @@ impl ProgramStore for RelayStore {
 
     #[implements("FR-055-AC-20")]
     fn list(&mut self) -> Result<Listing, StoreError> {
-        let mut names: Vec<String> = redis::cmd("SMEMBERS")
-            .arg(&self.index_key)
-            .query(&mut self.index)
-            .map_err(|error| StoreError::Relay(format!("program names: {error}")))?;
-        names.sort();
+        use relay_core::program::ProgramDocReadError;
         let mut listing = Listing::default();
-        for name in names
-            .into_iter()
-            .filter(|name| relay_core::program::is_program_name(name))
-        {
-            match self.relay.program_doc(&name) {
-                Ok(Some(doc)) => listing.records.push(record(doc)),
-                Ok(None) => {}
-                Err(error) => match store_error(error) {
-                    StoreError::Broken(error) => listing.broken.push(BrokenRecord { name, error }),
-                    error => return Err(error),
-                },
+        for (name, result) in self.relay.program_doc_results().map_err(store_error)? {
+            match result {
+                Ok(doc) => listing.records.push(record(doc)),
+                // An index entry that is not a program name can never be read or repaired by
+                // name; it names no program.
+                Err(ProgramDocReadError::InvalidName) => {}
+                Err(error) => listing.broken.push(BrokenRecord {
+                    name,
+                    error: error.to_string(),
+                }),
             }
         }
         Ok(listing)
@@ -239,6 +235,13 @@ impl ProgramStore for RelayStore {
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {
         self.relay
             .delete_program_doc(name, expected)
+            .map_err(store_error)
+    }
+
+    #[implements("FR-055-AC-21")]
+    fn delete_undecodable(&mut self, name: &str) -> Result<bool, StoreError> {
+        self.relay
+            .delete_undecodable_program_doc(name)
             .map_err(store_error)
     }
 }
@@ -318,6 +321,13 @@ impl ProgramStore for MemoryStore {
         };
         self.records.insert(name.to_owned(), record.clone());
         Ok(record)
+    }
+
+    fn delete_undecodable(&mut self, name: &str) -> Result<bool, StoreError> {
+        if self.records.contains_key(name) {
+            return Err(StoreError::Decodable);
+        }
+        Ok(self.broken.remove(name).is_some())
     }
 
     fn delete(&mut self, name: &str, expected: u64) -> Result<bool, StoreError> {

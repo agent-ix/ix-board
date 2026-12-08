@@ -426,7 +426,12 @@ pub fn definition(record: &ProgramRecord) -> Result<ProgramDefinition, RegistryE
 fn broken(record: &BrokenRecord) -> RegistryError {
     RegistryError::Invalid {
         program: record.name.clone(),
-        message: format!("the relay record does not decode: {}", record.error),
+        message: format!(
+            "the relay record does not decode: {}; to replace it, delete it with `ix-board \
+             program delete {}` (no --revision) and recreate it with the program commands \
+             (docs/scope.md, \"Recreating a program\")",
+            record.error, record.name
+        ),
     }
 }
 
@@ -587,8 +592,8 @@ pub fn select(
             program: "*".to_owned(),
             message: format!(
                 "no readable program lists the caller {address}, and these program records do not \
-                 decode and may be the caller's: {}; pass --program, or delete them with \
-                 `ix-board program delete`",
+                 decode and may be the caller's: {}; pass --program, or delete each with \
+                 `ix-board program delete P` (no --revision)",
                 programs
                     .broken
                     .iter()
@@ -822,29 +827,58 @@ fn backoff(attempt: u32) -> std::time::Duration {
     std::time::Duration::from_millis(u64::from(10 * attempt) + jitter)
 }
 
-/// Deletes the program document at `revision`, valid or not, so a program can be recreated.
+/// Deletes a program so it can be recreated. With `revision`, the document at that revision,
+/// whether or not it matches the schema; without, only a record that does not decode at all,
+/// which has no revision to check.
 ///
 /// # Errors
 ///
-/// The program does not exist (naming one that differs only in case), the document is at
-/// another revision (named; nothing is deleted), or the store refuses.
+/// The program does not exist (naming one that differs only in case); the document is at
+/// another revision (named); a revision is given for a record that does not decode, or none
+/// for one that does (each naming the right command); the record changed while it was
+/// checked; or the store refuses. Nothing is then deleted.
 #[implements("FR-055-AC-21")]
 pub fn delete(
     store: &mut dyn ProgramStore,
     program: &str,
-    revision: u64,
+    revision: Option<u64>,
 ) -> Result<(), RegistryError> {
     let entry = |message: String| RegistryError::Entry {
         program: program.to_owned(),
         message,
     };
-    match store.delete(program, revision) {
+    let result = match revision {
+        Some(revision) => store.delete(program, revision),
+        None => store.delete_undecodable(program),
+    };
+    match result {
         Ok(true) => Ok(()),
         Ok(false) | Err(StoreError::InvalidName) => Err(Programs::read(store)?.missing(program)),
-        Err(StoreError::RevisionMismatch { current }) => Err(entry(format!(
-            "is at revision {current}, not {revision}; nothing was deleted (read the revision \
-             with `ix-board program list`)"
-        ))),
+        Err(StoreError::RevisionMismatch { current }) => match store.get(program) {
+            Err(StoreError::Broken(_)) => Err(entry(format!(
+                "the relay record does not decode, so it has no revision; nothing was deleted; \
+                 delete it with `ix-board program delete {program}` (no --revision)"
+            ))),
+            _ => Err(entry(format!(
+                "is at revision {current}, not {}; nothing was deleted (read the revision with \
+                 `ix-board program list`)",
+                revision.unwrap_or_default()
+            ))),
+        },
+        Err(StoreError::Decodable) => {
+            let current = store
+                .get(program)?
+                .map_or_else(|| "N".to_owned(), |record| record.revision.to_string());
+            Err(entry(format!(
+                "is a valid program document; nothing was deleted; a valid document is deleted \
+                 only at its revision: `ix-board program delete {program} --revision {current}`"
+            )))
+        }
+        Err(StoreError::Changed) => Err(entry(
+            "the record changed while it was checked; nothing was deleted; read it again with \
+             `ix-board program list`"
+                .to_owned(),
+        )),
         Err(error) => Err(error.into()),
     }
 }
@@ -1739,21 +1773,46 @@ mod tests {
         // The caller's own program is still chosen.
         let own = select(&programs, None, Ok("host-b:example:lane-1".to_owned())).unwrap();
         assert_eq!(own.name(), "EXAMPLE");
+        assert!(
+            fetched.contains("`ix-board program delete ZZZ` (no --revision)"),
+            "{fetched}"
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-21")]
+    fn delete_without_a_revision_removes_only_a_record_that_does_not_decode() {
+        let mut store = store();
+        store.insert_broken("ZZZ", "undecodable: field revision: bad");
+        let valid = delete(&mut store, "EXAMPLE", None).unwrap_err().to_string();
+        assert!(
+            valid.contains("only at its revision: `ix-board program delete EXAMPLE --revision 1`"),
+            "{valid}"
+        );
+        assert!(fetch(&mut store, "EXAMPLE").is_ok());
+        delete(&mut store, "ZZZ", None).unwrap();
+        assert_eq!(Programs::read(&mut store).unwrap().names(), ["EXAMPLE"]);
+        let missing = delete(&mut store, "zzz", None).unwrap_err().to_string();
+        assert!(missing.contains("does not exist"), "{missing}");
     }
 
     #[test]
     #[trace("FR-055-AC-21")]
     fn delete_removes_a_document_only_at_its_current_revision_valid_or_not() {
         let mut store = store();
-        let mismatch = delete(&mut store, "EXAMPLE", 2).unwrap_err().to_string();
+        let mismatch = delete(&mut store, "EXAMPLE", Some(2))
+            .unwrap_err()
+            .to_string();
         assert!(
             mismatch.contains("is at revision 1, not 2; nothing was deleted"),
             "{mismatch}"
         );
         assert!(fetch(&mut store, "EXAMPLE").is_ok());
-        let missing = delete(&mut store, "example", 1).unwrap_err().to_string();
+        let missing = delete(&mut store, "example", Some(1))
+            .unwrap_err()
+            .to_string();
         assert!(missing.contains("did you mean EXAMPLE"), "{missing}");
-        delete(&mut store, "EXAMPLE", 1).unwrap();
+        delete(&mut store, "EXAMPLE", Some(1)).unwrap();
         assert!(Programs::read(&mut store).unwrap().names().is_empty());
         // A document that fails the schema is deleted the same way, then recreated.
         store
@@ -1769,7 +1828,7 @@ mod tests {
             invalid.contains("ix-board program delete OLD --revision 1"),
             "{invalid}"
         );
-        delete(&mut store, "OLD", 1).unwrap();
+        delete(&mut store, "OLD", Some(1)).unwrap();
         create(&mut store, &ProgramScope::new("OLD"), "x").unwrap();
         assert_eq!(fetch(&mut store, "OLD").unwrap().revision(), 1);
     }

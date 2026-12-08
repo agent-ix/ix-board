@@ -508,7 +508,7 @@ Commands:
   list    List the programs as `program show` objects
   show    Show a program's roles, lanes, scope, Herdr workspace and repositories
   create  Create a program in the relay; an existing program is never replaced
-  delete  Delete a program's document at its current revision, valid or not
+  delete  Delete a program's document at its current revision, valid or not; without a revision, only a record that does not decode
   check   Check a program scope against Linear and GitHub
   set     Set a program's roles, Herdr workspace, Linear team or enforcement
   lane    Edit or list a program's lane roster
@@ -715,27 +715,28 @@ commands, `program create`, `program set`, `program delete`, `program lane add|r
 ## ix-board program delete
 
 ```text
-Delete a program's document at its current revision, valid or not
+Delete a program's document at its current revision, valid or not; without a revision, only a record that does not decode
 
-Usage: ix-board program delete [OPTIONS] --revision <REVISION> <PROGRAM>
+Usage: ix-board program delete [OPTIONS] <PROGRAM>
 
 Arguments:
   <PROGRAM>  Program
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
-      --revision <REVISION>          The document's current revision, as `program list` or `program show` prints it
+      --revision <REVISION>          The document's current revision, as `program list` or `program show` prints it; omit it only for a record `program list` shows with a null revision
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
 ```
 
-Removes the program document only while the relay holds the given revision, whether or not
-it matches the schema, so a program can be created again. `--json` prints
-`{"program","revision"}`. At another revision it exits 3, names the current revision and
-removes nothing; a missing program exits 3 and suggests a name that differs only in case.
-A record that does not decode (`program list` shows its revision as null) cannot be deleted
-this way.
+With `--revision N`, removes the program document only while the relay holds revision N,
+whether or not it matches the schema, so a program can be created again; at another revision
+it exits 3, names the current revision and removes nothing. Without `--revision`, it removes
+only a record that does not decode (`program list` shows its revision as null); for a valid
+document it exits 3 and names `--revision` with the current revision. `--json` prints
+`{"program","revision"}`, with a null revision for a removed record that did not decode. A
+missing program exits 3 and suggests a name that differs only in case.
 
 ## ix-board program check
 

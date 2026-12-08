@@ -22,8 +22,8 @@ ix-board program check EXAMPLE
 ```
 
 `program create` writes a new document and refuses a program that exists or a
-name that differs from an existing one only in case. `program delete P --revision N`
-removes a document at that revision, so a program can be created again.
+name that differs from an existing one only in case. `program delete P [--revision N]`
+removes a document so a program can be created again.
 `program set` changes roles, workspace, team and `--enforce`. `program lane add`
 and `program lane remove` rewrite the `lanes` roster. `scope set --program`
 writes `scope`. Every edit checks the document's revision and retries when
@@ -92,8 +92,9 @@ Program names are case-sensitive, as the relay compares them. The ix-board
 configuration does not register programs: a `[programs.<P>]` table is refused with a
 message that programs live in the relay. `program list` shows every program the relay
 holds, and lists a document that fails the schema under `unreadable` with its revision
-and error; a record that does not decode at all is listed there with a null revision.
-`program delete P --revision N` removes a document, valid or not, at that revision.
+and error; a record that does not decode at all is listed there with a null revision and
+the decode reason. `program delete P --revision N` removes a document, valid or not, at that
+revision; `program delete P` without a revision removes only a record that does not decode.
 
 ## program check
 

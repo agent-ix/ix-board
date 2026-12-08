@@ -144,13 +144,15 @@ pub enum ProgramCommand {
         #[arg(long)]
         linear_team: Option<String>,
     },
-    /// Delete a program's document at its current revision, valid or not.
+    /// Delete a program's document at its current revision, valid or not; without a revision,
+    /// only a record that does not decode.
     Delete {
         /// Program.
         program: String,
-        /// The document's current revision, as `program list` or `program show` prints it.
+        /// The document's current revision, as `program list` or `program show` prints it;
+        /// omit it only for a record `program list` shows with a null revision.
         #[arg(long)]
-        revision: u64,
+        revision: Option<u64>,
     },
     /// Check a program scope against Linear and GitHub.
     Check {
@@ -738,16 +740,19 @@ fn program_list(programs: &Programs, caller: Option<&str>) -> ProgramList {
 pub struct ProgramDeleted {
     /// The deleted program.
     pub program: String,
-    /// The revision it was deleted at.
-    pub revision: u64,
+    /// The revision it was deleted at; null for a record that did not decode.
+    pub revision: Option<u64>,
 }
 
 /// Text of `program delete`.
 pub fn render_program_deleted(deleted: &ProgramDeleted) -> String {
-    format!(
-        "deleted program {} at revision {}",
-        deleted.program, deleted.revision
-    )
+    match deleted.revision {
+        Some(revision) => format!("deleted program {} at revision {revision}", deleted.program),
+        None => format!(
+            "deleted program {}, a record that did not decode",
+            deleted.program
+        ),
+    }
 }
 
 /// `program list --json`.

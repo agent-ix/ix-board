@@ -67,7 +67,7 @@ JSON field.
 7. **Programs.** `program show P`, `program create P --coordinator ADDR --workspace WS
    [--linear-team T]`, `program check P`, `program set P [--coordinator ADDR] [--orchestrator ADDR]
    [--planner ADDR] [--workspace WS] [--linear-team T] [--enforce true|false]`,
-   `program delete P --revision N`, `program repo add P OWNER/NAME
+   `program delete P [--revision N]`, `program repo add P OWNER/NAME
    --purpose TEXT`, `program repo remove P OWNER/NAME`, `program lane add|remove P ADDR`
    and `program lane list P` read and write the program document in the relay, so no agent
    edits a program by hand. `program set` rewrites only the keys it is given, and
@@ -83,7 +83,12 @@ JSON field.
    whose name differs from the new name only in case, is refused (there is no `--force`).
    `program delete P --revision N` removes the document only while the relay holds revision
    N, valid or not; at another revision it is refused, names the current revision and
-   removes nothing. Replacing a program is `program delete` and then `program create`.
+   removes nothing. `program delete P` without `--revision` removes only a record that does
+   not decode, which has no revision to check (relay-core's repair delete); for a valid
+   document it is refused naming `--revision` and the current revision, and a revision given
+   for a record that does not decode is refused naming the form without it. Every refusal of
+   a program that cannot be read names the delete form that repairs it. Replacing a program
+   is `program delete` and then `program create`.
    Programs are not registered in the ix-board configuration: a configuration with a
    `[programs.<P>]` or `[coordinator.programs.<P>]` table is refused at load with a message
    that programs live in the relay, naming `ix-board program list`. `program lane list`
@@ -103,7 +108,8 @@ JSON field.
    `{"programs":[<program show object>…],"unreadable":[{"program","revision","error"}…]}` and
    exits 0, also when both lists are empty. `unreadable` holds the program documents in the
    relay whose body fails the schema, with their revision, and the records that do not
-   decode at all, with a null revision; each is also warned about on stderr, and text output
+   decode at all, with a null revision and the relay's decode reason; each is also warned
+   about on stderr, and text output
    prints them. One such record never stops the others from being listed, read or edited.
    `--mine` keeps the programs the selection rule picks and returns every one of
    them instead of failing on several; its `unreadable` holds only documents that may be the
@@ -169,12 +175,13 @@ JSON field.
 | FR-055-AC-17 | `program set` rewrites only the role, workspace, team and `enforce` keys it is given and keeps every other field of the program document; no key, an empty value or a role that is not `server:workspace:tab` is refused and leaves the document unchanged. | Test |
 | FR-055-AC-18 | `program repo add` appends a `repos` entry with its purpose and `program repo remove` deletes one; adding a listed repository, removing an unlisted one, an invalid `owner/name` or an empty purpose is refused; `program show` lists each repository with its purpose. | Test |
 | FR-055-AC-19 | Concurrent edits of one program document all land through the relay revision check; an edit that meets a revision mismatch reads again and retries, and one that still meets other writers after the bounded retries fails without writing. | Test |
-| FR-055-AC-20 | `program list --json` prints every valid program document as a `program show` object under `programs`, every document whose body fails the schema under `unreadable` (`program`, `revision`, `error`) and every record that does not decode with a null `revision`, and exits 0, with empty lists when the relay holds none; a record that does not decode does not stop the other programs from being listed or edited; `--mine` returns every program the selection rule picks for the caller and lists as unreadable only documents whose raw roster, roles or workspace match the caller or that do not decode, never another program's invalid document. | Test |
-| FR-055-AC-21 | `program delete P --revision N` removes the document at revision N, also one that fails the schema, after which `program create P` succeeds; at another revision it is refused naming the current revision and nothing is removed; a missing program is refused, suggesting a name that differs only in case. | Test |
+| FR-055-AC-20 | `program list --json` prints every valid program document as a `program show` object under `programs`, every document whose body fails the schema under `unreadable` (`program`, `revision`, `error`) and every record that does not decode with a null `revision` and its decode reason, and exits 0, with empty lists when the relay holds none; a record that does not decode does not stop the other programs from being listed or edited; `--mine` returns every program the selection rule picks for the caller and lists as unreadable only documents whose raw roster, roles or workspace match the caller or that do not decode, never another program's invalid document. | Test |
+| FR-055-AC-21 | `program delete P --revision N` removes the document at revision N, also one that fails the schema, after which `program create P` succeeds; at another revision it is refused naming the current revision and nothing is removed; `program delete P` without `--revision` removes a record that does not decode and refuses a valid document naming `--revision` with its revision; a revision given for a record that does not decode is refused naming the form without it; a missing program is refused, suggesting a name that differs only in case. | Test |
 
 ## Dependencies
 
 - relay-core lane scopes: `set_lane_scope`, `clear_lane_scope`, `lane_scope`,
   `lane_scopes`, and `assign` taking a lane scope (ix-relay SWM-797).
-- relay-core program documents: `program_doc`, `program_docs`, `put_program_doc` with an
-  expected revision, `is_program_name` (ix-relay FR-077).
+- relay-core program documents: `program_doc`, `program_doc_results`, `put_program_doc` with
+  an expected revision, `delete_program_doc`, `delete_undecodable_program_doc`,
+  `is_program_name` (ix-relay FR-077).

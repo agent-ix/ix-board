@@ -275,9 +275,9 @@ fn names_are_case_sensitive_and_a_program_is_replaced_by_delete_and_create() {
     assert_eq!(listed["unreadable"], serde_json::json!([]));
 }
 
-#[trace("FR-055-AC-16", "FR-055-AC-20")]
+#[trace("FR-055-AC-16", "FR-055-AC-20", "FR-055-AC-21")]
 #[test]
-fn a_record_that_does_not_decode_is_listed_and_the_other_programs_keep_working() {
+fn a_record_that_does_not_decode_is_listed_and_deleted_and_the_other_programs_keep_working() {
     let mut program = ProgramScope::new("DEMO");
     program.coordinator = Some("host-a:demo:lead".to_owned());
     let relay = TestRelay::with_programs([program]);
@@ -292,13 +292,40 @@ fn a_record_that_does_not_decode_is_listed_and_the_other_programs_keep_working()
     assert_eq!(listed["programs"][0]["program"], "DEMO");
     assert_eq!(listed["unreadable"][0]["program"], "ZZZ");
     assert_eq!(listed["unreadable"][0]["revision"], Value::Null);
+    let reason = listed["unreadable"][0]["error"].as_str().unwrap();
+    assert!(reason.contains("field revision"), "{reason}");
     let set = run(&["program", "set", "DEMO", "--linear-team", "DM"]);
     assert!(set.status.success(), "{set:?}");
     let shown = run(&["program", "show", "ZZZ"]);
     assert!(
-        String::from_utf8_lossy(&shown.stderr).contains("does not decode"),
+        String::from_utf8_lossy(&shown.stderr)
+            .contains("delete it with `ix-board program delete ZZZ` (no --revision)"),
         "{shown:?}"
     );
+    // A revision cannot name a record that does not decode, and a valid document is deleted
+    // only at its revision.
+    let with_revision = run(&["program", "delete", "ZZZ", "--revision", "1"]);
+    assert!(!with_revision.status.success());
+    assert!(
+        String::from_utf8_lossy(&with_revision.stderr).contains("(no --revision)"),
+        "{with_revision:?}"
+    );
+    let valid = run(&["program", "delete", "DEMO"]);
+    assert!(!valid.status.success());
+    assert!(
+        String::from_utf8_lossy(&valid.stderr)
+            .contains("`ix-board program delete DEMO --revision 2`"),
+        "{valid:?}"
+    );
+    let deleted = run(&["--json", "program", "delete", "ZZZ"]);
+    assert!(deleted.status.success(), "{deleted:?}");
+    assert_eq!(
+        json(&deleted),
+        serde_json::json!({"program": "ZZZ", "revision": null})
+    );
+    let listed = json(&run(&["--json", "program", "list"]));
+    assert_eq!(listed["unreadable"], serde_json::json!([]));
+    assert_eq!(listed["programs"][0]["program"], "DEMO");
 }
 
 /// A directory holding an `agent-msg` that reports `address` as the caller.
