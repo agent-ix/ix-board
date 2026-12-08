@@ -349,7 +349,7 @@ fn whoami(dir: &std::path::Path, reply: &str) -> std::path::PathBuf {
 
 #[trace("FR-055-AC-22")]
 #[test]
-fn a_session_that_is_not_a_placed_lead_has_no_program_of_its_own() {
+fn a_session_with_no_identity_has_no_program_of_its_own() {
     let mut program = ProgramScope::new("DEMO");
     program.coordinator = Some("host-a:demo:lead".to_owned());
     program.herdr_workspace = Some("demo".to_owned());
@@ -358,49 +358,63 @@ fn a_session_that_is_not_a_placed_lead_has_no_program_of_its_own() {
     let dir = tempfile::tempdir().unwrap();
     let config = dir.path().join("config.toml");
     std::fs::write(&config, "").unwrap();
-    let bin = whoami(dir.path(), r#"{"lead":false}"#);
-    let run = |args: &[&str]| {
+    let run = |reply: &str, args: &[&str]| {
+        let bin = whoami(dir.path(), reply);
         let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"));
         relay.env(&mut command);
         command
             .env("IX_BOARD_CONFIG_PATH", &config)
+            .env("IX_BOARD_LEDGER_PATH", dir.path().join("ledger.sqlite3"))
             .env("PATH", &bin)
+            .env_remove("IX_PROMETHEUS_URL")
             .args(args)
             .output()
             .unwrap()
     };
-    // No program is the session's own; a record that does not decode may be anyone's.
-    let mine = run(&["--json", "program", "list", "--mine"]);
-    assert_eq!(mine.status.code(), Some(0), "{mine:?}");
-    let mine = json(&mine);
-    assert_eq!(mine["programs"], serde_json::json!([]));
-    assert_eq!(mine["unreadable"][0]["program"], "ZZZ");
-    assert_eq!(mine["unreadable"].as_array().unwrap().len(), 1);
-    // A default program cannot be chosen: exit 2, no_program, and the reason with the remedy.
-    let shown = run(&["--json", "program", "show"]);
-    assert_eq!(shown.status.code(), Some(2), "{shown:?}");
-    assert_eq!(
-        json(&shown),
-        serde_json::json!({"error": "no_program", "workspace": ""})
-    );
-    let stderr = String::from_utf8_lossy(&shown.stderr);
-    assert!(
-        stderr.contains("not a Herdr-placed lead") && stderr.contains("pass --program P"),
-        "{stderr}"
-    );
-    // A named program still works.
-    let named = run(&["--json", "program", "show", "DEMO"]);
-    assert!(named.status.success(), "{named:?}");
+    // Not a placed lead, and a lead with no verified address: no identity either way.
+    for (reply, reason) in [
+        (r#"{"lead":false}"#, "not a Herdr-placed lead"),
+        (
+            r#"{"name":"unverified","source":"location","address":null}"#,
+            "has no verified address",
+        ),
+    ] {
+        // No program is the session's own; a record that does not decode may be anyone's.
+        let mine = run(reply, &["--json", "program", "list", "--mine"]);
+        assert_eq!(mine.status.code(), Some(0), "{reply}: {mine:?}");
+        let mine = json(&mine);
+        assert_eq!(mine["programs"], serde_json::json!([]), "{reply}");
+        assert_eq!(mine["unreadable"][0]["program"], "ZZZ", "{reply}");
+        assert_eq!(mine["unreadable"].as_array().unwrap().len(), 1, "{reply}");
+        // No default program: exit 2, no_program, and the reason with the remedy.
+        for args in [
+            &["--json", "program", "show"][..],
+            &["coordinator", "check", "--json"],
+            &["--json", "fleet", "status"],
+        ] {
+            let output = run(reply, args);
+            assert_eq!(
+                output.status.code(),
+                Some(2),
+                "{reply} {args:?}: {output:?}"
+            );
+            assert_eq!(
+                json(&output),
+                serde_json::json!({"error": "no_program", "workspace": ""}),
+                "{reply} {args:?}"
+            );
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                stderr.contains(reason) && stderr.contains("pass --program P"),
+                "{reply} {args:?}: {stderr}"
+            );
+        }
+        // A named program still works.
+        let named = run(reply, &["--json", "program", "show", "DEMO"]);
+        assert!(named.status.success(), "{reply}: {named:?}");
+    }
     // Any third shape is still an invalid answer.
-    let bin = whoami(dir.path(), r#"{"lead":true}"#);
-    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"));
-    relay.env(&mut command);
-    let bad = command
-        .env("IX_BOARD_CONFIG_PATH", &config)
-        .env("PATH", &bin)
-        .args(["program", "show"])
-        .output()
-        .unwrap();
+    let bad = run(r#"{"lead":true}"#, &["program", "show"]);
     assert_eq!(bad.status.code(), Some(3), "{bad:?}");
     assert!(
         String::from_utf8_lossy(&bad.stderr).contains("shared native identity response invalid"),

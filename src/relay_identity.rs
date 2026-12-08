@@ -110,6 +110,10 @@ mod tests {
             parse(r#"{"lead":false}"#).unwrap(),
             Whoami::NotALead
         ));
+        // A lead with a null address is read; the caller treats it as having no identity.
+        let unverified =
+            parse(r#"{"name":"unverified","source":"location","address":null}"#).unwrap();
+        assert!(matches!(unverified, Whoami::Lead(identity) if identity.address.is_none()));
         for bad in [
             r#"{"lead":true}"#,
             r#"{"lead":false,"name":"h:w:t"}"#,

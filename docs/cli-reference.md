@@ -552,7 +552,7 @@ caller (`program list` reports it). Exit status:
 
 - 2 when no program lists the caller or uses its workspace. With `--json`, stdout is
   `{"error":"no_program","workspace":"<workspace>"}`. A session that is not a Herdr-placed lead
-  (`agent-msg whoami --json` answers `{"lead":false}`) has no identity and also exits 2, with an
+  (`agent-msg whoami --json` answers `{"lead":false}`), or a lead with a null address, has no identity and also exits 2, with an
   empty `workspace`; pass `--program P`. Its `program list --mine` is empty apart from records
   that do not decode.
 - 3 when the named or chosen program's document is invalid or does not decode, no program

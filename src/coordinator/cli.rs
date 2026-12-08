@@ -96,7 +96,7 @@ fn program_or_exit(explicit: Option<String>, json: bool) -> Result<String, ExitC
                 }
                 ExitCode::from(2)
             }
-            crate::program_registry::RegistryError::NotALead { .. } => {
+            crate::program_registry::RegistryError::NoIdentity { .. } => {
                 if json {
                     println!(
                         "{}",

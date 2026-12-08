@@ -704,7 +704,7 @@ fn program_list(programs: &Programs, caller: Option<&program_registry::Caller>) 
         program_registry::Caller::Lead(address) => {
             program_registry::candidates(programs, address).chosen
         }
-        program_registry::Caller::NotALead => Vec::new(),
+        program_registry::Caller::NotALead | program_registry::Caller::Unverified => Vec::new(),
     });
     let mut list = ProgramList {
         programs: Vec::new(),
@@ -1200,6 +1200,8 @@ mod tests {
         assert!(listed.unreadable.is_empty());
         // A session that is not a placed lead owns nothing, not even an invalid document.
         let none = program_list(&programs, Some(&program_registry::Caller::NotALead));
+        assert!(none.programs.is_empty() && none.unreadable.is_empty());
+        let none = program_list(&programs, Some(&program_registry::Caller::Unverified));
         assert!(none.programs.is_empty() && none.unreadable.is_empty());
     }
 

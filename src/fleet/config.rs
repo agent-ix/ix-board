@@ -278,10 +278,12 @@ impl FleetConfig {
                         message: error.to_string(),
                     }
                 }
-                crate::program_registry::RegistryError::NotALead { .. } => FleetError::NoProgram {
-                    workspace: String::new(),
-                    message: error.to_string(),
-                },
+                crate::program_registry::RegistryError::NoIdentity { .. } => {
+                    FleetError::NoProgram {
+                        workspace: String::new(),
+                        message: error.to_string(),
+                    }
+                }
                 other => FleetError::Config(other.to_string()),
             })
     }

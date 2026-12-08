@@ -55,13 +55,15 @@ pub enum RegistryError {
         /// Every program.
         registered: Vec<String>,
     },
-    /// The session is not a Herdr-placed lead, so it has no identity and no default program.
+    /// The session has no identity (not a placed lead, or a lead with no verified address), so
+    /// it has no default program.
     #[error(
-        "this session is not a Herdr-placed lead (`agent-msg whoami` reports {{\"lead\":false}}), so \
-         it has no default program; pass --program P (programs: {})",
+        "this session {reason}, so it has no default program; pass --program P (programs: {})",
         listed(registered)
     )]
-    NotALead {
+    NoIdentity {
+        /// Why the session has no identity.
+        reason: &'static str,
         /// Every program.
         registered: Vec<String>,
     },
@@ -506,7 +508,7 @@ impl From<RegistryError> for crate::Error {
                 message: error.to_string(),
             },
             // No identity means no workspace: the `no_program` JSON names an empty one.
-            RegistryError::NotALead { .. } => Self::NoProgram {
+            RegistryError::NoIdentity { .. } => Self::NoProgram {
                 workspace: String::new(),
                 message: error.to_string(),
             },
@@ -600,8 +602,14 @@ pub fn select(
             listed(&names)
         ),
     })?;
-    let Caller::Lead(address) = caller else {
-        return Err(RegistryError::NotALead { registered: names });
+    let address = match caller {
+        Caller::Lead(address) => address,
+        other => {
+            return Err(RegistryError::NoIdentity {
+                reason: other.no_identity().unwrap_or_default(),
+                registered: names,
+            });
+        }
     };
     let found = candidates(programs, &address);
     match found.chosen.as_slice() {
@@ -697,25 +705,43 @@ pub enum Caller {
     Lead(String),
     /// A session that is not a placed lead (a cold `claude -p`, ssh or cron): no identity.
     NotALead,
+    /// A lead whose address is null: it has no verified address, so no identity.
+    Unverified,
+}
+
+impl Caller {
+    /// Why the caller has no identity; `None` for a lead with a verified address.
+    #[must_use]
+    pub fn no_identity(&self) -> Option<&'static str> {
+        match self {
+            Self::Lead(_) => None,
+            Self::NotALead => {
+                Some("is not a Herdr-placed lead (`agent-msg whoami` reports {\"lead\":false})")
+            }
+            Self::Unverified => {
+                Some("has no verified address (`agent-msg whoami` reports a null address)")
+            }
+        }
+    }
 }
 
 /// The calling session, from `agent-msg whoami`.
 ///
 /// # Errors
 ///
-/// `agent-msg` fails, answers in neither documented shape, or names a lead with no location
-/// address.
+/// `agent-msg` fails, answers in neither documented shape, or names a lead whose address is
+/// not a `server:workspace:tab` address.
 #[implements("FR-055-AC-22")]
 pub fn caller() -> Result<Caller, String> {
     match crate::relay_identity::current(std::time::Duration::from_secs(10))
         .map_err(|error| error.0)?
     {
         crate::relay_identity::Whoami::NotALead => Ok(Caller::NotALead),
-        crate::relay_identity::Whoami::Lead(identity) => identity
-            .address
-            .filter(|address| crate::relay_address::is_valid(address))
-            .map(Caller::Lead)
-            .ok_or_else(|| "agent-msg whoami reports no server:workspace:tab address".to_owned()),
+        crate::relay_identity::Whoami::Lead(identity) => match identity.address {
+            None => Ok(Caller::Unverified),
+            Some(address) if crate::relay_address::is_valid(&address) => Ok(Caller::Lead(address)),
+            Some(_) => Err("agent-msg whoami reports no server:workspace:tab address".to_owned()),
+        },
     }
 }
 
@@ -727,10 +753,10 @@ pub fn caller() -> Result<Caller, String> {
 pub fn caller_address() -> Result<String, String> {
     match caller()? {
         Caller::Lead(address) => Ok(address),
-        Caller::NotALead => Err(
-            "this session is not a Herdr-placed lead (agent-msg whoami reports {\"lead\":false})"
-                .to_owned(),
-        ),
+        other => Err(format!(
+            "this session {}",
+            other.no_identity().unwrap_or_default()
+        )),
     }
 }
 
@@ -1842,6 +1868,17 @@ mod tests {
             crate::Error::NoProgram { ref workspace, .. } if workspace.is_empty()
         ));
         assert!(select(&programs, Some("EXAMPLE"), Ok(Caller::NotALead)).is_ok());
+        // A lead with a null address has no verified address: the same no_program, its reason.
+        let unverified = select(&programs, None, Ok(Caller::Unverified)).unwrap_err();
+        assert!(
+            unverified.to_string().contains("has no verified address")
+                && unverified.to_string().contains("pass --program P"),
+            "{unverified}"
+        );
+        assert!(matches!(
+            crate::Error::from(unverified),
+            crate::Error::NoProgram { ref workspace, .. } if workspace.is_empty()
+        ));
         // The caller's own program is still chosen.
         let own = select(
             &programs,
