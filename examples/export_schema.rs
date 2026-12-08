@@ -4,7 +4,7 @@
 //! Emit the JSON Schema of an ix-board public wire type for downstream generation.
 
 use ix_board::{
-    DriftReport, FocusHygieneReport, FocusPlanChunk, FocusStatus, NamedBatch, NamedSelection,
+    DriftReport, FocusHygieneReport, FocusPlanChunk, FocusStatus,
     Project, ProjectChunk, ReadyItem,
 };
 
@@ -18,13 +18,11 @@ fn main() {
         "ReadyItem" => schemars::schema_for!(ReadyItem),
         "DriftReport" => schemars::schema_for!(DriftReport),
         "FocusStatus" => schemars::schema_for!(FocusStatus),
-        "NamedSelection" => schemars::schema_for!(NamedSelection),
-        "NamedBatch" => schemars::schema_for!(NamedBatch),
         "FocusHygieneReport" => schemars::schema_for!(FocusHygieneReport),
         "FocusPlanChunk" => schemars::schema_for!(FocusPlanChunk),
         _ => {
             eprintln!(
-                "usage: cargo run --example export_schema -- <Project|ProjectChunk|ReadyItem|DriftReport|FocusStatus|NamedSelection|NamedBatch|FocusHygieneReport|FocusPlanChunk|AgentsReport|ProbeResponse>"
+                "usage: cargo run --example export_schema -- <Project|ProjectChunk|ReadyItem|DriftReport|FocusStatus|FocusHygieneReport|FocusPlanChunk|AgentsReport|ProbeResponse>"
             );
             std::process::exit(2);
         }

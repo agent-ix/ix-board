@@ -22,8 +22,6 @@ mod hygiene;
 mod linear;
 pub mod linear_summary;
 mod model;
-mod named_focus;
-mod named_selection;
 pub mod orphans;
 pub mod program_registry;
 pub mod program_review;
@@ -51,17 +49,6 @@ pub mod work_scope;
 pub fn settings_value() -> Result<Option<toml::Value>, Error> {
     settings::load()
 }
-pub use named_focus::{
-    BatchState, CatalogEvidence, CountAvailability, InitiativeLink, InitiativeRow, LeafCounts,
-    ListKind, MemberOutcome, MemberReport, NamedBatch, NamedFocusRequest, PartialReason,
-    ProjectRow, SelectionState, SelectionSummary, TeamSummary, TicketRow, UnionCause, UnknownFact,
-    evaluate_named_batch,
-};
-pub use named_selection::{
-    NAMED_SELECTION_SCHEMA_VERSION, NamedMember, NamedMemberInput, NamedSelection,
-    NamedSelectionInput, ResolvedNamedInput, ResolvedNamedSelection, canonicalize_named_selection,
-    decode_named_selection,
-};
 use read_bound::Budget;
 pub use read_bound::{Deadline, ReadPolicy};
 pub use reference_warnings::ReferenceWarning;
@@ -390,36 +377,6 @@ pub enum Error {
         /// Which rule the policy broke.
         reason: &'static str,
     },
-    /// A named selection document has a version this library does not read.
-    #[error("unsupported named selection schema version {found}; supported version is {supported}")]
-    UnsupportedSchemaVersion {
-        /// Version found in the document.
-        found: i64,
-        /// The only version the named-selection decoder reads.
-        supported: u32,
-    },
-    /// A version 3 named selection document could not be decoded or is not canonical.
-    #[error("invalid named selection: {message}")]
-    InvalidNamedSelection {
-        /// What was wrong with the document.
-        message: String,
-    },
-    /// Two selections in one batch carry the same caller key.
-    #[error("named selection key {key:?} is used more than once")]
-    DuplicateSelectionKey {
-        /// The repeated key.
-        key: String,
-    },
-    /// A named member cannot belong to the selection's team or project.
-    #[error("{kind} {identifier:?} cannot be a member of this selection: {outcome:?}")]
-    NamedMemberRejected {
-        /// Member kind.
-        kind: &'static str,
-        /// Identifier the caller supplied.
-        identifier: String,
-        /// Why the member was refused.
-        outcome: MemberOutcome,
-    },
 }
 
 /// Injectable source of complete structured workspace snapshots.
@@ -473,12 +430,6 @@ pub trait WorkspaceSource: Send + Sync {
         _deadline: &Deadline<'_>,
     ) -> Result<WorkspaceSnapshot, Error> {
         Err(Error::BoundUnsupported)
-    }
-
-    /// What this source's snapshots enumerate authoritatively. The default claims
-    /// nothing, so an absent record is reported `Unavailable`, never `Missing`.
-    fn catalog_evidence(&self) -> CatalogEvidence {
-        CatalogEvidence::default()
     }
 }
 
@@ -1052,117 +1003,6 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         )
     }
 
-    /// Bounded read followed by [`evaluate_named_batch`] over that one snapshot, using
-    /// the source's own catalog evidence.
-    ///
-    /// One deadline, started after the source's credentials are ready and before the
-    /// cache lookup, covers the cache lookup and decode, the source read, the catalog
-    /// evidence, the selection validation and the whole evaluation, including its
-    /// ancestry, closure, readiness and per-selection traversals. Each of those checks
-    /// the same deadline as it goes and again before this returns, so a batch is never
-    /// returned after it has expired: the caller receives [`Error::ReadTimeout`] and has
-    /// nothing to publish. The caller persists or publishes the result after this returns.
-    pub fn named_batch_bounded(
-        &mut self,
-        policy: &ReadPolicy,
-        requests: &[NamedFocusRequest],
-    ) -> Result<NamedBatch, Error> {
-        self.admit_bounded(policy)?;
-        let clock: &dyn Clock = &self.clock;
-        let deadline = Deadline::start(clock, policy.deadline);
-        let snapshot = read_within(
-            &self.source,
-            &mut self.cache,
-            clock,
-            policy,
-            &deadline,
-            &mut self.outcome,
-        )?;
-        let evidence = self.source.catalog_evidence();
-        deadline.remaining()?;
-        let batch =
-            named_focus::evaluate_batch(&snapshot, &evidence, requests, Budget::within(&deadline))?;
-        deadline.remaining()?;
-        Ok(batch)
-    }
-
-    /// Bounded read followed by [`canonicalize_named_selection`] over that one snapshot:
-    /// the way to turn a person's names and identifiers into a canonical
-    /// [`NamedSelection`] before storing or publishing it.
-    ///
-    /// One deadline, started after the source's credentials are ready and before the
-    /// cache lookup, covers the cache lookup and decode, the source read, and the whole
-    /// resolution: every name, identifier, team, project, initiative, milestone and
-    /// ticket scan, and the ordering of each member list. Each of those checks the same
-    /// deadline as it goes, and it is checked again before this returns, so a document is
-    /// never returned after the deadline has expired. The snapshot is at most
-    /// `policy.max_age` old, as for [`ReadService::workspace_snapshot_bounded`].
-    ///
-    /// The result is exactly what [`canonicalize_named_selection`] returns for the same
-    /// snapshot and input. A timeout, or a member that is missing, ambiguous, of another
-    /// team or owned by another project, returns the error and no document. Nothing is
-    /// stored or published here: the caller does that after this returns, outside the
-    /// deadline.
-    pub fn canonicalize_named_selection_bounded(
-        &mut self,
-        policy: &ReadPolicy,
-        input: &NamedSelectionInput,
-    ) -> Result<NamedSelection, Error> {
-        self.admit_bounded(policy)?;
-        let clock: &dyn Clock = &self.clock;
-        let deadline = Deadline::start(clock, policy.deadline);
-        let snapshot = read_within(
-            &self.source,
-            &mut self.cache,
-            clock,
-            policy,
-            &deadline,
-            &mut self.outcome,
-        )?;
-        deadline.remaining()?;
-        let selection =
-            named_selection::canonicalize_within(&snapshot, input, Budget::within(&deadline))?;
-        deadline.remaining()?;
-        Ok(selection)
-    }
-
-    /// [`ReadService::canonicalize_named_selection_bounded`] that also returns what every
-    /// input occurrence resolved to, so a caller can attach its own labels or original
-    /// reference text without resolving a second time.
-    ///
-    /// It is the same call: one deadline started before the cache lookup, one snapshot,
-    /// one resolution pass, and the same canonical ordering. Capturing the associations
-    /// and the final success check run under that same deadline, so nothing is returned
-    /// after it has expired. `selection` equals what
-    /// [`ReadService::canonicalize_named_selection_bounded`] returns. `associations`
-    /// holds each occurrence of `include`, then of `exclude`, exactly once and in input
-    /// order, identified by [`ListKind`] and index; see [`ResolvedNamedSelection`]. A
-    /// timeout or any bad member returns the error with neither a selection nor
-    /// associations.
-    pub fn resolve_named_selection_bounded(
-        &mut self,
-        policy: &ReadPolicy,
-        input: &NamedSelectionInput,
-    ) -> Result<ResolvedNamedSelection, Error> {
-        self.admit_bounded(policy)?;
-        let clock: &dyn Clock = &self.clock;
-        let deadline = Deadline::start(clock, policy.deadline);
-        let snapshot = read_within(
-            &self.source,
-            &mut self.cache,
-            clock,
-            policy,
-            &deadline,
-            &mut self.outcome,
-        )?;
-        deadline.remaining()?;
-        let resolved =
-            named_selection::resolve_within(&snapshot, input, Budget::within(&deadline))?;
-        deadline.remaining()?;
-        Ok(resolved)
-    }
-
-    /// Refuses an invalid policy or a source that cannot honor a bound, before any read.
     fn admit_bounded(&mut self, policy: &ReadPolicy) -> Result<(), Error> {
         self.outcome = RefreshOutcome::Unknown;
         policy.validate()?;

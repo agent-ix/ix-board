@@ -7,7 +7,7 @@ use ix_cli_kit::secrets::{AppScope, CredentialBackend, SecretKey, SecretStore, S
 use ix_trace_rs::implements;
 
 use crate::{
-    CatalogEvidence, Clock, Deadline, DriftConfig, DriftEvidence, DriftTicket, Error,
+    Clock, Deadline, DriftConfig, DriftEvidence, DriftTicket, Error,
     HistoricalProject, Initiative, Issue, IssueId, IssueTransition, Milestone, Project, ProjectId,
     ProjectMutationSource, ProjectPriority, ProjectRunStatus, ProjectStatusCategory,
     PullRequestFact, PullRequestStatus, SystemClock, TeamKey, WorkflowStateType, WorkspaceSnapshot,
@@ -1688,16 +1688,6 @@ impl WorkspaceSource for LinearGraphQlSource {
             .map_err(Error::legacy_rate_limit)
     }
 
-    fn catalog_evidence(&self) -> CatalogEvidence {
-        // Every project is read with its initiatives, and a project with more than
-        // the page of initiatives fails the read instead of being truncated. The
-        // projects and issues connections hide archived records, so nothing else
-        // is enumerated authoritatively.
-        CatalogEvidence {
-            initiative_links: true,
-            ..CatalogEvidence::default()
-        }
-    }
 }
 
 impl LinearGraphQlSource {

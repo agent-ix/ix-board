@@ -1415,17 +1415,21 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
     ) -> Result<std::collections::BTreeMap<String, ix_board::work_scope::Scope>, String> {
         Ok(std::collections::BTreeMap::new())
     }
-    fn send(&mut self, _: &relay_core::Message) -> Result<Vec<relay_core::AgentName>, String> {
-        Err("a tick sends nothing".to_owned())
+    fn assign(
+        &mut self,
+        _: &str,
+        _: &ix_board::work_scope::Scope,
+        _: &relay_core::Message,
+    ) -> Result<i64, ix_board::fleet::assign::AssignFailure> {
+        Err(ix_board::fleet::assign::AssignFailure::NotSent(
+            "a tick assigns nothing".to_owned(),
+        ))
     }
     fn receipt_history(
         &mut self,
         _: i64,
     ) -> Result<(Vec<relay_core::receipts::ReceiptEvent>, Vec<String>), String> {
         Ok((Vec::new(), Vec::new()))
-    }
-    fn write_scope(&mut self, _: &str, _: &ix_board::work_scope::Scope) -> Result<i64, String> {
-        Err("a tick writes no scope".to_owned())
     }
     fn lane_events(
         &mut self,

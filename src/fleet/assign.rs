@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `fleet assign`: send a lane its ordered tickets and store the list through the FR-072
-//! assignment list (FR-035). The command sends, writes the list, records the assignment in the
-//! fleet ledger (FR-039) and exits; it never waits for the lane to take the work up.
+//! `fleet assign`: send a lane its tickets and store its lane scope (FR-035, FR-055) in one
+//! relay-core `assign` call, record the assignment in the fleet ledger (FR-039) and exit; it
+//! never waits for the lane to take the work up.
 //!
 //! The command talks to the relay through [`AssignBus`], implemented for [`Relay`].
 
@@ -187,6 +187,15 @@ pub struct RegistryView {
 }
 
 /// The relay operations `fleet assign`, the action-send record and the focus reader use.
+/// Why one relay-core assignment did not complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignFailure {
+    /// Nothing was sent.
+    NotSent(String),
+    /// The message was sent but the lane scope was not stored; it must not be sent again.
+    SentScopeNotStored(String),
+}
+
 pub trait AssignBus {
     /// The registry and the relay clock.
     ///
@@ -200,12 +209,15 @@ pub trait AssignBus {
     ///
     /// The relay could not be read.
     fn lane_scopes(&mut self) -> Result<BTreeMap<String, Scope>, String>;
-    /// Sends `msg` as a plain relay message.
+    /// Sends `msg`, then stores `scope` as the lane's scope, in one relay-core
+    /// [`Relay::assign`] call. Returns the relay time the stored scope was set.
     ///
     /// # Errors
     ///
-    /// The relay refused or could not take the message.
-    fn send(&mut self, msg: &Message) -> Result<Vec<AgentName>, String>;
+    /// [`AssignFailure::NotSent`] when nothing was sent, and
+    /// [`AssignFailure::SentScopeNotStored`] when the message was sent but the scope was
+    /// not stored.
+    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure>;
     /// Transport receipts observed at or after `since_ms`, with named coverage limitations.
     ///
     /// # Errors
@@ -215,12 +227,6 @@ pub trait AssignBus {
         &mut self,
         since_ms: i64,
     ) -> Result<(Vec<ReceiptEvent>, Vec<String>), String>;
-    /// Replaces the lane's scope and returns the relay time the stored scope was set.
-    ///
-    /// # Errors
-    ///
-    /// The relay refused the write.
-    fn write_scope(&mut self, lane: &str, scope: &Scope) -> Result<i64, String>;
     /// The hook events of one lane.
     ///
     /// # Errors
@@ -268,8 +274,16 @@ impl AssignBus for Relay {
         super::lane_scope::read_all(self)
     }
 
-    fn send(&mut self, msg: &Message) -> Result<Vec<AgentName>, String> {
-        Relay::send(self, msg).map_err(|e| e.to_string())
+    #[implements("FR-055-AC-11", "FR-055-AC-14")]
+    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure> {
+        match Relay::assign(self, lane, &scope.into(), msg) {
+            Ok(assigned) => Ok(assigned.scope.set_at_ms),
+            Err(relay_core::Error::Assign(relay_core::assignment::AssignError::SentScopeNotStored {
+                reason,
+                ..
+            })) => Err(AssignFailure::SentScopeNotStored(reason)),
+            Err(error) => Err(AssignFailure::NotSent(error.to_string())),
+        }
     }
 
     #[implements("FR-039-AC-13")]
@@ -289,10 +303,6 @@ impl AssignBus for Relay {
             .map_err(|e| super::SourceError(format!("relay receipts: {e}")))
         })
         .map_err(|e| e.to_string())
-    }
-
-    fn write_scope(&mut self, lane: &str, scope: &Scope) -> Result<i64, String> {
-        super::lane_scope::write(self, lane, scope).map(|stored| stored.set_at_ms)
     }
 
     #[implements("FR-053-AC-1")]
@@ -599,7 +609,11 @@ pub fn assign(
         sent_at_ms: registry.now_ms,
         forwarded: false,
     };
-    bus.send(&message).map_err(AssignError::Send)?;
+    let stored = match bus.assign(&lane, &scope, &message) {
+        Ok(set_at_ms) => Ok(set_at_ms),
+        Err(AssignFailure::NotSent(error)) => return Err(AssignError::Send(error)),
+        Err(AssignFailure::SentScopeNotStored(error)) => Err(error),
+    };
     let mut report = AssignReport {
         sender_role: "orchestrator".to_owned(),
         sender_addr: sender.to_string(),
@@ -612,7 +626,7 @@ pub fn assign(
         scope_write_error: None,
         defects: Vec::new(),
     };
-    match bus.write_scope(&lane, &scope) {
+    match stored {
         Ok(set_at_ms) => report.scope_set_at_ms = Some(set_at_ms),
         Err(error) => {
             report.scope_write_error = Some(format!(

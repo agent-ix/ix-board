@@ -8,7 +8,7 @@
 
 use ix_board::fleet::FleetConfig;
 use ix_board::fleet::assign::{
-    AssignBus, AssignCaller, AssignError, AssignLedger, AssignReport, AssignRequest, NoLedger,
+    AssignBus, AssignCaller, AssignError, AssignFailure, AssignLedger, AssignReport, AssignRequest, NoLedger,
     RegistryView, assign, render_text,
 };
 use ix_board::fleet::ledger::AssignSink;
@@ -157,25 +157,23 @@ impl AssignBus for MemBus {
             })
             .collect())
     }
-    fn send(&mut self, msg: &Message) -> Result<Vec<AgentName>, String> {
-        self.calls.push("send");
+    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure> {
+        self.calls.push("assign");
         if self.fail_send {
-            return Err("injected send failure".into());
+            return Err(AssignFailure::NotSent("injected send failure".into()));
         }
         self.sent.push(msg.clone());
-        Ok(vec![])
+        if self.fail_write {
+            return Err(AssignFailure::SentScopeNotStored(
+                "injected scope failure".into(),
+            ));
+        }
+        self.lists.insert(lane.to_owned(), scope.tickets());
+        Ok(1_000)
     }
     fn receipt_history(&mut self, _: i64) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
         self.calls.push("receipts");
         Ok((vec![], vec![]))
-    }
-    fn write_scope(&mut self, lane: &str, scope: &Scope) -> Result<i64, String> {
-        self.calls.push("write");
-        if self.fail_write {
-            return Err("injected list failure".into());
-        }
-        self.lists.insert(lane.to_owned(), scope.tickets());
-        Ok(1_000)
     }
     fn lane_events(&mut self, _: &str) -> Result<Vec<ObservedEvent>, String> {
         self.calls.push("events");
@@ -256,7 +254,7 @@ fn a_sent_assignment_stores_the_list_records_the_row_and_returns_without_waiting
     assert_eq!(bus.lists[LANE], ["SWM-211", "SWM-212"]);
     assert_eq!(
         bus.calls,
-        ["registry", "lane_scopes", "send", "write"],
+        ["registry", "lane_scopes", "assign"],
         "the command neither waits nor reads receipts or lane events"
     );
     let [message] = bus.sent.as_slice() else {
@@ -310,7 +308,7 @@ fn a_send_failure_writes_no_list_and_no_row() {
     assert!(matches!(error, AssignError::Send(_)), "{error}");
     assert!(error.operational());
     assert!(bus.lists.is_empty());
-    assert!(!bus.calls.contains(&"write"));
+    assert!(bus.sent.is_empty());
     assert!(ledger.rows().is_empty());
 }
 
@@ -329,7 +327,7 @@ fn a_scope_write_failure_after_the_send_says_do_not_resend_and_records_the_row()
     )
     .unwrap();
     let message = report.scope_write_error.clone().unwrap();
-    assert!(message.contains(LANE) && message.contains("injected list failure"));
+    assert!(message.contains(LANE) && message.contains("injected scope failure"));
     assert!(!report.succeeded());
     assert!(message.contains("do not resend") && message.contains("scope set --lane"));
     assert!(render_text(&report).starts_with("sent, scope not stored "));
@@ -491,7 +489,7 @@ fn a_non_orchestrator_an_own_lane_a_stale_host_and_no_recipient_refuse_before_an
         AssignError::NoRecipient(_)
     ));
     for fake in [&bus, &stale, &two] {
-        assert!(!fake.calls.contains(&"send") && !fake.calls.contains(&"write"));
+        assert!(!fake.calls.contains(&"assign"));
     }
 }
 

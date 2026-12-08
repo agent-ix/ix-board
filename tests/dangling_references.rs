@@ -7,11 +7,9 @@
 use ix_board::linear_summary::{InitiativeSummary, ProjectSummary, SummarySnapshot};
 use ix_board::program_review::build_summary_roadmap;
 use ix_board::{
-    CatalogEvidence, Clock, CountAvailability, Error, FocusExpansion, FocusSelection, FocusStatus,
-    Initiative, Issue, IssueId, Milestone, NamedBatch, NamedFocusRequest, NamedMember,
-    NamedSelection, Project, ProjectId, ProjectStatusCategory, ReadService, ReferenceWarning,
-    ScopeSelection, SelectionState, TeamKey, UnknownFact, WorkflowStateType, WorkspaceSnapshot,
-    WorkspaceSource, evaluate_named_batch, select_scope,
+    Clock, Error, FocusExpansion, FocusSelection, FocusStatus, Initiative, Issue, IssueId,
+    Milestone, Project, ProjectId, ProjectStatusCategory, ReadService, ReferenceWarning,
+    ScopeSelection, TeamKey, WorkflowStateType, WorkspaceSnapshot, WorkspaceSource, select_scope,
 };
 use ix_trace_rs::trace;
 use std::sync::Arc;
@@ -409,23 +407,6 @@ fn an_unavailable_parent_leaves_the_issue_a_counted_leaf() {
         .expect("plan chunk");
     assert_eq!(chunk.warnings, [parent_warning()]);
 
-    let batch = evaluate_named_batch(
-        &snapshot,
-        &CatalogEvidence::default(),
-        &[NamedFocusRequest {
-            key: "k".to_owned(),
-            selection: NamedSelection::new(
-                TeamKey("SWM".to_owned()),
-                vec![NamedMember::Issue {
-                    id: "SWM-7".to_owned(),
-                }],
-                Vec::new(),
-            ),
-        }],
-    )
-    .expect("batch");
-    assert_eq!(batch.selections[0].counts.total, 1);
-    assert_eq!(batch.warnings, [parent_warning()]);
 }
 
 #[trace("FR-046-AC-5", "FR-002-AC-7")]
@@ -518,24 +499,6 @@ fn an_unavailable_blocker_blocks_its_dependents_without_failing_any_read() {
     assert!(!ready.contains(&"SWM-8") && !ready.contains(&"SWM-9"));
     assert!(warnings.contains(&expected));
 
-    let batch = evaluate_named_batch(
-        &snapshot,
-        &CatalogEvidence::default(),
-        &[NamedFocusRequest {
-            key: "k".to_owned(),
-            selection: NamedSelection::new(
-                TeamKey("SWM".to_owned()),
-                vec![NamedMember::Project {
-                    id: "p2".to_owned(),
-                }],
-                Vec::new(),
-            ),
-        }],
-    )
-    .expect("batch");
-    let counts = &batch.selections[0].counts;
-    assert_eq!((counts.total, counts.ready, counts.blocked), (3, 1, 2));
-    assert!(batch.warnings.contains(&expected));
 }
 
 #[trace("FR-046-AC-5", "FR-014-AC-8")]
@@ -553,82 +516,6 @@ fn a_bounded_plan_chunk_offers_unblocked_work_before_work_behind_an_unavailable_
     assert_eq!(chunk.issues.len(), 1);
     assert_eq!(chunk.issues[0].identifier, "SWM-21");
     assert!(chunk.issues[0].ready);
-}
-
-fn batch_of(snapshot: &WorkspaceSnapshot, members: Vec<(&str, NamedMember)>) -> NamedBatch {
-    let requests = members
-        .into_iter()
-        .map(|(key, member)| NamedFocusRequest {
-            key: key.to_owned(),
-            selection: NamedSelection::new(TeamKey("SWM".to_owned()), vec![member], Vec::new()),
-        })
-        .collect::<Vec<_>>();
-    let evidence = CatalogEvidence {
-        initiative_links: true,
-        ..CatalogEvidence::default()
-    };
-    evaluate_named_batch(snapshot, &evidence, &requests).expect("batch")
-}
-
-fn assert_incomplete(batch: &NamedBatch, key: &str) {
-    let selection = batch
-        .selections
-        .iter()
-        .find(|selection| selection.key == key)
-        .expect("selection");
-    assert_eq!(selection.state, SelectionState::Incomplete, "{key}");
-    assert_eq!(selection.counts_availability, CountAvailability::Partial);
-    assert_eq!(
-        selection.unknown_facts,
-        [UnknownFact::UnavailableReferences]
-    );
-    let team = &batch.teams[0];
-    assert_eq!(team.state, SelectionState::Incomplete);
-    assert_eq!(team.counts_availability, CountAvailability::Partial);
-    assert!(team.causes.iter().any(|cause| {
-        cause.key == key && cause.unknown_facts == [UnknownFact::UnavailableReferences]
-    }));
-}
-
-#[trace("FR-046-AC-9", "FR-012-AC-17")]
-#[test]
-fn a_named_selection_that_depends_on_an_unavailable_record_is_never_complete() {
-    let project = |id: &str| NamedMember::Project { id: id.to_owned() };
-    let ticket = |id: &str| NamedMember::Issue { id: id.to_owned() };
-    for (name, issues) in [
-        (
-            "blocker",
-            vec![blocked_by(issue("SWM-1", Some("p1")), "gone")],
-        ),
-        ("parent", vec![child_of(issue("SWM-1", Some("p1")), "gone")]),
-    ] {
-        let batch = batch_of(&snapshot(issues), vec![(name, project("p1"))]);
-        assert_incomplete(&batch, name);
-    }
-    // A selection of a ticket's descendants cannot tell what a missing parent hides.
-    let batch = batch_of(
-        &snapshot(vec![
-            issue("SWM-1", Some("p1")),
-            child_of(issue("SWM-2", Some("p2")), "gone"),
-        ]),
-        vec![("ticket", ticket("SWM-1"))],
-    );
-    assert_incomplete(&batch, "ticket");
-    assert!(batch.warnings.is_empty());
-
-    // The affected selection does not taint another one, and a milestone reference
-    // changes no count.
-    let batch = batch_of(
-        &snapshot(vec![
-            in_milestone(issue("SWM-1", Some("p1")), "gone"),
-            blocked_by(issue("SWM-2", Some("p2")), "gone"),
-        ]),
-        vec![("clean", project("p1")), ("dirty", project("p2"))],
-    );
-    assert_eq!(batch.selections[0].state, SelectionState::Complete);
-    assert!(batch.selections[0].unknown_facts.is_empty());
-    assert_incomplete(&batch, "dirty");
-    assert_eq!(batch.teams[0].causes.len(), 1);
 }
 
 #[trace("FR-046-AC-6", "FR-046-AC-1")]

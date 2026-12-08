@@ -691,17 +691,19 @@ mod tests {
         fn lane_scopes(&mut self) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
             panic!("observed reads must use the already fetched lane scopes")
         }
-        fn send(&mut self, _: &relay_core::Message) -> Result<Vec<relay_core::AgentName>, String> {
-            panic!("observed reads must not send")
+        fn assign(
+            &mut self,
+            _: &str,
+            _: &crate::work_scope::Scope,
+            _: &relay_core::Message,
+        ) -> Result<i64, crate::fleet::assign::AssignFailure> {
+            panic!("observed reads must not assign")
         }
         fn receipt_history(
             &mut self,
             _: i64,
         ) -> Result<(Vec<relay_core::receipts::ReceiptEvent>, Vec<String>), String> {
             panic!("observed reads must not inspect unrelated receipts")
-        }
-        fn write_scope(&mut self, _: &str, _: &crate::work_scope::Scope) -> Result<i64, String> {
-            panic!("observed reads must not write lane scopes")
         }
         fn lane_events(
             &mut self,
