@@ -52,15 +52,15 @@ const MOVED: [(&str, &str); 4] = [
     ),
     (
         "team_keys",
-        "pass --program P; the key is the program scope file's linear_team",
+        "pass --program P; the key is the program's linear_team",
     ),
     (
         "saturation_projects",
-        "pass --program P; the projects are the program scope file's [scope]",
+        "pass --program P; the projects are the program's [scope]",
     ),
     (
         "github_repositories",
-        "pass --program P; the repositories are the program scope file's [[repos]]",
+        "pass --program P; the repositories are the program's repos",
     ),
 ];
 
@@ -97,7 +97,7 @@ pub struct FleetConfig {
     pub activity: super::activity::Policy,
     /// Prometheus base URL; unset makes the Prometheus source unreadable.
     pub prometheus_url: Option<String>,
-    /// The program scope file's `[[lanes]]`: the only lanes evaluated. `None` when no program
+    /// The program's `lanes`: the only lanes evaluated. `None` when no program
     /// is configured, and then every registered lane is evaluated.
     pub scope_lanes: Option<Vec<String>>,
     /// Hosts the capacity writers accept: the hosts with registry lanes, filled at run time by
@@ -242,16 +242,15 @@ impl FleetConfig {
             })
         {
             return Err(FleetError::Config(
-                "the program's [[repos]] must hold at most 20 unique owner/repository names for the fleet"
+                "the program's repos must hold at most 20 unique owner/repository names for the fleet"
                     .to_owned(),
             ));
         }
         Ok(())
     }
 
-    /// The program a fleet command serves: `--program`, else the registered program whose
-    /// `herdr_workspace` is the caller's. `None` only when no program is registered and none was
-    /// named.
+    /// The program a fleet command serves: `--program`, else the caller's program (FR-055).
+    /// `None` only when no program exists and none was named.
     ///
     /// # Errors
     ///
@@ -259,10 +258,10 @@ impl FleetConfig {
     /// caller's workspace.
     #[implements("FR-055-AC-9")]
     pub fn select_program(
-        file: Option<&toml::Value>,
+        programs: &crate::program_registry::Programs,
         explicit: Option<&str>,
     ) -> Result<Option<crate::program_registry::ProgramDefinition>, FleetError> {
-        if explicit.is_none() && crate::program_registry::program_names(file).is_empty() {
+        if explicit.is_none() && programs.names().is_empty() {
             return Ok(None);
         }
         let workspace = if explicit.is_some() {
@@ -270,7 +269,7 @@ impl FleetConfig {
         } else {
             crate::program_registry::caller_address()
         };
-        crate::program_registry::select(file, explicit, workspace)
+        crate::program_registry::select(programs, explicit, workspace)
             .map(Some)
             .map_err(|error| match error {
                 crate::program_registry::RegistryError::NoProgram { ref workspace, .. } => {
@@ -287,20 +286,64 @@ impl FleetConfig {
     ///
     /// # Errors
     ///
-    /// As [`Self::from_toml`], [`Self::select_program`] and [`Self::apply_program`].
+    /// As [`Self::from_toml`], [`Self::select_program`] and [`Self::apply_program`]; the
+    /// programs cannot be read, unless `unreachable` lets the run go on unscoped.
     pub fn for_program(
         file: Option<&toml::Value>,
         env_prometheus: Option<String>,
         explicit: Option<&str>,
+        unreachable: WhenRelayUnreachable,
     ) -> Result<(Self, Option<crate::program_registry::ProgramDefinition>), FleetError> {
         let mut config = Self::from_toml(file, env_prometheus)?;
-        let program = Self::select_program(file, explicit)?;
+        let programs = programs_for(
+            crate::program_registry::Programs::load(),
+            explicit,
+            unreachable,
+        )?;
+        let program = Self::select_program(&programs, explicit)?;
         if let Some(program) = &program {
             config.apply_program(program)?;
         }
         Ok((config, program))
     }
+}
 
+/// What a fleet command does when the relay holding the programs cannot be reached and no
+/// program is named (FR-055).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WhenRelayUnreachable {
+    /// Run unscoped; the unreadable relay is reported as the run's own defect (`fleet status`).
+    RunUnscoped,
+    /// Refuse (`fleet tick`, `fleet saturation`).
+    Refuse,
+}
+
+/// The programs a fleet command selects from. Only `fleet status` with no program named goes on
+/// with none when the relay cannot be reached; every other read error, and every error of the
+/// other commands, is refused. A program record that does not decode or does not match the
+/// schema is not an error here: it is isolated, and is an error only when it is selected.
+///
+/// # Errors
+///
+/// The programs cannot be read and the run may not go on unscoped.
+#[implements("FR-055-AC-16")]
+pub fn programs_for(
+    loaded: Result<crate::program_registry::Programs, crate::program_registry::RegistryError>,
+    explicit: Option<&str>,
+    unreachable: WhenRelayUnreachable,
+) -> Result<crate::program_registry::Programs, FleetError> {
+    match loaded {
+        Ok(programs) => Ok(programs),
+        Err(crate::program_registry::RegistryError::Store(_))
+            if explicit.is_none() && unreachable == WhenRelayUnreachable::RunUnscoped =>
+        {
+            Ok(crate::program_registry::Programs::default())
+        }
+        Err(error) => Err(FleetError::Config(error.to_string())),
+    }
+}
+
+impl FleetConfig {
     /// Reads the `[fleet]` table of a parsed configuration file. `env_prometheus` is
     /// `IX_PROMETHEUS_URL` and beats the file; `IX_BOARD_LEDGER_PATH` beats `ledger_path`. The
     /// ledger environment is read here, at configuration load, and nowhere else, so a
@@ -594,23 +637,17 @@ mod tests {
     #[test]
     #[trace("FR-041-AC-26", "FR-019-AC-8", "FR-055-AC-9")]
     fn a_program_supplies_scope_repositories_and_team_keys_and_old_keys_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let scope = dir.path().join("QSL.toml");
-        std::fs::write(
-            &scope,
-            "version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n\
+        let programs = crate::program_registry::Programs::of([toml::from_str(
+            "version = 1\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n\
              [scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n\
              [[scope.refs]]\nkind = \"initiative\"\nid = \"i-1\"\n\
              [[repos]]\nname = \"example-org/example-repo\"\npurpose = \"compiler\"\n",
         )
-        .unwrap();
-        let registry = format!(
-            "[programs.QSL]\nscope = {:?}\n",
-            scope.display().to_string()
-        );
+        .unwrap()]);
+        let registry = String::new();
         let settings: toml::Value = toml::from_str(&registry).unwrap();
         let mut config = FleetConfig::from_toml(Some(&settings), None).unwrap();
-        let program = crate::program_registry::resolve(Some(&settings), "qsl").unwrap();
+        let program = crate::program_registry::resolve(&programs, "QSL").unwrap();
         config.apply_program(&program).unwrap();
         assert_eq!(config.program.as_deref(), Some("QSL"));
         assert_eq!(config.team_keys, ["QSL"]);
@@ -633,5 +670,76 @@ mod tests {
                 "{message}"
             );
         }
+    }
+
+    #[test]
+    #[trace("FR-055-AC-16")]
+    fn only_fleet_status_without_a_program_runs_unscoped_when_the_relay_is_unreachable() {
+        use crate::program_registry::{Programs, RegistryError};
+        let unreachable = || Err(RegistryError::Store("relay connect: refused".to_owned()));
+        assert!(
+            programs_for(unreachable(), None, WhenRelayUnreachable::RunUnscoped)
+                .unwrap()
+                .names()
+                .is_empty()
+        );
+        for (explicit, when) in [
+            (Some("QSL"), WhenRelayUnreachable::RunUnscoped),
+            (None, WhenRelayUnreachable::Refuse),
+            (Some("QSL"), WhenRelayUnreachable::Refuse),
+        ] {
+            assert!(
+                matches!(
+                    programs_for(unreachable(), explicit, when),
+                    Err(FleetError::Config(message)) if message.contains("relay connect")
+                ),
+                "{explicit:?} {when:?}"
+            );
+        }
+        // Any other read error is refused, even for fleet status.
+        assert!(
+            programs_for(
+                Err(RegistryError::Settings(
+                    "[programs.<P>] was removed".to_owned()
+                )),
+                None,
+                WhenRelayUnreachable::RunUnscoped
+            )
+            .is_err()
+        );
+        // A readable relay is used as it is.
+        let programs = Programs::of([crate::program_review::ProgramScope::new("QSL")]);
+        assert_eq!(
+            programs_for(Ok(programs), None, WhenRelayUnreachable::Refuse)
+                .unwrap()
+                .names(),
+            ["QSL"]
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-16")]
+    fn the_callers_own_unreadable_program_is_an_error_for_every_fleet_command() {
+        use crate::program_store::ProgramRecord;
+        let programs = crate::program_registry::Programs::new(vec![ProgramRecord {
+            name: "QSL".to_owned(),
+            revision: 3,
+            body: serde_json::json!({
+                "version": 2,
+                "program": "QSL",
+                "lanes": [{"address": "host-b:qsl:lane-1"}]
+            }),
+            updated_by: "x".to_owned(),
+            updated_at_ms: 0,
+        }]);
+        let chosen =
+            crate::program_registry::select(&programs, None, Ok("host-b:qsl:lane-1".to_owned()))
+                .unwrap_err();
+        assert!(
+            chosen
+                .to_string()
+                .contains("program delete QSL --revision 3"),
+            "{chosen}"
+        );
     }
 }

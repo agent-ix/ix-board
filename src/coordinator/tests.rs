@@ -4,7 +4,7 @@
 //! Coordinator guard state-machine tests with controlled clocks and isolated SQLite stores.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 
 use ix_trace_rs::trace;
@@ -30,7 +30,7 @@ fn open_test_store(path: &Path) -> Result<Store, super::GuardError> {
 fn entry(enforce: bool) -> Program {
     Program {
         coordinator: COORDINATOR.into(),
-        scope: PathBuf::from("/tmp/coordinator-unit-scope.toml"),
+        scope: Box::new(crate::program_review::ProgramScope::new("qsl")),
         enforce,
     }
 }
@@ -1693,40 +1693,45 @@ fn an_out_of_scope_observed_ticket_is_named_in_the_finding_without_new_blocking(
 
 #[test]
 #[trace("FR-054-AC-19", "FR-019-AC-8")]
-fn guard_reads_its_program_from_the_registry_and_refuses_coordinator_programs() {
+fn guard_reads_its_program_from_the_relay_and_refuses_program_tables() {
     let directory = tempfile::tempdir().unwrap();
-    let scope = directory.path().join("QSL.toml");
-    std::fs::write(
-        &scope,
-        "version = 2\nprogram = \"QSL\"\ncoordinator = \"host-a:QSL:Arch\"\n\
-         [[lanes]]\naddress = \"host-b:QSL:lane-1\"\n",
-    )
+    let program: crate::program_review::ProgramScope = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "program": "QSL",
+        "enforce": true,
+        "coordinator": "host-a:QSL:Arch",
+        "lanes": [{"address": "host-b:QSL:lane-1"}]
+    }))
     .unwrap();
+    let programs = crate::program_registry::Programs::of([program.clone()]);
     let state = directory.path().join("guard.sqlite3");
     let text = format!(
-        "[coordinator]\nstate_path = {:?}\n[programs.QSL]\nscope = {:?}\nenforce = true\n",
-        state.display().to_string(),
-        scope.display().to_string()
+        "[coordinator]\nstate_path = {:?}\n",
+        state.display().to_string()
     );
     let file: toml::Value = toml::from_str(&text).unwrap();
-    let (config, name, entry) = super::load_from(Some(&file), "qsl").unwrap();
+    let (config, name, entry) = super::load_from(Some(&file), &programs, "QSL").unwrap();
     assert_eq!(config.state_path, state);
     assert_eq!(name, "qsl");
     assert_eq!(entry.coordinator, "host-a:qsl:arch");
-    assert_eq!(entry.scope, scope);
+    assert_eq!(entry.scope.report_revision(), program.report_revision());
     assert!(entry.enforce);
-    let old: toml::Value = toml::from_str(&format!(
-        "{text}[coordinator.programs.QSL]\ncoordinator = \"host-a:QSL:arch\"\nscope = \"/x\"\n"
-    ))
-    .unwrap();
-    let message = super::load_from(Some(&old), "QSL").unwrap_err().to_string();
-    assert!(
-        message.contains("[coordinator.programs.<P>] was removed")
-            && message.contains("[programs.<P>]"),
-        "{message}"
-    );
-    std::fs::write(&scope, "version = 2\nprogram = \"QSL\"\n").unwrap();
-    let message = super::load_from(Some(&file), "QSL")
+    for table in [
+        "[coordinator.programs.QSL]\ncoordinator = \"host-a:QSL:arch\"\n",
+        "[programs.QSL]\nscope = \"/x.toml\"\n",
+    ] {
+        let old: toml::Value = toml::from_str(&format!("{text}{table}")).unwrap();
+        let message = super::load_from(Some(&old), &programs, "QSL")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("was removed") && message.contains("programs live in the relay"),
+            "{message}"
+        );
+    }
+    let bare =
+        crate::program_registry::Programs::of([crate::program_review::ProgramScope::new("QSL")]);
+    let message = super::load_from(Some(&file), &bare, "QSL")
         .unwrap_err()
         .to_string();
     assert!(message.contains("`coordinator`"), "{message}");
@@ -1738,7 +1743,7 @@ fn membership_edits_reset_the_cached_report_and_idle_runs() {
     use crate::program_review::ProgramScope;
     let scope = |extra: &str| -> ProgramScope {
         toml::from_str(&format!(
-            "version = 2\nprogram = \"EXAMPLE\"\nlinear_team = \"EX\"\ncoordinator = \"host-a:team:lead\"\n\
+            "version = 1\nprogram = \"EXAMPLE\"\nlinear_team = \"EX\"\ncoordinator = \"host-a:team:lead\"\n\
              [[repos]]\n\
              name = \"example-org/example\"\npurpose = \"example\"\n\n[[lanes]]\n\
              address = \"host-b:team:lane-1\"\n\

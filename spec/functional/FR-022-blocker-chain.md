@@ -8,7 +8,7 @@ type: FR
 ## Description
 
 `ix-board chain <issue>` SHALL resolve an exact Linear issue identifier or ID
-and expand its transitive blockers across teams. With `--scope <file>` and no
+and expand its transitive blockers across teams. With `--program P` and no
 issue argument, it SHALL start from every open issue in the listed projects.
 The result SHALL include each discovered issue's state, team, assignee, age,
 blockers, and scope lane when available; terminal roots and unowned roots;
@@ -38,6 +38,6 @@ output; it SHALL never report an incomplete traversal as exhaustive.
 ## Dependencies
 
 - **Upstream**: [FR-005](FR-005-structured-data-boundary.md) structured Linear
-  issue records; [FR-019](FR-019-program-scope-check.md) program scope files
-  when the `--scope` selector is used.
+  issue records; [FR-019](FR-019-program-scope-check.md) program documents
+  when the `--program` selector is used.
 - **Downstream**: No dependent requirement is currently declared.

@@ -31,7 +31,7 @@ pub use classify::{ClassKind, Evidence, HookEvent, HookKind, LaneInput, Threshol
 
 pub use config::{
     FleetConfig, RELAY_DEFAULT_MAX_TOOL_RUNTIME, RELAY_DEFAULT_NO_EVENTS_AFTER,
-    RELAY_DEFAULT_WORKING_WINDOW,
+    RELAY_DEFAULT_WORKING_WINDOW, WhenRelayUnreachable, programs_for,
 };
 pub use render::render_text;
 pub use report::{

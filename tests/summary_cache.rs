@@ -162,7 +162,8 @@ fn cold_and_warm_scope_and_roadmap_reuse_summaries_without_advancing_real_detail
         ),
     ]);
     let scope: ix_board::program_review::ProgramScope =
-        serde_json::from_value(json!({"program":"fixture"})).expect("no repository probes");
+        serde_json::from_value(json!({"version":1,"program":"fixture"}))
+            .expect("no repository probes");
     let cold = source.summary_snapshot_cached().expect("cold summary");
     ix_board::program_review::check_summary_scope(&scope, &cold.data).expect("cold scope");
     let cold_roadmap = build_summary_roadmap(&cold.data, None, "observed");

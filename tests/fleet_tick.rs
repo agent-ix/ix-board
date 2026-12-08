@@ -886,7 +886,7 @@ fn the_tick_metric_reads_the_last_committed_tick_and_is_omitted_when_older_than_
     assert!(text.contains("ix_fleet_tick_actions{kind=\"escalate_stuck\"} 0"));
 }
 
-#[trace("FR-038-AC-7")]
+#[trace("FR-038-AC-7", "FR-055-AC-16")]
 #[test]
 fn a_tick_that_cannot_evaluate_commits_no_record() {
     let dir = tempfile::tempdir().unwrap();
@@ -902,12 +902,12 @@ fn a_tick_that_cannot_evaluate_commits_no_record() {
         .args(["--json", "fleet", "tick"])
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(4));
-    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(json["complete"], false);
-    assert_eq!(json["tick_id"], 0);
-    assert_eq!(json["actions"], serde_json::json!([]));
-    assert!(!json["unavailable"].as_array().unwrap().is_empty());
+    // The programs live in the unreachable relay: the tick refuses before it evaluates (FR-055).
+    assert_eq!(out.status.code(), Some(3), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("programs live in the relay"),
+        "{out:?}"
+    );
     if ledger.exists() {
         let ticks: i64 = Connection::open(&ledger)
             .unwrap()

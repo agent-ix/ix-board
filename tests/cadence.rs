@@ -6,6 +6,9 @@
 use ix_board::fleet::FleetConfig;
 use ix_board::fleet::ledger::Ledger;
 use ix_trace_rs::trace;
+
+#[path = "support/relay.rs"]
+mod relay_support;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
@@ -17,28 +20,31 @@ fn now_ms() -> i64 {
     i64::try_from(millis).unwrap()
 }
 
-/// Writes scope files for the fixture programs and an ix-board configuration that registers
-/// them, followed by `extra`; returns the configuration path.
-fn registry(dir: &Path, extra: &str) -> PathBuf {
-    let mut config = String::new();
-    for (program, team) in [
+/// The environment of a throwaway relay holding the fixture programs.
+fn relay_vars() -> [(&'static str, String); 3] {
+    relay_support::TestRelay::shared(fixture_programs).vars()
+}
+
+/// The fixture programs.
+fn fixture_programs() -> Vec<ix_board::program_review::ProgramScope> {
+    [
         ("QSL", "LINEAR-Q"),
         ("SWM", "LINEAR-S"),
         ("OTHER", "LINEAR-O"),
         ("program", "LINEAR-P"),
-    ] {
-        let scope = dir.join(format!("{program}.toml"));
-        std::fs::write(
-            &scope,
-            format!("version = 2\nprogram = \"{program}\"\nlinear_team = \"{team}\"\n"),
-        )
-        .unwrap();
-        config.push_str(&format!(
-            "[programs.{program}]\nscope = {:?}\n",
-            scope.display().to_string()
-        ));
-    }
-    config.push_str(extra);
+    ]
+    .into_iter()
+    .map(|(program, team)| {
+        let mut scope = ix_board::program_review::ProgramScope::new(program);
+        scope.linear_team = Some(team.to_owned());
+        scope
+    })
+    .collect()
+}
+
+/// An ix-board configuration holding `extra`; returns its path.
+fn registry(dir: &Path, extra: &str) -> PathBuf {
+    let config = extra.to_owned();
     let path = dir.join(if extra.is_empty() {
         "registry.toml"
     } else {
@@ -48,8 +54,8 @@ fn registry(dir: &Path, extra: &str) -> PathBuf {
     path
 }
 
-fn settings(dir: &Path) -> toml::Value {
-    toml::from_str(&std::fs::read_to_string(registry(dir, "")).unwrap()).unwrap()
+fn settings(_dir: &Path) -> ix_board::program_registry::Programs {
+    ix_board::program_registry::Programs::of(fixture_programs())
 }
 
 fn manifest(path: &Path, interval_secs: u64) {
@@ -107,7 +113,7 @@ fn cadence_hygiene_check_resolves_local_host_and_records_the_check() {
     let ledger_path = directory.path().join("ledger.sqlite3");
     ix_board::cadence::generate_default_manifest(
         &manifest_path,
-        Some(&settings(directory.path())),
+        &settings(directory.path()),
         "QSL",
     )
     .unwrap();
@@ -125,6 +131,7 @@ fn cadence_hygiene_check_resolves_local_host_and_records_the_check() {
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
         .env("IX_BOARD_CONFIG_PATH", &config)
+        .envs(relay_vars())
         .env("IX_BOARD_HOST", "fixture-host")
         .output()
         .unwrap();
@@ -161,6 +168,7 @@ fn alert_is_reported_without_any_transport_and_a_recipient_is_refused() {
         .arg(&path)
         .env("IX_BOARD_LEDGER_PATH", &ledger)
         .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
+        .envs(relay_vars())
         .env("PATH", directory.path())
         .output()
         .unwrap();
@@ -186,6 +194,7 @@ fn due_command(manifest: &Path, ledger: &Path) -> std::process::Output {
             "IX_BOARD_CONFIG_PATH",
             registry(ledger.parent().unwrap(), ""),
         )
+        .envs(relay_vars())
         .output()
         .unwrap()
 }
@@ -195,12 +204,9 @@ fn due_command(manifest: &Path, ledger: &Path) -> std::process::Output {
 fn default_retro_manifest_generation_is_idempotent_and_never_clobbers() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("nested/cadence.json");
-    let generated = ix_board::cadence::generate_default_manifest(
-        &path,
-        Some(&settings(directory.path())),
-        "SWM",
-    )
-    .unwrap();
+    let generated =
+        ix_board::cadence::generate_default_manifest(&path, &settings(directory.path()), "SWM")
+            .unwrap();
     assert_eq!(generated.jobs.len(), 3);
     assert_eq!(generated.jobs[0].interval_secs, 1800);
     assert_eq!(
@@ -220,24 +226,18 @@ fn default_retro_manifest_generation_is_idempotent_and_never_clobbers() {
     assert!(generated.jobs[1].after_success.is_none());
     assert!(generated.jobs[2].after_success.is_none());
     let bytes = std::fs::read(&path).unwrap();
-    let rerun = ix_board::cadence::generate_default_manifest(
-        &path,
-        Some(&settings(directory.path())),
-        "OTHER",
-    )
-    .unwrap();
+    let rerun =
+        ix_board::cadence::generate_default_manifest(&path, &settings(directory.path()), "OTHER")
+            .unwrap();
     assert_eq!(rerun, generated);
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 
     let existing = directory.path().join("existing.json");
     std::fs::write(&existing, br#"{"jobs":[]}"#).unwrap();
     let original = std::fs::read(&existing).unwrap();
-    let existing_manifest = ix_board::cadence::generate_default_manifest(
-        &existing,
-        Some(&settings(directory.path())),
-        "SWM",
-    )
-    .unwrap();
+    let existing_manifest =
+        ix_board::cadence::generate_default_manifest(&existing, &settings(directory.path()), "SWM")
+            .unwrap();
     assert!(existing_manifest.jobs.is_empty());
     assert_eq!(std::fs::read(&existing).unwrap(), original);
 }
@@ -254,6 +254,7 @@ fn cadence_due_creates_the_default_manifest_on_first_run() {
             .env("XDG_CONFIG_HOME", &config_home)
             .env("IX_BOARD_LEDGER_PATH", &ledger)
             .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
+            .envs(relay_vars())
             .env_remove("IX_BOARD_CADENCE_MANIFEST")
             .output()
             .unwrap()
@@ -292,7 +293,7 @@ fn cadence_run_releases_ledger_for_fleet_tick_and_concurrent_due() {
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
         .env("IX_BOARD_CONFIG_PATH", &config_path)
-        .env("IX_RELAY_URL", "redis://127.0.0.1:1")
+        .envs(relay_vars())
         .spawn()
         .unwrap();
     std::thread::sleep(std::time::Duration::from_millis(50));
@@ -337,6 +338,7 @@ fn cadence_hygiene_job_runs_the_scope_hygiene_argv() {
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
         .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
+        .envs(relay_vars())
         .output()
         .unwrap();
     assert!(
@@ -390,6 +392,7 @@ fn cadence_runs_non_notifying_delta_after_snapshot() {
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
         .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
+        .envs(relay_vars())
         .env("TEAM_RETRO_HOME", &retro_home)
         .env("IX_BOARD_CADENCE_MANIFEST", &unrelated_manifest)
         .output()
@@ -455,6 +458,7 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
         .arg(&failed_snapshot_manifest)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
         .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
+        .envs(relay_vars())
         .env("TEAM_RETRO_HOME", &retro_home)
         .output()
         .unwrap();
@@ -496,6 +500,7 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
         .arg(&failed_delta_manifest)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
         .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
+        .envs(relay_vars())
         .env("TEAM_RETRO_HOME", &retro_home)
         .output()
         .unwrap();
@@ -516,12 +521,9 @@ fn cadence_skips_delta_after_snapshot_failure_and_records_follow_up_failure() {
 fn generated_cadence_manifest_uses_the_auto_detected_team_sources() {
     let directory = tempfile::tempdir().unwrap();
     let path = directory.path().join("qsl-cadence.json");
-    let manifest = ix_board::cadence::generate_default_manifest(
-        &path,
-        Some(&settings(directory.path())),
-        "QSL",
-    )
-    .unwrap();
+    let manifest =
+        ix_board::cadence::generate_default_manifest(&path, &settings(directory.path()), "QSL")
+            .unwrap();
     assert_eq!(manifest.jobs.len(), 3);
     assert_eq!(manifest.jobs[0].interval_secs, 1800);
     assert_eq!(manifest.jobs[0].owner_role, "minder");
@@ -534,9 +536,8 @@ fn generated_cadence_manifest_uses_the_auto_detected_team_sources() {
         ["retro", "delta", "--program", "QSL"]
     );
     let program = ix_board::program_registry::ProgramDefinition::new(
-        PathBuf::from("examples/program/example.toml"),
-        false,
-        toml::from_str(include_str!("../examples/program/example.toml")).unwrap(),
+        1,
+        serde_json::from_str(include_str!("../examples/program/example.json")).unwrap(),
     );
     let retro_config = ix_board::retro::RetroConfig::parse(
         Path::new("examples/program/retro.json"),
@@ -578,6 +579,7 @@ fn cadence_run_records_a_child_failure() {
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
         .env("IX_BOARD_CONFIG_PATH", registry(directory.path(), ""))
+        .envs(relay_vars())
         .output()
         .unwrap();
     assert!(!output.status.success());
@@ -642,7 +644,7 @@ fn stability_default_cadence_needs_no_flags_and_schedules_no_notifications() {
     let directory = tempfile::tempdir().unwrap();
     let manifest = ix_board::cadence::generate_default_manifest(
         &directory.path().join("cadence.json"),
-        Some(&settings(directory.path())),
+        &settings(directory.path()),
         "SWM",
     )
     .unwrap();
@@ -674,23 +676,28 @@ fn job_team_is_the_lower_case_program_name_and_a_manifest_team_is_refused() {
     let path = directory.path().join("cadence.json");
     manifest(&path, 3600);
     let settings = settings(directory.path());
-    let loaded = ix_board::cadence::load_manifest_from(&path, Some(&settings)).unwrap();
+    let loaded = ix_board::cadence::load_manifest_from(&path, &settings).unwrap();
     // The ledger key is the program name, not the Linear team, so run history recorded under
-    // `qsl` carries over whatever the scope file's linear_team is.
+    // `qsl` carries over whatever the program's linear_team is.
     assert_eq!(loaded.jobs[0].team, "qsl");
     assert_eq!(
-        ix_board::cadence::program_team(Some(&settings), "qsl").unwrap(),
-        ix_board::cadence::program_team(Some(&settings), "QSL").unwrap()
+        ix_board::cadence::program_team(&settings, "QSL").unwrap(),
+        "qsl"
     );
-    let message = ix_board::cadence::load_manifest_from(&path, None)
+    // Program names are case-sensitive.
+    let other_case = ix_board::cadence::program_team(&settings, "qsl")
         .unwrap_err()
         .to_string();
-    assert!(message.contains("[programs.QSL]"), "{message}");
+    assert!(other_case.contains("did you mean QSL"), "{other_case}");
+    let message = ix_board::cadence::load_manifest_from(&path, &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("\"QSL\" does not exist"), "{message}");
     let mut value: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     value["jobs"][0]["team"] = json!("qsl");
     std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-    let message = ix_board::cadence::load_manifest_from(&path, Some(&settings))
+    let message = ix_board::cadence::load_manifest_from(&path, &settings)
         .unwrap_err()
         .to_string();
     assert!(

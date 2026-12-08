@@ -180,7 +180,7 @@ pub fn lane_classes(report: &crate::fleet::FleetReport) -> LaneClasses {
 /// A configured program cannot be resolved.
 #[implements("FR-018-AC-32")]
 pub fn team_scope_lanes(
-    settings: Option<&toml::Value>,
+    programs: &crate::program_registry::Programs,
     teams: &[String],
 ) -> Result<Option<Vec<String>>, String> {
     let owns = |workspace: &str| {
@@ -188,15 +188,10 @@ pub fn team_scope_lanes(
             .iter()
             .any(|team| team.eq_ignore_ascii_case(workspace))
     };
-    let names: Vec<String> = settings
-        .and_then(|file| file.get("programs"))
-        .and_then(toml::Value::as_table)
-        .map(|table| table.keys().cloned().collect())
-        .unwrap_or_default();
     let mut lanes = Vec::new();
-    for name in names {
+    for name in programs.names() {
         let program =
-            crate::program_registry::resolve(settings, &name).map_err(|error| error.to_string())?;
+            crate::program_registry::resolve(programs, &name).map_err(|error| error.to_string())?;
         let addresses = program.lane_addresses();
         if owns(program.herdr_workspace())
             || addresses
@@ -223,7 +218,8 @@ pub fn team_fleet_config(teams: &[String]) -> Result<crate::fleet::FleetConfig, 
         std::env::var("IX_PROMETHEUS_URL").ok(),
     )
     .map_err(|error| error.to_string())?;
-    config.scope_lanes = team_scope_lanes(settings.as_ref(), teams)?;
+    let programs = crate::program_registry::Programs::load().map_err(|error| error.to_string())?;
+    config.scope_lanes = team_scope_lanes(&programs, teams)?;
     Ok(config)
 }
 

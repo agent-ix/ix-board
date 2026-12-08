@@ -7,6 +7,9 @@ use assert_cmd::Command;
 use ix_board::coordinator::{Report, ResultKind};
 use ix_trace_rs::trace;
 
+#[path = "support/relay.rs"]
+mod relay_support;
+
 fn command(config: &std::path::Path) -> Command {
     let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
     command.env("IX_BOARD_CONFIG_PATH", config);
@@ -67,16 +70,20 @@ fn malformed_hook_cli_allows_stopping_with_valid_empty_json() {
 fn failed_live_source_persists_unknown_and_refresh_attempt_without_consuming_fleet_state() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let config = directory.path().join("config.toml");
-    let scope = directory.path().join("scope.toml");
     let state = directory.path().join("guard.sqlite3");
-    std::fs::write(&scope, "version=2\nprogram='demo'\ncoordinator='host-a:demo:plan'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\n[scope]\nset_by='a:b:c'\nset_at_ms=0\n[[scope.refs]]\nkind='project'\nid='demo'\nlabel='Demo'\n").expect("explicit scope");
-    let config_text = format!(
-        "[coordinator]\nstate_path={:?}\n[programs.demo]\nscope={:?}\n",
-        state, scope
-    );
+    let relay = relay_support::TestRelay::with_programs([toml::from_str(
+        "version=1\nprogram='demo'\ncoordinator='host-a:demo:plan'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\n[scope]\nset_by='a:b:c'\nset_at_ms=0\n[[scope.refs]]\nkind='project'\nid='demo'\nlabel='Demo'\n",
+    )
+    .expect("demo program")]);
+    let config_text = format!("[coordinator]\nstate_path={:?}\n", state);
     std::fs::write(&config, config_text).expect("scratch guard config");
     let output = command(&config)
-        .env("IX_RELAY_URL", "redis://127.0.0.1:1/")
+        .envs(relay.vars())
+        // Linear and GitHub fail fast without leaving the host.
+        .env("LINEAR_API_KEY", "lin_api_test")
+        .env("HTTPS_PROXY", "http://127.0.0.1:1")
+        .env("HTTP_PROXY", "http://127.0.0.1:1")
+        .env("PATH", directory.path())
         .args([
             "coordinator",
             "check",

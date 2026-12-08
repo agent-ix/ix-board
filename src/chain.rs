@@ -499,7 +499,7 @@ mod tests {
     fn scope() -> ProgramScope {
         toml::from_str(
             r#"
-version = 2
+version = 1
 program = "Review"
 
 [[lanes]]

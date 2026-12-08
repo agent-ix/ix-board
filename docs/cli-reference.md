@@ -257,7 +257,7 @@ Options:
 ```
 
 A scope is an ordered list of initiative, project and ticket references owned by a program
-(its scope file's `[scope]`) or by a lane (its ix-relay lane scope). See [Scope](scope.md).
+(the `scope` of its document in ix-relay) or by a lane (its ix-relay lane scope). See [Scope](scope.md).
 
 ## ix-board scope set
 
@@ -271,7 +271,7 @@ Arguments:
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
-      --program <PROGRAM>            Registered program whose scope file holds the scope
+      --program <PROGRAM>            Program whose document holds the scope
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --lane <LANE>                  Lane address server:workspace:tab; the caller's own lane when neither flag is given
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
@@ -308,7 +308,7 @@ Usage: ix-board scope show [OPTIONS]
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
-      --program <PROGRAM>            Registered program whose scope file holds the scope
+      --program <PROGRAM>            Program whose document holds the scope
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --lane <LANE>                  Lane address server:workspace:tab; the caller's own lane when neither flag is given
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
@@ -326,7 +326,7 @@ Usage: ix-board scope clear [OPTIONS]
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
-      --program <PROGRAM>            Registered program whose scope file holds the scope
+      --program <PROGRAM>            Program whose document holds the scope
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --lane <LANE>                  Lane address server:workspace:tab; the caller's own lane when neither flag is given
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
@@ -348,7 +348,7 @@ Options:
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --milestone <MILESTONES>       Linear milestone UUID or exact globally unique name; may be repeated
       --issue <ISSUES>               Linear issue UUID or identifier; may be repeated
-      --program <PROGRAM>            Use this registered program's scope as the selection
+      --program <PROGRAM>            Use this program's scope as the selection
       --lane <LANE>                  Use this lane's scope as the selection
   -h, --help                         Print help
 ```
@@ -376,7 +376,7 @@ Options:
       --issue <ISSUES>
           Linear issue UUID or identifier; may be repeated
       --program <PROGRAM>
-          Use this registered program's scope as the selection
+          Use this program's scope as the selection
       --lane <LANE>
           Use this lane's scope as the selection
       --work-milestone <WORK_MILESTONES>
@@ -410,7 +410,7 @@ Options:
       --issue <ISSUES>
           Linear issue UUID or identifier; may be repeated
       --program <PROGRAM>
-          Use this registered program's scope as the selection
+          Use this program's scope as the selection
       --lane <LANE>
           Use this lane's scope as the selection
       --work-milestone <WORK_MILESTONES>
@@ -436,7 +436,7 @@ Options:
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --milestone <MILESTONES>       Linear milestone UUID or exact globally unique name; may be repeated
       --issue <ISSUES>               Linear issue UUID or identifier; may be repeated
-      --program <PROGRAM>            Use this registered program's scope as the selection
+      --program <PROGRAM>            Use this program's scope as the selection
       --lane <LANE>                  Use this lane's scope as the selection
       --stale-days <STALE_DAYS>      Stale threshold in positive whole days [default: 30]
   -h, --help                         Print help
@@ -505,11 +505,12 @@ Show, create, check and edit programs: roles, repositories and lane rosters
 Usage: ix-board program [OPTIONS] <COMMAND>
 
 Commands:
-  list    List registered programs as `program show` objects
+  list    List the programs as `program show` objects
   show    Show a program's roles, lanes, scope, Herdr workspace and repositories
-  create  Write a new scope file and register it in the ix-board configuration
+  create  Create a program in the relay; an existing program is never replaced
+  delete  Delete a program's document at its current revision, valid or not; without a revision, only a record that does not decode
   check   Check a program scope against Linear and GitHub
-  set     Set a program's roles, Herdr workspace or Linear team in its scope file
+  set     Set a program's roles, Herdr workspace, Linear team or enforcement
   lane    Edit or list a program's lane roster
   repo    Add or remove a repository of a program
   help    Print this message or the help of the given subcommand(s)
@@ -529,7 +530,7 @@ Show a program's roles, lanes, scope, Herdr workspace and repositories
 Usage: ix-board program show [OPTIONS] [PROGRAM]
 
 Arguments:
-  [PROGRAM]  Registered program; by default the one listing the caller, else the one using its workspace
+  [PROGRAM]  Program; by default the one listing the caller, else the one using its workspace
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
@@ -539,26 +540,31 @@ Options:
 ```
 
 `--json` prints `program`, `linear_team`, `herdr_workspace`, `coordinator`, `orchestrator`,
-`planner`, `plan`, `lanes[{address}]`, `repos[{name,purpose}]`, `scope` (or null), `scope_path`
-and `enforce`.
+`planner`, `lanes[{address}]`, `repos[{name,purpose}]`, `scope` (or null), `revision`
+(the document's relay revision) and `enforce`.
 
 Without a program name, `program show`, `next`, `orphans`, `coordinator check|retry` and the
-`fleet` commands pick the caller's program: the registered programs whose scope file lists the
-caller in `[[lanes]]` or as `coordinator`, `orchestrator` or `planner` come first; if none does,
-the programs whose `herdr_workspace` is the caller's workspace. Only the chosen program's scope
-file is loaded in full, so an invalid scope file of another program does not affect the caller
-(`program check` reports it). Exit status:
+`fleet` commands pick the caller's program: the programs in ix-relay whose document lists the
+caller in `lanes` or as `coordinator`, `orchestrator` or `planner` come first; if none does,
+the programs whose `herdr_workspace` is the caller's workspace. Only the chosen program's
+document is validated in full, so an invalid document of another program does not affect the
+caller (`program list` reports it). Exit status:
 
-- 2 when no registered program lists the caller or uses its workspace. With `--json`, stdout is
+- 2 when no program lists the caller or uses its workspace. With `--json`, stdout is
   `{"error":"no_program","workspace":"<workspace>"}`.
-- 3 when the named or chosen program's scope file cannot be loaded, the configuration cannot be
-  read, a scope file that may be the caller's cannot be read, or several programs match; the
-  message lists them and asks for `--program`.
+- 3 when the named or chosen program's document is invalid or does not decode, no program
+  matches and a record that does not decode may be the caller's, the relay or the
+  configuration cannot be read, or several programs match; the message lists them and asks
+  for `--program`. `fleet status` without `--program` is the one exception for a relay that
+  cannot be reached: it runs unscoped and reports the relay as an `unreadable_source` defect.
+
+Program names are case-sensitive. A name that matches no program but differs from one only
+in case exits 3 with `no program X; did you mean Y`.
 
 ## ix-board program list
 
 ```text
-List registered programs as `program show` objects
+List the programs as `program show` objects
 
 Usage: ix-board program list [OPTIONS]
 
@@ -571,17 +577,17 @@ Options:
 ```
 
 `--json` prints `{"programs":[...],"unreadable":[...]}` and exits 0. `programs` holds one
-`program show` object per loadable registered program; `unreadable` holds
-`{"program","path","error"}` for each registered program whose scope file cannot be loaded, which
-is also warned about on stderr and printed in text output. Both lists are empty when nothing is
-registered. `--mine` keeps the programs the rule above picks for the caller, all of them when
-several match, and lists as unreadable only the files that may be the caller's: their raw
-roster, roles or workspace match the caller, or they are not TOML at all.
+`program show` object per valid program document in ix-relay; `unreadable` holds
+`{"program","revision","error"}` for each document whose body fails the schema, and with a null
+`revision` for each record that does not decode at all, which is also warned about on stderr and printed in text output. Both lists are empty when the relay holds no
+program. `--mine` keeps the programs the rule above picks for the caller, all of them when
+several match, and lists as unreadable only the documents that may be the caller's: their raw
+JSON roster, roles or workspace match the caller.
 
 ## ix-board program create
 
 ```text
-Write a new scope file and register it in the ix-board configuration
+Create a program in the relay; an existing program is never replaced
 
 Usage: ix-board program create [OPTIONS] --coordinator <COORDINATOR> --workspace <WORKSPACE> <PROGRAM>
 
@@ -595,7 +601,6 @@ Options:
       --workspace <WORKSPACE>        Herdr workspace of the program's sessions
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --linear-team <LINEAR_TEAM>    Linear team key of the program's tickets
-      --path <PATH>                  Scope file to write; next to the registered scope files by default
   -h, --help                         Print help
 ```
 
@@ -607,7 +612,7 @@ Add a lane to the roster
 Usage: ix-board program lane add [OPTIONS] <PROGRAM> <ADDRESS>
 
 Arguments:
-  <PROGRAM>  Registered program
+  <PROGRAM>  Program
   <ADDRESS>  Lane address server:workspace:tab
 
 Options:
@@ -626,7 +631,7 @@ Remove a lane from the roster
 Usage: ix-board program lane remove [OPTIONS] <PROGRAM> <ADDRESS>
 
 Arguments:
-  <PROGRAM>  Registered program
+  <PROGRAM>  Program
   <ADDRESS>  Lane address server:workspace:tab
 
 Options:
@@ -639,12 +644,12 @@ Options:
 ## ix-board program set
 
 ```text
-Set a program's roles, Herdr workspace or Linear team in its scope file
+Set a program's roles, Herdr workspace, Linear team or enforcement
 
 Usage: ix-board program set [OPTIONS] <PROGRAM>
 
 Arguments:
-  <PROGRAM>  Registered program
+  <PROGRAM>  Program
 
 Options:
       --coordinator <COORDINATOR>    Coordinator address server:workspace:tab
@@ -655,22 +660,24 @@ Options:
       --planner <PLANNER>            Planner address server:workspace:tab
       --workspace <WORKSPACE>        Herdr workspace of the program's sessions
       --linear-team <LINEAR_TEAM>    Linear team key of the program's tickets
+      --enforce <ENFORCE>            Whether the coordinator guard blocks turns and spends reminders [possible values: true, false]
   -h, --help                         Print help
 ```
 
-Rewrites only the given keys of the program's scope file and prints the program as `program show`
+Rewrites only the given keys of the program document (checking its relay revision and
+retrying when another writer changed it first) and prints the program as `program show`
 does. With no option, an empty value, or a role that is not `server:workspace:tab`, it exits 3
-and leaves the file unchanged.
+and leaves the document unchanged.
 
 ## ix-board program repo add
 
 ```text
-Add a repository to the program's [[repos]] list
+Add a repository to the program's `repos` list
 
 Usage: ix-board program repo add [OPTIONS] --purpose <PURPOSE> <PROGRAM> <REPO>
 
 Arguments:
-  <PROGRAM>  Registered program
+  <PROGRAM>  Program
   <REPO>     GitHub repository owner/name
 
 Options:
@@ -684,12 +691,12 @@ Options:
 ## ix-board program repo remove
 
 ```text
-Remove a repository from the program's [[repos]] list
+Remove a repository from the program's `repos` list
 
 Usage: ix-board program repo remove [OPTIONS] <PROGRAM> <REPO>
 
 Arguments:
-  <PROGRAM>  Registered program
+  <PROGRAM>  Program
   <REPO>     GitHub repository owner/name
 
 Options:
@@ -699,24 +706,50 @@ Options:
   -h, --help                         Print help
 ```
 
-`program repo add` appends a `[[repos]]` entry and `program repo remove` deletes one; both print
+`program repo add` appends a `repos` entry and `program repo remove` deletes one; both print
 the program as `program show` does. Adding a listed repository, removing an unlisted one, an
-invalid `owner/name` or an empty purpose exits 3 and leaves the file unchanged. Scope files are
-only written by these commands, `program create` and `program lane add|remove`.
+invalid `owner/name` or an empty purpose exits 3 and leaves the document unchanged. Program documents are only written by these
+commands, `program create`, `program set`, `program delete`, `program lane add|remove` and
+`scope set|clear --program`.
+
+## ix-board program delete
+
+```text
+Delete a program's document at its current revision, valid or not; without a revision, only a record that does not decode
+
+Usage: ix-board program delete [OPTIONS] <PROGRAM>
+
+Arguments:
+  <PROGRAM>  Program
+
+Options:
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --revision <REVISION>          The document's current revision, as `program list` or `program show` prints it; omit it only for a record `program list` shows with a null revision
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+  -h, --help                         Print help
+```
+
+With `--revision N`, removes the program document only while the relay holds revision N,
+whether or not it matches the schema, so a program can be created again; at another revision
+it exits 3, names the current revision and removes nothing. Without `--revision`, it removes
+only a record that does not decode (`program list` shows its revision as null); for a valid
+document it exits 3 and names `--revision` with the current revision. `--json` prints
+`{"program","revision"}`, with a null revision for a removed record that did not decode. A
+missing program exits 3 and suggests a name that differs only in case.
 
 ## ix-board program check
 
 ```text
 Check a program scope against Linear and GitHub
 
-Usage: ix-board program check [OPTIONS] [PROGRAM]
+Usage: ix-board program check [OPTIONS] <PROGRAM>
 
 Arguments:
-  [PROGRAM]  Registered program
+  <PROGRAM>  Program
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
-      --scope <SCOPE>                TOML program scope file to check instead of a registered program
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
@@ -730,7 +763,7 @@ List the roster against the relay registry, with unlisted workspace sessions
 Usage: ix-board program lane list [OPTIONS] <PROGRAM>
 
 Arguments:
-  <PROGRAM>  Registered program
+  <PROGRAM>  Program
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
@@ -741,7 +774,7 @@ Options:
 ```
 
 `program lane list` lists registered sessions in the program's Herdr workspace that are not in
-`[[lanes]]`, and `[[lanes]]` entries with no registration. It exits zero only when both lists are
+`lanes`, and `lanes` entries with no registration. It exits zero only when both lists are
 empty. See [Program registry](program-review.md#check-lanes-against-the-relay).
 
 ## ix-board roadmap
@@ -1009,7 +1042,7 @@ Options:
   -h, --help                         Print help
 ```
 
-Emits one row per evaluated lane with one class: `WORKING`, `WAITING`, `IDLE`, `UNKNOWN`, `BLOCKED(reason)`, `LOOP`, `STUCK`, `DEAD`, `UNREACHABLE` or `PAUSED` (FR-034). The status report is the one fleet engine: `fleet tick`, `coordinator check`, `fleet saturation` and `agents` classify lanes through it. The evaluated lanes are exactly the `[[lanes]]` of the selected program's scope file: `--program P`, else the registered program whose `herdr_workspace` is the caller's Herdr workspace. A registered lane outside that list has no row. A listed lane with no relay registration is `DEAD(not_registered)`, or `UNKNOWN` when a fresh host probe finds it live. With no program registered, every registered lane is evaluated. Relay data (registry and activity) is read from Redis through relay-core using the standard ix-relay settings; watcher series are read from the Prometheus HTTP API at `IX_PROMETHEUS_URL` or `[fleet] prometheus_url`. The working window, `max_tool_runtime` and `no_events_after` come from the relay `ix.fleet.config` series and cannot be set locally. Without a Prometheus URL, or when it cannot be read, hook evidence still classes the lanes with the documented relay defaults (working window 10m, `max_tool_runtime` 2h, `no_events_after` 30m); those rows carry `thresholds_defaulted` and one defect names the remedy. The output also lists lanes total, working and not working (UNREACHABLE counts as not working) per host. `no_events` fires only for a lane whose newest event is not `stop`, `idle`, `session_end` or `blocked`. A defect `observed_ms` is the run time; `first_seen_ms` is the relay time of the run that first saw it, read from the fleet ledger (see below), and is absent when the ledger could not be written or the defect was first seen in a run whose relay could not be read. `[fleet]` accepts `loop_stops`, `dead_after_secs`, `max_clock_skew_secs`, `push_interval_secs`, `host_timeout_secs`, `observed_window_secs` and the ledger keys listed under `ix-board fleet ledger query`. Unknown keys are refused.
+Emits one row per evaluated lane with one class: `WORKING`, `WAITING`, `IDLE`, `UNKNOWN`, `BLOCKED(reason)`, `LOOP`, `STUCK`, `DEAD`, `UNREACHABLE` or `PAUSED` (FR-034). The status report is the one fleet engine: `fleet tick`, `coordinator check`, `fleet saturation` and `agents` classify lanes through it. The evaluated lanes are exactly the `lanes` of the selected program's document: `--program P`, else the program whose `herdr_workspace` is the caller's Herdr workspace. A registered lane outside that list has no row. A listed lane with no relay registration is `DEAD(not_registered)`, or `UNKNOWN` when a fresh host probe finds it live. With no program selected, every registered lane is evaluated. Relay data (registry and activity) is read from Redis through relay-core using the standard ix-relay settings; watcher series are read from the Prometheus HTTP API at `IX_PROMETHEUS_URL` or `[fleet] prometheus_url`. The working window, `max_tool_runtime` and `no_events_after` come from the relay `ix.fleet.config` series and cannot be set locally. Without a Prometheus URL, or when it cannot be read, hook evidence still classes the lanes with the documented relay defaults (working window 10m, `max_tool_runtime` 2h, `no_events_after` 30m); those rows carry `thresholds_defaulted` and one defect names the remedy. The output also lists lanes total, working and not working (UNREACHABLE counts as not working) per host. `no_events` fires only for a lane whose newest event is not `stop`, `idle`, `session_end` or `blocked`. A defect `observed_ms` is the run time; `first_seen_ms` is the relay time of the run that first saw it, read from the fleet ledger (see below), and is absent when the ledger could not be written or the defect was first seen in a run whose relay could not be read. `[fleet]` accepts `loop_stops`, `dead_after_secs`, `max_clock_skew_secs`, `push_interval_secs`, `host_timeout_secs`, `observed_window_secs` and the ledger keys listed under `ix-board fleet ledger query`. Unknown keys are refused.
 
 BLOCKED comes from hook events only. A newest `blocked` hook gives `BLOCKED(dialog)`. A newest `stop` hook whose last class is a question gives `BLOCKED(question)`. A session record newer than that hook clears the block. Pane text is never read; `herdr agent list` gives host reachability and pane presence only. A lane with no live agent, or with more than one, has an unknown turn.
 
@@ -1142,7 +1175,7 @@ Options:
 
 The in-fleet ladder: a condition's own action is rung 0, sent in the tick that first emits it. While it persists, rung 1 at 1 tick interval is the minder's own action: the tick records it in the ledger and sends it to no one. The tick then emits `ladder_rung` actions to the lane's lead (rung 2) and the orchestrator (rung 3) in the first tick at or after 2 and 3 tick intervals. No rung is sent to the worker lane, and rung 1 is not in the `escalation_rung` views. A lane with no configured lead makes the orchestrator the owner (reason `lead_unresolved`) and rung 3 goes out with rung 2's time. The tick never addresses the owner.
 
-Settings come from the `[fleet_tick]` table: `stale_pr_after_secs` (default 3h), `drain_cap_secs` (4h), `drain_build_window_secs` (default 5m), `standing_orders_path`, `default_busy_target` (0.85), and the table `busy_targets`. A free lane slot is bounded by `[fleet.capacity_limits.<host>].lane_capacity`, the same setting saturation reads; `[fleet_tick].lane_capacity` is refused. `tick_interval_secs` stays under `[fleet]`. The orchestrator, minder, lane leads and project planners come from the selected program (`--program P`, else the caller's program): the scope file's `orchestrator`, its `coordinator` as minder and lead of every `[[lanes]]` entry, and its `planner` for every project. See [Program registry](program-review.md#program-registry).
+Settings come from the `[fleet_tick]` table: `stale_pr_after_secs` (default 3h), `drain_cap_secs` (4h), `drain_build_window_secs` (default 5m), `standing_orders_path`, `default_busy_target` (0.85), and the table `busy_targets`. A free lane slot is bounded by `[fleet.capacity_limits.<host>].lane_capacity`, the same setting saturation reads; `[fleet_tick].lane_capacity` is refused. `tick_interval_secs` stays under `[fleet]`. The orchestrator, minder, lane leads and project planners come from the selected program (`--program P`, else the caller's program): the program's `orchestrator`, its `coordinator` as minder and lead of every `lanes` entry, and its `planner` for every project. See [Program registry](program-review.md#program-registry).
 
 Sources: the ticket references of the lane scopes are read through relay-core; a read failure is a source defect (`tick.assignments`) routed as `fix_source` in the same tick. Host busy ratio comes from `ix_fleet_host_busy_ratio{host}` in the same bounded per-host watcher read used by `fleet status`. A missing, invalid, duplicate or older-than-two-push-interval ratio creates a host-scoped `prometheus.host_busy` defect and disables only that host; the tick does not reread Prometheus for ratios. Ready unassigned work (SWM-212) remains a named seam, so live `add_lane` still waits for its `ready_work()` reader; SWM-281 does not start SWM-212. Lane pull-request activity (SWM-282) remains a named seam until its reader lands. `need_ready_tickets` reads live saturation and writes one action row per owning planner project, including `project`, `requested_count`, and the existing `emitted_at` / `resolved_at` relay timestamps. A source defect becomes `fix_source` in the tick in which it first appears. `investigate_lane` goes to the lead, not the lane, when the lane is BLOCKED. A DEAD lane and an IDLE lane whose scope holds no ticket emit `route_dead_lane` and `route_idle_lane` to the orchestrator. Without `--session` the caller is resolved through the relay from `HERDR_PANE_ID` and this machine's registration. Each tick sets `executed_at` of a `push_next_ticket` when the lane is observed working on the pushed ticket. A defect belongs to the run that reads its source: `fleet status` never closes the `tick.*` defects a tick raises. `answer_dialog` depends on the SWM-226 standing-order file: its machine-readable format is not specified, so a readable file lets the tick emit `answer_dialog` for a BLOCKED(dialog) with the block reason and no order id, and a missing or unreadable file emits `escalate_block`. BLOCKED(question) always emits `escalate_block`. A failed cadence run is a `cadence_failed` defect with source `cadence:<program>/<team>/<job>` and a `fix_source` action; it does not make the report partial. The exporter (`ix-team-exporter`) serves `ix_fleet_tick_timestamp_seconds` and `ix_fleet_tick_actions{kind}` from the last committed tick when its configuration sets `fleet_ledger`, and omits them when that tick is older than twice `fleet_tick_interval_seconds`.
 
@@ -1239,7 +1272,7 @@ Options:
 ```
 
 The selected program (`--program P`, else the caller's) sets the projects: those of its scope's
-project and initiative references are counted toward the ready buffer, its planner owns every project, and its `[[repos]]` (at most 20) enable
+project and initiative references are counted toward the ready buffer, its planner owns every project, and its `repos` (at most 20) enable
 title/branch matching for unattached open PRs. See
 [Program registry](program-review.md#program-registry). Configure
 `[fleet.capacity_limits.<host>].build_slots` with the interim sustainable

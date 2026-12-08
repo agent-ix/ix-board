@@ -73,7 +73,7 @@ with the last successful report for that scope.
   completion/transition age against each goal's configured no-progress
   threshold, distinct active assignees against the minimum, and projects and
   ticket IDs that advanced while a goal was stale.
-- Program scope files are checked against live Linear and GitHub catalogs, and
+- Program documents are checked against live Linear and GitHub catalogs, and
   program roadmaps derive project progress from live issue records (FR-019 and
   FR-020).
 - `chain` expands cross-team blockers from an issue or all open issues in a

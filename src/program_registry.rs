@@ -1,123 +1,137 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! The program registry: `[programs.<P>]` in the ix-board configuration names each program's
-//! scope file, and every tool reads the program's projects, repositories, lanes, Linear team and
-//! roles from there (FR-019).
+//! The programs: one relay program document per program, shared by every host, holds its scope,
+//! repositories, lanes, Linear team, roles and enforcement (FR-019, FR-055). Every tool reads a
+//! program from here, and every program command writes it with a revision check.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use thiserror::Error as ThisError;
 
 use crate::program_review::ProgramScope;
+use crate::program_store::{BrokenRecord, ProgramRecord, ProgramStore, StoreError};
 
-/// Keys of one `[programs.<P>]` entry.
-const ENTRY_KEYS: [&str; 2] = ["scope", "enforce"];
+/// How many times a program edit re-reads and retries after another writer changed it.
+const EDIT_ATTEMPTS: u32 = 8;
 
-/// Failures resolving a program from the registry.
+/// Failures reading, selecting or writing a program.
 #[derive(Debug, ThisError)]
 pub enum RegistryError {
     /// The ix-board configuration file cannot be read.
     #[error("ix-board configuration: {0}")]
     Settings(String),
-    /// No `[programs.<P>]` entry, or more than one ignoring case.
-    #[error(
-        "program {program:?} is not in the program registry: add [programs.{program}] with scope = \"<absolute path to the scope file>\" to the ix-board configuration"
-    )]
+    /// The relay cannot be read or written.
+    #[error("programs live in the relay, which cannot be used: {0}")]
+    Store(String),
+    /// No program of that name, compared exactly.
+    #[error("{}", missing_message(program, registered, similar.as_deref()))]
     Missing {
         /// Requested program name.
         program: String,
+        /// Every program.
+        registered: Vec<String>,
+        /// A program whose name differs from the requested one only in case.
+        similar: Option<String>,
     },
-    /// The entry is malformed.
-    #[error("[programs.{program}]: {message}")]
+    /// A refused selection or edit.
+    #[error("program {program}: {message}")]
     Entry {
-        /// Registry key.
+        /// Program name, or `*` when none is chosen.
         program: String,
         /// What is wrong.
         message: String,
     },
-    /// No registered program uses the caller's Herdr workspace.
+    /// No program lists the caller or uses its Herdr workspace.
     #[error(
-        "no registered program lists the caller or uses Herdr workspace {workspace:?}; pass --program (registered: {})",
+        "no program lists the caller or uses Herdr workspace {workspace:?}; pass --program (programs: {})",
         listed(registered)
     )]
     NoProgram {
         /// The caller's Herdr workspace.
         workspace: String,
-        /// Every registered program.
+        /// Every program.
         registered: Vec<String>,
     },
-    /// The scope file cannot be loaded.
-    #[error("[programs.{program}] scope {path}: {message}")]
-    Scope {
-        /// Registry key.
+    /// The program document does not match the program schema.
+    #[error("program {program}: {message}")]
+    Invalid {
+        /// Program name.
         program: String,
-        /// Scope file path.
-        path: PathBuf,
-        /// Loader message.
+        /// Why the document is refused.
         message: String,
     },
-    /// A tool needs a scope field the program does not set.
-    #[error("program {program}: the scope file {path} must set `{field}` for {tool}")]
+    /// A tool needs a program field the program does not set.
+    #[error("program {program} must set `{field}` for {tool}; set it with `ix-board program set`")]
     MissingField {
-        /// Registry key.
+        /// Program name.
         program: String,
-        /// Scope file path.
-        path: PathBuf,
-        /// Missing scope field.
+        /// Missing field.
         field: &'static str,
         /// The tool that needs it.
         tool: &'static str,
     },
 }
 
-/// One resolved program: its registry entry and its loaded scope file.
+fn missing_message(program: &str, registered: &[String], similar: Option<&str>) -> String {
+    match similar {
+        Some(similar) => format!(
+            "no program {program}; did you mean {similar}? Program names are case-sensitive"
+        ),
+        None => format!(
+            "program {program:?} does not exist (programs: {}); create it with `ix-board program \
+             create`",
+            listed(registered)
+        ),
+    }
+}
+
+impl From<StoreError> for RegistryError {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error.to_string())
+    }
+}
+
+/// One loaded program: its document, validated, and the revision it was read at.
 #[derive(Clone, Debug)]
 pub struct ProgramDefinition {
-    name: String,
-    scope_path: PathBuf,
-    enforce: bool,
+    revision: u64,
     scope: ProgramScope,
 }
 
 impl ProgramDefinition {
-    /// Builds a definition from an already loaded scope, as the registry does after loading it.
-    pub fn new(scope_path: PathBuf, enforce: bool, scope: ProgramScope) -> Self {
-        Self {
-            name: scope.program.clone(),
-            scope_path,
-            enforce,
-            scope,
-        }
+    /// Wraps an already validated program read at `revision`.
+    #[must_use]
+    pub fn new(revision: u64, scope: ProgramScope) -> Self {
+        Self { revision, scope }
     }
 
-    /// Program name as the scope file spells it.
+    /// Program name.
     pub fn name(&self) -> &str {
-        &self.name
+        &self.scope.program
     }
 
-    /// Absolute path of the scope file.
-    pub fn scope_path(&self) -> &Path {
-        &self.scope_path
+    /// The document revision this definition was read at.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     /// Whether the coordinator guard blocks turns and spends reminders for this program.
     pub fn enforce(&self) -> bool {
-        self.enforce
+        self.scope.enforce
     }
 
-    /// The loaded scope file.
+    /// The program document.
     pub fn scope(&self) -> &ProgramScope {
         &self.scope
     }
 
     fn missing(&self, field: &'static str, tool: &'static str) -> RegistryError {
         RegistryError::MissingField {
-            program: self.name.clone(),
-            path: self.scope_path.clone(),
+            program: self.name().to_owned(),
             field,
             tool,
         }
@@ -127,7 +141,7 @@ impl ProgramDefinition {
     ///
     /// # Errors
     ///
-    /// The scope file does not set `linear_team`.
+    /// The program does not set `linear_team`.
     #[implements("FR-019-AC-7")]
     pub fn linear_team(&self, tool: &'static str) -> Result<&str, RegistryError> {
         self.scope
@@ -140,7 +154,7 @@ impl ProgramDefinition {
     ///
     /// # Errors
     ///
-    /// The scope file does not set `coordinator`.
+    /// The program does not set `coordinator`.
     #[implements("FR-019-AC-7")]
     pub fn coordinator(&self, tool: &'static str) -> Result<&str, RegistryError> {
         self.scope
@@ -161,13 +175,13 @@ impl ProgramDefinition {
             .collect()
     }
 
-    /// GitHub `owner/name` repositories, in scope-file order.
+    /// GitHub `owner/name` repositories, in document order.
     #[implements("FR-019-AC-7")]
     pub fn repositories(&self) -> Vec<String> {
         self.scope.repos.iter().map(|r| r.name.clone()).collect()
     }
 
-    /// Worker lane addresses, in scope-file order.
+    /// Worker lane addresses, in document order.
     #[implements("FR-019-AC-7")]
     pub fn lane_addresses(&self) -> Vec<String> {
         self.scope.lanes.iter().map(|l| l.address.clone()).collect()
@@ -191,11 +205,9 @@ impl ProgramDefinition {
     }
 }
 
-/// Message for a configuration key the registry replaced.
+/// Message for a configuration key that was replaced.
 pub fn moved(key: &str, place: &str) -> String {
-    format!(
-        "{key} was removed: {place}; see the Program registry section of docs/program-review.md"
-    )
+    format!("{key} was removed: {place}; see the Programs section of docs/program-review.md")
 }
 
 /// Refuses keys a configuration section may no longer carry, naming the place that replaced each.
@@ -218,93 +230,262 @@ pub fn refuse_moved<'a>(
     Ok(())
 }
 
-/// Resolves `program` from the `[programs]` table of a parsed configuration file.
+/// Refuses a configuration that still registers programs in `[programs.*]` or the older
+/// `[coordinator.programs]`: programs live in the relay.
 ///
 /// # Errors
 ///
-/// A retired `[coordinator.programs]` table, a missing, ambiguous or malformed entry, or a
-/// scope file that cannot be loaded or names another program.
-#[implements("FR-019-AC-7", "FR-019-AC-8")]
-pub fn resolve(
-    settings: Option<&toml::Value>,
-    program: &str,
-) -> Result<ProgramDefinition, RegistryError> {
-    refuse_retired_coordinator_programs(settings)?;
-    let missing = || RegistryError::Missing {
-        program: program.to_owned(),
-    };
-    let table = settings
-        .and_then(|file| file.get("programs"))
-        .map(|value| {
-            value.as_table().ok_or_else(|| RegistryError::Entry {
-                program: program.to_owned(),
-                message: "[programs] must be a table of program entries".to_owned(),
-            })
-        })
-        .transpose()?
-        .ok_or_else(missing)?;
-    let matches: Vec<_> = table
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case(program))
-        .collect();
-    let [(name, value)] = matches.as_slice() else {
-        return Err(missing());
-    };
-    let entry_error = |message: String| RegistryError::Entry {
-        program: (*name).clone(),
-        message,
-    };
-    let entry = value
-        .as_table()
-        .ok_or_else(|| entry_error("must be a table".to_owned()))?;
-    for key in entry.keys() {
-        if !ENTRY_KEYS.contains(&key.as_str()) {
-            let message = match key.as_str() {
-                "coordinator" => moved(
-                    &format!("programs.{name}.coordinator"),
-                    "set `coordinator` in the program's scope file",
-                ),
-                _ => format!("unknown key {key}; an entry holds only scope and enforce"),
-            };
-            return Err(entry_error(message));
-        }
+/// Either table is present.
+#[implements("FR-019-AC-8", "FR-054-AC-19", "FR-055-AC-10")]
+pub fn refuse_program_tables(settings: Option<&toml::Value>) -> Result<(), String> {
+    let coordinator = settings
+        .and_then(|file| file.get("coordinator"))
+        .and_then(|section| section.get("programs"))
+        .is_some();
+    let programs = settings.and_then(|file| file.get("programs")).is_some();
+    if programs || coordinator {
+        let table = if programs {
+            "[programs.<P>]"
+        } else {
+            "[coordinator.programs.<P>]"
+        };
+        return Err(format!(
+            "{table} was removed from the ix-board configuration: programs live in the relay now; \
+             delete the table, list the programs with `ix-board program list` and recreate any \
+             missing one with the program commands (docs/scope.md, \"Recreating a program\")"
+        ));
     }
-    let scope_path = entry
-        .get("scope")
-        .and_then(toml::Value::as_str)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| entry_error("scope must be an absolute path to the scope file".into()))?;
-    let enforce = match entry.get("enforce") {
-        None => false,
-        Some(value) => value
-            .as_bool()
-            .ok_or_else(|| entry_error("enforce must be true or false".to_owned()))?,
-    };
-    let scope = ProgramScope::load(&scope_path).map_err(|error| RegistryError::Scope {
-        program: (*name).clone(),
-        path: scope_path.clone(),
-        message: error.to_string(),
-    })?;
-    if !scope.program.eq_ignore_ascii_case(name) {
-        return Err(RegistryError::Scope {
-            program: (*name).clone(),
-            path: scope_path,
-            message: format!("the scope file names program {:?}", scope.program),
-        });
-    }
-    Ok(ProgramDefinition::new(scope_path, enforce, scope))
+    Ok(())
 }
 
-/// Resolves `program` from the ix-board configuration file on disk.
+/// Every program document, read once.
+#[derive(Clone, Debug, Default)]
+pub struct Programs {
+    records: Vec<ProgramRecord>,
+    broken: Vec<BrokenRecord>,
+}
+
+impl Programs {
+    /// The given documents.
+    #[must_use]
+    pub fn new(records: Vec<ProgramRecord>) -> Self {
+        Self {
+            records,
+            broken: Vec::new(),
+        }
+    }
+
+    /// The given documents and records that do not decode.
+    #[must_use]
+    pub fn with_broken(records: Vec<ProgramRecord>, broken: Vec<BrokenRecord>) -> Self {
+        Self { records, broken }
+    }
+
+    /// Documents for already built programs, each at revision 1.
+    ///
+    /// # Panics
+    ///
+    /// A program does not serialize.
+    #[must_use]
+    pub fn of(programs: impl IntoIterator<Item = ProgramScope>) -> Self {
+        Self::new(
+            programs
+                .into_iter()
+                .map(|program| ProgramRecord {
+                    name: program.program.clone(),
+                    revision: 1,
+                    body: serde_json::to_value(&program).expect("a program serializes"),
+                    updated_by: "test".to_owned(),
+                    updated_at_ms: 0,
+                })
+                .collect(),
+        )
+    }
+
+    /// Every document `store` holds.
+    ///
+    /// # Errors
+    ///
+    /// The store cannot be read.
+    pub fn read(store: &mut dyn ProgramStore) -> Result<Self, RegistryError> {
+        let listing = store.list()?;
+        Ok(Self::with_broken(listing.records, listing.broken))
+    }
+
+    /// Every document the relay holds. A configuration that still registers programs is
+    /// refused first, so no command reads programs from two places.
+    ///
+    /// # Errors
+    ///
+    /// The configuration cannot be read or registers programs, or the relay cannot be reached
+    /// or read.
+    pub fn load() -> Result<Self, RegistryError> {
+        Self::load_within(RELAY_TIMEOUT)
+    }
+
+    /// [`Self::load`] with `timeout` bounding the relay connection and each read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::load`].
+    pub fn load_within(timeout: std::time::Duration) -> Result<Self, RegistryError> {
+        Self::read(&mut connect_within(timeout)?)
+    }
+
+    /// Every program name, including records that do not decode, sorted.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .records
+            .iter()
+            .map(|r| r.name.clone())
+            .chain(self.broken.iter().map(|b| b.name.clone()))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// Records that do not decode.
+    #[must_use]
+    pub fn broken(&self) -> &[BrokenRecord] {
+        &self.broken
+    }
+
+    /// A program whose name differs from `name` only in case.
+    #[must_use]
+    pub fn similar(&self, name: &str) -> Option<String> {
+        self.names()
+            .into_iter()
+            .find(|other| other != name && other.eq_ignore_ascii_case(name))
+    }
+
+    /// The documents.
+    #[must_use]
+    pub fn records(&self) -> &[ProgramRecord] {
+        &self.records
+    }
+
+    fn record(&self, name: &str) -> Option<&ProgramRecord> {
+        self.records.iter().find(|record| record.name == name)
+    }
+
+    fn missing(&self, name: &str) -> RegistryError {
+        RegistryError::Missing {
+            program: name.to_owned(),
+            registered: self.names(),
+            similar: self.similar(name),
+        }
+    }
+}
+
+/// How long a program read may take to connect and to read.
+const RELAY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The relay's program documents. A configuration that still registers programs is refused
+/// first, so no command reads programs from two places.
 ///
 /// # Errors
 ///
-/// As [`resolve`], or the configuration file cannot be read.
+/// The configuration cannot be read or registers programs, or the relay cannot be reached.
+pub fn connect_within(
+    timeout: std::time::Duration,
+) -> Result<crate::program_store::RelayStore, RegistryError> {
+    crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
+    Ok(crate::program_store::RelayStore::connect(timeout)?)
+}
+
+/// [`connect_within`] with the default timeout.
+///
+/// # Errors
+///
+/// As [`connect_within`].
+pub fn connect() -> Result<crate::program_store::RelayStore, RegistryError> {
+    connect_within(RELAY_TIMEOUT)
+}
+
+/// Validates one program document.
+///
+/// # Errors
+///
+/// The body does not match the program schema.
+#[implements("FR-019-AC-1", "FR-055-AC-8")]
+pub fn definition(record: &ProgramRecord) -> Result<ProgramDefinition, RegistryError> {
+    ProgramScope::from_body(&record.name, &record.body)
+        .map(|scope| ProgramDefinition::new(record.revision, scope))
+        .map_err(|error| RegistryError::Invalid {
+            program: record.name.clone(),
+            message: format!(
+                "{error}; to replace it, delete it with `ix-board program delete {} --revision {}` \
+                 and recreate it with the program commands (docs/scope.md, \"Recreating a \
+                 program\")",
+                record.name, record.revision
+            ),
+        })
+}
+
+fn broken(record: &BrokenRecord) -> RegistryError {
+    RegistryError::Invalid {
+        program: record.name.clone(),
+        message: format!(
+            "the relay record does not decode: {}; to replace it, delete it with `ix-board \
+             program delete {}` (no --revision) and recreate it with the program commands \
+             (docs/scope.md, \"Recreating a program\")",
+            record.error, record.name
+        ),
+    }
+}
+
+/// Resolves `program`, matched exactly, case included.
+///
+/// # Errors
+///
+/// No such program (naming one that differs only in case), or its document does not decode or
+/// does not match the program schema.
+#[implements("FR-019-AC-7", "FR-019-AC-8")]
+pub fn resolve(programs: &Programs, program: &str) -> Result<ProgramDefinition, RegistryError> {
+    if let Some(record) = programs.broken.iter().find(|b| b.name == program) {
+        return Err(broken(record));
+    }
+    let record = programs
+        .record(program)
+        .ok_or_else(|| programs.missing(program))?;
+    definition(record)
+}
+
+/// Reads one program from `store` by its exact name; no other document is read unless it is
+/// missing, when the names are read to suggest one that differs only in case.
+///
+/// # Errors
+///
+/// As [`resolve`], or the store cannot be read.
+#[implements("FR-019-AC-7")]
+pub fn fetch(
+    store: &mut dyn ProgramStore,
+    program: &str,
+) -> Result<ProgramDefinition, RegistryError> {
+    match store.get(program) {
+        Ok(Some(record)) => definition(&record),
+        Ok(None) => Err(Programs::read(store)?.missing(program)),
+        Err(StoreError::Broken(error)) => Err(broken(&BrokenRecord {
+            name: program.to_owned(),
+            error,
+        })),
+        Err(StoreError::InvalidName) => Err(RegistryError::Missing {
+            program: program.to_owned(),
+            registered: Programs::read(store)?.names(),
+            similar: None,
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Resolves `program` from the relay.
+///
+/// # Errors
+///
+/// As [`fetch`], or the relay cannot be read.
 pub fn resolve_configured(program: &str) -> Result<ProgramDefinition, RegistryError> {
-    let settings =
-        crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
-    resolve(settings.as_ref(), program)
+    fetch(&mut connect()?, program)
 }
 
 impl From<RegistryError> for crate::Error {
@@ -321,64 +502,48 @@ impl From<RegistryError> for crate::Error {
     }
 }
 
-/// Every registered program name, in registry order.
-#[must_use]
-pub fn program_names(settings: Option<&toml::Value>) -> Vec<String> {
-    settings
-        .and_then(|file| file.get("programs"))
-        .and_then(toml::Value::as_table)
-        .map(|table| table.keys().cloned().collect())
-        .unwrap_or_default()
-}
-
-/// How the caller's programs were found.
+/// Which rule of the default-program selection picked the candidates.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MatchRule {
-    /// The scope file lists the caller in `[[lanes]]` or as a role.
+    /// The program lists the caller in `lanes` or as a role.
     Role,
-    /// The scope file's Herdr workspace is the caller's.
+    /// The program's Herdr workspace is the caller's.
     Workspace,
 }
 
-/// The registered programs the selection rule picks for one caller.
+/// The programs the selection rule picks for one caller.
 #[derive(Clone, Debug)]
 pub struct Candidates {
     /// The caller's `server:workspace:tab` address.
     pub address: String,
     /// The caller's Herdr workspace.
     pub workspace: String,
-    /// The programs picked, in registry order.
+    /// The programs picked, in name order.
     pub chosen: Vec<String>,
     /// The rule that picked them; `None` when nothing matched.
     pub rule: Option<MatchRule>,
-    /// Registered programs whose scope file could not be read or parsed as TOML.
-    pub unreadable: Vec<String>,
 }
 
-/// The programs the selection rule picks for the caller at `address`: those whose scope file
-/// lists the caller in `[[lanes]]` or as `coordinator`, `orchestrator` or `planner`; when none
-/// does, those whose `herdr_workspace` is the caller's workspace. Scope files are read as
-/// plain TOML and not validated, so a broken file of another program changes nothing.
+/// The programs the selection rule picks for the caller at `address`: those whose document
+/// lists the caller in `lanes` or as `coordinator`, `orchestrator` or `planner`; when none does,
+/// those whose `herdr_workspace` is the caller's workspace. Documents are read as raw JSON and
+/// not validated, so another program's invalid document changes nothing.
 #[must_use]
 #[implements("FR-055-AC-9", "FR-055-AC-16", "FR-055-AC-20")]
-pub fn candidates(settings: Option<&toml::Value>, address: &str) -> Candidates {
+pub fn candidates(programs: &Programs, address: &str) -> Candidates {
     let workspace = address.split(':').nth(1).unwrap_or_default().to_owned();
     let mut by_role = Vec::new();
     let mut by_workspace = Vec::new();
-    let mut unreadable = Vec::new();
-    for name in program_names(settings) {
-        let Some(identity) = registered_identity(settings, &name) else {
-            unreadable.push(name);
-            continue;
-        };
+    for record in programs.records() {
+        let identity = Identity::of(record);
         if identity
             .roles
             .iter()
             .any(|role| role.eq_ignore_ascii_case(address))
         {
-            by_role.push(name);
+            by_role.push(record.name.clone());
         } else if identity.workspace.eq_ignore_ascii_case(&workspace) {
-            by_workspace.push(name);
+            by_workspace.push(record.name.clone());
         }
     }
     let (chosen, rule) = if !by_role.is_empty() {
@@ -393,7 +558,6 @@ pub fn candidates(settings: Option<&toml::Value>, address: &str) -> Candidates {
         workspace,
         chosen,
         rule,
-        unreadable,
     }
 }
 
@@ -403,34 +567,39 @@ pub fn candidates(settings: Option<&toml::Value>, address: &str) -> Candidates {
 /// # Errors
 ///
 /// `explicit` does not resolve; the caller is unknown; several programs are picked (listed);
-/// nothing is picked while a registered scope file cannot be read (it may be the caller's);
-/// [`RegistryError::NoProgram`] when nothing is picked; or the chosen file cannot be loaded.
+/// [`RegistryError::NoProgram`] when nothing is picked; or the chosen document is invalid.
 #[implements("FR-055-AC-9", "FR-055-AC-16")]
 pub fn select(
-    settings: Option<&toml::Value>,
+    programs: &Programs,
     explicit: Option<&str>,
     caller_address: Result<String, String>,
 ) -> Result<ProgramDefinition, RegistryError> {
     if let Some(program) = explicit {
-        return resolve(settings, program);
+        return resolve(programs, program);
     }
-    let names = program_names(settings);
+    let names = programs.names();
     let address = caller_address.map_err(|reason| RegistryError::Entry {
         program: "*".to_owned(),
         message: format!(
-            "pass --program: the caller is unknown ({reason}); registered programs: {}",
+            "pass --program: the caller is unknown ({reason}); programs: {}",
             listed(&names)
         ),
     })?;
-    let found = candidates(settings, &address);
+    let found = candidates(programs, &address);
     match found.chosen.as_slice() {
-        [name] => resolve(settings, name),
-        [] if !found.unreadable.is_empty() => Err(RegistryError::Entry {
+        [name] => resolve(programs, name),
+        [] if !programs.broken.is_empty() => Err(RegistryError::Entry {
             program: "*".to_owned(),
             message: format!(
-                "no registered program matches the caller {address}, and these scope files \
-                 cannot be read, so one may be the caller's: {}; repair them or pass --program",
-                found.unreadable.join(", ")
+                "no readable program lists the caller {address}, and these program records do not \
+                 decode and may be the caller's: {}; pass --program, or delete each with \
+                 `ix-board program delete P` (no --revision)",
+                programs
+                    .broken
+                    .iter()
+                    .map(|record| record.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ),
         }),
         [] => Err(RegistryError::NoProgram {
@@ -440,7 +609,7 @@ pub fn select(
         several => Err(RegistryError::Entry {
             program: "*".to_owned(),
             message: format!(
-                "pass --program: {} registered programs {} the caller {address}: {}",
+                "pass --program: {} programs {} the caller {address}: {}",
                 several.len(),
                 if found.rule == Some(MatchRule::Role) {
                     "list"
@@ -461,76 +630,46 @@ fn listed(names: &[String]) -> String {
     }
 }
 
-/// The keys of a registered program's scope file the selection reads, read without validating
-/// the rest of the file.
+/// The fields of a program document the selection reads, read without validating the rest.
 struct Identity {
-    /// `herdr_workspace`, else `program`, else the registry key.
+    /// `herdr_workspace`, else `program`, else the document name.
     workspace: String,
-    /// `[[lanes]]` addresses and the `coordinator`, `orchestrator` and `planner` addresses.
+    /// `lanes[].address` and the `coordinator`, `orchestrator` and `planner` addresses.
     roles: Vec<String>,
 }
 
-/// The [`Identity`] of a registered program; `None` when the entry has no scope path or the
-/// file cannot be read or parsed as TOML.
-fn registered_identity(settings: Option<&toml::Value>, name: &str) -> Option<Identity> {
-    let path = settings?
-        .get("programs")?
-        .get(name)?
-        .get("scope")?
-        .as_str()?
-        .to_owned();
-    let file: toml::Value = toml::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-    let field = |key: &str| {
-        file.get(key)
-            .and_then(toml::Value::as_str)
-            .map(str::to_owned)
-    };
-    let mut roles: Vec<String> = ["coordinator", "orchestrator", "planner"]
-        .into_iter()
-        .filter_map(field)
-        .collect();
-    roles.extend(
-        file.get("lanes")
-            .and_then(toml::Value::as_array)
+impl Identity {
+    fn of(record: &ProgramRecord) -> Self {
+        let field = |key: &str| {
+            record
+                .body
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        };
+        let mut roles: Vec<String> = ["coordinator", "orchestrator", "planner"]
             .into_iter()
-            .flatten()
-            .filter_map(|lane| lane.get("address").and_then(toml::Value::as_str))
-            .map(str::to_owned),
-    );
-    Some(Identity {
-        workspace: field("herdr_workspace")
-            .or_else(|| field("program"))
-            .unwrap_or_else(|| name.to_owned()),
-        roles,
-    })
+            .filter_map(field)
+            .collect();
+        roles.extend(lane_addresses(&record.body));
+        Self {
+            workspace: field("herdr_workspace")
+                .or_else(|| field("program"))
+                .unwrap_or_else(|| record.name.clone()),
+            roles,
+        }
+    }
 }
 
-/// Whether a registered program's scope file, read as plain TOML, lists `lane` under `[[lanes]]`.
-fn registered_lists_lane(settings: Option<&toml::Value>, name: &str, lane: &str) -> bool {
-    let Some(path) = settings
-        .and_then(|file| file.get("programs"))
-        .and_then(|programs| programs.get(name))
-        .and_then(|entry| entry.get("scope"))
-        .and_then(toml::Value::as_str)
-    else {
-        return false;
-    };
-    let Some(file) = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
-    else {
-        return true;
-    };
-    file.get("lanes")
-        .and_then(toml::Value::as_array)
-        .is_some_and(|lanes| {
-            lanes.iter().any(|entry| {
-                entry
-                    .get("address")
-                    .and_then(toml::Value::as_str)
-                    .is_some_and(|address| address.eq_ignore_ascii_case(lane))
-            })
-        })
+/// `lanes[].address` of a raw document body.
+fn lane_addresses(body: &serde_json::Value) -> Vec<String> {
+    body.get("lanes")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|lane| lane.get("address").and_then(serde_json::Value::as_str))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The verified `server:workspace:tab` address of the calling session, from `agent-msg whoami`.
@@ -547,180 +686,201 @@ pub fn caller_address() -> Result<String, String> {
         .ok_or_else(|| "agent-msg whoami reports no server:workspace:tab address".to_owned())
 }
 
-/// [`select`] over the configuration file on disk and the calling session's workspace.
+/// [`select`] over the relay's programs and the calling session's address.
 ///
 /// # Errors
 ///
-/// As [`select`], or the configuration file cannot be read.
+/// As [`select`], or the relay cannot be read.
 pub fn select_configured(explicit: Option<&str>) -> Result<ProgramDefinition, RegistryError> {
-    let settings =
-        crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
+    let programs = Programs::load()?;
     let caller = if explicit.is_some() {
         Err(String::new())
     } else {
         caller_address()
     };
-    select(settings.as_ref(), explicit, caller)
+    select(&programs, explicit, caller)
 }
 
-/// The orchestrator of the registered program whose roster lists `lane`; `None` when no roster
-/// lists it or that program names no orchestrator.
+/// The orchestrator of the program whose roster lists `lane`; `None` when no roster lists it or
+/// that program names no orchestrator. Only the program listing the lane is validated.
 ///
 /// # Errors
 ///
-/// The configuration or a registered scope file cannot be read.
+/// The program listing the lane has an invalid document.
 #[implements("FR-055-AC-11")]
-pub fn orchestrator_of(lane: &str) -> Result<Option<String>, RegistryError> {
-    let settings =
-        crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
-    for name in program_names(settings.as_ref()) {
-        // A broken scope file only matters when it is the file that lists this lane.
-        let program = match resolve(settings.as_ref(), &name) {
-            Ok(program) => program,
-            Err(error) if registered_lists_lane(settings.as_ref(), &name, lane) => {
-                return Err(error);
-            }
-            Err(_) => continue,
-        };
-        if program
-            .lane_addresses()
+pub fn orchestrator_in(programs: &Programs, lane: &str) -> Result<Option<String>, RegistryError> {
+    for record in programs.records() {
+        if lane_addresses(&record.body)
             .iter()
             .any(|address| address.eq_ignore_ascii_case(lane))
         {
-            return Ok(program.scope().orchestrator.clone());
+            return Ok(definition(record)?.scope().orchestrator.clone());
         }
     }
     Ok(None)
 }
 
-/// The text of a configuration file with `[programs.<program>] scope = <path>` appended, so the
-/// rest of the file, comments included, is kept byte for byte.
+/// [`orchestrator_in`] over the relay's programs.
 ///
 /// # Errors
 ///
-/// The program is already registered, the path is not absolute, or the result does not parse.
-#[implements("FR-055-AC-10")]
-pub fn registered_text(existing: &str, program: &str, scope: &Path) -> Result<String, String> {
-    if !scope.is_absolute() {
-        return Err(format!("scope path {} must be absolute", scope.display()));
-    }
-    let parsed: toml::Value = toml::from_str(existing)
-        .map_err(|error| format!("configuration does not parse: {error}"))?;
-    if program_names(Some(&parsed))
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(program))
-    {
-        return Err(format!("program {program} is already registered"));
-    }
-    let mut text = existing.to_owned();
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    let key = toml::Value::String(program.to_owned()).to_string();
-    let path = toml::Value::String(scope.display().to_string()).to_string();
-    text.push_str(&format!("\n[programs.{key}]\nscope = {path}\n"));
-    toml::from_str::<toml::Value>(&text)
-        .map_err(|error| format!("registering {program} would break the configuration: {error}"))?;
-    Ok(text)
+/// As [`orchestrator_in`], or the relay cannot be read.
+#[implements("FR-055-AC-11")]
+pub fn orchestrator_of(lane: &str) -> Result<Option<String>, RegistryError> {
+    orchestrator_in(&Programs::load()?, lane)
 }
 
-/// Writes a new scope file for `scope.program` at `scope_path` and registers it in the
-/// configuration file, both through the file writer. A program already registered with this
-/// same scope path keeps its entry, so a refused old file can be moved aside and recreated.
-/// Nothing is written when either step would fail.
+/// Creates the program document for `scope`. An existing program is never replaced.
 ///
 /// # Errors
 ///
-/// The scope file exists, the program is registered with another path, or a file cannot be
-/// written.
+/// The program exists, the document is invalid, or the store refuses.
 #[implements("FR-055-AC-10", "FR-055-AC-8", "FR-055-AC-19")]
-pub fn create(scope: &ProgramScope, scope_path: &Path) -> Result<ProgramDefinition, RegistryError> {
+pub fn create(
+    store: &mut dyn ProgramStore,
+    scope: &ProgramScope,
+    updated_by: &str,
+) -> Result<ProgramDefinition, RegistryError> {
     let entry = |message: String| RegistryError::Entry {
         program: scope.program.clone(),
         message,
     };
-    let config = crate::settings::path().ok_or_else(|| {
-        entry("no ix-board configuration path (set HOME or IX_BOARD_CONFIG_PATH)".into())
-    })?;
-    for directory in [scope_path.parent(), config.parent()].into_iter().flatten() {
-        std::fs::create_dir_all(directory).map_err(|error| entry(error.to_string()))?;
+    let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
+    let names = Programs::read(store)?.names();
+    if names.contains(&scope.program) {
+        return Err(entry(
+            "already exists; change it with `program set`, `program lane`, `program repo` and \
+             `scope set --program`, or delete it with `program delete`"
+                .to_owned(),
+        ));
     }
-    crate::file_write::edit(&config, |existing| {
-        let existing = existing.unwrap_or_default();
-        let parsed: toml::Value = toml::from_str(&existing)
-            .map_err(|error| format!("configuration does not parse: {error}"))?;
-        let same_path = registered_scope_path(Some(&parsed), &scope.program)
-            .is_some_and(|registered| registered == scope_path);
-        let text = if same_path {
-            existing
-        } else {
-            registered_text(&existing, &scope.program, scope_path)?
-        };
-        scope
-            .create_new(scope_path)
-            .map_err(|error| error.to_string())?;
-        Ok((text, ()))
-    })
-    .map_err(|error: CreateError| entry(error.0))?;
-    Ok(ProgramDefinition::new(
-        scope_path.to_owned(),
-        false,
-        scope.clone(),
-    ))
-}
-
-/// A `program create` failure message.
-struct CreateError(String);
-
-impl From<String> for CreateError {
-    fn from(message: String) -> Self {
-        Self(message)
-    }
-}
-
-impl From<std::io::Error> for CreateError {
-    fn from(error: std::io::Error) -> Self {
-        Self(error.to_string())
-    }
-}
-
-/// The scope path `[programs.<program>]` registers, matched ignoring case.
-#[must_use]
-pub fn registered_scope_path(settings: Option<&toml::Value>, program: &str) -> Option<PathBuf> {
-    settings?
-        .get("programs")?
-        .as_table()?
+    if let Some(other) = names
         .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(program))?
-        .1
-        .get("scope")?
-        .as_str()
-        .map(PathBuf::from)
+        .find(|name| name.eq_ignore_ascii_case(&scope.program))
+    {
+        return Err(entry(format!(
+            "program {other} exists; program names are case-sensitive and a name that differs \
+             from another only in case is refused"
+        )));
+    }
+    match store.put(&scope.program, None, &body, updated_by) {
+        Ok(record) => Ok(ProgramDefinition::new(record.revision, scope.clone())),
+        Err(StoreError::Exists) => Err(entry(
+            "already exists; change it with the program commands".to_owned(),
+        )),
+        Err(error) => Err(entry(error.to_string())),
+    }
 }
 
-/// Refuses the retired `[coordinator.programs]` table.
+/// Edits a program document: reads it, applies `change`, validates the result and writes it
+/// with the read revision. When another writer changed it in between, the edit is read and
+/// applied again, up to a few times. Returns the program as written.
 ///
 /// # Errors
 ///
-/// The table is present.
-#[implements("FR-019-AC-8", "FR-054-AC-19")]
-pub fn refuse_retired_coordinator_programs(
-    settings: Option<&toml::Value>,
-) -> Result<(), RegistryError> {
-    if settings
-        .and_then(|file| file.get("coordinator"))
-        .and_then(|section| section.get("programs"))
-        .is_some()
-    {
-        return Err(RegistryError::Entry {
-            program: "*".to_owned(),
-            message: moved(
-                "[coordinator.programs.<P>]",
-                "move scope and enforce to [programs.<P>] and coordinator to the scope file",
-            ),
-        });
+/// The program does not exist or is invalid, `change` refuses, the result is invalid, the
+/// store refuses, or other writers kept changing it; nothing is then written.
+#[implements("FR-055-AC-3", "FR-055-AC-17", "FR-055-AC-19")]
+pub fn edit(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
+    mut change: impl FnMut(&mut ProgramScope) -> Result<(), String>,
+) -> Result<ProgramDefinition, RegistryError> {
+    for attempt in 0..EDIT_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(backoff(attempt));
+        }
+        let current = fetch(store, program)?;
+        let name = current.name().to_owned();
+        let entry = |message: String| RegistryError::Entry {
+            program: name.clone(),
+            message,
+        };
+        let mut scope = current.scope().clone();
+        change(&mut scope).map_err(entry)?;
+        let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
+        match store.put(&name, Some(current.revision()), &body, updated_by) {
+            Ok(record) => return Ok(ProgramDefinition::new(record.revision, scope)),
+            Err(StoreError::RevisionMismatch { .. }) => {}
+            Err(error) => return Err(entry(error.to_string())),
+        }
     }
-    Ok(())
+    Err(RegistryError::Entry {
+        program: program.to_owned(),
+        message: format!(
+            "other writers changed the program {EDIT_ATTEMPTS} times while it was edited; \
+             nothing was written, run the command again"
+        ),
+    })
+}
+/// How long an edit waits before its `attempt`th retry: 10 ms per attempt plus 0 to 19 ms drawn
+/// at random, so writers that collided stop colliding.
+#[implements("FR-055-AC-19")]
+fn backoff(attempt: u32) -> std::time::Duration {
+    use std::hash::{BuildHasher, Hasher};
+    // A fresh `RandomState` is randomly keyed on every platform.
+    let jitter = std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish()
+        % 20;
+    std::time::Duration::from_millis(u64::from(10 * attempt) + jitter)
+}
+
+/// Deletes a program so it can be recreated. With `revision`, the document at that revision,
+/// whether or not it matches the schema; without, only a record that does not decode at all,
+/// which has no revision to check.
+///
+/// # Errors
+///
+/// The program does not exist (naming one that differs only in case); the document is at
+/// another revision (named); a revision is given for a record that does not decode, or none
+/// for one that does (each naming the right command); the record changed while it was
+/// checked; or the store refuses. Nothing is then deleted.
+#[implements("FR-055-AC-21")]
+pub fn delete(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    revision: Option<u64>,
+) -> Result<(), RegistryError> {
+    let entry = |message: String| RegistryError::Entry {
+        program: program.to_owned(),
+        message,
+    };
+    let result = match revision {
+        Some(revision) => store.delete(program, revision),
+        None => store.delete_undecodable(program),
+    };
+    match result {
+        Ok(true) => Ok(()),
+        Ok(false) | Err(StoreError::InvalidName) => Err(Programs::read(store)?.missing(program)),
+        Err(StoreError::RevisionMismatch { current }) => match store.get(program) {
+            Err(StoreError::Broken(_)) => Err(entry(format!(
+                "the relay record does not decode, so it has no revision; nothing was deleted; \
+                 delete it with `ix-board program delete {program}` (no --revision)"
+            ))),
+            _ => Err(entry(format!(
+                "is at revision {current}, not {}; nothing was deleted (read the revision with \
+                 `ix-board program list`)",
+                revision.unwrap_or_default()
+            ))),
+        },
+        Err(StoreError::Decodable) => {
+            let current = store
+                .get(program)?
+                .map_or_else(|| "N".to_owned(), |record| record.revision.to_string());
+            Err(entry(format!(
+                "is a valid program document; nothing was deleted; a valid document is deleted \
+                 only at its revision: `ix-board program delete {program} --revision {current}`"
+            )))
+        }
+        Err(StoreError::Changed) => Err(entry(
+            "the record changed while it was checked; nothing was deleted; read it again with \
+             `ix-board program list`"
+                .to_owned(),
+        )),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// One roster lane and whether the relay registry holds it.
@@ -743,7 +903,7 @@ pub struct LaneList {
     pub program: String,
     /// Herdr workspace whose registrations were compared.
     pub workspace: String,
-    /// The roster in scope-file order.
+    /// The roster in document order.
     pub lanes: Vec<RosterLane>,
     /// Registered sessions in the workspace that are neither a listed lane nor a role.
     pub unlisted: Vec<String>,
@@ -841,19 +1001,20 @@ pub fn registered_addresses(timeout: std::time::Duration) -> Result<Vec<String>,
         .collect())
 }
 
-/// Adds `address` to the roster, or removes it; the scope file is rewritten in place.
+/// Adds `address` to the roster (`add` holds its slots), or removes it.
 ///
 /// # Errors
 ///
-/// The address is malformed, already listed (add) or not listed (remove), or the file cannot be
-/// written.
+/// The address is malformed, already listed (add) or not listed (remove), or the edit fails.
 #[implements("FR-055-AC-10")]
 pub fn edit_roster(
-    program: &ProgramDefinition,
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
     address: &str,
     add: Option<Option<u32>>,
-) -> Result<ProgramScope, RegistryError> {
-    edit_file(program, |scope| {
+) -> Result<ProgramDefinition, RegistryError> {
+    edit(store, program, updated_by, |scope| {
         let at = scope
             .lanes
             .iter()
@@ -873,7 +1034,7 @@ pub fn edit_roster(
     })
 }
 
-/// Scope-file role and identity keys `program set` rewrites; `None` leaves a key as it is.
+/// Role, identity and enforcement fields `program set` rewrites; `None` leaves a field as it is.
 #[derive(Clone, Debug, Default)]
 pub struct ProgramFields {
     /// Coordinator address server:workspace:tab.
@@ -886,20 +1047,23 @@ pub struct ProgramFields {
     pub herdr_workspace: Option<String>,
     /// Linear team key of the program's tickets.
     pub linear_team: Option<String>,
+    /// Whether the coordinator guard enforces.
+    pub enforce: Option<bool>,
 }
 
-/// Rewrites the given role and identity keys of a registered program's scope file with the
-/// scope-file writer and returns the saved file.
+/// Rewrites the given fields of a program and returns it as written.
 ///
 /// # Errors
 ///
-/// No key is given, an address is not `server:workspace:tab`, a value is empty, or the file
-/// cannot be written.
+/// No field is given, an address is not `server:workspace:tab`, a value is empty, or the edit
+/// fails.
 #[implements("FR-055-AC-17")]
 pub fn set_fields(
-    program: &ProgramDefinition,
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
     fields: ProgramFields,
-) -> Result<ProgramScope, RegistryError> {
+) -> Result<ProgramDefinition, RegistryError> {
     let given = [
         ("coordinator", fields.coordinator, true),
         ("orchestrator", fields.orchestrator, true),
@@ -908,7 +1072,7 @@ pub fn set_fields(
         ("linear_team", fields.linear_team, false),
     ];
     let entry = |message: String| RegistryError::Entry {
-        program: program.name().to_owned(),
+        program: program.to_owned(),
         message,
     };
     let mut changes = Vec::new();
@@ -924,50 +1088,56 @@ pub fn set_fields(
         }
         changes.push((key, value));
     }
-    if changes.is_empty() {
+    if changes.is_empty() && fields.enforce.is_none() {
         return Err(entry(
-            "pass at least one of --coordinator, --orchestrator, --planner, --workspace, --linear-team"
+            "pass at least one of --coordinator, --orchestrator, --planner, --workspace, \
+             --linear-team, --enforce"
                 .to_owned(),
         ));
     }
-    edit_file(program, |scope| {
-        for (key, value) in changes {
-            let slot = match key {
+    edit(store, program, updated_by, |scope| {
+        for (key, value) in &changes {
+            let slot = match *key {
                 "coordinator" => &mut scope.coordinator,
                 "orchestrator" => &mut scope.orchestrator,
                 "planner" => &mut scope.planner,
                 "herdr_workspace" => &mut scope.herdr_workspace,
                 _ => &mut scope.linear_team,
             };
-            *slot = Some(value);
+            *slot = Some(value.clone());
+        }
+        if let Some(enforce) = fields.enforce {
+            scope.enforce = enforce;
         }
         Ok(())
     })
 }
 
-/// Adds (`purpose` given) or removes (`None`) a repository in a registered program's
-/// `[[repos]]` list with the scope-file writer and returns the saved file.
+/// Adds (`purpose` given) or removes (`None`) a repository of a program and returns it as
+/// written.
 ///
 /// # Errors
 ///
 /// Adding a listed repository, removing one that is not listed, an invalid `owner/name` or
-/// empty purpose, or the file cannot be written.
+/// empty purpose, or the edit fails.
 #[implements("FR-055-AC-18")]
 pub fn edit_repos(
-    program: &ProgramDefinition,
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
     name: &str,
     purpose: Option<String>,
-) -> Result<ProgramScope, RegistryError> {
-    edit_file(program, |scope| {
+) -> Result<ProgramDefinition, RegistryError> {
+    edit(store, program, updated_by, |scope| {
         let at = scope
             .repos
             .iter()
             .position(|repo| repo.name.eq_ignore_ascii_case(name));
-        match (purpose, at) {
+        match (&purpose, at) {
             (Some(_), Some(_)) => return Err(format!("repository {name} is already listed")),
             (Some(purpose), None) => scope.repos.push(crate::program_review::RepositoryRef {
                 name: name.to_owned(),
-                purpose,
+                purpose: purpose.clone(),
             }),
             (None, Some(index)) => {
                 scope.repos.remove(index);
@@ -978,89 +1148,67 @@ pub fn edit_repos(
     })
 }
 
-/// Edits a registered program's scope file under its lock with the scope-file writer: the file
-/// is read again, `change` applied, the result validated and written.
-///
-/// # Errors
-///
-/// `change` refuses, the result is invalid, or the file cannot be read or written; the file is
-/// then unchanged.
-pub fn edit_file(
-    program: &ProgramDefinition,
-    change: impl FnOnce(&mut ProgramScope) -> Result<(), String>,
-) -> Result<ProgramScope, RegistryError> {
-    ProgramScope::edit(program.scope_path(), |scope| {
-        change(scope).map_err(crate::program_review::ProgramReviewError::InvalidScope)
-    })
-    .map_err(|error| RegistryError::Entry {
-        program: program.name().to_owned(),
-        message: error.to_string(),
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::program_store::MemoryStore;
     use ix_trace_rs::trace;
 
-    const SCOPE: &str = r#"version = 2
-program = "EXAMPLE"
-linear_team = "EX"
-coordinator = "host-a:example:lead"
-orchestrator = "host-a:example:orchestrator"
-planner = "host-a:example:plan"
-plan = "/plans/example.md"
+    const SCOPE: &str = r#"{
+  "version": 1,
+  "program": "EXAMPLE",
+  "enforce": true,
+  "linear_team": "EX",
+  "coordinator": "host-a:example:lead",
+  "orchestrator": "host-a:example:orchestrator",
+  "planner": "host-a:example:plan",
+  "scope": {
+    "set_by": "host-a:example:lead",
+    "set_at_ms": 0,
+    "refs": [{"kind": "project", "id": "p-1", "label": "Example project"}]
+  },
+  "repos": [{"name": "example-org/example-repo", "purpose": "example"}],
+  "lanes": [
+    {"address": "host-b:example:lane-1", "slots": 2},
+    {"address": "host-c:example:lane-2"}
+  ]
+}"#;
 
-[scope]
-set_by = "host-a:example:lead"
-set_at_ms = 0
-
-[[scope.refs]]
-kind = "project"
-id = "p-1"
-label = "Example project"
-
-[[repos]]
-name = "example-org/example-repo"
-purpose = "example"
-
-[[lanes]]
-address = "host-b:example:lane-1"
-slots = 2
-
-[[lanes]]
-address = "host-c:example:lane-2"
-"#;
-
-    fn write_scope(dir: &Path, text: &str) -> PathBuf {
-        let path = dir.join("EXAMPLE.toml");
-        std::fs::write(&path, text).unwrap();
-        path
+    fn scope_of(text: &str) -> ProgramScope {
+        serde_json::from_str(text).unwrap()
     }
 
-    fn settings(scope: &Path, extra: &str) -> toml::Value {
-        toml::from_str(&format!(
-            "[programs.EXAMPLE]\nscope = {:?}\nenforce = true\n{extra}",
-            scope.display().to_string()
-        ))
-        .unwrap()
+    fn record(name: &str, body: serde_json::Value) -> ProgramRecord {
+        ProgramRecord {
+            name: name.to_owned(),
+            revision: 1,
+            body,
+            updated_by: "test".to_owned(),
+            updated_at_ms: 0,
+        }
+    }
+
+    fn store() -> MemoryStore {
+        let mut store = MemoryStore::default();
+        create(&mut store, &scope_of(SCOPE), "host-a:example:lead").unwrap();
+        store
+    }
+
+    fn reread(store: &mut MemoryStore) -> ProgramDefinition {
+        resolve(&Programs::read(store).unwrap(), "EXAMPLE").unwrap()
     }
 
     fn example() -> ProgramDefinition {
-        ProgramDefinition::new(
-            PathBuf::from("/EXAMPLE.toml"),
-            false,
-            toml::from_str(SCOPE).unwrap(),
-        )
+        ProgramDefinition::new(1, scope_of(SCOPE))
     }
 
     #[test]
     #[trace("FR-019-AC-6", "FR-019-AC-7")]
-    fn registry_entry_resolves_the_scope_file_and_its_fields() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_scope(dir.path(), SCOPE);
-        let program = resolve(Some(&settings(&path, "")), "example").unwrap();
+    fn a_program_document_resolves_with_its_fields() {
+        let programs = Programs::of([scope_of(SCOPE)]);
+        let program = resolve(&programs, "EXAMPLE").unwrap();
         assert_eq!(program.name(), "EXAMPLE");
+        assert_eq!(program.revision(), 1);
         assert!(program.enforce());
         assert_eq!(program.linear_team("retro").unwrap(), "EX");
         assert_eq!(program.coordinator("guard").unwrap(), "host-a:example:lead");
@@ -1080,126 +1228,125 @@ address = "host-c:example:lane-2"
             ]
         );
         assert_eq!(program.scope().lanes[0].slots, Some(2));
-        assert_eq!(program.scope().plan.as_deref(), Some("/plans/example.md"));
     }
 
     #[test]
     #[trace("FR-019-AC-7")]
-    fn missing_program_entry_field_or_other_program_name_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_scope(dir.path(), SCOPE);
-        let error = resolve(Some(&settings(&path, "")), "OTHER").unwrap_err();
-        assert!(error.to_string().contains("[programs.OTHER]"), "{error}");
-        assert!(matches!(
-            resolve(None, "EXAMPLE"),
-            Err(RegistryError::Missing { .. })
-        ));
-        let bare = write_scope(dir.path(), "version = 2\nprogram = \"EXAMPLE\"\n");
-        let program = resolve(Some(&settings(&bare, "")), "EXAMPLE").unwrap();
-        let error = program.linear_team("retro").unwrap_err().to_string();
+    fn a_missing_program_or_field_or_a_document_naming_another_program_is_refused() {
+        let programs = Programs::of([scope_of(SCOPE)]);
+        let error = resolve(&programs, "OTHER").unwrap_err();
         assert!(
-            error.contains("linear_team") && error.contains("retro"),
+            matches!(error, RegistryError::Missing { .. })
+                && error.to_string().contains("EXAMPLE")
+                && error.to_string().contains("program create"),
             "{error}"
         );
-        let other = write_scope(dir.path(), "version = 2\nprogram = \"OTHER\"\n");
-        let error = resolve(Some(&settings(&other, "")), "EXAMPLE").unwrap_err();
+        let bare = Programs::of([ProgramScope::new("EXAMPLE")]);
+        let error = resolve(&bare, "EXAMPLE")
+            .unwrap()
+            .linear_team("retro")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("linear_team")
+                && error.contains("retro")
+                && error.contains("program set"),
+            "{error}"
+        );
+        let other = Programs::new(vec![record(
+            "EXAMPLE",
+            serde_json::json!({"version": 1, "program": "OTHER"}),
+        )]);
+        let error = resolve(&other, "EXAMPLE").unwrap_err();
         assert!(error.to_string().contains("names program"), "{error}");
-        let relative: toml::Value =
-            toml::from_str("[programs.EXAMPLE]\nscope = \"EXAMPLE.toml\"\n").unwrap();
-        assert!(resolve(Some(&relative), "EXAMPLE").is_err());
     }
 
     #[test]
-    #[trace("FR-019-AC-8", "FR-054-AC-19")]
-    fn retired_coordinator_programs_and_entry_coordinator_are_refused_with_the_new_place() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_scope(dir.path(), SCOPE);
-        let old = settings(
-            &path,
-            "[coordinator.programs.EXAMPLE]\ncoordinator = \"host-a:example:lead\"\nscope = \"/x\"\n",
-        );
-        let error = resolve(Some(&old), "EXAMPLE").unwrap_err().to_string();
-        assert!(error.contains("[coordinator.programs.<P>]"), "{error}");
-        assert!(error.contains("[programs.<P>]"), "{error}");
-        let entry: toml::Value = toml::from_str(&format!(
-            "[programs.EXAMPLE]\nscope = {:?}\ncoordinator = \"host-a:example:lead\"\n",
-            path.display().to_string()
-        ))
-        .unwrap();
-        let error = resolve(Some(&entry), "EXAMPLE").unwrap_err().to_string();
-        assert!(error.contains("scope file"), "{error}");
+    #[trace("FR-019-AC-8", "FR-054-AC-19", "FR-055-AC-8")]
+    fn a_configuration_with_program_tables_is_refused_with_the_relay_instruction() {
+        for text in [
+            "[programs.EXAMPLE]\nscope = \"/x.toml\"\n",
+            "[coordinator.programs.EXAMPLE]\ncoordinator = \"host-a:example:lead\"\n",
+        ] {
+            let settings: toml::Value = toml::from_str(text).unwrap();
+            let error = refuse_program_tables(Some(&settings)).unwrap_err();
+            assert!(
+                error.contains("programs live in the relay")
+                    && error.contains("ix-board program list")
+                    && error.contains("docs/scope.md"),
+                "{error}"
+            );
+        }
+        let fine: toml::Value = toml::from_str("[fleet]\nloop_stops = 3\n").unwrap();
+        assert!(refuse_program_tables(Some(&fine)).is_ok());
+        assert!(refuse_program_tables(None).is_ok());
     }
 
     #[test]
     #[trace("FR-019-AC-6")]
-    fn scope_fields_are_validated() {
+    fn program_fields_are_validated() {
         for bad in [
-            "program = \"EXAMPLE\"\ncoordinator = \"lead\"\n",
-            "program = \"EXAMPLE\"\nlinear_team = \" \"\n",
-            "program = \"EXAMPLE\"\n[[lanes]]\naddress = \"a:example:b\"\nslots = 0\n",
-            "program = \"EXAMPLE\"\n[[lanes]]\naddress = \"a:example:b\"\n[[lanes]]\naddress = \"A:EXAMPLE:B\"\n",
-            "program = \"EXAMPLE\"\ncoordinator = \"a:example:b\"\n[[lanes]]\naddress = \"a:example:b\"\n",
-            "program = \"EXAMPLE\"\nminder = \"a:example:b\"\n",
-            "program = \"EXAMPLE\"\n[[lanes]]\naddress = \"a:example:b\"\nowns = \"x\"\n",
+            r#"{"coordinator": "lead"}"#,
+            r#"{"linear_team": " "}"#,
+            r#"{"lanes": [{"address": "a:example:b", "slots": 0}]}"#,
+            r#"{"lanes": [{"address": "a:example:b"}, {"address": "A:EXAMPLE:B"}]}"#,
+            r#"{"coordinator": "a:example:b", "lanes": [{"address": "a:example:b"}]}"#,
+            r#"{"minder": "a:example:b"}"#,
+            r#"{"lanes": [{"address": "a:example:b", "owns": "x"}]}"#,
         ] {
-            let dir = tempfile::tempdir().unwrap();
-            let path = write_scope(dir.path(), &format!("version = 2\n{bad}"));
-            assert!(ProgramScope::load(&path).is_err(), "{bad}");
+            let mut body: serde_json::Value = serde_json::from_str(bad).unwrap();
+            body["version"] = 1.into();
+            body["program"] = "EXAMPLE".into();
+            assert!(ProgramScope::from_body("EXAMPLE", &body).is_err(), "{bad}");
         }
     }
 
     #[test]
     #[trace("FR-054-AC-18")]
-    fn guard_revision_ignores_projects_repos_descriptions_and_comments_but_not_lanes() {
-        let base: ProgramScope = toml::from_str(SCOPE).unwrap();
+    fn guard_revision_ignores_projects_repos_and_descriptions_but_not_lanes() {
+        let base = scope_of(SCOPE);
         let revision = base.guard_revision();
         let edited = SCOPE
             .replace("Example project", "Another project")
-            .replace("id = \"p-1\"", "id = \"p-2\"")
+            .replace(r#""id": "p-1""#, r#""id": "p-2""#)
             .replace("example-org/example-repo", "example-org/other")
-            .replace("slots = 2", "slots = 3")
-            .replace(
-                "plan = \"/plans/example.md\"",
-                "# a comment\nplan = \"/plans/other.md\"",
-            );
-        let edited: ProgramScope = toml::from_str(&edited).unwrap();
-        assert_eq!(edited.guard_revision(), revision);
-        let reordered: ProgramScope =
-            toml::from_str(&SCOPE.replace("host-b:example:lane-1", "HOST-B:example:lane-1"))
-                .unwrap();
-        assert_eq!(reordered.guard_revision(), revision);
-        let lane_added: ProgramScope = toml::from_str(&format!(
-            "{SCOPE}\n[[lanes]]\naddress = \"host-c:example:lane-3\"\n"
-        ))
-        .unwrap();
+            .replace(r#""slots": 2"#, r#""slots": 3"#)
+            .replace("/plans/example.md", "/plans/other.md");
+        assert_eq!(scope_of(&edited).guard_revision(), revision);
+        let recased = scope_of(&SCOPE.replace("host-b:example:lane-1", "HOST-B:example:lane-1"));
+        assert_eq!(recased.guard_revision(), revision);
+        let mut lane_added = base.clone();
+        lane_added.lanes.push(crate::program_review::LaneRef {
+            address: "host-c:example:lane-3".to_owned(),
+            slots: None,
+        });
         assert_ne!(lane_added.guard_revision(), revision);
-        let lane_removed: ProgramScope =
-            toml::from_str(SCOPE.split("[[lanes]]\naddress = \"host-c").next().unwrap()).unwrap();
+        let mut lane_removed = base.clone();
+        lane_removed.lanes.pop();
         assert_ne!(lane_removed.guard_revision(), revision);
-        let coordinator: ProgramScope =
-            toml::from_str(&SCOPE.replace("host-a:example:lead", "host-a:example:lead-2")).unwrap();
+        let coordinator =
+            scope_of(&SCOPE.replace("host-a:example:lead\"", "host-a:example:lead-2\""));
         assert_ne!(coordinator.guard_revision(), revision);
     }
 
     #[test]
     #[trace("FR-054-AC-20")]
     fn membership_revision_follows_team_projects_and_repos_only() {
-        let base: ProgramScope = toml::from_str(SCOPE).unwrap();
+        let base = scope_of(SCOPE);
         let revision = base.membership_revision();
-        let edited: ProgramScope = toml::from_str(
+        let edited = scope_of(
             &SCOPE
-                .replace("slots = 2", "slots = 3")
+                .replace(r#""slots": 2"#, r#""slots": 3"#)
                 .replace("host-a:example:plan", "host-a:example:plan-2"),
-        )
-        .unwrap();
+        );
         assert_eq!(edited.membership_revision(), revision);
         for (from, to) in [
-            ("id = \"p-1\"", "id = \"p-2\""),
+            (r#""id": "p-1""#, r#""id": "p-2""#),
             ("example-org/example-repo", "example-org/other"),
-            ("linear_team = \"EX\"", "linear_team = \"OTHER\""),
+            (r#""linear_team": "EX""#, r#""linear_team": "OTHER""#),
         ] {
             assert!(SCOPE.contains(from), "{from}");
-            let changed: ProgramScope = toml::from_str(&SCOPE.replace(from, to)).unwrap();
+            let changed = scope_of(&SCOPE.replace(from, to));
             assert_ne!(changed.membership_revision(), revision, "{from}");
             assert_eq!(changed.guard_revision(), base.guard_revision(), "{from}");
             assert_ne!(changed.report_revision(), base.report_revision(), "{from}");
@@ -1208,33 +1355,81 @@ address = "host-c:example:lane-2"
 
     #[test]
     #[trace("FR-055-AC-8")]
-    fn an_old_scope_file_is_refused_with_the_rewrite_instruction() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_scope(dir.path(), "program = \"EXAMPLE\"\n");
-        let error = ProgramScope::load(&path).unwrap_err().to_string();
-        for step in [
-            "no version",
-            "move the file aside",
-            "program create",
-            "program set",
-            "program lane add",
-            "program repo add",
-            "scope set --program",
-            "docs/scope.md",
-        ] {
-            assert!(error.contains(step), "{step}: {error}");
+    fn another_schema_version_is_refused_with_the_recreate_instruction() {
+        let programs = Programs::new(vec![record(
+            "EXAMPLE",
+            serde_json::json!({"version": 2, "program": "EXAMPLE"}),
+        )]);
+        let error = resolve(&programs, "EXAMPLE").unwrap_err().to_string();
+        for part in ["version 2", "recreate", "program commands", "docs/scope.md"] {
+            assert!(error.contains(part), "{part}: {error}");
         }
-        let path = write_scope(dir.path(), "version = 1\nprogram = \"EXAMPLE\"\n");
-        let error = ProgramScope::load(&path).unwrap_err().to_string();
-        assert!(error.contains("version 1"), "{error}");
-        let fresh = ProgramScope::new("EXAMPLE");
-        let error = fresh.create_new(&path).unwrap_err().to_string();
-        assert!(error.contains("already exists"), "{error}");
+    }
+
+    #[test]
+    #[trace("FR-055-AC-10", "FR-055-AC-19")]
+    fn create_writes_a_new_document_and_never_replaces_one() {
+        let mut store = store();
+        let stored = reread(&mut store);
+        assert_eq!(stored.revision(), 1);
+        assert_eq!(
+            stored.scope().to_body().unwrap(),
+            scope_of(SCOPE).to_body().unwrap()
+        );
+        for name in ["EXAMPLE", "example"] {
+            let error = create(&mut store, &ProgramScope::new(name), "x")
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("already exists") || error.contains("program EXAMPLE exists"),
+                "{error}"
+            );
+        }
+        assert_eq!(reread(&mut store).revision(), 1, "nothing was replaced");
+        let mut bad = ProgramScope::new("BAD");
+        bad.coordinator = Some("not-an-address".to_owned());
+        assert!(create(&mut store, &bad, "x").is_err());
+        assert_eq!(Programs::read(&mut store).unwrap().names(), ["EXAMPLE"]);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-19")]
+    fn an_edit_retries_on_a_revision_mismatch_and_gives_up_after_a_bound() {
+        let mut store = store();
+        store.conflicts = 2;
+        let edited = set_fields(
+            &mut store,
+            "EXAMPLE",
+            "host-a:example:lead",
+            ProgramFields {
+                planner: Some("host-a:example:plan-2".into()),
+                ..ProgramFields::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(edited.revision(), 4, "two concurrent writes, then this one");
+        assert_eq!(
+            reread(&mut store).scope().planner.as_deref(),
+            Some("host-a:example:plan-2")
+        );
+        store.conflicts = 10;
+        let error = edit_roster(
+            &mut store,
+            "EXAMPLE",
+            "x",
+            "host-d:example:lane-3",
+            Some(None),
+        )
+        .unwrap_err()
+        .to_string();
         assert!(
-            std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("version = 1"),
-            "an existing file is never overwritten"
+            error.contains("other writers") && error.contains("nothing was written"),
+            "{error}"
+        );
+        assert!(
+            !reread(&mut store)
+                .lane_addresses()
+                .contains(&"host-d:example:lane-3".to_owned())
         );
     }
 
@@ -1261,38 +1456,29 @@ address = "host-c:example:lane-2"
         assert_eq!(unread.registry_error.as_deref(), Some("relay down"));
     }
 
+    fn with_other() -> Programs {
+        let mut other = ProgramScope::new("OTHER");
+        other.herdr_workspace = Some("example".to_owned());
+        other.coordinator = Some("host-z:example:other-lead".to_owned());
+        Programs::of([scope_of(SCOPE), other])
+    }
+
     #[test]
     #[trace("FR-055-AC-9")]
     fn a_role_or_lane_listing_wins_over_a_shared_workspace_and_several_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_scope(dir.path(), SCOPE);
-        let other = dir.path().join("OTHER.toml");
-        std::fs::write(
-            &other,
-            "version = 2\nprogram = \"OTHER\"\nherdr_workspace = \"example\"\n\
-             coordinator = \"host-z:example:other-lead\"\n",
-        )
-        .unwrap();
-        let config = settings(
-            &path,
-            &format!(
-                "[programs.OTHER]\nscope = {:?}\n",
-                other.display().to_string()
-            ),
-        );
-        // Both programs use workspace "example"; the one listing the caller wins.
+        let mut programs = with_other();
+        programs.records[0].body["herdr_workspace"] = "example".into();
         for caller in [
             "host-b:example:lane-1",
             "HOST-A:example:plan",
             "host-a:example:orchestrator",
         ] {
-            let found = select(Some(&config), None, Ok(caller.into())).unwrap();
+            let found = select(&programs, None, Ok(caller.into())).unwrap();
             assert_eq!(found.name(), "EXAMPLE", "{caller}");
         }
-        let found = select(Some(&config), None, Ok("host-z:example:other-lead".into())).unwrap();
+        let found = select(&programs, None, Ok("host-z:example:other-lead".into())).unwrap();
         assert_eq!(found.name(), "OTHER");
-        // A caller only sharing the workspace matches both: refused, naming them.
-        let error = select(Some(&config), None, Ok("host-q:example:x".into())).unwrap_err();
+        let error = select(&programs, None, Ok("host-q:example:x".into())).unwrap_err();
         let text = error.to_string();
         assert!(
             text.contains("--program") && text.contains("EXAMPLE") && text.contains("OTHER"),
@@ -1302,46 +1488,43 @@ address = "host-c:example:lane-2"
             crate::Error::from(error),
             crate::Error::Program { .. }
         ));
-        let mine = candidates(Some(&config), "host-q:example:x");
+        let mine = candidates(&programs, "host-q:example:x");
         assert_eq!(mine.chosen, ["EXAMPLE", "OTHER"]);
         assert_eq!(mine.rule, Some(MatchRule::Workspace));
-        let error = select(Some(&config), None, Err("no relay".into()))
+        let error = select(&programs, None, Err("no relay".into()))
             .unwrap_err()
             .to_string();
         assert!(
             error.contains("no relay") && error.contains("EXAMPLE"),
             "{error}"
         );
-        assert!(select(Some(&config), Some("example"), Err(String::new())).is_ok());
+        assert!(select(&programs, Some("EXAMPLE"), Err(String::new())).is_ok());
     }
 
     #[test]
     #[trace("FR-055-AC-16")]
-    fn only_the_chosen_program_file_is_loaded_and_no_program_is_its_own_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let good = write_scope(dir.path(), SCOPE);
-        let old = dir.path().join("OLD.toml");
-        std::fs::write(
-            &old,
-            "program = \"OLD\"\nherdr_workspace = \"old\"\nowns = \"x\"\n",
-        )
-        .unwrap();
-        let config = settings(
-            &good,
-            &format!("[programs.OLD]\nscope = {:?}\n", old.display().to_string()),
-        );
-        let found = select(Some(&config), None, Ok("host-q:example:x".into())).unwrap();
+    fn only_the_chosen_program_is_validated_and_no_program_is_its_own_error() {
+        let mut programs = Programs::of([scope_of(SCOPE)]);
+        programs.records.push(record(
+            "OLD",
+            serde_json::json!({"program": "OLD", "herdr_workspace": "old", "owns": "x"}),
+        ));
+        let found = select(&programs, None, Ok("host-q:EXAMPLE:x".into())).unwrap();
         assert_eq!(
             found.name(),
             "EXAMPLE",
-            "another program's invalid file does not matter"
+            "another program's invalid document does not matter"
         );
-        let error = select(Some(&config), None, Ok("host-q:old:x".into())).unwrap_err();
+        let error = select(&programs, None, Ok("host-q:old:x".into())).unwrap_err();
         assert!(
-            matches!(error, RegistryError::Scope { ref program, .. } if program == "OLD"),
-            "the chosen program's own file is loaded in full: {error}"
+            matches!(error, RegistryError::Invalid { ref program, .. } if program == "OLD"),
+            "the chosen program's own document is validated: {error}"
         );
-        let error = select(Some(&config), None, Ok("host-q:nowhere:x".into())).unwrap_err();
+        assert!(matches!(
+            crate::Error::from(error),
+            crate::Error::Program { .. }
+        ));
+        let error = select(&programs, None, Ok("host-q:nowhere:x".into())).unwrap_err();
         let RegistryError::NoProgram {
             ref workspace,
             ref registered,
@@ -1355,115 +1538,309 @@ address = "host-c:example:lane-2"
             crate::Error::from(error),
             crate::Error::NoProgram { ref workspace, .. } if workspace == "nowhere"
         ));
-        // A file that is not TOML may be the caller's: no match is then a load failure.
-        let broken = dir.path().join("BROKEN.toml");
-        std::fs::write(&broken, "this is not toml [").unwrap();
-        let config = settings(
-            &good,
-            &format!(
-                "[programs.BROKEN]\nscope = {:?}\n",
-                broken.display().to_string()
-            ),
-        );
-        let error = select(Some(&config), None, Ok("host-q:broken:x".into())).unwrap_err();
-        assert!(
-            matches!(error, RegistryError::Entry { .. }) && error.to_string().contains("BROKEN"),
-            "{error}"
-        );
-        assert!(matches!(
-            crate::Error::from(error),
-            crate::Error::Program { .. }
+    }
+
+    #[test]
+    #[trace("FR-055-AC-11")]
+    fn the_orchestrator_comes_from_the_program_listing_the_lane() {
+        let mut programs = with_other();
+        programs.records.push(record(
+            "BROKEN",
+            serde_json::json!({"version": 9, "lanes": [{"address": "host-x:b:lane"}]}),
         ));
-        assert!(select(Some(&config), None, Ok("host-q:example:x".into())).is_ok());
-    }
-
-    #[test]
-    #[trace("FR-055-AC-10")]
-    fn registering_appends_an_entry_and_keeps_the_file() {
-        let existing = "# my settings\n[fleet]\nloop_stops = 3\n";
-        let text = registered_text(existing, "NEW", Path::new("/scopes/NEW.toml")).unwrap();
-        assert!(text.starts_with(existing));
-        let parsed: toml::Value = toml::from_str(&text).unwrap();
         assert_eq!(
-            parsed["programs"]["NEW"]["scope"].as_str(),
-            Some("/scopes/NEW.toml")
+            orchestrator_in(&programs, "HOST-B:example:lane-1")
+                .unwrap()
+                .as_deref(),
+            Some("host-a:example:orchestrator")
         );
-        assert!(registered_text(&text, "new", Path::new("/scopes/x.toml")).is_err());
-        assert!(registered_text(existing, "NEW", Path::new("NEW.toml")).is_err());
+        assert_eq!(
+            orchestrator_in(&programs, "host-q:example:x").unwrap(),
+            None
+        );
+        assert!(orchestrator_in(&programs, "host-x:b:lane").is_err());
     }
 
     #[test]
     #[trace("FR-055-AC-10")]
-    fn roster_edits_rewrite_the_scope_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_scope(dir.path(), SCOPE);
-        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
-        edit_roster(&program, "host-d:example:lane-3", Some(None)).unwrap();
-        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
-        assert_eq!(program.lane_addresses().len(), 3);
-        assert!(edit_roster(&program, "HOST-D:example:lane-3", Some(None)).is_err());
-        edit_roster(&program, "host-b:example:lane-1", None).unwrap();
-        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+    fn roster_edits_rewrite_the_program() {
+        let mut store = store();
+        edit_roster(
+            &mut store,
+            "EXAMPLE",
+            "x",
+            "host-d:example:lane-3",
+            Some(None),
+        )
+        .unwrap();
+        assert_eq!(reread(&mut store).lane_addresses().len(), 3);
+        assert!(
+            edit_roster(
+                &mut store,
+                "EXAMPLE",
+                "x",
+                "HOST-D:example:lane-3",
+                Some(None)
+            )
+            .is_err()
+        );
+        edit_roster(&mut store, "EXAMPLE", "x", "host-b:example:lane-1", None).unwrap();
+        let program = reread(&mut store);
         assert_eq!(
             program.lane_addresses(),
             ["host-c:example:lane-2", "host-d:example:lane-3"]
         );
         assert_eq!(program.scope_selectors(), ["project:p-1"]);
-        assert!(edit_roster(&program, "host-b:example:lane-1", None).is_err());
+        assert!(edit_roster(&mut store, "EXAMPLE", "x", "host-b:example:lane-1", None).is_err());
     }
 
     #[test]
     #[trace("FR-055-AC-17")]
-    fn program_set_rewrites_only_the_given_keys() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_scope(dir.path(), SCOPE);
-        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+    fn program_set_rewrites_only_the_given_fields() {
+        let mut store = store();
         let fields = ProgramFields {
             orchestrator: Some("host-a:example:orch-2".into()),
             herdr_workspace: Some("example-2".into()),
+            enforce: Some(false),
             ..ProgramFields::default()
         };
-        set_fields(&program, fields).unwrap();
-        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        set_fields(&mut store, "EXAMPLE", "x", fields).unwrap();
+        let program = reread(&mut store);
         let scope = program.scope();
         assert_eq!(scope.orchestrator.as_deref(), Some("host-a:example:orch-2"));
         assert_eq!(program.herdr_workspace(), "example-2");
+        assert!(!program.enforce());
         assert_eq!(scope.coordinator.as_deref(), Some("host-a:example:lead"));
         assert_eq!(scope.linear_team.as_deref(), Some("EX"));
         assert_eq!(program.lane_addresses().len(), 2);
         assert_eq!(program.scope_selectors(), ["project:p-1"]);
-        assert!(set_fields(&program, ProgramFields::default()).is_err());
+        assert!(set_fields(&mut store, "EXAMPLE", "x", ProgramFields::default()).is_err());
         let bad = ProgramFields {
             planner: Some("not-an-address".into()),
             ..ProgramFields::default()
         };
-        assert!(set_fields(&program, bad).is_err());
-        let unchanged = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        assert!(set_fields(&mut store, "EXAMPLE", "x", bad).is_err());
         assert_eq!(
-            unchanged.scope().planner.as_deref(),
+            reread(&mut store).scope().planner.as_deref(),
             Some("host-a:example:plan")
+        );
+        let on = ProgramFields {
+            enforce: Some(true),
+            ..ProgramFields::default()
+        };
+        assert!(
+            set_fields(&mut store, "EXAMPLE", "x", on)
+                .unwrap()
+                .enforce()
         );
     }
 
     #[test]
     #[trace("FR-055-AC-18")]
     fn repo_edits_rewrite_the_repos_list() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_scope(dir.path(), SCOPE);
-        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
-        edit_repos(&program, "example-org/second", Some("docs".into())).unwrap();
-        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
+        let mut store = store();
+        edit_repos(
+            &mut store,
+            "EXAMPLE",
+            "x",
+            "example-org/second",
+            Some("docs".into()),
+        )
+        .unwrap();
+        let program = reread(&mut store);
         assert_eq!(
             program.repositories(),
             ["example-org/example-repo", "example-org/second"]
         );
         assert_eq!(program.scope().repos[1].purpose, "docs");
-        assert!(edit_repos(&program, "EXAMPLE-ORG/second", Some("x".into())).is_err());
-        assert!(edit_repos(&program, "no-slash", Some("x".into())).is_err());
-        assert!(edit_repos(&program, "example-org/third", Some(" ".into())).is_err());
-        edit_repos(&program, "example-org/example-repo", None).unwrap();
-        let program = resolve(Some(&settings(&path, "")), "EXAMPLE").unwrap();
-        assert_eq!(program.repositories(), ["example-org/second"]);
-        assert!(edit_repos(&program, "example-org/example-repo", None).is_err());
+        assert!(
+            edit_repos(
+                &mut store,
+                "EXAMPLE",
+                "x",
+                "EXAMPLE-ORG/second",
+                Some("x".into())
+            )
+            .is_err()
+        );
+        assert!(edit_repos(&mut store, "EXAMPLE", "x", "no-slash", Some("x".into())).is_err());
+        assert!(
+            edit_repos(
+                &mut store,
+                "EXAMPLE",
+                "x",
+                "example-org/third",
+                Some(" ".into())
+            )
+            .is_err()
+        );
+        edit_repos(&mut store, "EXAMPLE", "x", "example-org/example-repo", None).unwrap();
+        assert_eq!(reread(&mut store).repositories(), ["example-org/second"]);
+        assert!(edit_repos(&mut store, "EXAMPLE", "x", "example-org/example-repo", None).is_err());
+    }
+
+    #[test]
+    #[trace("FR-019-AC-7", "FR-054-AC-19", "FR-055-AC-8", "FR-055-AC-10")]
+    fn names_are_case_sensitive_and_a_case_variant_is_suggested_and_refused() {
+        let mut store = store();
+        // Two documents that differ only in case, as a race of two creates could leave them.
+        let mut upper = scope_of(SCOPE);
+        upper.program = "Example".to_owned();
+        upper.linear_team = Some("UP".to_owned());
+        store
+            .put("Example", None, &upper.to_body().unwrap(), "x")
+            .unwrap();
+        let programs = Programs::read(&mut store).unwrap();
+        assert_eq!(
+            resolve(&programs, "EXAMPLE")
+                .unwrap()
+                .scope()
+                .linear_team
+                .as_deref(),
+            Some("EX")
+        );
+        assert_eq!(
+            resolve(&programs, "Example")
+                .unwrap()
+                .scope()
+                .linear_team
+                .as_deref(),
+            Some("UP")
+        );
+        let missing = resolve(&programs, "example").unwrap_err().to_string();
+        assert!(
+            missing.contains("no program example; did you mean EXAMPLE?"),
+            "{missing}"
+        );
+        let fetched = fetch(&mut store, "example").unwrap_err().to_string();
+        assert!(fetched.contains("did you mean"), "{fetched}");
+        // Each document stays reachable and editable by its exact name.
+        set_fields(
+            &mut store,
+            "Example",
+            "x",
+            ProgramFields {
+                linear_team: Some("UP2".to_owned()),
+                ..ProgramFields::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            fetch(&mut store, "EXAMPLE")
+                .unwrap()
+                .scope()
+                .linear_team
+                .as_deref(),
+            Some("EX")
+        );
+        // A new name that differs from an existing one only in case is refused.
+        let mut lower = scope_of(SCOPE);
+        lower.program = "example".to_owned();
+        let refused = create(&mut store, &lower, "x").unwrap_err().to_string();
+        assert!(
+            refused.contains("program EXAMPLE exists; program names are case-sensitive"),
+            "{refused}"
+        );
+        assert_eq!(Programs::read(&mut store).unwrap().names().len(), 2);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-16", "FR-055-AC-20")]
+    fn a_record_that_does_not_decode_is_isolated_from_the_other_programs() {
+        let mut store = store();
+        store.insert_broken("ZZZ", "bad revision");
+        let programs = Programs::read(&mut store).unwrap();
+        assert_eq!(programs.names(), ["EXAMPLE", "ZZZ"]);
+        assert!(resolve(&programs, "EXAMPLE").is_ok());
+        edit_roster(
+            &mut store,
+            "EXAMPLE",
+            "x",
+            "host-d:example:lane-3",
+            Some(None),
+        )
+        .unwrap();
+        let broken = resolve(&programs, "ZZZ").unwrap_err().to_string();
+        assert!(broken.contains("does not decode"), "{broken}");
+        let fetched = fetch(&mut store, "ZZZ").unwrap_err().to_string();
+        assert!(fetched.contains("does not decode"), "{fetched}");
+        // A caller no readable program lists may own the broken record: exit 3, never "none".
+        let chosen = select(&programs, None, Ok("host-q:other:lane".to_owned())).unwrap_err();
+        assert!(
+            matches!(&chosen, RegistryError::Entry { message, .. } if message.contains("ZZZ")),
+            "{chosen}"
+        );
+        // The caller's own program is still chosen.
+        let own = select(&programs, None, Ok("host-b:example:lane-1".to_owned())).unwrap();
+        assert_eq!(own.name(), "EXAMPLE");
+        assert!(
+            fetched.contains("`ix-board program delete ZZZ` (no --revision)"),
+            "{fetched}"
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-21")]
+    fn delete_without_a_revision_removes_only_a_record_that_does_not_decode() {
+        let mut store = store();
+        store.insert_broken("ZZZ", "undecodable: field revision: bad");
+        let valid = delete(&mut store, "EXAMPLE", None).unwrap_err().to_string();
+        assert!(
+            valid.contains("only at its revision: `ix-board program delete EXAMPLE --revision 1`"),
+            "{valid}"
+        );
+        assert!(fetch(&mut store, "EXAMPLE").is_ok());
+        delete(&mut store, "ZZZ", None).unwrap();
+        assert_eq!(Programs::read(&mut store).unwrap().names(), ["EXAMPLE"]);
+        let missing = delete(&mut store, "zzz", None).unwrap_err().to_string();
+        assert!(missing.contains("does not exist"), "{missing}");
+    }
+
+    #[test]
+    #[trace("FR-055-AC-21")]
+    fn delete_removes_a_document_only_at_its_current_revision_valid_or_not() {
+        let mut store = store();
+        let mismatch = delete(&mut store, "EXAMPLE", Some(2))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            mismatch.contains("is at revision 1, not 2; nothing was deleted"),
+            "{mismatch}"
+        );
+        assert!(fetch(&mut store, "EXAMPLE").is_ok());
+        let missing = delete(&mut store, "example", Some(1))
+            .unwrap_err()
+            .to_string();
+        assert!(missing.contains("did you mean EXAMPLE"), "{missing}");
+        delete(&mut store, "EXAMPLE", Some(1)).unwrap();
+        assert!(Programs::read(&mut store).unwrap().names().is_empty());
+        // A document that fails the schema is deleted the same way, then recreated.
+        store
+            .put(
+                "OLD",
+                None,
+                &serde_json::json!({"version": 2, "program": "OLD"}),
+                "x",
+            )
+            .unwrap();
+        let invalid = fetch(&mut store, "OLD").unwrap_err().to_string();
+        assert!(
+            invalid.contains("ix-board program delete OLD --revision 1"),
+            "{invalid}"
+        );
+        delete(&mut store, "OLD", Some(1)).unwrap();
+        create(&mut store, &ProgramScope::new("OLD"), "x").unwrap();
+        assert_eq!(fetch(&mut store, "OLD").unwrap().revision(), 1);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-19")]
+    fn retry_backoff_grows_and_varies() {
+        let delays: BTreeSet<u128> = (0..50).map(|_| backoff(3).as_millis()).collect();
+        assert!(
+            delays.iter().all(|delay| (30..50).contains(delay)),
+            "{delays:?}"
+        );
+        assert!(delays.len() > 1, "the jitter never varies: {delays:?}");
     }
 }

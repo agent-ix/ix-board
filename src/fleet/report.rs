@@ -1028,7 +1028,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
     }
     let registrations: Vec<String> = relay.registrations.iter().map(|r| r.addr.clone()).collect();
     let mut registry = fleet_registry(&relay.lists, &registrations, relay.now_ms);
-    // A configured program evaluates only its scope file's `[[lanes]]`; the registry serves
+    // A configured program evaluates only its program's `lanes`; the registry serves
     // discovery and liveness. A scope lane the registry does not hold has no live session.
     let mut unregistered = Vec::new();
     if let Some(scope) = &cfg.scope_lanes {

@@ -39,10 +39,10 @@ default to observation mode and preserve existing hooks and the configured check
 escalated condition.
 
 The guard reads its program from the program registry of [FR-019](FR-019-program-scope-check.md):
-`[programs.<P>]` names the ProgramScope TOML file and `enforce`, the scope file names the
+the program document in the relay names `enforce` and the
 coordinator's three-part relay address, and `[coordinator]` holds only the persistent state path.
 The guard SHALL refuse a configuration that still has `[coordinator.programs]` with an error
-that names the registry. The scope file `[[lanes]]` is the only roster: the guard evaluates
+that programs live in the relay. The document's `lanes` is the only roster: the guard evaluates
 exactly those lanes. Lane ownership of tickets comes only from the explicit ticket references of
 each lane scope ([FR-055](FR-055-one-scope.md)), read through relay-core. `check` and `retry` take
 `--program`; without it the program is the one whose Herdr workspace is the caller's (FR-055).
@@ -99,7 +99,7 @@ When a lane's observed ticket is outside its lane scope, the lane carries an `ou
 | FR-054-AC-4 | Empty complete scoped unowned-ready inventory suppresses only idle empty staffing; it does not suppress assigned idle work or source faults. Failed/partial queries remain UNKNOWN. | Test |
 | FR-054-AC-5 | Atomic reminder claims survive concurrent processes and restarts; normalized stable conditions exclude volatile reasons/time/session. Per-condition and coordinator-wide 15-minute cooldowns apply, including across scope changes. One prompt aggregates eligible findings. | Test |
 | FR-054-AC-6 | Three reminders create one persistent open escalation for that condition. A source fault escalates after one reminder, its line says it is reported once and stays open in check, and a prompt holding only source faults asks to route each once without pushing work. Missing/stale/changed reasons and acknowledgements do not reset it. Fresh assigned-ticket work, explicit fresh scoped terminal disposition or operator retry ends suppression; conditions still idle retain their reminder count. Positive terminal evidence is independent of unrelated readiness-source failures. | Test |
-| FR-054-AC-7 | Cached hook mode performs no remote read. Refresh mode rejects non-Stop/subagent/continuation, observation-mode and mismatched native callers before remote work; a stale last-verified exact hint may authorize refresh but only a new fresh same-caller binding authorizes a claim. Failed checks retain the hint without retaining claim authority. Errors allow stopping. | Test |
+| FR-054-AC-7 | Cached hook mode performs no remote read other than its program document, which is read within the hook's `--timeout` and leaves the refresh only the rest of that deadline. Refresh mode rejects non-Stop/subagent/continuation, observation-mode and mismatched native callers before remote work; a stale last-verified exact hint may authorize refresh but only a new fresh same-caller binding authorizes a claim. Failed checks retain the hint without retaining claim authority. Errors allow stopping. | Test |
 | FR-054-AC-8 | Check source refresh and hook input/output/state lock waits are bounded. A timed-out check publishes UNKNOWN and cannot leave fresh actionable cache. Unknown fields at owned config/persistence boundaries are refused; additive Claude common input fields are accepted. A coordinator store whose version is not 2 is refused with a message that says to delete the state database. | Test |
 | FR-054-AC-9 | Plugin documentation supplies opt-in bounded-refresh Stop configuration, preserves the program's configured cadence including a 30-minute check-in, creates no duplicate job, distinguishes heartbeat supervision from Stop enforcement, and explains observe/enforce, cooldown, no-work, escalation and retry. Existing relay hooks are preserved. | Inspection |
 | FR-054-AC-10 | Default 30-second collection overlaps independent scoped inventory and lane evidence, batches GitHub branches at 100 records per page with at most four repository readers, and retains explicit unknown coverage on relevant failures. Timings identify slow stages. Closed irrelevant ticket attachments and unrelated lane defects do not suppress scoped actions. The idle proof comes from the engine row and rejects recent owned-child/build activity and missing history. | Test |
@@ -110,7 +110,7 @@ When a lane's observed ticket is outside its lane scope, the lane carries an `ou
 | FR-054-AC-16 | A scoped lane with an operator pause in force at relay time is `PAUSED` whatever its fleet evidence, including no registration. It gets no finding and no source fault, its own fleet defects and the host defects of a host whose scoped lanes are all paused are dropped, and stored conditions for it are neither reported nor deleted and keep their reminder counts. It is left out of `complete` and of WAITING, and it is listed under the report's `parked` field with lane, `until_ms`, reason and writer. The report's scope revision is the same with and without the pause. | Test |
 | FR-054-AC-17 | When a lane's observed ticket is outside its lane scope, the lane's `out_of_scope` line names both, and an assigned-idle finding for the lane ends its action with that line. | Test |
 | FR-054-AC-18 | The guard revision is a hash of the lower-case program name, the lower-case coordinator address and the set of lower-case worker lane addresses. Editing projects, repositories, initiatives, lane `owns` text, lane slots, the plan, other roles or comments leaves it unchanged; adding, removing or renaming a lane, or changing the coordinator, changes it. | Test |
-| FR-054-AC-19 | The guard resolves `--program` through `[programs.<P>]` (case-insensitive, unique): it takes `scope` and `enforce` from the entry and `coordinator` from the scope file, and `[coordinator]` accepts only `state_path`. A configuration with `[coordinator.programs]`, or a registry entry with `coordinator`, is refused with an error naming the new place; a scope file without `coordinator` is refused with an error naming that field. | Test |
+| FR-054-AC-19 | The guard resolves `--program` to its program document in the relay by its exact name, case included: it takes `enforce` and `coordinator` from the document, and `[coordinator]` accepts only `state_path`. A configuration with `[coordinator.programs]` or `[programs.<P>]` is refused, saying programs live in the relay; a program document without `coordinator` is refused with an error naming that field. | Test |
 | FR-054-AC-20 | The membership revision is a hash of the lower-case `linear_team`, the set of lower-case project names and the set of lower-case repository names; editing lanes, roles, `owns`, slots, the plan or comments leaves it unchanged. A cached report and the idle continuity of its lanes are keyed by both revisions: after a project, repository or `linear_team` edit the Stop hook does not claim from the earlier report, and an idle lane starts a new idle run. | Test |
 | FR-054-AC-21 | A coordinator store of another schema version (an earlier build's cached report with retired field names) is discarded on open and rebuilt empty; refresh then succeeds without a decode error. | Test |
 ## Operational Limits
@@ -126,7 +126,7 @@ creating repeated staffing prompts or owner requests.
 
 ## Dependencies
 
-- [FR-019](FR-019-program-scope-check.md): the program registry and the scope file.
+- [FR-019](FR-019-program-scope-check.md): the program document in the relay.
 - [FR-001](FR-001-ready-queue.md): structured readiness and queue ordering.
 - [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
 - [FR-037](FR-037-fleet-observed-ticket-and-drift.md): shared hook-derived ticket scope for uptake verification.

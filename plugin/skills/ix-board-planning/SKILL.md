@@ -12,7 +12,7 @@ If credentials are missing, run `ix-board auth login` in an interactive terminal
 
 ## Choose a report
 
-A program is registered in the ix-board configuration and has one scope file. The file names the program's roles, lanes and repositories, and holds the program's scope: an ordered list of initiative, project and ticket references. Set the scope with `scope set`; the command resolves names to Linear IDs and writes nothing else. Edit lanes with `program lane add|remove`. Do not edit the scope file by hand.
+A program is one document in ix-relay, shared by every host. It names the program's roles, lanes and repositories, and holds the program's scope: an ordered list of initiative, project and ticket references. Set the scope with `scope set`; the command resolves names to Linear IDs and writes nothing else. Edit lanes with `program lane add|remove`. Edit roles and the guard mode with `program set`. Programs are never registered in the ix-board configuration.
 
 ```bash
 ix-board program show QSL

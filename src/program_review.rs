@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Program-level scope files and a live initiative/project roadmap.
+//! Program records (the relay program document body) and a live initiative/project roadmap.
 
 use crate::scope::classify_leaves;
 use crate::work_scope::{Scope, ScopeRefKind};
@@ -10,21 +10,23 @@ use ix_trace_rs::implements;
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 use thiserror::Error as ThisError;
 
-/// The only scope-file version this build reads and writes.
-pub const SCOPE_FILE_VERSION: i64 = 2;
+/// The only program-document schema version this build reads and writes.
+pub const PROGRAM_SCHEMA_VERSION: i64 = 1;
 
 /// One program's definition: scope, lanes, Linear team and roles (FR-019, FR-055).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProgramScope {
-    /// Scope-file version; only [`SCOPE_FILE_VERSION`] is read.
+    /// Schema version; only [`PROGRAM_SCHEMA_VERSION`] is read.
     pub version: i64,
     pub program: String,
+    /// Whether the coordinator guard blocks turns and spends reminders for this program.
+    #[serde(default)]
+    pub enforce: bool,
     /// Linear team key of the program's tickets, such as `QSL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear_team: Option<String>,
@@ -40,9 +42,6 @@ pub struct ProgramScope {
     /// Relay address of the planner that supplies the program's projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planner: Option<String>,
-    /// Location of the program's plan document.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
     /// What the program covers, set with `scope set --program`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
@@ -82,11 +81,9 @@ pub struct LaneRef {
 
 #[derive(Debug, ThisError)]
 pub enum ProgramReviewError {
-    #[error("could not read program scope: {0}")]
-    Read(#[from] std::io::Error),
-    #[error("invalid program scope TOML: {0}")]
-    Parse(#[from] toml::de::Error),
-    #[error("invalid program scope: {0}")]
+    #[error("invalid program document: {0}")]
+    Parse(#[from] serde_json::Error),
+    #[error("invalid program: {0}")]
     InvalidScope(String),
     #[error("GitHub repository check failed for {repository}: {source}")]
     Github {
@@ -110,104 +107,56 @@ impl From<ProgramReviewError> for Error {
 }
 
 impl ProgramScope {
-    /// Reads and validates a version-2 scope file.
+    /// Reads and validates the body of the relay program document `name`.
     ///
     /// # Errors
     ///
-    /// The file cannot be read or parsed, has another version, or fails validation.
+    /// The body has another schema version, does not match the schema, fails validation, or
+    /// names another program.
     #[implements("FR-019-AC-1", "FR-055-AC-8")]
-    pub fn load(path: impl AsRef<Path>) -> Result<Self, ProgramReviewError> {
-        Self::parse(&std::fs::read_to_string(path)?)
-    }
-
-    /// Parses and validates scope-file text.
-    ///
-    /// # Errors
-    ///
-    /// As [`ProgramScope::load`].
-    #[implements("FR-019-AC-1", "FR-055-AC-8")]
-    pub fn parse(text: &str) -> Result<Self, ProgramReviewError> {
-        let value: toml::Value = toml::from_str(text)?;
-        let version = value.get("version").and_then(toml::Value::as_integer);
-        if version != Some(SCOPE_FILE_VERSION) {
+    pub fn from_body(name: &str, body: &serde_json::Value) -> Result<Self, ProgramReviewError> {
+        let version = body.get("version").and_then(serde_json::Value::as_i64);
+        if version != Some(PROGRAM_SCHEMA_VERSION) {
             let found = version.map_or_else(|| "no version".to_owned(), |v| format!("version {v}"));
             return Err(ProgramReviewError::InvalidScope(format!(
-                "scope file has {found}; this ix-board reads version {SCOPE_FILE_VERSION} only and \
-                 converts nothing: move the file aside, then recreate the program with \
-                 `ix-board program create <P> --coordinator ADDR --workspace WS --path <this file>`, \
-                 `program set`, `program lane add`, `program repo add` and \
-                 `scope set --program <P>` (see docs/scope.md, \"Recreating a scope file\")"
+                "program document {name} has {found}; this ix-board reads version \
+                 {PROGRAM_SCHEMA_VERSION} only and converts nothing: recreate the program with \
+                 the program commands (see docs/scope.md, \"Recreating a program\")"
             )));
         }
-        let scope: Self = toml::from_str(text)?;
+        let scope: Self = serde_json::from_value(body.clone())?;
         scope.validate()?;
+        if scope.program != name {
+            return Err(ProgramReviewError::InvalidScope(format!(
+                "program document {name} names program {:?}",
+                scope.program
+            )));
+        }
         Ok(scope)
     }
 
-    /// Writes this scope as a new file at `path` through the scope-file writer.
+    /// The validated document body.
     ///
     /// # Errors
     ///
-    /// The file exists (there is no overwrite), the scope is invalid, or it cannot be written.
-    #[implements("FR-055-AC-3", "FR-055-AC-8", "FR-055-AC-19")]
-    pub fn create_new(&self, path: impl AsRef<Path>) -> Result<(), ProgramReviewError> {
-        let path = path.as_ref();
+    /// The program fails validation.
+    #[implements("FR-055-AC-19")]
+    pub fn to_body(&self) -> Result<serde_json::Value, ProgramReviewError> {
         self.validate()?;
-        let text = self.render()?;
-        crate::file_write::edit(path, |existing| match existing {
-            Some(_) => Err(ProgramReviewError::InvalidScope(format!(
-                "{} already exists; move it aside first",
-                path.display()
-            ))),
-            None => Ok((text, ())),
-        })
-    }
-
-    /// Edits the scope file at `path` under its lock: reads it again, applies `change`,
-    /// validates the result and replaces the file, keeping the comments and layout of every
-    /// key the change leaves alone. Returns the saved scope.
-    ///
-    /// # Errors
-    ///
-    /// The file cannot be read or is invalid, `change` refuses, the result is invalid, or the
-    /// file cannot be written; the file is then unchanged.
-    #[implements("FR-055-AC-3", "FR-055-AC-17", "FR-055-AC-19")]
-    pub fn edit(
-        path: impl AsRef<Path>,
-        change: impl FnOnce(&mut Self) -> Result<(), ProgramReviewError>,
-    ) -> Result<Self, ProgramReviewError> {
-        let path = path.as_ref();
-        crate::file_write::edit(path, |existing| {
-            let existing = existing.ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("{} does not exist", path.display()),
-                )
-            })?;
-            let mut scope = Self::parse(&existing)?;
-            change(&mut scope)?;
-            scope.validate()?;
-            let text = crate::file_write::merge_toml(&existing, &scope.render()?)
-                .map_err(ProgramReviewError::InvalidScope)?;
-            Ok((text, scope))
-        })
-    }
-
-    fn render(&self) -> Result<String, ProgramReviewError> {
-        toml::to_string_pretty(self)
-            .map_err(|error| ProgramReviewError::InvalidScope(error.to_string()))
+        Ok(serde_json::to_value(self)?)
     }
 
     fn validate(&self) -> Result<(), ProgramReviewError> {
-        if self.version != SCOPE_FILE_VERSION {
+        if self.version != PROGRAM_SCHEMA_VERSION {
             return Err(ProgramReviewError::InvalidScope(format!(
-                "version must be {SCOPE_FILE_VERSION}"
+                "version must be {PROGRAM_SCHEMA_VERSION}"
             )));
         }
-        if self.program.trim().is_empty() {
-            return Err(ProgramReviewError::InvalidScope(
-                "program name must not be empty".to_owned(),
-            ));
+        if !relay_core::program::is_program_name(&self.program) {
+            return Err(ProgramReviewError::InvalidScope(format!(
+                "program name {:?} must match ^[A-Za-z][A-Za-z0-9_-]{{0,63}}$",
+                self.program
+            )));
         }
         for repo in &self.repos {
             if !valid_repo_path(&repo.name) || repo.purpose.trim().is_empty() {
@@ -241,7 +190,6 @@ impl ProgramScope {
         for (field, value) in [
             ("linear_team", &self.linear_team),
             ("herdr_workspace", &self.herdr_workspace),
-            ("plan", &self.plan),
         ] {
             if value.as_ref().is_some_and(|value| value.trim().is_empty()) {
                 return Err(ProgramReviewError::InvalidScope(format!(
@@ -288,18 +236,18 @@ impl ProgramScope {
         self.scope.clone().unwrap_or_default()
     }
 
-    /// A new version-2 scope file with roles and no scope.
+    /// A new version-1 program with roles and no scope.
     #[must_use]
     pub fn new(program: &str) -> Self {
         Self {
-            version: SCOPE_FILE_VERSION,
+            version: PROGRAM_SCHEMA_VERSION,
             program: program.to_owned(),
+            enforce: false,
             linear_team: None,
             herdr_workspace: None,
             coordinator: None,
             orchestrator: None,
             planner: None,
-            plan: None,
             scope: None,
             repos: Vec::new(),
             lanes: Vec::new(),
@@ -408,9 +356,6 @@ pub struct ScopeCheckReport {
     pub missing_initiatives: Vec<String>,
     pub missing_projects: Vec<String>,
     pub missing_repositories: Vec<String>,
-    /// The scope file's `plan`, shown for reference; it does not affect validity.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan: Option<String>,
 }
 
 impl ScopeCheckReport {
@@ -421,7 +366,7 @@ impl ScopeCheckReport {
     }
 }
 
-/// Compare a scope file with live Linear and GitHub catalogs.
+/// Compare a program with live Linear and GitHub catalogs.
 pub fn check_scope(
     scope: &ProgramScope,
     initiatives: &[Initiative],
@@ -549,7 +494,6 @@ pub fn validate_scope_catalog(
             .map(shown)
             .collect(),
         missing_repositories: Vec::new(),
-        plan: scope.plan.clone(),
     };
     report.missing_initiatives.sort();
     report.missing_projects.sort();
@@ -1235,30 +1179,20 @@ pub fn build_summary_roadmap(
 mod tests {
     use super::*;
     use crate::{IssueId, ProjectId, TeamKey};
+    use ix_trace_rs::trace;
 
     fn scope() -> ProgramScope {
-        toml::from_str(
-            r#"
-version = 2
-program = "QSL"
-
-[[repos]]
-name = "agent-ix/quire"
-purpose = "QSpec tooling"
-
-[[lanes]]
-address = "host-c:QSL:program-review"
-
-[scope]
-set_by = "host-c:QSL:plan"
-set_at_ms = 0
-
-[[scope.refs]]
-kind = "project"
-id = "Compiler"
-label = "Compiler"
-"#,
-        )
+        serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "program": "QSL",
+            "repos": [{"name": "agent-ix/quire", "purpose": "QSpec tooling"}],
+            "lanes": [{"address": "host-c:QSL:program-review"}],
+            "scope": {
+                "set_by": "host-c:QSL:plan",
+                "set_at_ms": 0,
+                "refs": [{"kind": "project", "id": "Compiler", "label": "Compiler"}]
+            }
+        }))
         .unwrap()
     }
 
@@ -1339,43 +1273,59 @@ label = "Compiler"
         parsed.validate().unwrap();
         assert_eq!(parsed.repos[0].purpose, "QSpec tooling");
         assert!(
-            toml::from_str::<ProgramScope>(
-                r#"program="bad"
-count=17"#
+            serde_json::from_value::<ProgramScope>(
+                serde_json::json!({"version": 1, "program": "bad", "count": 17})
             )
             .is_err()
         );
     }
 
     #[test]
-    /// Trace: FR-019-AC-1, FR-055-AC-1
-    fn scope_loader_reads_the_documented_toml_format() {
-        let input = r#"version = 2
-program = "QSL"
-[[repos]]
-name = "agent-ix/quire"
-purpose = "Spec tooling"
-[[lanes]]
-address = "host-c:QSL:program-review"
-[scope]
-description = "the compiler"
-set_by = "host-c:QSL:plan"
-set_at_ms = 1
-[[scope.refs]]
-kind = "project"
-id = "0b9b2c1e-0000-4000-8000-000000000001"
-label = "Compiler"
-"#;
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), input).unwrap();
-        let loaded = ProgramScope::load(file.path()).unwrap();
-        assert_eq!(loaded.program, "QSL");
+    #[trace("FR-019-AC-1", "FR-055-AC-8")]
+    fn a_program_document_body_is_read_against_its_schema_version_and_name() {
+        let body = serde_json::json!({
+            "version": 1,
+            "program": "QSL",
+            "enforce": true,
+            "repos": [{"name": "agent-ix/quire", "purpose": "Spec tooling"}],
+            "lanes": [{"address": "host-c:QSL:program-review"}],
+            "scope": {
+                "description": "the compiler",
+                "set_by": "host-c:QSL:plan",
+                "set_at_ms": 1,
+                "refs": [{
+                    "kind": "project",
+                    "id": "0b9b2c1e-0000-4000-8000-000000000001",
+                    "label": "Compiler"
+                }]
+            }
+        });
+        let loaded = ProgramScope::from_body("QSL", &body).unwrap();
+        assert!(loaded.enforce);
         let scope = loaded.scope.as_ref().unwrap();
         assert_eq!(scope.refs[0].kind, ScopeRefKind::Project);
         assert_eq!(scope.refs[0].label.as_deref(), Some("Compiler"));
-        std::fs::write(file.path(), "program = \"QSL\"\n").unwrap();
-        let refused = ProgramScope::load(file.path()).unwrap_err().to_string();
-        assert!(refused.contains("version 2"), "{refused}");
+        assert_eq!(loaded.to_body().unwrap(), body);
+        for (bad, expected) in [
+            (serde_json::json!({"program": "QSL"}), "no version"),
+            (
+                serde_json::json!({"version": 2, "program": "QSL"}),
+                "version 2",
+            ),
+            (
+                serde_json::json!({"version": 1, "program": "OTHER"}),
+                "names program",
+            ),
+            (
+                serde_json::json!({"version": 1, "program": "QSL", "owns": "x"}),
+                "unknown field",
+            ),
+        ] {
+            let refused = ProgramScope::from_body("QSL", &bad)
+                .unwrap_err()
+                .to_string();
+            assert!(refused.contains(expected), "{expected}: {refused}");
+        }
     }
 
     #[test]

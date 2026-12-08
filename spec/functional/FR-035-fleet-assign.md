@@ -55,7 +55,7 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 | FR-035-AC-4 | A ticket in another lane's assignment is refused with that lane named and no send; an unreadable, Done, Canceled or merged ticket fails before any send. | Test |
 | FR-035-AC-5 | A successful `assign` prints `sent` and exits 0 without waiting and without reading any receipt. | Test |
 | FR-035-AC-7 | A second `assign` replaces the stored list and the ledger retains both lists with timestamps. | Test |
-| FR-035-AC-8 | A caller that is not the program scope file's `orchestrator`, and a lane the relay marks stale (`host_registry_stale`), each make the command exit non-zero before any send and write no list. | Test |
+| FR-035-AC-8 | A caller that is not the program's `orchestrator`, and a lane the relay marks stale (`host_registry_stale`), each make the command exit non-zero before any send and write no list. | Test |
 | FR-035-AC-9 | A first ticket id of 65 bytes fails before any send. | Test |
 | FR-035-AC-13 | A message body over 4096 bytes, ticket text with an unsafe character, the caller's own lane and a lane with several registered sessions are each refused before any send. | Test |
 | FR-035-AC-14 | A ledger write that fails after the send is a `ledger_unwritable` defect and exit 4; the exit codes are those of behavior 12. | Test |

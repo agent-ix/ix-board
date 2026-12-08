@@ -325,14 +325,7 @@ fn read_hook_input(reader: impl Read + Send + 'static) -> Result<HookInput, Guar
 
 #[implements("FR-054-AC-7", "FR-054-AC-8")]
 fn local_revision(entry: &Program) -> Result<String, GuardError> {
-    let metadata = std::fs::metadata(&entry.scope)
-        .map_err(|error| GuardError::Configuration(error.to_string()))?;
-    if !metadata.is_file() || metadata.len() > MAX_HOOK_BYTES {
-        return Err(GuardError::Configuration(
-            "scope must be a regular file no larger than 1 MiB".into(),
-        ));
-    }
-    super::report_revision(&entry.scope)
+    Ok(entry.scope.report_revision())
 }
 
 #[implements("FR-054-AC-7")]
@@ -351,10 +344,13 @@ fn hook(program: &str, refresh: bool, timeout: Duration) -> Result<HookOutput, G
     if !is_main_stop(&input) {
         return Ok(HookOutput::default());
     }
-    let (config, name, entry) = super::load(program)?;
+    // The program read shares the hook's deadline with the refresh.
+    let started = Instant::now();
+    let (config, name, entry) = super::load_within(program, timeout)?;
     if !entry.enforce {
         return Ok(HookOutput::default());
     }
+    let timeout = timeout.saturating_sub(started.elapsed());
     let local_machine =
         relay_core::machine_name().map_err(|error| GuardError::Configuration(error.to_string()))?;
     if entry.coordinator.split(':').next() != Some(local_machine.as_str()) {

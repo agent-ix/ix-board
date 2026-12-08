@@ -15,7 +15,7 @@ an acceptance-criteria excerpt from it. Neither affects readiness, ordering or
 scope membership.
 
 GitHub is read only for pull requests linked by structured Linear attachments
-and for the repositories in a scope file. ix-board does not read or write GitHub
+and for the repositories of a program. ix-board does not read or write GitHub
 Issues.
 
 ## Cache

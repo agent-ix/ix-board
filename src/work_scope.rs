@@ -3,7 +3,7 @@
 
 //! One scope (FR-055): the ordered initiative, project and ticket references a program or a lane
 //! covers, with an optional description and who set it when. A program keeps its scope in its
-//! scope file; a lane keeps its scope in the relay.
+//! document in the relay; a lane keeps its scope in the relay too.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

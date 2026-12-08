@@ -26,7 +26,7 @@ Linear, GitHub or any repository.
 A JSON file. `program` and `gate_tickets` are required; a missing or invalid file stops the
 command and names the file and field. The program comes from the
 [program registry](program-review.md#program-registry). Its name in lower case is the store directory. Its
-`linear_team` is the Linear team. Its `[[projects]]` and `[[repos]]` are the progress projects and
+`linear_team` is the Linear team. Its scope projects and `repos` are the progress projects and
 repositories. Its `herdr_workspace` is read for utilization. Its coordinator, orchestrator and
 planner are the relay addresses read for undelivered messages. A file that still has `team`,
 `linear_teams`, `projects`, `repos`, `herdr_teams` or `relay_leads` is refused.

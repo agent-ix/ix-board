@@ -26,19 +26,19 @@ const MOVED: [(&str, &str); 5] = [
     ),
     (
         "orchestrator",
-        "set [fleet].program; the address is the program scope file's orchestrator",
+        "set [fleet].program; the address is the program's orchestrator",
     ),
     (
         "minder",
-        "set [fleet].program; the address is the program scope file's coordinator",
+        "set [fleet].program; the address is the program's coordinator",
     ),
     (
         "leads",
-        "set [fleet].program; every [[lanes]] entry of the scope file is led by its coordinator",
+        "set [fleet].program; every lane of the program is led by its coordinator",
     ),
     (
         "planners",
-        "set [fleet].program; every scope project is planned by the scope file's planner",
+        "set [fleet].program; every scope project is planned by the program's planner",
     ),
 ];
 
@@ -206,7 +206,7 @@ impl TickSettings {
         Ok(out)
     }
 
-    /// Fills the roles, leads and planner from the program's scope file.
+    /// Fills the roles, leads and planner from the program.
     #[implements("FR-038-AC-27", "FR-055-AC-9")]
     pub fn apply_program(&mut self, program: &crate::program_registry::ProgramDefinition) {
         let scope = program.scope();
@@ -243,23 +243,17 @@ mod tests {
     #[test]
     #[trace("FR-038-AC-27", "FR-019-AC-8")]
     fn roles_leads_and_planner_come_from_the_program_and_old_keys_are_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let scope = dir.path().join("QSL.toml");
-        std::fs::write(
-            &scope,
-            "version = 2\nprogram = \"QSL\"\ncoordinator = \"host-a:QSL:arch\"\n\
+        let programs = crate::program_registry::Programs::of([toml::from_str(
+            "version = 1\nprogram = \"QSL\"\ncoordinator = \"host-a:QSL:arch\"\n\
              orchestrator = \"host-a:QSL:orch\"\nplanner = \"host-a:QSL:plan\"\n\
              [[lanes]]\naddress = \"host-b:QSL:Lane-1\"\n",
         )
-        .unwrap();
-        let registry = format!(
-            "[programs.QSL]\nscope = {:?}\n",
-            scope.display().to_string()
-        );
+        .unwrap()]);
+        let registry = String::new();
         let settings: toml::Value =
             toml::from_str(&format!("{registry}[fleet_tick]\ndrain_cap_secs = 60\n")).unwrap();
         let mut tick = TickSettings::from_toml(Some(&settings)).unwrap();
-        tick.apply_program(&crate::program_registry::resolve(Some(&settings), "QSL").unwrap());
+        tick.apply_program(&crate::program_registry::resolve(&programs, "QSL").unwrap());
         assert_eq!(tick.orchestrator.as_deref(), Some("host-a:QSL:orch"));
         assert_eq!(tick.minder.as_deref(), Some("host-a:QSL:arch"));
         assert_eq!(tick.role_of("HOST-A:qsl:arch"), "minder");

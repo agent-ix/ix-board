@@ -26,21 +26,21 @@ scripts or stored tallies.
 
 ### US-008-EX-1: Check a program boundary
 
-- **Given** a program scope file with initiatives, projects, and repositories
+- **Given** a program document with initiatives, projects, and repositories
 - **When** I run `ix-board program check`
 - **Then** ix-board reports missing and unplaced entries using live catalogs
   and identifies repository checks that could not be verified
 
 ### US-008-EX-2: Review live program progress
 
-- **Given** an optional scope file and Linear initiative/project summaries
+- **Given** an optional program and Linear initiative/project summaries
 - **When** I run `ix-board roadmap`
 - **Then** ix-board groups projects under initiatives and derives project
   progress with explicit native-summary provenance, freshness, and unavailable counts
 
 ### US-008-EX-3: Find unprojected issues
 
-- **Given** a program scope file and one Linear workspace snapshot
-- **When** I run `ix-board orphans --scope <file>`
+- **Given** a program document and one Linear workspace snapshot
+- **When** I run `ix-board orphans --program P`
 - **Then** ix-board reports unprojected open and completed issues for the
   scoped projects' teams with read-only project suggestions
