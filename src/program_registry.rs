@@ -55,6 +55,18 @@ pub enum RegistryError {
         /// Every program.
         registered: Vec<String>,
     },
+    /// The session has no identity (not a placed lead, or a lead with no verified address), so
+    /// it has no default program.
+    #[error(
+        "this session {reason}, so it has no default program; pass --program P (programs: {})",
+        listed(registered)
+    )]
+    NoIdentity {
+        /// Why the session has no identity.
+        reason: &'static str,
+        /// Every program.
+        registered: Vec<String>,
+    },
     /// The program document does not match the program schema.
     #[error("program {program}: {message}")]
     Invalid {
@@ -495,6 +507,11 @@ impl From<RegistryError> for crate::Error {
                 workspace: workspace.clone(),
                 message: error.to_string(),
             },
+            // No identity means no workspace: the `no_program` JSON names an empty one.
+            RegistryError::NoIdentity { .. } => Self::NoProgram {
+                workspace: String::new(),
+                message: error.to_string(),
+            },
             other => Self::Program {
                 message: other.to_string(),
             },
@@ -572,19 +589,28 @@ pub fn candidates(programs: &Programs, address: &str) -> Candidates {
 pub fn select(
     programs: &Programs,
     explicit: Option<&str>,
-    caller_address: Result<String, String>,
+    caller: Result<Caller, String>,
 ) -> Result<ProgramDefinition, RegistryError> {
     if let Some(program) = explicit {
         return resolve(programs, program);
     }
     let names = programs.names();
-    let address = caller_address.map_err(|reason| RegistryError::Entry {
+    let caller = caller.map_err(|reason| RegistryError::Entry {
         program: "*".to_owned(),
         message: format!(
             "pass --program: the caller is unknown ({reason}); programs: {}",
             listed(&names)
         ),
     })?;
+    let address = match caller {
+        Caller::Lead(address) => address,
+        other => {
+            return Err(RegistryError::NoIdentity {
+                reason: other.no_identity().unwrap_or_default(),
+                registered: names,
+            });
+        }
+    };
     let found = candidates(programs, &address);
     match found.chosen.as_slice() {
         [name] => resolve(programs, name),
@@ -672,18 +698,66 @@ fn lane_addresses(body: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// The verified `server:workspace:tab` address of the calling session, from `agent-msg whoami`.
+/// Who the calling session is, as `agent-msg whoami` reports it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Caller {
+    /// A Herdr-placed lead at this `server:workspace:tab` address.
+    Lead(String),
+    /// A session that is not a placed lead (a cold `claude -p`, ssh or cron): no identity.
+    NotALead,
+    /// A lead whose address is null: it has no verified address, so no identity.
+    Unverified,
+}
+
+impl Caller {
+    /// Why the caller has no identity; `None` for a lead with a verified address.
+    #[must_use]
+    pub fn no_identity(&self) -> Option<&'static str> {
+        match self {
+            Self::Lead(_) => None,
+            Self::NotALead => {
+                Some("is not a Herdr-placed lead (`agent-msg whoami` reports {\"lead\":false})")
+            }
+            Self::Unverified => {
+                Some("has no verified address (`agent-msg whoami` reports a null address)")
+            }
+        }
+    }
+}
+
+/// The calling session, from `agent-msg whoami`.
 ///
 /// # Errors
 ///
-/// `agent-msg` fails or reports no location address.
+/// `agent-msg` fails, answers in neither documented shape, or names a lead whose address is
+/// not a `server:workspace:tab` address.
+#[implements("FR-055-AC-22")]
+pub fn caller() -> Result<Caller, String> {
+    match crate::relay_identity::current(std::time::Duration::from_secs(10))
+        .map_err(|error| error.0)?
+    {
+        crate::relay_identity::Whoami::NotALead => Ok(Caller::NotALead),
+        crate::relay_identity::Whoami::Lead(identity) => match identity.address {
+            None => Ok(Caller::Unverified),
+            Some(address) if crate::relay_address::is_valid(&address) => Ok(Caller::Lead(address)),
+            Some(_) => Err("agent-msg whoami reports no server:workspace:tab address".to_owned()),
+        },
+    }
+}
+
+/// The verified `server:workspace:tab` address of the calling session.
+///
+/// # Errors
+///
+/// As [`caller`], or the session is not a placed lead.
 pub fn caller_address() -> Result<String, String> {
-    let identity = crate::relay_identity::current(std::time::Duration::from_secs(10))
-        .map_err(|error| error.0)?;
-    identity
-        .address
-        .filter(|address| crate::relay_address::is_valid(address))
-        .ok_or_else(|| "agent-msg whoami reports no server:workspace:tab address".to_owned())
+    match caller()? {
+        Caller::Lead(address) => Ok(address),
+        other => Err(format!(
+            "this session {}",
+            other.no_identity().unwrap_or_default()
+        )),
+    }
 }
 
 /// [`select`] over the relay's programs and the calling session's address.
@@ -696,7 +770,7 @@ pub fn select_configured(explicit: Option<&str>) -> Result<ProgramDefinition, Re
     let caller = if explicit.is_some() {
         Err(String::new())
     } else {
-        caller_address()
+        caller()
     };
     select(&programs, explicit, caller)
 }
@@ -1473,12 +1547,18 @@ mod tests {
             "HOST-A:example:plan",
             "host-a:example:orchestrator",
         ] {
-            let found = select(&programs, None, Ok(caller.into())).unwrap();
+            let found = select(&programs, None, Ok(Caller::Lead(caller.into()))).unwrap();
             assert_eq!(found.name(), "EXAMPLE", "{caller}");
         }
-        let found = select(&programs, None, Ok("host-z:example:other-lead".into())).unwrap();
+        let found = select(
+            &programs,
+            None,
+            Ok(Caller::Lead("host-z:example:other-lead".into())),
+        )
+        .unwrap();
         assert_eq!(found.name(), "OTHER");
-        let error = select(&programs, None, Ok("host-q:example:x".into())).unwrap_err();
+        let error =
+            select(&programs, None, Ok(Caller::Lead("host-q:example:x".into()))).unwrap_err();
         let text = error.to_string();
         assert!(
             text.contains("--program") && text.contains("EXAMPLE") && text.contains("OTHER"),
@@ -1509,13 +1589,13 @@ mod tests {
             "OLD",
             serde_json::json!({"program": "OLD", "herdr_workspace": "old", "owns": "x"}),
         ));
-        let found = select(&programs, None, Ok("host-q:EXAMPLE:x".into())).unwrap();
+        let found = select(&programs, None, Ok(Caller::Lead("host-q:EXAMPLE:x".into()))).unwrap();
         assert_eq!(
             found.name(),
             "EXAMPLE",
             "another program's invalid document does not matter"
         );
-        let error = select(&programs, None, Ok("host-q:old:x".into())).unwrap_err();
+        let error = select(&programs, None, Ok(Caller::Lead("host-q:old:x".into()))).unwrap_err();
         assert!(
             matches!(error, RegistryError::Invalid { ref program, .. } if program == "OLD"),
             "the chosen program's own document is validated: {error}"
@@ -1524,7 +1604,8 @@ mod tests {
             crate::Error::from(error),
             crate::Error::Program { .. }
         ));
-        let error = select(&programs, None, Ok("host-q:nowhere:x".into())).unwrap_err();
+        let error =
+            select(&programs, None, Ok(Caller::Lead("host-q:nowhere:x".into()))).unwrap_err();
         let RegistryError::NoProgram {
             ref workspace,
             ref registered,
@@ -1745,7 +1826,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-055-AC-16", "FR-055-AC-20")]
+    #[trace("FR-055-AC-16", "FR-055-AC-20", "FR-055-AC-22")]
     fn a_record_that_does_not_decode_is_isolated_from_the_other_programs() {
         let mut store = store();
         store.insert_broken("ZZZ", "bad revision");
@@ -1765,13 +1846,46 @@ mod tests {
         let fetched = fetch(&mut store, "ZZZ").unwrap_err().to_string();
         assert!(fetched.contains("does not decode"), "{fetched}");
         // A caller no readable program lists may own the broken record: exit 3, never "none".
-        let chosen = select(&programs, None, Ok("host-q:other:lane".to_owned())).unwrap_err();
+        let chosen = select(
+            &programs,
+            None,
+            Ok(Caller::Lead("host-q:other:lane".to_owned())),
+        )
+        .unwrap_err();
         assert!(
             matches!(&chosen, RegistryError::Entry { message, .. } if message.contains("ZZZ")),
             "{chosen}"
         );
+        // A session that is not a placed lead has no default program: no_program, exit 2.
+        let not_a_lead = select(&programs, None, Ok(Caller::NotALead)).unwrap_err();
+        assert!(
+            not_a_lead.to_string().contains("not a Herdr-placed lead")
+                && not_a_lead.to_string().contains("pass --program P"),
+            "{not_a_lead}"
+        );
+        assert!(matches!(
+            crate::Error::from(not_a_lead),
+            crate::Error::NoProgram { ref workspace, .. } if workspace.is_empty()
+        ));
+        assert!(select(&programs, Some("EXAMPLE"), Ok(Caller::NotALead)).is_ok());
+        // A lead with a null address has no verified address: the same no_program, its reason.
+        let unverified = select(&programs, None, Ok(Caller::Unverified)).unwrap_err();
+        assert!(
+            unverified.to_string().contains("has no verified address")
+                && unverified.to_string().contains("pass --program P"),
+            "{unverified}"
+        );
+        assert!(matches!(
+            crate::Error::from(unverified),
+            crate::Error::NoProgram { ref workspace, .. } if workspace.is_empty()
+        ));
         // The caller's own program is still chosen.
-        let own = select(&programs, None, Ok("host-b:example:lane-1".to_owned())).unwrap();
+        let own = select(
+            &programs,
+            None,
+            Ok(Caller::Lead("host-b:example:lane-1".to_owned())),
+        )
+        .unwrap();
         assert_eq!(own.name(), "EXAMPLE");
         assert!(
             fetched.contains("`ix-board program delete ZZZ` (no --revision)"),

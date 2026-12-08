@@ -19,6 +19,39 @@ pub const CACHE_TTL_SECONDS: i64 = 300;
 
 /// The lock wait SQLite connections use outside a bounded read.
 const LEGACY_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a foreground command waits for another process's Linear refresh to finish.
+pub(crate) const ORDINARY_REFRESH_LOCK_WAIT: Duration = Duration::from_secs(120);
+/// How often a waiting foreground command reports progress on stderr.
+const REFRESH_LOCK_PROGRESS: Duration = Duration::from_secs(10);
+
+/// The longest foreground refresh-lock wait `IX_BOARD_REFRESH_LOCK_WAIT_SECONDS` may set.
+const MAX_REFRESH_LOCK_WAIT_SECONDS: u64 = 600;
+
+/// The foreground refresh-lock wait from `IX_BOARD_REFRESH_LOCK_WAIT_SECONDS`, or
+/// [`ORDINARY_REFRESH_LOCK_WAIT`] when it is unset.
+#[implements("FR-004-AC-25")]
+fn foreground_refresh_lock_wait() -> Result<Duration, Error> {
+    match std::env::var("IX_BOARD_REFRESH_LOCK_WAIT_SECONDS") {
+        Ok(value) => refresh_lock_wait(Some(&value)),
+        Err(std::env::VarError::NotPresent) => refresh_lock_wait(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(Error::InvalidRefreshLockWait),
+    }
+}
+
+/// Reads a refresh-lock wait override: an integer from 1 to 600 seconds; anything else is
+/// refused.
+#[implements("FR-004-AC-25")]
+fn refresh_lock_wait(value: Option<&str>) -> Result<Duration, Error> {
+    let Some(value) = value else {
+        return Ok(ORDINARY_REFRESH_LOCK_WAIT);
+    };
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| (1..=MAX_REFRESH_LOCK_WAIT_SECONDS).contains(seconds))
+        .map(Duration::from_secs)
+        .ok_or(Error::InvalidRefreshLockWait)
+}
 
 /// Validates the database and its lock before transport and snapshot readers share it.
 
@@ -587,7 +620,7 @@ fn read_lock_owner(file: &mut std::fs::File) -> LockOwner {
 }
 
 impl RefreshLock {
-    #[implements("FR-004-AC-20", "FR-004-AC-23", "FR-004-AC-24")]
+    #[implements("FR-004-AC-20", "FR-004-AC-23", "FR-004-AC-24", "FR-004-AC-25")]
     pub(crate) fn acquire(path: &Path, deadline: Option<&Deadline<'_>>) -> Result<Self, Error> {
         use std::io::{Seek, Write};
         let lock_path = refresh_lock_path(path);
@@ -603,7 +636,12 @@ impl RefreshLock {
             .open(&lock_path)
             .map_err(Error::CachePermissions)?;
         let started = Instant::now();
-        let mut announced = false;
+        let limit = if deadline.is_some() {
+            LEGACY_BUSY_TIMEOUT
+        } else {
+            foreground_refresh_lock_wait()?
+        };
+        let mut announced: Option<Instant> = None;
         loop {
             if let Some(deadline) = deadline {
                 deadline.remaining()?;
@@ -634,28 +672,33 @@ impl RefreshLock {
                     return Err(Error::CachePermissions(error));
                 }
             }
-            let left = LEGACY_BUSY_TIMEOUT.saturating_sub(started.elapsed());
+            // A bounded read (the coordinator guard behind the Stop hook) must stay fast and
+            // keeps the short wait; a foreground command waits for a live holder's refresh to
+            // finish and then reuses it. A dead holder's lock is released by the OS at once.
+            let left = limit.saturating_sub(started.elapsed());
             if left.is_zero() {
                 let holder = read_lock_owner(&mut file).diagnostic();
                 return Err(Error::RefreshLockHeld {
                     path: lock_path,
                     holder,
+                    waited_secs: limit.as_secs(),
                 });
             }
             let wait = match deadline {
                 Some(deadline) => left.min(deadline.remaining()?),
                 None => left,
             };
-            if !announced {
+            if announced.is_none_or(|last: Instant| last.elapsed() >= REFRESH_LOCK_PROGRESS) {
                 let holder = read_lock_owner(&mut file).diagnostic();
                 let _ = writeln!(
                     std::io::stderr().lock(),
-                    "ix-board: waiting for Linear refresh lock at {}; recorded holder {}; wait limited to {}ms; caller has not completed",
+                    "ix-board: waiting for Linear refresh lock at {}; recorded holder {}; waited {}s; wait limited to {}ms more; caller has not completed",
                     lock_path.display(),
                     holder,
+                    started.elapsed().as_secs(),
                     wait.as_millis()
                 );
-                announced = true;
+                announced = Some(Instant::now());
             }
             std::thread::sleep(wait.min(Duration::from_millis(10)));
         }
@@ -897,6 +940,34 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-004-AC-25")]
+    fn refresh_lock_wait_override_is_an_integer_from_one_to_six_hundred_seconds() {
+        assert_eq!(refresh_lock_wait(None).unwrap(), ORDINARY_REFRESH_LOCK_WAIT);
+        assert_eq!(
+            refresh_lock_wait(Some("1")).unwrap(),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            refresh_lock_wait(Some("600")).unwrap(),
+            Duration::from_secs(600)
+        );
+        for bad in ["0", "-5", "601", "1.5", "", " 5", "ten"] {
+            assert!(
+                matches!(
+                    refresh_lock_wait(Some(bad)),
+                    Err(Error::InvalidRefreshLockWait)
+                ),
+                "{bad:?}"
+            );
+        }
+        assert!(
+            Error::InvalidRefreshLockWait
+                .to_string()
+                .contains("IX_BOARD_REFRESH_LOCK_WAIT_SECONDS")
+        );
+    }
+
+    #[test]
     #[trace("FR-004-AC-23")]
     fn refresh_lock_records_current_pid_and_names_holder_on_timeout() {
         use std::io::Write;
@@ -908,12 +979,15 @@ mod tests {
             metadata.contains(&format!("pid={}", std::process::id())),
             "{metadata}"
         );
+        // A bounded read keeps the five-second wait.
         let started = Instant::now();
-        let error = RefreshLock::acquire(&path, None)
+        let deadline = Deadline::start(&SystemClock, Duration::from_secs(30));
+        let error = RefreshLock::acquire(&path, Some(&deadline))
             .err()
             .expect("held lock times out");
         assert!(started.elapsed() < Duration::from_secs(6));
         let message = error.to_string();
+        assert!(message.contains("timed out after 5s"), "{message}");
         assert!(message.contains("refresh in progress, retry"), "{message}");
         assert!(
             message.contains(&format!("pid={}", std::process::id())),

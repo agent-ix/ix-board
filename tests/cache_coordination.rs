@@ -68,8 +68,19 @@ fn attempts(directory: &Path) -> usize {
         .count()
 }
 
+/// A child that gives up on a held refresh lock after five seconds, as these tests expect.
 fn child(directory: &Path, mode: &str, name: &str) -> Child {
-    Command::new(std::env::current_exe().expect("test executable"))
+    child_waiting(directory, mode, name, Some("5"))
+}
+
+/// A child whose foreground refresh-lock wait is `wait_seconds`, or the default when `None`.
+fn child_waiting(directory: &Path, mode: &str, name: &str, wait_seconds: Option<&str>) -> Child {
+    let mut command = Command::new(std::env::current_exe().expect("test executable"));
+    match wait_seconds {
+        Some(seconds) => command.env("IX_BOARD_REFRESH_LOCK_WAIT_SECONDS", seconds),
+        None => command.env_remove("IX_BOARD_REFRESH_LOCK_WAIT_SECONDS"),
+    };
+    command
         .args(["--exact", "cache_coordination_child", "--nocapture"])
         .env("IX_BOARD_COORDINATION_DIRECTORY", directory)
         .env("IX_BOARD_COORDINATION_MODE", mode)
@@ -204,6 +215,34 @@ fn separate_process_waiter_reuses_one_completed_refresh_of_expired_snapshot() {
         attempts(directory.path()),
         2,
         "waiter must consume published snapshot"
+    );
+}
+
+#[trace("FR-004-AC-20", "FR-004-AC-25")]
+#[test]
+fn foreground_waiter_outlasts_a_live_refresh_longer_than_five_seconds_and_reuses_it() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    seed(directory.path());
+    let owner = child(directory.path(), "block", "owner");
+    wait_for(&directory.path().join("fetching"));
+    let started = Instant::now();
+    let waiter = child_waiting(directory.path(), "refresh", "waiter", None);
+    wait_for(&directory.path().join("ready-waiter"));
+    std::thread::sleep(Duration::from_secs(7));
+    fs::write(directory.path().join("release"), b"release").expect("release refresh");
+    assert_child(owner);
+    let output = waiter.wait_with_output().expect("waiter outcome");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{diagnostic}");
+    assert!(started.elapsed() > Duration::from_secs(5));
+    assert!(
+        diagnostic.contains("waiting for Linear refresh lock"),
+        "{diagnostic}"
+    );
+    assert_eq!(
+        attempts(directory.path()),
+        2,
+        "the waiter reads the holder's refresh instead of fetching again"
     );
 }
 

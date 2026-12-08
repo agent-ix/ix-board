@@ -109,6 +109,12 @@ one in its program document and a lane keeps its own; both live in ix-relay; set
 scope set`. Reports take a stored scope (`--program`, `--lane`) or inline
 selectors, and read the resulting issue set and its blocker layers.
 
+A separate workstream (a second set of work for the same coordinator) is a
+separate program: `ix-board program create …`, then `ix-board scope set
+--program …`. Never start sessions or tabs for it. The factory panel shows the
+caller's program scope, so "set the factory panel to X" means `ix-board scope
+set --program P X`.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/scope-dark.svg">
   <img alt="A scope is a union of initiative, project, milestone and issue selectors. ix-board resolves it to a deduplicated set of issues with their blocker layers. The status, hygiene, plan and expand commands read that set." src="docs/images/scope-light.svg">
