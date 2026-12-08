@@ -518,7 +518,7 @@ fn cadence_jobs(
 /// committed then.
 #[implements("FR-038-AC-24")]
 pub fn run(file: Option<&toml::Value>, session: Option<&str>) -> Result<TickOutput, FleetError> {
-    run_with_timeout(file, session, DEFAULT_TIMEOUT)
+    run_with_timeout(file, session, None, DEFAULT_TIMEOUT)
 }
 
 /// The default command deadline: the engine and the fact sources each get the default 20-second
@@ -575,10 +575,12 @@ impl TickBudget {
 pub fn run_with_timeout(
     file: Option<&toml::Value>,
     session: Option<&str>,
+    program: Option<&str>,
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
     let started = Instant::now();
-    let mut config = FleetConfig::from_toml(file, std::env::var("IX_PROMETHEUS_URL").ok())?;
+    let (mut config, selected) =
+        FleetConfig::for_program(file, std::env::var("IX_PROMETHEUS_URL").ok(), program)?;
     config.cadence_jobs = cadence_jobs(file, config.program.as_deref());
     let budget = TickBudget {
         started,
@@ -586,7 +588,10 @@ pub fn run_with_timeout(
         host_timeout: config.host_timeout,
     };
     config.host_timeout = budget.engine();
-    let settings = TickSettings::from_toml(file)?;
+    let mut settings = TickSettings::from_toml(file)?;
+    if let Some(selected) = &selected {
+        settings.apply_program(selected);
+    }
     let series: Option<Arc<dyn SeriesSource>> = config.prometheus_url.as_ref().map(|url| {
         match live::PromHttp::new(url, config.host_timeout) {
             Ok(query) => Arc::new(live::PrometheusSeries { query }) as Arc<dyn SeriesSource>,

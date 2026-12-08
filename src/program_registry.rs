@@ -395,6 +395,29 @@ pub fn select_configured(explicit: Option<&str>) -> Result<ProgramDefinition, Re
     select(settings.as_ref(), explicit, workspace)
 }
 
+/// The orchestrator of the registered program whose roster lists `lane`; `None` when no roster
+/// lists it or that program names no orchestrator.
+///
+/// # Errors
+///
+/// The configuration or a registered scope file cannot be read.
+#[implements("FR-055-AC-8")]
+pub fn orchestrator_of(lane: &str) -> Result<Option<String>, RegistryError> {
+    let settings =
+        crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
+    for name in program_names(settings.as_ref()) {
+        let program = resolve(settings.as_ref(), &name)?;
+        if program
+            .lane_addresses()
+            .iter()
+            .any(|address| address.eq_ignore_ascii_case(lane))
+        {
+            return Ok(program.scope().orchestrator.clone());
+        }
+    }
+    Ok(None)
+}
+
 /// The text of a configuration file with `[programs.<program>] scope = <path>` appended, so the
 /// rest of the file, comments included, is kept byte for byte.
 ///

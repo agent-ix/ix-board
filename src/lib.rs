@@ -40,6 +40,7 @@ mod settings;
 mod state_path;
 mod summary_cache;
 pub mod team_metrics;
+pub mod skills_check;
 pub mod work_scope;
 
 /// The parsed ix-board configuration file, if one exists.
@@ -90,7 +91,7 @@ pub use model::{
     ChunkIssue, FocusActivity, FocusActivityKind, FocusActivityPr, FocusBlocker, FocusExpansion,
     FocusIssue, FocusIssueClassification, FocusMember, FocusMilestone, FocusMilestoneStatus,
     FocusPlanChunk, FocusPlanIssue, FocusProgress, FocusProject, FocusProjectMembership,
-    FocusProjectStatus, FocusRecord, FocusSelection, FocusStateCount, FocusStatus,
+    FocusProjectStatus, FocusSelection, FocusStateCount, FocusStatus,
     FocusUnmilestonedStatus, Initiative, Issue, IssueBatch, IssueId, Milestone, NextStep, Project,
     ProjectChunk, ProjectCompletion, ProjectId, ProjectPriority, ProjectRunStatus,
     ProjectStatusCategory, PullRequestFact, PullRequestStatus, ReadyItem, SearchKind, SearchResult,
@@ -107,9 +108,6 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use thiserror::Error as ThisError;
-
-/// Current ix-board focus record JSON contract.
-pub const FOCUS_RECORD_SCHEMA_VERSION: u32 = 2;
 
 /// Errors returned by the library's read and cache boundaries.
 #[derive(Debug, ThisError)]
@@ -888,41 +886,6 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
                 closed_since_seconds,
             },
         )
-    }
-
-    /// Produces one versioned record with canonical selectors and focus status.
-    pub fn focus_record(&mut self, selection: &FocusSelection) -> Result<FocusRecord, Error> {
-        self.focus_record_windowed(selection, DEFAULT_CLOSED_SINCE_SECONDS)
-    }
-
-    /// Like [`Self::focus_record`], reporting closures and PR events from the last `closed_since_seconds`.
-    pub fn focus_record_windowed(
-        &mut self,
-        selection: &FocusSelection,
-        closed_since_seconds: u64,
-    ) -> Result<FocusRecord, Error> {
-        if selection.initiatives.is_empty()
-            && selection.projects.is_empty()
-            && selection.milestones.is_empty()
-            && selection.issues.is_empty()
-        {
-            return Err(Error::EmptyFocus);
-        }
-        let snapshot = self.snapshot()?;
-        Ok(FocusRecord {
-            schema_version: FOCUS_RECORD_SCHEMA_VERSION,
-            selection: canonical_selectors(&snapshot, selection)?,
-            reported_at: self.clock.now_epoch_seconds(),
-            status: make_focus_status(
-                &snapshot,
-                selection,
-                &[],
-                ActivityWindow {
-                    now: self.clock.now_epoch_seconds(),
-                    closed_since_seconds,
-                },
-            )?,
-        })
     }
 
     /// Returns a dependency-ordered handoff of open focus issues, optionally bounded by size.

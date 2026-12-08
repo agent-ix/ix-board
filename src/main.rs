@@ -3,6 +3,7 @@
 
 //! Command-line interface for deterministic cached Linear reads.
 
+mod scope_cli;
 mod tick_supervisor;
 
 use clap::{Parser, Subcommand};
@@ -19,7 +20,7 @@ use ix_board::reconcile::{
 use ix_board::retro;
 use ix_board::{
     DriftConfig, DriftError, DriftEvidenceFile, DriftReport, Error, FocusExpansion,
-    FocusHygieneReport, FocusPlanChunk, FocusProjectMembership, FocusRecord, FocusSelection,
+    FocusHygieneReport, FocusPlanChunk, FocusProjectMembership,
     FocusStatus, IssueBatch, LinearGraphQlSource, NextStep, ProjectChunk, ProjectPriority,
     ProjectRunStatus, ReadService, ReadyItem, ReferenceWarning, SearchResult, evaluate_drift,
     evaluate_drift_file, render_drift_text,
@@ -90,9 +91,12 @@ enum Command {
     },
     /// Show the deterministic ready queue for one Linear team.
     Next {
-        /// Linear team key.
+        /// Linear team key; the program's linear_team when omitted.
+        #[arg(long, conflicts_with = "program")]
+        team: Option<String>,
+        /// Registered program whose linear_team to read; the caller's program by default.
         #[arg(long)]
-        team: String,
+        program: Option<String>,
     },
     /// Return a project's goal, milestones, open tickets, and blocker layers.
     ProjectChunk {
@@ -161,34 +165,39 @@ enum Command {
         #[command(subcommand)]
         command: RetroCommand,
     },
-    /// Resolve an inline Linear initiative/project/issue focus.
-    Focus {
-        #[command(subcommand)]
-        command: FocusCommand,
-    },
     /// Update one of the two supported Linear project fields.
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    /// Validate a program scope file against Linear and GitHub.
+    /// Set, show and report the scope of a program or a lane.
     Scope {
         #[command(subcommand)]
-        command: ProgramScopeCommand,
+        command: scope_cli::ScopeCommand,
+    },
+    /// Show, create and check programs and edit their lane rosters.
+    Program {
+        #[command(subcommand)]
+        command: scope_cli::ProgramCommand,
+    },
+    /// Check skill files against the ix-board and agent-msg command trees.
+    Skills {
+        #[command(subcommand)]
+        command: scope_cli::SkillsCommand,
     },
     /// List initiatives and projects with current progress and issue counts.
     Roadmap {
-        /// Restrict the report to the initiatives and projects in this scope file.
+        /// Restrict the report to the initiatives and projects in this program's scope.
         #[arg(long)]
-        scope: Option<PathBuf>,
+        program: Option<String>,
     },
     /// Compare a project's Linear state with its linked GitHub pull requests and branches.
     Reconcile {
         /// Linear project identifier, UUID, or exact name.
         project: String,
-        /// Program scope file whose repositories should be searched for branches.
+        /// Registered program whose repositories should be searched for branches.
         #[arg(long)]
-        scope: Option<PathBuf>,
+        program: Option<String>,
         /// Staleness threshold in positive whole days.
         #[arg(long, default_value_t = DEFAULT_STALE_DAYS, value_parser = parse_positive_days)]
         stale_days: u32,
@@ -197,15 +206,16 @@ enum Command {
     Chain {
         /// Linear issue identifier or UUID.
         issue: Option<String>,
-        /// Program scope file; when issue is omitted, expands all open project tickets in it.
+        /// Registered program; when issue is omitted, expands all open tickets of its scope.
         #[arg(long, required_unless_present = "issue")]
-        scope: Option<PathBuf>,
+        program: Option<String>,
     },
     /// List unprojected open and completed tickets in the scope's project teams.
     Orphans {
-        /// TOML program scope file that defines the projects and their teams.
-        #[arg(long, required = true)]
-        scope: PathBuf,
+        /// Registered program whose scope defines the projects and their teams; the caller's
+        /// program by default.
+        #[arg(long)]
+        program: Option<String>,
     },
 }
 
@@ -284,19 +294,26 @@ fn default_worktree_root() -> PathBuf {
 #[derive(Subcommand, Debug)]
 enum FleetCommand {
     /// Classify every evaluated agent lane from session, relay and Prometheus evidence.
-    Status,
+    Status {
+        /// Registered program; the caller's program by default.
+        #[arg(long)]
+        program: Option<String>,
+    },
     /// Check every outside source the fleet reads against its contract, per host.
     Contracts {
         #[command(subcommand)]
         command: ContractsCommand,
     },
-    /// Send a lane its ordered tickets, store the list and record the assignment.
+    /// Set a lane's scope, send it its tickets and record the assignment.
     Assign {
         /// Lane address server:workspace:tab.
         lane: String,
-        /// Ticket identifiers in order.
+        /// Initiative or project names, kind:id refs, or ticket identifiers, in order.
         #[arg(required = true, num_args = 1..)]
-        tickets: Vec<String>,
+        refs: Vec<String>,
+        /// Plain-language description of the work.
+        #[arg(long)]
+        description: Option<String>,
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     Tick {
@@ -309,11 +326,17 @@ enum FleetCommand {
         /// Address of the session running the tick, recorded with it.
         #[arg(long)]
         session: Option<String>,
+        /// Registered program; the caller's program by default.
+        #[arg(long)]
+        program: Option<String>,
     },
     /// Read live supply, duty and ready-buffer deficit for configured projects.
     Saturation {
         #[command(subcommand)]
         command: Option<SaturationCommand>,
+        /// Registered program; the caller's program by default.
+        #[arg(long, global = true)]
+        program: Option<String>,
     },
     /// Read the fleet ledger.
     Ledger {
@@ -524,28 +547,6 @@ enum RetroCommand {
 }
 
 #[derive(Subcommand, Debug)]
-enum ProgramScopeCommand {
-    /// Check listed records and report unplaced projects.
-    Check {
-        /// TOML program scope file.
-        #[arg(long, required_unless_present = "program", conflicts_with = "program")]
-        scope: Option<PathBuf>,
-        /// Registered program whose scope file to check.
-        #[arg(long)]
-        program: Option<String>,
-    },
-    /// Compare a program's [[lanes]] with the sessions registered in its Herdr workspace.
-    Lanes {
-        /// Registered program.
-        #[arg(long)]
-        program: String,
-        /// Relay read deadline.
-        #[arg(long, default_value = "20s", value_parser = parse_duration)]
-        timeout: u64,
-    },
-}
-
-#[derive(Subcommand, Debug)]
 enum AuthCommand {
     /// Save a Linear API key; prompt with masked feedback by default.
     Login {
@@ -557,96 +558,6 @@ enum AuthCommand {
     Status,
     /// Remove the saved key from the OS credential store.
     Logout,
-}
-
-#[derive(Subcommand, Debug)]
-enum FocusCommand {
-    /// Emit a versioned focus record suitable for shared storage and dashboards.
-    Report {
-        #[arg(long = "initiative", action = clap::ArgAction::Append)]
-        initiatives: Vec<String>,
-        #[arg(long = "project", action = clap::ArgAction::Append)]
-        projects: Vec<String>,
-        #[arg(long = "milestone", action = clap::ArgAction::Append)]
-        milestones: Vec<String>,
-        #[arg(long = "issue", action = clap::ArgAction::Append)]
-        issues: Vec<String>,
-        /// Report closures and PR events inside this window (for example 90m, 48h).
-        #[arg(long, default_value = "48h", value_parser = parse_duration)]
-        closed_since: u64,
-    },
-    /// Expand selectors into focus issues and prerequisite layers.
-    Expand {
-        /// Linear initiative UUID, identifier (for example I-10), or exact name; may be repeated.
-        #[arg(long = "initiative", action = clap::ArgAction::Append)]
-        initiatives: Vec<String>,
-        /// Linear project UUID, identifier, or exact name; may be repeated.
-        #[arg(long = "project", action = clap::ArgAction::Append)]
-        projects: Vec<String>,
-        /// Linear milestone UUID or exact globally unique name; may be repeated.
-        #[arg(long = "milestone", action = clap::ArgAction::Append)]
-        milestones: Vec<String>,
-        /// Linear issue UUID or identifier; may be repeated.
-        #[arg(long = "issue", action = clap::ArgAction::Append)]
-        issues: Vec<String>,
-    },
-    /// Report project and milestone status, blockers, and ready focus issues.
-    Status {
-        /// Linear initiative UUID, identifier (for example I-10), or exact name; may be repeated.
-        #[arg(long = "initiative", action = clap::ArgAction::Append)]
-        initiatives: Vec<String>,
-        /// Linear project UUID, identifier, or exact name; may be repeated.
-        #[arg(long = "project", action = clap::ArgAction::Append)]
-        projects: Vec<String>,
-        /// Linear milestone UUID or exact globally unique name; may be repeated.
-        #[arg(long = "milestone", action = clap::ArgAction::Append)]
-        milestones: Vec<String>,
-        /// Linear issue UUID or identifier; may be repeated.
-        #[arg(long = "issue", action = clap::ArgAction::Append)]
-        issues: Vec<String>,
-        /// Limit blocker roots and ready issues to these exact milestone IDs or names; repeatable.
-        #[arg(long = "work-milestone", action = clap::ArgAction::Append)]
-        work_milestones: Vec<String>,
-        /// Report closures and PR events inside this window (for example 90m, 48h).
-        #[arg(long, default_value = "48h", value_parser = parse_duration)]
-        closed_since: u64,
-    },
-    /// Prepare a bounded dependency-ordered handoff chunk for a focus.
-    PlanChunk {
-        /// Linear initiative UUID, identifier (for example I-10), or exact name; may be repeated.
-        #[arg(long = "initiative", action = clap::ArgAction::Append)]
-        initiatives: Vec<String>,
-        /// Linear project UUID, identifier, or exact name; may be repeated.
-        #[arg(long = "project", action = clap::ArgAction::Append)]
-        projects: Vec<String>,
-        /// Linear milestone UUID or exact globally unique name; may be repeated.
-        #[arg(long = "milestone", action = clap::ArgAction::Append)]
-        milestones: Vec<String>,
-        /// Linear issue UUID or identifier; may be repeated.
-        #[arg(long = "issue", action = clap::ArgAction::Append)]
-        issues: Vec<String>,
-        /// Limit handoff roots to these exact milestone IDs or names; repeatable.
-        #[arg(long = "work-milestone", action = clap::ArgAction::Append)]
-        work_milestones: Vec<String>,
-        /// Maximum number of open focus issues to emit.
-        #[arg(long, value_parser = parse_positive_size)]
-        size: Option<NonZeroUsize>,
-    },
-    /// Report hygiene findings and changes for a focus.
-    Hygiene {
-        /// Linear initiative UUID, identifier (for example I-10), or exact name; may be repeated.
-        #[arg(long = "initiative", action = clap::ArgAction::Append)]
-        initiatives: Vec<String>,
-        #[arg(long = "project", action = clap::ArgAction::Append)]
-        projects: Vec<String>,
-        #[arg(long = "milestone", action = clap::ArgAction::Append)]
-        milestones: Vec<String>,
-        #[arg(long = "issue", action = clap::ArgAction::Append)]
-        issues: Vec<String>,
-        /// Stale threshold in positive whole days.
-        #[arg(long, default_value_t = 30, value_parser = parse_positive_days)]
-        stale_days: u32,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -717,7 +628,6 @@ enum Output {
     Chunk(ProjectChunk),
     Focus(FocusExpansion),
     FocusStatus(FocusStatus),
-    FocusRecord(FocusRecord),
     FocusPlanChunk(FocusPlanChunk),
     FocusHygiene(Box<FocusHygieneReport>),
     Search(Vec<SearchResult>),
@@ -767,7 +677,10 @@ enum Output {
         label: String,
     },
     ProgramScopeCheck(ScopeCheckReport),
-    ProgramLaneDrift(ix_board::program_registry::LaneDrift),
+    ProgramLanes(ix_board::program_registry::LaneList),
+    ProgramShow(Box<scope_cli::ProgramShow>),
+    ScopeShow(scope_cli::ScopeShow),
+    SkillsCheck(ix_board::skills_check::SkillsReport),
     #[cfg(test)]
     ProgramRoadmap(ProgramRoadmap),
     Reconcile(ReconcileReport),
@@ -1015,7 +928,7 @@ fn output_outcome(output: &Output) -> Outcome {
             Outcome::Partial
         }
         Output::ProgramScopeCheck(report) if !report.is_valid() => Outcome::Partial,
-        Output::ProgramLaneDrift(report) if !report.is_clean() => Outcome::Partial,
+        Output::SkillsCheck(report) if !report.findings.is_empty() => Outcome::Invalid,
         _ => Outcome::Ok,
     }
 }
@@ -1033,7 +946,9 @@ fn format_cli_error(error: &Error) -> String {
 
 fn validate_command(command: &Command) -> Result<(), Error> {
     match command {
-        Command::Next { team } if team.trim().is_empty() => Err(Error::InvalidTeam),
+        Command::Next {
+            team: Some(team), ..
+        } if team.trim().is_empty() => Err(Error::InvalidTeam),
         Command::Search { query } if query.trim().is_empty() => Err(Error::InvalidQuery),
         Command::Issues { identifiers } if identifiers.iter().any(|id| id.trim().is_empty()) => {
             Err(Error::ScopeSelection {
@@ -1041,69 +956,6 @@ fn validate_command(command: &Command) -> Result<(), Error> {
                 identifier: String::new(),
                 matches: 0,
             })
-        }
-        Command::Focus {
-            command:
-                FocusCommand::Report {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                    ..
-                },
-        } if initiatives.is_empty()
-            && projects.is_empty()
-            && milestones.is_empty()
-            && issues.is_empty() =>
-        {
-            Err(Error::EmptyFocus)
-        }
-        Command::Focus {
-            command:
-                FocusCommand::Expand {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                },
-        } if initiatives.is_empty()
-            && projects.is_empty()
-            && milestones.is_empty()
-            && issues.is_empty() =>
-        {
-            Err(Error::EmptyFocus)
-        }
-        Command::Focus {
-            command:
-                FocusCommand::Hygiene {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                    ..
-                },
-        } if initiatives.is_empty()
-            && projects.is_empty()
-            && milestones.is_empty()
-            && issues.is_empty() =>
-        {
-            Err(Error::EmptyFocus)
-        }
-        Command::Focus {
-            command:
-                FocusCommand::Status {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                    ..
-                },
-        } if initiatives.is_empty()
-            && projects.is_empty()
-            && milestones.is_empty()
-            && issues.is_empty() =>
-        {
-            Err(Error::EmptyFocus)
         }
         Command::ProjectChunk { project } if project.trim().is_empty() => {
             Err(Error::ProjectNotFound {
@@ -1156,8 +1008,8 @@ fn run(command: Command) -> Result<Output, Error> {
                 },
         } => run_build_status(&metrics_url, &policies).map(Output::BuildStatus),
         Command::Fleet {
-            command: FleetCommand::Status,
-        } => run_fleet_status().map(Output::Fleet),
+            command: FleetCommand::Status { program },
+        } => run_fleet_status(program.as_deref()).map(Output::Fleet),
         Command::Fleet {
             command:
                 FleetCommand::Contracts {
@@ -1165,24 +1017,37 @@ fn run(command: Command) -> Result<Output, Error> {
                 },
         } => run_fleet_contracts(host.as_deref()).map(Output::FleetContracts),
         Command::Fleet {
-            command: FleetCommand::Tick {
-                session, timeout, ..
-            },
+            command:
+                FleetCommand::Tick {
+                    session,
+                    timeout,
+                    program,
+                    ..
+                },
         } => ix_board::fleet::tick::run_with_timeout(
             ix_board::settings_value()?.as_ref(),
             session.as_deref(),
+            program.as_deref(),
             std::time::Duration::from_secs(timeout),
         )
         .map(Output::FleetTick)
         .map_err(Error::Fleet),
         Command::Cadence { command } => run_cadence(command),
         Command::Fleet {
-            command: FleetCommand::Saturation { command },
-        } => run_fleet_saturation(matches!(command, Some(SaturationCommand::Collect)))
+            command: FleetCommand::Saturation { command, program },
+        } => run_fleet_saturation(
+            matches!(command, Some(SaturationCommand::Collect)),
+            program.as_deref(),
+        )
             .map(Output::FleetSaturation),
         Command::Fleet {
-            command: FleetCommand::Assign { lane, tickets },
-        } => run_fleet_assign(lane, tickets).map(Output::FleetAssign),
+            command:
+                FleetCommand::Assign {
+                    lane,
+                    refs,
+                    description,
+                },
+        } => run_fleet_assign(lane, &refs, description).map(Output::FleetAssign),
         Command::Fleet {
             command:
                 FleetCommand::Ledger {
@@ -1316,40 +1181,21 @@ fn run(command: Command) -> Result<Output, Error> {
         )
         .map(Output::RetroEval),
         Command::Scope {
-            command: ProgramScopeCommand::Lanes { program, timeout },
-        } => run_scope_lanes(&program, std::time::Duration::from_secs(timeout))
-            .map(Output::ProgramLaneDrift),
-        Command::Scope {
-            command: ProgramScopeCommand::Check { scope, program },
-        } => {
-            let scope = match (scope, program) {
-                (Some(path), None) => {
-                    ProgramScope::load(path).map_err(|error| Error::ProgramReview {
-                        message: error.to_string(),
-                    })?
-                }
-                (None, Some(program)) => ix_board::program_registry::resolve_configured(&program)
-                    .map_err(|error| Error::ProgramReview {
-                        message: error.to_string(),
-                    })?
-                    .scope()
-                    .clone(),
-                _ => unreachable!("clap requires exactly one of --scope and --program"),
-            };
-            let source = LinearGraphQlSource::from_env()?;
-            let read = source.summary_snapshot_cached()?;
-            let report = ix_board::program_review::check_summary_scope(&scope, &read.data)?;
-            Ok(Output::Cached {
-                result: Box::new(Output::ProgramScopeCheck(report)),
-                freshness: read.freshness,
-            })
-        }
-        Command::Roadmap { scope } => {
-            let scope = scope.map(ProgramScope::load).transpose().map_err(|error| {
-                Error::ProgramReview {
-                    message: error.to_string(),
-                }
-            })?;
+            command:
+                command @ (scope_cli::ScopeCommand::Set { .. }
+                | scope_cli::ScopeCommand::Show { .. }
+                | scope_cli::ScopeCommand::Clear { .. }),
+        } => scope_cli::run_owner_command(command),
+        Command::Program { command } => scope_cli::run_program(command),
+        Command::Skills {
+            command: scope_cli::SkillsCommand::Check { paths },
+        } => Ok(Output::SkillsCheck(ix_board::skills_check::check(
+            &paths,
+            &<Cli as clap::CommandFactory>::command(),
+            &mut ix_board::skills_check::AgentMsgHelp::default(),
+        ))),
+        Command::Roadmap { program } => {
+            let scope = program.as_deref().map(program_scope).transpose()?;
             let source = LinearGraphQlSource::from_env()?;
             let read = source.summary_snapshot_cached()?;
             let mut report = ix_board::program_review::build_summary_roadmap(
@@ -1365,14 +1211,10 @@ fn run(command: Command) -> Result<Output, Error> {
         }
         Command::Reconcile {
             project,
-            scope,
+            program,
             stale_days,
         } => {
-            let scope = scope.map(ProgramScope::load).transpose().map_err(|error| {
-                Error::ProgramReview {
-                    message: error.to_string(),
-                }
-            })?;
+            let scope = program.as_deref().map(program_scope).transpose()?;
             let source = LinearGraphQlSource::from_env()?;
             let mut service = ReadService::open_default(source)?;
             let workspace = service.workspace_snapshot()?;
@@ -1403,12 +1245,8 @@ fn run(command: Command) -> Result<Output, Error> {
             .map(|report| label_cached(Output::Reconcile(report), service.cache_freshness()))
             .map_err(Error::from)
         }
-        Command::Chain { issue, scope } => {
-            let scope = scope.map(ProgramScope::load).transpose().map_err(|error| {
-                Error::ProgramReview {
-                    message: error.to_string(),
-                }
-            })?;
+        Command::Chain { issue, program } => {
+            let scope = program.as_deref().map(program_scope).transpose()?;
             let source = LinearGraphQlSource::from_env()?;
             let mut service = ReadService::open_default(source)?;
             let workspace = service.workspace_snapshot()?;
@@ -1441,10 +1279,13 @@ fn run(command: Command) -> Result<Output, Error> {
                 .map(|report| label_cached(Output::Chain(report), service.cache_freshness()))
                 .map_err(Error::from)
         }
-        Command::Orphans { scope } => {
-            let scope = ProgramScope::load(scope).map_err(|error| Error::ProgramReview {
-                message: error.to_string(),
-            })?;
+        Command::Orphans { program } => {
+            let scope = ix_board::program_registry::select_configured(program.as_deref())
+                .map_err(|error| Error::ProgramReview {
+                    message: error.to_string(),
+                })?
+                .scope()
+                .clone();
             let source = LinearGraphQlSource::from_env()?;
             let mut service = ReadService::open_default(source)?;
             let workspace = service.workspace_snapshot()?;
@@ -1454,6 +1295,15 @@ fn run(command: Command) -> Result<Output, Error> {
         }
         other => run_linear(other),
     }
+}
+
+/// The scope file of a registered program.
+fn program_scope(program: &str) -> Result<ProgramScope, Error> {
+    ix_board::program_registry::resolve_configured(program)
+        .map(|program| program.scope().clone())
+        .map_err(|error| Error::ProgramReview {
+            message: error.to_string(),
+        })
 }
 
 /// Adds ticket counts from the issue snapshot already in the local cache. It makes no
@@ -1476,13 +1326,21 @@ fn count_roadmap_from_cache(
 }
 
 #[implements("FR-034-AC-29", "FR-039-AC-14")]
-fn run_fleet_status() -> Result<ix_board::fleet::FleetReport, Error> {
+fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetReport, Error> {
     use ix_board::fleet::live;
     let settings = ix_board::settings_value()?;
-    let config = ix_board::fleet::FleetConfig::from_toml(
+    let (mut config, _) = ix_board::fleet::FleetConfig::for_program(
         settings.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
+        program,
     )?;
+    // Lane scopes with project or initiative references are decided against the cached
+    // snapshot; fleet status makes no Linear request.
+    config.membership = LinearGraphQlSource::from_env()
+        .ok()
+        .and_then(|source| ReadService::open_default(source).ok())
+        .and_then(|service| service.cached_workspace_snapshot().ok().flatten())
+        .map(std::sync::Arc::new);
     let series: Option<std::sync::Arc<dyn ix_board::fleet::SeriesSource>> = config
         .prometheus_url
         .as_ref()
@@ -1673,15 +1531,20 @@ struct SaturationSampleSourceBasis {
 #[implements("FR-041-AC-11")]
 fn run_fleet_saturation(
     collect_sample: bool,
+    program: Option<&str>,
 ) -> Result<ix_board::fleet::saturation::SaturationReport, Error> {
     use ix_board::fleet::tick::TickSettings;
     use ix_board::fleet::{FleetError, ledger};
     let settings_value = ix_board::settings_value()?;
-    let config = ix_board::fleet::FleetConfig::from_toml(
+    let (config, selected) = ix_board::fleet::FleetConfig::for_program(
         settings_value.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
+        program,
     )?;
-    let tick_settings = TickSettings::from_toml(settings_value.as_ref())?;
+    let mut tick_settings = TickSettings::from_toml(settings_value.as_ref())?;
+    if let Some(selected) = &selected {
+        tick_settings.apply_program(selected);
+    }
     let report = saturation_after_preflight(&config, collect_sample, || {
         ix_board::fleet::saturation::read_live(&config, &tick_settings)
     })?;
@@ -1929,9 +1792,11 @@ fn run_fleet_capacity_window(
         .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))
 }
 
+#[implements("FR-055-AC-8")]
 fn run_fleet_assign(
     lane: String,
-    tickets: Vec<String>,
+    refs: &[String],
+    description: Option<String>,
 ) -> Result<ix_board::fleet::assign::AssignReport, Error> {
     use ix_board::fleet::{assign, live};
     let config_error = |e: String| Error::Fleet(ix_board::fleet::FleetError::Config(e));
@@ -1944,23 +1809,36 @@ fn run_fleet_assign(
     let fleet = ix_board::fleet::FleetConfig::from_toml(board.as_ref(), None)?;
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
+    let snapshot = service.workspace_snapshot()?;
+    let resolved = ix_board::work_scope::resolve_refs(&snapshot, refs)?;
+    let tickets: Vec<String> = resolved
+        .iter()
+        .filter(|r| r.kind == ix_board::work_scope::ScopeRefKind::Ticket)
+        .map(|r| r.id.clone())
+        .collect();
     let batch = service.issues(&tickets)?;
+    let orchestrator = ix_board::program_registry::orchestrator_of(&lane)
+        .map_err(|e| config_error(e.to_string()))?;
     let mut relay =
         relay_core::Relay::connect(&settings.url.value, std::time::Duration::from_secs(5))
             .map_err(|e| assign::AssignError::Relay(format!("connect: {e}")))?
             .with_prefix(settings.prefix.value.clone());
-    let caller = if file.assign.is_orchestrator().unwrap_or(false) {
-        live::caller_lane(&mut relay, &settings.machine.value)
-    } else {
-        None
-    };
+    let caller = live::caller_lane(&mut relay, &settings.machine.value);
     let writer = relay_core::assignment::AssignWriter::from_config(
         &file.assign,
         &settings.machine.value,
         caller,
     )
     .map_err(config_error)?;
-    let request = assign::AssignRequest { lane, tickets };
+    let set_by = writer
+        .caller_lane
+        .as_ref()
+        .map_or_else(|| writer.name.clone(), ToString::to_string);
+    let request = assign::AssignRequest {
+        lane,
+        scope: ix_board::work_scope::Scope::new(resolved, description, &set_by),
+        orchestrator,
+    };
     let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
         .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
     Ok(assign::assign(
@@ -2043,18 +1921,6 @@ fn fetch_metrics_text(url: &str) -> Result<String, Error> {
             message: error.to_string(),
         }
     })
-}
-
-/// Compares a registered program's lanes with the relay registry.
-#[implements("FR-019-AC-9")]
-fn run_scope_lanes(
-    program: &str,
-    timeout: std::time::Duration,
-) -> Result<ix_board::program_registry::LaneDrift, Error> {
-    let error = |message: String| Error::ProgramReview { message };
-    let program = ix_board::program_registry::resolve_configured(program)
-        .map_err(|failure| error(failure.to_string()))?;
-    ix_board::program_registry::registered_lane_drift(&program, timeout).map_err(error)
 }
 
 /// The retro configuration from a file, or from the program registry alone.
@@ -3422,6 +3288,24 @@ fn cadence_now_ms() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+/// The team `next` reads: `--team`, else the selected program's linear_team.
+fn next_team(team: Option<String>, program: Option<&str>) -> Result<String, Error> {
+    if let Some(team) = team {
+        return Ok(team);
+    }
+    let program = ix_board::program_registry::select_configured(program).map_err(|error| {
+        Error::ProgramReview {
+            message: error.to_string(),
+        }
+    })?;
+    program
+        .linear_team("next")
+        .map(str::to_owned)
+        .map_err(|error| Error::ProgramReview {
+            message: error.to_string(),
+        })
+}
+
 fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
@@ -3439,7 +3323,14 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         Command::Fleet { .. } => unreachable!("fleet is handled before Linear dispatch"),
         Command::Cadence { .. } => unreachable!("cadence is handled before Linear dispatch"),
         Command::Retro { .. } => unreachable!("retro is handled before Linear dispatch"),
-        Command::Scope { .. }
+        Command::Scope {
+            command:
+                scope_cli::ScopeCommand::Set { .. }
+                | scope_cli::ScopeCommand::Show { .. }
+                | scope_cli::ScopeCommand::Clear { .. },
+        }
+        | Command::Program { .. }
+        | Command::Skills { .. }
         | Command::Roadmap { .. }
         | Command::Reconcile { .. }
         | Command::Chain { .. } => {
@@ -3452,99 +3343,49 @@ fn run_linear(command: Command) -> Result<Output, Error> {
             unreachable!("failure clustering is handled before normal dispatch")
         }
         // The queue's JSON is a bare list, so its warnings are diagnostics (FR-046).
-        Command::Next { team } => service
-            .next_with_warnings(&team)
+        Command::Next { team, program } => service
+            .next_with_warnings(&next_team(team, program.as_deref())?)
             .map(|(items, warnings)| Output::Queue(ReadyQueue { items, warnings })),
         Command::ProjectChunk { project } => service.project_chunk(&project).map(Output::Chunk),
         Command::Search { query } => service.search(&query).map(Output::Search),
         Command::Issues { identifiers } => service.issues(&identifiers).map(Output::Issues),
-        Command::Focus {
-            command:
-                FocusCommand::Report {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                    closed_since,
-                },
+        Command::Scope {
+            command: scope_cli::ScopeCommand::Expand { selectors },
         } => service
-            .focus_record_windowed(
-                &FocusSelection {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                },
-                closed_since,
-            )
-            .map(Output::FocusRecord),
-        Command::Focus {
-            command:
-                FocusCommand::Expand {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                },
-        } => service
-            .focus_expand(&FocusSelection {
-                initiatives,
-                projects,
-                milestones,
-                issues,
-            })
+            .focus_expand(&scope_cli::selection(selectors)?)
             .map(Output::Focus),
-        Command::Focus {
+        Command::Scope {
             command:
-                FocusCommand::Status {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
+                scope_cli::ScopeCommand::Status {
+                    selectors,
                     work_milestones,
                     closed_since,
                 },
         } => service
             .focus_status_windowed(
-                &FocusSelection {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                },
+                &scope_cli::selection(selectors)?,
                 &work_milestones,
                 closed_since,
             )
             .map(Output::FocusStatus),
-        Command::Focus {
+        Command::Scope {
             command:
-                FocusCommand::PlanChunk {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
+                scope_cli::ScopeCommand::Plan {
+                    selectors,
                     work_milestones,
                     size,
                 },
         } => service
             .focus_plan_chunk_for_milestones(
-                &FocusSelection {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
-                },
+                &scope_cli::selection(selectors)?,
                 size,
                 &work_milestones,
             )
             .map(Output::FocusPlanChunk),
-        Command::Focus {
+        Command::Scope {
             command:
-                FocusCommand::Hygiene {
-                    initiatives,
-                    projects,
-                    milestones,
-                    issues,
+                scope_cli::ScopeCommand::Hygiene {
+                    selectors,
                     stale_days,
                 },
         } => {
@@ -3555,12 +3396,7 @@ fn run_linear(command: Command) -> Result<Output, Error> {
                 });
             service
                 .focus_hygiene(
-                    &FocusSelection {
-                        initiatives,
-                        projects,
-                        milestones,
-                        issues,
-                    },
+                    &scope_cli::selection(selectors)?,
                     &format_utc(now),
                     stale_days,
                 )
@@ -4263,23 +4099,6 @@ fn render_human(output: &Output) -> String {
         Output::Chunk(chunk) => render_chunk(chunk),
         Output::Focus(expansion) => render_focus(expansion),
         Output::FocusStatus(status) => render_focus_status(status),
-        Output::FocusRecord(record) => format!(
-            "Focus record v{} at {}\nSelection: {}\n{}",
-            record.schema_version,
-            format_utc(record.reported_at),
-            record
-                .selection
-                .iter()
-                .map(|member| match member {
-                    ix_board::FocusMember::Initiative(id) => format!("initiative:{id}"),
-                    ix_board::FocusMember::Project(id) => format!("project:{id}"),
-                    ix_board::FocusMember::Milestone(id) => format!("milestone:{id}"),
-                    ix_board::FocusMember::Issue(id) => format!("issue:{id}"),
-                })
-                .collect::<Vec<_>>()
-                .join(", "),
-            render_focus_status(&record.status)
-        ),
         Output::FocusPlanChunk(chunk) => render_focus_plan_chunk(chunk),
         Output::FocusHygiene(report) => render_focus_hygiene(report),
         Output::Search(results) => results
@@ -4545,22 +4364,10 @@ fn render_human(output: &Output) -> String {
         Output::RetroDelta(report) => retro::render_delta_text(report),
         Output::RetroBackfill(report) => retro::render_backfill_text(report),
         Output::RetroEval(report) => retro::eval::render_text(report),
-        Output::ProgramLaneDrift(report) => {
-            let mut lines = vec![format!(
-                "program {} workspace {}",
-                report.program, report.workspace
-            )];
-            for lane in &report.unlisted {
-                lines.push(format!("registered but not in [[lanes]]: {lane}"));
-            }
-            for lane in &report.unregistered {
-                lines.push(format!("in [[lanes]] but not registered: {lane}"));
-            }
-            if report.is_clean() {
-                lines.push("lanes match the registry".to_owned());
-            }
-            lines.join("\n")
-        }
+        Output::ProgramLanes(list) => scope_cli::render_lanes(list),
+        Output::ProgramShow(show) => scope_cli::render_program(show),
+        Output::ScopeShow(show) => scope_cli::render_scope_show(show),
+        Output::SkillsCheck(report) => ix_board::skills_check::render(report),
         Output::ProgramScopeCheck(report) => {
             let mut lines = Vec::new();
             for name in &report.missing_initiatives {
@@ -4571,9 +4378,6 @@ fn render_human(output: &Output) -> String {
             }
             for name in &report.missing_repositories {
                 lines.push(format!("missing repository: {name}"));
-            }
-            for name in &report.unplaced_projects {
-                lines.push(format!("unplaced project: {name}"));
             }
             if lines.is_empty() {
                 lines.push("scope valid".to_owned());
@@ -4651,22 +4455,6 @@ fn render_roadmap(report: &ProgramRoadmap) -> String {
             "project listed in scope file but missing from Linear: {project}"
         ));
     }
-    for mismatch in &report.project_membership_mismatches {
-        if !mismatch.missing_from_linear.is_empty() {
-            lines.push(format!(
-                "scope project missing Linear initiative membership: {} | {}",
-                mismatch.project,
-                mismatch.missing_from_linear.join(", ")
-            ));
-        }
-        if !mismatch.missing_from_scope.is_empty() {
-            lines.push(format!(
-                "Linear initiative membership missing from scope file: {} | {}",
-                mismatch.project,
-                mismatch.missing_from_scope.join(", ")
-            ));
-        }
-    }
     lines.join("\n")
 }
 
@@ -4707,9 +4495,6 @@ fn render_summary_roadmap(report: &ix_board::program_review::SummaryRoadmap) -> 
     }
     for name in &report.projects_in_multiple_initiatives {
         lines.push(format!("project in multiple initiatives: {name}"));
-    }
-    for mismatch in &report.project_membership_mismatches {
-        lines.push(format!("project membership mismatch: {mismatch:?}"));
     }
     lines.join("\n")
 }

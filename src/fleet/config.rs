@@ -253,6 +253,50 @@ impl FleetConfig {
         Ok(())
     }
 
+    /// The program a fleet command serves: `--program`, else the registered program whose
+    /// `herdr_workspace` is the caller's. `None` only when no program is registered and none was
+    /// named.
+    ///
+    /// # Errors
+    ///
+    /// The named program is not registered, or programs are registered and none matches the
+    /// caller's workspace.
+    #[implements("FR-055-AC-9")]
+    pub fn select_program(
+        file: Option<&toml::Value>,
+        explicit: Option<&str>,
+    ) -> Result<Option<crate::program_registry::ProgramDefinition>, FleetError> {
+        if explicit.is_none() && crate::program_registry::program_names(file).is_empty() {
+            return Ok(None);
+        }
+        let workspace = if explicit.is_some() {
+            Err(String::new())
+        } else {
+            crate::program_registry::caller_workspace()
+        };
+        crate::program_registry::select(file, explicit, workspace)
+            .map(Some)
+            .map_err(|error| FleetError::Config(error.to_string()))
+    }
+
+    /// Loads the configuration and applies the selected program, if any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_toml`], [`Self::select_program`] and [`Self::apply_program`].
+    pub fn for_program(
+        file: Option<&toml::Value>,
+        env_prometheus: Option<String>,
+        explicit: Option<&str>,
+    ) -> Result<(Self, Option<crate::program_registry::ProgramDefinition>), FleetError> {
+        let mut config = Self::from_toml(file, env_prometheus)?;
+        let program = Self::select_program(file, explicit)?;
+        if let Some(program) = &program {
+            config.apply_program(program)?;
+        }
+        Ok((config, program))
+    }
+
     /// Reads the `[fleet]` table of a parsed configuration file. `env_prometheus` is
     /// `IX_PROMETHEUS_URL` and beats the file; `IX_BOARD_LEDGER_PATH` beats `ledger_path`. The
     /// ledger environment is read here, at configuration load, and nowhere else, so a

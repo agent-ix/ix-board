@@ -502,20 +502,6 @@ pub struct FocusActivity {
     pub pr: Option<FocusActivityPr>,
 }
 
-/// Versioned ix-board focus value for storage or transport by an opaque data service.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct FocusRecord {
-    /// Wire contract version for readers that do not share this Rust crate.
-    pub schema_version: u32,
-    /// Canonical typed focus members using Linear IDs.
-    pub selection: Vec<FocusMember>,
-    /// Unix seconds when ix-board produced this record.
-    pub reported_at: i64,
-    /// Linear-backed status and source fetch time.
-    pub status: FocusStatus,
-}
-
 /// One saved focus member, identified by its canonical Linear ID.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]

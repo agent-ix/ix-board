@@ -25,9 +25,9 @@ const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
 pub enum Command {
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
-        /// Program key in the coordinator configuration.
+        /// Registered program; the program whose herdr_workspace is the caller's by default.
         #[arg(long)]
-        program: String,
+        program: Option<String>,
         /// Total refresh deadline, including source processes and state writes.
         #[arg(long, default_value = "30s", value_parser = parse_timeout)]
         timeout: u64,
@@ -37,9 +37,9 @@ pub enum Command {
     },
     /// Read Claude Stop input and atomically claim at most one cached reminder.
     Hook {
-        /// Program key in the coordinator configuration.
+        /// Registered program; the program whose herdr_workspace is the caller's by default.
         #[arg(long)]
-        program: String,
+        program: Option<String>,
         /// Refresh bounded scoped evidence after exact native caller preflight.
         #[arg(long)]
         refresh: bool,
@@ -49,9 +49,9 @@ pub enum Command {
     },
     /// Explicit operator retry of one unresolved escalated condition.
     Retry {
-        /// Program key in the coordinator configuration.
+        /// Registered program; the program whose herdr_workspace is the caller's by default.
         #[arg(long)]
-        program: String,
+        program: Option<String>,
         /// Stable condition ID from the report.
         #[arg(long)]
         condition: String,
@@ -67,6 +67,17 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
     Ok(seconds)
 }
 
+/// The named program, else the registered program whose Herdr workspace is the caller's.
+#[implements("FR-055-AC-9")]
+fn program_name(explicit: Option<String>) -> Result<String, String> {
+    match explicit {
+        Some(program) => Ok(program),
+        None => crate::program_registry::select_configured(None)
+            .map(|program| program.name().to_owned())
+            .map_err(|error| error.to_string()),
+    }
+}
+
 /// Run an already parsed coordinator command with stable JSON and exit semantics.
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-8")]
 pub fn run(command: Command, json: bool) -> ExitCode {
@@ -76,7 +87,10 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             refresh,
             timeout,
         } => {
-            let output = match hook(&program, refresh, Duration::from_secs(timeout)) {
+            let output = match program_name(program)
+                .map_err(GuardError::Configuration)
+                .and_then(|program| hook(&program, refresh, Duration::from_secs(timeout)))
+            {
                 Ok(output) => output,
                 Err(error) => {
                     eprintln!("{error}");
@@ -92,6 +106,13 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             timeout,
             deadline_worker,
         } => {
+            let program = match program_name(program) {
+                Ok(program) => program,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return ExitCode::from(2);
+                }
+            };
             let timeout = Duration::from_secs(timeout);
             let report = if deadline_worker {
                 refresh(&program, timeout)
@@ -103,7 +124,15 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             emit_report(&report, json);
             ExitCode::from(report.exit_code())
         }
-        Command::Retry { program, condition } => match retry(&program, &condition) {
+        Command::Retry { program, condition } => {
+            let program = match program_name(program) {
+                Ok(program) => program,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return ExitCode::from(2);
+                }
+            };
+            match retry(&program, &condition) {
             Ok(report) => {
                 emit_report(&report, json);
                 ExitCode::SUCCESS
@@ -114,7 +143,8 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 emit_report(&report, json);
                 ExitCode::from(1)
             }
-        },
+        }
+        }
     }
 }
 
