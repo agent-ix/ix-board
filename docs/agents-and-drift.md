@@ -41,7 +41,7 @@ lane address is looked up in the engine report and its class maps to a verdict.
 team's next ready ticket.
 Queue failures appear once and leave verdicts unchanged. A blocker or project
 without a record keeps work out of the queue; `agents` lists each one in
-`ready_queue_warnings` (see [unavailable references](focus.md#unavailable-references)).
+`ready_queue_warnings` (see [unavailable references](scope.md#unavailable-references)).
 
 ### Worker counts and coverage
 

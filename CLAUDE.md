@@ -1,6 +1,6 @@
 # ix-board
 
-ix-board is a command-line tool and Rust library that reads a Linear workspace and answers planning questions (ready queue, focus reports, program review, agent activity, drift) from structured data. Ticket prose is data and never drives a decision. See [README.md](README.md) and [docs/](docs/how-it-works.md).
+ix-board is a command-line tool and Rust library that reads a Linear workspace and answers planning questions (ready queue, scope reports, program review, agent activity, drift) from structured data. Ticket prose is data and never drives a decision. See [README.md](README.md) and [docs/](docs/how-it-works.md).
 
 ## Commands
 
@@ -29,13 +29,16 @@ Backported from `agent-ix/ecaz`:
 ## Layout
 
 ```
-src/lib.rs             # read service, ready queue, focus, project chunk
+src/lib.rs             # read service, ready queue, scope reports, project chunk
 src/main.rs            # clap command tree and text renderers
 src/cache.rs           # SQLite snapshot cache (five-minute TTL) and hygiene baseline
 src/linear.rs          # Linear GraphQL client
 src/scope.rs           # selector resolution and leaf progress
-src/hygiene.rs         # focus hygiene report and diff
-src/program_review.rs  # scope file, scope check, roadmap
+src/hygiene.rs         # scope hygiene report and diff
+src/program_review.rs  # scope file, program check, roadmap
+src/work_scope.rs      # scope type, reference resolution, membership
+src/scope_cli.rs       # scope, program and skills command groups
+src/skills_check.rs    # skills check: skill-file invocations against the command tree
 src/{chain,orphans,reconcile}.rs   # program review commands
 src/drift.rs           # drift evidence, signals and alerts
 src/agents/            # agents verdicts, Herdr and harness adapters

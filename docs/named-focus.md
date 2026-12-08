@@ -2,7 +2,7 @@
 
 Library consumers (not the CLI) can store a **named selection**, evaluate many of
 them against one snapshot, and read that snapshot under a deadline. Nothing here
-changes `scope status`, `focus report`, or the existing read methods.
+changes `scope status` or the existing read methods.
 
 ## Named selection
 
@@ -33,7 +33,7 @@ selection always encodes to the same bytes, in kind order (initiative, project,
 milestone, issue) and then ID. `NamedSelection::new` sorts and removes duplicates.
 
 `decode_named_selection` reads version 3 only and checks the version first.
-Another version, including a version 2 `FocusRecord`, is
+Another version is
 `Error::UnsupportedSchemaVersion { found, supported }`. A version 3 document that
 is malformed (missing or unknown member, milestone without `project_id`, a kind
 other than the four above, duplicate member) is `Error::InvalidNamedSelection`.
@@ -41,7 +41,7 @@ Nothing is converted or filled in: a missing `include` is an error, never an emp
 list or a whole-team selection. `include: []` is the explicit empty selection.
 
 To build a selection from names, use `canonicalize_named_selection`. It accepts
-the same names, identifiers, UUIDs and `<project>/<milestone>` forms as `focus
+the same names, identifiers, UUIDs and `<project>/<milestone>` forms as `scope
 status`, and refuses a missing, ambiguous, other-team, or project-mismatched member
 without producing a partial document. It has no deadline of its own. To create or
 update a definition from names under one deadline, use
@@ -84,7 +84,7 @@ ordered by key, and teams by team key.
   usual error.
 - **Unavailable references.** A missing parent, prerequisite, project or milestone
   record does not fail the batch. Its `warnings` member lists them, as in
-  [focus reads](focus.md#unavailable-references). A selection that depends on a
+  [focus reads](scope.md#unavailable-references). A selection that depends on a
   missing parent, prerequisite or project is `incomplete` with
   `unavailable_references` under `unknown_facts`. So is a selection with a ticket
   member while any issue of its team has a missing parent.

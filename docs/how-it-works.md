@@ -12,7 +12,7 @@ Ticket descriptions and comments are returned as data. ix-board does not change
 its behavior because of their content and does not call a language model. Description
 text is used in two places: `search` matches it, and `scope plan` shows
 an acceptance-criteria excerpt from it. Neither affects readiness, ordering or
-focus membership.
+scope membership.
 
 GitHub is read only for pull requests linked by structured Linear attachments
 and for the repositories in a scope file. ix-board does not read or write GitHub

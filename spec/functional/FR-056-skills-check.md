@@ -36,3 +36,8 @@ that does not exist.
 | FR-056-AC-2 | An unknown ix-board subcommand or flag is reported as `file:line` and makes the command exit non-zero; valid invocations with placeholders pass. | Test |
 | FR-056-AC-3 | `agent-msg` paths and flags are validated from cached `--help` output, and an unknown subcommand or flag is reported. | Test |
 | FR-056-AC-4 | The plugin skills in this repository pass `skills check`. | Test |
+
+## Dependencies
+
+- The ix-board command tree (clap), read in process.
+- `agent-msg <path> --help` for `agent-msg` invocations; unavailable help is reported as a finding.

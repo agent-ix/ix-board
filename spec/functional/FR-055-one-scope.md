@@ -93,13 +93,13 @@ JSON field.
 | FR-055-AC-2 | Names resolve exactly and ignoring case to an initiative or project reference with its label; a ticket identifier passes through; `kind:value` fixes the kind; an unknown name lists near candidates, an ambiguous name lists every match, and a reference named twice is refused. | Test |
 | FR-055-AC-3 | `scope set --program P` writes `[scope]` (refs with id and label, description, set_by, set_at_ms) to the program's scope file and `scope show --program P` reads it back; `scope clear --program P` removes it. | Test |
 | FR-055-AC-4 | A ticket is in scope through an explicit ticket reference or an ancestor's, a project reference, or an initiative reference's projects, and not otherwise. | Test |
-| FR-055-AC-5 | `scope status|plan|hygiene|expand --program P` report the selection of the program's scope references. | Test |
+| FR-055-AC-5 | `scope status`, `scope plan`, `scope hygiene` and `scope expand` with `--program P` report the selection of the program's scope references. | Test |
 | FR-055-AC-6 | The first ticket reference of a lane scope is the lane's `current` ticket in `fleet status`, and the lane's explicit ticket references are its reserved tickets. | Test |
 | FR-055-AC-7 | An observed ticket outside the lane scope gives one `out_of_scope` notice naming both; two lanes sharing a project or initiative reference give one `scope_overlap` notice naming both lanes and the shared references. | Test |
 | FR-055-AC-8 | A scope file without `version = 2` is refused with a message naming its version and `ix-board scope set`. | Test |
 | FR-055-AC-9 | Without `--program`, the program is the single registered program whose Herdr workspace is the caller's; no match, several, or an unknown caller is an error listing the registered programs; `[fleet].program` is refused. | Test |
-| FR-055-AC-10 | `program create` writes a new scope file and appends a registry entry that leaves the rest of the configuration byte for byte; `program lane add|remove` rewrite the roster; `program lane list` reports unregistered lanes without failing. | Test |
-| FR-055-AC-11 | `fleet assign LANE <name|ref>...` resolves the references, refuses a caller that is not the program's `orchestrator`, and writes the lane scope through relay-core. | Test |
+| FR-055-AC-10 | `program create` writes a new scope file and appends a registry entry that leaves the rest of the configuration byte for byte; `program lane add` and `program lane remove` rewrite the roster; `program lane list` reports unregistered lanes without failing. | Test |
+| FR-055-AC-11 | `fleet assign LANE <refs>...` resolves the references, refuses a caller that is not the program's `orchestrator`, and writes the lane scope through relay-core. | Test |
 | FR-055-AC-12 | `scope resolve --json` prints the resolved refs and writes nothing; an unknown or ambiguous name exits non-zero with the `error`, `input` and `candidates` JSON on stdout. | Test |
 | FR-055-AC-13 | `scope show --json` prints the owner kind and id with the scope or null, and `program show --json` prints the program's roles, lanes and scope. | Test |
 | FR-055-AC-14 | A `fleet assign` whose message was sent but whose scope write failed exits non-zero, says `sent, scope not stored` and `do not resend`, names `scope set --lane`, and sends once. | Test |
