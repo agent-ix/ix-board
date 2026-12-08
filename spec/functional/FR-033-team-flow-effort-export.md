@@ -34,8 +34,11 @@ The exporter reads the shared `relay-work-wire` event contract. Transition IDs,
 cursors and derived state commit atomically to a versioned SQLite journal.
 Current version-3 snapshots establish current bindings without fabricating past starts.
 A lead's orchestration is scope effort only when its snapshot lane scope lies in the team scope:
-one of its references is a ticket in the selected tickets or the scope population, or a selected
-project or initiative.
+a ticket of the scope population is a member of the lane scope by the FR-055 membership rule
+(a ticket reference names it or an ancestor, a project reference is its project, or an initiative
+reference holds its project), or a reference is a selected ticket, project or initiative.
+The journal has schema version 2; a journal of another version is refused unchanged with a
+message naming the file to delete.
 The snapshot `paused` object in force at the observation time is the lead's pause.
 Stage residence is distinct from sampled lifecycle execution. Scope additions,
 removals, decomposition, cancellation and reported completion are separate.
@@ -73,6 +76,7 @@ evidence is retained for at most seven days within a 64 MiB SQLite file limit.
 | FR-033-AC-14 | The exporter serves the fleet tick gauges from the last committed tick in the fleet ledger, omits them when it is older than twice the tick interval, serves the ready-buffer deficit with bounded labels, and omits each value whose source is unavailable. | Test |
 | FR-033-AC-15 | The exporter decodes only version-3 work snapshots and refuses an older snapshot with `scope`. A lead's orchestration counts as scope effort only when a reference of its snapshot lane scope is a ticket among the selected tickets or the scope population, or a selected project or initiative; no lane scope, or one outside the team scope, leaves it unattributed. A snapshot `paused` object in force at its observation time marks the lead paused and an absent or ended one marks it not paused. A change of lane scope within one session counts one `scope_revisions` change. | Test |
 | FR-033-AC-16 | Each exporter scope names a registered `program`. Its Linear team selector is the program's `linear_team`, its leads are the program's coordinator, orchestrator and planner, and its Herdr workspace is the program's `herdr_workspace` (or the program name); `selectors` may narrow it by initiatives, projects and tickets only. A scope with `leads`, `herdr_teams` or `selectors.team`, an unregistered program, or a program without `linear_team` is refused before the exporter binds or reads a source. | Test |
+| FR-033-AC-17 | A version-1 journal (earlier state field names) is refused unchanged with a message naming the journal file and telling the operator to delete it; a new journal is created at version 2. A lane scoped to a project inside a selected initiative is scope effort. | Test |
 
 ## Dependencies
 

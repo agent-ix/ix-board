@@ -18,7 +18,7 @@ The `ix-board fleet assign <lane> <name|ref>... [--description TEXT]` command SH
 references ([FR-055](./FR-055-one-scope.md)), send the exact text of the assigned tickets to the
 lane through the relay library, write the lane scope through relay-core, record the assignment in the fleet ledger,
 print `sent` and exit. It does not wait for the lane. Whether the lane works the first ticket
-is the fleet engine's scope ([FR-037](./FR-037-fleet-scope-and-drift.md)).
+is the fleet engine's scope ([FR-037](./FR-037-fleet-observed-ticket-and-drift.md)).
 The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 
 ## Behavior

@@ -61,9 +61,9 @@ started, attached to an open PR or represented by a live branch is not unowned w
 NO_READY_WORK requires complete scope, lane, assignment, blocker, PR and branch inventory; it is
 scoped absence of unowned ready work, never permission to widen scope.
 
-The coordinator store has schema version 2. A store of any other version is refused with the
-message `unsupported coordinator store version; delete the state database to reset it`. There is
-no migration.
+The coordinator store has schema version 3 and holds only cached state. A store of any other
+version is discarded on open: its report, condition, binding-hint and prompt-budget tables are
+dropped and rebuilt empty. Nothing is converted.
 
 Continuous idle is the run of fresh IDLE observations sharing the same native session and
 known turn-close identity, not the newest relay event's age. The idle proof comes from the
@@ -112,6 +112,7 @@ When a lane's observed ticket is outside its lane scope, the lane carries an `ou
 | FR-054-AC-18 | The guard revision is a hash of the lower-case program name, the lower-case coordinator address and the set of lower-case worker lane addresses. Editing projects, repositories, initiatives, lane `owns` text, lane slots, the plan, other roles or comments leaves it unchanged; adding, removing or renaming a lane, or changing the coordinator, changes it. | Test |
 | FR-054-AC-19 | The guard resolves `--program` through `[programs.<P>]` (case-insensitive, unique): it takes `scope` and `enforce` from the entry and `coordinator` from the scope file, and `[coordinator]` accepts only `state_path`. A configuration with `[coordinator.programs]`, or a registry entry with `coordinator`, is refused with an error naming the new place; a scope file without `coordinator` is refused with an error naming that field. | Test |
 | FR-054-AC-20 | The membership revision is a hash of the lower-case `linear_team`, the set of lower-case project names and the set of lower-case repository names; editing lanes, roles, `owns`, slots, the plan or comments leaves it unchanged. A cached report and the idle continuity of its lanes are keyed by both revisions: after a project, repository or `linear_team` edit the Stop hook does not claim from the earlier report, and an idle lane starts a new idle run. | Test |
+| FR-054-AC-21 | A coordinator store of another schema version (an earlier build's cached report with retired field names) is discarded on open and rebuilt empty; refresh then succeeds without a decode error. | Test |
 ## Operational Limits
 
 The scheduled check is required: Stop cannot wake an already idle coordinator and does not run
@@ -128,7 +129,7 @@ creating repeated staffing prompts or owner requests.
 - [FR-019](FR-019-program-scope-check.md): the program registry and the scope file.
 - [FR-001](FR-001-ready-queue.md): structured readiness and queue ordering.
 - [FR-034](FR-034-fleet-lane-status.md): shared lane classification and owned-work evidence.
-- [FR-037](FR-037-fleet-scope-and-drift.md): shared hook-derived ticket scope for uptake verification.
+- [FR-037](FR-037-fleet-observed-ticket-and-drift.md): shared hook-derived ticket scope for uptake verification.
 - [ix-relay FR-072](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-072-ordered-lane-assignment-list.md): versioned current assignment records.
 - [ix-relay FR-076](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-076-operator-lane-pause.md): operator lane pauses read at relay time.
 - ix-relay lane scopes (SWM-797): the lane scope of each lane.

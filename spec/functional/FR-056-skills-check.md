@@ -23,7 +23,9 @@ that does not exist.
 2. `agent-msg` invocations are checked by running `agent-msg <subcommand path> --help`
    once per distinct path and reading the flags and subcommands it lists; results are
    cached for the run. An `agent-msg` that cannot run is reported, not passed.
-3. Positional placeholders (`<P>`, `ADDR`, `…`, `...`, quoted text) are allowed. Text
+3. Positional placeholders (`<P>`, `ADDR`, `…`, `...`, quoted text) are allowed. A placeholder
+   where a subcommand is expected ends the subcommand path, and the flags after it are still
+   checked against the command reached so far. Text
    after a shell operator (`|`, `&&`, `;`, `>`, `2>`) is not part of the invocation.
 4. The command prints each finding as `file:line: reason` and exits 0 only when there
    is none.
@@ -33,7 +35,7 @@ that does not exist.
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-056-AC-1 | Invocations in inline code and fenced blocks of `SKILL.md` and `references/*.md` are extracted with their line numbers; other Markdown files and prose are ignored. | Test |
-| FR-056-AC-2 | An unknown ix-board subcommand or flag is reported as `file:line` and makes the command exit non-zero; valid invocations with placeholders pass. | Test |
+| FR-056-AC-2 | An unknown ix-board subcommand or flag is reported as `file:line` and makes the command exit non-zero; valid invocations with placeholders pass. An unknown flag after a placeholder in subcommand position (`ix-board scope <name> --nope`) is still reported. | Test |
 | FR-056-AC-3 | `agent-msg` paths and flags are validated from cached `--help` output, and an unknown subcommand or flag is reported. | Test |
 | FR-056-AC-4 | The plugin skills in this repository pass `skills check`. | Test |
 

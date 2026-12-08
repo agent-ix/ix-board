@@ -42,7 +42,7 @@ without an LLM or prose interpretation. The read SHALL not mutate any source.
 - GitHub PR creation and merge events, including PRs opened before the window
   and merged inside it, plus branch/title ticket identifiers; commit events
   with ticket identifiers; per-lead herdr busy state and OTel spending events.
-- When the [FR-037](./FR-037-fleet-scope-and-drift.md) lane evidence is available, per-lane busy state and branch/PR/commit attribution derived from hook events MAY supply the herdr, OpenTelemetry and GitHub inputs above; an input fleet evidence does not carry stays absent.
+- When the [FR-037](./FR-037-fleet-observed-ticket-and-drift.md) lane evidence is available, per-lane busy state and branch/PR/commit attribution derived from hook events MAY supply the herdr, OpenTelemetry and GitHub inputs above; an input fleet evidence does not carry stays absent.
 - Zero or more `priority_goals`, each identifying a Linear project or
   milestone by its exact identifier/name, or explicit issue IDs when no
   project or milestone identifies the goal. Each goal SHALL have a positive
