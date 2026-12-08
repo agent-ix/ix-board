@@ -64,9 +64,9 @@ pub fn event(json: &str, position: usize) -> Result<RawEvent, Violation> {
     })
 }
 
-/// Decodes the focus fields carried alongside a relay activity event.
+/// Decodes the observed-ticket fields carried alongside a relay activity event.
 ///
-/// A valid event without either focus field is not a focus observation.
+/// A valid event without either observed-ticket field is not an observed ticket.
 #[implements("FR-053-AC-1", "FR-053-AC-10")]
 pub fn observed_event(
     json: &str,

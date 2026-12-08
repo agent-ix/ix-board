@@ -596,7 +596,7 @@ mod tests {
     fn unknown_ix_board_subcommands_and_flags_are_findings_and_placeholders_pass() {
         let root = tree();
         let mut help = agent_msg();
-        let text = "`ix-board scope show --program <P> --json`\n`ix-board scope set QSL-1 \"Parser work\"`\n`ix-board scope show [--program P | --lane ADDR]`\n`ix-board focus status`\n`ix-board next --program qsl`\n`ix-board <command>`\n";
+        let text = "`ix-board scope show --program <P> --json`\n`ix-board scope set QSL-1 \"Parser work\"`\n`ix-board scope show [--program P | --lane ADDR]`\n`ix-board bogus status`\n`ix-board next --program qsl`\n`ix-board <command>`\n";
         let (count, findings) = check_text(Path::new("s/SKILL.md"), text, &root, &mut help);
         assert_eq!(count, 6);
         let shown: Vec<(usize, &str)> = findings
@@ -606,7 +606,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (4, "`ix-board` has no subcommand focus"),
+                (4, "`ix-board` has no subcommand bogus"),
                 (5, "`ix-board next` has no flag --program"),
             ]
         );
@@ -615,7 +615,7 @@ mod tests {
             invocations: count,
             findings,
         };
-        assert!(render(&report).starts_with("s/SKILL.md:4: `ix-board` has no subcommand focus"));
+        assert!(render(&report).starts_with("s/SKILL.md:4: `ix-board` has no subcommand bogus"));
     }
 
     #[trace("FR-056-AC-3")]
@@ -623,7 +623,7 @@ mod tests {
     fn agent_msg_paths_and_flags_come_from_cached_help() {
         let root = tree();
         let mut help = agent_msg();
-        let text = "`agent-msg send --urgent ADDR \"hi\"`\n`agent-msg whoami --json`\n`agent-msg focus set`\n`agent-msg whoami --verbose`\n";
+        let text = "`agent-msg send --urgent ADDR \"hi\"`\n`agent-msg whoami --json`\n`agent-msg bogus set`\n`agent-msg whoami --verbose`\n";
         let (_, findings) = check_text(Path::new("SKILL.md"), text, &root, &mut help);
         let shown: Vec<(usize, &str)> = findings
             .iter()
@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(
             shown,
             [
-                (3, "`agent-msg` has no subcommand focus"),
+                (3, "`agent-msg` has no subcommand bogus"),
                 (4, "`agent-msg whoami` has no flag --verbose"),
             ]
         );

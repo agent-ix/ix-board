@@ -69,13 +69,36 @@ fn parse_timeout(value: &str) -> Result<u64, String> {
 
 /// The named program, else the registered program whose Herdr workspace is the caller's.
 #[implements("FR-055-AC-9")]
-fn program_name(explicit: Option<String>) -> Result<String, String> {
+fn program_name(
+    explicit: Option<String>,
+) -> Result<String, crate::program_registry::RegistryError> {
     match explicit {
         Some(program) => Ok(program),
         None => crate::program_registry::select_configured(None)
-            .map(|program| program.name().to_owned())
-            .map_err(|error| error.to_string()),
+            .map(|program| program.name().to_owned()),
     }
+}
+
+/// [`program_name`] for `check` and `retry`: no program for the caller's workspace exits 2,
+/// with `{"error":"no_program","workspace":…}` on stdout under `--json`; any other selection
+/// failure exits 3.
+#[implements("FR-055-AC-16")]
+fn program_or_exit(explicit: Option<String>, json: bool) -> Result<String, ExitCode> {
+    program_name(explicit).map_err(|error| {
+        eprintln!("{error}");
+        match error {
+            crate::program_registry::RegistryError::NoProgram { workspace, .. } => {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"error": "no_program", "workspace": workspace})
+                    );
+                }
+                ExitCode::from(2)
+            }
+            _ => ExitCode::from(3),
+        }
+    })
 }
 
 /// Run an already parsed coordinator command with stable JSON and exit semantics.
@@ -88,7 +111,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             timeout,
         } => {
             let output = match program_name(program)
-                .map_err(GuardError::Configuration)
+                .map_err(|error| GuardError::Configuration(error.to_string()))
                 .and_then(|program| hook(&program, refresh, Duration::from_secs(timeout)))
             {
                 Ok(output) => output,
@@ -106,12 +129,9 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             timeout,
             deadline_worker,
         } => {
-            let program = match program_name(program) {
+            let program = match program_or_exit(program, json) {
                 Ok(program) => program,
-                Err(error) => {
-                    eprintln!("{error}");
-                    return ExitCode::from(2);
-                }
+                Err(code) => return code,
             };
             let timeout = Duration::from_secs(timeout);
             let report = if deadline_worker {
@@ -125,12 +145,9 @@ pub fn run(command: Command, json: bool) -> ExitCode {
             ExitCode::from(report.exit_code())
         }
         Command::Retry { program, condition } => {
-            let program = match program_name(program) {
+            let program = match program_or_exit(program, json) {
                 Ok(program) => program,
-                Err(error) => {
-                    eprintln!("{error}");
-                    return ExitCode::from(2);
-                }
+                Err(code) => return code,
             };
             match retry(&program, &condition) {
                 Ok(report) => {

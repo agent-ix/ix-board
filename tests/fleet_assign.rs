@@ -8,8 +8,8 @@
 
 use ix_board::fleet::FleetConfig;
 use ix_board::fleet::assign::{
-    AssignBus, AssignCaller, AssignError, AssignFailure, AssignLedger, AssignReport, AssignRequest, NoLedger,
-    RegistryView, assign, render_text,
+    AssignBus, AssignCaller, AssignError, AssignFailure, AssignLedger, AssignReport, AssignRequest,
+    NoLedger, RegistryView, assign, render_text,
 };
 use ix_board::fleet::ledger::AssignSink;
 use ix_board::fleet::observed::ObservedEvent;

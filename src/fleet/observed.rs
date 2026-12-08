@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Lane focus derived on read from hook events (FR-037): the ticket named by the branch, else
+//! The observed ticket derived on read from hook events (FR-037): the ticket named by the branch, else
 //! by the worktree directory, of the lane's recent tool-call events. No self-report is read and
 //! nothing is stored.
 
@@ -13,7 +13,7 @@ use serde::Serialize;
 use super::assign::AssignBus;
 use super::{FleetConfig, FleetReport};
 
-/// Derive current lane focus from one shared relay event read without recording assignments.
+/// Derive current observed ticket from one shared relay event read without recording assignments.
 ///
 /// # Errors
 ///
@@ -42,7 +42,7 @@ pub(crate) fn derive_states(
     activity: &BTreeMap<String, Vec<ObservedEvent>>,
 ) -> BTreeMap<String, Observed> {
     let window_ms = i64::try_from(config.observed_window.as_millis()).unwrap_or(i64::MAX);
-    let mut focus = BTreeMap::new();
+    let mut observed = BTreeMap::new();
     for row in &report.rows {
         let key = row.lane.to_lowercase();
         let tickets = assignments.get(&key).map_or(&[][..], Vec::as_slice);
@@ -50,9 +50,9 @@ pub(crate) fn derive_states(
             continue;
         };
         let keys = super::assign::ticket_keys(&config.team_keys, tickets);
-        focus.insert(key, derive(events, report.run_ms, window_ms, None, &keys));
+        observed.insert(key, derive(events, report.run_ms, window_ms, None, &keys));
     }
-    focus
+    observed
 }
 
 /// One hook event of a lane with the location it touched.
@@ -68,7 +68,7 @@ pub struct ObservedEvent {
     pub session: String,
 }
 
-/// The focus of a lane at one moment.
+/// The observed ticket of a lane at one moment.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Observed {
@@ -92,7 +92,7 @@ pub enum Observed {
 }
 
 impl Observed {
-    /// The focused ticket when the focus is unambiguous.
+    /// The observed ticket when it is unambiguous.
     #[must_use]
     pub fn ticket(&self) -> Option<&str> {
         match self {
@@ -170,7 +170,7 @@ pub(super) fn event_ticket(event: &ObservedEvent, keys: &[String]) -> Option<Str
     })
 }
 
-/// The focus at `at_ms` over the events inside `window_ms` before it, and not before
+/// The observed ticket at `at_ms` over the events inside `window_ms` before it, and not before
 /// `not_before_ms` when given (confirmation of an order considers only the events after the
 /// order was sent, so a lane that left another ticket is not held ambiguous by the window).
 #[must_use]
@@ -234,7 +234,7 @@ mod tests {
         }
     }
 
-    fn focus_report(lanes: &[&str], at_ms: i64) -> FleetReport {
+    fn observed_report(lanes: &[&str], at_ms: i64) -> FleetReport {
         FleetReport {
             schema_version: super::super::SCHEMA_VERSION,
             complete: true,
@@ -272,7 +272,7 @@ mod tests {
 
     #[test]
     #[trace("FR-037-AC-1", "FR-037-AC-4", "FR-054-AC-2", "FR-054-AC-6")]
-    fn shared_focus_read_uses_hook_branches_and_directories_instead_of_reported_focus() {
+    fn shared_observed_read_uses_hook_branches_and_directories_instead_of_reported_tickets() {
         let config = FleetConfig {
             team_keys: keys(),
             observed_window: std::time::Duration::from_millis(1000),
@@ -281,7 +281,7 @@ mod tests {
         let branch_lane = "draco:qsl:code";
         let directory_lane = "draco:qsl:review";
         let missing_lane = "draco:qsl:unreadable";
-        let report = focus_report(&[branch_lane, directory_lane, missing_lane], 200);
+        let report = observed_report(&[branch_lane, directory_lane, missing_lane], 200);
         let assignments = BTreeMap::from([(branch_lane.to_owned(), vec!["IR-42".into()])]);
         let activity = BTreeMap::from([
             (
@@ -305,7 +305,7 @@ mod tests {
         );
         assert!(
             !states.contains_key(missing_lane),
-            "a missing event read cannot become a self-reported focus"
+            "a missing event read cannot become a self-reported ticket"
         );
     }
 

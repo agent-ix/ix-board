@@ -186,7 +186,7 @@ pub struct RegistryView {
     pub registrations: Vec<(AgentName, String)>,
 }
 
-/// The relay operations `fleet assign`, the action-send record and the focus reader use.
+/// The relay operations `fleet assign`, the action-send record and the scope reader use.
 /// Why one relay-core assignment did not complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssignFailure {
@@ -278,10 +278,9 @@ impl AssignBus for Relay {
     fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure> {
         match Relay::assign(self, lane, &scope.into(), msg) {
             Ok(assigned) => Ok(assigned.scope.set_at_ms),
-            Err(relay_core::Error::Assign(relay_core::assignment::AssignError::SentScopeNotStored {
-                reason,
-                ..
-            })) => Err(AssignFailure::SentScopeNotStored(reason)),
+            Err(relay_core::Error::Assign(
+                relay_core::assignment::AssignError::SentScopeNotStored { reason, .. },
+            )) => Err(AssignFailure::SentScopeNotStored(reason)),
             Err(error) => Err(AssignFailure::NotSent(error.to_string())),
         }
     }
@@ -482,7 +481,7 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
 }
 
 /// Sends the lane its tickets, stores the ordered list, records the assignment and returns. It
-/// never waits for the lane: whether the lane works the ticket is the fleet engine's focus.
+/// never waits for the lane: whether the lane works the ticket is the fleet engine's scope.
 ///
 /// # Errors
 ///

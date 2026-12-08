@@ -6,8 +6,9 @@
 //! loopback server; nothing here reads the process environment or a real credential.
 
 use ix_board::{
-    Clock, Deadline, Error, Issue, IssueId, LinearGraphQlSource, Project, ProjectId, ProjectStatusCategory, ReadPolicy, ReadService, TeamKey, WorkflowStateType,
-    WorkspaceSnapshot, WorkspaceSource,
+    Clock, Deadline, Error, Issue, IssueId, LinearGraphQlSource, Project, ProjectId,
+    ProjectStatusCategory, ReadPolicy, ReadService, TeamKey, WorkflowStateType, WorkspaceSnapshot,
+    WorkspaceSource,
 };
 use ix_cli_kit::secrets::{
     AppScope, CredentialBackend, DeleteStatus, Presence, SecretError, SecretKey, SecretStore,
@@ -383,9 +384,9 @@ fn old_and_new_cache_entries_coexist_with_old_readers_and_writers() {
     assert_eq!(source.reads(), 3);
 }
 
-#[trace("FR-004-AC-11")]
+#[trace("FR-055-AC-15")]
 #[test]
-fn a_cache_created_before_the_evidence_columns_still_opens_and_serves_legacy_reads() {
+fn a_cache_without_the_layout_version_is_discarded_and_read_again() {
     let directory = tempfile::tempdir().expect("dir");
     let path = cache_path(&directory);
     let snapshot = WorkspaceSnapshot {
@@ -411,16 +412,12 @@ fn a_cache_created_before_the_evidence_columns_still_opens_and_serves_legacy_rea
     let mut service = open(&source, &clock, &path);
     service
         .workspace_snapshot()
-        .expect("legacy read of an old entry");
+        .expect("the old cache is discarded and read again");
     assert_eq!(
         source.reads(),
-        0,
-        "the old entry is still fresh for legacy reads"
+        1,
+        "an entry of an older cache layout is never served"
     );
-    service
-        .workspace_snapshot_bounded(&policy(240, Duration::from_secs(5)))
-        .expect("bounded read refreshes it");
-    assert_eq!(source.reads(), 1);
 }
 
 #[trace("FR-004-AC-14")]
@@ -1125,4 +1122,3 @@ fn an_old_writer_replacing_the_payload_in_the_same_second_voids_the_evidence() {
         .expect("cached read");
     assert_eq!(source.reads(), 2);
 }
-

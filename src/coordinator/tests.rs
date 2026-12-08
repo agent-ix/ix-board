@@ -435,15 +435,15 @@ fn only_fresh_work_on_expected_ticket_confirms_recovery() {
     let initial = mature(&mut store, PROGRAM, Some("SWM-1"));
     let id = initial.findings[0].id.clone();
     assert!(claim(&mut store, PROGRAM, START + 10 * MINUTE).is_some());
-    let mut wrong_focus = lane(ClassKind::Working, Some("SWM-1"));
-    wrong_focus.observed = Some("SWM-2".into());
+    let mut wrong_scope = lane(ClassKind::Working, Some("SWM-1"));
+    wrong_scope.observed = Some("SWM-2".into());
     let wrong = store
         .observe(
             PROGRAM,
             &entry(true),
-            observation(START + 15 * MINUTE, vec![wrong_focus], &[]),
+            observation(START + 15 * MINUTE, vec![wrong_scope], &[]),
         )
-        .expect("wrong focus observation");
+        .expect("wrong scope observation");
     assert!(
         wrong
             .findings

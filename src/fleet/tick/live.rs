@@ -525,7 +525,7 @@ pub fn run(file: Option<&toml::Value>, session: Option<&str>) -> Result<TickOutp
 /// host budget, plus the commit reserve.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(45);
 
-/// The time a tick keeps for its commit: relay sends, the focus read and the ledger write.
+/// The time a tick keeps for its commit: relay sends, the observed ticket read and the ledger write.
 const COMMIT_RESERVE: Duration = Duration::from_secs(5);
 
 /// How a tick spends its command deadline. The engine keeps the configured host budget, as
@@ -650,7 +650,7 @@ pub fn run_with_timeout(
     )
 }
 
-/// The FR-037 focus state of each lane, read in one relay stream pass. Missing or unreadable
+/// The FR-037 observed ticket of each lane, read in one relay stream pass. Missing or unreadable
 /// activity is kept unavailable and never treated as a successful push.
 /// What a tick commits besides its report.
 pub struct TickInputs<'a> {
@@ -679,7 +679,7 @@ pub fn commit_with_sends(
 ) -> Result<TickOutput, FleetError> {
     ledger::action_sends(config, inputs.settings, report, bus);
     let empty_assignments = BTreeMap::new();
-    let focus = match crate::fleet::observed::read_states(
+    let observed = match crate::fleet::observed::read_states(
         config,
         report,
         inputs
@@ -689,7 +689,7 @@ pub fn commit_with_sends(
             .unwrap_or(&empty_assignments),
         bus,
     ) {
-        Ok(focus) => focus,
+        Ok(observed) => observed,
         Err(error) => {
             report.add_unreadable_source("relay:activity", error);
             BTreeMap::new()
@@ -710,7 +710,7 @@ pub fn commit_with_sends(
             facts: inputs.facts,
             orders: inputs.orders,
             session: inputs.session,
-            focus: &focus,
+            observed: &observed,
         })
         .map_err(|e| FleetError::Ledger(e.to_string()))
 }

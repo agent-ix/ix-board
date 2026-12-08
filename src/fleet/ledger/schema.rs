@@ -9,7 +9,7 @@
 use ix_trace_rs::implements;
 
 /// The schema version this build writes.
-pub const VERSION: i64 = 13;
+pub const VERSION: i64 = 14;
 
 pub const V1: &str = "
 CREATE TABLE run(
@@ -18,7 +18,7 @@ CREATE TABLE tick(
   id INTEGER PRIMARY KEY AUTOINCREMENT, started_at INTEGER NOT NULL, committed_at INTEGER);
 CREATE TABLE lane_interval(
   id INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT NOT NULL, host TEXT NOT NULL,
-  class TEXT NOT NULL, reason TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, focus TEXT);
+  class TEXT NOT NULL, reason TEXT, started_at INTEGER NOT NULL, ended_at INTEGER, observed TEXT);
 CREATE TABLE action(
   id INTEGER PRIMARY KEY AUTOINCREMENT, tick_id INTEGER, kind TEXT NOT NULL, lane TEXT,
   emitted_at INTEGER NOT NULL, executed_at INTEGER, resolved_at INTEGER);
@@ -87,7 +87,7 @@ pub const V2: &[&str] = &[
        closed_tick INTEGER, closed_at INTEGER)",
     "CREATE TABLE drift_finding(
        finding_id INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT NOT NULL, rule TEXT NOT NULL,
-       focus TEXT, opened_tick INTEGER, opened_at INTEGER NOT NULL, closed_at INTEGER,
+       observed TEXT, opened_tick INTEGER, opened_at INTEGER NOT NULL, closed_at INTEGER,
        evidence_times TEXT)",
     "CREATE TABLE action_send(
        action_id INTEGER NOT NULL, sent_at INTEGER NOT NULL, sender_addr TEXT NOT NULL,
@@ -918,7 +918,7 @@ pub fn views() -> Vec<String> {
            FROM plan_coverage_gap_rows WHERE kind='short_queue'"
             .to_owned(),
         "CREATE VIEW drift_findings AS
-           SELECT finding_id,lane,rule,focus,opened_tick,opened_at,closed_at,evidence_times,
+           SELECT finding_id,lane,rule,observed,opened_tick,opened_at,closed_at,evidence_times,
                   COALESCE(closed_at,opened_at) AS at_ms,
                   max(1, (COALESCE(closed_at,(SELECT MAX(relay_ms) FROM run)) - opened_at -
                     COALESCE((SELECT grace_s FROM run ORDER BY sequence DESC LIMIT 1),

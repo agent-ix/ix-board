@@ -640,7 +640,7 @@ fn project_chunk_returns_goal_milestones_open_tickets_and_dependency_layers() {
 
 /// Trace: FR-011-AC-1, FR-011-AC-2, FR-011-AC-3, FR-011-AC-6
 #[test]
-fn focus_expansion_unions_selectors_groups_milestones_and_layers_blockers() {
+fn scope_expansion_unions_selectors_groups_milestones_and_layers_blockers() {
     let directory = TempDir::new().expect("temporary directory");
     let mut first = project("p1", "SWM-P1", "Started", 2, 1.0);
     first.initiatives = vec![ix_board::Initiative {
@@ -698,30 +698,30 @@ fn focus_expansion_unions_selectors_groups_milestones_and_layers_blockers() {
         ManualClock::new(100),
         &directory,
     );
-    let selection = ix_board::FocusSelection {
+    let selection = ix_board::ScopeSelectors {
         initiatives: vec!["Delivery".to_owned()],
         projects: vec!["SWM-P1".to_owned()],
         issues: vec!["SWM-10".to_owned()],
         ..Default::default()
     };
-    let first_result = reads.focus_expand(&selection).expect("focus expansion");
-    let repeated = reads.focus_expand(&selection).expect("repeat expansion");
+    let first_result = reads.scope_expand(&selection).expect("scope expansion");
+    let repeated = reads.scope_expand(&selection).expect("repeat expansion");
 
     let hygiene_by_name = reads
-        .focus_hygiene(
-            &ix_board::FocusSelection {
+        .scope_hygiene(
+            &ix_board::ScopeSelectors {
                 initiatives: vec!["Delivery".to_owned()],
-                ..ix_board::FocusSelection::default()
+                ..ix_board::ScopeSelectors::default()
             },
             "2026-10-06T00:00:00Z",
             30,
         )
         .expect("hygiene by initiative name");
     let hygiene_by_identifier = reads
-        .focus_hygiene(
-            &ix_board::FocusSelection {
+        .scope_hygiene(
+            &ix_board::ScopeSelectors {
                 initiatives: vec!["i-10".to_owned()],
-                ..ix_board::FocusSelection::default()
+                ..ix_board::ScopeSelectors::default()
             },
             "2026-10-06T00:00:00Z",
             30,
@@ -773,7 +773,7 @@ fn focus_expansion_unions_selectors_groups_milestones_and_layers_blockers() {
 
 /// Trace: FR-010-AC-8, FR-016-AC-4
 #[test]
-fn empty_milestone_is_a_valid_saved_focus_member() {
+fn empty_milestone_is_a_valid_saved_scope_member() {
     let directory = TempDir::new().expect("temporary directory");
     let mut selected = project("p1", "SWM-P1", "Started", 2, 1.0);
     selected.milestones = vec![Milestone {
@@ -793,12 +793,12 @@ fn empty_milestone_is_a_valid_saved_focus_member() {
         ManualClock::new(100),
         &directory,
     );
-    let selection = ix_board::FocusSelection {
+    let selection = ix_board::ScopeSelectors {
         milestones: vec!["M1 Spec".to_owned()],
         ..Default::default()
     };
     let status = reads
-        .focus_status(&selection)
+        .scope_status(&selection)
         .expect("empty milestone status");
     assert_eq!(status.projects[0].progress.total, 0);
     assert!(status.ready_queue.is_empty());
@@ -806,7 +806,7 @@ fn empty_milestone_is_a_valid_saved_focus_member() {
 
 /// Trace: FR-012-AC-1, FR-012-AC-2, FR-012-AC-3, FR-012-AC-4, FR-012-AC-5, FR-012-AC-7, FR-016-AC-4
 #[test]
-fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
+fn scope_status_scopes_progress_blockers_and_ready_work_to_scope_members() {
     let directory = TempDir::new().expect("temporary directory");
     let mut selected_project = project("p1", "SWM-P1", "Started", 2, 1.0);
     selected_project.target_date = Some("2026-10-30".to_owned());
@@ -887,17 +887,17 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
     );
 
     let status = reads
-        .focus_status(&ix_board::FocusSelection {
+        .scope_status(&ix_board::ScopeSelectors {
             projects: vec!["SWM-P1".to_owned()],
             ..Default::default()
         })
-        .expect("focus status");
-    let milestone_selection = ix_board::FocusSelection {
+        .expect("scope status");
+    let milestone_selection = ix_board::ScopeSelectors {
         milestones: vec!["First".to_owned()],
         ..Default::default()
     };
     let milestone_status = reads
-        .focus_status(&milestone_selection)
+        .scope_status(&milestone_selection)
         .expect("milestone status");
     assert_eq!(milestone_status.projects[0].progress.done, 1);
     assert_eq!(milestone_status.projects[0].progress.total, 3);
@@ -941,7 +941,7 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
             .map(|count| count.count),
         Some(3)
     );
-    let json = serde_json::to_value(&status).expect("serialize focus status");
+    let json = serde_json::to_value(&status).expect("serialize scope status");
     assert_eq!(json["projects"][0]["unmilestoned"]["progress"]["total"], 3);
     assert_eq!(
         project
@@ -974,7 +974,7 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
     assert_eq!(shared.state, "Completed");
     assert_eq!(
         shared.classification,
-        ix_board::FocusIssueClassification::Completed
+        ix_board::ScopeIssueClassification::Completed
     );
     assert_eq!(shared.scope_root_ids, ["SWM-1", "SWM-2"]);
     let transitive = status
@@ -986,7 +986,7 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
     assert_eq!(transitive.state, "Completed");
     assert_eq!(
         transitive.classification,
-        ix_board::FocusIssueClassification::Completed
+        ix_board::ScopeIssueClassification::Completed
     );
     assert_eq!(transitive.scope_root_ids, ["SWM-1", "SWM-2"]);
     let canceled = status
@@ -997,16 +997,16 @@ fn focus_status_scopes_progress_blockers_and_ready_work_to_focus_members() {
         .expect("canceled blocker");
     assert_eq!(
         canceled.classification,
-        ix_board::FocusIssueClassification::Canceled
+        ix_board::ScopeIssueClassification::Canceled
     );
     assert_eq!(canceled.scope_root_ids, ["SWM-7"]);
     assert_eq!(
         reads
-            .focus_status(&ix_board::FocusSelection {
+            .scope_status(&ix_board::ScopeSelectors {
                 projects: vec!["SWM-P1".to_owned()],
                 ..Default::default()
             })
-            .expect("repeat focus status"),
+            .expect("repeat scope status"),
         status
     );
 }
@@ -1063,50 +1063,50 @@ fn qualified_milestones_resolve_collisions_and_label_partial_project_rows() {
         ManualClock::new(100),
         &directory,
     );
-    let ambiguous = ix_board::FocusSelection {
+    let ambiguous = ix_board::ScopeSelectors {
         milestones: vec!["M5b Decision-model data".into()],
         ..Default::default()
     };
-    let error = reads.focus_status(&ambiguous).unwrap_err();
+    let error = reads.scope_status(&ambiguous).unwrap_err();
     assert!(matches!(&error, Error::AmbiguousMilestone { .. }));
     assert!(error.to_string().contains("Project SWM-P1 (p1)"));
     assert!(error.to_string().contains("Project SWM-P2 (p2)"));
-    let all_projects = ix_board::FocusSelection {
+    let all_projects = ix_board::ScopeSelectors {
         projects: vec!["SWM-P1".into(), "SWM-P2".into()],
         ..Default::default()
     };
     assert!(matches!(
-        reads.focus_status_for_milestones(&all_projects, &["M5b Decision-model data".into()]),
+        reads.scope_status_for_milestones(&all_projects, &["M5b Decision-model data".into()]),
         Err(Error::AmbiguousMilestone { .. })
     ));
-    let one_project = ix_board::FocusSelection {
+    let one_project = ix_board::ScopeSelectors {
         projects: vec!["SWM-P1".into()],
         ..Default::default()
     };
     assert!(
         reads
-            .focus_status_for_milestones(&one_project, &["M5b Decision-model data".into()])
+            .scope_status_for_milestones(&one_project, &["M5b Decision-model data".into()])
             .is_ok()
     );
-    let selected = ix_board::FocusSelection {
+    let selected = ix_board::ScopeSelectors {
         milestones: vec![
             "SWM-P1/M5b Decision-model data".into(),
             "Project SWM-P2/M5b Decision-model data".into(),
         ],
         ..Default::default()
     };
-    let selected_status = reads.focus_status(&selected).unwrap();
+    let selected_status = reads.scope_status(&selected).unwrap();
     assert_eq!(selected_status.projects.len(), 2);
     for project in &selected_status.projects {
         assert_eq!(
             project.membership,
-            ix_board::FocusProjectMembership::PartialScope
+            ix_board::ScopeProjectMembership::PartialScope
         );
         assert_eq!(project.milestones.len(), 1);
         assert_eq!(project.progress.total, 1);
     }
     let issue_only = reads
-        .focus_status(&ix_board::FocusSelection {
+        .scope_status(&ix_board::ScopeSelectors {
             issues: vec!["SWM-2".into()],
             ..Default::default()
         })
@@ -1114,22 +1114,22 @@ fn qualified_milestones_resolve_collisions_and_label_partial_project_rows() {
     assert_eq!(issue_only.projects.len(), 1);
     assert_eq!(
         issue_only.projects[0].membership,
-        ix_board::FocusProjectMembership::PartialScope
+        ix_board::ScopeProjectMembership::PartialScope
     );
     assert_eq!(issue_only.projects[0].milestones[0].id, "m2");
     let filtered = reads
-        .focus_status_for_milestones(&all_projects, &["SWM-P1/M5b Decision-model data".into()])
+        .scope_status_for_milestones(&all_projects, &["SWM-P1/M5b Decision-model data".into()])
         .unwrap();
     assert_eq!(filtered.ready_queue.len(), 0);
     assert_eq!(
         filtered.projects[0].membership,
-        ix_board::FocusProjectMembership::FullProject
+        ix_board::ScopeProjectMembership::FullProject
     );
 }
 
 /// Trace: FR-012-AC-8
 #[test]
-fn focus_status_work_milestones_limit_ready_and_blocker_roots_without_hiding_progress() {
+fn scope_status_work_milestones_limit_ready_and_blocker_roots_without_hiding_progress() {
     let directory = TempDir::new().expect("temporary directory");
     let mut selected = project("p1", "SWM-P1", "Started", 2, 1.0);
     selected.milestones = vec![
@@ -1172,11 +1172,11 @@ fn focus_status_work_milestones_limit_ready_and_blocker_roots_without_hiding_pro
         ManualClock::new(2_000),
         &directory,
     );
-    let focus = ix_board::FocusSelection {
+    let scope = ix_board::ScopeSelectors {
         projects: vec!["SWM-P1".to_owned()],
         ..Default::default()
     };
-    let all = reads.focus_status(&focus).expect("unfiltered status");
+    let all = reads.scope_status(&scope).expect("unfiltered status");
     assert_eq!(all.ready_queue.len(), 2);
     assert!(
         all.blocker_layers
@@ -1186,7 +1186,7 @@ fn focus_status_work_milestones_limit_ready_and_blocker_roots_without_hiding_pro
     );
 
     let active = reads
-        .focus_status_for_milestones(&focus, &["M1".to_owned()])
+        .scope_status_for_milestones(&scope, &["M1".to_owned()])
         .expect("M1 status");
     assert_eq!(active.work_milestones, ["M1"]);
     assert_eq!(active.excluded_ready_count, 1);
@@ -1213,14 +1213,14 @@ fn focus_status_work_milestones_limit_ready_and_blocker_roots_without_hiding_pro
     );
     assert_eq!(active.projects[0].milestones.len(), 2);
     assert!(matches!(
-        reads.focus_status_for_milestones(&focus, &["M9".to_owned()]),
+        reads.scope_status_for_milestones(&scope, &["M9".to_owned()]),
         Err(Error::WorkMilestoneNotFound { .. })
     ));
 }
 
 /// Trace: FR-012-AC-2
 #[test]
-fn focus_status_reports_null_percent_for_groups_without_countable_leaves() {
+fn scope_status_reports_null_percent_for_groups_without_countable_leaves() {
     let directory = TempDir::new().expect("temporary directory");
     let snapshot = WorkspaceSnapshot {
         fetched_at: 0,
@@ -1242,11 +1242,11 @@ fn focus_status_reports_null_percent_for_groups_without_countable_leaves() {
         &directory,
     );
     let status = reads
-        .focus_status(&ix_board::FocusSelection {
+        .scope_status(&ix_board::ScopeSelectors {
             projects: vec!["SWM-P1".to_owned()],
             ..Default::default()
         })
-        .expect("focus status with no countable leaves");
+        .expect("scope status with no countable leaves");
     assert_eq!(status.projects[0].progress.done, 0);
     assert_eq!(status.projects[0].progress.total, 0);
     assert_eq!(status.projects[0].progress.completed_percent, None);
@@ -1255,7 +1255,7 @@ fn focus_status_reports_null_percent_for_groups_without_countable_leaves() {
 
 /// Trace: FR-014-AC-1, FR-014-AC-2, FR-014-AC-3, FR-014-AC-4, FR-014-AC-5, FR-014-AC-6, FR-014-AC-8, FR-014-AC-9, FR-014-AC-10
 #[test]
-fn focus_plan_chunk_orders_full_closure_and_returns_handoff_facts() {
+fn scope_plan_chunk_orders_full_closure_and_returns_handoff_facts() {
     let directory = TempDir::new().expect("temporary directory");
     let mut root_project = project("p1", "IR-P1", "Started", 1, 2.0);
     root_project.milestones = vec![
@@ -1355,12 +1355,12 @@ fn focus_plan_chunk_orders_full_closure_and_returns_handoff_facts() {
         ManualClock::new(9_000),
         &directory,
     );
-    let selection = ix_board::FocusSelection {
+    let selection = ix_board::ScopeSelectors {
         projects: vec!["IR-P1".to_owned(), "IR-P2".to_owned(), "IR-P3".to_owned()],
         ..Default::default()
     };
     let chunk = reads
-        .focus_plan_chunk(&selection, None)
+        .scope_plan_chunk(&selection, None)
         .expect("plan chunk");
     assert_eq!(chunk.fetched_at, 9_000);
     assert_eq!(
@@ -1394,7 +1394,7 @@ fn focus_plan_chunk_orders_full_closure_and_returns_handoff_facts() {
     assert_eq!(chunk.issues[5].milestone.as_deref(), Some("M1"));
     assert_eq!(chunk.issues[0].unblocks, ["IR-318", "IR-319"]);
     let m1_chunk = reads
-        .focus_plan_chunk_for_milestones(&selection, None, &["M1".to_owned()])
+        .scope_plan_chunk_for_milestones(&selection, None, &["M1".to_owned()])
         .expect("M1 handoff");
     assert_eq!(m1_chunk.work_milestones, ["M1"]);
     assert_eq!(
@@ -1406,7 +1406,7 @@ fn focus_plan_chunk_orders_full_closure_and_returns_handoff_facts() {
         ["IR-317", "IR-315", "IR-318"]
     );
     assert!(matches!(
-        reads.focus_plan_chunk_for_milestones(&selection, None, &["M9".to_owned()]),
+        reads.scope_plan_chunk_for_milestones(&selection, None, &["M9".to_owned()]),
         Err(Error::WorkMilestoneNotFound { .. })
     ));
     assert_eq!(
@@ -1421,7 +1421,7 @@ fn focus_plan_chunk_orders_full_closure_and_returns_handoff_facts() {
     assert!(unicode_excerpt.ends_with('…'));
     assert_eq!(
         reads
-            .focus_plan_chunk(&selection, std::num::NonZeroUsize::new(2))
+            .scope_plan_chunk(&selection, std::num::NonZeroUsize::new(2))
             .expect("sized plan chunk")
             .issues
             .iter()
@@ -1431,7 +1431,7 @@ fn focus_plan_chunk_orders_full_closure_and_returns_handoff_facts() {
     );
     assert_eq!(
         reads
-            .focus_plan_chunk(&selection, None)
+            .scope_plan_chunk(&selection, None)
             .expect("repeat plan chunk"),
         chunk
     );
@@ -1439,7 +1439,7 @@ fn focus_plan_chunk_orders_full_closure_and_returns_handoff_facts() {
 
 /// Trace: FR-014-AC-6
 #[test]
-fn focus_plan_chunk_refuses_empty_and_cyclic_input_without_partial_rows() {
+fn scope_plan_chunk_refuses_empty_and_cyclic_input_without_partial_rows() {
     let directory = TempDir::new().expect("temporary directory");
     let mut empty_reads = service(
         FixtureSource::new(queue_fixture()),
@@ -1447,8 +1447,8 @@ fn focus_plan_chunk_refuses_empty_and_cyclic_input_without_partial_rows() {
         &directory,
     );
     assert!(matches!(
-        empty_reads.focus_plan_chunk(&ix_board::FocusSelection::default(), None),
-        Err(Error::EmptyFocus)
+        empty_reads.scope_plan_chunk(&ix_board::ScopeSelectors::default(), None),
+        Err(Error::EmptyScope)
     ));
 
     let mut cycle_issue = issue("i2", "IR-2", Some("p2"), "Specced", 1.0, 1.0, None, &[]);
@@ -1464,8 +1464,8 @@ fn focus_plan_chunk_refuses_empty_and_cyclic_input_without_partial_rows() {
         &directory,
     );
     assert!(matches!(
-        cycle_reads.focus_plan_chunk(
-            &ix_board::FocusSelection {
+        cycle_reads.scope_plan_chunk(
+            &ix_board::ScopeSelectors {
                 projects: vec!["IR-P2".to_owned()],
                 ..Default::default()
             },
@@ -1477,7 +1477,7 @@ fn focus_plan_chunk_refuses_empty_and_cyclic_input_without_partial_rows() {
 
 /// Trace: FR-014-AC-2
 #[test]
-fn focus_plan_chunk_keeps_open_coding_review_and_unmapped_spec_candidates() {
+fn scope_plan_chunk_keeps_open_coding_review_and_unmapped_spec_candidates() {
     let directory = TempDir::new().expect("temporary directory");
     let mut completed_blocker = issue("d1", "OPS-1", None, "Done", 1.0, 1.0, None, &[]);
     completed_blocker.state_type = ix_board::WorkflowStateType::Completed;
@@ -1541,14 +1541,14 @@ fn focus_plan_chunk_keeps_open_coding_review_and_unmapped_spec_candidates() {
         &directory,
     );
     let chunk = reads
-        .focus_plan_chunk(
-            &ix_board::FocusSelection {
+        .scope_plan_chunk(
+            &ix_board::ScopeSelectors {
                 projects: vec!["IR-P1".to_owned()],
                 ..Default::default()
             },
             None,
         )
-        .expect("plan chunk retains every open focus candidate");
+        .expect("plan chunk retains every open scope candidate");
     assert_eq!(
         chunk
             .issues
@@ -1610,8 +1610,8 @@ fn todo_handoff_explains_open_state_without_claiming_ready_eligibility() {
         &directory,
     );
     let chunk = reads
-        .focus_plan_chunk(
-            &ix_board::FocusSelection {
+        .scope_plan_chunk(
+            &ix_board::ScopeSelectors {
                 projects: vec!["IR-P1".to_owned()],
                 ..Default::default()
             },
@@ -1640,23 +1640,23 @@ fn todo_handoff_explains_open_state_without_claiming_ready_eligibility() {
 
 /// Trace: FR-011-AC-4, FR-012-AC-6
 #[test]
-fn focus_expansion_rejects_empty_or_unresolved_selectors_without_partial_data() {
+fn scope_expansion_rejects_empty_or_unresolved_selectors_without_partial_data() {
     let directory = TempDir::new().expect("temporary directory");
     let source = FixtureSource::new(queue_fixture());
     let mut reads = service(source.clone(), ManualClock::new(1_000), &directory);
     assert!(matches!(
-        reads.focus_expand(&ix_board::FocusSelection::default()),
-        Err(Error::EmptyFocus)
+        reads.scope_expand(&ix_board::ScopeSelectors::default()),
+        Err(Error::EmptyScope)
     ));
     assert!(matches!(
-        reads.focus_status(&ix_board::FocusSelection::default()),
-        Err(Error::EmptyFocus)
+        reads.scope_status(&ix_board::ScopeSelectors::default()),
+        Err(Error::EmptyScope)
     ));
     assert_eq!(source.reads.load(Ordering::SeqCst), 0);
     assert!(matches!(
-        reads.focus_expand(&ix_board::FocusSelection {
+        reads.scope_expand(&ix_board::ScopeSelectors {
             projects: vec!["missing".to_owned()],
-            ..ix_board::FocusSelection::default()
+            ..ix_board::ScopeSelectors::default()
         }),
         Err(Error::ScopeSelection {
             kind: "project",
@@ -1665,9 +1665,9 @@ fn focus_expansion_rejects_empty_or_unresolved_selectors_without_partial_data() 
         })
     ));
     assert!(matches!(
-        reads.focus_status(&ix_board::FocusSelection {
+        reads.scope_status(&ix_board::ScopeSelectors {
             projects: vec!["missing".to_owned()],
-            ..ix_board::FocusSelection::default()
+            ..ix_board::ScopeSelectors::default()
         }),
         Err(Error::ScopeSelection {
             kind: "project",
@@ -1679,13 +1679,13 @@ fn focus_expansion_rejects_empty_or_unresolved_selectors_without_partial_data() 
 
 /// Trace: FR-011-AC-5, FR-012-AC-6, FR-046-AC-8
 #[test]
-fn focus_expansion_refuses_dependency_cycles() {
+fn scope_expansion_refuses_dependency_cycles() {
     let directory = TempDir::new().expect("temporary directory");
     let mut cycle = queue_fixture();
-    let focus_id = cycle.issues[0].id.clone();
+    let scope_id = cycle.issues[0].id.clone();
     cycle.issues[0].blocked_by = vec![IssueId("cycle".to_owned())];
     let mut cycle_issue = issue("cycle", "OPS-9", None, "Todo", 1.0, 1.0, None, &[]);
-    cycle_issue.blocked_by = vec![focus_id];
+    cycle_issue.blocked_by = vec![scope_id];
     cycle.issues.push(cycle_issue);
     let mut reads = service(
         FixtureSource::new(cycle),
@@ -1693,16 +1693,16 @@ fn focus_expansion_refuses_dependency_cycles() {
         &directory,
     );
     assert!(matches!(
-        reads.focus_expand(&ix_board::FocusSelection {
+        reads.scope_expand(&ix_board::ScopeSelectors {
             issues: vec!["SWM-1".to_owned()],
-            ..ix_board::FocusSelection::default()
+            ..ix_board::ScopeSelectors::default()
         }),
         Err(Error::DependencyCycle { .. })
     ));
     assert!(matches!(
-        reads.focus_status(&ix_board::FocusSelection {
+        reads.scope_status(&ix_board::ScopeSelectors {
             issues: vec!["SWM-1".to_owned()],
-            ..ix_board::FocusSelection::default()
+            ..ix_board::ScopeSelectors::default()
         }),
         Err(Error::DependencyCycle { .. })
     ));

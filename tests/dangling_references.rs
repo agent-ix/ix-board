@@ -7,9 +7,9 @@
 use ix_board::linear_summary::{InitiativeSummary, ProjectSummary, SummarySnapshot};
 use ix_board::program_review::build_summary_roadmap;
 use ix_board::{
-    Clock, Error, FocusExpansion, FocusSelection, FocusStatus, Initiative, Issue, IssueId,
-    Milestone, Project, ProjectId, ProjectStatusCategory, ReadService, ReferenceWarning,
-    ScopeSelection, TeamKey, WorkflowStateType, WorkspaceSnapshot, WorkspaceSource, select_scope,
+    Clock, Error, Initiative, Issue, IssueId, Milestone, Project, ProjectId, ProjectStatusCategory,
+    ReadService, ReferenceWarning, ScopeExpansion, ScopeSelection, ScopeSelectors, ScopeStatus,
+    TeamKey, WorkflowStateType, WorkspaceSnapshot, WorkspaceSource, select_scope,
 };
 use ix_trace_rs::trace;
 use std::sync::Arc;
@@ -174,32 +174,32 @@ fn dangling() -> WorkspaceSnapshot {
     ])
 }
 
-fn projects(ids: &[&str]) -> FocusSelection {
-    FocusSelection {
+fn projects(ids: &[&str]) -> ScopeSelectors {
+    ScopeSelectors {
         projects: ids.iter().map(|id| (*id).to_owned()).collect(),
-        ..FocusSelection::default()
+        ..ScopeSelectors::default()
     }
 }
 
-fn tickets(ids: &[&str]) -> FocusSelection {
-    FocusSelection {
+fn tickets(ids: &[&str]) -> ScopeSelectors {
+    ScopeSelectors {
         issues: ids.iter().map(|id| (*id).to_owned()).collect(),
-        ..FocusSelection::default()
+        ..ScopeSelectors::default()
     }
 }
 
-fn whole_initiative() -> FocusSelection {
-    FocusSelection {
+fn whole_initiative() -> ScopeSelectors {
+    ScopeSelectors {
         initiatives: vec!["i1".to_owned()],
-        ..FocusSelection::default()
+        ..ScopeSelectors::default()
     }
 }
 
 /// Status counts, project rows plus the outside group, must equal `select_scope`.
 fn assert_counts_match_scope(
     snapshot: &WorkspaceSnapshot,
-    selection: &FocusSelection,
-    status: &FocusStatus,
+    selection: &ScopeSelectors,
+    status: &ScopeStatus,
 ) {
     let scope = select_scope(
         snapshot,
@@ -257,7 +257,7 @@ fn parent_warning() -> ReferenceWarning {
     }
 }
 
-fn project_level<'a>(expansion: &'a FocusExpansion, project: &str) -> Vec<&'a str> {
+fn project_level<'a>(expansion: &'a ScopeExpansion, project: &str) -> Vec<&'a str> {
     expansion
         .projects
         .iter()
@@ -271,7 +271,7 @@ fn project_level<'a>(expansion: &'a FocusExpansion, project: &str) -> Vec<&'a st
 
 #[trace("FR-046-AC-1")]
 #[test]
-fn an_unavailable_milestone_counts_at_project_level_in_every_focus_read() {
+fn an_unavailable_milestone_counts_at_project_level_in_every_scope_read() {
     let snapshot = dangling();
     let mut fixture = fixture(snapshot.clone());
     let expected = [
@@ -279,12 +279,12 @@ fn an_unavailable_milestone_counts_at_project_level_in_every_focus_read() {
         milestone_warning("SWM-4", "m1", Some("p2")),
     ];
     for selection in [projects(&["p1", "p2"]), whole_initiative()] {
-        let expansion = fixture.reads.focus_expand(&selection).expect("expand");
+        let expansion = fixture.reads.scope_expand(&selection).expect("expand");
         assert_eq!(project_level(&expansion, "p1"), ["SWM-2", "SWM-3", "SWM-7"]);
         assert_eq!(project_level(&expansion, "p2"), ["SWM-4", "SWM-8", "SWM-9"]);
         assert_eq!(expansion.scope_issues.len(), 7);
 
-        let status = fixture.reads.focus_status(&selection).expect("status");
+        let status = fixture.reads.scope_status(&selection).expect("status");
         assert_counts_match_scope(&snapshot, &selection, &status);
         let p1 = &status.projects[0];
         assert_eq!((p1.progress.done, p1.progress.total), (2, 4));
@@ -299,7 +299,7 @@ fn an_unavailable_milestone_counts_at_project_level_in_every_focus_read() {
 
         let chunk = fixture
             .reads
-            .focus_plan_chunk(&selection, None)
+            .scope_plan_chunk(&selection, None)
             .expect("plan chunk");
         let moved = chunk
             .issues
@@ -328,7 +328,7 @@ fn issues_outside_every_project_row_are_counted_and_warned() {
     snapshot.issues[5].completed_at = Some("1970-01-01T00:15:00Z".to_owned());
     let mut fixture = fixture(snapshot.clone());
     let selection = tickets(&["SWM-3", "SWM-5", "SWM-6"]);
-    let status = fixture.reads.focus_status(&selection).expect("status");
+    let status = fixture.reads.scope_status(&selection).expect("status");
     assert_counts_match_scope(&snapshot, &selection, &status);
     let outside = status.outside_projects.as_ref().expect("outside group");
     assert_eq!((outside.progress.done, outside.progress.total), (1, 2));
@@ -351,7 +351,7 @@ fn issues_outside_every_project_row_are_counted_and_warned() {
             },
         ]
     );
-    let expansion = fixture.reads.focus_expand(&selection).expect("expand");
+    let expansion = fixture.reads.scope_expand(&selection).expect("expand");
     assert_eq!(expansion.scope_issues.len(), 3);
 }
 
@@ -361,7 +361,7 @@ fn an_unavailable_project_is_not_ready_and_next_reports_it() {
     let mut fixture = fixture(snapshot(vec![issue("SWM-6", Some("ghost"))]));
     let chunk = fixture
         .reads
-        .focus_plan_chunk(&tickets(&["SWM-6"]), None)
+        .scope_plan_chunk(&tickets(&["SWM-6"]), None)
         .expect("plan chunk");
     assert!(!chunk.issues[0].ready);
     assert!(
@@ -396,17 +396,16 @@ fn an_unavailable_parent_leaves_the_issue_a_counted_leaf() {
 
     let mut fixture = fixture(snapshot.clone());
     let selection = tickets(&["SWM-7"]);
-    let status = fixture.reads.focus_status(&selection).expect("status");
+    let status = fixture.reads.scope_status(&selection).expect("status");
     assert_counts_match_scope(&snapshot, &selection, &status);
     assert_eq!(status.warnings, [parent_warning()]);
-    let expansion = fixture.reads.focus_expand(&selection).expect("expand");
+    let expansion = fixture.reads.scope_expand(&selection).expect("expand");
     assert_eq!(expansion.warnings, [parent_warning()]);
     let chunk = fixture
         .reads
-        .focus_plan_chunk(&selection, None)
+        .scope_plan_chunk(&selection, None)
         .expect("plan chunk");
     assert_eq!(chunk.warnings, [parent_warning()]);
-
 }
 
 #[trace("FR-046-AC-5", "FR-002-AC-7")]
@@ -418,7 +417,7 @@ fn an_unavailable_blocker_blocks_its_dependents_without_failing_any_read() {
     // SWM-9 reaches the unavailable record only through the available SWM-8.
     let selection = tickets(&["SWM-9"]);
 
-    let expansion = fixture.reads.focus_expand(&selection).expect("expand");
+    let expansion = fixture.reads.scope_expand(&selection).expect("expand");
     // The unavailable prerequisite holds layer zero, so nothing that waits on it does.
     assert_eq!(
         expansion.blocker_layers,
@@ -430,7 +429,7 @@ fn an_unavailable_blocker_blocks_its_dependents_without_failing_any_read() {
     );
     assert_eq!(expansion.warnings, std::slice::from_ref(&expected));
 
-    let status = fixture.reads.focus_status(&selection).expect("status");
+    let status = fixture.reads.scope_status(&selection).expect("status");
     assert_counts_match_scope(&snapshot, &selection, &status);
     assert!(status.ready_queue.is_empty());
     assert_eq!(status.blocker_layers.len(), 3);
@@ -440,7 +439,7 @@ fn an_unavailable_blocker_blocks_its_dependents_without_failing_any_read() {
 
     let chunk = fixture
         .reads
-        .focus_plan_chunk(&tickets(&["SWM-8", "SWM-9"]), None)
+        .scope_plan_chunk(&tickets(&["SWM-8", "SWM-9"]), None)
         .expect("plan chunk");
     assert!(chunk.issues.iter().all(|row| !row.ready));
     assert!(
@@ -498,7 +497,6 @@ fn an_unavailable_blocker_blocks_its_dependents_without_failing_any_read() {
     assert!(ready.contains(&"SWM-3"));
     assert!(!ready.contains(&"SWM-8") && !ready.contains(&"SWM-9"));
     assert!(warnings.contains(&expected));
-
 }
 
 #[trace("FR-046-AC-5", "FR-014-AC-8")]
@@ -511,7 +509,7 @@ fn a_bounded_plan_chunk_offers_unblocked_work_before_work_behind_an_unavailable_
     ]));
     let chunk = fixture
         .reads
-        .focus_plan_chunk(&projects(&["p1"]), std::num::NonZeroUsize::new(1))
+        .scope_plan_chunk(&projects(&["p1"]), std::num::NonZeroUsize::new(1))
         .expect("plan chunk");
     assert_eq!(chunk.issues.len(), 1);
     assert_eq!(chunk.issues[0].identifier, "SWM-21");
@@ -524,7 +522,7 @@ fn warning_members_appear_in_json_only_when_there_is_something_to_report() {
     let mut clean = fixture(snapshot(vec![issue("SWM-3", Some("p1"))]));
     let status = clean
         .reads
-        .focus_status(&projects(&["p1"]))
+        .scope_status(&projects(&["p1"]))
         .expect("clean report");
     let json = serde_json::to_value(&status).expect("status JSON");
     for member in ["warnings", "outside_projects"] {
@@ -532,7 +530,7 @@ fn warning_members_appear_in_json_only_when_there_is_something_to_report() {
     }
     let expansion = clean
         .reads
-        .focus_expand(&projects(&["p1"]))
+        .scope_expand(&projects(&["p1"]))
         .expect("clean expansion");
     assert!(
         serde_json::to_value(&expansion)
@@ -544,7 +542,7 @@ fn warning_members_appear_in_json_only_when_there_is_something_to_report() {
     let mut dirty = fixture(dangling());
     let status = dirty
         .reads
-        .focus_status(&tickets(&["SWM-2", "SWM-5"]))
+        .scope_status(&tickets(&["SWM-2", "SWM-5"]))
         .expect("status");
     let json = serde_json::to_value(&status).expect("status JSON");
     assert_eq!(
@@ -558,19 +556,19 @@ fn warning_members_appear_in_json_only_when_there_is_something_to_report() {
     );
     assert!(json["warnings"][1]["project"].is_null());
     assert_eq!(json["outside_projects"]["progress"]["total"], 1);
-    let decoded: FocusStatus = serde_json::from_value(json).expect("round trip");
+    let decoded: ScopeStatus = serde_json::from_value(json).expect("round trip");
     assert_eq!(decoded, status);
 }
 
 #[trace("FR-046-AC-7")]
 #[test]
-fn focus_hygiene_carries_the_same_warnings() {
+fn scope_hygiene_carries_the_same_warnings() {
     let mut fixture = fixture(dangling());
     let selection = whole_initiative();
-    let status = fixture.reads.focus_status(&selection).expect("status");
+    let status = fixture.reads.scope_status(&selection).expect("status");
     let report = fixture
         .reads
-        .focus_hygiene(&selection, "2026-11-25T00:00:00Z", 30)
+        .scope_hygiene(&selection, "2026-11-25T00:00:00Z", 30)
         .expect("hygiene");
     assert!(!report.warnings.is_empty());
     assert_eq!(report.warnings, status.warnings);
@@ -648,7 +646,7 @@ fn roadmap_entries_carry_ids_slugs_and_complete_initiative_membership() {
 
 #[trace("FR-020-AC-8", "FR-020-AC-2")]
 #[test]
-fn roadmap_leaf_counts_come_from_the_cached_issues_and_match_focus_status() {
+fn roadmap_leaf_counts_come_from_the_cached_issues_and_match_scope_status() {
     let mut parent = issue("SWM-10", Some("p1"));
     parent.state_type = WorkflowStateType::Started;
     let mut canceled = issue("SWM-12", Some("p1"));
@@ -671,7 +669,7 @@ fn roadmap_leaf_counts_come_from_the_cached_issues_and_match_focus_status() {
 
     let status = fixture
         .reads
-        .focus_status(&projects(&["p1", "p2"]))
+        .scope_status(&projects(&["p1", "p2"]))
         .expect("status");
     let detail = fixture
         .reads

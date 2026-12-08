@@ -1485,7 +1485,7 @@ fn an_operator_pause_classes_the_lane_paused_with_until_reason_and_writer() {
     );
 }
 
-fn focus_event(secs_ago: u64, branch: &str) -> observed::ObservedEvent {
+fn branch_event(secs_ago: u64, branch: &str) -> observed::ObservedEvent {
     observed::ObservedEvent {
         server_ms: ms_ago(secs_ago),
         cwd: format!("/work/{branch}"),
@@ -1533,9 +1533,12 @@ fn an_observed_ticket_outside_the_lane_scope_raises_out_of_scope() {
         ),
     ]);
     world.relay.observed_events = BTreeMap::from([
-        ("h:w:wrong".to_owned(), vec![focus_event(30, "swm-9-other")]),
-        ("h:w:right".to_owned(), vec![focus_event(30, "swm-4-fix")]),
-        ("h:w:none".to_owned(), vec![focus_event(30, "swm-3-x")]),
+        (
+            "h:w:wrong".to_owned(),
+            vec![branch_event(30, "swm-9-other")],
+        ),
+        ("h:w:right".to_owned(), vec![branch_event(30, "swm-4-fix")]),
+        ("h:w:none".to_owned(), vec![branch_event(30, "swm-3-x")]),
     ]);
     let report = world.run();
     let outside: Vec<_> = report

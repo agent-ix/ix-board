@@ -97,7 +97,7 @@ struct Rig {
     settings: TickSettings,
     orders: StandingOrders,
     facts: TickFacts,
-    focus: BTreeMap<String, ix_board::fleet::observed::Observed>,
+    observed: BTreeMap<String, ix_board::fleet::observed::Observed>,
 }
 
 impl Rig {
@@ -119,7 +119,7 @@ impl Rig {
             settings,
             orders: StandingOrders::Missing,
             facts: TickFacts::default(),
-            focus: BTreeMap::new(),
+            observed: BTreeMap::new(),
         }
     }
 
@@ -146,7 +146,7 @@ impl Rig {
                 facts: &self.facts,
                 orders: &self.orders,
                 session: None,
-                focus: &self.focus,
+                observed: &self.observed,
             })
             .unwrap()
     }
@@ -983,11 +983,11 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
         executed_of(&rig, ActionKind::InvestigateLane)[1],
         (None, Some(T0 + 8000))
     );
-    // push_next_ticket: executed when the lane WORKS with its focus on the pushed ticket, never
+    // push_next_ticket: executed when the lane WORKS with its observed ticket on the pushed ticket, never
     // for any WORKING lane.
     rig.assign(LANE, &["SWM-1"]);
     rig.tick(&report(T0 + 9000, vec![idle(LANE)], vec![]));
-    rig.focus.insert(
+    rig.observed.insert(
         LANE.to_owned(),
         ix_board::fleet::observed::Observed::Ticket {
             ticket: "SWM-9".to_owned(),
@@ -1000,7 +1000,7 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
         "working on another ticket is not execution"
     );
     rig.tick(&report(T0 + 10_500, vec![idle(LANE)], vec![]));
-    rig.focus.insert(
+    rig.observed.insert(
         LANE.to_owned(),
         ix_board::fleet::observed::Observed::Ticket {
             ticket: "swm-1".to_owned(),
@@ -1095,7 +1095,7 @@ fn a_tick_records_its_session_address_and_configured_role() {
                 facts: &rig.facts,
                 orders: &rig.orders,
                 session,
-                focus: &rig.focus,
+                observed: &rig.observed,
             })
             .unwrap();
     };
@@ -1441,7 +1441,7 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
 
 #[trace("FR-039-AC-6")]
 #[test]
-fn a_tick_reads_focus_through_the_shared_commit() {
+fn a_tick_reads_observed_tickets_through_the_shared_commit() {
     let mut rig = Rig::new(300);
     rig.assign(LANE, &["SWM-1"]);
     rig.tick(&report(T0, vec![idle(LANE)], vec![]));
@@ -1463,7 +1463,7 @@ fn a_tick_reads_focus_through_the_shared_commit() {
     let out = ix_board::fleet::tick::commit_with_sends(&rig.config, &mut status, &inputs, &mut bus)
         .unwrap();
     assert!(out.actions.is_empty());
-    // The pushed lane works on the pushed ticket by derived focus: executed.
+    // The pushed lane works on the pushed ticket by observed ticket: executed.
     assert_eq!(
         executed_of(&rig, ActionKind::PushNextTicket),
         vec![(Some(T0 + 300_000), Some(T0 + 300_000))]

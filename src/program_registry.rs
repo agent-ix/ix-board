@@ -39,6 +39,20 @@ pub enum RegistryError {
         /// What is wrong.
         message: String,
     },
+    /// No registered program uses the caller's Herdr workspace.
+    #[error(
+        "no registered program uses Herdr workspace {workspace:?}; pass --program (registered: {}){}",
+        if registered.is_empty() { "none".to_owned() } else { registered.join(", ") },
+        if unreadable.is_empty() { String::new() } else { format!("; unreadable scope files: {}", unreadable.join(", ")) }
+    )]
+    NoProgram {
+        /// The caller's Herdr workspace.
+        workspace: String,
+        /// Every registered program.
+        registered: Vec<String>,
+        /// Registered programs whose scope file could not be read to find its workspace.
+        unreadable: Vec<String>,
+    },
     /// The scope file cannot be loaded.
     #[error("[programs.{program}] scope {path}: {message}")]
     Scope {
@@ -296,6 +310,20 @@ pub fn resolve_configured(program: &str) -> Result<ProgramDefinition, RegistryEr
     resolve(settings.as_ref(), program)
 }
 
+impl From<RegistryError> for crate::Error {
+    fn from(error: RegistryError) -> Self {
+        match error {
+            RegistryError::NoProgram { ref workspace, .. } => Self::NoProgram {
+                workspace: workspace.clone(),
+                message: error.to_string(),
+            },
+            other => Self::Program {
+                message: other.to_string(),
+            },
+        }
+    }
+}
+
 /// Every registered program name, in registry order.
 #[must_use]
 pub fn program_names(settings: Option<&toml::Value>) -> Vec<String> {
@@ -313,7 +341,7 @@ pub fn program_names(settings: Option<&toml::Value>) -> Vec<String> {
 ///
 /// `explicit` does not resolve; or no workspace was given, or no single program has it, with the
 /// registered programs listed.
-#[implements("FR-055-AC-9")]
+#[implements("FR-055-AC-9", "FR-055-AC-16")]
 pub fn select(
     settings: Option<&toml::Value>,
     explicit: Option<&str>,
@@ -334,15 +362,27 @@ pub fn select(
             "pass --program: the caller's Herdr workspace is unknown ({reason}); {listed}"
         ),
     })?;
+    // Only the matched program's scope file is loaded in full, so a broken file of another
+    // program never stops this caller.
     let mut matching = Vec::new();
+    let mut unreadable = Vec::new();
     for name in &names {
-        let program = resolve(settings, name)?;
-        if program.herdr_workspace().eq_ignore_ascii_case(&workspace) {
-            matching.push(program);
+        match registered_workspace(settings, name) {
+            Some(found) if found.eq_ignore_ascii_case(&workspace) => matching.push(name),
+            Some(_) => {}
+            None => unreadable.push(name.clone()),
         }
     }
-    if matching.len() == 1 {
-        return Ok(matching.remove(0));
+    match matching.as_slice() {
+        [] => {
+            return Err(RegistryError::NoProgram {
+                workspace,
+                registered: names,
+                unreadable,
+            });
+        }
+        [name] => return resolve(settings, name),
+        _ => {}
     }
     Err(RegistryError::Entry {
         program: "*".to_owned(),
@@ -351,6 +391,58 @@ pub fn select(
             matching.len()
         ),
     })
+}
+
+/// The Herdr workspace a registered program's scope file names, read without validating the
+/// rest of the file: `herdr_workspace`, else `program`, else the registry key. `None` when the
+/// entry has no scope path or the file cannot be read as TOML.
+#[implements("FR-055-AC-16")]
+fn registered_workspace(settings: Option<&toml::Value>, name: &str) -> Option<String> {
+    let path = settings?
+        .get("programs")?
+        .get(name)?
+        .get("scope")?
+        .as_str()?
+        .to_owned();
+    let file: toml::Value = toml::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let field = |key: &str| {
+        file.get(key)
+            .and_then(toml::Value::as_str)
+            .map(str::to_owned)
+    };
+    Some(
+        field("herdr_workspace")
+            .or_else(|| field("program"))
+            .unwrap_or_else(|| name.to_owned()),
+    )
+}
+
+/// Whether a registered program's scope file, read as plain TOML, lists `lane` under `[[lanes]]`.
+fn registered_lists_lane(settings: Option<&toml::Value>, name: &str, lane: &str) -> bool {
+    let Some(path) = settings
+        .and_then(|file| file.get("programs"))
+        .and_then(|programs| programs.get(name))
+        .and_then(|entry| entry.get("scope"))
+        .and_then(toml::Value::as_str)
+    else {
+        return false;
+    };
+    let Some(file) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+    else {
+        return true;
+    };
+    file.get("lanes")
+        .and_then(toml::Value::as_array)
+        .is_some_and(|lanes| {
+            lanes.iter().any(|entry| {
+                entry
+                    .get("address")
+                    .and_then(toml::Value::as_str)
+                    .is_some_and(|address| address.eq_ignore_ascii_case(lane))
+            })
+        })
 }
 
 /// The Herdr workspace of the calling session, from `agent-msg whoami`.
@@ -408,7 +500,14 @@ pub fn orchestrator_of(lane: &str) -> Result<Option<String>, RegistryError> {
     let settings =
         crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
     for name in program_names(settings.as_ref()) {
-        let program = resolve(settings.as_ref(), &name)?;
+        // A broken scope file only matters when it is the file that lists this lane.
+        let program = match resolve(settings.as_ref(), &name) {
+            Ok(program) => program,
+            Err(error) if registered_lists_lane(settings.as_ref(), &name, lane) => {
+                return Err(error);
+            }
+            Err(_) => continue,
+        };
         if program
             .lane_addresses()
             .iter()
@@ -945,6 +1044,56 @@ address = "host-c:example:lane-2"
             "{error}"
         );
         assert!(select(Some(&config), Some("example"), Err(String::new())).is_ok());
+    }
+
+    #[test]
+    #[trace("FR-055-AC-16")]
+    fn only_the_matched_program_file_is_loaded_and_no_program_is_its_own_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = write_scope(dir.path(), SCOPE);
+        let old = dir.path().join("OLD.toml");
+        std::fs::write(
+            &old,
+            "program = \"OLD\"\nherdr_workspace = \"old\"\nowns = \"x\"\n",
+        )
+        .unwrap();
+        let broken = dir.path().join("BROKEN.toml");
+        std::fs::write(&broken, "this is not toml [").unwrap();
+        let config = settings(
+            &good,
+            &format!(
+                "[programs.OLD]\nscope = {:?}\n[programs.BROKEN]\nscope = {:?}\n",
+                old.display().to_string(),
+                broken.display().to_string()
+            ),
+        );
+        let found = select(Some(&config), None, Ok("example".into())).unwrap();
+        assert_eq!(
+            found.name(),
+            "EXAMPLE",
+            "other programs' files do not matter"
+        );
+        let error = select(Some(&config), None, Ok("old".into())).unwrap_err();
+        assert!(
+            matches!(error, RegistryError::Scope { ref program, .. } if program == "OLD"),
+            "the matched program's own file is loaded in full: {error}"
+        );
+        let error = select(Some(&config), None, Ok("nowhere".into())).unwrap_err();
+        let RegistryError::NoProgram {
+            ref workspace,
+            ref registered,
+            ref unreadable,
+        } = error
+        else {
+            panic!("{error}")
+        };
+        assert_eq!(workspace, "nowhere");
+        assert_eq!(registered.len(), 3);
+        assert_eq!(unreadable, &["BROKEN".to_owned()]);
+        assert!(matches!(
+            crate::Error::from(error),
+            crate::Error::NoProgram { ref workspace, .. } if workspace == "nowhere"
+        ));
     }
 
     #[test]

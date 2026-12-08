@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Agent-IX
 
 use ix_board::{
-    Clock, Error, FocusActivityKind, FocusSelection, FocusStatus, Issue, IssueId, Milestone,
-    Project, ProjectId, PullRequestFact, PullRequestStatus, ReadService, TeamKey,
+    Clock, Error, Issue, IssueId, Milestone, Project, ProjectId, PullRequestFact,
+    PullRequestStatus, ReadService, ScopeActivityKind, ScopeSelectors, ScopeStatus, TeamKey,
     WorkflowStateType, WorkspaceSnapshot, WorkspaceSource,
 };
 use tempfile::TempDir;
@@ -23,7 +23,7 @@ struct FixtureSource(WorkspaceSnapshot);
 
 impl WorkspaceSource for FixtureSource {
     fn cache_namespace(&self) -> String {
-        "focus-activity".to_owned()
+        "scope-activity".to_owned()
     }
 
     fn fetch_workspace(&self) -> Result<WorkspaceSnapshot, Error> {
@@ -130,7 +130,7 @@ fn status_with(
     projects: Vec<Project>,
     issues: Vec<Issue>,
     closed_since_seconds: u64,
-) -> FocusStatus {
+) -> ScopeStatus {
     let directory = TempDir::new().expect("temporary directory");
     let snapshot = WorkspaceSnapshot {
         fetched_at: NOW,
@@ -144,15 +144,15 @@ fn status_with(
     )
     .expect("open service");
     service
-        .focus_status_windowed(
-            &FocusSelection {
+        .scope_status_windowed(
+            &ScopeSelectors {
                 projects: vec!["SWM-P1".to_owned()],
                 ..Default::default()
             },
             &[],
             closed_since_seconds,
         )
-        .expect("focus status")
+        .expect("scope status")
 }
 
 const HOURS_48: u64 = 48 * 3600;
@@ -260,10 +260,10 @@ fn activity_emits_merged_opened_and_closed_once_each_inside_the_window() {
     assert_eq!(
         summary,
         [
-            (FocusActivityKind::Opened, "SWM-2", Some(9)),
-            (FocusActivityKind::Closed, "SWM-1", None),
-            (FocusActivityKind::Merged, "SWM-1", Some(7)),
-            (FocusActivityKind::Opened, "SWM-1", Some(7)),
+            (ScopeActivityKind::Opened, "SWM-2", Some(9)),
+            (ScopeActivityKind::Closed, "SWM-1", None),
+            (ScopeActivityKind::Merged, "SWM-1", Some(7)),
+            (ScopeActivityKind::Opened, "SWM-1", Some(7)),
         ]
     );
     assert!(
@@ -277,7 +277,7 @@ fn activity_emits_merged_opened_and_closed_once_each_inside_the_window() {
 
 /// Trace: FR-045-AC-6
 #[test]
-fn focus_issues_carry_assignee_lifecycle_times_and_pull_requests_as_json() {
+fn scope_issues_carry_assignee_lifecycle_times_and_pull_requests_as_json() {
     let mut done = issue(1, Some(3.0));
     done.pull_requests = vec![pull_request(7, Some(4.0), 10.0)];
     let status = status_with(

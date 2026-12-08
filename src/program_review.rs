@@ -955,7 +955,7 @@ pub struct SummaryRoadmapProject {
     pub done: Option<usize>,
     /// Canceled and duplicate leaf tasks, not part of `total`; null when unavailable.
     pub canceled: Option<usize>,
-    /// Countable leaf tasks (`done` plus `open`), as `focus status` counts them; null
+    /// Countable leaf tasks (`done` plus `open`), as `scope status` counts them; null
     /// when counts are unavailable.
     pub total: Option<usize>,
     /// Where the counts came from; null when counts are unavailable.
@@ -979,7 +979,7 @@ const CACHED_COUNTS_SOURCE: &str = "ix_board_cached_issue_leaf_tasks";
 
 impl SummaryRoadmap {
     /// Fills each project row's leaf-task counts from an already-held issue snapshot,
-    /// with the FR-010 leaf classification `focus status` uses. It reads nothing from
+    /// with the FR-010 leaf classification `scope status` uses. It reads nothing from
     /// Linear. `observed_at` is when that snapshot's source read began.
     pub fn count_from_issues(&mut self, detail: &WorkspaceSnapshot, observed_at: &str) {
         let members = detail

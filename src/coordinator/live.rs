@@ -240,7 +240,7 @@ pub(super) fn collect(
         Ok::<_, GuardError>((report, inventory))
     })?;
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
-    let focus_states = match (assignments.as_ref(), &lane_events) {
+    let observed_states = match (assignments.as_ref(), &lane_events) {
         (Some(assignments), Ok(events)) => {
             crate::fleet::observed::derive_states(&config, &report, assignments, events)
         }
@@ -254,7 +254,7 @@ pub(super) fn collect(
         &report,
         &lane_names,
         assignments.as_ref(),
-        &focus_states,
+        &observed_states,
         (&pauses, &scopes),
         &mut faults,
     );
@@ -346,7 +346,7 @@ fn lane_observations(
     report: &FleetReport,
     lane_names: &BTreeSet<String>,
     assignments: Option<&BTreeMap<String, Vec<String>>>,
-    focus_states: &BTreeMap<String, Observed>,
+    observed_states: &BTreeMap<String, Observed>,
     (pauses, scopes): (
         &BTreeMap<String, LanePauseRecord>,
         &BTreeMap<String, crate::work_scope::Scope>,
@@ -397,7 +397,7 @@ fn lane_observations(
                 } else {
                     row.map_or(ClassKind::Unknown, |row| row.class)
                 },
-                observed: focus_states
+                observed: observed_states
                     .get(name)
                     .and_then(|observed| observed.ticket())
                     .map(str::to_owned),
@@ -536,7 +536,7 @@ fn evaluate_inventory(
         .map(|issue| issue.id.clone())
         .collect();
     unavailable.extend(
-        crate::reference_warnings::focus_warnings(
+        crate::reference_warnings::scope_warnings(
             snapshot,
             &member_ids,
             crate::read_bound::Budget::unbounded(),
@@ -968,7 +968,7 @@ mod tests {
 
     #[test]
     #[trace("FR-037-AC-1", "FR-054-AC-2", "FR-054-AC-6")]
-    fn native_hook_focus_flows_through_the_live_mapper_and_resolves_assigned_idle() {
+    fn native_hook_observed_ticket_flows_through_the_live_mapper_and_resolves_assigned_idle() {
         let directory = tempfile::tempdir().expect("scratch directory");
         let mut store = super::super::store::Store::open(&directory.path().join("guard.sqlite3"))
             .expect("scratch store");
@@ -1294,14 +1294,14 @@ mod rollout_tests {
             None,
             "test",
         );
-        let focuses = BTreeMap::from([("draco:qsl:code".to_owned(), scope)]);
+        let scopes = BTreeMap::from([("draco:qsl:code".to_owned(), scope)]);
         let mut faults = BTreeMap::new();
         let lanes = lane_observations(
             &report,
             &names,
             None,
             &BTreeMap::new(),
-            (&pauses, &focuses),
+            (&pauses, &scopes),
             &mut faults,
         );
         assert!(faults.is_empty(), "{faults:?}");

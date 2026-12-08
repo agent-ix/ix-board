@@ -117,8 +117,8 @@ pub(super) fn record_plan_coverage(
     Ok(())
 }
 
-/// Records only drift conclusions backed by a unique focus and complete assignment/ready inputs.
-/// Ambiguous, absent, or source-incomplete focus leaves existing rows open.
+/// Records only drift conclusions backed by a unique observed ticket and complete assignment/ready inputs.
+/// Ambiguous, absent, or source-incomplete observed tickets leave existing rows open.
 #[implements("FR-037-AC-7")]
 pub(super) fn record_drift_findings(
     tx: &Transaction<'_>,
@@ -126,7 +126,7 @@ pub(super) fn record_drift_findings(
     at_ms: i64,
     report: &FleetReport,
     facts: &TickFacts,
-    focuses: &BTreeMap<String, Observed>,
+    observed_tickets: &BTreeMap<String, Observed>,
 ) -> Result<(), LedgerError> {
     let Some(assignments) = facts.assignments.as_ref() else {
         return Ok(());
@@ -136,9 +136,9 @@ pub(super) fn record_drift_findings(
     for lane in &report.rows {
         let key = lane.lane.to_lowercase();
         let (Some(Observed::Ticket { ticket }), Some(own)) =
-            (focuses.get(&key), assignments.get(&key))
+            (observed_tickets.get(&key), assignments.get(&key))
         else {
-            // Ambiguous or absent focus cannot close an existing finding.
+            // An ambiguous or absent observed ticket cannot close an existing finding.
             continue;
         };
         let normalized = ticket.to_ascii_uppercase();
@@ -183,8 +183,9 @@ pub(super) fn record_drift_findings(
         evaluable.insert(key, (can_evaluate_not_in_plan, normalized));
     }
 
-    let mut open =
-        tx.prepare("SELECT finding_id,lane,rule,focus FROM drift_finding WHERE closed_at IS NULL")?;
+    let mut open = tx.prepare(
+        "SELECT finding_id,lane,rule,observed FROM drift_finding WHERE closed_at IS NULL",
+    )?;
     let open_rows = open
         .query_map([], |row| {
             Ok((
@@ -196,7 +197,7 @@ pub(super) fn record_drift_findings(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(open);
-    for (finding_id, lane, rule, focus) in open_rows {
+    for (finding_id, lane, rule, observed) in open_rows {
         let key = lane.to_lowercase();
         let Some((can_evaluate_not_in_plan, normalized)) = evaluable.get(&key) else {
             continue;
@@ -207,7 +208,7 @@ pub(super) fn record_drift_findings(
         let currently_present = present.contains(&(
             lane.clone(),
             rule.clone(),
-            focus.clone().unwrap_or_else(|| normalized.clone()),
+            observed.clone().unwrap_or_else(|| normalized.clone()),
         ));
         if !currently_present {
             tx.execute(
@@ -217,20 +218,20 @@ pub(super) fn record_drift_findings(
         }
     }
 
-    for (lane, rule, focus) in present {
+    for (lane, rule, observed) in present {
         let evidence = serde_json::json!({
             "tick_id": tick_id,
             "at_ms": at_ms,
-            "focus": focus,
+            "observed": observed,
         })
         .to_string();
         tx.execute(
-            "INSERT INTO drift_finding(lane,rule,focus,opened_tick,opened_at,evidence_times)
+            "INSERT INTO drift_finding(lane,rule,observed,opened_tick,opened_at,evidence_times)
              SELECT ?1,?2,?3,?4,?5,?6 WHERE NOT EXISTS (
                SELECT 1 FROM drift_finding
-               WHERE lane=?1 AND rule=?2 AND focus=?3 AND closed_at IS NULL
+               WHERE lane=?1 AND rule=?2 AND observed=?3 AND closed_at IS NULL
              )",
-            params![lane, rule, focus, tick_id, at_ms, evidence],
+            params![lane, rule, observed, tick_id, at_ms, evidence],
         )?;
     }
     Ok(())
@@ -303,7 +304,7 @@ mod tests {
                    opened_at INTEGER NOT NULL, closed_tick INTEGER, closed_at INTEGER);
                  CREATE TABLE drift_finding(
                    finding_id INTEGER PRIMARY KEY AUTOINCREMENT, lane TEXT NOT NULL,
-                   rule TEXT NOT NULL, focus TEXT, opened_tick INTEGER, opened_at INTEGER NOT NULL,
+                   rule TEXT NOT NULL, observed TEXT, opened_tick INTEGER, opened_at INTEGER NOT NULL,
                    closed_at INTEGER, evidence_times TEXT);",
             )
             .unwrap();
@@ -421,7 +422,7 @@ mod tests {
 
     #[trace("FR-037-AC-7")]
     #[test]
-    fn drift_findings_open_close_by_focus_and_remain_open_when_focus_is_ambiguous() {
+    fn drift_findings_open_close_by_observed_ticket_and_remain_open_when_it_is_ambiguous() {
         let mut connection = schema();
         let snapshot = report(10, &[("lane-a", ClassKind::Working)]);
         let facts = TickFacts {
@@ -500,14 +501,14 @@ mod tests {
             ready: Some(crate::fleet::tick::ReadyWork::default()),
             ..TickFacts::default()
         };
-        let focuses = BTreeMap::from([(
+        let observed_tickets = BTreeMap::from([(
             "lane-a".to_owned(),
             Observed::Ticket {
                 ticket: "SWM-2".to_owned(),
             },
         )]);
         let tx = connection.transaction().unwrap();
-        record_drift_findings(&tx, 1, 10, &snapshot, &facts, &focuses).unwrap();
+        record_drift_findings(&tx, 1, 10, &snapshot, &facts, &observed_tickets).unwrap();
         tx.commit().unwrap();
         let rows: Vec<String> = connection
             .prepare("SELECT rule FROM drift_finding ORDER BY rule")

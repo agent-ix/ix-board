@@ -12,7 +12,7 @@ use ix_trace_rs::implements;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Error, FocusSelection, Issue, ProjectId, WorkspaceSnapshot};
+use crate::{Error, Issue, ProjectId, ScopeSelectors, WorkspaceSnapshot};
 
 /// What one scope reference names.
 #[derive(
@@ -276,7 +276,7 @@ impl Scope {
     /// The report selection the scope stands for.
     #[must_use]
     #[implements("FR-055-AC-5")]
-    pub fn selection(&self) -> FocusSelection {
+    pub fn selection(&self) -> ScopeSelectors {
         let ids = |kind| {
             self.refs
                 .iter()
@@ -284,7 +284,7 @@ impl Scope {
                 .map(|r| r.id.clone())
                 .collect()
         };
-        FocusSelection {
+        ScopeSelectors {
             initiatives: ids(ScopeRefKind::Initiative),
             projects: ids(ScopeRefKind::Project),
             milestones: Vec::new(),

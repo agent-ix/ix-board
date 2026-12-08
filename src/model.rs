@@ -401,9 +401,9 @@ pub struct ProjectChunk {
     pub warnings: Vec<ReferenceWarning>,
 }
 
-/// Inline selectors resolved into a deterministic Linear workspace focus.
+/// Inline selectors resolved into a deterministic Linear workspace scope.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct FocusSelection {
+pub struct ScopeSelectors {
     /// Initiative UUIDs, identifiers, or exact names.
     pub initiatives: Vec<String>,
     /// Project UUIDs, identifiers, or exact names.
@@ -414,59 +414,59 @@ pub struct FocusSelection {
     pub issues: Vec<String>,
 }
 
-/// Focus expansion for a single current workspace snapshot.
+/// Scope expansion for a single current workspace snapshot.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusExpansion {
+pub struct ScopeExpansion {
     /// Unix seconds when the source snapshot was fetched.
     pub fetched_at: i64,
     /// Selected projects and their milestone/project-level issues.
-    pub projects: Vec<FocusProject>,
-    /// Deduplicated union of all focus issues.
-    pub scope_issues: Vec<FocusIssue>,
+    pub projects: Vec<ScopeProject>,
+    /// Deduplicated union of all scope issues.
+    pub scope_issues: Vec<ScopeIssue>,
     /// Issues selected by explicit issue selectors and their descendants.
-    pub issue_selector_issues: Vec<FocusIssue>,
+    pub issue_selector_issues: Vec<ScopeIssue>,
     /// Complete blocker closures, prerequisites before dependents.
     pub blocker_layers: Vec<Vec<String>>,
-    /// Unavailable references of the focus; omitted when there are none.
+    /// Unavailable references of the scope; omitted when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ReferenceWarning>,
 }
 
-/// Combined focus status, blocker attribution, and eligible ready work.
+/// Combined scope status, blocker attribution, and eligible ready work.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusStatus {
+pub struct ScopeStatus {
     /// Unix seconds when the source snapshot was fetched.
     pub fetched_at: i64,
-    /// Exact milestone IDs or names limiting blocker roots and ready work; empty means all focus work.
+    /// Exact milestone IDs or names limiting blocker roots and ready work; empty means all scope work.
     pub work_milestones: Vec<String>,
     /// Ready issues outside the selected work milestones; zero without a filter.
     pub excluded_ready_count: usize,
     /// Selected projects and milestone status, in deterministic order.
-    pub projects: Vec<FocusProjectStatus>,
+    pub projects: Vec<ScopeProjectStatus>,
     /// Complete prerequisite closure in FR-002 layer order.
-    pub blocker_layers: Vec<Vec<FocusBlocker>>,
-    /// Focus issues eligible under FR-001, in its deterministic order.
+    pub blocker_layers: Vec<Vec<ScopeBlocker>>,
+    /// Scope issues eligible under FR-001, in its deterministic order.
     pub ready_queue: Vec<ReadyItem>,
-    /// Focus issues held by no project row: unprojected, or referencing an unavailable
+    /// Scope issues held by no project row: unprojected, or referencing an unavailable
     /// project. Omitted when there are none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outside_projects: Option<FocusUnmilestonedStatus>,
-    /// Unavailable references of the focus; omitted when there are none.
+    pub outside_projects: Option<ScopeUnmilestonedStatus>,
+    /// Unavailable references of the scope; omitted when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ReferenceWarning>,
     /// Merges, closures and PR openings inside the closed-since window, newest first.
     #[serde(default)]
-    pub activity: Vec<FocusActivity>,
+    pub activity: Vec<ScopeActivity>,
 }
 
-/// Kind of focus activity event.
+/// Kind of scope activity event.
 #[derive(
     Clone, Copy, Debug, Deserialize, Eq, PartialEq, Ord, PartialOrd, Serialize, JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum FocusActivityKind {
+pub enum ScopeActivityKind {
     Merged,
     Closed,
     Opened,
@@ -475,7 +475,7 @@ pub enum FocusActivityKind {
 /// Pull request named by an activity event.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusActivityPr {
+pub struct ScopeActivityPr {
     /// Pull-request URL.
     pub url: String,
     /// Repository name without the owner.
@@ -484,14 +484,14 @@ pub struct FocusActivityPr {
     pub number: u64,
 }
 
-/// One dated event on an in-focus issue.
+/// One dated event on an in-scope issue.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusActivity {
+pub struct ScopeActivity {
     /// UTC event time.
     pub at: String,
     /// What happened.
-    pub kind: FocusActivityKind,
+    pub kind: ScopeActivityKind,
     /// Issue identifier.
     pub identifier: String,
     /// Issue title.
@@ -499,39 +499,39 @@ pub struct FocusActivity {
     /// Project name.
     pub project: String,
     /// Pull request, for merged and opened events.
-    pub pr: Option<FocusActivityPr>,
+    pub pr: Option<ScopeActivityPr>,
 }
 
-/// One saved focus member, identified by its canonical Linear ID.
+/// One saved scope member, identified by its canonical Linear ID.
 #[derive(Clone, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize, JsonSchema)]
 #[serde(tag = "kind", content = "id", rename_all = "snake_case")]
-pub enum FocusMember {
+pub enum ScopeMember {
     Initiative(String),
     Project(String),
     Milestone(String),
     Issue(String),
 }
 
-/// A bounded dependency-ordered handoff for an inline focus.
+/// A bounded dependency-ordered handoff for an inline scope.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusPlanChunk {
+pub struct ScopePlanChunk {
     /// Unix seconds when the source snapshot was fetched.
     pub fetched_at: i64,
-    /// Exact milestone IDs or names limiting handoff roots; empty means all focus work.
+    /// Exact milestone IDs or names limiting handoff roots; empty means all scope work.
     pub work_milestones: Vec<String>,
-    /// Ordered open focus issues included in the handoff.
-    pub issues: Vec<FocusPlanIssue>,
-    /// Unavailable references of the whole focus, regardless of the size limit; omitted
+    /// Ordered open scope issues included in the handoff.
+    pub issues: Vec<ScopePlanIssue>,
+    /// Unavailable references of the whole scope, regardless of the size limit; omitted
     /// when there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<ReferenceWarning>,
 }
 
-/// One open focus issue in a dependency-ordered handoff.
+/// One open scope issue in a dependency-ordered handoff.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusPlanIssue {
+pub struct ScopePlanIssue {
     /// Stable Linear issue identifier.
     pub identifier: String,
     /// Issue title.
@@ -544,7 +544,7 @@ pub struct FocusPlanIssue {
     pub ready: bool,
     /// Structured facts explaining its FR-001 readiness result.
     pub reasons: Vec<String>,
-    /// Sorted identifiers of other open focus issues transitively blocked by this issue.
+    /// Sorted identifiers of other open scope issues transitively blocked by this issue.
     pub unblocks: Vec<String>,
     /// Bounded Acceptance Criteria section excerpt from the structured description.
     pub acceptance_criteria: Option<String>,
@@ -553,36 +553,36 @@ pub struct FocusPlanIssue {
 /// Status summary for one selected Linear project.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusProjectStatus {
+pub struct ScopeProjectStatus {
     /// Linear project UUID.
     pub id: ProjectId,
     /// Human-readable project identifier, falling back to its UUID.
     pub identifier: String,
     /// Project name.
     pub name: String,
-    /// Whether the entire project was selected or this row shows partial focus work.
-    pub membership: FocusProjectMembership,
+    /// Whether the entire project was selected or this row shows partial scope work.
+    pub membership: ScopeProjectMembership,
     /// Linear project target date, when configured.
     pub target_date: Option<String>,
-    /// Open focus issue counts by Linear workflow-state display name.
-    pub open_by_state: Vec<FocusStateCount>,
-    /// Started focus issues assigned to this project.
-    pub in_progress: Vec<FocusIssue>,
+    /// Open scope issue counts by Linear workflow-state display name.
+    pub open_by_state: Vec<ScopeStateCount>,
+    /// Started scope issues assigned to this project.
+    pub in_progress: Vec<ScopeIssue>,
     /// Issues completed inside the closed-since window, newest first.
     #[serde(default)]
-    pub recently_closed: Vec<FocusIssue>,
-    /// Progress over countable focus leaf issues assigned to this project.
-    pub progress: FocusProgress,
+    pub recently_closed: Vec<ScopeIssue>,
+    /// Progress over countable scope leaf issues assigned to this project.
+    pub progress: ScopeProgress,
     /// Selected milestone status, in Linear milestone order.
-    pub milestones: Vec<FocusMilestoneStatus>,
-    /// Status of focus issues assigned to the project without a milestone of the project.
-    pub unmilestoned: FocusUnmilestonedStatus,
+    pub milestones: Vec<ScopeMilestoneStatus>,
+    /// Status of scope issues assigned to the project without a milestone of the project.
+    pub unmilestoned: ScopeUnmilestonedStatus,
 }
 
 /// Scope represented by one project status row.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub enum FocusProjectMembership {
+pub enum ScopeProjectMembership {
     FullProject,
     PartialScope,
 }
@@ -590,54 +590,54 @@ pub enum FocusProjectMembership {
 /// Status summary for one selected Linear project milestone.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusMilestoneStatus {
+pub struct ScopeMilestoneStatus {
     /// Linear milestone UUID.
     pub id: String,
     /// Milestone name.
     pub name: String,
     /// Linear milestone target date, when configured.
     pub target_date: Option<String>,
-    /// Open focus issue counts by Linear workflow-state display name.
-    pub open_by_state: Vec<FocusStateCount>,
-    /// Started focus issues assigned to this milestone.
-    pub in_progress: Vec<FocusIssue>,
+    /// Open scope issue counts by Linear workflow-state display name.
+    pub open_by_state: Vec<ScopeStateCount>,
+    /// Started scope issues assigned to this milestone.
+    pub in_progress: Vec<ScopeIssue>,
     /// Issues completed inside the closed-since window, newest first.
     #[serde(default)]
-    pub recently_closed: Vec<FocusIssue>,
-    /// Progress over countable focus leaf issues assigned to this milestone.
-    pub progress: FocusProgress,
+    pub recently_closed: Vec<ScopeIssue>,
+    /// Progress over countable scope leaf issues assigned to this milestone.
+    pub progress: ScopeProgress,
 }
 
-/// Status of a group of focus issues outside any milestone: a project's issues without
+/// Status of a group of scope issues outside any milestone: a project's issues without
 /// one of its milestones, or the issues outside every project row.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusUnmilestonedStatus {
-    /// Open focus issue counts by Linear workflow-state display name.
-    pub open_by_state: Vec<FocusStateCount>,
-    /// Started focus issues without a milestone.
-    pub in_progress: Vec<FocusIssue>,
+pub struct ScopeUnmilestonedStatus {
+    /// Open scope issue counts by Linear workflow-state display name.
+    pub open_by_state: Vec<ScopeStateCount>,
+    /// Started scope issues without a milestone.
+    pub in_progress: Vec<ScopeIssue>,
     /// Issues completed inside the closed-since window, newest first.
     #[serde(default)]
-    pub recently_closed: Vec<FocusIssue>,
-    /// Progress over countable focus leaf issues without a milestone.
-    pub progress: FocusProgress,
+    pub recently_closed: Vec<ScopeIssue>,
+    /// Progress over countable scope leaf issues without a milestone.
+    pub progress: ScopeProgress,
 }
 
 /// Open issue count for one workflow-state display name.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusStateCount {
+pub struct ScopeStateCount {
     /// Linear workflow-state display name.
     pub state: String,
-    /// Number of open resolved focus issues in this state and group.
+    /// Number of open resolved scope issues in this state and group.
     pub count: usize,
 }
 
-/// Leaf progress counts and completion percentage for one focus group.
+/// Leaf progress counts and completion percentage for one scope group.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusProgress {
+pub struct ScopeProgress {
     /// Completed countable leaf issues.
     pub done: usize,
     /// All countable leaf issues, excluding canceled and duplicate leaves.
@@ -646,10 +646,10 @@ pub struct FocusProgress {
     pub completed_percent: Option<f64>,
 }
 
-/// One issue in the complete prerequisite closure with its focus roots.
+/// One issue in the complete prerequisite closure with its scope roots.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusBlocker {
+pub struct ScopeBlocker {
     /// Stable Linear issue identifier.
     pub identifier: String,
     /// Issue title.
@@ -657,15 +657,15 @@ pub struct FocusBlocker {
     /// Linear workflow-state display name.
     pub state: String,
     /// FR-001 classification of the issue state.
-    pub classification: FocusIssueClassification,
-    /// Sorted stable identifiers of focus issues whose blocker closure contains this issue.
+    pub classification: ScopeIssueClassification,
+    /// Sorted stable identifiers of scope issues whose blocker closure contains this issue.
     pub scope_root_ids: Vec<String>,
 }
 
 /// FR-001 open and terminal workflow-state classes.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "PascalCase")]
-pub enum FocusIssueClassification {
+pub enum ScopeIssueClassification {
     /// Issue is completed.
     Completed,
     /// Issue is canceled.
@@ -677,7 +677,7 @@ pub enum FocusIssueClassification {
 /// One selected project with issues grouped by their milestone association.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusProject {
+pub struct ScopeProject {
     /// Linear project UUID.
     pub id: ProjectId,
     /// Human-readable project identifier, falling back to UUID.
@@ -685,15 +685,15 @@ pub struct FocusProject {
     /// Project name.
     pub name: String,
     /// Project milestones in deterministic Linear order.
-    pub milestones: Vec<FocusMilestone>,
+    pub milestones: Vec<ScopeMilestone>,
     /// Issues assigned to this project without a milestone.
-    pub project_level_issues: Vec<FocusIssue>,
+    pub project_level_issues: Vec<ScopeIssue>,
 }
 
 /// Milestone metadata and its selected issues.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusMilestone {
+pub struct ScopeMilestone {
     /// Linear milestone UUID.
     pub id: String,
     /// Milestone name.
@@ -701,13 +701,13 @@ pub struct FocusMilestone {
     /// Optional milestone description.
     pub description: Option<String>,
     /// Issues assigned to this milestone.
-    pub issues: Vec<FocusIssue>,
+    pub issues: Vec<ScopeIssue>,
 }
 
-/// Stable summary of a Linear issue included in focus.
+/// Stable summary of a Linear issue included in scope.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FocusIssue {
+pub struct ScopeIssue {
     /// Linear issue UUID.
     pub id: IssueId,
     /// Human-readable issue identifier.

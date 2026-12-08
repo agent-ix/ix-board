@@ -10,7 +10,7 @@ use clap::{Args, Subcommand};
 use ix_board::program_registry::{self, LaneList, ProgramDefinition};
 use ix_board::program_review::{LaneRef, ProgramScope};
 use ix_board::work_scope::{Scope, ScopeRef, resolve_refs};
-use ix_board::{Error, FocusSelection, LinearGraphQlSource, ReadService};
+use ix_board::{Error, LinearGraphQlSource, ReadService, ScopeSelectors};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
@@ -379,7 +379,7 @@ fn relay() -> Result<relay_core::Relay, Error> {
 ///
 /// The owner cannot be resolved or has no scope, or no selector was given.
 #[implements("FR-055-AC-5")]
-pub fn selection(args: SelectorArgs) -> Result<FocusSelection, Error> {
+pub fn selection(args: SelectorArgs) -> Result<ScopeSelectors, Error> {
     let owner = match (&args.program, &args.lane) {
         (Some(program), _) => Some(Owner::Program(Box::new(
             program_registry::resolve_configured(program).map_err(review)?,
@@ -397,7 +397,7 @@ pub fn selection(args: SelectorArgs) -> Result<FocusSelection, Error> {
             })?;
             scope.selection()
         }
-        None => FocusSelection {
+        None => ScopeSelectors {
             initiatives: args.initiatives,
             projects: args.projects,
             milestones: args.milestones,
@@ -409,7 +409,7 @@ pub fn selection(args: SelectorArgs) -> Result<FocusSelection, Error> {
         && selection.milestones.is_empty()
         && selection.issues.is_empty()
     {
-        return Err(Error::EmptyFocus);
+        return Err(Error::EmptyScope);
     }
     Ok(selection)
 }
@@ -489,7 +489,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
     match command {
         ProgramCommand::Show { program } => {
             let program =
-                program_registry::select_configured(program.as_deref()).map_err(review)?;
+                program_registry::select_configured(program.as_deref()).map_err(Error::from)?;
             Ok(Output::ProgramShow(Box::new(ProgramShow::of(&program))))
         }
         ProgramCommand::Create {

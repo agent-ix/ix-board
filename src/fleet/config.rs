@@ -45,12 +45,11 @@ const KNOWN: [&str; 20] = [
 ];
 
 /// `[fleet]` keys replaced by the program registry, with the place that replaced each.
-const MOVED: [(&str, &str); 5] = [
+const MOVED: [(&str, &str); 4] = [
     (
         "program",
         "pass --program P to the command; without it the program is the one whose herdr_workspace is the caller's",
     ),
-    ("focus_window_secs", "use observed_window_secs"),
     (
         "team_keys",
         "pass --program P; the key is the program scope file's linear_team",
@@ -273,7 +272,15 @@ impl FleetConfig {
         };
         crate::program_registry::select(file, explicit, workspace)
             .map(Some)
-            .map_err(|error| FleetError::Config(error.to_string()))
+            .map_err(|error| match error {
+                crate::program_registry::RegistryError::NoProgram { ref workspace, .. } => {
+                    FleetError::NoProgram {
+                        workspace: workspace.clone(),
+                        message: error.to_string(),
+                    }
+                }
+                other => FleetError::Config(other.to_string()),
+            })
     }
 
     /// Loads the configuration and applies the selected program, if any.
@@ -611,7 +618,6 @@ mod tests {
         assert_eq!(config.github_repositories, ["example-org/example-repo"]);
         for (key, value, place) in [
             ("program", "\"QSL\"", "--program"),
-            ("focus_window_secs", "60", "observed_window_secs"),
             ("team_keys", "[\"QSL\"]", "--program"),
             ("saturation_projects", "[\"Example project\"]", "--program"),
             ("github_repositories", "[\"agent-ix/x\"]", "--program"),

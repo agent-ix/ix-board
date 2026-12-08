@@ -19,10 +19,10 @@ use ix_board::reconcile::{
 };
 use ix_board::retro;
 use ix_board::{
-    DriftConfig, DriftError, DriftEvidenceFile, DriftReport, Error, FocusExpansion,
-    FocusHygieneReport, FocusPlanChunk, FocusProjectMembership, FocusStatus, IssueBatch,
+    DriftConfig, DriftError, DriftEvidenceFile, DriftReport, Error, IssueBatch,
     LinearGraphQlSource, NextStep, ProjectChunk, ProjectPriority, ProjectRunStatus, ReadService,
-    ReadyItem, ReferenceWarning, SearchResult, evaluate_drift, evaluate_drift_file,
+    ReadyItem, ReferenceWarning, ScopeExpansion, ScopeHygieneReport, ScopePlanChunk,
+    ScopeProjectMembership, ScopeStatus, SearchResult, evaluate_drift, evaluate_drift_file,
     render_drift_text,
 };
 use ix_cli_kit::exit::Outcome;
@@ -626,10 +626,10 @@ enum Output {
     },
     Queue(ReadyQueue),
     Chunk(ProjectChunk),
-    Focus(FocusExpansion),
-    FocusStatus(FocusStatus),
-    FocusPlanChunk(FocusPlanChunk),
-    FocusHygiene(Box<FocusHygieneReport>),
+    Expansion(ScopeExpansion),
+    ScopeStatus(ScopeStatus),
+    ScopePlanChunk(ScopePlanChunk),
+    ScopeHygiene(Box<ScopeHygieneReport>),
     Search(Vec<SearchResult>),
     Issues(IssueBatch),
     Drift(DriftReport),
@@ -846,6 +846,13 @@ fn main() -> std::process::ExitCode {
             }
         }
         Err(error) => {
+            if cli.json
+                && let Some(workspace) = no_program_workspace(&error)
+            {
+                emit_result(
+                    &serde_json::json!({"error": "no_program", "workspace": workspace}).to_string(),
+                );
+            }
             if matches!(
                 error,
                 Error::LinearRateLimited { .. }
@@ -856,32 +863,52 @@ fn main() -> std::process::ExitCode {
             } else {
                 emit_diagnostic(diagnostics, "error", &format_cli_error(&error));
             }
-            std::process::ExitCode::from(match error {
-                Error::Assign(ref assign) if assign.operational() => Outcome::Internal,
-                Error::Fleet(ix_board::fleet::FleetError::Tick(_))
-                | Error::Fleet(ix_board::fleet::FleetError::Relay(_)) => Outcome::Internal,
-                Error::InvalidTeam
-                | Error::InvalidQuery
-                | Error::ProjectNotFound { .. }
-                | Error::InvalidProjectStatus { .. }
-                | Error::InvalidProjectPriority { .. }
-                | Error::EmptyFocus
-                | Error::WorkMilestoneNotFound { .. }
-                | Error::ScopeSelection { .. }
-                | Error::AmbiguousMilestone { .. }
-                | Error::DriftInputRead { .. }
-                | Error::DriftInputDecode { .. }
-                | Error::Drift(_)
-                | Error::Cadence(_)
-                | Error::Fleet(_)
-                | Error::Assign(_)
-                | Error::Retro(_)
-                | Error::ScopeRef { .. }
-                | Error::UnresolvedScopeRef(_) => Outcome::Invalid,
-                Error::EmptyCredentialInput => Outcome::Invalid,
-                _ => Outcome::Internal,
-            })
+            std::process::ExitCode::from(error_outcome(&error))
         }
+    }
+}
+
+/// The exit outcome of a command that failed with `error`.
+#[implements("FR-055-AC-16")]
+fn error_outcome(error: &Error) -> Outcome {
+    match error {
+        Error::NoProgram { .. } | Error::Fleet(ix_board::fleet::FleetError::NoProgram { .. }) => {
+            Outcome::Refused
+        }
+        Error::Assign(assign) if assign.operational() => Outcome::Internal,
+        Error::Fleet(ix_board::fleet::FleetError::Tick(_))
+        | Error::Fleet(ix_board::fleet::FleetError::Relay(_)) => Outcome::Internal,
+        Error::InvalidTeam
+        | Error::InvalidQuery
+        | Error::ProjectNotFound { .. }
+        | Error::InvalidProjectStatus { .. }
+        | Error::InvalidProjectPriority { .. }
+        | Error::EmptyScope
+        | Error::WorkMilestoneNotFound { .. }
+        | Error::ScopeSelection { .. }
+        | Error::AmbiguousMilestone { .. }
+        | Error::DriftInputRead { .. }
+        | Error::DriftInputDecode { .. }
+        | Error::Drift(_)
+        | Error::Cadence(_)
+        | Error::Fleet(_)
+        | Error::Assign(_)
+        | Error::Retro(_)
+        | Error::ScopeRef { .. }
+        | Error::Program { .. }
+        | Error::UnresolvedScopeRef(_) => Outcome::Invalid,
+        Error::EmptyCredentialInput => Outcome::Invalid,
+        _ => Outcome::Internal,
+    }
+}
+
+/// The caller's workspace when `error` says no registered program uses it.
+#[implements("FR-055-AC-16")]
+fn no_program_workspace(error: &Error) -> Option<&str> {
+    match error {
+        Error::NoProgram { workspace, .. }
+        | Error::Fleet(ix_board::fleet::FleetError::NoProgram { workspace, .. }) => Some(workspace),
+        _ => None,
     }
 }
 
@@ -1272,10 +1299,10 @@ fn run(command: Command) -> Result<Output, Error> {
                     .map(|issue| issue.id.clone())
                     .collect::<Vec<_>>()
             } else {
-                return Err(Error::EmptyFocus);
+                return Err(Error::EmptyScope);
             };
             if starts.is_empty() {
-                return Err(Error::EmptyFocus);
+                return Err(Error::EmptyScope);
             }
             let now_epoch = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -1289,9 +1316,7 @@ fn run(command: Command) -> Result<Output, Error> {
         }
         Command::Orphans { program } => {
             let scope = ix_board::program_registry::select_configured(program.as_deref())
-                .map_err(|error| Error::ProgramReview {
-                    message: error.to_string(),
-                })?
+                .map_err(Error::from)?
                 .scope()
                 .clone();
             let source = LinearGraphQlSource::from_env()?;
@@ -1325,7 +1350,7 @@ fn count_roadmap_from_cache(
     {
         Ok(Some(detail)) => report.count_from_issues(&detail, &format_utc(detail.fetched_at)),
         Ok(None) => report.counts_unavailable(
-            "no cached issue snapshot; roadmap makes no issue requests, so run a focus command first",
+            "no cached issue snapshot; roadmap makes no issue requests, so run a scope command first",
         ),
         Err(error) => {
             report.counts_unavailable(&format!("cached issue snapshot is unreadable: {error}"));
@@ -3290,11 +3315,7 @@ fn next_team(team: Option<String>, program: Option<&str>) -> Result<String, Erro
     if let Some(team) = team {
         return Ok(team);
     }
-    let program = ix_board::program_registry::select_configured(program).map_err(|error| {
-        Error::ProgramReview {
-            message: error.to_string(),
-        }
-    })?;
+    let program = ix_board::program_registry::select_configured(program).map_err(Error::from)?;
     program
         .linear_team("next")
         .map(str::to_owned)
@@ -3350,8 +3371,8 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         Command::Scope {
             command: scope_cli::ScopeCommand::Expand { selectors },
         } => service
-            .focus_expand(&scope_cli::selection(selectors)?)
-            .map(Output::Focus),
+            .scope_expand(&scope_cli::selection(selectors)?)
+            .map(Output::Expansion),
         Command::Scope {
             command:
                 scope_cli::ScopeCommand::Status {
@@ -3360,12 +3381,12 @@ fn run_linear(command: Command) -> Result<Output, Error> {
                     closed_since,
                 },
         } => service
-            .focus_status_windowed(
+            .scope_status_windowed(
                 &scope_cli::selection(selectors)?,
                 &work_milestones,
                 closed_since,
             )
-            .map(Output::FocusStatus),
+            .map(Output::ScopeStatus),
         Command::Scope {
             command:
                 scope_cli::ScopeCommand::Plan {
@@ -3374,12 +3395,12 @@ fn run_linear(command: Command) -> Result<Output, Error> {
                     size,
                 },
         } => service
-            .focus_plan_chunk_for_milestones(
+            .scope_plan_chunk_for_milestones(
                 &scope_cli::selection(selectors)?,
                 size,
                 &work_milestones,
             )
-            .map(Output::FocusPlanChunk),
+            .map(Output::ScopePlanChunk),
         Command::Scope {
             command:
                 scope_cli::ScopeCommand::Hygiene {
@@ -3393,12 +3414,12 @@ fn run_linear(command: Command) -> Result<Output, Error> {
                     i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
                 });
             service
-                .focus_hygiene(
+                .scope_hygiene(
                     &scope_cli::selection(selectors)?,
                     &format_utc(now),
                     stale_days,
                 )
-                .map(|report| Output::FocusHygiene(Box::new(report)))
+                .map(|report| Output::ScopeHygiene(Box::new(report)))
         }
         Command::Drift { .. } => Err(Error::Drift(DriftError::InvalidConfig {
             reason: "drift command must use its evidence input".to_owned(),
@@ -4095,10 +4116,10 @@ fn render_human(output: &Output) -> String {
         },
         Output::Queue(queue) => render_queue(&queue.items),
         Output::Chunk(chunk) => render_chunk(chunk),
-        Output::Focus(expansion) => render_focus(expansion),
-        Output::FocusStatus(status) => render_focus_status(status),
-        Output::FocusPlanChunk(chunk) => render_focus_plan_chunk(chunk),
-        Output::FocusHygiene(report) => render_focus_hygiene(report),
+        Output::Expansion(expansion) => render_expansion(expansion),
+        Output::ScopeStatus(status) => render_scope_status(status),
+        Output::ScopePlanChunk(chunk) => render_scope_plan_chunk(chunk),
+        Output::ScopeHygiene(report) => render_scope_hygiene(report),
         Output::Search(results) => results
             .iter()
             .map(|record| format!("{:?} {} — {}", record.kind, record.identifier, record.name))
@@ -4714,9 +4735,9 @@ fn format_chain_node(node: &ix_board::chain::ChainNode) -> String {
     )
 }
 
-fn render_focus(expansion: &FocusExpansion) -> String {
+fn render_expansion(expansion: &ScopeExpansion) -> String {
     let mut lines = vec![format!(
-        "Focus snapshot fetched at {}",
+        "Scope snapshot fetched at {}",
         format_snapshot_time(expansion.fetched_at)
     )];
     lines.push("Selected projects:".to_owned());
@@ -4745,7 +4766,7 @@ fn render_focus(expansion: &FocusExpansion) -> String {
             )
         }));
     }
-    lines.push("Focus issues:".to_owned());
+    lines.push("Scope issues:".to_owned());
     lines.extend(
         expansion
             .scope_issues
@@ -4783,9 +4804,9 @@ fn join_with_warnings(mut lines: Vec<String>, warnings: &[ReferenceWarning]) -> 
     lines.join("\n")
 }
 
-fn render_focus_status(status: &FocusStatus) -> String {
+fn render_scope_status(status: &ScopeStatus) -> String {
     let mut lines = vec![format!(
-        "Focus snapshot fetched at {}",
+        "Scope snapshot fetched at {}",
         format_snapshot_time(status.fetched_at)
     )];
     if !status.work_milestones.is_empty() {
@@ -4796,8 +4817,8 @@ fn render_focus_status(status: &FocusStatus) -> String {
     }
     for project in &status.projects {
         let scope_label = match project.membership {
-            FocusProjectMembership::FullProject => "",
-            FocusProjectMembership::PartialScope => " (selected scope only)",
+            ScopeProjectMembership::FullProject => "",
+            ScopeProjectMembership::PartialScope => " (selected scope only)",
         };
         lines.push(format!(
             "Project {} — {}{}",
@@ -4829,7 +4850,7 @@ fn render_focus_status(status: &FocusStatus) -> String {
                 milestone.progress,
             );
         }
-        if project.membership == FocusProjectMembership::FullProject
+        if project.membership == ScopeProjectMembership::FullProject
             || project.unmilestoned.progress.total > 0
             || !project.unmilestoned.open_by_state.is_empty()
         {
@@ -4868,7 +4889,7 @@ fn render_focus_status(status: &FocusStatus) -> String {
             )
         }));
     }
-    lines.push("Ready focus issues:".to_owned());
+    lines.push("Ready scope issues:".to_owned());
     if status.ready_queue.is_empty() {
         lines.push(if status.work_milestones.is_empty() {
             "  (none)".to_owned()
@@ -4889,9 +4910,9 @@ fn render_focus_status(status: &FocusStatus) -> String {
     join_with_warnings(lines, &status.warnings)
 }
 
-fn render_focus_plan_chunk(chunk: &FocusPlanChunk) -> String {
+fn render_scope_plan_chunk(chunk: &ScopePlanChunk) -> String {
     let mut lines = vec![format!(
-        "Focus snapshot fetched at {}",
+        "Scope snapshot fetched at {}",
         format_snapshot_time(chunk.fetched_at)
     )];
     if !chunk.work_milestones.is_empty() {
@@ -4902,7 +4923,7 @@ fn render_focus_plan_chunk(chunk: &FocusPlanChunk) -> String {
     }
     lines.push("Plan chunk:".to_owned());
     if chunk.issues.is_empty() {
-        lines.push("  (no open focus issues)".to_owned());
+        lines.push("  (no open scope issues)".to_owned());
     }
     for issue in &chunk.issues {
         let milestone = issue.milestone.as_deref().unwrap_or("unmilestoned");
@@ -4919,9 +4940,9 @@ fn render_focus_plan_chunk(chunk: &FocusPlanChunk) -> String {
     join_with_warnings(lines, &chunk.warnings)
 }
 
-fn render_focus_hygiene(report: &FocusHygieneReport) -> String {
+fn render_scope_hygiene(report: &ScopeHygieneReport) -> String {
     let mut lines = vec![format!(
-        "Focus hygiene report at {} (stale > {} days)",
+        "Scope hygiene report at {} (stale > {} days)",
         report.report_time, report.stale_days
     )];
     macro_rules! group_header {
@@ -5042,7 +5063,7 @@ fn format_snapshot_time_at(epoch: i64, now: Option<i64>) -> String {
     }
 }
 
-fn issue_label(report: &FocusHygieneReport, id: &ix_board::IssueId) -> String {
+fn issue_label(report: &ScopeHygieneReport, id: &ix_board::IssueId) -> String {
     format_issue_ref(&report.issue_refs, id)
 }
 
@@ -5056,20 +5077,20 @@ fn format_issue_ref(
     )
 }
 
-fn change_issue_id(change: &ix_board::FocusChange) -> &ix_board::IssueId {
-    use ix_board::FocusChange;
+fn change_issue_id(change: &ix_board::ScopeChange) -> &ix_board::IssueId {
+    use ix_board::ScopeChange;
     match change {
-        FocusChange::Membership { issue_id, .. }
-        | FocusChange::State { issue_id, .. }
-        | FocusChange::Project { issue_id, .. }
-        | FocusChange::Milestone { issue_id, .. }
-        | FocusChange::Blockers { issue_id, .. }
-        | FocusChange::Created { issue_id }
-        | FocusChange::Closed { issue_id } => issue_id,
+        ScopeChange::Membership { issue_id, .. }
+        | ScopeChange::State { issue_id, .. }
+        | ScopeChange::Project { issue_id, .. }
+        | ScopeChange::Milestone { issue_id, .. }
+        | ScopeChange::Blockers { issue_id, .. }
+        | ScopeChange::Created { issue_id }
+        | ScopeChange::Closed { issue_id } => issue_id,
     }
 }
 
-fn render_closed(lines: &mut Vec<String>, indent: &str, closed: &[ix_board::FocusIssue]) {
+fn render_closed(lines: &mut Vec<String>, indent: &str, closed: &[ix_board::ScopeIssue]) {
     lines.push(format!("{indent}Closed in window:"));
     lines.extend(closed.iter().map(|issue| {
         let merged = issue
@@ -5084,9 +5105,9 @@ fn render_closed(lines: &mut Vec<String>, indent: &str, closed: &[ix_board::Focu
 fn render_status_group(
     lines: &mut Vec<String>,
     indent: &str,
-    open_by_state: &[ix_board::FocusStateCount],
-    in_progress: &[ix_board::FocusIssue],
-    progress: ix_board::FocusProgress,
+    open_by_state: &[ix_board::ScopeStateCount],
+    in_progress: &[ix_board::ScopeIssue],
+    progress: ix_board::ScopeProgress,
 ) {
     lines.push(format!(
         "{indent}Progress: {}/{} leaf tasks, excluding parents ({})",
@@ -5298,14 +5319,14 @@ mod tests {
     use super::{
         Cli, Command, HostCommand, Output, ProgramRoadmap, encode_output_json, format_issue_ref,
         format_snapshot_time_at, linear_credential_error_state, output_outcome,
-        prunable_paths_from_git_output, render_chain, render_closed, render_focus_status,
-        render_human, render_orphans, render_reconcile, render_roadmap,
+        prunable_paths_from_git_output, render_chain, render_closed, render_human, render_orphans,
+        render_reconcile, render_roadmap, render_scope_status,
         scope_cli::{LaneCommand, ProgramCommand, ScopeCommand},
     };
     use clap::Parser;
     use ix_board::fleet::{Defect, DefectKind, FleetReport};
     use ix_board::program_review::ScopeCheckReport;
-    use ix_board::{FocusStatus, IssueBatch, IssueId, IssueReference};
+    use ix_board::{IssueBatch, IssueId, IssueReference, ScopeStatus};
     use ix_cli_kit::exit::Outcome;
     use ix_trace_rs::trace;
 
@@ -6022,7 +6043,7 @@ mod tests {
     /// Trace: FR-012-AC-9
     #[test]
     fn empty_filtered_ready_queue_explains_excluded_work() {
-        let status = FocusStatus {
+        let status = ScopeStatus {
             fetched_at: 1_791_232_484,
             work_milestones: vec!["M1 Spec".to_owned(), "M2 Core on Qwen".to_owned()],
             excluded_ready_count: 15,
@@ -6034,7 +6055,7 @@ mod tests {
             activity: Vec::new(),
         };
         assert!(
-            render_focus_status(&status).contains(
+            render_scope_status(&status).contains(
                 "(none in M1 Spec, M2 Core on Qwen; 15 ready in other milestones excluded)"
             )
         );
@@ -6061,8 +6082,8 @@ mod tests {
 
     /// Trace: FR-046-AC-6
     #[test]
-    fn focus_status_text_lists_warnings_and_the_outside_group() {
-        let mut status = FocusStatus {
+    fn scope_status_text_lists_warnings_and_the_outside_group() {
+        let mut status = ScopeStatus {
             fetched_at: 1_791_232_484,
             work_milestones: Vec::new(),
             excluded_ready_count: 0,
@@ -6073,13 +6094,13 @@ mod tests {
             warnings: Vec::new(),
             activity: Vec::new(),
         };
-        let clean = render_focus_status(&status);
+        let clean = render_scope_status(&status);
         assert!(!clean.contains("Warnings:") && !clean.contains("Outside any available project"));
-        status.outside_projects = Some(ix_board::FocusUnmilestonedStatus {
+        status.outside_projects = Some(ix_board::ScopeUnmilestonedStatus {
             open_by_state: Vec::new(),
             in_progress: Vec::new(),
             recently_closed: Vec::new(),
-            progress: ix_board::FocusProgress {
+            progress: ix_board::ScopeProgress {
                 done: 1,
                 total: 2,
                 completed_percent: Some(50.0),
@@ -6090,7 +6111,7 @@ mod tests {
             milestone: "m-gone".to_owned(),
             project: Some("p-1".to_owned()),
         }];
-        let text = render_focus_status(&status);
+        let text = render_scope_status(&status);
         assert!(text.contains("Outside any available project:\n  Progress: 1/2 leaf tasks"));
         assert!(text.ends_with(
             "Warnings:\n  issue ENG-44 references unavailable milestone m-gone in project p-1"
@@ -6197,7 +6218,6 @@ mod tests {
             .is_err()
         );
         assert!(Cli::try_parse_from(["ix-board", "scope", "set", "--program", "QSL"]).is_err());
-        assert!(Cli::try_parse_from(["ix-board", "focus", "status"]).is_err());
         for args in [
             &["ix-board", "fleet", "status", "--program", "QSL"][..],
             &["ix-board", "fleet", "tick", "--program", "QSL"],
@@ -6541,7 +6561,7 @@ mod tests {
             "--work-milestone",
             "M1",
         ])
-        .expect("parse focus status selectors");
+        .expect("parse scope status selectors");
         assert!(matches!(
             cli.command,
             Command::Scope {
@@ -6564,7 +6584,7 @@ mod tests {
             let mut args = vec!["ix-board", "scope", "status", "--project", "SWM-P1"];
             args.extend_from_slice(extra);
             match Cli::try_parse_from(args)
-                .expect("parse focus status")
+                .expect("parse scope status")
                 .command
             {
                 Command::Scope {
@@ -6576,7 +6596,7 @@ mod tests {
         assert_eq!(parse(&[]), 48 * 3600);
         assert_eq!(parse(&["--closed-since", "90m"]), 90 * 60);
 
-        let closed = ix_board::FocusIssue {
+        let closed = ix_board::ScopeIssue {
             id: IssueId("i1".to_owned()),
             identifier: "SWM-1".to_owned(),
             title: "Ship it".to_owned(),
@@ -6871,24 +6891,97 @@ mod no_focus_names {
 
     #[trace("FR-055-AC-1")]
     #[test]
-    fn no_command_flag_or_report_field_is_named_focus() {
+    fn no_command_flag_report_field_or_stored_column_is_named_focus() {
+        // The retired word is spelled once, here, to look for it.
+        const RETIRED: &str = "focus";
         let mut names = Vec::new();
         command_names(&<Cli as clap::CommandFactory>::command(), "", &mut names);
         for schema in [
-            schemars::schema_for!(ix_board::FocusStatus),
-            schemars::schema_for!(ix_board::FocusHygieneReport),
-            schemars::schema_for!(ix_board::FocusPlanChunk),
+            schemars::schema_for!(ix_board::ScopeStatus),
+            schemars::schema_for!(ix_board::ScopeHygieneReport),
+            schemars::schema_for!(ix_board::ScopePlanChunk),
             schemars::schema_for!(ix_board::ProjectChunk),
             schemars::schema_for!(ix_board::DriftReport),
             schemars::schema_for!(ix_board::agents::AgentsReport),
         ] {
             json_names(&serde_json::to_value(schema).unwrap(), &mut names);
         }
-        let focus: Vec<_> = names
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = directory.path().join("ledger.sqlite3");
+        drop(
+            ix_board::fleet::ledger::Ledger::open(
+                &ledger,
+                &ix_board::fleet::FleetConfig::default(),
+            )
+            .unwrap(),
+        );
+        stored_names(&ledger, &mut names);
+        let found: Vec<_> = names
             .iter()
-            .filter(|name| name.to_ascii_lowercase().contains("focus"))
+            .filter(|name| name.to_ascii_lowercase().contains(RETIRED))
             .collect();
-        assert!(focus.is_empty(), "{focus:?}");
-        assert!(<Cli as clap::Parser>::try_parse_from(["ix-board", "focus", "status"]).is_err());
+        assert!(found.is_empty(), "{found:?}");
+        assert!(<Cli as clap::Parser>::try_parse_from(["ix-board", RETIRED, "status"]).is_err());
+    }
+
+    /// Every table, view and column name of a SQLite file.
+    fn stored_names(path: &std::path::Path, out: &mut Vec<String>) {
+        let connection = rusqlite::Connection::open(path).unwrap();
+        let objects: Vec<String> = connection
+            .prepare("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        for object in objects {
+            let columns: Vec<String> = connection
+                .prepare(&format!("SELECT name FROM pragma_table_info('{object}')"))
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            out.extend(
+                columns
+                    .into_iter()
+                    .map(|column| format!("{object}.{column}")),
+            );
+            out.push(object);
+        }
+    }
+}
+
+#[cfg(test)]
+mod no_program_outcome {
+    use ix_trace_rs::trace;
+
+    use super::{Error, no_program_workspace};
+
+    #[trace("FR-055-AC-16")]
+    #[test]
+    fn no_program_is_refused_and_names_the_workspace() {
+        for error in [
+            Error::NoProgram {
+                workspace: "ws".into(),
+                message: "none".into(),
+            },
+            Error::Fleet(ix_board::fleet::FleetError::NoProgram {
+                workspace: "ws".into(),
+                message: "none".into(),
+            }),
+        ] {
+            assert_eq!(no_program_workspace(&error), Some("ws"));
+        }
+        let load = Error::Program {
+            message: "[programs.QSL] scope /x: version".into(),
+        };
+        assert_eq!(no_program_workspace(&load), None);
+        assert_eq!(super::error_outcome(&load).code(), 3);
+        let none = Error::NoProgram {
+            workspace: "ws".into(),
+            message: "none".into(),
+        };
+        assert_eq!(super::error_outcome(&none).code(), 2);
     }
 }

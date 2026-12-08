@@ -410,13 +410,13 @@ fn undecodable_relay_records_are_one_violation_each() {
 
 #[test]
 #[trace("FR-053-AC-1", "FR-053-AC-10")]
-fn relay_focus_records_use_the_checked_adapter() {
+fn relay_observed_tickets_use_the_checked_adapter() {
     let json = "{\"addr\":\"host-a:team:lane\",\"server_ms\":7,\"kind\":\"pre_tool\",\"cwd\":\"/tmp/work\",\"branch\":\"SWM-638\"}";
-    let (addr, focus) = relay::observed_event(json, 0).unwrap().unwrap();
+    let (addr, observed) = relay::observed_event(json, 0).unwrap().unwrap();
     assert_eq!(addr, "host-a:team:lane");
-    assert_eq!(focus.server_ms, 7);
-    assert_eq!(focus.cwd, "/tmp/work");
-    assert_eq!(focus.branch, "SWM-638");
+    assert_eq!(observed.server_ms, 7);
+    assert_eq!(observed.cwd, "/tmp/work");
+    assert_eq!(observed.branch, "SWM-638");
 
     let violation = relay::observed_event("{\"addr\":1}", 3).unwrap_err();
     assert_eq!(violation.rule, Rule::RelayRecordDecode);
@@ -424,14 +424,14 @@ fn relay_focus_records_use_the_checked_adapter() {
 
 #[test]
 #[trace("FR-054-AC-14")]
-fn relay_focus_records_carry_the_writing_session() {
+fn relay_observed_tickets_carry_the_writing_session() {
     let with = "{\"addr\":\"host-a:team:lane\",\"server_ms\":7,\"kind\":\"pre_tool\",\"session\":\"codex-a\",\"cwd\":\"/tmp/work\",\"branch\":\"SWM-638\"}";
-    let (_, focus) = relay::observed_event(with, 0).unwrap().unwrap();
-    assert_eq!(focus.session, "codex-a");
+    let (_, observed) = relay::observed_event(with, 0).unwrap().unwrap();
+    assert_eq!(observed.session, "codex-a");
 
     let without = "{\"addr\":\"host-a:team:lane\",\"server_ms\":7,\"kind\":\"pre_tool\",\"cwd\":\"/tmp/work\",\"branch\":\"SWM-638\"}";
-    let (_, focus) = relay::observed_event(without, 0).unwrap().unwrap();
-    assert!(focus.session.is_empty());
+    let (_, observed) = relay::observed_event(without, 0).unwrap().unwrap();
+    assert!(observed.session.is_empty());
 }
 
 #[test]

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use ix_board::{
-    DriftReport, FocusHygieneReport, FocusPlanChunk, FocusStatus, PrScopeSignal, Project, ReadyItem,
+    DriftReport, PrScopeSignal, Project, ReadyItem, ScopeHygieneReport, ScopePlanChunk, ScopeStatus,
 };
 use ix_trace_rs::trace;
 
@@ -12,9 +12,9 @@ fn public_api_models_have_structural_json_schemas() {
     let ready = serde_json::to_value(schemars::schema_for!(ReadyItem)).unwrap();
     let drift = serde_json::to_value(schemars::schema_for!(DriftReport)).unwrap();
     let scope = serde_json::to_value(schemars::schema_for!(PrScopeSignal)).unwrap();
-    let focus_status = serde_json::to_value(schemars::schema_for!(FocusStatus)).unwrap();
-    let focus_hygiene = serde_json::to_value(schemars::schema_for!(FocusHygieneReport)).unwrap();
-    let focus_chunk = serde_json::to_value(schemars::schema_for!(FocusPlanChunk)).unwrap();
+    let scope_status = serde_json::to_value(schemars::schema_for!(ScopeStatus)).unwrap();
+    let scope_hygiene = serde_json::to_value(schemars::schema_for!(ScopeHygieneReport)).unwrap();
+    let scope_chunk = serde_json::to_value(schemars::schema_for!(ScopePlanChunk)).unwrap();
 
     assert_eq!(project["type"], "object");
     assert!(project["properties"]["status"].is_object());
@@ -24,9 +24,9 @@ fn public_api_models_have_structural_json_schemas() {
     assert!(drift["$defs"]["LeadDriftReport"]["properties"]["signals"].is_object());
     assert!(scope["properties"]["availability"].is_object());
     assert!(scope["properties"]["missing_sources"].is_object());
-    assert!(focus_status["properties"]["projects"].is_object());
-    assert!(focus_hygiene["properties"]["issue_refs"].is_object());
-    assert!(focus_chunk["properties"]["issues"].is_object());
+    assert!(scope_status["properties"]["projects"].is_object());
+    assert!(scope_hygiene["properties"]["issue_refs"].is_object());
+    assert!(scope_chunk["properties"]["issues"].is_object());
 }
 
 #[trace("FR-018-AC-7", "FR-018-AC-23")]

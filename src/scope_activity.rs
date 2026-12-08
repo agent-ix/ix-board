@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Recently closed tickets and linked pull-request events for focus status.
+//! Recently closed tickets and linked pull-request events for scope status.
 
 use std::collections::BTreeSet;
 
 use crate::model::{
-    FocusActivity, FocusActivityKind, FocusActivityPr, FocusIssue, Issue, PullRequestFact,
-    PullRequestStatus, WorkflowStateType,
+    Issue, PullRequestFact, PullRequestStatus, ScopeActivity, ScopeActivityKind, ScopeActivityPr,
+    ScopeIssue, WorkflowStateType,
 };
 
 /// Default `--closed-since` window: 48 hours.
@@ -46,9 +46,9 @@ impl ActivityWindow {
     }
 }
 
-/// Builds the focus summary of an issue, with `state` as its displayed state.
-pub(crate) fn focus_issue_with_state(issue: &Issue, state: String) -> FocusIssue {
-    FocusIssue {
+/// Builds the scope summary of an issue, with `state` as its displayed state.
+pub(crate) fn scope_issue_with_state(issue: &Issue, state: String) -> ScopeIssue {
+    ScopeIssue {
         id: issue.id.clone(),
         identifier: issue.identifier.clone(),
         title: issue.title.clone(),
@@ -61,7 +61,7 @@ pub(crate) fn focus_issue_with_state(issue: &Issue, state: String) -> FocusIssue
 }
 
 /// Completed issues whose completion falls inside the window, newest first, capped at 50.
-pub(crate) fn recently_closed(issues: &[&Issue], window: ActivityWindow) -> Vec<FocusIssue> {
+pub(crate) fn recently_closed(issues: &[&Issue], window: ActivityWindow) -> Vec<ScopeIssue> {
     let mut closed = issues
         .iter()
         .copied()
@@ -75,7 +75,7 @@ pub(crate) fn recently_closed(issues: &[&Issue], window: ActivityWindow) -> Vec<
                 .as_deref()
                 .and_then(epoch)
                 .unwrap_or(i64::MIN);
-            (at, focus_issue_with_state(issue, issue.state_name.clone()))
+            (at, scope_issue_with_state(issue, issue.state_name.clone()))
         })
         .collect::<Vec<_>>();
     closed.sort_by(|left, right| {
@@ -96,19 +96,19 @@ pub(crate) fn project_events(
     project_name: &str,
     issues: &[&Issue],
     window: ActivityWindow,
-) -> Vec<(i64, FocusActivity)> {
+) -> Vec<(i64, ScopeActivity)> {
     let mut events = Vec::new();
     let mut push = |kind, timestamp: &str, issue: &Issue, pr: Option<&PullRequestFact>| {
         if let Some(at_epoch) = epoch(timestamp) {
             events.push((
                 at_epoch,
-                FocusActivity {
+                ScopeActivity {
                     at: timestamp.to_owned(),
                     kind,
                     identifier: issue.identifier.clone(),
                     title: issue.title.clone(),
                     project: project_name.to_owned(),
-                    pr: pr.map(|pr| FocusActivityPr {
+                    pr: pr.map(|pr| ScopeActivityPr {
                         url: pr.url.clone(),
                         repo: pr.repo.clone(),
                         number: pr.number,
@@ -124,14 +124,14 @@ pub(crate) fn project_events(
                 .as_deref()
                 .filter(|at| window.contains(Some(at)))
             {
-                push(FocusActivityKind::Merged, at, issue, Some(pr));
+                push(ScopeActivityKind::Merged, at, issue, Some(pr));
             }
             if let Some(at) = pr
                 .created_at
                 .as_deref()
                 .filter(|at| window.contains(Some(at)))
             {
-                push(FocusActivityKind::Opened, at, issue, Some(pr));
+                push(ScopeActivityKind::Opened, at, issue, Some(pr));
             }
         }
         if issue.state_type == WorkflowStateType::Completed
@@ -140,14 +140,14 @@ pub(crate) fn project_events(
                 .as_deref()
                 .filter(|at| window.contains(Some(at)))
         {
-            push(FocusActivityKind::Closed, at, issue, None);
+            push(ScopeActivityKind::Closed, at, issue, None);
         }
     }
     events
 }
 
 /// Orders events newest first, drops repeats of (kind, identifier, pr url), and caps at 200.
-pub(crate) fn finish_activity(mut events: Vec<(i64, FocusActivity)>) -> Vec<FocusActivity> {
+pub(crate) fn finish_activity(mut events: Vec<(i64, ScopeActivity)>) -> Vec<ScopeActivity> {
     events.sort_by(|left, right| {
         right
             .0

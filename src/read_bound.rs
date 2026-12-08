@@ -115,7 +115,6 @@ impl<'d> Budget<'d> {
             None => Ok(()),
         }
     }
-
 }
 
 /// How many decoded bytes pass between deadline checks.
