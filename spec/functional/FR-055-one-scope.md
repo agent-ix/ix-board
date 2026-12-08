@@ -104,6 +104,14 @@ JSON field.
    `planner`; when none does, the programs whose `herdr_workspace` is the caller's Herdr
    workspace. One candidate is the program. Several exit 3 with `pass --program` and the
    candidates. None exits 2 (`no_program`). `[fleet].program` is refused.
+   The caller is read from `agent-msg whoami --json`, which answers either a placed lead's
+   identity or exactly `{"lead":false}` for a session that is not a Herdr-placed lead (a cold
+   `claude -p`, ssh or cron); any other answer is invalid and exits 3. A session that is not a
+   placed lead has no identity: no program is its own, so the default-program commands exit 2
+   with `no_program` (with `--json`, `{"error":"no_program","workspace":""}`), saying the
+   session is not a placed lead and to pass `--program P`; `program list --mine` exits 0 with
+   no programs and lists as unreadable only the records that do not decode; and a fleet
+   command's own-lane check has no lane to compare.
    `program list [--mine] --json` prints
    `{"programs":[<program show object>…],"unreadable":[{"program","revision","error"}…]}` and
    exits 0, also when both lists are empty. `unreadable` holds the program documents in the
@@ -177,6 +185,7 @@ JSON field.
 | FR-055-AC-19 | Concurrent edits of one program document all land through the relay revision check; an edit that meets a revision mismatch reads again and retries, and one that still meets other writers after the bounded retries fails without writing. | Test |
 | FR-055-AC-20 | `program list --json` prints every valid program document as a `program show` object under `programs`, every document whose body fails the schema under `unreadable` (`program`, `revision`, `error`) and every record that does not decode with a null `revision` and its decode reason, and exits 0, with empty lists when the relay holds none; a record that does not decode does not stop the other programs from being listed or edited; `--mine` returns every program the selection rule picks for the caller and lists as unreadable only documents whose raw roster, roles or workspace match the caller or that do not decode, never another program's invalid document. | Test |
 | FR-055-AC-21 | `program delete P --revision N` removes the document at revision N, also one that fails the schema, after which `program create P` succeeds; at another revision it is refused naming the current revision and nothing is removed; `program delete P` without `--revision` removes a record that does not decode and refuses a valid document naming `--revision` with its revision; a revision given for a record that does not decode is refused naming the form without it; a missing program is refused, suggesting a name that differs only in case. | Test |
+| FR-055-AC-22 | `agent-msg whoami --json` answering exactly `{"lead":false}` means the caller has no identity: `program list --mine` exits 0 with no programs and only records that do not decode under `unreadable`, `program show` and the other default-program commands exit 2 with `no_program` naming that the session is not a placed lead and `--program P`, and a named program still resolves; a lead identity is read as before, and any other answer, `{"lead":true}` or `{"lead":false}` with another field included, is invalid. | Test |
 
 ## Dependencies
 
