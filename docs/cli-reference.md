@@ -505,6 +505,7 @@ Show, create, check and edit programs: roles, repositories and lane rosters
 Usage: ix-board program [OPTIONS] <COMMAND>
 
 Commands:
+  list    List registered programs as `program show` objects
   show    Show a program's roles, lanes, scope, Herdr workspace and repositories
   create  Write a new scope file and register it in the ix-board configuration
   check   Check a program scope against Linear and GitHub
@@ -528,7 +529,7 @@ Show a program's roles, lanes, scope, Herdr workspace and repositories
 Usage: ix-board program show [OPTIONS] [PROGRAM]
 
 Arguments:
-  [PROGRAM]  Registered program; the program whose herdr_workspace is the caller's by default
+  [PROGRAM]  Registered program; by default the one listing the caller, else the one using its workspace
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
@@ -542,14 +543,37 @@ Options:
 and `enforce`.
 
 Without a program name, `program show`, `next`, `orphans`, `coordinator check|retry` and the
-`fleet` commands pick the registered program whose scope file names the caller's Herdr
-workspace. Only that program's scope file is loaded in full, so an invalid scope file of another
-program does not affect the caller (`program check` reports it). Exit status:
+`fleet` commands pick the caller's program: the registered programs whose scope file lists the
+caller in `[[lanes]]` or as `coordinator`, `orchestrator` or `planner` come first; if none does,
+the programs whose `herdr_workspace` is the caller's workspace. Only the chosen program's scope
+file is loaded in full, so an invalid scope file of another program does not affect the caller
+(`program check` reports it). Exit status:
 
-- 2 when no registered program uses the caller's workspace. With `--json`, stdout is
+- 2 when no registered program lists the caller or uses its workspace. With `--json`, stdout is
   `{"error":"no_program","workspace":"<workspace>"}`.
-- 3 when the named or matched program's scope file cannot be loaded, the configuration cannot be
-  read, or several programs use the workspace.
+- 3 when the named or chosen program's scope file cannot be loaded, the configuration cannot be
+  read, a scope file that may be the caller's cannot be read, or several programs match; the
+  message lists them and asks for `--program`.
+
+## ix-board program list
+
+```text
+List registered programs as `program show` objects
+
+Usage: ix-board program list [OPTIONS]
+
+Options:
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --mine                         Only the programs the default-program rule picks for the caller
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+  -h, --help                         Print help
+```
+
+`--json` prints `{"programs":[...]}`, one `program show` object per registered program (an empty
+list when none is registered), and exits 0. `--mine` keeps the programs the rule above picks for
+the caller, all of them when several match. A program whose scope file cannot be loaded is left
+out with a warning on stderr.
 
 ## ix-board program create
 

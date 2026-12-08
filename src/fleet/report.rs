@@ -1298,9 +1298,10 @@ pub(crate) fn apply_pause(row: &mut LaneRow) {
 
 /// Sets the row's observed ticket to the one ticket its hook events name, else none, and
 /// compares it with the lane scope: an observed ticket outside the scope is an `out_of_scope`
-/// notice naming both. A scope with project or initiative references is decided against the
-/// cached Linear snapshot, and not at all without one.
-#[implements("FR-037-AC-1", "FR-037-AC-9", "FR-055-AC-7")]
+/// notice naming both. Beyond its explicit ticket references the scope is decided against the
+/// cached Linear snapshot; a ticket the snapshot lacks, or a missing or old snapshot, leaves it
+/// unresolved and raises nothing (FR-037-AC-6).
+#[implements("FR-037-AC-1", "FR-037-AC-6", "FR-037-AC-9", "FR-055-AC-7")]
 fn observed_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::observed::ObservedEvent]) {
     let window_ms = i64::try_from(ctx.cfg.observed_window.as_millis()).unwrap_or(i64::MAX);
     let tickets = row
@@ -1314,18 +1315,8 @@ fn observed_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::observe
     let (Some(scope), Some(observed)) = (&row.scope, derived.ticket()) else {
         return;
     };
-    let only_tickets = scope
-        .refs
-        .iter()
-        .all(|r| r.kind == crate::work_scope::ScopeRefKind::Ticket);
-    let inside = if only_tickets {
-        tickets.iter().any(|t| t.eq_ignore_ascii_case(observed))
-    } else if let Some(snapshot) = &ctx.cfg.membership {
-        scope.contains(snapshot, observed)
-    } else {
-        return;
-    };
-    if !inside {
+    let membership = scope.membership(ctx.cfg.membership.as_deref(), ctx.now_ms, observed);
+    if membership == crate::work_scope::Membership::Outside {
         let (host, lane) = (row.host.clone(), row.lane.clone());
         let shown: Vec<String> = scope
             .refs

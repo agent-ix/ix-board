@@ -27,9 +27,11 @@ and `program lane remove` rewrite the `[[lanes]]` roster. `scope set --program`
 writes the `[scope]` table. `program show` prints the program's roles, lanes,
 repositories and scope; without a name it shows the caller's program.
 
-Commands that take `--program P` default to the registered program whose
-`herdr_workspace` is the caller's Herdr workspace. No match or more than one
-match is an error that lists the registered programs.
+Commands that take `--program P` default to the registered program that lists
+the caller in `[[lanes]]` or as `coordinator`, `orchestrator` or `planner`; if
+none does, to the program whose `herdr_workspace` is the caller's Herdr
+workspace. No match exits 2 (`no_program`); more than one match exits 3 and
+lists the candidates. `program list --mine` shows every match.
 
 ## Scope file
 

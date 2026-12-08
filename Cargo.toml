@@ -41,6 +41,7 @@ sha2 = "0.10"
 schemars = "1.2"
 rpassword = "7"
 toml = "0.8"
+toml_edit = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 ix-trace-rs = { git = "https://github.com/agent-ix/ix-trace-rs", tag = "v0.1.1" }
 

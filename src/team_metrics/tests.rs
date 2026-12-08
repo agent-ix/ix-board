@@ -71,6 +71,7 @@ fn state(config: &Config) -> State {
     scope.members.insert(
         "issue-native-id".into(),
         Member {
+            facts: crate::work_scope::TicketFacts::default(),
             ticket: "QSL-12".into(),
             state: WorkflowStateType::Started,
             leaf: true,
@@ -367,6 +368,33 @@ fn unsupported_journal_and_unknown_config_fields_are_refused() {
     assert!(config.validate().is_ok());
 }
 
+/// A journal written before the scope rename is refused, never decoded.
+#[trace("FR-033-AC-17")]
+#[test]
+fn a_version_one_journal_is_refused_with_the_file_to_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path());
+    let conn = rusqlite::Connection::open(&config.state_path).unwrap();
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    drop(conn);
+    let Err(error) = Journal::open(&config.state_path, &config) else {
+        panic!("a version-1 journal must be refused");
+    };
+    let message = error.to_string();
+    assert!(
+        message.contains(&config.state_path.display().to_string()) && message.contains("delete"),
+        "{message}"
+    );
+    let fresh = dir.path().join("fresh.sqlite3");
+    drop(Journal::open(&fresh, &config).unwrap());
+    let conn = rusqlite::Connection::open(&fresh).unwrap();
+    assert_eq!(
+        conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        super::journal::JOURNAL_VERSION
+    );
+}
+
 /// Provenance: SWM-181; scalar throughput snapshots retain gauge semantics.
 #[trace("FR-033-AC-5")]
 #[test]
@@ -577,6 +605,7 @@ fn completed_stages_do_not_leak_into_a_disjoint_scope_with_the_same_lead() {
         .insert(
             "other".into(),
             Member {
+                facts: crate::work_scope::TicketFacts::default(),
                 ticket: "QSL-13".into(),
                 state: WorkflowStateType::Started,
                 leaf: true,
@@ -689,6 +718,32 @@ fn a_lead_scoped_to_a_scope_ticket_or_selected_project_is_attributed() {
             "{lane:?}"
         );
     }
+}
+
+#[trace("FR-033-AC-17")]
+#[test]
+fn a_lead_scoped_to_a_project_inside_a_selected_initiative_is_attributed() {
+    use relay_work_wire::ScopeRefKind;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config(dir.path());
+    config.scopes[0].selectors.initiatives = vec!["initiative-a".into()];
+    let mut state = state(&config);
+    let scope = state.scopes.get_mut("factory:completion").unwrap();
+    for member in scope.members.values_mut() {
+        member.facts = crate::work_scope::TicketFacts {
+            identifier: member.ticket.clone(),
+            ancestors: Vec::new(),
+            project: Some("project-a".into()),
+            initiatives: vec!["initiative-a".into()],
+        };
+    }
+    let lane = lane_scope(ScopeRefKind::Project, "project-a");
+    state.bootstrap(&config, &scope_snapshot(1000, Some(lane), None));
+    state.observe(&config, &parent_working(1000), 1000, true);
+    assert_eq!(
+        state.scopes["factory:completion"].unattributed_executing_agents,
+        0
+    );
 }
 
 #[trace("FR-033-AC-15")]

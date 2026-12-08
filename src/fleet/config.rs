@@ -48,7 +48,7 @@ const KNOWN: [&str; 20] = [
 const MOVED: [(&str, &str); 4] = [
     (
         "program",
-        "pass --program P to the command; without it the program is the one whose herdr_workspace is the caller's",
+        "pass --program P to the command; without it the program is the one listing the caller as a lane or role, else the one using its Herdr workspace",
     ),
     (
         "team_keys",
@@ -268,7 +268,7 @@ impl FleetConfig {
         let workspace = if explicit.is_some() {
             Err(String::new())
         } else {
-            crate::program_registry::caller_workspace()
+            crate::program_registry::caller_address()
         };
         crate::program_registry::select(file, explicit, workspace)
             .map(Some)

@@ -207,13 +207,14 @@ pub const V10: &[&str] = &["CREATE TABLE IF NOT EXISTS cadence_job_run(
        outcome TEXT NOT NULL CHECK(outcome IN ('running','succeeded','failed')),
        detail TEXT, PRIMARY KEY(program, team, job_id))"];
 
-/// Rung-0 conditions and rungs 1 to 3 of the in-fleet ladder (FR-038).
+/// Rung-0 conditions and rungs 2 and 3 of the in-fleet ladder (FR-038); rung 1, the minder's own
+/// recorded action, is never sent.
 pub const LADDER_RUNGS_EMITTED: &str = "CREATE VIEW ladder_rungs_emitted AS
        SELECT a.id AS action_id,a.tick_id,a.kind,a.lane,a.emitted_at,a.resolved_at,
               a.due_by,a.rung,a.target_role,a.target_addr,a.condition_started_at,
               a.emitted_at AS at_ms
        FROM action a
-       WHERE a.rung BETWEEN 1 AND 3 OR (a.rung=0 AND a.kind IN
+       WHERE a.rung BETWEEN 2 AND 3 OR (a.rung=0 AND a.kind IN
          ('investigate_lane','push_next_ticket','answer_dialog','escalate_block'))";
 
 /// Version 11 adds pane-first investigation views to the tick ledger.

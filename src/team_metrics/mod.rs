@@ -42,6 +42,18 @@ pub enum Error {
     /// The bounded evidence store failed.
     #[error(transparent)]
     Sql(#[from] rusqlite::Error),
+    /// The journal file has another schema version; it is refused unchanged.
+    #[error(
+        "journal {path} has schema version {found}; this exporter reads version {expected} only: delete the file to reset it"
+    )]
+    JournalVersion {
+        /// Journal file.
+        path: std::path::PathBuf,
+        /// Version found in the file.
+        found: i64,
+        /// Version this exporter reads.
+        expected: i64,
+    },
     /// A source command failed, timed out or exceeded its output bound.
     #[error("team metrics source failed: {0}")]
     Source(String),

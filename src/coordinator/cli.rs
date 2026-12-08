@@ -25,7 +25,7 @@ const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
 pub enum Command {
     /// Refresh scoped evidence and cache the coordinator's current obligations.
     Check {
-        /// Registered program; the program whose herdr_workspace is the caller's by default.
+        /// Registered program; by default the one listing the caller, else the one using its workspace.
         #[arg(long)]
         program: Option<String>,
         /// Total refresh deadline, including source processes and state writes.
@@ -37,7 +37,7 @@ pub enum Command {
     },
     /// Read Claude Stop input and atomically claim at most one cached reminder.
     Hook {
-        /// Registered program; the program whose herdr_workspace is the caller's by default.
+        /// Registered program; by default the one listing the caller, else the one using its workspace.
         #[arg(long)]
         program: Option<String>,
         /// Refresh bounded scoped evidence after exact native caller preflight.
@@ -49,7 +49,7 @@ pub enum Command {
     },
     /// Explicit operator retry of one unresolved escalated condition.
     Retry {
-        /// Registered program; the program whose herdr_workspace is the caller's by default.
+        /// Registered program; by default the one listing the caller, else the one using its workspace.
         #[arg(long)]
         program: Option<String>,
         /// Stable condition ID from the report.

@@ -41,17 +41,14 @@ pub enum RegistryError {
     },
     /// No registered program uses the caller's Herdr workspace.
     #[error(
-        "no registered program uses Herdr workspace {workspace:?}; pass --program (registered: {}){}",
-        if registered.is_empty() { "none".to_owned() } else { registered.join(", ") },
-        if unreadable.is_empty() { String::new() } else { format!("; unreadable scope files: {}", unreadable.join(", ")) }
+        "no registered program lists the caller or uses Herdr workspace {workspace:?}; pass --program (registered: {})",
+        listed(registered)
     )]
     NoProgram {
         /// The caller's Herdr workspace.
         workspace: String,
         /// Every registered program.
         registered: Vec<String>,
-        /// Registered programs whose scope file could not be read to find its workspace.
-        unreadable: Vec<String>,
     },
     /// The scope file cannot be loaded.
     #[error("[programs.{program}] scope {path}: {message}")]
@@ -334,70 +331,148 @@ pub fn program_names(settings: Option<&toml::Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Picks the program a command serves: `explicit` when given, else the one registered program
-/// whose Herdr workspace is `caller_workspace` (FR-055).
+/// How the caller's programs were found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatchRule {
+    /// The scope file lists the caller in `[[lanes]]` or as a role.
+    Role,
+    /// The scope file's Herdr workspace is the caller's.
+    Workspace,
+}
+
+/// The registered programs the selection rule picks for one caller.
+#[derive(Clone, Debug)]
+pub struct Candidates {
+    /// The caller's `server:workspace:tab` address.
+    pub address: String,
+    /// The caller's Herdr workspace.
+    pub workspace: String,
+    /// The programs picked, in registry order.
+    pub chosen: Vec<String>,
+    /// The rule that picked them; `None` when nothing matched.
+    pub rule: Option<MatchRule>,
+    /// Registered programs whose scope file could not be read or parsed as TOML.
+    pub unreadable: Vec<String>,
+}
+
+/// The programs the selection rule picks for the caller at `address`: those whose scope file
+/// lists the caller in `[[lanes]]` or as `coordinator`, `orchestrator` or `planner`; when none
+/// does, those whose `herdr_workspace` is the caller's workspace. Scope files are read as
+/// plain TOML and not validated, so a broken file of another program changes nothing.
+#[must_use]
+#[implements("FR-055-AC-9", "FR-055-AC-16", "FR-055-AC-20")]
+pub fn candidates(settings: Option<&toml::Value>, address: &str) -> Candidates {
+    let workspace = address.split(':').nth(1).unwrap_or_default().to_owned();
+    let mut by_role = Vec::new();
+    let mut by_workspace = Vec::new();
+    let mut unreadable = Vec::new();
+    for name in program_names(settings) {
+        let Some(identity) = registered_identity(settings, &name) else {
+            unreadable.push(name);
+            continue;
+        };
+        if identity
+            .roles
+            .iter()
+            .any(|role| role.eq_ignore_ascii_case(address))
+        {
+            by_role.push(name);
+        } else if identity.workspace.eq_ignore_ascii_case(&workspace) {
+            by_workspace.push(name);
+        }
+    }
+    let (chosen, rule) = if !by_role.is_empty() {
+        (by_role, Some(MatchRule::Role))
+    } else if !by_workspace.is_empty() {
+        (by_workspace, Some(MatchRule::Workspace))
+    } else {
+        (Vec::new(), None)
+    };
+    Candidates {
+        address: address.to_owned(),
+        workspace,
+        chosen,
+        rule,
+        unreadable,
+    }
+}
+
+/// Picks the program a command serves: `explicit` when given, else the one program
+/// [`candidates`] picks for the caller at `caller_address` (FR-055).
 ///
 /// # Errors
 ///
-/// `explicit` does not resolve; or no workspace was given, or no single program has it, with the
-/// registered programs listed.
+/// `explicit` does not resolve; the caller is unknown; several programs are picked (listed);
+/// nothing is picked while a registered scope file cannot be read (it may be the caller's);
+/// [`RegistryError::NoProgram`] when nothing is picked; or the chosen file cannot be loaded.
 #[implements("FR-055-AC-9", "FR-055-AC-16")]
 pub fn select(
     settings: Option<&toml::Value>,
     explicit: Option<&str>,
-    caller_workspace: Result<String, String>,
+    caller_address: Result<String, String>,
 ) -> Result<ProgramDefinition, RegistryError> {
     if let Some(program) = explicit {
         return resolve(settings, program);
     }
     let names = program_names(settings);
-    let listed = if names.is_empty() {
-        "none are registered".to_owned()
-    } else {
-        format!("registered programs: {}", names.join(", "))
-    };
-    let workspace = caller_workspace.map_err(|reason| RegistryError::Entry {
+    let address = caller_address.map_err(|reason| RegistryError::Entry {
         program: "*".to_owned(),
         message: format!(
-            "pass --program: the caller's Herdr workspace is unknown ({reason}); {listed}"
+            "pass --program: the caller is unknown ({reason}); registered programs: {}",
+            listed(&names)
         ),
     })?;
-    // Only the matched program's scope file is loaded in full, so a broken file of another
-    // program never stops this caller.
-    let mut matching = Vec::new();
-    let mut unreadable = Vec::new();
-    for name in &names {
-        match registered_workspace(settings, name) {
-            Some(found) if found.eq_ignore_ascii_case(&workspace) => matching.push(name),
-            Some(_) => {}
-            None => unreadable.push(name.clone()),
-        }
+    let found = candidates(settings, &address);
+    match found.chosen.as_slice() {
+        [name] => resolve(settings, name),
+        [] if !found.unreadable.is_empty() => Err(RegistryError::Entry {
+            program: "*".to_owned(),
+            message: format!(
+                "no registered program matches the caller {address}, and these scope files \
+                 cannot be read, so one may be the caller's: {}; repair them or pass --program",
+                found.unreadable.join(", ")
+            ),
+        }),
+        [] => Err(RegistryError::NoProgram {
+            workspace: found.workspace,
+            registered: names,
+        }),
+        several => Err(RegistryError::Entry {
+            program: "*".to_owned(),
+            message: format!(
+                "pass --program: {} registered programs {} the caller {address}: {}",
+                several.len(),
+                if found.rule == Some(MatchRule::Role) {
+                    "list"
+                } else {
+                    "share the Herdr workspace of"
+                },
+                several.join(", ")
+            ),
+        }),
     }
-    match matching.as_slice() {
-        [] => {
-            return Err(RegistryError::NoProgram {
-                workspace,
-                registered: names,
-                unreadable,
-            });
-        }
-        [name] => return resolve(settings, name),
-        _ => {}
-    }
-    Err(RegistryError::Entry {
-        program: "*".to_owned(),
-        message: format!(
-            "pass --program: {} registered programs use Herdr workspace {workspace:?}; {listed}",
-            matching.len()
-        ),
-    })
 }
 
-/// The Herdr workspace a registered program's scope file names, read without validating the
-/// rest of the file: `herdr_workspace`, else `program`, else the registry key. `None` when the
-/// entry has no scope path or the file cannot be read as TOML.
-#[implements("FR-055-AC-16")]
-fn registered_workspace(settings: Option<&toml::Value>, name: &str) -> Option<String> {
+fn listed(names: &[String]) -> String {
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// The keys of a registered program's scope file the selection reads, read without validating
+/// the rest of the file.
+struct Identity {
+    /// `herdr_workspace`, else `program`, else the registry key.
+    workspace: String,
+    /// `[[lanes]]` addresses and the `coordinator`, `orchestrator` and `planner` addresses.
+    roles: Vec<String>,
+}
+
+/// The [`Identity`] of a registered program; `None` when the entry has no scope path or the
+/// file cannot be read or parsed as TOML.
+fn registered_identity(settings: Option<&toml::Value>, name: &str) -> Option<Identity> {
     let path = settings?
         .get("programs")?
         .get(name)?
@@ -410,11 +485,24 @@ fn registered_workspace(settings: Option<&toml::Value>, name: &str) -> Option<St
             .and_then(toml::Value::as_str)
             .map(str::to_owned)
     };
-    Some(
-        field("herdr_workspace")
+    let mut roles: Vec<String> = ["coordinator", "orchestrator", "planner"]
+        .into_iter()
+        .filter_map(field)
+        .collect();
+    roles.extend(
+        file.get("lanes")
+            .and_then(toml::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|lane| lane.get("address").and_then(toml::Value::as_str))
+            .map(str::to_owned),
+    );
+    Some(Identity {
+        workspace: field("herdr_workspace")
             .or_else(|| field("program"))
             .unwrap_or_else(|| name.to_owned()),
-    )
+        roles,
+    })
 }
 
 /// Whether a registered program's scope file, read as plain TOML, lists `lane` under `[[lanes]]`.
@@ -445,20 +533,6 @@ fn registered_lists_lane(settings: Option<&toml::Value>, name: &str, lane: &str)
         })
 }
 
-/// The Herdr workspace of the calling session, from `agent-msg whoami`.
-///
-/// # Errors
-///
-/// The caller has no verified `server:workspace:tab` address.
-pub fn caller_workspace() -> Result<String, String> {
-    let address = caller_address()?;
-    address
-        .split(':')
-        .nth(1)
-        .map(str::to_owned)
-        .ok_or_else(|| format!("caller address {address:?} has no workspace"))
-}
-
 /// The verified `server:workspace:tab` address of the calling session, from `agent-msg whoami`.
 ///
 /// # Errors
@@ -481,12 +555,12 @@ pub fn caller_address() -> Result<String, String> {
 pub fn select_configured(explicit: Option<&str>) -> Result<ProgramDefinition, RegistryError> {
     let settings =
         crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
-    let workspace = if explicit.is_some() {
+    let caller = if explicit.is_some() {
         Err(String::new())
     } else {
-        caller_workspace()
+        caller_address()
     };
-    select(settings.as_ref(), explicit, workspace)
+    select(settings.as_ref(), explicit, caller)
 }
 
 /// The orchestrator of the registered program whose roster lists `lane`; `None` when no roster
@@ -495,7 +569,7 @@ pub fn select_configured(explicit: Option<&str>) -> Result<ProgramDefinition, Re
 /// # Errors
 ///
 /// The configuration or a registered scope file cannot be read.
-#[implements("FR-055-AC-8")]
+#[implements("FR-055-AC-11")]
 pub fn orchestrator_of(lane: &str) -> Result<Option<String>, RegistryError> {
     let settings =
         crate::settings_value().map_err(|error| RegistryError::Settings(error.to_string()))?;
@@ -551,12 +625,15 @@ pub fn registered_text(existing: &str, program: &str, scope: &Path) -> Result<St
 }
 
 /// Writes a new scope file for `scope.program` at `scope_path` and registers it in the
-/// configuration file. Nothing is written when either step would fail.
+/// configuration file, both through the file writer. A program already registered with this
+/// same scope path keeps its entry, so a refused old file can be moved aside and recreated.
+/// Nothing is written when either step would fail.
 ///
 /// # Errors
 ///
-/// The scope file exists, the program is registered, or a file cannot be written.
-#[implements("FR-055-AC-10")]
+/// The scope file exists, the program is registered with another path, or a file cannot be
+/// written.
+#[implements("FR-055-AC-10", "FR-055-AC-8", "FR-055-AC-19")]
 pub fn create(scope: &ProgramScope, scope_path: &Path) -> Result<ProgramDefinition, RegistryError> {
     let entry = |message: String| RegistryError::Entry {
         program: scope.program.clone(),
@@ -565,33 +642,59 @@ pub fn create(scope: &ProgramScope, scope_path: &Path) -> Result<ProgramDefiniti
     let config = crate::settings::path().ok_or_else(|| {
         entry("no ix-board configuration path (set HOME or IX_BOARD_CONFIG_PATH)".into())
     })?;
-    let existing = match std::fs::read_to_string(&config) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => return Err(entry(format!("{}: {error}", config.display()))),
-    };
-    let text = registered_text(&existing, &scope.program, scope_path).map_err(entry)?;
-    if scope_path.exists() {
-        return Err(entry(format!("{} already exists", scope_path.display())));
+    for directory in [scope_path.parent(), config.parent()].into_iter().flatten() {
+        std::fs::create_dir_all(directory).map_err(|error| entry(error.to_string()))?;
     }
-    if let Some(parent) = scope_path.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| entry(error.to_string()))?;
-    }
-    scope
-        .save(scope_path)
-        .map_err(|error| entry(error.to_string()))?;
-    if let Some(parent) = config.parent() {
-        std::fs::create_dir_all(parent).map_err(|error| entry(error.to_string()))?;
-    }
-    let staging = config.with_extension("toml.writing");
-    std::fs::write(&staging, text)
-        .and_then(|()| std::fs::rename(&staging, &config))
-        .map_err(|error| entry(format!("{}: {error}", config.display())))?;
+    crate::file_write::edit(&config, |existing| {
+        let existing = existing.unwrap_or_default();
+        let parsed: toml::Value = toml::from_str(&existing)
+            .map_err(|error| format!("configuration does not parse: {error}"))?;
+        let same_path = registered_scope_path(Some(&parsed), &scope.program)
+            .is_some_and(|registered| registered == scope_path);
+        let text = if same_path {
+            existing
+        } else {
+            registered_text(&existing, &scope.program, scope_path)?
+        };
+        scope
+            .create_new(scope_path)
+            .map_err(|error| error.to_string())?;
+        Ok((text, ()))
+    })
+    .map_err(|error: CreateError| entry(error.0))?;
     Ok(ProgramDefinition::new(
         scope_path.to_owned(),
         false,
         scope.clone(),
     ))
+}
+
+/// A `program create` failure message.
+struct CreateError(String);
+
+impl From<String> for CreateError {
+    fn from(message: String) -> Self {
+        Self(message)
+    }
+}
+
+impl From<std::io::Error> for CreateError {
+    fn from(error: std::io::Error) -> Self {
+        Self(error.to_string())
+    }
+}
+
+/// The scope path `[programs.<program>]` registers, matched ignoring case.
+fn registered_scope_path(settings: Option<&toml::Value>, program: &str) -> Option<PathBuf> {
+    settings?
+        .get("programs")?
+        .as_table()?
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(program))?
+        .1
+        .get("scope")?
+        .as_str()
+        .map(PathBuf::from)
 }
 
 /// Refuses the retired `[coordinator.programs]` table.
@@ -749,27 +852,24 @@ pub fn edit_roster(
     address: &str,
     add: Option<Option<u32>>,
 ) -> Result<ProgramScope, RegistryError> {
-    let entry = |message: String| RegistryError::Entry {
-        program: program.name().to_owned(),
-        message,
-    };
-    let mut scope = program.scope().clone();
-    let at = scope
-        .lanes
-        .iter()
-        .position(|lane| lane.address.eq_ignore_ascii_case(address));
-    match (add, at) {
-        (Some(_), Some(_)) => return Err(entry(format!("lane {address} is already listed"))),
-        (Some(slots), None) => scope.lanes.push(crate::program_review::LaneRef {
-            address: address.to_owned(),
-            slots,
-        }),
-        (None, Some(index)) => {
-            scope.lanes.remove(index);
+    edit_file(program, |scope| {
+        let at = scope
+            .lanes
+            .iter()
+            .position(|lane| lane.address.eq_ignore_ascii_case(address));
+        match (add, at) {
+            (Some(_), Some(_)) => return Err(format!("lane {address} is already listed")),
+            (Some(slots), None) => scope.lanes.push(crate::program_review::LaneRef {
+                address: address.to_owned(),
+                slots,
+            }),
+            (None, Some(index)) => {
+                scope.lanes.remove(index);
+            }
+            (None, None) => return Err(format!("lane {address} is not listed")),
         }
-        (None, None) => return Err(entry(format!("lane {address} is not listed"))),
-    }
-    save_edited(program, scope)
+        Ok(())
+    })
 }
 
 /// Scope-file role and identity keys `program set` rewrites; `None` leaves a key as it is.
@@ -799,39 +899,19 @@ pub fn set_fields(
     program: &ProgramDefinition,
     fields: ProgramFields,
 ) -> Result<ProgramScope, RegistryError> {
+    let given = [
+        ("coordinator", fields.coordinator, true),
+        ("orchestrator", fields.orchestrator, true),
+        ("planner", fields.planner, true),
+        ("herdr_workspace", fields.herdr_workspace, false),
+        ("linear_team", fields.linear_team, false),
+    ];
     let entry = |message: String| RegistryError::Entry {
         program: program.name().to_owned(),
         message,
     };
-    let mut scope = program.scope().clone();
-    let mut changed = false;
-    for (key, value, slot, address) in [
-        (
-            "coordinator",
-            fields.coordinator,
-            &mut scope.coordinator,
-            true,
-        ),
-        (
-            "orchestrator",
-            fields.orchestrator,
-            &mut scope.orchestrator,
-            true,
-        ),
-        ("planner", fields.planner, &mut scope.planner, true),
-        (
-            "herdr_workspace",
-            fields.herdr_workspace,
-            &mut scope.herdr_workspace,
-            false,
-        ),
-        (
-            "linear_team",
-            fields.linear_team,
-            &mut scope.linear_team,
-            false,
-        ),
-    ] {
+    let mut changes = Vec::new();
+    for (key, value, address) in given {
         let Some(value) = value else { continue };
         if value.trim().is_empty() {
             return Err(entry(format!("{key} must not be empty")));
@@ -841,16 +921,27 @@ pub fn set_fields(
                 "{key} {value:?} needs a server:workspace:tab address"
             )));
         }
-        *slot = Some(value);
-        changed = true;
+        changes.push((key, value));
     }
-    if !changed {
+    if changes.is_empty() {
         return Err(entry(
             "pass at least one of --coordinator, --orchestrator, --planner, --workspace, --linear-team"
                 .to_owned(),
         ));
     }
-    save_edited(program, scope)
+    edit_file(program, |scope| {
+        for (key, value) in changes {
+            let slot = match key {
+                "coordinator" => &mut scope.coordinator,
+                "orchestrator" => &mut scope.orchestrator,
+                "planner" => &mut scope.planner,
+                "herdr_workspace" => &mut scope.herdr_workspace,
+                _ => &mut scope.linear_team,
+            };
+            *slot = Some(value);
+        }
+        Ok(())
+    })
 }
 
 /// Adds (`purpose` given) or removes (`None`) a repository in a registered program's
@@ -866,41 +957,44 @@ pub fn edit_repos(
     name: &str,
     purpose: Option<String>,
 ) -> Result<ProgramScope, RegistryError> {
-    let entry = |message: String| RegistryError::Entry {
-        program: program.name().to_owned(),
-        message,
-    };
-    let mut scope = program.scope().clone();
-    let at = scope
-        .repos
-        .iter()
-        .position(|repo| repo.name.eq_ignore_ascii_case(name));
-    match (purpose, at) {
-        (Some(_), Some(_)) => return Err(entry(format!("repository {name} is already listed"))),
-        (Some(purpose), None) => scope.repos.push(crate::program_review::RepositoryRef {
-            name: name.to_owned(),
-            purpose,
-        }),
-        (None, Some(index)) => {
-            scope.repos.remove(index);
+    edit_file(program, |scope| {
+        let at = scope
+            .repos
+            .iter()
+            .position(|repo| repo.name.eq_ignore_ascii_case(name));
+        match (purpose, at) {
+            (Some(_), Some(_)) => return Err(format!("repository {name} is already listed")),
+            (Some(purpose), None) => scope.repos.push(crate::program_review::RepositoryRef {
+                name: name.to_owned(),
+                purpose,
+            }),
+            (None, Some(index)) => {
+                scope.repos.remove(index);
+            }
+            (None, None) => return Err(format!("repository {name} is not listed")),
         }
-        (None, None) => return Err(entry(format!("repository {name} is not listed"))),
-    }
-    save_edited(program, scope)
+        Ok(())
+    })
 }
 
-/// Saves an edited copy of a registered program's scope file in place.
-fn save_edited(
+/// Edits a registered program's scope file under its lock with the scope-file writer: the file
+/// is read again, `change` applied, the result validated and written.
+///
+/// # Errors
+///
+/// `change` refuses, the result is invalid, or the file cannot be read or written; the file is
+/// then unchanged.
+pub fn edit_file(
     program: &ProgramDefinition,
-    scope: ProgramScope,
+    change: impl FnOnce(&mut ProgramScope) -> Result<(), String>,
 ) -> Result<ProgramScope, RegistryError> {
-    scope
-        .save(program.scope_path())
-        .map_err(|error| RegistryError::Entry {
-            program: program.name().to_owned(),
-            message: error.to_string(),
-        })?;
-    Ok(scope)
+    ProgramScope::edit(program.scope_path(), |scope| {
+        change(scope).map_err(crate::program_review::ProgramReviewError::InvalidScope)
+    })
+    .map_err(|error| RegistryError::Entry {
+        program: program.name().to_owned(),
+        message: error.to_string(),
+    })
 }
 
 #[cfg(test)]
@@ -1117,13 +1211,30 @@ address = "host-c:example:lane-2"
         let dir = tempfile::tempdir().unwrap();
         let path = write_scope(dir.path(), "program = \"EXAMPLE\"\n");
         let error = ProgramScope::load(&path).unwrap_err().to_string();
-        assert!(
-            error.contains("no version") && error.contains("scope set"),
-            "{error}"
-        );
+        for step in [
+            "no version",
+            "move the file aside",
+            "program create",
+            "program set",
+            "program lane add",
+            "program repo add",
+            "scope set --program",
+            "docs/scope.md",
+        ] {
+            assert!(error.contains(step), "{step}: {error}");
+        }
         let path = write_scope(dir.path(), "version = 1\nprogram = \"EXAMPLE\"\n");
         let error = ProgramScope::load(&path).unwrap_err().to_string();
         assert!(error.contains("version 1"), "{error}");
+        let fresh = ProgramScope::new("EXAMPLE");
+        let error = fresh.create_new(&path).unwrap_err().to_string();
+        assert!(error.contains("already exists"), "{error}");
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("version = 1"),
+            "an existing file is never overwritten"
+        );
     }
 
     #[test]
@@ -1151,19 +1262,48 @@ address = "host-c:example:lane-2"
 
     #[test]
     #[trace("FR-055-AC-9")]
-    fn the_caller_workspace_selects_the_program_unless_one_is_named() {
+    fn a_role_or_lane_listing_wins_over_a_shared_workspace_and_several_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_scope(dir.path(), SCOPE);
-        let config = settings(&path, "");
-        let found = select(Some(&config), None, Ok("example".into())).unwrap();
-        assert_eq!(found.name(), "EXAMPLE");
-        let error = select(Some(&config), None, Ok("other".into()))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            error.contains("--program") && error.contains("EXAMPLE"),
-            "{error}"
+        let other = dir.path().join("OTHER.toml");
+        std::fs::write(
+            &other,
+            "version = 2\nprogram = \"OTHER\"\nherdr_workspace = \"example\"\n\
+             coordinator = \"host-z:example:other-lead\"\n",
+        )
+        .unwrap();
+        let config = settings(
+            &path,
+            &format!(
+                "[programs.OTHER]\nscope = {:?}\n",
+                other.display().to_string()
+            ),
         );
+        // Both programs use workspace "example"; the one listing the caller wins.
+        for caller in [
+            "host-b:example:lane-1",
+            "HOST-A:example:plan",
+            "host-a:example:orchestrator",
+        ] {
+            let found = select(Some(&config), None, Ok(caller.into())).unwrap();
+            assert_eq!(found.name(), "EXAMPLE", "{caller}");
+        }
+        let found = select(Some(&config), None, Ok("host-z:example:other-lead".into())).unwrap();
+        assert_eq!(found.name(), "OTHER");
+        // A caller only sharing the workspace matches both: refused, naming them.
+        let error = select(Some(&config), None, Ok("host-q:example:x".into())).unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.contains("--program") && text.contains("EXAMPLE") && text.contains("OTHER"),
+            "{text}"
+        );
+        assert!(matches!(
+            crate::Error::from(error),
+            crate::Error::Program { .. }
+        ));
+        let mine = candidates(Some(&config), "host-q:example:x");
+        assert_eq!(mine.chosen, ["EXAMPLE", "OTHER"]);
+        assert_eq!(mine.rule, Some(MatchRule::Workspace));
         let error = select(Some(&config), None, Err("no relay".into()))
             .unwrap_err()
             .to_string();
@@ -1176,7 +1316,7 @@ address = "host-c:example:lane-2"
 
     #[test]
     #[trace("FR-055-AC-16")]
-    fn only_the_matched_program_file_is_loaded_and_no_program_is_its_own_error() {
+    fn only_the_chosen_program_file_is_loaded_and_no_program_is_its_own_error() {
         let dir = tempfile::tempdir().unwrap();
         let good = write_scope(dir.path(), SCOPE);
         let old = dir.path().join("OLD.toml");
@@ -1185,43 +1325,55 @@ address = "host-c:example:lane-2"
             "program = \"OLD\"\nherdr_workspace = \"old\"\nowns = \"x\"\n",
         )
         .unwrap();
-        let broken = dir.path().join("BROKEN.toml");
-        std::fs::write(&broken, "this is not toml [").unwrap();
         let config = settings(
             &good,
-            &format!(
-                "[programs.OLD]\nscope = {:?}\n[programs.BROKEN]\nscope = {:?}\n",
-                old.display().to_string(),
-                broken.display().to_string()
-            ),
+            &format!("[programs.OLD]\nscope = {:?}\n", old.display().to_string()),
         );
-        let found = select(Some(&config), None, Ok("example".into())).unwrap();
+        let found = select(Some(&config), None, Ok("host-q:example:x".into())).unwrap();
         assert_eq!(
             found.name(),
             "EXAMPLE",
-            "other programs' files do not matter"
+            "another program's invalid file does not matter"
         );
-        let error = select(Some(&config), None, Ok("old".into())).unwrap_err();
+        let error = select(Some(&config), None, Ok("host-q:old:x".into())).unwrap_err();
         assert!(
             matches!(error, RegistryError::Scope { ref program, .. } if program == "OLD"),
-            "the matched program's own file is loaded in full: {error}"
+            "the chosen program's own file is loaded in full: {error}"
         );
-        let error = select(Some(&config), None, Ok("nowhere".into())).unwrap_err();
+        let error = select(Some(&config), None, Ok("host-q:nowhere:x".into())).unwrap_err();
         let RegistryError::NoProgram {
             ref workspace,
             ref registered,
-            ref unreadable,
         } = error
         else {
             panic!("{error}")
         };
         assert_eq!(workspace, "nowhere");
-        assert_eq!(registered.len(), 3);
-        assert_eq!(unreadable, &["BROKEN".to_owned()]);
+        assert_eq!(registered.len(), 2);
         assert!(matches!(
             crate::Error::from(error),
             crate::Error::NoProgram { ref workspace, .. } if workspace == "nowhere"
         ));
+        // A file that is not TOML may be the caller's: no match is then a load failure.
+        let broken = dir.path().join("BROKEN.toml");
+        std::fs::write(&broken, "this is not toml [").unwrap();
+        let config = settings(
+            &good,
+            &format!(
+                "[programs.BROKEN]\nscope = {:?}\n",
+                broken.display().to_string()
+            ),
+        );
+        let error = select(Some(&config), None, Ok("host-q:broken:x".into())).unwrap_err();
+        assert!(
+            matches!(error, RegistryError::Entry { .. }) && error.to_string().contains("BROKEN"),
+            "{error}"
+        );
+        assert!(matches!(
+            crate::Error::from(error),
+            crate::Error::Program { .. }
+        ));
+        assert!(select(Some(&config), None, Ok("host-q:example:x".into())).is_ok());
     }
 
     #[test]

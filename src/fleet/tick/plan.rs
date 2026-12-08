@@ -662,13 +662,6 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
         let (id, started, due_by) =
             existing.map_or((0, now, now + interval), |o| (o.id, o.started_at, o.due_by));
         live.insert(key.clone());
-        let blocked_lane = cond.lane.as_ref().is_some_and(|lane| {
-            input
-                .report
-                .rows
-                .iter()
-                .any(|r| r.lane.eq_ignore_ascii_case(lane) && r.class == ClassKind::Blocked)
-        });
         let ladder = cond.kind.has_ladder();
         let lead_target = cond
             .lane
@@ -709,11 +702,13 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
             let lead_missing = lead.is_none();
             let due = age >= i64::from(rung) * interval
                 || (rung == 3 && lead_missing && age >= 2 * interval);
-            if !due || sent.contains(&rung) || (rung == 1 && blocked_lane) {
+            if !due || sent.contains(&rung) {
                 continue;
             }
             let (role, addr, reason, record_only) = match rung {
-                1 => ("lane", Some(lane.clone()), "worker", false),
+                // Rung 1 is the minder's own action: recorded, sent to no one. No rung sends
+                // to the worker lane.
+                1 => ("minder", input.settings.minder.clone(), "minder", true),
                 2 => match lead {
                     Some(lead) => ("lead", Some(lead.clone()), "lead", false),
                     None => ("lead", None, "lead_unresolved", true),
@@ -731,7 +726,7 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
                     false,
                 ),
             };
-            if record_only {
+            if record_only && rung == 2 {
                 out.suppressed.push(Suppressed {
                     kind: ActionKind::LadderRung,
                     subject: lane.clone(),

@@ -13,6 +13,7 @@ pub mod chain;
 pub mod coordinator;
 mod drift;
 pub mod failure_clusters;
+pub mod file_write;
 pub mod fleet;
 pub mod host_check;
 pub mod host_hygiene;

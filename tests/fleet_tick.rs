@@ -179,6 +179,15 @@ fn rungs(out: &TickOutput) -> Vec<(u8, Option<String>, String)> {
         .collect()
 }
 
+/// Rung-1 rows (the minder's own action) recorded in the ledger: (target role, sent).
+fn rung_one_rows(rig: &Rig) -> Vec<(String, i64)> {
+    rig.sql(
+        "SELECT a.target_role, (SELECT COUNT(*) FROM action_send s WHERE s.action_id=a.id)
+         FROM action a WHERE a.kind='ladder_rung' AND a.rung=1 ORDER BY a.id",
+        |r| (r.get::<_, String>(0).unwrap(), r.get::<_, i64>(1).unwrap()),
+    )
+}
+
 fn stuck_lane() -> LaneRow {
     row(LANE, ClassKind::Stuck, None)
 }
@@ -584,8 +593,11 @@ fn ladder(interval: u64) {
     let id = one(&first, ActionKind::EscalateStuck).id;
     assert!(rungs(&first).is_empty(), "rung 0 is the action itself");
     assert!(rungs(&tick(0).clone()).is_empty());
-    let r1 = rungs(&tick(1));
-    assert_eq!(r1, vec![(1, Some(LANE.to_owned()), "worker".to_owned())]);
+    assert!(
+        rungs(&tick(1)).is_empty(),
+        "rung 1 is the minder's own action: recorded, never sent"
+    );
+    assert_eq!(rung_one_rows(&rig), vec![("minder".to_owned(), 0)]);
     let r2 = rungs(&tick(2));
     assert_eq!(r2, vec![(2, Some(LEAD.to_owned()), "lead".to_owned())]);
     // A missed tick: the next tick is at 4 intervals, the condition persists, rung 3 is due.
@@ -615,12 +627,14 @@ fn the_ladder_sends_each_rung_once_at_one_two_and_three_intervals_at_both_interv
 fn a_rung_is_emitted_in_the_first_tick_at_or_after_its_time() {
     let rig = Rig::new(300);
     rig.tick(&report(T0, vec![stuck_lane()], vec![]));
-    let early = rig.tick(&report(T0 + 299_999, vec![stuck_lane()], vec![]));
+    let early = rig.tick(&report(T0 + 599_999, vec![stuck_lane()], vec![]));
     assert!(rungs(&early).is_empty());
-    let exact = rig.tick(&report(T0 + 300_000, vec![stuck_lane()], vec![]));
+    let exact = rig.tick(&report(T0 + 600_000, vec![stuck_lane()], vec![]));
     assert_eq!(rungs(&exact).len(), 1);
     // After a long gap the overdue rungs 2 and 3 come together, once.
-    let gap = rig.tick(&report(T0 + 3_000_000, vec![stuck_lane()], vec![]));
+    let other = Rig::new(300);
+    other.tick(&report(T0, vec![stuck_lane()], vec![]));
+    let gap = other.tick(&report(T0 + 3_000_000, vec![stuck_lane()], vec![]));
     let mut numbers: Vec<u8> = rungs(&gap).iter().map(|r| r.0).collect();
     numbers.sort_unstable();
     assert_eq!(numbers, vec![2, 3]);
@@ -672,7 +686,7 @@ fn rungs_ignore_earlier_messages_end_with_the_condition_and_never_address_the_ow
         ));
     }
     let addrs = rig.sql(
-        "SELECT DISTINCT target_addr FROM action WHERE target_addr IS NOT NULL",
+        "SELECT DISTINCT target_addr FROM action WHERE target_addr IS NOT NULL AND NOT (kind='ladder_rung' AND rung=1)",
         |r| r.get::<_, String>(0).unwrap(),
     );
     let allowed = [LANE, "h:w:2", "h:w:3", LEAD, "lead:w:2", ORCH];
@@ -681,9 +695,10 @@ fn rungs_ignore_earlier_messages_end_with_the_condition_and_never_address_the_ow
         "{addrs:?}"
     );
     assert!(!addrs.iter().any(|a| a == MINDER));
-    let roles = rig.sql("SELECT DISTINCT target_role FROM action", |r| {
-        r.get::<_, String>(0).unwrap()
-    });
+    let roles = rig.sql(
+        "SELECT DISTINCT target_role FROM action WHERE NOT (kind='ladder_rung' AND rung=1)",
+        |r| r.get::<_, String>(0).unwrap(),
+    );
     assert!(
         roles
             .iter()
@@ -714,10 +729,7 @@ fn a_lane_with_no_lead_gets_the_orchestrator_as_owner_and_rung_three_falls_throu
         assert_eq!(a.reason, "lead_unresolved");
     }
     let r1 = rig.tick(&report(T0 + 300_000, vec![stuck_lane()], vec![]));
-    assert_eq!(
-        rungs(&r1).iter().map(|r| r.0).collect::<Vec<_>>(),
-        vec![1, 1]
-    );
+    assert!(rungs(&r1).is_empty(), "rung 1 is recorded, not sent");
     let r2 = rig.tick(&report(T0 + 600_000, vec![stuck_lane()], vec![]));
     let sent: Vec<_> = rungs(&r2);
     assert_eq!(sent.len(), 2);
@@ -753,7 +765,7 @@ fn a_lane_with_no_lead_gets_the_orchestrator_as_owner_and_rung_three_falls_throu
 
 #[trace("FR-038-AC-17")]
 #[test]
-fn a_blocked_lane_skips_rung_one_and_gets_rungs_two_and_three() {
+fn no_rung_is_sent_to_the_worker_lane_and_rungs_two_and_three_follow() {
     let mut rig = Rig::new(300);
     rig.settings.leads.insert(LANE.to_owned(), LEAD.to_owned());
     let lane = || vec![blocked("login")];
@@ -761,8 +773,9 @@ fn a_blocked_lane_skips_rung_one_and_gets_rungs_two_and_three() {
     let one_interval = rig.tick(&report(T0 + 300_000, lane(), vec![]));
     assert!(
         rungs(&one_interval).is_empty(),
-        "no relay message to a blocked pane"
+        "no relay message to the lane"
     );
+    assert_eq!(rung_one_rows(&rig), vec![("minder".to_owned(), 0)]);
     let two = rig.tick(&report(T0 + 600_000, lane(), vec![]));
     assert_eq!(
         rungs(&two),
@@ -778,13 +791,20 @@ fn a_blocked_lane_skips_rung_one_and_gets_rungs_two_and_three() {
         |r| r.get::<_, i64>(0).unwrap(),
     );
     assert_eq!(sent_to_lane, vec![0]);
-    // A lane that is not blocked still gets rung 1.
+    // A lane that is not blocked gets no rung 1 message either.
     let other = Rig::new(300);
     other.tick(&report(T0, vec![stuck_lane()], vec![]));
-    assert_eq!(
-        rungs(&other.tick(&report(T0 + 300_000, vec![stuck_lane()], vec![])))[0].0,
-        1
+    assert!(rungs(&other.tick(&report(T0 + 300_000, vec![stuck_lane()], vec![]))).is_empty());
+    assert_eq!(rung_one_rows(&other), vec![("minder".to_owned(), 0)]);
+    let to_lane = other.sql(
+        "SELECT COUNT(*) FROM action WHERE kind='ladder_rung' AND target_role='lane'",
+        |r| r.get::<_, i64>(0).unwrap(),
     );
+    assert_eq!(to_lane, vec![0]);
+    let in_view = other.sql("SELECT COUNT(*) FROM escalation_rung WHERE rung=1", |r| {
+        r.get::<_, i64>(0).unwrap()
+    });
+    assert_eq!(in_view, vec![0], "rung 1 is not in the escalation views");
 }
 
 #[trace("FR-038-AC-7")]
@@ -1184,11 +1204,11 @@ fn a_dead_lane_and_an_idle_lane_with_an_empty_list_route_to_the_orchestrator() {
     assert!(of(&out, ActionKind::RouteIdleLane).is_empty());
     // The ladder follows and ends with the condition.
     let later = rig.tick(&report(T0 + 300_000, rows(), vec![]));
-    assert_eq!(
-        rungs(&later).len(),
-        3,
-        "the push, idle route and dead route each get rung 1"
+    assert!(
+        rungs(&later).is_empty(),
+        "rung 1 of the push, idle route and dead route is recorded, not sent"
     );
+    assert_eq!(rung_one_rows(&rig).len(), 3);
     let cleared = rig.tick(&report(
         T0 + 600_000,
         vec![working(LANE), working("h:w:3")],

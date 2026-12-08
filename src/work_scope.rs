@@ -83,6 +83,70 @@ impl fmt::Display for ScopeRef {
     }
 }
 
+/// How old a snapshot may be for a membership decision; an older one leaves it unresolved.
+pub const MEMBERSHIP_MAX_AGE_SECONDS: i64 = 3600;
+
+/// A membership decision against a snapshot.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Membership {
+    /// The ticket is in scope.
+    Inside,
+    /// The ticket is in a fresh snapshot and outside the scope.
+    Outside,
+    /// The ticket is missing from the snapshot, or the snapshot is missing or too old.
+    Unresolved,
+}
+
+/// What the membership rule reads about one ticket: its identifier, the identifiers of its
+/// ancestors, its project and that project's initiatives.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TicketFacts {
+    /// Ticket identifier, such as `QSL-12`.
+    pub identifier: String,
+    /// Identifiers of the ticket's ancestors, nearest first.
+    #[serde(default)]
+    pub ancestors: Vec<String>,
+    /// The ticket's project UUID.
+    #[serde(default)]
+    pub project: Option<String>,
+    /// The UUIDs of the initiatives that hold the ticket's project.
+    #[serde(default)]
+    pub initiatives: Vec<String>,
+}
+
+impl TicketFacts {
+    /// The facts of `issue` as `snapshot` records them; ancestry ends at a parent the snapshot
+    /// does not hold or at a cycle.
+    #[must_use]
+    pub fn of(snapshot: &WorkspaceSnapshot, issue: &Issue) -> Self {
+        let by_id: BTreeMap<_, &Issue> = snapshot.issues.iter().map(|i| (&i.id, i)).collect();
+        let mut ancestors = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut parent = issue.parent_id.as_ref();
+        while let Some(id) = parent {
+            if !seen.insert(id) {
+                break;
+            }
+            let Some(found) = by_id.get(id) else { break };
+            ancestors.push(found.identifier.clone());
+            parent = found.parent_id.as_ref();
+        }
+        let initiatives = issue
+            .project_id
+            .as_ref()
+            .and_then(|project| snapshot.projects.iter().find(|p| &p.id == project))
+            .map(|project| project.initiatives.iter().map(|i| i.id.clone()).collect())
+            .unwrap_or_default();
+        Self {
+            identifier: issue.identifier.clone(),
+            ancestors,
+            project: issue.project_id.as_ref().map(|p| p.0.clone()),
+            initiatives,
+        }
+    }
+}
+
 /// What a program or a lane covers: the JSON shape of the relay's `LaneScope`.
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -217,11 +281,74 @@ impl Scope {
     #[must_use]
     #[implements("FR-055-AC-4")]
     pub fn contains(&self, snapshot: &WorkspaceSnapshot, identifier: &str) -> bool {
-        let wanted = identifier.to_ascii_uppercase();
-        self.tickets()
+        let facts = snapshot
+            .issues
             .iter()
-            .any(|t| t.eq_ignore_ascii_case(&wanted))
-            || self.members(snapshot).contains(&wanted)
+            .find(|issue| issue.identifier.eq_ignore_ascii_case(identifier))
+            .map_or_else(
+                || TicketFacts {
+                    identifier: identifier.to_owned(),
+                    ..TicketFacts::default()
+                },
+                |issue| TicketFacts::of(snapshot, issue),
+            );
+        self.admits(&facts)
+    }
+
+    /// Whether `identifier` is in scope when it must be decided against `snapshot` at `now_ms`:
+    /// an explicit ticket reference decides alone; otherwise a ticket absent from the snapshot,
+    /// or a snapshot older than [`MEMBERSHIP_MAX_AGE_SECONDS`] or missing, is
+    /// [`Membership::Unresolved`], never outside (FR-037-AC-6).
+    #[must_use]
+    #[implements("FR-055-AC-7", "FR-037-AC-6")]
+    pub fn membership(
+        &self,
+        snapshot: Option<&WorkspaceSnapshot>,
+        now_ms: i64,
+        identifier: &str,
+    ) -> Membership {
+        if self
+            .tickets()
+            .iter()
+            .any(|ticket| ticket.eq_ignore_ascii_case(identifier))
+        {
+            return Membership::Inside;
+        }
+        let Some(snapshot) = snapshot
+            .filter(|snapshot| now_ms / 1000 - snapshot.fetched_at <= MEMBERSHIP_MAX_AGE_SECONDS)
+        else {
+            return Membership::Unresolved;
+        };
+        let Some(issue) = snapshot
+            .issues
+            .iter()
+            .find(|issue| issue.identifier.eq_ignore_ascii_case(identifier))
+        else {
+            return Membership::Unresolved;
+        };
+        if self.admits(&TicketFacts::of(snapshot, issue)) {
+            Membership::Inside
+        } else {
+            Membership::Outside
+        }
+    }
+
+    /// The membership rule over a ticket's facts: a ticket reference names the ticket or one of
+    /// its ancestors, a project reference is its project, or an initiative reference holds its
+    /// project.
+    #[must_use]
+    #[implements("FR-055-AC-4", "FR-033-AC-17")]
+    pub fn admits(&self, facts: &TicketFacts) -> bool {
+        self.refs.iter().any(|reference| {
+            let id = reference.id.as_str();
+            match reference.kind {
+                ScopeRefKind::Ticket => std::iter::once(&facts.identifier)
+                    .chain(&facts.ancestors)
+                    .any(|ticket| ticket.eq_ignore_ascii_case(id)),
+                ScopeRefKind::Project => facts.project.as_deref() == Some(id),
+                ScopeRefKind::Initiative => facts.initiatives.iter().any(|i| i == id),
+            }
+        })
     }
 
     /// The upper-case identifiers of every snapshot ticket in scope, as [`Scope::contains`]
@@ -699,5 +826,62 @@ mod tests {
         );
         assert_eq!(lane.shared_refs(&other)[0].key(), "initiative:i-1");
         assert_eq!(lane.shared_refs(&other).len(), 1);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-7", "FR-037-AC-6")]
+    fn a_ticket_missing_from_a_fresh_snapshot_or_read_against_an_old_one_is_unresolved() {
+        let mut snapshot = snapshot();
+        snapshot.fetched_at = 10_000;
+        let now = 10_000 * 1000;
+        let project = Scope::new(
+            resolve_refs(&snapshot, &["project:p-1".into()]).unwrap(),
+            None,
+            "h:w:t",
+        );
+        let initiative = Scope::new(
+            resolve_refs(&snapshot, &["initiative:i-1".into()]).unwrap(),
+            None,
+            "h:w:t",
+        );
+        let tickets = Scope::new(
+            resolve_refs(&snapshot, &["QSL-2".into()]).unwrap(),
+            None,
+            "h:w:t",
+        );
+        for scope in [&project, &initiative] {
+            assert_eq!(
+                scope.membership(Some(&snapshot), now, "QSL-1"),
+                Membership::Inside
+            );
+            assert_eq!(
+                scope.membership(Some(&snapshot), now, "QSL-2"),
+                Membership::Outside
+            );
+            // A ticket created after the snapshot, perhaps inside the scope.
+            assert_eq!(
+                scope.membership(Some(&snapshot), now, "QSL-77"),
+                Membership::Unresolved
+            );
+            let old = now + (MEMBERSHIP_MAX_AGE_SECONDS + 1) * 1000;
+            assert_eq!(
+                scope.membership(Some(&snapshot), old, "QSL-2"),
+                Membership::Unresolved
+            );
+            assert_eq!(scope.membership(None, now, "QSL-2"), Membership::Unresolved);
+        }
+        assert_eq!(tickets.membership(None, now, "qsl-2"), Membership::Inside);
+        assert_eq!(
+            tickets.membership(Some(&snapshot), now, "QSL-3"),
+            Membership::Inside
+        );
+        assert_eq!(
+            tickets.membership(Some(&snapshot), now, "QSL-1"),
+            Membership::Outside
+        );
+        assert_eq!(
+            tickets.membership(Some(&snapshot), now, "QSL-88"),
+            Membership::Unresolved
+        );
     }
 }

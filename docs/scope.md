@@ -44,6 +44,30 @@ An unknown or ambiguous name exits non-zero and prints
 `{"error":"unknown"|"ambiguous","input":"…","candidates":[{"kind":…,"id":…,"label":…}]}`
 on standard output.
 
+## Recreating a scope file
+
+This ix-board reads scope files with `version = 2` only and converts nothing. An older file is
+refused with a message naming its version. Recreate it with commands; nobody edits the TOML by
+hand:
+
+1. Move the old file aside, for example `mv QSL.toml QSL.toml.v1`.
+2. Create the program again at the same path. The registry entry that already points at that
+   path is kept:
+
+   ```bash
+   ix-board program create QSL --coordinator host-a:QSL:arch --workspace QSL \
+     --linear-team QSL --path /path/to/QSL.toml
+   ```
+
+3. Set the other roles: `ix-board program set QSL --orchestrator host-a:QSL:orch --planner host-a:QSL:plan`.
+4. Add each lane: `ix-board program lane add QSL host-b:QSL:code-1 --slots 2`.
+5. Add each repository: `ix-board program repo add QSL agent-ix/quire --purpose "spec tooling"`.
+6. Set the program scope: `ix-board scope set --program QSL "QSL Core" QSL-12`.
+
+Every one of these commands writes the file through one writer: it locks `<file>.lock`, reads
+the file again, validates the result and replaces the file atomically, keeping comments and
+the layout of keys it does not change. `program create` refuses a file that exists.
+
 ## Membership
 
 A ticket is in a scope when a ticket reference names it or one of its

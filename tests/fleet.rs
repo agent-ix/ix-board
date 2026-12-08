@@ -1508,6 +1508,79 @@ fn lane_scope(refs: &[(ScopeRefKind, &str)]) -> Scope {
     )
 }
 
+/// A snapshot holding `tickets` in project p-9 and initiative i-9, fetched at `fetched_at`.
+fn membership_snapshot(tickets: &[&str], fetched_at: i64) -> ix_board::WorkspaceSnapshot {
+    let issues = tickets
+        .iter()
+        .map(|identifier| {
+            serde_json::from_value(serde_json::json!({
+                "id": format!("id-{identifier}"), "identifier": identifier,
+                "title": "t", "description": null, "state": "Todo",
+                "state_name": "Todo", "state_type": "unstarted",
+                "parent_id": null, "team_key": "SWM",
+                "assignee_id": null, "assignee_name": null, "project_id": "p-9",
+                "project_milestone_id": null, "priority": 0.0, "sort_order": 0.0, "blocked_by": [],
+                "created_at": null, "updated_at": null, "attachment_urls": [],
+                "attachments_complete": true,
+            }))
+            .unwrap()
+        })
+        .collect();
+    ix_board::WorkspaceSnapshot {
+        projects: Vec::new(),
+        issues,
+        fetched_at,
+    }
+}
+
+#[trace("FR-037-AC-6")]
+#[test]
+fn a_project_or_initiative_scope_leaves_a_ticket_missing_from_the_snapshot_unresolved() {
+    let mut world = World::one_host(
+        &["h:w:p", "h:w:i"],
+        vec![
+            raw("h:w:p", HookKind::PostTool, 5),
+            raw("h:w:i", HookKind::PostTool, 5),
+        ],
+    );
+    world.relay.lane_scopes = BTreeMap::from([
+        (
+            "h:w:p".to_owned(),
+            lane_scope(&[(ScopeRefKind::Project, "p-1")]),
+        ),
+        (
+            "h:w:i".to_owned(),
+            lane_scope(&[(ScopeRefKind::Initiative, "i-1")]),
+        ),
+    ]);
+    world.relay.observed_events = BTreeMap::from([
+        ("h:w:p".to_owned(), vec![branch_event(30, "swm-50-new")]),
+        ("h:w:i".to_owned(), vec![branch_event(30, "swm-9-old")]),
+    ]);
+    world.cfg.team_keys = vec!["SWM".to_owned()];
+    // SWM-50 was created after the snapshot; SWM-9 is in it, in project p-9.
+    world.cfg.membership = Some(Arc::new(membership_snapshot(&["SWM-9"], NOW / 1000)));
+    let outside = |report: &FleetReport| -> Vec<String> {
+        report
+            .notices
+            .iter()
+            .filter(|notice| notice.kind == DefectKind::OutOfScope)
+            .filter_map(|notice| notice.lane.clone())
+            .collect()
+    };
+    assert_eq!(
+        outside(&world.run()),
+        ["h:w:i"],
+        "the new ticket is unresolved"
+    );
+    // The same snapshot read long after it was fetched decides nothing.
+    world.cfg.membership = Some(Arc::new(membership_snapshot(&["SWM-9"], NOW / 1000 - 7200)));
+    assert!(
+        outside(&world.run()).is_empty(),
+        "an old snapshot leaves both unresolved"
+    );
+}
+
 #[trace("FR-037-AC-9", "FR-055-AC-6", "FR-055-AC-7")]
 #[test]
 fn an_observed_ticket_outside_the_lane_scope_raises_out_of_scope() {
@@ -1540,6 +1613,18 @@ fn an_observed_ticket_outside_the_lane_scope_raises_out_of_scope() {
         ("h:w:right".to_owned(), vec![branch_event(30, "swm-4-fix")]),
         ("h:w:none".to_owned(), vec![branch_event(30, "swm-3-x")]),
     ]);
+    // Without a snapshot holding the observed ticket it is unresolved and raises nothing.
+    assert!(
+        !world
+            .run()
+            .notices
+            .iter()
+            .any(|notice| notice.kind == DefectKind::OutOfScope)
+    );
+    world.cfg.membership = Some(Arc::new(membership_snapshot(
+        &["SWM-9", "SWM-4"],
+        NOW / 1000,
+    )));
     let report = world.run();
     let outside: Vec<_> = report
         .notices

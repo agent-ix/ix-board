@@ -442,7 +442,7 @@ fn a_body_over_the_relay_bound_or_with_unsafe_text_is_refused_before_the_send() 
     assert!(bus.sent.is_empty());
 }
 
-#[trace("FR-035-AC-8", "FR-035-AC-13", "FR-055-AC-8")]
+#[trace("FR-035-AC-8", "FR-035-AC-13", "FR-055-AC-11")]
 #[test]
 fn a_non_orchestrator_an_own_lane_a_stale_host_and_no_recipient_refuse_before_any_send() {
     let issues = batch(vec![open("SWM-211")]);

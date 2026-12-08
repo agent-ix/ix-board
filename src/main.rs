@@ -679,6 +679,7 @@ enum Output {
     ProgramScopeCheck(ScopeCheckReport),
     ProgramLanes(ix_board::program_registry::LaneList),
     ProgramShow(Box<scope_cli::ProgramShow>),
+    ProgramList(scope_cli::ProgramList),
     ScopeShow(scope_cli::ScopeShow),
     ScopeResolved(scope_cli::ScopeResolved),
     ScopeUnresolved(Box<ix_board::work_scope::Unresolved>),
@@ -1825,7 +1826,7 @@ fn run_fleet_capacity_window(
         .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))
 }
 
-#[implements("FR-055-AC-8")]
+#[implements("FR-055-AC-11")]
 fn run_fleet_assign(
     lane: String,
     refs: &[String],
@@ -4385,6 +4386,7 @@ fn render_human(output: &Output) -> String {
         Output::RetroEval(report) => retro::eval::render_text(report),
         Output::ProgramLanes(list) => scope_cli::render_lanes(list),
         Output::ProgramShow(show) => scope_cli::render_program(show),
+        Output::ProgramList(list) => scope_cli::render_program_list(list),
         Output::ScopeShow(show) => scope_cli::render_scope_show(show),
         Output::ScopeResolved(resolved) => scope_cli::render_resolved(resolved),
         Output::ScopeUnresolved(unresolved) => unresolved.to_string(),

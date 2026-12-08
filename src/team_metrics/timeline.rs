@@ -68,6 +68,9 @@ pub(crate) struct Member {
     pub ticket: String,
     pub state: crate::WorkflowStateType,
     pub leaf: bool,
+    /// What the FR-055 membership rule reads about the ticket.
+    #[serde(default)]
+    pub facts: crate::work_scope::TicketFacts,
 }
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -119,14 +122,44 @@ fn state_label(status: AssignmentStatus) -> &'static str {
 fn add(totals: &mut BTreeMap<String, f64>, key: &str, value: f64) {
     *totals.entry(key.into()).or_default() += value;
 }
-/// Whether a lead's lane scope lies inside a team scope: one of its references is a ticket among
-/// the selected tickets or the resolved scope population, or a selected project or initiative.
-#[implements("FR-033-AC-15")]
+/// Whether a lead's lane scope lies inside a team scope: a ticket of the scope population is a
+/// member of the lane scope by the FR-055 rule ([`crate::work_scope::Scope::admits`]), or one of
+/// its references is a selected ticket, project or initiative.
+#[implements("FR-033-AC-15", "FR-033-AC-17")]
 fn lane_scope_inside(
     selected: &Selectors,
     members: &BTreeMap<String, Member>,
     scope: &LaneScope,
 ) -> bool {
+    let lane = crate::work_scope::Scope {
+        refs: scope
+            .refs
+            .iter()
+            .map(|r| crate::work_scope::ScopeRef {
+                kind: match r.kind {
+                    ScopeRefKind::Ticket => crate::work_scope::ScopeRefKind::Ticket,
+                    ScopeRefKind::Project => crate::work_scope::ScopeRefKind::Project,
+                    ScopeRefKind::Initiative => crate::work_scope::ScopeRefKind::Initiative,
+                },
+                id: r.id.clone(),
+                label: None,
+            })
+            .collect(),
+        ..crate::work_scope::Scope::default()
+    };
+    if members.values().any(|member| {
+        let facts = if member.facts.identifier.is_empty() {
+            crate::work_scope::TicketFacts {
+                identifier: member.ticket.clone(),
+                ..crate::work_scope::TicketFacts::default()
+            }
+        } else {
+            member.facts.clone()
+        };
+        lane.admits(&facts)
+    }) {
+        return true;
+    }
     scope.refs.iter().any(|reference| {
         let id = reference.id.as_str();
         let listed = |ids: &[String]| ids.iter().any(|selected| selected.eq_ignore_ascii_case(id));

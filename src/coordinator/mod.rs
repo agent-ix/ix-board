@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Guard schema version shared by the producer, cache and hook.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 const CACHE_MAX_AGE_MS: i64 = 120_000;
 const MAX_GAP_MS: i64 = 600_000;
 const IDLE_AFTER_MS: i64 = 600_000;

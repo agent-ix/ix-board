@@ -118,9 +118,15 @@ pub enum ScopeCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum ProgramCommand {
+    /// List registered programs as `program show` objects.
+    List {
+        /// Only the programs the default-program rule picks for the caller.
+        #[arg(long)]
+        mine: bool,
+    },
     /// Show a program's roles, lanes, scope, Herdr workspace and repositories.
     Show {
-        /// Registered program; the program whose herdr_workspace is the caller's by default.
+        /// Registered program; by default the one listing the caller, else the one using its workspace.
         program: Option<String>,
     },
     /// Write a new scope file and register it in the ix-board configuration.
@@ -392,13 +398,21 @@ impl Owner {
         }
         match self {
             Self::Program(program) => {
-                let mut file = program.scope().clone();
-                file.scope.clone_from(&scope);
-                file.save(program.scope_path()).map_err(review)?;
+                let stored = scope.clone();
+                program_registry::edit_file(program, |file| {
+                    file.scope = stored;
+                    Ok(())
+                })
+                .map_err(review)?;
                 Ok(scope)
             }
             Self::Lane(lane) => {
                 let mut relay = relay()?;
+                if let Some(scope) = &scope {
+                    let held =
+                        ix_board::fleet::lane_scope::read_all(&mut relay).map_err(relay_error)?;
+                    refuse_reserved(&held, lane, scope)?;
+                }
                 match scope {
                     Some(scope) => {
                         ix_board::fleet::lane_scope::write(&mut relay, lane, &scope).map(Some)
@@ -408,6 +422,24 @@ impl Owner {
                 .map_err(relay_error)
             }
         }
+    }
+}
+
+/// Refuses a lane scope whose ticket references another lane's scope already reserves, with the
+/// check `fleet assign` applies.
+#[implements("FR-055-AC-11")]
+fn refuse_reserved(
+    held: &std::collections::BTreeMap<String, Scope>,
+    lane: &str,
+    scope: &Scope,
+) -> Result<(), Error> {
+    match ix_board::fleet::assign::reserved_elsewhere(held, lane, &scope.tickets()) {
+        Some((ticket, holder)) => Err(Error::ScopeRef {
+            message: format!(
+                "ticket {ticket} is already reserved by lane {holder}; clear or change that lane's scope first"
+            ),
+        }),
+        None => Ok(()),
     }
 }
 
@@ -433,6 +465,12 @@ pub fn selection(args: SelectorArgs) -> Result<ScopeSelectors, Error> {
         (None, Some(lane)) => Some(Owner::Lane(lane.clone())),
         (None, None) => None,
     };
+    selection_of(owner, args)
+}
+
+/// [`selection`] once the owner, if any, is known.
+#[implements("FR-055-AC-5")]
+fn selection_of(owner: Option<Owner>, args: SelectorArgs) -> Result<ScopeSelectors, Error> {
     let selection = match owner {
         Some(owner) => {
             let scope = owner.read()?.ok_or_else(|| Error::ScopeRef {
@@ -533,6 +571,7 @@ fn default_scope_path(program: &str) -> Result<PathBuf, Error> {
 #[implements("FR-055-AC-10", "FR-019-AC-9")]
 pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
     match command {
+        ProgramCommand::List { mine } => list_programs(mine),
         ProgramCommand::Show { program } => {
             let program =
                 program_registry::select_configured(program.as_deref()).map_err(Error::from)?;
@@ -629,6 +668,50 @@ fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result
     let program = program_registry::resolve_configured(program).map_err(review)?;
     let scope = program_registry::edit_roster(&program, address, add).map_err(review)?;
     Ok(shown(&program, scope))
+}
+
+/// `program list [--mine]`: every registered program, or the ones the selection rule picks for
+/// the caller. A program whose scope file cannot be loaded is reported on stderr and left out.
+#[implements("FR-055-AC-20")]
+fn list_programs(mine: bool) -> Result<Output, Error> {
+    let settings = ix_board::settings_value().map_err(|error| Error::Program {
+        message: error.to_string(),
+    })?;
+    let names = if mine {
+        let address = program_registry::caller_address().map_err(|reason| Error::Program {
+            message: format!("program list --mine: the caller is unknown ({reason})"),
+        })?;
+        program_registry::candidates(settings.as_ref(), &address).chosen
+    } else {
+        program_registry::program_names(settings.as_ref())
+    };
+    let mut programs = Vec::new();
+    for name in names {
+        match program_registry::resolve(settings.as_ref(), &name) {
+            Ok(program) => programs.push(ProgramShow::of(&program)),
+            Err(error) => eprintln!("program list: {error}"),
+        }
+    }
+    Ok(Output::ProgramList(ProgramList { programs }))
+}
+
+/// `program list --json`.
+#[derive(Debug, Serialize)]
+pub struct ProgramList {
+    /// The listed programs, in registry order.
+    pub programs: Vec<ProgramShow>,
+}
+
+/// Text of `program list`.
+pub fn render_program_list(list: &ProgramList) -> String {
+    if list.programs.is_empty() {
+        return "no programs".to_owned();
+    }
+    list.programs
+        .iter()
+        .map(render_program)
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// `program show` of a program after its scope file was rewritten.
@@ -796,6 +879,172 @@ label = "Parser"
                 "set_by": "host-a:example:orch",
                 "set_at_ms": 7
             })
+        );
+    }
+
+    fn program_at(dir: &Path) -> ProgramDefinition {
+        let path = dir.join("EXAMPLE.toml");
+        std::fs::write(&path, format!("# kept comment\n{FILE}")).unwrap();
+        ProgramDefinition::new(path.clone(), false, ProgramScope::load(&path).unwrap())
+    }
+
+    fn reload(program: &ProgramDefinition) -> ProgramDefinition {
+        ProgramDefinition::new(
+            program.scope_path().to_owned(),
+            false,
+            ProgramScope::load(program.scope_path()).unwrap(),
+        )
+    }
+
+    #[test]
+    #[trace("FR-055-AC-3")]
+    fn scope_set_show_and_clear_for_a_program_write_its_scope_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = program_at(dir.path());
+        let scope = Scope {
+            refs: vec![
+                ScopeRef {
+                    kind: ScopeRefKind::Initiative,
+                    id: "0b6f2e0c-3c1a-4a51-9a52-2f0a3d6e1b77".into(),
+                    label: Some("Core".into()),
+                },
+                ScopeRef {
+                    kind: ScopeRefKind::Ticket,
+                    id: "EX-4".into(),
+                    label: Some("Parser".into()),
+                },
+            ],
+            description: Some("alpha".into()),
+            set_by: "host-a:example:lead".into(),
+            set_at_ms: 42,
+        };
+        let owner = Owner::Program(Box::new(program.clone()));
+        assert_eq!(
+            owner.write(Some(scope.clone())).unwrap(),
+            Some(scope.clone())
+        );
+        let stored = reload(&program);
+        assert_eq!(stored.scope().scope.as_ref(), Some(&scope));
+        assert_eq!(
+            stored.lane_addresses(),
+            ["host-b:example:lane-1"],
+            "other keys kept"
+        );
+        let text = std::fs::read_to_string(program.scope_path()).unwrap();
+        assert!(text.starts_with("# kept comment\n"), "{text}");
+        let shown = Owner::Program(Box::new(stored.clone())).read().unwrap();
+        assert_eq!(shown, Some(scope));
+        assert_eq!(Owner::Program(Box::new(stored)).write(None).unwrap(), None);
+        assert_eq!(reload(&program).scope().scope, None);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-5")]
+    fn a_program_scope_is_the_report_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = program_at(dir.path());
+        let owner = Owner::Program(Box::new(program.clone()));
+        let selected = selection_of(Some(owner), SelectorArgs::default()).unwrap();
+        assert_eq!(selected.projects, ["p-1"]);
+        assert!(selected.initiatives.is_empty() && selected.issues.is_empty());
+        let scope = Scope {
+            refs: vec![
+                ScopeRef {
+                    kind: ScopeRefKind::Initiative,
+                    id: "i-1".into(),
+                    label: None,
+                },
+                ScopeRef {
+                    kind: ScopeRefKind::Ticket,
+                    id: "EX-4".into(),
+                    label: None,
+                },
+            ],
+            ..Scope::default()
+        };
+        let selected = scope.selection();
+        assert_eq!(
+            (selected.initiatives, selected.projects, selected.issues),
+            (
+                vec!["i-1".to_owned()],
+                Vec::<String>::new(),
+                vec!["EX-4".to_owned()]
+            )
+        );
+        let mut empty = ProgramScope::load(program.scope_path()).unwrap();
+        empty.scope = None;
+        let bare = ProgramDefinition::new(program.scope_path().to_owned(), false, empty);
+        assert!(
+            selection_of(
+                Some(Owner::Program(Box::new(bare))),
+                SelectorArgs::default()
+            )
+            .is_err()
+        );
+        let inline = SelectorArgs {
+            issues: vec!["EX-9".into()],
+            ..SelectorArgs::default()
+        };
+        assert_eq!(selection_of(None, inline).unwrap().issues, ["EX-9"]);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-11")]
+    fn scope_set_for_a_lane_refuses_a_ticket_another_lane_reserves() {
+        let ticket = |id: &str| ScopeRef {
+            kind: ScopeRefKind::Ticket,
+            id: id.into(),
+            label: None,
+        };
+        let held = std::collections::BTreeMap::from([(
+            "host-b:example:lane-1".to_owned(),
+            Scope {
+                refs: vec![ticket("EX-1")],
+                ..Scope::default()
+            },
+        )]);
+        let wanted = Scope {
+            refs: vec![ticket("EX-2"), ticket("ex-1")],
+            ..Scope::default()
+        };
+        let error = refuse_reserved(&held, "host-c:example:lane-2", &wanted)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("ex-1") && error.contains("host-b:example:lane-1"),
+            "{error}"
+        );
+        assert!(
+            refuse_reserved(&held, "HOST-B:example:lane-1", &wanted).is_ok(),
+            "a lane may set its own tickets again"
+        );
+        let free = Scope {
+            refs: vec![ticket("EX-3")],
+            ..Scope::default()
+        };
+        assert!(refuse_reserved(&held, "host-c:example:lane-2", &free).is_ok());
+    }
+
+    #[test]
+    #[trace("FR-055-AC-20")]
+    fn program_list_json_is_an_object_of_program_show_objects() {
+        let empty = ProgramList {
+            programs: Vec::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&empty).unwrap(),
+            json!({"programs": []})
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let program = program_at(dir.path());
+        let listed = ProgramList {
+            programs: vec![ProgramShow::of(&program)],
+        };
+        let value = serde_json::to_value(&listed).unwrap();
+        assert_eq!(value["programs"][0]["program"], "EXAMPLE");
+        assert_eq!(
+            value["programs"][0]["lanes"][0]["address"],
+            "host-b:example:lane-1"
         );
     }
 

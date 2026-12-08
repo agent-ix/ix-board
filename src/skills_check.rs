@@ -305,6 +305,9 @@ fn check_clap(root: &clap::Command, words: &[String]) -> Result<(), String> {
     let mut ancestors: Vec<&clap::Command> = Vec::new();
     let mut path = vec![root.get_name().to_owned()];
     let mut index = 0;
+    // After a placeholder in subcommand position the path is unknown, but flags are still
+    // checked against the command reached so far.
+    let mut path_ended = false;
     while index < words.len() {
         let word = &words[index];
         index += 1;
@@ -337,13 +340,13 @@ fn check_clap(root: &clap::Command, words: &[String]) -> Result<(), String> {
             {
                 index += 1;
             }
-        } else if command.has_subcommands() {
+        } else if command.has_subcommands() && !path_ended {
             if let Some(sub) = command.find_subcommand(word) {
                 ancestors.push(command);
                 command = sub;
                 path.push(sub.get_name().to_owned());
             } else if placeholder(word) {
-                return Ok(());
+                path_ended = true;
             } else {
                 return Err(format!("`{}` has no subcommand {word}", path.join(" ")));
             }
@@ -395,10 +398,11 @@ fn check_help(help: &mut dyn HelpSource, words: &[String]) -> Result<(), String>
                 continue;
             }
             if !flags.iter().any(|known| known == name) && name != "help" {
-                return Err(
-                    format!("`agent-msg {}` has no flag --{name}", path.join(" "))
-                        .replace("  ", " "),
-                );
+                let shown = std::iter::once("agent-msg".to_owned())
+                    .chain(path.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                return Err(format!("`{shown}` has no flag --{name}"));
             }
         } else if word.starts_with('-') {
             continue;
@@ -407,7 +411,7 @@ fn check_help(help: &mut dyn HelpSource, words: &[String]) -> Result<(), String>
                 path.push(word.clone());
                 (commands, flags) = parse_help(&help.help(&path)?);
             } else if placeholder(word) {
-                return Ok(());
+                commands.clear();
             } else {
                 let shown = std::iter::once("agent-msg".to_owned())
                     .chain(path.iter().cloned())
@@ -616,6 +620,27 @@ mod tests {
             findings,
         };
         assert!(render(&report).starts_with("s/SKILL.md:4: `ix-board` has no subcommand bogus"));
+    }
+
+    #[trace("FR-056-AC-2")]
+    #[test]
+    fn flags_after_a_placeholder_are_still_checked() {
+        let root = tree();
+        let mut help = agent_msg();
+        let text = "`ix-board <command> --nope`\n`ix-board scope <name> --json`\n`agent-msg <cmd> --bogus`\n";
+        let (count, findings) = check_text(Path::new("SKILL.md"), text, &root, &mut help);
+        assert_eq!(count, 3);
+        let shown: Vec<(usize, &str)> = findings
+            .iter()
+            .map(|f| (f.line, f.reason.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (1, "`ix-board` has no flag --nope"),
+                (3, "`agent-msg` has no flag --bogus"),
+            ]
+        );
     }
 
     #[trace("FR-056-AC-3")]

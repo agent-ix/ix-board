@@ -260,7 +260,7 @@ pub(super) fn collect(
     );
     let inventory = match inventory_result {
         Ok((inventory, snapshot)) => {
-            mark_out_of_scope(&mut lanes, &snapshot);
+            mark_out_of_scope(&mut lanes, &snapshot, local_now);
             inventory
         }
         Err(error) => Inventory {
@@ -457,16 +457,19 @@ fn inventory(
 }
 
 /// Names, on each lane, an observed ticket that is outside the lane scope (FR-055).
-#[implements("FR-054-AC-17", "FR-055-AC-7")]
+#[implements("FR-054-AC-17", "FR-055-AC-7", "FR-037-AC-6")]
 pub(crate) fn mark_out_of_scope(
     lanes: &mut [LaneObservation],
     snapshot: &crate::WorkspaceSnapshot,
+    now_ms: i64,
 ) {
     for lane in lanes {
         let (Some(scope), Some(observed)) = (&lane.scope, &lane.observed) else {
             continue;
         };
-        if !scope.contains(snapshot, observed) {
+        if scope.membership(Some(snapshot), now_ms, observed)
+            == crate::work_scope::Membership::Outside
+        {
             let refs: Vec<String> = scope
                 .refs
                 .iter()

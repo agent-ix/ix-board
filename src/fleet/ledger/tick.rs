@@ -676,6 +676,7 @@ pub fn tick_metrics(
          WHERE emitted_at <= ?1 AND tick_id IS NOT NULL
            AND ((kind <> 'ladder_rung' AND (resolved_at IS NULL OR resolved_at > ?1))
              OR (kind = 'ladder_rung' AND emitted_at = ?1
+               AND target_role <> 'minder'
                AND NOT (rung = 2 AND target_role = 'lead' AND target_addr IS NULL)))
          GROUP BY kind",
     )?;

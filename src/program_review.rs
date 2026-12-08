@@ -132,9 +132,11 @@ impl ProgramScope {
         if version != Some(SCOPE_FILE_VERSION) {
             let found = version.map_or_else(|| "no version".to_owned(), |v| format!("version {v}"));
             return Err(ProgramReviewError::InvalidScope(format!(
-                "scope file has {found}; this ix-board reads version {SCOPE_FILE_VERSION} only: \
-                 rewrite it as version {SCOPE_FILE_VERSION} (see docs/scope.md) and set its scope \
-                 with `ix-board scope set --program <P>`"
+                "scope file has {found}; this ix-board reads version {SCOPE_FILE_VERSION} only and \
+                 converts nothing: move the file aside, then recreate the program with \
+                 `ix-board program create <P> --coordinator ADDR --workspace WS --path <this file>`, \
+                 `program set`, `program lane add`, `program repo add` and \
+                 `scope set --program <P>` (see docs/scope.md, \"Recreating a scope file\")"
             )));
         }
         let scope: Self = toml::from_str(text)?;
@@ -142,21 +144,58 @@ impl ProgramScope {
         Ok(scope)
     }
 
-    /// Writes the scope file atomically, replacing `path`.
+    /// Writes this scope as a new file at `path` through the scope-file writer.
     ///
     /// # Errors
     ///
-    /// The scope is invalid or the file cannot be written.
-    #[implements("FR-055-AC-3")]
-    pub fn save(&self, path: impl AsRef<Path>) -> Result<(), ProgramReviewError> {
-        self.validate()?;
+    /// The file exists (there is no overwrite), the scope is invalid, or it cannot be written.
+    #[implements("FR-055-AC-3", "FR-055-AC-8", "FR-055-AC-19")]
+    pub fn create_new(&self, path: impl AsRef<Path>) -> Result<(), ProgramReviewError> {
         let path = path.as_ref();
-        let text = toml::to_string_pretty(self)
-            .map_err(|error| ProgramReviewError::InvalidScope(error.to_string()))?;
-        let staging = path.with_extension("toml.writing");
-        std::fs::write(&staging, text)?;
-        std::fs::rename(&staging, path)?;
-        Ok(())
+        self.validate()?;
+        let text = self.render()?;
+        crate::file_write::edit(path, |existing| match existing {
+            Some(_) => Err(ProgramReviewError::InvalidScope(format!(
+                "{} already exists; move it aside first",
+                path.display()
+            ))),
+            None => Ok((text, ())),
+        })
+    }
+
+    /// Edits the scope file at `path` under its lock: reads it again, applies `change`,
+    /// validates the result and replaces the file, keeping the comments and layout of every
+    /// key the change leaves alone. Returns the saved scope.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read or is invalid, `change` refuses, the result is invalid, or the
+    /// file cannot be written; the file is then unchanged.
+    #[implements("FR-055-AC-3", "FR-055-AC-17", "FR-055-AC-19")]
+    pub fn edit(
+        path: impl AsRef<Path>,
+        change: impl FnOnce(&mut Self) -> Result<(), ProgramReviewError>,
+    ) -> Result<Self, ProgramReviewError> {
+        let path = path.as_ref();
+        crate::file_write::edit(path, |existing| {
+            let existing = existing.ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("{} does not exist", path.display()),
+                )
+            })?;
+            let mut scope = Self::parse(&existing)?;
+            change(&mut scope)?;
+            scope.validate()?;
+            let text = crate::file_write::merge_toml(&existing, &scope.render()?)
+                .map_err(ProgramReviewError::InvalidScope)?;
+            Ok((text, scope))
+        })
+    }
+
+    fn render(&self) -> Result<String, ProgramReviewError> {
+        toml::to_string_pretty(self)
+            .map_err(|error| ProgramReviewError::InvalidScope(error.to_string()))
     }
 
     fn validate(&self) -> Result<(), ProgramReviewError> {

@@ -455,6 +455,27 @@ pub fn assignment_text(lane: &str, scope: &Scope, issues: &[&Issue]) -> String {
     out
 }
 
+/// The first of `tickets` that the scope of a lane other than `lane` already reserves (an
+/// explicit ticket reference), with that lane. `fleet assign` and `scope set --lane` both refuse
+/// on it (FR-055).
+#[must_use]
+#[implements("FR-055-AC-11", "FR-055-AC-6")]
+pub fn reserved_elsewhere(
+    held: &BTreeMap<String, Scope>,
+    lane: &str,
+    tickets: &[String],
+) -> Option<(String, String)> {
+    held.iter()
+        .filter(|(holder, _)| !same_lane(holder, lane))
+        .find_map(|(holder, scope)| {
+            let reserved = scope.tickets();
+            tickets
+                .iter()
+                .find(|id| reserved.iter().any(|t| t.eq_ignore_ascii_case(id)))
+                .map(|ticket| (ticket.clone(), holder.clone()))
+        })
+}
+
 fn same_lane(a: &str, b: &str) -> bool {
     match (lane_address(a), lane_address(b)) {
         (Ok(a), Ok(b)) => a == b,
@@ -560,23 +581,17 @@ pub fn assign(
     };
     let recipient = (*recipient).clone();
     let held = bus.lane_scopes().map_err(AssignError::Relay)?;
-    let mut previous_tickets = Vec::new();
-    for (holder, scope) in &held {
-        let tickets = scope.tickets();
-        if same_lane(holder, &lane) {
-            previous_tickets = tickets;
-            continue;
-        }
-        if let Some(ticket) = ids
-            .iter()
-            .find(|id| tickets.iter().any(|t| t.eq_ignore_ascii_case(id)))
-        {
-            return Err(AssignError::AssignedElsewhere {
-                ticket: ticket.clone(),
-                lane: holder.clone(),
-            });
-        }
+    if let Some((ticket, holder)) = reserved_elsewhere(&held, &lane, &ids) {
+        return Err(AssignError::AssignedElsewhere {
+            ticket,
+            lane: holder,
+        });
     }
+    let previous_tickets = held
+        .iter()
+        .find(|(holder, _)| same_lane(holder, &lane))
+        .map(|(_, scope)| scope.tickets())
+        .unwrap_or_default();
     let mut scope = request.scope.clone();
     scope.set_by.clone_from(&writer.name);
     if let Err(error) = relay_core::scope::validate_lane_scope(&(&scope).into()) {
