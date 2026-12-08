@@ -66,24 +66,32 @@ JSON field.
    references.
 7. **Programs.** `program show P`, `program create P --coordinator ADDR --workspace WS
    [--linear-team T]`, `program check P`, `program set P [--coordinator ADDR] [--orchestrator ADDR]
-   [--planner ADDR] [--workspace WS] [--linear-team T]`, `program repo add P OWNER/NAME
+   [--planner ADDR] [--workspace WS] [--linear-team T] [--enforce true|false]`,
+   `program delete P --revision N`, `program repo add P OWNER/NAME
    --purpose TEXT`, `program repo remove P OWNER/NAME`, `program lane add|remove P ADDR`
    and `program lane list P` read and write the program document in the relay, so no agent
    edits a program by hand. `program set` rewrites only the keys it is given, and
    `--enforce true|false` sets whether the coordinator guard blocks ([FR-054](./FR-054-coordinator-guard.md)).
    A program document is one JSON object in the relay (relay-core program documents,
    ix-relay FR-077): `version` (1), `program`, the roles, `herdr_workspace`, `linear_team`,
-   `enforce`, `lanes`, `repos`, `plan` and `scope`, with no other key. Every edit reads the
+   `enforce`, `lanes`, `repos` and `scope`, with no other key. Every edit reads the
    document and its revision, applies the edit, validates the whole document and writes it
    back only if the relay still holds that revision; on a revision mismatch it reads again
    and retries, a bounded number of times, so concurrent edits all land and none is lost.
-   When the retries run out the edit fails and nothing is written. `program create` only
-   creates: a program that exists under any letter case is refused (there is no `--force`).
+   When the retries run out the edit fails and nothing is written. Retries wait a growing
+   delay with a random part. `program create` only creates: a program that exists, or one
+   whose name differs from the new name only in case, is refused (there is no `--force`).
+   `program delete P --revision N` removes the document only while the relay holds revision
+   N, valid or not; at another revision it is refused, names the current revision and
+   removes nothing. Replacing a program is `program delete` and then `program create`.
    Programs are not registered in the ix-board configuration: a configuration with a
    `[programs.<P>]` or `[coordinator.programs.<P>]` table is refused at load with a message
    that programs live in the relay, naming `ix-board program list`. `program lane list`
    reports each listed lane's registration and the unlisted sessions of the workspace; an
    unreadable registry is reported in the list, not as a failure.
+   Program names are case-sensitive, as the relay compares them: every command finds a
+   program by its exact name. A name that matches no program but differs from one only in
+   case is refused with `no program X; did you mean Y`.
 8. **Program selection.** `fleet status`, `fleet tick`, `fleet saturation`, `next`,
    `program show` and `coordinator` take `--program P`. Without it the caller's program
    is chosen from the caller's `server:workspace:tab` address: first the registered
@@ -94,16 +102,19 @@ JSON field.
    `program list [--mine] --json` prints
    `{"programs":[<program show object>…],"unreadable":[{"program","revision","error"}…]}` and
    exits 0, also when both lists are empty. `unreadable` holds the program documents in the
-   relay whose body fails the schema; each is also warned about on stderr, and text output
-   prints them. `--mine` keeps the programs the selection rule picks and returns every one of
+   relay whose body fails the schema, with their revision, and the records that do not
+   decode at all, with a null revision; each is also warned about on stderr, and text output
+   prints them. One such record never stops the others from being listed, read or edited.
+   `--mine` keeps the programs the selection rule picks and returns every one of
    them instead of failing on several; its `unreadable` holds only documents that may be the
-   caller's: the raw JSON roster, roles or workspace match the caller. A caller of the panel
-   treats a non-empty `unreadable` as an error.
+   caller's: the raw JSON roster, roles or workspace match the caller, or the record does not
+   decode at all. A caller of the panel treats a non-empty `unreadable` as an error.
 9. **Version.** A program document carries `"version": 1`. A document without it or with
    another version is refused with a message that names its version and gives the command
-   path: programs live in the relay; recreate the program with `ix-board program create P …`, `program set`, `program lane
-   add`, `program repo add` and `scope set --program P`, as docs/scope.md describes.
-   There is no converter and no migration.
+   path: programs live in the relay; delete the document with `ix-board program delete P
+   --revision N` (its revision) and recreate the program with `ix-board program create P …`,
+   `program set`, `program lane add`, `program repo add` and `scope set --program P`, as
+   docs/scope.md describes. There is no converter and no migration.
 10. **JSON contracts.** `scope resolve <name|ref>... --json` prints `{"refs":[…]}` and
     writes nothing; an unknown or ambiguous name exits non-zero and prints
     `{"error":"unknown"|"ambiguous","input":…,"candidates":[{kind,id,label}]}` on
@@ -125,9 +136,15 @@ JSON field.
 13. **Selecting the caller's program.** Without `--program`, the selection reads only the
     role, lane and workspace fields of each program document's raw JSON, and only the chosen
     program's document is validated in full; another program's document that fails
-    validation does not affect the caller. When no program matches the command exits 2 and,
-    with `--json`, prints `{"error":"no_program","workspace":…}` on stdout. A named or chosen
-    program whose document fails validation, or a relay that cannot be read, exits 3.
+    validation does not affect the caller. When no program matches and no record fails to
+    decode the command exits 2 and, with `--json`, prints
+    `{"error":"no_program","workspace":…}` on stdout; when no program matches and a record
+    does not decode, it may be the caller's and the command exits 3 naming it. A named or
+    chosen program whose document fails validation or does not decode exits 3. A relay that
+    cannot be read exits 3, with one exception: `fleet status` without `--program` then runs
+    unscoped and reports the relay as an `unreadable_source` defect, as it does when the
+    relay cannot be read for lane data. `fleet tick` and `fleet saturation` exit 3 on any
+    program read error.
 
 ## Acceptance Criteria
 
@@ -140,19 +157,20 @@ JSON field.
 | FR-055-AC-5 | `scope status`, `scope plan`, `scope hygiene` and `scope expand` with `--program P` report the selection of the program's scope references. | Test |
 | FR-055-AC-6 | The first ticket reference of a lane scope is the lane's `current` ticket in `fleet status`, and the lane's explicit ticket references are its reserved tickets. | Test |
 | FR-055-AC-7 | A resolved observed ticket outside the lane scope gives one `out_of_scope` notice naming both, and an observed ticket missing from the snapshot or read against a stale snapshot gives none under ticket, project and initiative scopes; two lanes sharing a project or initiative reference give one `scope_overlap` notice naming both lanes and the shared references. | Test |
-| FR-055-AC-8 | A program document without `"version": 1` is refused with a message naming its version, that programs live in the relay, the command path (`program create`, `program set`, `program lane add`, `program repo add`, `scope set --program`) and docs/scope.md; `program create` refuses a program that exists under any letter case. | Test |
+| FR-055-AC-8 | A program document without `"version": 1` is refused with a message naming its version, that programs live in the relay, the `program delete P --revision N` command with its revision, the command path (`program create`, `program set`, `program lane add`, `program repo add`, `scope set --program`) and docs/scope.md; `program create` refuses a program that exists and a name that differs from an existing one only in case. | Test |
 | FR-055-AC-9 | Without `--program`, a program that lists the caller in `lanes` or as a role is chosen over one that only shares its Herdr workspace; several candidates at the deciding step exit 3 naming them; an unknown caller is an error; `[fleet].program` is refused. | Test |
-| FR-055-AC-10 | `program create` writes a new version-1 program document at revision 1 in the relay and refuses one that exists; a configuration with a `[programs.<P>]` or `[coordinator.programs.<P>]` table is refused, saying programs live in the relay; `program lane add` and `program lane remove` rewrite the roster; `program lane list` reports unregistered lanes without failing. | Test |
+| FR-055-AC-10 | `program create` writes a new version-1 program document at revision 1 in the relay and refuses one that exists; program names are case-sensitive: two documents differing only in case are each reached by their exact name, and a name that matches neither is refused with `no program X; did you mean Y`; a configuration with a `[programs.<P>]` or `[coordinator.programs.<P>]` table is refused, saying programs live in the relay; `program lane add` and `program lane remove` rewrite the roster; `program lane list` reports unregistered lanes without failing. | Test |
 | FR-055-AC-11 | `fleet assign LANE <refs>...` resolves the references, refuses a caller that is not the program's `orchestrator`, and writes the lane scope through relay-core; `scope set --lane` and `fleet assign` refuse a ticket another lane's scope reserves through one shared check. | Test |
 | FR-055-AC-12 | `scope resolve --json` prints the resolved refs and writes nothing; an unknown or ambiguous name exits non-zero with the `error`, `input` and `candidates` JSON on stdout. | Test |
 | FR-055-AC-13 | `scope show --json` prints the owner kind and id with the scope or null, and `program show --json` prints the program's roles, lanes and scope. | Test |
 | FR-055-AC-14 | A `fleet assign` whose message was sent but whose scope write failed exits non-zero, says `sent, scope not stored` and `do not resend`, names `scope set --lane`, and sends once. | Test |
 | FR-055-AC-15 | The ledger has schema version 14 and no table, view or column named with the retired word; a cache of another layout version is discarded on open and its entries are not served, while other tables in the file are kept. | Test |
-| FR-055-AC-16 | Without `--program`, another program's document that fails validation does not affect selection; the chosen program's invalid document is an error that exits 3; no matching program exits 2 with `{"error":"no_program","workspace":…}` under `--json`, and a relay that cannot be read exits 3. | Test |
+| FR-055-AC-16 | Without `--program`, another program's document that fails validation or does not decode does not affect selection; the chosen program's invalid document is an error that exits 3 for `fleet status`, `fleet tick` and `fleet saturation`; no matching program exits 2 with `{"error":"no_program","workspace":…}` under `--json`, or 3 naming a record that does not decode; an unreachable relay exits 3, except `fleet status` without `--program`, which runs unscoped with the relay reported as an `unreadable_source` defect. | Test |
 | FR-055-AC-17 | `program set` rewrites only the role, workspace, team and `enforce` keys it is given and keeps every other field of the program document; no key, an empty value or a role that is not `server:workspace:tab` is refused and leaves the document unchanged. | Test |
 | FR-055-AC-18 | `program repo add` appends a `repos` entry with its purpose and `program repo remove` deletes one; adding a listed repository, removing an unlisted one, an invalid `owner/name` or an empty purpose is refused; `program show` lists each repository with its purpose. | Test |
 | FR-055-AC-19 | Concurrent edits of one program document all land through the relay revision check; an edit that meets a revision mismatch reads again and retries, and one that still meets other writers after the bounded retries fails without writing. | Test |
-| FR-055-AC-20 | `program list --json` prints every valid program document as a `program show` object under `programs` and every document whose body fails the schema under `unreadable` (`program`, `revision`, `error`), and exits 0, with empty lists when the relay holds none; `--mine` returns every program the selection rule picks for the caller and lists as unreadable only documents whose raw roster, roles or workspace match the caller, never another program's invalid document. | Test |
+| FR-055-AC-20 | `program list --json` prints every valid program document as a `program show` object under `programs`, every document whose body fails the schema under `unreadable` (`program`, `revision`, `error`) and every record that does not decode with a null `revision`, and exits 0, with empty lists when the relay holds none; a record that does not decode does not stop the other programs from being listed or edited; `--mine` returns every program the selection rule picks for the caller and lists as unreadable only documents whose raw roster, roles or workspace match the caller or that do not decode, never another program's invalid document. | Test |
+| FR-055-AC-21 | `program delete P --revision N` removes the document at revision N, also one that fails the schema, after which `program create P` succeeds; at another revision it is refused naming the current revision and nothing is removed; a missing program is refused, suggesting a name that differs only in case. | Test |
 
 ## Dependencies
 
