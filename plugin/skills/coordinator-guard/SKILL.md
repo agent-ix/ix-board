@@ -8,7 +8,7 @@ description: Check a configured coordinator's worker obligations with ix-board a
 Run `/coordinator-guard <program>` on a coordinator with an explicit `[coordinator]` configuration.
 [Setup and Stop hook configuration](https://github.com/agent-ix/ix-board/blob/main/docs/coordinator-guard.md) define the shared state path, program scope and single periodic wakeup.
 
-The program scope file's `[[lanes]]` list is the roster. The check evaluates exactly those lanes, and a lane's tickets come only from the ticket references of its ix-relay lane scope.
+The program's `lanes` list (`program lane add|remove`) is the roster. The check evaluates exactly those lanes, and a lane's tickets come only from the ticket references of its ix-relay lane scope.
 Uncertain evidence remains `UNKNOWN`. Never infer free lanes from missing data or use a private gather loop.
 If the check reports `unsupported coordinator store version`, delete the state database at `[coordinator] state_path`; the next check creates a new one.
 

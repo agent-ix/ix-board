@@ -6,6 +6,9 @@
 //! herdr or a relay. Stores live under the system temporary directory, outside any repository.
 
 use ix_trace_rs::trace;
+
+#[path = "support/relay.rs"]
+mod relay_support;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -550,30 +553,22 @@ fn config_with(extra: &str) -> RetroConfig {
 }
 
 /// The SWM program fixture: Linear team, one project and one repository.
-const SWM_SCOPE: &str = "version = 2\nprogram = \"SWM\"\nlinear_team = \"SWM\"\ncoordinator = \"a:b:c\"\n[[repos]]\nname = \"agent-ix/x\"\npurpose = \"fixture\"\n[scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n[[scope.refs]]\nkind = \"project\"\nid = \"p1\"\nlabel = \"Alpha\"\n";
+const SWM_SCOPE: &str = "version = 1\nprogram = \"SWM\"\nlinear_team = \"SWM\"\ncoordinator = \"a:b:c\"\n[[repos]]\nname = \"agent-ix/x\"\npurpose = \"fixture\"\n[scope]\nset_by = \"a:b:c\"\nset_at_ms = 0\n[[scope.refs]]\nkind = \"project\"\nid = \"p1\"\nlabel = \"Alpha\"\n";
 
-/// Writes the SWM scope file and an ix-board configuration that registers it.
+/// An empty ix-board configuration.
 fn registry_config(dir: &Path) -> PathBuf {
-    let scope = dir.join("SWM.toml");
-    std::fs::write(&scope, SWM_SCOPE).unwrap();
     let config = dir.join("ix-board.toml");
-    std::fs::write(
-        &config,
-        format!(
-            "[programs.SWM]\nscope = {:?}\n",
-            scope.display().to_string()
-        ),
-    )
-    .unwrap();
+    std::fs::write(&config, "").unwrap();
     config
 }
 
+/// A throwaway relay holding the SWM program.
+fn swm_relay() -> relay_support::TestRelay {
+    relay_support::TestRelay::with_programs([toml::from_str(SWM_SCOPE).unwrap()])
+}
+
 fn program(scope: &str) -> ix_board::program_registry::ProgramDefinition {
-    ix_board::program_registry::ProgramDefinition::new(
-        PathBuf::from("/program.toml"),
-        false,
-        toml::from_str(scope).unwrap(),
-    )
+    ix_board::program_registry::ProgramDefinition::new(1, toml::from_str(scope).unwrap())
 }
 
 fn config() -> RetroConfig {
@@ -938,7 +933,7 @@ fn retro_config_auto_detects_team_herdr_and_gate_log_sources() {
     let config = RetroConfig::parse(
         Path::new("retro.json"),
         r#"{"program":"QSL","gate_tickets":[]}"#,
-        &program("version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n"),
+        &program("version = 1\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n"),
     )
     .unwrap();
     assert_eq!(config.herdr_teams, ["QSL"]);
@@ -1221,7 +1216,9 @@ fn keys_moved_to_the_program_registry_are_refused_and_the_program_is_resolved() 
             .unwrap()
             .insert(key.to_owned(), serde_json::json!([]));
         std::fs::write(&path, value.to_string()).unwrap();
-        let message = RetroConfig::load_from(&path, None).unwrap_err().to_string();
+        let message = RetroConfig::load_from(&path, &Default::default())
+            .unwrap_err()
+            .to_string();
         assert!(
             message.contains("retro.json")
                 && message.contains(&format!("{key} was removed"))
@@ -1230,16 +1227,12 @@ fn keys_moved_to_the_program_registry_are_refused_and_the_program_is_resolved() 
         );
     }
     std::fs::write(&path, CONFIG).unwrap();
-    let message = RetroConfig::load_from(&path, None).unwrap_err().to_string();
-    assert!(message.contains("[programs.SWM]"), "{message}");
-    let scope = dir.path().join("SWM.toml");
-    std::fs::write(&scope, SWM_SCOPE).unwrap();
-    let settings: toml::Value = toml::from_str(&format!(
-        "[programs.SWM]\nscope = {:?}\n",
-        scope.display().to_string()
-    ))
-    .unwrap();
-    let config = RetroConfig::load_from(&path, Some(&settings)).unwrap();
+    let message = RetroConfig::load_from(&path, &Default::default())
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("\"SWM\" does not exist"), "{message}");
+    let settings = ix_board::program_registry::Programs::of([toml::from_str(SWM_SCOPE).unwrap()]);
+    let config = RetroConfig::load_from(&path, &settings).unwrap();
     // The store key is the lower-case program name, so history kept under `swm` carries over.
     assert_eq!(config.team, "swm");
     assert!(
@@ -2634,6 +2627,7 @@ fn one_snapshot_reports_no_delta_and_exits_zero_without_a_score() {
             &[("prs_idle", Some(1.0), QUERY)],
         ))
         .unwrap();
+    let relay = swm_relay();
     let config = dir.path().join("config.json");
     std::fs::write(&config, CONFIG).unwrap();
     for json in [false, true] {
@@ -2645,6 +2639,7 @@ fn one_snapshot_reports_no_delta_and_exits_zero_without_a_score() {
         let output = command
             .env("TEAM_RETRO_HOME", dir.path())
             .env("IX_BOARD_CONFIG_PATH", registry_config(dir.path()))
+            .envs(relay.vars())
             .output()
             .unwrap();
         assert!(output.status.success(), "{output:?}");
@@ -2670,10 +2665,12 @@ fn retro_delta_program_mode_reads_the_program_store_without_config() {
             &[("prs_idle", Some(1.0), QUERY)],
         ))
         .unwrap();
+    let relay = swm_relay();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"))
         .args(["retro", "delta", "--program", "SWM"])
         .env("TEAM_RETRO_HOME", dir.path())
         .env("IX_BOARD_CONFIG_PATH", registry_config(dir.path()))
+        .envs(relay.vars())
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -2715,6 +2712,7 @@ fn delta_succeeds_from_the_store_alone_and_touches_no_source() {
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
+    let relay = swm_relay();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let proxy = format!("http://{}", listener.local_addr().unwrap());
@@ -2725,6 +2723,7 @@ fn delta_succeeds_from_the_store_alone_and_touches_no_source() {
         .env("PATH", &tools)
         .env("TEAM_RETRO_HOME", dir.path())
         .env("IX_BOARD_CONFIG_PATH", registry_config(dir.path()))
+        .envs(relay.vars())
         .env("HOME", dir.path())
         .env("LINEAR_API_KEY", "lin_api_fake")
         .env("GH_TOKEN", "fake")
@@ -3781,18 +3780,11 @@ fn configured_native_http_and_export_file_flow_through_snapshot_store_and_missin
         serde_json::json!({"program":"QSL","gate_tickets":[],"department":department}).to_string(),
     )
     .unwrap();
-    let scope_path = root.path().join("QSL.toml");
-    std::fs::write(
-        &scope_path,
-        "version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n[[repos]]\nname = \"fixture/repo\"\npurpose = \"fixture\"\n",
+    let settings = ix_board::program_registry::Programs::of([toml::from_str(
+        "version = 1\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n[[repos]]\nname = \"fixture/repo\"\npurpose = \"fixture\"\n",
     )
-    .unwrap();
-    let settings: toml::Value = toml::from_str(&format!(
-        "[programs.QSL]\nscope = {:?}\n",
-        scope_path.display().to_string()
-    ))
-    .unwrap();
-    let c = RetroConfig::load_from(&config_path, Some(&settings)).unwrap();
+    .unwrap()]);
+    let c = RetroConfig::load_from(&config_path, &settings).unwrap();
     let mut rig = Rig {
         workspace: Some(Ok(serde_json::from_str(include_str!(
             "fixtures/retro/native-workspace.json"

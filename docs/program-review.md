@@ -1,12 +1,12 @@
 # Program review
 
 Program review commands compare a program's plan with the live state of Linear
-and GitHub. They read the program's scope file and are read-only.
+and GitHub. They read the program's document in ix-relay and are read-only.
 
 ## Programs
 
-A program is one scope file, registered once in the ix-board configuration. The
-scope file names the program's Linear team, Herdr workspace, roles, repositories
+A program is one JSON document in ix-relay, shared by every host. The document
+names the program's Linear team, Herdr workspace, roles, repositories
 and lanes, and holds the program's [scope](scope.md): an ordered list of
 initiative, project and ticket references. It does not hold counts, commit
 hashes or versions, because those come from live data.
@@ -21,86 +21,85 @@ ix-board program show EXAMPLE --json
 ix-board program check EXAMPLE
 ```
 
-`program create` writes a new scope file and appends `[programs.<P>]` to the
-configuration, leaving the rest of the file byte for byte. `program lane add`
-and `program lane remove` rewrite the `[[lanes]]` roster. `scope set --program`
-writes the `[scope]` table. `program show` prints the program's roles, lanes,
-repositories and scope; without a name it shows the caller's program.
+`program create` writes a new document and refuses a program that exists.
+`program set` changes roles, workspace, team and `--enforce`. `program lane add`
+and `program lane remove` rewrite the `lanes` roster. `scope set --program`
+writes `scope`. Every edit checks the document's revision and retries when
+another writer changed it first. `program show` prints the program's revision, roles,
+lanes, repositories and scope; without a name it shows the caller's program.
 
 Commands that take `--program P` default to the registered program that lists
-the caller in `[[lanes]]` or as `coordinator`, `orchestrator` or `planner`; if
+the caller in `lanes` or as `coordinator`, `orchestrator` or `planner`; if
 none does, to the program whose `herdr_workspace` is the caller's Herdr
 workspace. No match exits 2 (`no_program`); more than one match exits 3 and
 lists the candidates. `program list --mine` shows every match.
 
-## Scope file
+## Program document
 
-A full scope file, also in
-[examples/program/example.toml](../examples/program/example.toml):
+A full program document, also in
+[examples/program/example.json](../examples/program/example.json):
 
-```toml
-version = 2
-program = "EXAMPLE"
-linear_team = "EX"
-herdr_workspace = "example"      # default: the program name
-coordinator = "host-a:example:lead"
-orchestrator = "host-a:example:orchestrator"
-planner = "host-a:example:plan"
-plan = "/home/user/plans/example.md"
-
-[[repos]]
-name = "example-org/example-service"
-purpose = "Service code"
-
-[[lanes]]
-address = "host-b:example:lane-1"
-slots = 2
-
-[scope]
-description = "The example initiative"
-set_by = "host-a:example:orchestrator"
-set_at_ms = 1765152000000
-
-[[scope.refs]]
-kind = "initiative"
-id = "00000000-0000-4000-8000-000000000001"
-label = "Example initiative"
+```json
+{
+  "version": 1,
+  "program": "EXAMPLE",
+  "enforce": false,
+  "linear_team": "EX",
+  "herdr_workspace": "example",
+  "coordinator": "host-a:example:lead",
+  "orchestrator": "host-a:example:orchestrator",
+  "planner": "host-a:example:plan",
+  "plan": "/home/user/plans/example.md",
+  "scope": {
+    "refs": [
+      {
+        "kind": "initiative",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "label": "Example initiative"
+      }
+    ],
+    "description": "The example initiative",
+    "set_by": "host-a:example:orchestrator",
+    "set_at_ms": 1765152000000
+  },
+  "repos": [
+    {"name": "example-org/example-service", "purpose": "Service code"},
+    {"name": "example-org/example-spec", "purpose": "Specification"}
+  ],
+  "lanes": [
+    {"address": "host-b:example:lane-1", "slots": 2},
+    {"address": "host-c:example:lane-2"}
+  ]
+}
 ```
 
 | Key | Meaning |
 | --- | --- |
-| `version` | Always `2`. Any other value, or none, is refused with a message to set the scope with `ix-board scope set --program P` |
-| `program` | The program name; it must match the registry entry |
-| `[[repos]]` | GitHub repositories as `owner/name`, with a one-line `purpose` |
-| `[[lanes]]` | Worker lane relay addresses in `server:workspace:tab` form |
-| `[scope]` | The program scope. Written by `ix-board scope set --program P` |
+| `version` | Always `1`. Any other value, or none, is refused with a message to recreate the program with the program commands |
+| `program` | The program name; it must match the document's name in the relay |
+| `enforce` | Whether the coordinator guard blocks; default `false`. Set with `program set --enforce` |
+| `repos` | GitHub repositories as `owner/name`, with a one-line `purpose` |
+| `lanes` | Worker lane relay addresses in `server:workspace:tab` form |
+| `scope` | The program scope. Written by `ix-board scope set --program P` |
 
 Unknown keys are rejected. Roles are `server:workspace:tab` addresses. A role
-is not a worker lane, so do not list it under `[[lanes]]`. A lane may appear
+is not a worker lane, so do not list it under `lanes`. A lane may appear
 only once. `slots` must be at least 1; it is checked, and nothing schedules
 from it yet. `program check` prints `plan`; no tool reads it.
 
-Register the program in `~/.config/ix-board/config.toml` (`program create` does
-this):
-
-```toml
-[programs.EXAMPLE]
-scope = "/home/user/programs/example.toml"   # absolute path
-enforce = true                              # coordinator guard; default false
-```
-
-An entry holds only `scope` and `enforce`. Program names ignore case.
+Program names ignore case. The ix-board configuration does not register programs:
+a `[programs.<P>]` table is refused with a message that programs live in the relay.
+`program list` shows every program the relay holds, and lists a document that fails
+the schema under `unreadable` with its revision and error.
 
 ## program check
 
 ```bash
 ix-board program check EXAMPLE
-ix-board program check --scope program.toml
 ```
 
 `program check` confirms that each initiative and project reference of the
-scope exists in Linear and each repository exists on GitHub. `--scope` checks a
-scope file that is not registered. It reports projects in the scoped
+scope exists in Linear and each repository exists on GitHub. It reports projects in the scoped
 initiatives that the scope does not hold. GitHub probes time out after 20
 seconds and the error names the repository. The command exits non-zero when the
 scope is invalid.
@@ -109,23 +108,24 @@ scope is invalid.
 
 Retro, fleet, fleet tick, cadence, the team metrics exporter and the
 coordinator guard take a program name. They read the program's projects,
-repositories, lanes, Linear team and roles from the scope file. They keep only
+repositories, lanes, Linear team and roles from the program document. They keep only
 their own settings.
 
 ### Which tool reads which field
 
 | Field | Read by |
 | --- | --- |
-| `program` | Every tool; it must match the registry entry. Retro stores and cadence runs are kept under the name in lower case |
+| `program` | Every tool; it must match the document name. Retro stores and cadence runs are kept under the name in lower case |
 | `linear_team` | Retro (Linear team), fleet (team keys), coordinator guard (team keys), exporter (team selector) |
 | `herdr_workspace` | Program selection, retro (utilization), exporter (workspace), `program lane list` |
 | `coordinator` | Coordinator guard, fleet tick (minder and lane lead), retro and exporter leads |
 | `orchestrator` | `fleet assign` (the only caller it accepts), fleet tick (orchestrator), retro and exporter leads |
 | `planner` | Fleet tick (planner of every project), retro and exporter leads |
-| `[scope]` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `program check`, `roadmap`, `orphans`, `chain`, `scope status|plan|hygiene|expand --program` |
-| `[[repos]]` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `program check`, `reconcile` |
-| `[[lanes]]` | Coordinator guard, fleet status and tick, `program lane list` |
+| `scope` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `program check`, `roadmap`, `orphans`, `chain`, `scope status|plan|hygiene|expand --program` |
+| `repos` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `program check`, `reconcile` |
+| `lanes` | Coordinator guard, fleet status and tick, `program lane list` |
 | `plan` | `program check` prints it |
+| `enforce` | Coordinator guard (block or observe) |
 
 The projects of a scope are its project references and the projects of its
 initiative references.
@@ -141,13 +141,13 @@ Each tool names the program:
 | Cadence | `"program": "P"` on each job; `cadence due --program P` |
 | Team metrics exporter | `"program": "P"` on each scope |
 
-The coordinator guard keeps two revisions of the scope file. The guard
+The coordinator guard keeps two revisions of the program. The guard
 revision covers the program name, the coordinator and the set of lane
 addresses. The membership revision covers `linear_team`, the scope references
 and the repositories. Changing either one discards the cached report and
 restarts idle runs.
 
-The scope file's `[[lanes]]` list is the only roster. `fleet status`, `fleet
+The document's `lanes` list is the only roster. `fleet status`, `fleet
 tick` and the coordinator guard evaluate exactly those lanes. A registered lane
 outside the list has no row. A listed lane with no relay registration is
 `DEAD(not_registered)`.

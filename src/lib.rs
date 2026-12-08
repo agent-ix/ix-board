@@ -13,7 +13,6 @@ pub mod chain;
 pub mod coordinator;
 mod drift;
 pub mod failure_clusters;
-pub mod file_write;
 pub mod fleet;
 pub mod host_check;
 pub mod host_hygiene;
@@ -25,6 +24,7 @@ mod model;
 pub mod orphans;
 pub mod program_registry;
 pub mod program_review;
+pub mod program_store;
 pub mod quota;
 mod quota_decision;
 mod read_bound;
@@ -46,9 +46,13 @@ pub mod work_scope;
 ///
 /// # Errors
 ///
-/// The file exists but cannot be read or parsed.
+/// The file exists but cannot be read or parsed, or it still registers programs in
+/// `[programs.*]` (programs live in the relay).
 pub fn settings_value() -> Result<Option<toml::Value>, Error> {
-    settings::load()
+    let settings = settings::load()?;
+    program_registry::refuse_program_tables(settings.as_ref())
+        .map_err(|message| Error::Program { message })?;
+    Ok(settings)
 }
 use read_bound::Budget;
 pub use read_bound::{Deadline, ReadPolicy};
@@ -103,7 +107,7 @@ pub enum Error {
     /// Program scope or roadmap operation failed.
     #[error("program review failed: {message}")]
     ProgramReview { message: String },
-    /// A program could not be selected or its scope file could not be loaded.
+    /// A program could not be selected or its document could not be read.
     #[error("{message}")]
     Program {
         /// The registry diagnostic.

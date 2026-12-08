@@ -492,16 +492,14 @@ fn host_now_ms() -> i64 {
 /// The `(team, job id)` pairs of the current cadence manifest for `program` (every job when no
 /// program is configured). A manifest that does not exist has no jobs.
 #[implements("FR-038-AC-28")]
-fn cadence_jobs(
-    file: Option<&toml::Value>,
-    program: Option<&str>,
-) -> Result<Vec<(String, String)>, String> {
+fn cadence_jobs(program: Option<&str>) -> Result<Vec<(String, String)>, String> {
     let path = crate::cadence::manifest_path(None).map_err(|error| error.to_string())?;
     if !path.exists() {
         return Ok(Vec::new());
     }
+    let programs = crate::program_registry::Programs::load().map_err(|error| error.to_string())?;
     let manifest =
-        crate::cadence::load_manifest_from(&path, file).map_err(|error| error.to_string())?;
+        crate::cadence::load_manifest_from(&path, &programs).map_err(|error| error.to_string())?;
     Ok(manifest
         .jobs
         .into_iter()
@@ -581,7 +579,7 @@ pub fn run_with_timeout(
     let started = Instant::now();
     let (mut config, selected) =
         FleetConfig::for_program(file, std::env::var("IX_PROMETHEUS_URL").ok(), program)?;
-    config.cadence_jobs = cadence_jobs(file, config.program.as_deref());
+    config.cadence_jobs = cadence_jobs(config.program.as_deref());
     let budget = TickBudget {
         started,
         timeout,

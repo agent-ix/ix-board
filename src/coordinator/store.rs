@@ -1128,7 +1128,7 @@ mod generation_race_tests {
         let path = directory.path().join("guard.sqlite3");
         let entry = Program {
             coordinator: "draco:qsl:plan".into(),
-            scope: "/tmp/scope.toml".into(),
+            scope: Box::new(crate::program_review::ProgramScope::new("qsl")),
             enforce: false,
         };
         let mut older = Store::open(&path).expect("older connection");

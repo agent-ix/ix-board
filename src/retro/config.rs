@@ -95,7 +95,7 @@ pub struct MainCheck {
     pub branch: String,
 }
 
-/// Keys the program registry replaced, with the scope-file field that replaced each.
+/// Keys the program registry replaced, with the program field that replaced each.
 const MOVED: [(&str, &str); 6] = [
     (
         "team",
@@ -103,23 +103,23 @@ const MOVED: [(&str, &str); 6] = [
     ),
     (
         "linear_teams",
-        "set `program`; the Linear team is the program scope file's linear_team",
+        "set `program`; the Linear team is the program's linear_team",
     ),
     (
         "projects",
-        "set `program`; the projects are the program scope file's [scope] refs",
+        "set `program`; the projects are the program's [scope] refs",
     ),
     (
         "repos",
-        "set `program`; the repositories are the program scope file's [[repos]]",
+        "set `program`; the repositories are the program's repos",
     ),
     (
         "herdr_teams",
-        "set `program`; the Herdr workspace is the program scope file's herdr_workspace",
+        "set `program`; the Herdr workspace is the program's herdr_workspace",
     ),
     (
         "relay_leads",
-        "set `program`; the leads are the program scope file's coordinator, orchestrator and planner",
+        "set `program`; the leads are the program's coordinator, orchestrator and planner",
     ),
 ];
 
@@ -197,23 +197,26 @@ pub struct RetroConfig {
 }
 
 impl RetroConfig {
-    /// Reads the configuration file and resolves its program from the ix-board configuration.
+    /// Reads the configuration file and resolves its program from the relay.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         Self::load_with(path, || {
-            crate::settings_value().map_err(|error| error.to_string())
+            crate::program_registry::Programs::load().map_err(|error| error.to_string())
         })
     }
 
-    /// Reads the configuration file and resolves its program from a parsed ix-board configuration.
-    pub fn load_from(path: &Path, settings: Option<&toml::Value>) -> Result<Self, ConfigError> {
-        Self::load_with(path, || Ok(settings.cloned()))
+    /// Reads the configuration file and resolves its program from `programs`.
+    pub fn load_from(
+        path: &Path,
+        programs: &crate::program_registry::Programs,
+    ) -> Result<Self, ConfigError> {
+        Self::load_with(path, || Ok(programs.clone()))
     }
 
-    /// Validates the file first, so a file error never depends on the ix-board configuration.
+    /// Validates the file first, so a file error never depends on the relay.
     #[implements("FR-024-AC-17", "FR-024-AC-26")]
     fn load_with(
         path: &Path,
-        settings: impl FnOnce() -> Result<Option<toml::Value>, String>,
+        programs: impl FnOnce() -> Result<crate::program_registry::Programs, String>,
     ) -> Result<Self, ConfigError> {
         let program_error = |message: String| ConfigError::Program {
             path: path.to_owned(),
@@ -224,8 +227,8 @@ impl RetroConfig {
             source,
         })?;
         let file = RetroFile::parse(path, &text)?;
-        let settings = settings().map_err(program_error)?;
-        let program = crate::program_registry::resolve(settings.as_ref(), &file.program)
+        let programs = programs().map_err(program_error)?;
+        let program = crate::program_registry::resolve(&programs, &file.program)
             .map_err(|error| program_error(error.to_string()))?;
         Self::resolve(path, file, &program)
     }
@@ -288,7 +291,7 @@ impl RetroConfig {
     ///
     /// # Errors
     ///
-    /// The program's scope file does not set `linear_team`.
+    /// The program does not set `linear_team`.
     #[implements("FR-024-AC-24", "FR-024-AC-26")]
     pub fn for_program(
         program: &crate::program_registry::ProgramDefinition,

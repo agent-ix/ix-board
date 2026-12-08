@@ -11,38 +11,30 @@ use ix_trace_rs::trace;
 #[test]
 #[trace("FR-054-AC-7", "FR-054-AC-8")]
 fn refresh_flags_keep_skip_cases_valid_json_without_creating_state_or_attempts() {
-    for (name, enforce, input) in [
+    for (name, input) in [
         (
             "non-stop",
-            true,
             r#"{"hook_event_name":"UserPromptSubmit","session_id":"native-session"}"#,
         ),
         (
             "continuation",
-            true,
             r#"{"hook_event_name":"Stop","session_id":"native-session","stop_hook_active":true}"#,
         ),
         (
             "subagent",
-            true,
             r#"{"hook_event_name":"Stop","session_id":"native-session","agent_id":"child-session"}"#,
         ),
         (
             "observation",
-            false,
             r#"{"hook_event_name":"Stop","session_id":"native-session","agent_type":"program-manager"}"#,
         ),
-        ("malformed-input", true, "{not-json}"),
+        ("malformed-input", "{not-json}"),
     ] {
         let directory = tempfile::tempdir().expect("scratch directory");
         let config = directory.path().join("config.toml");
-        let scope = directory.path().join("scope.toml");
         let state = directory.path().join("guard.sqlite3");
-        std::fs::write(&scope, "version=2\nprogram='demo'\ncoordinator='host-a:demo:plan'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:demo:code'\n[scope]\nset_by='a:b:c'\nset_at_ms=0\n[[scope.refs]]\nkind='project'\nid='demo'\nlabel='Demo'\n")
-            .expect("explicit scope");
-        std::fs::write(&config, format!(
-            "[coordinator]\nstate_path={state:?}\n[programs.demo]\nscope={scope:?}\nenforce={enforce}\n"
-        )).expect("scratch guard configuration");
+        std::fs::write(&config, format!("[coordinator]\nstate_path={state:?}\n"))
+            .expect("scratch guard configuration");
         let mut command = Command::new(assert_cmd::cargo::cargo_bin!("ix-board"));
         let output = command
             .env("IX_BOARD_CONFIG_PATH", &config)
@@ -88,7 +80,7 @@ fn refresh_flags_keep_skip_cases_valid_json_without_creating_state_or_attempts()
             .collect::<Vec<_>>();
         assert_eq!(
             files.len(),
-            2,
+            1,
             "skip case {name} must not create refresh markers or state: {files:?}"
         );
     }

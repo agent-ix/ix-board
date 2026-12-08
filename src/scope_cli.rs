@@ -4,11 +4,12 @@
 //! The `scope`, `program` and `skills` command groups (FR-055, FR-056).
 
 use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
-use ix_board::program_registry::{self, LaneList, ProgramDefinition};
+use ix_board::program_registry::{self, LaneList, ProgramDefinition, Programs};
 use ix_board::program_review::{LaneRef, ProgramScope, RepositoryRef};
+use ix_board::program_store::ProgramStore;
 use ix_board::work_scope::{Scope, ScopeRef, resolve_refs};
 use ix_board::{Error, LinearGraphQlSource, ReadService, ScopeSelectors};
 use ix_trace_rs::implements;
@@ -19,7 +20,7 @@ use crate::{Output, parse_positive_days, parse_positive_size};
 /// Who owns the scope a command reads or writes.
 #[derive(Args, Clone, Debug, Default)]
 pub struct OwnerArgs {
-    /// Registered program whose scope file holds the scope.
+    /// Program whose document holds the scope.
     #[arg(long, conflicts_with = "lane")]
     pub program: Option<String>,
     /// Lane address server:workspace:tab; the caller's own lane when neither flag is given.
@@ -42,7 +43,7 @@ pub struct SelectorArgs {
     /// Linear issue UUID or identifier; may be repeated.
     #[arg(long = "issue", action = clap::ArgAction::Append)]
     pub issues: Vec<String>,
-    /// Use this registered program's scope as the selection.
+    /// Use this program's scope as the selection.
     #[arg(long, conflicts_with_all = ["lane", "initiatives", "projects", "milestones", "issues"])]
     pub program: Option<String>,
     /// Use this lane's scope as the selection.
@@ -118,7 +119,7 @@ pub enum ScopeCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum ProgramCommand {
-    /// List registered programs as `program show` objects.
+    /// List the programs as `program show` objects.
     List {
         /// Only the programs the default-program rule picks for the caller.
         #[arg(long)]
@@ -126,10 +127,10 @@ pub enum ProgramCommand {
     },
     /// Show a program's roles, lanes, scope, Herdr workspace and repositories.
     Show {
-        /// Registered program; by default the one listing the caller, else the one using its workspace.
+        /// Program; by default the one listing the caller, else the one using its workspace.
         program: Option<String>,
     },
-    /// Write a new scope file and register it in the ix-board configuration.
+    /// Create a program in the relay; an existing program is never replaced.
     Create {
         /// Program name.
         program: String,
@@ -142,22 +143,15 @@ pub enum ProgramCommand {
         /// Linear team key of the program's tickets.
         #[arg(long)]
         linear_team: Option<String>,
-        /// Scope file to write; next to the registered scope files by default.
-        #[arg(long)]
-        path: Option<PathBuf>,
     },
     /// Check a program scope against Linear and GitHub.
     Check {
-        /// Registered program.
-        #[arg(required_unless_present = "scope", conflicts_with = "scope")]
-        program: Option<String>,
-        /// TOML program scope file to check instead of a registered program.
-        #[arg(long)]
-        scope: Option<PathBuf>,
+        /// Program.
+        program: String,
     },
-    /// Set a program's roles, Herdr workspace or Linear team in its scope file.
+    /// Set a program's roles, Herdr workspace, Linear team or enforcement.
     Set {
-        /// Registered program.
+        /// Program.
         program: String,
         /// Coordinator address server:workspace:tab.
         #[arg(long)]
@@ -174,6 +168,9 @@ pub enum ProgramCommand {
         /// Linear team key of the program's tickets.
         #[arg(long)]
         linear_team: Option<String>,
+        /// Whether the coordinator guard blocks turns and spends reminders.
+        #[arg(long)]
+        enforce: Option<bool>,
     },
     /// Edit or list a program's lane roster.
     Lane {
@@ -191,7 +188,7 @@ pub enum ProgramCommand {
 pub enum LaneCommand {
     /// Add a lane to the roster.
     Add {
-        /// Registered program.
+        /// Program.
         program: String,
         /// Lane address server:workspace:tab.
         address: String,
@@ -201,14 +198,14 @@ pub enum LaneCommand {
     },
     /// Remove a lane from the roster.
     Remove {
-        /// Registered program.
+        /// Program.
         program: String,
         /// Lane address server:workspace:tab.
         address: String,
     },
     /// List the roster against the relay registry, with unlisted workspace sessions.
     List {
-        /// Registered program.
+        /// Program.
         program: String,
         /// Relay read deadline.
         #[arg(long, default_value = "20s", value_parser = ix_board::agents::parse_duration)]
@@ -218,9 +215,9 @@ pub enum LaneCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum RepoCommand {
-    /// Add a repository to the program's [[repos]] list.
+    /// Add a repository to the program's `repos` list.
     Add {
-        /// Registered program.
+        /// Program.
         program: String,
         /// GitHub repository owner/name.
         repo: String,
@@ -228,9 +225,9 @@ pub enum RepoCommand {
         #[arg(long)]
         purpose: String,
     },
-    /// Remove a repository from the program's [[repos]] list.
+    /// Remove a repository from the program's `repos` list.
     Remove {
-        /// Registered program.
+        /// Program.
         program: String,
         /// GitHub repository owner/name.
         repo: String,
@@ -295,8 +292,8 @@ pub struct ProgramShow {
     pub repos: Vec<RepositoryRef>,
     /// The program scope, null when none is set.
     pub scope: Option<Scope>,
-    /// Scope file path.
-    pub scope_path: PathBuf,
+    /// The program document revision.
+    pub revision: u64,
     /// Whether the coordinator guard enforces.
     pub enforce: bool,
 }
@@ -315,7 +312,7 @@ impl ProgramShow {
             lanes: file.lanes.clone(),
             repos: file.repos.clone(),
             scope: file.scope.clone(),
-            scope_path: program.scope_path().to_owned(),
+            revision: program.revision(),
             enforce: program.enforce(),
         }
     }
@@ -397,15 +394,7 @@ impl Owner {
             })?;
         }
         match self {
-            Self::Program(program) => {
-                let stored = scope.clone();
-                program_registry::edit_file(program, |file| {
-                    file.scope = stored;
-                    Ok(())
-                })
-                .map_err(review)?;
-                Ok(scope)
-            }
+            Self::Program(program) => write_program_scope(&mut relay()?, program.name(), scope),
             Self::Lane(lane) => {
                 let mut relay = relay()?;
                 if let Some(scope) = &scope {
@@ -423,6 +412,22 @@ impl Owner {
             }
         }
     }
+}
+
+/// Sets or clears a program's scope in its document, with the revision check, and returns what
+/// is stored.
+#[implements("FR-055-AC-3", "FR-055-AC-19")]
+fn write_program_scope(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    scope: Option<Scope>,
+) -> Result<Option<Scope>, Error> {
+    program_registry::edit(store, program, &setter(), |file| {
+        file.scope.clone_from(&scope);
+        Ok(())
+    })
+    .map_err(review)?;
+    Ok(scope)
 }
 
 /// Refuses a lane scope whose ticket references another lane's scope already reserves, with the
@@ -544,25 +549,6 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
     }
 }
 
-/// Where `program create` writes a scope file by default: next to the registered scope files,
-/// else under the ix-board configuration directory.
-fn default_scope_path(program: &str) -> Result<PathBuf, Error> {
-    let settings = ix_board::settings_value()?;
-    let sibling = program_registry::program_names(settings.as_ref())
-        .first()
-        .and_then(|name| program_registry::resolve(settings.as_ref(), name).ok())
-        .and_then(|first| first.scope_path().parent().map(Path::to_owned));
-    let directory = match sibling {
-        Some(directory) => directory,
-        None => std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .ok_or_else(|| review("no HOME to place the scope file under; pass --path"))?
-            .join("ix-board/programs"),
-    };
-    Ok(directory.join(format!("{program}.toml")))
-}
-
 /// Runs the `program` group.
 ///
 /// # Errors
@@ -582,28 +568,20 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             coordinator,
             workspace,
             linear_team,
-            path,
         } => {
-            let path = match path {
-                Some(path) => path,
-                None => default_scope_path(&program)?,
-            };
             let mut scope = ProgramScope::new(&program);
             scope.coordinator = Some(coordinator);
             scope.herdr_workspace = Some(workspace);
             scope.linear_team = linear_team;
-            let created = program_registry::create(&scope, &path).map_err(review)?;
+            let created =
+                program_registry::create(&mut relay()?, &scope, &setter()).map_err(review)?;
             Ok(Output::ProgramShow(Box::new(ProgramShow::of(&created))))
         }
-        ProgramCommand::Check { program, scope } => {
-            let scope = match (scope, program) {
-                (Some(path), _) => ProgramScope::load(path).map_err(review)?,
-                (None, Some(program)) => program_registry::resolve_configured(&program)
-                    .map_err(review)?
-                    .scope()
-                    .clone(),
-                (None, None) => unreachable!("clap requires a program or --scope"),
-            };
+        ProgramCommand::Check { program } => {
+            let scope = program_registry::resolve_configured(&program)
+                .map_err(review)?
+                .scope()
+                .clone();
             let source = LinearGraphQlSource::from_env()?;
             let read = source.summary_snapshot_cached()?;
             let report = ix_board::program_review::check_summary_scope(&scope, &read.data)?;
@@ -619,17 +597,19 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             planner,
             workspace,
             linear_team,
+            enforce,
         } => {
-            let program = program_registry::resolve_configured(&program).map_err(review)?;
             let fields = program_registry::ProgramFields {
                 coordinator,
                 orchestrator,
                 planner,
                 herdr_workspace: workspace,
                 linear_team,
+                enforce,
             };
-            let scope = program_registry::set_fields(&program, fields).map_err(review)?;
-            Ok(shown(&program, scope))
+            let edited = program_registry::set_fields(&mut relay()?, &program, &setter(), fields)
+                .map_err(review)?;
+            Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
         }
         ProgramCommand::Repo { command } => {
             let (program, repo, purpose) = match command {
@@ -640,9 +620,10 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 } => (program, repo, Some(purpose)),
                 RepoCommand::Remove { program, repo } => (program, repo, None),
             };
-            let program = program_registry::resolve_configured(&program).map_err(review)?;
-            let scope = program_registry::edit_repos(&program, &repo, purpose).map_err(review)?;
-            Ok(shown(&program, scope))
+            let edited =
+                program_registry::edit_repos(&mut relay()?, &program, &setter(), &repo, purpose)
+                    .map_err(review)?;
+            Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
         }
         ProgramCommand::Lane { command } => match command {
             LaneCommand::Add {
@@ -665,16 +646,14 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
 }
 
 fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result<Output, Error> {
-    let program = program_registry::resolve_configured(program).map_err(review)?;
-    let scope = program_registry::edit_roster(&program, address, add).map_err(review)?;
-    Ok(shown(&program, scope))
+    let edited = program_registry::edit_roster(&mut relay()?, program, &setter(), address, add)
+        .map_err(review)?;
+    Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
 }
 
 /// `program list [--mine]`.
 fn list_programs(mine: bool) -> Result<Output, Error> {
-    let settings = ix_board::settings_value().map_err(|error| Error::Program {
-        message: error.to_string(),
-    })?;
+    let programs = Programs::load().map_err(Error::from)?;
     let caller = if mine {
         Some(
             program_registry::caller_address().map_err(|reason| Error::Program {
@@ -684,40 +663,35 @@ fn list_programs(mine: bool) -> Result<Output, Error> {
     } else {
         None
     };
-    let list = program_list(settings.as_ref(), caller.as_deref());
+    let list = program_list(&programs, caller.as_deref());
     for entry in &list.unreadable {
         eprintln!("program list: {}", entry.error);
     }
     Ok(Output::ProgramList(list))
 }
 
-/// Every registered program, or with `caller` the ones that may be the caller's: those the
-/// selection rule picks from the raw files, and files that are not TOML at all. A program
-/// whose scope file cannot be loaded is listed under `unreadable`, never dropped silently.
+/// Every program, or with `caller` the ones the selection rule picks for the caller from the
+/// raw documents. A program whose document does not match the schema is listed under
+/// `unreadable`, never dropped silently.
 #[implements("FR-055-AC-20")]
-fn program_list(settings: Option<&toml::Value>, caller: Option<&str>) -> ProgramList {
-    let names = program_registry::program_names(settings);
-    let names: Vec<String> = match caller {
-        Some(address) => {
-            let found = program_registry::candidates(settings, address);
-            names
-                .into_iter()
-                .filter(|name| found.chosen.contains(name) || found.unreadable.contains(name))
-                .collect()
-        }
-        None => names,
-    };
+fn program_list(programs: &Programs, caller: Option<&str>) -> ProgramList {
+    let chosen = caller.map(|address| program_registry::candidates(programs, address).chosen);
     let mut list = ProgramList {
         programs: Vec::new(),
         unreadable: Vec::new(),
     };
-    for name in names {
-        match program_registry::resolve(settings, &name) {
+    for record in programs.records() {
+        if chosen
+            .as_ref()
+            .is_some_and(|chosen| !chosen.contains(&record.name))
+        {
+            continue;
+        }
+        match program_registry::definition(record) {
             Ok(program) => list.programs.push(ProgramShow::of(&program)),
             Err(error) => list.unreadable.push(UnreadableProgram {
-                path: program_registry::registered_scope_path(settings, &name)
-                    .map(|path| path.display().to_string()),
-                program: name,
+                program: record.name.clone(),
+                revision: record.revision,
                 error: error.to_string(),
             }),
         }
@@ -728,20 +702,20 @@ fn program_list(settings: Option<&toml::Value>, caller: Option<&str>) -> Program
 /// `program list --json`.
 #[derive(Debug, Serialize)]
 pub struct ProgramList {
-    /// The listed programs, in registry order.
+    /// The listed programs, in name order.
     pub programs: Vec<ProgramShow>,
-    /// Registered programs whose scope file cannot be loaded.
+    /// Programs whose document does not match the program schema.
     pub unreadable: Vec<UnreadableProgram>,
 }
 
-/// A registered program whose scope file cannot be loaded.
+/// A program whose document does not match the program schema.
 #[derive(Debug, Serialize)]
 pub struct UnreadableProgram {
-    /// The registered program name.
+    /// The program name.
     pub program: String,
-    /// Its registered scope path, if any.
-    pub path: Option<String>,
-    /// Why it cannot be loaded.
+    /// The document revision.
+    pub revision: u64,
+    /// Why it cannot be read.
     pub error: String,
 }
 
@@ -753,19 +727,11 @@ pub fn render_program_list(list: &ProgramList) -> String {
     }
     for entry in &list.unreadable {
         parts.push(format!(
-            "unreadable: {} ({}): {}",
-            entry.program,
-            entry.path.as_deref().unwrap_or("no scope path"),
-            entry.error
+            "unreadable: {} (revision {}): {}",
+            entry.program, entry.revision, entry.error
         ));
     }
     parts.join("\n\n")
-}
-
-/// `program show` of a program after its scope file was rewritten.
-fn shown(program: &ProgramDefinition, scope: ProgramScope) -> Output {
-    let edited = ProgramDefinition::new(program.scope_path().to_owned(), program.enforce(), scope);
-    Output::ProgramShow(Box::new(ProgramShow::of(&edited)))
 }
 
 fn render_scope(scope: &Scope) -> Vec<String> {
@@ -806,7 +772,7 @@ pub fn render_scope_show(show: &ScopeShow) -> String {
 /// Text of `program show|create|lane add|lane remove`.
 pub fn render_program(show: &ProgramShow) -> String {
     let mut lines = vec![
-        format!("program {} ({})", show.program, show.scope_path.display()),
+        format!("program {} (revision {})", show.program, show.revision),
         format!("herdr_workspace: {}", show.herdr_workspace),
     ];
     for (field, value) in [
@@ -877,39 +843,38 @@ mod tests {
     use ix_trace_rs::trace;
     use serde_json::json;
 
+    use ix_board::program_store::MemoryStore;
+
     use super::*;
 
-    const FILE: &str = r#"version = 2
-program = "EXAMPLE"
-linear_team = "EX"
-herdr_workspace = "example"
-coordinator = "host-a:example:lead"
-orchestrator = "host-a:example:orch"
-planner = "host-a:example:plan"
+    const FILE: &str = r#"{
+  "version": 1,
+  "program": "EXAMPLE",
+  "linear_team": "EX",
+  "herdr_workspace": "example",
+  "coordinator": "host-a:example:lead",
+  "orchestrator": "host-a:example:orch",
+  "planner": "host-a:example:plan",
+  "lanes": [{"address": "host-b:example:lane-1"}],
+  "scope": {
+    "set_by": "host-a:example:orch",
+    "set_at_ms": 7,
+    "refs": [{"kind": "project", "id": "p-1", "label": "Parser"}]
+  }
+}"#;
 
-[[lanes]]
-address = "host-b:example:lane-1"
-
-[scope]
-set_by = "host-a:example:orch"
-set_at_ms = 7
-
-[[scope.refs]]
-kind = "project"
-id = "p-1"
-label = "Parser"
-"#;
+    fn example_scope() -> ProgramScope {
+        serde_json::from_str(FILE).unwrap()
+    }
 
     #[test]
     #[trace("FR-055-AC-13")]
     fn program_show_json_carries_roles_lanes_and_scope() {
-        let program = ProgramDefinition::new(
-            PathBuf::from("/programs/EXAMPLE.toml"),
-            false,
-            toml::from_str(FILE).unwrap(),
-        );
+        let program = ProgramDefinition::new(3, example_scope());
         let value = serde_json::to_value(ProgramShow::of(&program)).unwrap();
         assert_eq!(value["program"], "EXAMPLE");
+        assert_eq!(value["revision"], 3);
+        assert_eq!(value["enforce"], false);
         assert_eq!(value["linear_team"], "EX");
         assert_eq!(value["herdr_workspace"], "example");
         assert_eq!(value["coordinator"], "host-a:example:lead");
@@ -930,25 +895,20 @@ label = "Parser"
         );
     }
 
-    fn program_at(dir: &Path) -> ProgramDefinition {
-        let path = dir.join("EXAMPLE.toml");
-        std::fs::write(&path, format!("# kept comment\n{FILE}")).unwrap();
-        ProgramDefinition::new(path.clone(), false, ProgramScope::load(&path).unwrap())
+    fn program_in_store() -> (MemoryStore, ProgramDefinition) {
+        let mut store = MemoryStore::default();
+        let program = program_registry::create(&mut store, &example_scope(), "test").unwrap();
+        (store, program)
     }
 
-    fn reload(program: &ProgramDefinition) -> ProgramDefinition {
-        ProgramDefinition::new(
-            program.scope_path().to_owned(),
-            false,
-            ProgramScope::load(program.scope_path()).unwrap(),
-        )
+    fn reload(store: &mut MemoryStore) -> ProgramDefinition {
+        program_registry::resolve(&Programs::read(store).unwrap(), "EXAMPLE").unwrap()
     }
 
     #[test]
     #[trace("FR-055-AC-3")]
-    fn scope_set_show_and_clear_for_a_program_write_its_scope_file() {
-        let dir = tempfile::tempdir().unwrap();
-        let program = program_at(dir.path());
+    fn scope_set_show_and_clear_for_a_program_write_its_document() {
+        let (mut store, _) = program_in_store();
         let scope = Scope {
             refs: vec![
                 ScopeRef {
@@ -966,31 +926,31 @@ label = "Parser"
             set_by: "host-a:example:lead".into(),
             set_at_ms: 42,
         };
-        let owner = Owner::Program(Box::new(program.clone()));
         assert_eq!(
-            owner.write(Some(scope.clone())).unwrap(),
+            write_program_scope(&mut store, "example", Some(scope.clone())).unwrap(),
             Some(scope.clone())
         );
-        let stored = reload(&program);
+        let stored = reload(&mut store);
+        assert_eq!(stored.revision(), 2);
         assert_eq!(stored.scope().scope.as_ref(), Some(&scope));
         assert_eq!(
             stored.lane_addresses(),
             ["host-b:example:lane-1"],
             "other keys kept"
         );
-        let text = std::fs::read_to_string(program.scope_path()).unwrap();
-        assert!(text.starts_with("# kept comment\n"), "{text}");
         let shown = Owner::Program(Box::new(stored.clone())).read().unwrap();
         assert_eq!(shown, Some(scope));
-        assert_eq!(Owner::Program(Box::new(stored)).write(None).unwrap(), None);
-        assert_eq!(reload(&program).scope().scope, None);
+        assert_eq!(
+            write_program_scope(&mut store, "EXAMPLE", None).unwrap(),
+            None
+        );
+        assert_eq!(reload(&mut store).scope().scope, None);
     }
 
     #[test]
     #[trace("FR-055-AC-5")]
     fn a_program_scope_is_the_report_selection() {
-        let dir = tempfile::tempdir().unwrap();
-        let program = program_at(dir.path());
+        let program = ProgramDefinition::new(1, example_scope());
         let owner = Owner::Program(Box::new(program.clone()));
         let selected = selection_of(Some(owner), SelectorArgs::default()).unwrap();
         assert_eq!(selected.projects, ["p-1"]);
@@ -1019,9 +979,9 @@ label = "Parser"
                 vec!["EX-4".to_owned()]
             )
         );
-        let mut empty = ProgramScope::load(program.scope_path()).unwrap();
+        let mut empty = example_scope();
         empty.scope = None;
-        let bare = ProgramDefinition::new(program.scope_path().to_owned(), false, empty);
+        let bare = ProgramDefinition::new(1, empty);
         assert!(
             selection_of(
                 Some(Owner::Program(Box::new(bare))),
@@ -1076,17 +1036,16 @@ label = "Parser"
     #[test]
     #[trace("FR-055-AC-20")]
     fn program_list_json_is_an_object_of_program_show_objects() {
-        let empty = program_list(None, None);
+        let empty = program_list(&Programs::default(), None);
         assert_eq!(
             serde_json::to_value(&empty).unwrap(),
             json!({"programs": [], "unreadable": []})
         );
         assert_eq!(render_program_list(&empty), "no programs");
-        let dir = tempfile::tempdir().unwrap();
-        let program = program_at(dir.path());
-        let config = registry(&[("EXAMPLE", program.scope_path())]);
-        let value = serde_json::to_value(program_list(Some(&config), None)).unwrap();
+        let programs = Programs::of([example_scope()]);
+        let value = serde_json::to_value(program_list(&programs, None)).unwrap();
         assert_eq!(value["programs"][0]["program"], "EXAMPLE");
+        assert_eq!(value["programs"][0]["revision"], 1);
         assert_eq!(
             value["programs"][0]["lanes"][0]["address"],
             "host-b:example:lane-1"
@@ -1094,46 +1053,36 @@ label = "Parser"
         assert_eq!(value["unreadable"], json!([]));
     }
 
-    fn registry(programs: &[(&str, &Path)]) -> toml::Value {
-        let text: String = programs
-            .iter()
-            .map(|(name, path)| {
-                format!(
-                    "[programs.{name}]\nscope = {:?}\n",
-                    path.display().to_string()
-                )
-            })
-            .collect();
-        toml::from_str(&text).unwrap()
+    fn document(name: &str, body: serde_json::Value) -> ix_board::program_store::ProgramRecord {
+        ix_board::program_store::ProgramRecord {
+            name: name.to_owned(),
+            revision: 4,
+            body,
+            updated_by: "test".to_owned(),
+            updated_at_ms: 0,
+        }
     }
 
     #[test]
     #[trace("FR-055-AC-20")]
     fn program_list_names_unreadable_programs_and_mine_only_those_that_may_be_the_callers() {
-        let dir = tempfile::tempdir().unwrap();
-        let good = program_at(dir.path());
-        // A version-1 file listing the caller, an invalid TOML file, and another program's
-        // version-1 file in a different workspace.
-        let own = dir.path().join("OWN.toml");
-        std::fs::write(
-            &own,
-            "program = \"OWN\"\nherdr_workspace = \"other\"\n[[lanes]]\naddress = \"host-c:mine:me\"\n",
-        )
-        .unwrap();
-        let broken = dir.path().join("BROKEN.toml");
-        std::fs::write(&broken, "this is not toml [").unwrap();
-        let elsewhere = dir.path().join("ELSEWHERE.toml");
-        std::fs::write(
-            &elsewhere,
-            "program = \"ELSEWHERE\"\nherdr_workspace = \"far\"\n",
-        )
-        .unwrap();
-        let config = registry(&[
-            ("EXAMPLE", good.scope_path()),
-            ("OWN", &own),
-            ("BROKEN", &broken),
-            ("ELSEWHERE", &elsewhere),
-        ]);
+        let mut records = Programs::of([example_scope()]).records().to_vec();
+        // An invalid document listing the caller, one sharing the caller's workspace, and
+        // another program's invalid document elsewhere.
+        records.push(document(
+            "OWN",
+            json!({"version": 2, "program": "OWN", "herdr_workspace": "other",
+                   "lanes": [{"address": "host-c:mine:me"}]}),
+        ));
+        records.push(document(
+            "SHARED",
+            json!({"version": 1, "program": "SHARED", "herdr_workspace": "example", "owns": 1}),
+        ));
+        records.push(document(
+            "ELSEWHERE",
+            json!({"program": "ELSEWHERE", "herdr_workspace": "far"}),
+        ));
+        let programs = Programs::new(records);
         let unreadable = |list: &ProgramList| -> Vec<String> {
             let mut names: Vec<String> = list
                 .unreadable
@@ -1143,36 +1092,36 @@ label = "Parser"
             names.sort();
             names
         };
-        let all = program_list(Some(&config), None);
+        let all = program_list(&programs, None);
         assert_eq!(all.programs.len(), 1);
-        assert_eq!(unreadable(&all), ["BROKEN", "ELSEWHERE", "OWN"]);
+        assert_eq!(unreadable(&all), ["ELSEWHERE", "OWN", "SHARED"]);
         let entry = all
             .unreadable
             .iter()
             .find(|entry| entry.program == "OWN")
             .unwrap();
-        assert_eq!(
-            entry.path.as_deref(),
-            Some(own.display().to_string().as_str())
-        );
-        assert!(entry.error.contains("version"), "{}", entry.error);
+        assert_eq!(entry.revision, 4);
+        assert!(entry.error.contains("version 2"), "{}", entry.error);
         let value = serde_json::to_value(&all).unwrap();
         assert_eq!(value["unreadable"].as_array().unwrap().len(), 3);
         assert!(
-            value["unreadable"][0]["path"].is_string()
+            value["unreadable"][0]["revision"].is_u64()
                 && value["unreadable"][0]["error"].is_string()
         );
         let text = render_program_list(&all);
-        assert!(text.contains("unreadable: BROKEN"), "{text}");
-        // Mine: the own v1 file matches by roster, the non-TOML file may be the caller's, the
-        // other program's broken file is not listed.
-        let mine = program_list(Some(&config), Some("host-c:mine:me"));
+        assert!(text.contains("unreadable: OWN (revision 4)"), "{text}");
+        // Mine: the invalid document listing the caller is reported; others are not.
+        let mine = program_list(&programs, Some("host-c:mine:me"));
         assert!(mine.programs.is_empty());
-        assert_eq!(unreadable(&mine), ["BROKEN", "OWN"]);
-        // A caller of EXAMPLE gets both lists: its program and the file that may be its own.
-        let example = program_list(Some(&config), Some("host-b:example:lane-1"));
-        assert_eq!(example.programs.len(), 1);
-        assert_eq!(unreadable(&example), ["BROKEN"]);
+        assert_eq!(unreadable(&mine), ["OWN"]);
+        // A caller in workspace example matches EXAMPLE and SHARED by workspace: both lists.
+        let shared = program_list(&programs, Some("host-q:example:x"));
+        assert_eq!(shared.programs.len(), 1);
+        assert_eq!(unreadable(&shared), ["SHARED"]);
+        // A caller EXAMPLE lists: only its program.
+        let listed = program_list(&programs, Some("host-b:example:lane-1"));
+        assert_eq!(listed.programs.len(), 1);
+        assert!(listed.unreadable.is_empty());
     }
 
     #[test]

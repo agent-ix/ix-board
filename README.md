@@ -105,7 +105,7 @@ A ticket is ready when all of these hold:
 ## Scope
 
 A scope is an ordered list of initiatives, projects and tickets. A program keeps
-one in its scope file and a lane keeps one in ix-relay; set either with `ix-board
+one in its program document and a lane keeps its own; both live in ix-relay; set either with `ix-board
 scope set`. Reports take a stored scope (`--program`, `--lane`) or inline
 selectors, and read the resulting issue set and its blocker layers.
 
@@ -131,8 +131,9 @@ configuration and the `_lead-bin` migration map.
 
 ## Program review
 
-Program review commands take a TOML scope file that lists a program's
-initiatives, projects, repositories and lanes. The file holds names only; counts come from live data.
+Program review commands take a program (`--program P`). A program is one document in
+ix-relay that lists its initiatives, projects, repositories and lanes; it holds names
+only, and counts come from live data.
 
 | Command | Question |
 | --- | --- |

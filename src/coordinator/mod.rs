@@ -8,7 +8,7 @@ mod live;
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -27,11 +27,11 @@ const REMINDER_LIMIT: u32 = 3;
 /// program-switch cooldown bypass.
 #[derive(Clone, Debug)]
 pub struct Program {
-    /// Verified three-part lead address, from the scope file's `coordinator`.
+    /// Verified three-part lead address, from the program's `coordinator`.
     pub coordinator: String,
-    /// The program's scope file, from `[programs.<P>].scope`.
-    pub scope: PathBuf,
-    /// From `[programs.<P>].enforce`; false by default: observing never blocks a turn or spends
+    /// The program document as read when the guard started.
+    pub scope: Box<crate::program_review::ProgramScope>,
+    /// The program's `enforce`; false by default: observing never blocks a turn or spends
     /// a reminder budget.
     pub enforce: bool,
 }
@@ -241,19 +241,21 @@ impl Report {
 pub(crate) fn load(program: &str) -> Result<(Config, String, Program), GuardError> {
     let file =
         crate::settings_value().map_err(|error| GuardError::Configuration(error.to_string()))?;
-    load_from(file.as_ref(), program)
+    let programs = crate::program_registry::Programs::load()
+        .map_err(|error| GuardError::Source(error.to_string()))?;
+    load_from(file.as_ref(), &programs, program)
 }
 
 /// Resolves the guard settings for `program` from a parsed configuration file: `[coordinator]`
-/// holds only `state_path`; the program comes from the registry and its scope file.
+/// holds only `state_path`; the program comes from its relay program document.
 #[implements("FR-054-AC-1", "FR-054-AC-7", "FR-054-AC-19")]
 pub(crate) fn load_from(
     file: Option<&toml::Value>,
+    programs: &crate::program_registry::Programs,
     program: &str,
 ) -> Result<(Config, String, Program), GuardError> {
     let configuration = |error: String| GuardError::Configuration(error);
-    crate::program_registry::refuse_retired_coordinator_programs(file)
-        .map_err(|error| configuration(error.to_string()))?;
+    crate::program_registry::refuse_program_tables(file).map_err(configuration)?;
     let section = file
         .and_then(|file| file.get("coordinator"))
         .ok_or_else(|| configuration("missing [coordinator] table".into()))?;
@@ -266,7 +268,7 @@ pub(crate) fn load_from(
             "coordinator.state_path must be absolute".into(),
         ));
     }
-    let definition = crate::program_registry::resolve(file, program)
+    let definition = crate::program_registry::resolve(programs, program)
         .map_err(|error| configuration(error.to_string()))?;
     let coordinator = definition
         .coordinator("the coordinator guard")
@@ -274,7 +276,7 @@ pub(crate) fn load_from(
         .to_lowercase();
     let entry = Program {
         coordinator,
-        scope: definition.scope_path().to_owned(),
+        scope: Box::new(definition.scope().clone()),
         enforce: definition.enforce(),
     };
     Ok((config, definition.name().to_lowercase(), entry))
@@ -283,15 +285,6 @@ pub(crate) fn load_from(
 pub(crate) fn digest(value: &impl Serialize) -> Result<String, GuardError> {
     let bytes = serde_json::to_vec(value).map_err(|error| GuardError::State(error.to_string()))?;
     Ok(format!("{:x}", Sha256::digest(bytes)))
-}
-
-/// The report revision of the scope file at `path`: a cached report and its idle runs are valid
-/// only while the guard revision and the program membership are unchanged.
-#[implements("FR-054-AC-20")]
-pub(crate) fn report_revision(path: &Path) -> Result<String, GuardError> {
-    let scope = crate::program_review::ProgramScope::load(path)
-        .map_err(|error| GuardError::Configuration(error.to_string()))?;
-    Ok(scope.report_revision())
 }
 
 /// Local UTC milliseconds; time reversal never matures an idle run.

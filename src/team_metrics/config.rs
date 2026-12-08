@@ -131,11 +131,11 @@ pub struct ScopeSelectors {
 const MOVED_SCOPE: [(&str, &str); 2] = [
     (
         "leads",
-        "set `program`; the leads are the program scope file's coordinator, orchestrator and planner",
+        "set `program`; the leads are the program's coordinator, orchestrator and planner",
     ),
     (
         "herdr_teams",
-        "set `program`; the Herdr workspace is the program scope file's herdr_workspace",
+        "set `program`; the Herdr workspace is the program's herdr_workspace",
     ),
 ];
 
@@ -170,7 +170,7 @@ impl ScopeConfig {
     ///
     /// # Errors
     ///
-    /// The program names another program or its scope file does not set `linear_team`.
+    /// The program names another program or it does not set `linear_team`.
     #[implements("FR-033-AC-16")]
     pub fn resolve(
         file: ScopeFile,
@@ -206,16 +206,19 @@ impl ScopeConfig {
 }
 impl Config {
     /// Reads and validates configuration before binding sockets or reading sources, resolving
-    /// each scope's program from the ix-board configuration.
+    /// each scope's program from the relay.
     pub fn load(path: &Path) -> Result<Self, Error> {
-        let settings =
-            crate::settings_value().map_err(|error| Error::Program(error.to_string()))?;
-        Self::load_from(path, settings.as_ref())
+        let programs = crate::program_registry::Programs::load()
+            .map_err(|error| Error::Program(error.to_string()))?;
+        Self::load_from(path, &programs)
     }
 
-    /// Reads and validates configuration against a parsed ix-board configuration.
+    /// Reads and validates configuration against the given programs.
     #[implements("FR-033-AC-12", "FR-033-AC-16")]
-    pub fn load_from(path: &Path, settings: Option<&toml::Value>) -> Result<Self, Error> {
+    pub fn load_from(
+        path: &Path,
+        programs: &crate::program_registry::Programs,
+    ) -> Result<Self, Error> {
         let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
         let scopes = value
             .as_object_mut()
@@ -236,14 +239,14 @@ impl Config {
                         "scopes[].selectors.",
                         &[(
                             "team",
-                            "set `program`; the team is the program scope file's linear_team",
+                            "set `program`; the team is the program's linear_team",
                         )],
                     )
                     .map_err(Error::Program)?;
                 }
             }
             let file: ScopeFile = serde_json::from_value(scope.clone())?;
-            let program = crate::program_registry::resolve(settings, &file.program)
+            let program = crate::program_registry::resolve(programs, &file.program)
                 .map_err(|error| Error::Program(error.to_string()))?;
             config.scopes.push(ScopeConfig::resolve(file, &program)?);
         }

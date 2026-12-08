@@ -83,14 +83,13 @@ pub(super) fn collect(
     timeout: Duration,
 ) -> Result<Observation, GuardError> {
     let started = Instant::now();
-    let scope = ProgramScope::load(&entry.scope)
-        .map_err(|error| GuardError::Configuration(error.to_string()))?;
+    let scope = &*entry.scope;
     if !scope.program.eq_ignore_ascii_case(program)
         || scope.work_scope().refs.is_empty()
         || scope.lanes.is_empty()
     {
         return Err(GuardError::Configuration(
-            "scope file must match the program, set a [scope] and list worker lanes".into(),
+            "the program must set a scope (`scope set --program`) and list worker lanes (`program lane add`)".into(),
         ));
     }
     let lane_names: BTreeSet<String> = scope
@@ -113,8 +112,8 @@ pub(super) fn collect(
         FleetConfig::from_toml(settings.as_ref(), std::env::var("IX_PROMETHEUS_URL").ok())
             .map_err(|error| GuardError::Configuration(error.to_string()))?;
     config.host_timeout = config.host_timeout.min(timeout);
-    // Ticket keys and the evaluated lanes come from this program's own scope file, not the
-    // fleet's program: the scope file's `[[lanes]]` is the only roster.
+    // Ticket keys and the evaluated lanes come from this program's own program document, not the
+    // fleet's program: the program's `lanes` is the only roster.
     config.team_keys = scope.linear_team.iter().cloned().collect();
     config.scope_lanes = Some(lane_names.iter().cloned().collect());
     let scoped_hosts: BTreeSet<String> = lane_names
@@ -228,7 +227,7 @@ pub(super) fn collect(
     let (report, inventory_result) = std::thread::scope(|workers| {
         let inventory_read = workers.spawn(|| {
             let stage = Instant::now();
-            let result = inventory(&scope, assignments.as_ref(), timeout);
+            let result = inventory(scope, assignments.as_ref(), timeout);
             timing("inventory", stage.elapsed());
             result
         });
@@ -807,8 +806,9 @@ mod tests {
             initiatives: Vec::new(),
         };
         let scope = ProgramScope {
-            version: crate::program_review::SCOPE_FILE_VERSION,
+            version: crate::program_review::PROGRAM_SCHEMA_VERSION,
             program: "qsl".into(),
+            enforce: false,
             linear_team: None,
             herdr_workspace: None,
             coordinator: None,
@@ -977,7 +977,7 @@ mod tests {
             .expect("scratch store");
         let entry = Program {
             coordinator: "draco:qsl:plan".into(),
-            scope: "/tmp/unit-scope.toml".into(),
+            scope: Box::new(crate::program_review::ProgramScope::new("qsl")),
             enforce: false,
         };
         let mut last = None;

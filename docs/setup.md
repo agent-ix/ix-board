@@ -47,8 +47,8 @@ a read fails.
 ## Programs
 
 Retro, fleet, cadence, the team metrics exporter and the coordinator guard read
-programs from `[programs.<P>]` in the same configuration file. Each entry points
-at a scope file. See [Program registry](program-review.md#program-registry).
+programs from ix-relay: each program is one document there, created and edited with
+`ix-board program`. A `[programs.<P>]` table in the configuration is refused. See [Program registry](program-review.md#program-registry).
 
 ## Cache location
 

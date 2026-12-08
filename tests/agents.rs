@@ -1611,31 +1611,29 @@ fn the_row_verdict_is_the_fleet_engine_class_of_the_lane_and_no_pane_text_is_rea
 #[trace("FR-018-AC-32")]
 #[test]
 fn a_team_outside_the_fleet_program_is_classified_with_its_own_program_lanes_or_every_lane() {
-    let dir = tempfile::tempdir().unwrap();
     let scope = |program: &str, workspace: &str| {
-        let path = dir.path().join(format!("{program}.toml"));
-        fs::write(
-            &path,
-            format!(
-                "version=2\nprogram='{program}'\ncoordinator='host-a:{workspace}:plan'\n[[repos]]\nname='agent-ix/demo'\npurpose='demo'\n[[lanes]]\naddress='host-a:{workspace}:code'\n[scope]\nset_by='a:b:c'\nset_at_ms=0\n[[scope.refs]]\nkind='project'\nid='p'\nlabel='P'\n"
-            ),
-        )
-        .unwrap();
-        path
+        serde_json::from_value::<ix_board::program_review::ProgramScope>(serde_json::json!({
+            "version": 1,
+            "program": program,
+            "coordinator": format!("host-a:{workspace}:plan"),
+            "repos": [{"name": "agent-ix/demo", "purpose": "demo"}],
+            "lanes": [{"address": format!("host-a:{workspace}:code")}],
+            "scope": {"set_by": "a:b:c", "set_at_ms": 0,
+                      "refs": [{"kind": "project", "id": "p", "label": "P"}]}
+        }))
+        .unwrap()
     };
-    let fleet = scope("fleet", "fleet");
-    let other = scope("other", "other");
-    let settings: toml::Value = toml::from_str(&format!(
-        "[fleet]\nprogram='fleet'\n[programs.fleet]\nscope={fleet:?}\n[programs.other]\nscope={other:?}\n"
-    ))
-    .unwrap();
+    let settings = ix_board::program_registry::Programs::of([
+        scope("fleet", "fleet"),
+        scope("other", "other"),
+    ]);
     assert_eq!(
-        team_scope_lanes(Some(&settings), &["Other".into()]).unwrap(),
+        team_scope_lanes(&settings, &["Other".into()]).unwrap(),
         Some(vec!["host-a:other:code".to_owned()]),
         "the owning program's lanes, not [fleet].program's"
     );
     assert_eq!(
-        team_scope_lanes(Some(&settings), &["unowned".into()]).unwrap(),
+        team_scope_lanes(&settings, &["unowned".into()]).unwrap(),
         None,
         "no owning program: every registered lane, kept by workspace"
     );

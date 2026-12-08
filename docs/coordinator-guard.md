@@ -9,53 +9,35 @@ Run these commands on the coordinator's host with ix-board, ix-relay, Herdr, aut
 
 ## Configure the program
 
-Add a shared state path and register the program in `~/.config/ix-board/config.toml`.
-Use absolute paths. [Program registry](program-review.md#program-registry) describes the entry.
+Add a shared state path to `~/.config/ix-board/config.toml`. Use an absolute path.
 
 ```toml
 [coordinator]
 state_path = "/home/user/.local/state/ix-board/coordinator.sqlite3"
-
-[programs.QSL]
-scope = "/home/user/programs/QSL.toml"
-enforce = false
 ```
 
-`[coordinator]` holds only `state_path`. The guard refuses `[coordinator.programs]`.
+`[coordinator]` holds only `state_path`. The guard refuses `[coordinator.programs]`, and
+ix-board refuses `[programs.<P>]`: programs live in ix-relay.
 
 Every program uses the same state database. The coordinator-wide cooldown applies across programs and session restarts.
 Program keys and relay addresses ignore case. Label spaces are preserved.
 
-The scope file uses the [program scope format](program-review.md#scope-file).
+Create the program with the program commands; the document uses the
+[program format](program-review.md#program-document).
 It names the coordinator's verified three-part relay address.
 List the repositories and worker lanes that this coordinator owns, and set the
-program scope with `ix-board scope set --program QSL`. Exclude the coordinator itself from worker lanes.
+program scope. Exclude the coordinator itself from worker lanes.
 
-```toml
-version = 2
-program = "QSL"
-coordinator = "host-a:QSL:plan"
-
-[[repos]]
-name = "agent-ix/filament-spec-language"
-purpose = "Compiler and runtime work"
-
-[[lanes]]
-address = "host-b:QSL:code"
-
-[scope]
-set_by = "host-a:QSL:plan"
-set_at_ms = 1765152000000
-
-[[scope.refs]]
-kind = "project"
-id = "00000000-0000-4000-8000-000000000002"
-label = "QSL Compiler, Runtime & Tooling"
+```bash
+ix-board program create QSL --coordinator host-a:QSL:plan --workspace QSL
+ix-board program repo add QSL agent-ix/filament-spec-language --purpose "Compiler and runtime work"
+ix-board program lane add QSL host-b:QSL:code
+ix-board scope set --program QSL "QSL Compiler, Runtime & Tooling"
 ```
 
 The collector resolves the scope's projects against a complete bounded Linear snapshot.
 It checks current lane assignments, open pull requests, branches and blocker references before identifying unowned ready work.
-The `[[lanes]]` list is the roster: the check evaluates exactly those lanes and no others.
+The program's `lanes` list is the roster: the check evaluates exactly those lanes and no others.
 A lane's tickets come only from the ticket references of its ix-relay lane scope.
 A shared human assignee alone does not establish worker ownership. Branch-only ownership remains uncertain until reconciled.
 Missing projects, lanes, references or source coverage produce `UNKNOWN`.
@@ -118,7 +100,7 @@ Delete the file to reset it. The next `check` creates a new one. Reminder counts
 
 ## Attach the Stop hook
 
-Start in observation mode with `enforce = false` and inspect several checks.
+Start in observation mode (`enforce` false, the default) and inspect several checks.
 Merge the following entry into the existing `Stop` hook list in the coordinator project's `.claude/settings.local.json`.
 Keep the relay's existing hooks.
 
@@ -141,7 +123,7 @@ Keep the relay's existing hooks.
 ```
 
 A copyable template is in [the plugin hook examples](../plugin/hooks/coordinator-stop.example.json).
-Set `enforce = true` after checking that the configured coordinator and worker scope match your session.
+Run `ix-board program set QSL --enforce true` after checking that the configured coordinator and worker scope match your session.
 With `--refresh`, a verified matching coordinator runs one bounded check before the hook evaluates reminders.
 If its saved identity hint is absent or belongs to an earlier session, one cheap leased-directory lookup may verify the exact configured native session and pane before that check.
 The lookup and check share the deadline; the lookup cannot claim a reminder.

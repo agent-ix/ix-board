@@ -1021,18 +1021,11 @@ fn invalid_empty_history_advancement_never_changes_cursor_or_retains_health() {
 #[test]
 fn scope_team_leads_and_workspace_come_from_the_program_and_old_keys_are_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let scope = dir.path().join("QSL.toml");
-    std::fs::write(
-        &scope,
-        "version = 2\nprogram = \"QSL\"\nlinear_team = \"QSL\"\nherdr_workspace = \"qsl-ws\"\n\
+    let settings = crate::program_registry::Programs::of([toml::from_str(
+        "version = 1\nprogram = \"QSL\"\nlinear_team = \"QSL\"\nherdr_workspace = \"qsl-ws\"\n\
          coordinator = \"host-a:QSL:arch\"\nplanner = \"host-a:QSL:plan\"\n",
     )
-    .unwrap();
-    let settings: toml::Value = toml::from_str(&format!(
-        "[programs.QSL]\nscope = {:?}\n",
-        scope.display().to_string()
-    ))
-    .unwrap();
+    .unwrap()]);
     let path = dir.path().join("exporter.json");
     let write = |scope: serde_json::Value| {
         std::fs::write(
@@ -1047,7 +1040,7 @@ fn scope_team_leads_and_workspace_come_from_the_program_and_old_keys_are_refused
         serde_json::json!({"team_id":"example","scope_id":"main","program":"QSL",
         "selectors":{"initiatives":["902a2f52"]},"retro_config":"/x/retro.json"}),
     );
-    let config = Config::load_from(&path, Some(&settings)).unwrap();
+    let config = Config::load_from(&path, &settings).unwrap();
     let scope = &config.scopes[0];
     assert_eq!(scope.program, "QSL");
     assert_eq!(scope.selectors.team.as_deref(), Some("QSL"));
@@ -1073,16 +1066,12 @@ fn scope_team_leads_and_workspace_come_from_the_program_and_old_keys_are_refused
         ),
     ] {
         write(scope);
-        let message = Config::load_from(&path, Some(&settings))
-            .unwrap_err()
-            .to_string();
+        let message = Config::load_from(&path, &settings).unwrap_err().to_string();
         assert!(message.contains(moved), "{message}");
     }
     write(
         serde_json::json!({"team_id":"example","scope_id":"c","program":"SWM","retro_config":"/x"}),
     );
-    let message = Config::load_from(&path, Some(&settings))
-        .unwrap_err()
-        .to_string();
-    assert!(message.contains("[programs.SWM]"), "{message}");
+    let message = Config::load_from(&path, &settings).unwrap_err().to_string();
+    assert!(message.contains("\"SWM\" does not exist"), "{message}");
 }

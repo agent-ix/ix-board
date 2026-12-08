@@ -1869,10 +1869,9 @@ mod selected_tests {
 
     fn test_program(extra: &str) -> crate::program_registry::ProgramDefinition {
         crate::program_registry::ProgramDefinition::new(
-            std::path::PathBuf::from("/TEST.toml"),
-            false,
+            1,
             toml::from_str(&format!(
-                "version = 2\nprogram = \"TEST\"\nlinear_team = \"TEST\"\n{extra}"
+                "version = 1\nprogram = \"TEST\"\nlinear_team = \"TEST\"\n{extra}"
             ))
             .unwrap(),
         )

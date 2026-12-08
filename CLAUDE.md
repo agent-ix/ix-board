@@ -35,7 +35,9 @@ src/cache.rs           # SQLite snapshot cache (five-minute TTL) and hygiene bas
 src/linear.rs          # Linear GraphQL client
 src/scope.rs           # selector resolution and leaf progress
 src/hygiene.rs         # scope hygiene report and diff
-src/program_review.rs  # scope file, program check, roadmap
+src/program_review.rs  # program document schema, program check, roadmap
+src/program_registry.rs # program lookup, selection and edits
+src/program_store.rs   # program documents in ix-relay (revision-checked writes)
 src/work_scope.rs      # scope type, reference resolution, membership
 src/scope_cli.rs       # scope, program and skills command groups
 src/skills_check.rs    # skills check: skill-file invocations against the command tree

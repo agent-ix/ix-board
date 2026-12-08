@@ -21,7 +21,7 @@ const REVISION: &str = "verified-scope-revision";
 fn setup(directory: &std::path::Path) -> (Config, Program) {
     let entry = Program {
         coordinator: COORDINATOR.into(),
-        scope: directory.join("scope.toml"),
+        scope: Box::new(crate::program_review::ProgramScope::new("qsl")),
         enforce: true,
     };
     (

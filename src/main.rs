@@ -1331,7 +1331,7 @@ fn run(command: Command) -> Result<Output, Error> {
     }
 }
 
-/// The scope file of a registered program.
+/// A program in the relay.
 fn program_scope(program: &str) -> Result<ProgramScope, Error> {
     ix_board::program_registry::resolve_configured(program)
         .map(|program| program.scope().clone())
@@ -3262,22 +3262,23 @@ fn run_cadence(command: CadenceCommand) -> Result<Output, Error> {
     let path = ix_board::cadence::manifest_path(manifest_override)
         .map_err(|error| Error::Cadence(error.to_string()))?;
     let settings = ix_board::settings_value()?;
+    let programs = ix_board::program_registry::Programs::load()?;
     let manifest = match &command {
         CadenceCommand::Due { program, .. }
             if manifest_override.is_none()
                 && std::env::var_os("IX_BOARD_CADENCE_MANIFEST").is_none()
                 && !path.exists() =>
         {
-            ix_board::cadence::generate_default_manifest(&path, settings.as_ref(), program)
+            ix_board::cadence::generate_default_manifest(&path, &programs, program)
         }
-        _ => ix_board::cadence::load_manifest_from(&path, settings.as_ref()),
+        _ => ix_board::cadence::load_manifest_from(&path, &programs),
     }
     .map_err(|error| Error::Cadence(error.to_string()))?;
     match command {
         CadenceCommand::Due { program, alert, .. } => {
             let ledger = ix_board::cadence::open_ledger(settings.as_ref())
                 .map_err(|error| Error::Cadence(error.to_string()))?;
-            let team = ix_board::cadence::program_team(settings.as_ref(), &program)
+            let team = ix_board::cadence::program_team(&programs, &program)
                 .map_err(|error| Error::Cadence(error.to_string()))?;
             let report = ix_board::cadence::due(
                 &manifest,
@@ -4465,17 +4466,17 @@ fn render_roadmap(report: &ProgramRoadmap) -> String {
     }
     for project in &report.projects_missing_from_scope {
         lines.push(format!(
-            "project in a scoped initiative but missing from scope file: {project}"
+            "project in a scoped initiative but missing from the program: {project}"
         ));
     }
     for initiative in &report.missing_scope_initiatives {
         lines.push(format!(
-            "initiative listed in scope file but missing from Linear: {initiative}"
+            "initiative listed in the program but missing from Linear: {initiative}"
         ));
     }
     for project in &report.missing_scope_projects {
         lines.push(format!(
-            "project listed in scope file but missing from Linear: {project}"
+            "project listed in the program but missing from Linear: {project}"
         ));
     }
     lines.join("\n")
@@ -4505,12 +4506,12 @@ fn render_summary_roadmap(report: &ix_board::program_review::SummaryRoadmap) -> 
     }
     for name in &report.missing_scope_initiatives {
         lines.push(format!(
-            "initiative listed in scope file but missing from Linear: {name}"
+            "initiative listed in the program but missing from Linear: {name}"
         ));
     }
     for name in &report.missing_scope_projects {
         lines.push(format!(
-            "project listed in scope file but missing from Linear: {name}"
+            "project listed in the program but missing from Linear: {name}"
         ));
     }
     for name in &report.projects_missing_from_scope {
@@ -6174,7 +6175,7 @@ mod tests {
             .expect("parse program check");
         assert!(matches!(
             check.command,
-            Command::Program { command: ProgramCommand::Check { scope: None, program: Some(program) } }
+            Command::Program { command: ProgramCommand::Check { program } }
                 if program == "QSL"
         ));
         assert!(
@@ -6284,10 +6285,9 @@ mod tests {
     /// Trace: FR-021-AC-3, FR-023-AC-1
     #[test]
     fn program_review_commands_accept_the_program_option() {
-        let scope = Cli::try_parse_from(["ix-board", "program", "check", "--scope", "team.toml"])
-            .expect("parse program check --scope");
         assert!(
-            matches!(scope.command, Command::Program { command: ProgramCommand::Check { scope: Some(scope), program: None } } if scope.to_str() == Some("team.toml"))
+            Cli::try_parse_from(["ix-board", "program", "check", "--scope", "team.toml"]).is_err(),
+            "a program is named, never a file"
         );
 
         let roadmap = Cli::try_parse_from(["ix-board", "roadmap", "--program", "QSL"])
@@ -6473,9 +6473,9 @@ mod tests {
         };
         let human = render_roadmap(&report);
         for message in [
-            "missing from scope file: Runtime",
-            "initiative listed in scope file but missing from Linear: Missing Initiative",
-            "project listed in scope file but missing from Linear: Missing Project",
+            "missing from the program: Runtime",
+            "initiative listed in the program but missing from Linear: Missing Initiative",
+            "project listed in the program but missing from Linear: Missing Project",
         ] {
             assert!(
                 human.contains(message),

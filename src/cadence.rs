@@ -195,16 +195,16 @@ pub fn manifest_path(override_path: Option<&Path>) -> Result<PathBuf, CadenceErr
 /// of the ix-board configuration.
 #[implements("FR-049-AC-4", "FR-049-AC-13")]
 pub fn load_manifest(path: &Path) -> Result<Manifest, CadenceError> {
-    let settings =
-        crate::settings_value().map_err(|error| CadenceError::Manifest(error.to_string()))?;
-    load_manifest_from(path, settings.as_ref())
+    let programs = crate::program_registry::Programs::load()
+        .map_err(|error| CadenceError::Manifest(error.to_string()))?;
+    load_manifest_from(path, &programs)
 }
 
 /// Loads and validates a cadence manifest against a parsed ix-board configuration.
 #[implements("FR-049-AC-4", "FR-049-AC-13")]
 pub fn load_manifest_from(
     path: &Path,
-    settings: Option<&toml::Value>,
+    programs: &crate::program_registry::Programs,
 ) -> Result<Manifest, CadenceError> {
     let content = std::fs::read_to_string(path).map_err(|source| CadenceError::Read {
         path: path.to_owned(),
@@ -234,7 +234,7 @@ pub fn load_manifest_from(
     let mut teams = std::collections::BTreeMap::new();
     for job in &mut manifest.jobs {
         if !teams.contains_key(&job.program) {
-            teams.insert(job.program.clone(), program_team(settings, &job.program)?);
+            teams.insert(job.program.clone(), program_team(programs, &job.program)?);
         }
         job.team.clone_from(&teams[&job.program]);
     }
@@ -249,8 +249,11 @@ pub fn load_manifest_from(
 ///
 /// The program is not registered.
 #[implements("FR-049-AC-13")]
-pub fn program_team(settings: Option<&toml::Value>, program: &str) -> Result<String, CadenceError> {
-    crate::program_registry::resolve(settings, program)
+pub fn program_team(
+    programs: &crate::program_registry::Programs,
+    program: &str,
+) -> Result<String, CadenceError> {
+    crate::program_registry::resolve(programs, program)
         .map(|definition| definition.name().to_lowercase())
         .map_err(|error| CadenceError::Manifest(error.to_string()))
 }
@@ -260,10 +263,10 @@ pub fn program_team(settings: Option<&toml::Value>, program: &str) -> Result<Str
 #[implements("FR-051-AC-5")]
 pub fn generate_default_manifest(
     path: &Path,
-    settings: Option<&toml::Value>,
+    programs: &crate::program_registry::Programs,
     program: &str,
 ) -> Result<Manifest, CadenceError> {
-    let team = program_team(settings, program)?;
+    let team = program_team(programs, program)?;
     let team = team.as_str();
     let manifest = Manifest {
         jobs: vec![
@@ -342,7 +345,7 @@ pub fn generate_default_manifest(
             });
         }
     }
-    load_manifest_from(path, settings)
+    load_manifest_from(path, programs)
 }
 
 /// Validates cadence job identity, interval and supported argv shape.

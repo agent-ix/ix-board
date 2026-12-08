@@ -12,7 +12,7 @@ Each stored scope has one owner.
 
 | Owner | Where the scope lives | Set by |
 | --- | --- | --- |
-| Program | `[scope]` in the program's scope file | `ix-board scope set --program P` |
+| Program | `scope` in the program document in ix-relay | `ix-board scope set --program P` |
 | Lane | ix-relay lane scope | `ix-board scope set --lane ADDR`, or `ix-board fleet assign` |
 
 ```bash
@@ -44,29 +44,33 @@ An unknown or ambiguous name exits non-zero and prints
 `{"error":"unknown"|"ambiguous","input":"…","candidates":[{"kind":…,"id":…,"label":…}]}`
 on standard output.
 
-## Recreating a scope file
+## Recreating a program
 
-This ix-board reads scope files with `version = 2` only and converts nothing. An older file is
-refused with a message naming its version. Recreate it with commands; nobody edits the TOML by
-hand:
+Programs live in ix-relay, one JSON document per program, shared by every host. This
+ix-board reads documents with `"version": 1` only and converts nothing. A document of another
+version is refused with a message naming its version, and the ix-board configuration may no
+longer register programs (`[programs.<P>]` is refused). Recreate a program with commands;
+nobody edits the document by hand:
 
-1. Move the old file aside, for example `mv QSL.toml QSL.toml.v1`.
-2. Create the program again at the same path. The registry entry that already points at that
-   path is kept:
+1. Delete any `[programs.<P>]` table from the ix-board configuration, and list the programs
+   the relay holds with `ix-board program list`.
+2. Create the program:
 
    ```bash
-   ix-board program create QSL --coordinator host-a:QSL:arch --workspace QSL \
-     --linear-team QSL --path /path/to/QSL.toml
+   ix-board program create QSL --coordinator host-a:QSL:arch --workspace QSL --linear-team QSL
    ```
 
-3. Set the other roles: `ix-board program set QSL --orchestrator host-a:QSL:orch --planner host-a:QSL:plan`.
+3. Set the other roles and the guard mode: `ix-board program set QSL --orchestrator
+   host-a:QSL:orch --planner host-a:QSL:plan --enforce false`.
 4. Add each lane: `ix-board program lane add QSL host-b:QSL:code-1 --slots 2`.
 5. Add each repository: `ix-board program repo add QSL agent-ix/quire --purpose "spec tooling"`.
 6. Set the program scope: `ix-board scope set --program QSL "QSL Core" QSL-12`.
 
-Every one of these commands writes the file through one writer: it locks `<file>.lock`, reads
-the file again, validates the result and replaces the file atomically, keeping comments and
-the layout of keys it does not change. `program create` refuses a file that exists.
+Each of these commands reads the document and its revision, applies the change, validates
+the whole document and writes it only if the relay still holds that revision. When another
+writer got there first it reads again and retries a few times; if writers keep colliding the
+command fails and writes nothing. `program create` refuses a program that exists under any
+letter case.
 
 ## Membership
 

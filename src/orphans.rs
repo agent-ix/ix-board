@@ -239,7 +239,7 @@ mod tests {
     fn missing_scope_project_is_an_error() {
         let snapshot = WorkspaceSnapshot::default();
         let scope: ProgramScope = toml::from_str(
-            "version = 2\nprogram = 'Review'\n[scope]\nset_by = 'a:b:c'\nset_at_ms = 0\n[[scope.refs]]\nkind = 'project'\nid = 'missing'\nlabel = 'Missing'\n",
+            "version = 1\nprogram = 'Review'\n[scope]\nset_by = 'a:b:c'\nset_at_ms = 0\n[[scope.refs]]\nkind = 'project'\nid = 'missing'\nlabel = 'Missing'\n",
         )
         .unwrap();
         assert!(matches!(

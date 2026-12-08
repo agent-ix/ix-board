@@ -325,14 +325,7 @@ fn read_hook_input(reader: impl Read + Send + 'static) -> Result<HookInput, Guar
 
 #[implements("FR-054-AC-7", "FR-054-AC-8")]
 fn local_revision(entry: &Program) -> Result<String, GuardError> {
-    let metadata = std::fs::metadata(&entry.scope)
-        .map_err(|error| GuardError::Configuration(error.to_string()))?;
-    if !metadata.is_file() || metadata.len() > MAX_HOOK_BYTES {
-        return Err(GuardError::Configuration(
-            "scope must be a regular file no larger than 1 MiB".into(),
-        ));
-    }
-    super::report_revision(&entry.scope)
+    Ok(entry.scope.report_revision())
 }
 
 #[implements("FR-054-AC-7")]
