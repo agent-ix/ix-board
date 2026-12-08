@@ -35,7 +35,7 @@ and understand which items are ready now.
 ### US-006-EX-2: Limit the handoff size
 
 - **Given** more open focus issues than the requested chunk size
-- **When** the team lead requests `focus plan-chunk` with `--size N`
+- **When** the team lead requests `scope plan` with `--size N`
 - **Then** the command returns at most N issue rows from the deterministic
   dependency and milestone ordering
 

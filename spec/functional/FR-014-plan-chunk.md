@@ -20,9 +20,9 @@ dependencies:
 
 ## Description
 
-The CLI SHALL provide `focus plan-chunk` over the inline selectors and focus
+The CLI SHALL provide `scope plan` over the inline selectors and focus
 membership defined by FR-010, FR-011, and FR-012. It SHALL accept the same
-repeated initiative, project, and issue selectors as `focus status`, plus an
+repeated initiative, project, and issue selectors as `scope status`, plus an
 optional positive `--size N`. If `--size` is omitted, the command SHALL emit all
 open focus issues. `--size N` SHALL limit the result to at most N emitted issue
 rows; blocker-only issues and terminal focus issues SHALL not count toward N.
@@ -93,7 +93,7 @@ read or write GitHub Issues.
 ## Inputs
 
 - One or more inline initiative, project, or issue selectors accepted by
-  `focus status` under FR-010, FR-011, and FR-012.
+  `scope status` under FR-010, FR-011, and FR-012.
 - An optional positive integer `--size N`.
 - Complete structured Linear focus, issue-description, milestone-order, and
   blocker records.

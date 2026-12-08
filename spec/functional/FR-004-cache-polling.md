@@ -147,5 +147,5 @@ lock waits remain bounded to five seconds and identify the lock path and owner P
 - **Upstream**: [US-001](../usecase/US-001-team-leader-reads.md)
 - **Consumers**: [FR-010](FR-010-explicit-work-scope.md),
   [FR-012](FR-012-focus-status-and-ready-queue.md) and
-  [FR-016](FR-016-focus-record.md) use the bounded read for named-focus
+  [FR-016](FR-016-named-selection.md) use the bounded read for named-focus
   validation; the consumer chooses its own policy values.

@@ -28,8 +28,8 @@ an issue selector selects that issue and its descendants. The result SHALL
 preserve milestone associations and distinguish milestone-assigned issues from
 project-level issues without a milestone.
 
-The CLI SHALL provide `focus expand` to resolve inline focus selectors.
-`focus expand` SHALL accept repeated and combined `--initiative`, `--project`,
+The CLI SHALL provide `scope expand` to resolve inline focus selectors.
+`scope expand` SHALL accept repeated and combined `--initiative`, `--project`,
 and `--issue` options. These selectors SHALL be mutually unioned under FR-010.
 
 An expansion result SHALL distinguish the selected projects, their milestone
@@ -54,7 +54,7 @@ exceeds that limit.
 
 - One or more inline selectors: `--initiative <id-or-name>`,
   `--project <id-identifier-or-name>`, and/or `--issue <id-or-identifier>`.
-- The `focus expand` operation.
+- The `scope expand` operation.
 - The current complete Linear workspace snapshot and its fetch metadata.
 
 Matching, deduplication, descendants, missing-selector, and ambiguous-selector

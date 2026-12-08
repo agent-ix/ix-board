@@ -14,9 +14,9 @@ relationships:
 
 ## Description
 
-The `ix-board fleet assign <lane> <ticket>...` command SHALL send the exact text of the
-assigned tickets to the lane through the relay library, store the ordered ticket list in the
-relay assignment record for that lane address, record the assignment in the fleet ledger,
+The `ix-board fleet assign <lane> <name|ref>... [--description TEXT]` command SHALL resolve the
+references ([FR-055](./FR-055-one-scope.md)), send the exact text of the assigned tickets to the
+lane through the relay library, write the lane scope through relay-core, record the assignment in the fleet ledger,
 print `sent` and exit. It does not wait for the lane. Whether the lane works the first ticket
 is the fleet engine's focus ([FR-037](./FR-037-fleet-focus-and-drift.md)).
 The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
@@ -30,7 +30,7 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 3. The command sends one relay message whose body contains, per ticket in order, the
    identifier, title, state, description and acceptance criteria exactly as read,
    plus the queue position. The message carries no deadline and asks for no receipt.
-4. The command writes the list through the ix-relay FR-072 assignment list. FR-072 accepts writes only from a caller with the orchestrator role (an accidental-write guard, not authentication) and refuses a lane on a stale host with `host_registry_stale`. The command SHALL check both conditions before sending, report a refusal and exit non-zero without sending.
+4. The command writes the lane scope through relay-core. ix-board accepts the write only from the caller that is the `orchestrator` of a registered program whose roster lists the lane (an accidental-write guard, not authentication); the relay and refuses a lane on a stale host with `host_registry_stale`. The command SHALL check both conditions before sending, report a refusal and exit non-zero without sending.
 5. The command stores the list only after the relay accepts the message. A send
    failure writes no list and records no ledger row. A list-write failure after an
    accepted send records the ledger row, names the failure and exits 4.
@@ -55,7 +55,7 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 | FR-035-AC-4 | A ticket in another lane's assignment is refused with that lane named and no send; an unreadable, Done, Canceled or merged ticket fails before any send. | Test |
 | FR-035-AC-5 | A successful `assign` prints `sent` and exits 0 without waiting and without reading any receipt. | Test |
 | FR-035-AC-7 | A second `assign` replaces the stored list and the ledger retains both lists with timestamps. | Test |
-| FR-035-AC-8 | A caller without the orchestrator role, and a lane the relay marks stale (`host_registry_stale`), each make the command exit non-zero before any send and write no list. | Test |
+| FR-035-AC-8 | A caller that is not the program scope file's `orchestrator`, and a lane the relay marks stale (`host_registry_stale`), each make the command exit non-zero before any send and write no list. | Test |
 | FR-035-AC-9 | A first ticket id of 65 bytes fails before any send. | Test |
 | FR-035-AC-13 | A message body over 4096 bytes, ticket text with an unsafe character, the caller's own lane and a lane with several registered sessions are each refused before any send. | Test |
 | FR-035-AC-14 | A ledger write that fails after the send is a `ledger_unwritable` defect and exit 4; the exit codes are those of behavior 12. | Test |

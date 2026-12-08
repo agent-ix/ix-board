@@ -1,0 +1,95 @@
+---
+id: FR-055
+title: One scope for programs and lanes
+type: FR
+relationships:
+  - target: "ix://agent-ix/ix-board/FR-019"
+    type: constrains
+  - target: "ix://agent-ix/ix-board/FR-035"
+    type: constrains
+  - target: "ix://agent-ix/ix-board/FR-037"
+    type: constrains
+  - target: "ix://agent-ix/ix-board/FR-054"
+    type: constrains
+  - target: "ix://agent-ix/ix-relay/FR-072"
+    type: depends_on
+---
+# FR-055: One scope for programs and lanes
+
+## Description
+
+ix-board SHALL have one concept for what a program or a lane covers: a **scope**. A
+scope is an ordered list of references (`initiative:<uuid>`, `project:<uuid>` and
+ticket identifiers such as `QSL-123`), an optional `description`, `set_by` and
+`set_at`. Each reference stores its id and the name or title it had when it was set.
+
+Each scope has one owner. A **program** keeps its scope in the `[scope]` table of
+its scope file ([FR-019](./FR-019-program-scope-check.md)). A **lane** keeps its scope
+in the relay (`relay-core` lane scope). ix-board SHALL NOT keep a lane scope or a
+program scope anywhere else, and the word "focus" SHALL NOT name a command, flag or
+JSON field.
+
+## Behavior
+
+1. **Resolve.** `scope set` and `fleet assign` take names or references. `kind:value`
+   fixes the kind; a bare ticket identifier is a ticket and passes through (its title
+   is the label when the Linear snapshot holds it); any other bare value is matched
+   exactly, ignoring case, against initiative and project UUIDs, identifiers and
+   names. No match, or more than one, is an error that lists the candidates; a
+   reference named twice is an error.
+2. **Set, show, clear.** `scope set [--program P | --lane ADDR] <name|ref>...
+   [--description TEXT]` resolves the references and writes the scope with the
+   caller's address as `set_by` and the current UTC time as `set_at`. With neither
+   flag the owner is the caller's own lane (`agent-msg whoami`). A program scope is
+   written to the program's scope file; a lane scope is written through relay-core.
+   `scope show` prints the scope (text or JSON) and `scope clear` removes it.
+3. **Reports.** `scope status`, `scope plan`, `scope hygiene` and `scope expand` take
+   inline selectors (`--initiative`, `--project`, `--milestone`, `--issue`) or one
+   owner (`--program P` or `--lane ADDR`) whose scope is the selection.
+4. **Membership.** A ticket is in a scope when a ticket reference names it or one of
+   its ancestors, its project is a project reference, or its project belongs to an
+   initiative reference, all read from the Linear snapshot.
+5. **Current ticket.** The first ticket reference of a lane scope is the lane's
+   current ticket. `fleet status` reports each lane's scope as `scope` and its
+   current ticket as `current`. The explicit ticket references of every lane scope
+   are the tickets reserved to that lane for the coordinator and the tick.
+6. **Checks.** A lane whose observed ticket (from its branch or working directory,
+   [FR-037](./FR-037-fleet-focus-and-drift.md)) is not in its scope gets an
+   `out_of_scope` notice naming both. Two lanes whose scopes share an initiative or
+   project reference get one `scope_overlap` notice naming the lanes and the shared
+   references.
+7. **Programs.** `program show P`, `program create P --coordinator ADDR --workspace WS
+   [--linear-team T]`, `program check P`, `program lane add|remove P ADDR` and
+   `program lane list P` read and write the program registry and scope files. `program
+   create` writes a new version-2 scope file and appends `[programs.P] scope = …` to the
+   configuration without changing the rest of it. `program lane list` reports each
+   listed lane's registration and the unlisted sessions of the workspace; an unreadable
+   registry is reported in the list, not as a failure.
+8. **Program selection.** `fleet status`, `fleet tick`, `fleet saturation`, `next` and
+   `coordinator` take `--program P`. Without it the program is the one registered
+   program whose `herdr_workspace` is the caller's Herdr workspace; none or several is
+   an error listing the registered programs. `[fleet].program` is refused.
+9. **Version.** The scope file carries `version = 2`. A file without it or with another
+   version is refused with a message to rewrite it as version 2 and set its scope with
+   `ix-board scope set --program P`. There is no migration.
+
+## Acceptance Criteria
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-055-AC-1 | No ix-board command, flag or JSON field contains the word `focus`; `ix-board focus` is not a command. | Test |
+| FR-055-AC-2 | Names resolve exactly and ignoring case to an initiative or project reference with its label; a ticket identifier passes through; `kind:value` fixes the kind; an unknown name lists near candidates, an ambiguous name lists every match, and a reference named twice is refused. | Test |
+| FR-055-AC-3 | `scope set --program P` writes `[scope]` (refs with id and label, description, set_by, set_at) to the program's scope file and `scope show --program P` reads it back; `scope clear --program P` removes it. | Test |
+| FR-055-AC-4 | A ticket is in scope through an explicit ticket reference or an ancestor's, a project reference, or an initiative reference's projects, and not otherwise. | Test |
+| FR-055-AC-5 | `scope status|plan|hygiene|expand --program P` report the selection of the program's scope references. | Test |
+| FR-055-AC-6 | The first ticket reference of a lane scope is the lane's `current` ticket in `fleet status`, and the lane's explicit ticket references are its reserved tickets. | Test |
+| FR-055-AC-7 | An observed ticket outside the lane scope gives one `out_of_scope` notice naming both; two lanes sharing a project or initiative reference give one `scope_overlap` notice naming both lanes and the shared references. | Test |
+| FR-055-AC-8 | A scope file without `version = 2` is refused with a message naming its version and `ix-board scope set`. | Test |
+| FR-055-AC-9 | Without `--program`, the program is the single registered program whose Herdr workspace is the caller's; no match, several, or an unknown caller is an error listing the registered programs; `[fleet].program` is refused. | Test |
+| FR-055-AC-10 | `program create` writes a new scope file and appends a registry entry that leaves the rest of the configuration byte for byte; `program lane add|remove` rewrite the roster; `program lane list` reports unregistered lanes without failing. | Test |
+| FR-055-AC-11 | `fleet assign LANE <name|ref>...` resolves the references, refuses a caller that is not the program's `orchestrator`, and writes the lane scope through relay-core. | Test |
+
+## Dependencies
+
+- relay-core lane scopes: `set_lane_scope`, `clear_lane_scope`, `lane_scope`,
+  `lane_scopes`, and `assign` taking a lane scope (ix-relay SWM-797).

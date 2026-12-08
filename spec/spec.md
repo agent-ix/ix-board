@@ -51,7 +51,7 @@ with the last successful report for that focus.
 - Focus status by project and milestone, blocker-state details, and the ready
   queue restricted to focus issues (FR-012).
 - Recently closed focus tickets and linked GitHub pull-request activity inside a
-  time window, carried by focus status and focus report (FR-045).
+  time window, carried by scope status (FR-045).
 - Focus hygiene findings for missing project/milestone assignment, overdue
   milestones, linked GitHub pull request status, stale issues, and duplicate
   title groups, plus a diff from the most recent successful report (FR-013).
@@ -134,13 +134,13 @@ records through Linear GraphQL and caches read results locally.
 - Team leaders use the CLI and team-leader skill to inspect team and project work.
 - Team planners use inline focus selectors to resolve their planned
   initiatives, projects, issues, and blockers.
-- Team leads use `focus status` to inspect progress, blockers, and ready work
+- Team leads use `scope status` to inspect progress, blockers, and ready work
   within the selected focus.
 - Team planners use inline focus selectors and hygiene reports to inspect
   planned work, correct tracking gaps, and see changes since a prior report.
-- Team leads use `focus plan-chunk` to hand off an ordered slice of open focus
+- Team leads use `scope plan` to hand off an ordered slice of open focus
   issues with their readiness and dependency context.
-- Program reviewers use `scope check` to validate a declared program boundary
+- Program reviewers use `program check` to validate a declared program boundary
   and `roadmap` to report initiative and project progress from live records;
   `orphans` reports unprojected issues and scoped project suggestions.
 - Library consumers rely on the same deterministic read results and queue rules.

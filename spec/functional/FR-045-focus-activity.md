@@ -20,7 +20,7 @@ dependencies:
 
 ## Description
 
-`focus status`, and therefore `focus report`, SHALL report which focus tickets completed recently and which GitHub pull requests Linear has linked to focus tickets. A dashboard reads merges within a focus from the Linear snapshot alone and makes no GitHub call.
+`scope status` SHALL report which focus tickets completed recently and which GitHub pull requests Linear has linked to focus tickets. A dashboard reads merges within a focus from the Linear snapshot alone and makes no GitHub call.
 
 ## Behavior
 
@@ -59,8 +59,8 @@ Terminal output lists, under each project, a "Closed in window" section with eac
 | FR-045-AC-7 | A GitHub pull attachment's metadata sets `status` (`merged`, `draft`, `open`), `draft`, `created_at`, `merged_at`, `number` and `repo`. | Test |
 | FR-045-AC-8 | A pull-request attachment without metadata gives `repo` and `number` from its URL and status `unknown`; non-pull GitHub URLs and non-GitHub attachments give no entry. | Test |
 | FR-045-AC-9 | An issue whose attachments are truncated (`attachments_complete` false) still lists the pull requests it returned. | Test |
-| FR-045-AC-10 | `--closed-since` defaults to 48 hours on `focus status` and `focus report`, accepts a duration, and the terminal output lists closed issues with the merged `repo#number`. | Test |
+| FR-045-AC-10 | `--closed-since` defaults to 48 hours on `scope status`, accepts a duration, and the terminal output lists closed issues with the merged `repo#number`. | Test |
 
 ## Dependencies
 
-- [FR-012](./FR-012-focus-status-and-ready-queue.md) focus status; [FR-016](./FR-016-focus-record.md) focus record, which embeds this status.
+- [FR-012](./FR-012-focus-status-and-ready-queue.md) focus status; [FR-016](./FR-016-named-selection.md) focus record, which embeds this status.

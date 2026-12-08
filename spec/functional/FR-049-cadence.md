@@ -53,7 +53,7 @@ check, 300 seconds), and `hygiene-check` (300 seconds, running `hygiene clean --
 also records the scheduler heartbeat. Hygiene uses the local identity when
 `--host` is omitted. Cadence accepts `hygiene check` (never with `--apply`) and
 `hygiene clean`, with or without `--apply`, which removes only targets proven idle by complete
-process evidence; existing `focus hygiene` jobs remain supported. Each host has its
+process evidence; existing `scope hygiene` jobs remain supported. Each host has its
 own manifest and ledger. A failed check still records its outcome and time;
 cadence freshness is distinct from check health.
 

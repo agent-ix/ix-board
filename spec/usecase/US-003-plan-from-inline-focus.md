@@ -47,7 +47,7 @@ Before SWM-33 is accepted, verify the delivered binary on host-b:
 
 - `command -v ix-board` returns the path to the installed executable.
 - `ix-board --version` exits successfully.
-- `ix-board focus expand --help` exits successfully.
+- `ix-board scope expand --help` exits successfully.
 
 This verifies the binary is installed on PATH and runnable; the installation
 method is outside this use case.

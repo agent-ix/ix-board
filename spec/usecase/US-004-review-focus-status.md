@@ -36,7 +36,7 @@ relationships:
   together with the explicit issue selector QSL-20, and a separate expected
   result obtained from an independent `linear api` read
 - **When** the delivery acceptance check compares that expected result with
-  `focus status`
+  `scope status`
 - **Then** the check confirms that the currently eligible issue IR-453 appears
   in the ready queue and that QSL-20's incoming `blocked-by` relations are
   listed, and records the query, comparison result, verification time, and

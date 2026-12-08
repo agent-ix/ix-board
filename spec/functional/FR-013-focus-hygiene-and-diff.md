@@ -13,13 +13,13 @@ relationships:
     type: depends_on
 provenance:
   source: SWM-35
-description: The ix-board focus hygiene report SHALL identify project, milestone, PR, stale issue, and duplicate-title findings and compare the focus with its most recent successful report.
+description: The ix-board scope hygiene report SHALL identify project, milestone, PR, stale issue, and duplicate-title findings and compare the focus with its most recent successful report.
 ---
 # FR-013: Report focus hygiene and changes since the prior report
 
 ## Description
 
-`ix-board focus hygiene` SHALL report actionable hygiene findings for the
+`ix-board scope hygiene` SHALL report actionable hygiene findings for the
 deduplicated focus issue set resolved by
 [FR-011](FR-011-inline-planner-focus.md), plus project milestone metadata and
 linked pull request status. It SHALL also report the changes between the
@@ -47,7 +47,7 @@ GitHub.
 
 ## Behavior
 
-1. The command SHALL accept the same inline selectors as `focus expand`,
+1. The command SHALL accept the same inline selectors as `scope expand`,
    resolve them under FR-010 and FR-011, and reject an empty focus. It SHALL
    inspect every resolved focus issue regardless of workflow state, so
    completed examples remain available for duplicate detection and diffing.

@@ -22,7 +22,7 @@ dependencies:
 
 ## Description
 
-The CLI SHALL provide `focus status` over the inline selectors and expansion
+The CLI SHALL provide `scope status` over the inline selectors and expansion
 defined by FR-010 and FR-011. One result SHALL include the status of the focus,
 its blocker details, and its ready queue. This requirement adds those views to
 the existing focus expansion; it SHALL NOT redefine selector membership,
@@ -96,7 +96,7 @@ issues are considered for blockers and ready work.
 The library SHALL additionally evaluate a **batch** of FR-010 named selections
 against one snapshot and return, in one deterministic result, a summary for each
 selection and a combined summary for each team group. This extends, and does not
-replace, `focus status`; it reuses FR-001 readiness, FR-002 prerequisite
+replace, `scope status`; it reuses FR-001 readiness, FR-002 prerequisite
 closure, FR-010 membership and leaf rules, and the existing project status
 category. It introduces no second calculator and no store.
 
@@ -173,7 +173,7 @@ category. It introduces no second calculator and no store.
 ## Inputs
 
 - One or more inline initiative, project, or issue selectors accepted by
-  `focus status` and resolved under FR-010 and FR-011.
+  `scope status` and resolved under FR-010 and FR-011.
 - A complete structured Linear workspace snapshot with projects, project
   milestones, issues, workflow states, project target dates, and blocker
   relations.
@@ -199,11 +199,11 @@ produce an explicit error and no partial status result.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-012-AC-1 | Given selected projects and milestones, `focus status` reports each group's target date, open issue counts grouped by workflow-state display name, and in-progress issues (`type=started`) in stable order, considering only resolved focus members assigned to the group. `Completed` and `Canceled` issues are not counted as open; blocker-only issues do not contribute unless they are also focus members. | Test |
+| FR-012-AC-1 | Given selected projects and milestones, `scope status` reports each group's target date, open issue counts grouped by workflow-state display name, and in-progress issues (`type=started`) in stable order, considering only resolved focus members assigned to the group. `Completed` and `Canceled` issues are not counted as open; blocker-only issues do not contribute unless they are also focus members. | Test |
 | FR-012-AC-2 | Given project and milestone issue trees with completed, open, canceled, duplicate, and parent issues, progress uses FR-010 leaf classification, reports done/total and percentage, and returns zero counts with a null percentage for an empty countable set. | Test |
 | FR-012-AC-3 | Given two focus issues with a shared transitive blocker and other blockers across projects and teams in open, completed, and canceled states, aggregate layers include the full FR-002 closure, each blocker appears once in its layer, and each blocker row reports its identifier, title, state, FR-001 classification, and sorted `focus_root_ids`. The shared blocker row lists both focus issues in identifier order; other blockers list only the focus issue whose closure contains them. | Test |
 | FR-012-AC-4 | Given focus issues with different project, spec, and blocker eligibility, the ready queue includes exactly the focus issues eligible under FR-001, applies FR-001 ordering, and includes its readiness reasons; blocker-only issues are excluded. | Test |
-| FR-012-AC-5 | Given identical complete Linear records, repeated `focus status` calls return identical project and milestone groups, issue lists, blocker layers, ready queue order, and reasons; the result reports the source snapshot's actual fetch timestamp. | Test |
+| FR-012-AC-5 | Given identical complete Linear records, repeated `scope status` calls return identical project and milestone groups, issue lists, blocker layers, ready queue order, and reasons; the result reports the source snapshot's actual fetch timestamp. | Test |
 | FR-012-AC-6 | An empty focus, incomplete source snapshot, or dependency cycle returns an explicit error and no partial status result. | Test |
 | FR-012-AC-7 | Project focus issues without a milestone appear in `unmilestoned` with open-state, in-progress, and leaf-progress facts; parent issues contribute to open-state counts but not leaf progress, and terminal output explains the difference. The terminal fetch time is readable UTC with age while JSON retains `fetched_at`. | Test |
 | FR-012-AC-8 | A work-milestone selector keeps full project and milestone progress but restricts blocker roots and ready issues to matching milestones, preserving cross-milestone prerequisites; an unknown selector fails explicitly. | Test |

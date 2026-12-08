@@ -55,7 +55,7 @@ snapshot does not hold, the counts SHALL be null with a reason.
 | FR-020-AC-5 | The roadmap uses a structured Linear snapshot and performs no Linear or GitHub writes. | Inspection |
 | FR-020-AC-6 | A scoped roadmap reports scope-declared initiatives and projects absent from Linear in `missing_scope_initiatives` and `missing_scope_projects`; reports Linear projects assigned to a scope-declared initiative but absent from the scope file in `projects_missing_from_scope`; and reports each scope-listed project with differing declared and Linear initiative memberships, with declared memberships absent from Linear as `missing_from_linear` and Linear memberships absent from the scope file as `missing_from_scope`. | Test |
 | FR-020-AC-7 | Every initiative and project entry carries its Linear UUID and slug, read in the summary queries without further requests; an initiative's `member_project_ids` holds every listed member project, including one listed under another initiative. | Test |
-| FR-020-AC-8 | With a cached issue snapshot, each project's `done` and `total` equal the `focus status` leaf progress for that project over the same snapshot, `open` and `canceled` are leaf counts, and source and fetch time are named, with no source read; without a snapshot, or for a project it does not hold, counts are null with a reason. | Test |
+| FR-020-AC-8 | With a cached issue snapshot, each project's `done` and `total` equal the `scope status` leaf progress for that project over the same snapshot, `open` and `canceled` are leaf counts, and source and fetch time are named, with no source read; without a snapshot, or for a project it does not hold, counts are null with a reason. | Test |
 
 ## Dependencies
 

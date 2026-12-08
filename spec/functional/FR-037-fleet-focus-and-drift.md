@@ -36,8 +36,9 @@ evidence as live inputs to `ix-board drift` ([FR-008](./FR-008-drift-signals.md)
    busy state, the lane's attributed work, and GitHub branch/PR/commit evidence
    used by `drift` where those inputs are otherwise absent. An input absent from
    fleet evidence stays absent; it is not synthesized.
-4. A lead whose focus is derivable has that focus set from this evidence; a lead
-   with a manually configured focus has the conflict reported as `focus_mismatch`.
+4. The derived ticket is the lane's **observed** ticket. It is compared with the lane
+   scope of [FR-055](./FR-055-one-scope.md): an observed ticket outside the scope is an
+   `out_of_scope` notice. The window is configured as `observed_window_secs`.
    The relay lane focus record of the session now at the lane is read and reported beside the
    derived focus; it never replaces it. When the record names one ticket and the branch names
    another, `fleet status` adds a `focus_mismatch` notice naming both and chooses neither.
@@ -53,10 +54,10 @@ evidence as live inputs to `ix-board drift` ([FR-008](./FR-008-drift-signals.md)
 | FR-037-AC-3 | Focus outside the assignment gives `not_assigned`; focus outside assignments and ready queue gives `not_in_plan`; a WORKING lane on a lower-ranked ticket while a higher-ranked assigned ticket waits gives `priority_inversion`. | Test |
 | FR-037-AC-4 | Self-reported focus text in a message or pane never changes the derived focus. | Test |
 | FR-037-AC-5 | A `drift` fixture run supplies lane busy state and branch/PR/commit evidence from fleet evidence, and signal output matches the same fixture supplied through the existing explicit inputs. | Test |
-| FR-037-AC-6 | A parsed ticket not in the cache gives `unresolved`; a configured focus differing from derived focus gives `focus_mismatch`; no focus store is created or written. | Test |
+| FR-037-AC-6 | A parsed ticket not in the cache gives `unresolved`; an observed ticket outside the lane scope gives `out_of_scope`; no focus store is created or written. | Test |
 | FR-037-AC-7 | A `not_assigned` finding present in ticks 1 and 2 and absent in tick 3 gives one `drift_finding` row opened at tick 1 and closed at tick 3; a different rule or focus on the same lane gives its own row. | Test |
 | FR-037-AC-8 | A lane that becomes `ambiguous` keeps its open finding open and gains no new row; the drift lane-minutes share over a fixture equals the hand-computed value counting only `WORKING` minutes. | Test |
-| FR-037-AC-9 | `fleet status` reads the relay lane focus record of each lane ([ix-relay FR-057](https://github.com/agent-ix/ix-relay/blob/main/spec/functional/FR-057-lane-focus-is-explicit-and-visible.md)) only when the session that set it is the session now registered at the lane, drops its summary, and reports it per row as `lane_focus` beside the hook-derived `focus`. When the record names a ticket and the hook-derived focus is a different single ticket, the report adds one `focus_mismatch` notice for the lane naming both tickets and keeps both values; a matching ticket, an ambiguous or absent derived focus, or a non-ticket record adds none. | Test |
+| FR-037-AC-9 | `fleet status` reads each lane's scope through relay-core and reports it per row as `scope`, its first ticket reference as `current`, and the hook-derived ticket as `observed`. When the observed ticket is not in the lane scope the report adds one `out_of_scope` notice naming both; two lanes sharing a project or initiative reference add one `scope_overlap` notice (FR-055). | Test |
 
 ## Dependencies
 

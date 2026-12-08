@@ -18,7 +18,7 @@ same structured scope at its appropriate level.
 - Role skills use the selected focus without interpreting ticket prose as
   instructions to add or remove scope.
 
-Current coverage: `focus report` emits version 2 typed canonical members and
+Current coverage (the version 2 focus record is removed; see FR-016) typed canonical members and
 status. Shared role-skill consumption is future work. The earlier
 initiative-brief command proposal was withdrawn:
 standing rules belong in agent instructions and memory; attached plans are
@@ -31,7 +31,7 @@ As a lead using a new build or a locked Keychain, I want to read the last
 cached focus snapshot without resolving a credential so I can see its known
 status and source age promptly.
 
-- `ix-board focus status --initiative I-10 --offline` reads only the matching
+- `ix-board scope status --initiative I-10 --offline` reads only the matching
   cached snapshot, exits successfully, and prints its actual fetch age.
 - With no cached snapshot, it exits non-zero with a clear cache-miss message.
 - Offline output is labeled as cached evidence and never implies a live Linear
@@ -52,7 +52,7 @@ stale ticket state.
 - Distinguish an unlinked PR or unpushed branch from a proven absence of work.
 - Avoid inferring ticket identity from prose alone.
 
-Current coverage: `focus hygiene` checks linked PR state and reports state
+Current coverage: `scope hygiene` checks linked PR state and reports state
 mismatches. It does not provide a general PR activity column, branch state, or
 unpublished local work.
 
