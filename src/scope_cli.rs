@@ -652,3 +652,87 @@ pub fn render_lanes(list: &LaneList) -> String {
     }
     lines.join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use ix_board::work_scope::ScopeRefKind;
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    use super::*;
+
+    const FILE: &str = r#"version = 2
+program = "EXAMPLE"
+linear_team = "EX"
+herdr_workspace = "example"
+coordinator = "host-a:example:lead"
+orchestrator = "host-a:example:orch"
+planner = "host-a:example:plan"
+
+[[lanes]]
+address = "host-b:example:lane-1"
+
+[scope]
+set_by = "host-a:example:orch"
+set_at_ms = 7
+
+[[scope.refs]]
+kind = "project"
+id = "p-1"
+label = "Parser"
+"#;
+
+    #[test]
+    #[trace("FR-055-AC-13")]
+    fn program_show_json_carries_roles_lanes_and_scope() {
+        let program = ProgramDefinition::new(
+            PathBuf::from("/programs/EXAMPLE.toml"),
+            false,
+            toml::from_str(FILE).unwrap(),
+        );
+        let value = serde_json::to_value(ProgramShow::of(&program)).unwrap();
+        assert_eq!(value["program"], "EXAMPLE");
+        assert_eq!(value["linear_team"], "EX");
+        assert_eq!(value["herdr_workspace"], "example");
+        assert_eq!(value["coordinator"], "host-a:example:lead");
+        assert_eq!(value["orchestrator"], "host-a:example:orch");
+        assert_eq!(value["planner"], "host-a:example:plan");
+        assert_eq!(value["lanes"], json!([{"address": "host-b:example:lane-1"}]));
+        assert_eq!(
+            value["scope"],
+            json!({
+                "refs": [{"kind": "project", "id": "p-1", "label": "Parser"}],
+                "description": null,
+                "set_by": "host-a:example:orch",
+                "set_at_ms": 7
+            })
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-13", "FR-055-AC-12")]
+    fn scope_show_and_resolve_json_shapes() {
+        let shown = ScopeShow {
+            owner: ScopeOwner {
+                kind: "lane",
+                id: "host-b:example:lane-1".into(),
+            },
+            scope: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&shown).unwrap(),
+            json!({"owner": {"kind": "lane", "id": "host-b:example:lane-1"}, "scope": null})
+        );
+        let resolved = ScopeResolved {
+            refs: vec![ScopeRef {
+                kind: ScopeRefKind::Ticket,
+                id: "EX-1".into(),
+                label: None,
+            }],
+        };
+        assert_eq!(
+            serde_json::to_value(&resolved).unwrap(),
+            json!({"refs": [{"kind": "ticket", "id": "EX-1", "label": null}]})
+        );
+    }
+}

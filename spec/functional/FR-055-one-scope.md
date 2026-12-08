@@ -21,7 +21,7 @@ relationships:
 ix-board SHALL have one concept for what a program or a lane covers: a **scope**. A
 scope is an ordered list of references (`initiative:<uuid>`, `project:<uuid>` and
 ticket identifiers such as `QSL-123`), an optional `description`, `set_by` and
-`set_at`. Each reference stores its id and the name or title it had when it was set.
+`set_at_ms` (milliseconds since the Unix epoch; the relay-core `LaneScope` shape). Each reference stores its id and the name or title it had when it was set.
 
 Each scope has one owner. A **program** keeps its scope in the `[scope]` table of
 its scope file ([FR-019](./FR-019-program-scope-check.md)). A **lane** keeps its scope
@@ -39,7 +39,7 @@ JSON field.
    reference named twice is an error.
 2. **Set, show, clear.** `scope set [--program P | --lane ADDR] <name|ref>...
    [--description TEXT]` resolves the references and writes the scope with the
-   caller's address as `set_by` and the current UTC time as `set_at`. With neither
+   caller's address as `set_by` and the current time as `set_at_ms`. With neither
    flag the owner is the caller's own lane (`agent-msg whoami`). A program scope is
    written to the program's scope file; a lane scope is written through relay-core.
    `scope show` prints the scope (text or JSON) and `scope clear` removes it.
@@ -72,6 +72,18 @@ JSON field.
 9. **Version.** The scope file carries `version = 2`. A file without it or with another
    version is refused with a message to rewrite it as version 2 and set its scope with
    `ix-board scope set --program P`. There is no migration.
+10. **JSON contracts.** `scope resolve <name|ref>... --json` prints `{"refs":[…]}` and
+    writes nothing; an unknown or ambiguous name exits non-zero and prints
+    `{"error":"unknown"|"ambiguous","input":…,"candidates":[{kind,id,label}]}` on
+    stdout. `scope show --program P|--lane ADDR --json` prints
+    `{"owner":{"kind":"program"|"lane","id":…},"scope":<scope>|null}`. `program show [P]
+    --json` prints the program's `program`, `linear_team`, `herdr_workspace`,
+    `coordinator`, `orchestrator`, `planner`, `lanes[{address}]` and `scope` (or null);
+    without P it shows the caller's program.
+11. **Sent, not stored.** When `fleet assign` has sent the message but the lane scope
+    write fails, it exits non-zero, reports `sent, scope not stored`, tells the caller
+    not to resend and to rerun `ix-board scope set --lane ADDR <refs>`, and does not
+    resend.
 
 ## Acceptance Criteria
 
@@ -79,7 +91,7 @@ JSON field.
 |----|----------|--------------|
 | FR-055-AC-1 | No ix-board command, flag or JSON field contains the word `focus`; `ix-board focus` is not a command. | Test |
 | FR-055-AC-2 | Names resolve exactly and ignoring case to an initiative or project reference with its label; a ticket identifier passes through; `kind:value` fixes the kind; an unknown name lists near candidates, an ambiguous name lists every match, and a reference named twice is refused. | Test |
-| FR-055-AC-3 | `scope set --program P` writes `[scope]` (refs with id and label, description, set_by, set_at) to the program's scope file and `scope show --program P` reads it back; `scope clear --program P` removes it. | Test |
+| FR-055-AC-3 | `scope set --program P` writes `[scope]` (refs with id and label, description, set_by, set_at_ms) to the program's scope file and `scope show --program P` reads it back; `scope clear --program P` removes it. | Test |
 | FR-055-AC-4 | A ticket is in scope through an explicit ticket reference or an ancestor's, a project reference, or an initiative reference's projects, and not otherwise. | Test |
 | FR-055-AC-5 | `scope status|plan|hygiene|expand --program P` report the selection of the program's scope references. | Test |
 | FR-055-AC-6 | The first ticket reference of a lane scope is the lane's `current` ticket in `fleet status`, and the lane's explicit ticket references are its reserved tickets. | Test |
@@ -88,6 +100,9 @@ JSON field.
 | FR-055-AC-9 | Without `--program`, the program is the single registered program whose Herdr workspace is the caller's; no match, several, or an unknown caller is an error listing the registered programs; `[fleet].program` is refused. | Test |
 | FR-055-AC-10 | `program create` writes a new scope file and appends a registry entry that leaves the rest of the configuration byte for byte; `program lane add|remove` rewrite the roster; `program lane list` reports unregistered lanes without failing. | Test |
 | FR-055-AC-11 | `fleet assign LANE <name|ref>...` resolves the references, refuses a caller that is not the program's `orchestrator`, and writes the lane scope through relay-core. | Test |
+| FR-055-AC-12 | `scope resolve --json` prints the resolved refs and writes nothing; an unknown or ambiguous name exits non-zero with the `error`, `input` and `candidates` JSON on stdout. | Test |
+| FR-055-AC-13 | `scope show --json` prints the owner kind and id with the scope or null, and `program show --json` prints the program's roles, lanes and scope. | Test |
+| FR-055-AC-14 | A `fleet assign` whose message was sent but whose scope write failed exits non-zero, says `sent, scope not stored` and `do not resend`, names `scope set --lane`, and sends once. | Test |
 
 ## Dependencies
 

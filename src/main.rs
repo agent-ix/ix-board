@@ -6711,7 +6711,7 @@ mod fleet_assign_output {
         assert_eq!(output_outcome(&Output::FleetAssign(sent)).code(), 0);
     }
 
-    #[trace("FR-035-AC-3", "FR-055-AC-8")]
+    #[trace("FR-035-AC-3", "FR-055-AC-14")]
     #[trace("FR-035-AC-14")]
     #[test]
     fn a_scope_or_ledger_failure_after_the_send_exits_non_zero_and_distinctly() {
@@ -6760,5 +6760,61 @@ fn run_fleet_contracts(
                 exit_code: 2,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod plugin_skills {
+    use ix_trace_rs::trace;
+
+    use super::Cli;
+
+    struct NoAgentMsg;
+
+    impl ix_board::skills_check::HelpSource for NoAgentMsg {
+        fn help(&mut self, path: &[String]) -> Result<String, String> {
+            Err(format!("agent-msg {} is not available in tests", path.join(" ")))
+        }
+    }
+
+    #[trace("FR-056-AC-4")]
+    #[test]
+    fn the_shipped_plugin_skills_pass_skills_check() {
+        let skills = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("plugin/skills");
+        let report = ix_board::skills_check::check(
+            &[skills],
+            &<Cli as clap::CommandFactory>::command(),
+            &mut NoAgentMsg,
+        );
+        assert!(report.files >= 6 && report.invocations > 0, "{report:?}");
+        assert!(
+            report.findings.is_empty(),
+            "{}",
+            ix_board::skills_check::render(&report)
+        );
+    }
+}
+
+#[cfg(test)]
+mod scope_outcomes {
+    use ix_board::work_scope::{Unresolved, UnresolvedKind};
+    use ix_trace_rs::trace;
+
+    use super::{Output, output_outcome};
+
+    #[trace("FR-055-AC-12")]
+    #[test]
+    fn an_unresolved_name_exits_non_zero_with_json_on_stdout() {
+        let output = Output::ScopeUnresolved(Box::new(Unresolved {
+            error: UnresolvedKind::Unknown,
+            input: "Nothing".into(),
+            candidates: Vec::new(),
+        }));
+        assert_ne!(output_outcome(&output).code(), 0);
+        let value = serde_json::to_value(&output).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({"error": "unknown", "input": "Nothing", "candidates": []})
+        );
     }
 }

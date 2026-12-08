@@ -314,7 +314,7 @@ fn a_send_failure_writes_no_list_and_no_row() {
     assert!(ledger.rows().is_empty());
 }
 
-#[trace("FR-035-AC-3")]
+#[trace("FR-035-AC-3", "FR-055-AC-14")]
 #[test]
 fn a_scope_write_failure_after_the_send_says_do_not_resend_and_records_the_row() {
     let mut bus = MemBus::new();

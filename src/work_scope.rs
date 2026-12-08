@@ -644,6 +644,35 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-055-AC-12")]
+    fn unresolved_names_serialize_error_input_and_candidates() {
+        let snapshot = snapshot();
+        let Err(Error::UnresolvedScopeRef(ambiguous)) = resolve_ref(&snapshot, "Language") else {
+            panic!("Language is ambiguous")
+        };
+        let value = serde_json::to_value(&*ambiguous).unwrap();
+        assert_eq!(value["error"], "ambiguous");
+        assert_eq!(value["input"], "Language");
+        let kinds: Vec<_> = value["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| format!("{}:{}:{}", c["kind"], c["id"], c["label"]))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                "\"initiative\":\"i-1\":\"Language\"",
+                "\"project\":\"p-3\":\"Language\""
+            ]
+        );
+        let Err(Error::UnresolvedScopeRef(unknown)) = resolve_ref(&snapshot, "Nothing") else {
+            panic!("Nothing is unknown")
+        };
+        assert_eq!(serde_json::to_value(&*unknown).unwrap()["error"], "unknown");
+    }
+
+    #[test]
     #[trace("FR-055-AC-4", "FR-055-AC-6", "FR-055-AC-7")]
     fn membership_current_ticket_and_overlap() {
         let snapshot = snapshot();
