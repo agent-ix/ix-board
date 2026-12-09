@@ -41,7 +41,12 @@ JSON field.
    reference named twice is an error.
 2. **Set, show, clear.** `scope set [--program P | --lane ADDR] <name|ref>...
    [--description TEXT]` resolves the references and writes the scope with the
-   caller's address as `set_by` and the current time as `set_at_ms`. With neither
+   caller's address as `set_by` and the current time as `set_at_ms`. Without
+   `--description` the owner's current description is kept; `--description ""`
+   clears it; any other text replaces it. `fleet assign` writes a lane scope by the
+   same rule. The program write keeps the description under the document's revision
+   check; the relay lane scope has no revision, so a lane write reads the current
+   scope and then writes. Text and JSON output show the resulting description. With neither
    flag the owner is the caller's own lane (`agent-msg whoami`). A program scope is
    written to the program document; a lane scope is written through relay-core.
    `scope set --lane` refuses a ticket reference that another lane's scope already
@@ -187,6 +192,7 @@ JSON field.
 | FR-055-AC-20 | `program list --json` prints every valid program document as a `program show` object under `programs`, every document whose body fails the schema under `unreadable` (`program`, `revision`, `error`) and every record that does not decode with a null `revision` and its decode reason, and exits 0, with empty lists when the relay holds none; a record that does not decode does not stop the other programs from being listed or edited; `--mine` returns every program the selection rule picks for the caller and lists as unreadable only documents whose raw roster, roles or workspace match the caller or that do not decode, never another program's invalid document. | Test |
 | FR-055-AC-21 | `program delete P --revision N` removes the document at revision N, also one that fails the schema, after which `program create P` succeeds; at another revision it is refused naming the current revision and nothing is removed; `program delete P` without `--revision` removes a record that does not decode and refuses a valid document naming `--revision` with its revision; a revision given for a record that does not decode is refused naming the form without it; a missing program is refused, suggesting a name that differs only in case. | Test |
 | FR-055-AC-22 | `agent-msg whoami --json` answering exactly `{"lead":false}`, or a lead identity whose `address` is null, means the caller has no identity: `program list --mine` exits 0 with no programs and only records that do not decode under `unreadable`, `program show` and the other default-program commands (including `coordinator check` and `fleet status`) exit 2 with `no_program` naming that the session is not a placed lead or has no verified address and `--program P`, and a named program still resolves; a lead identity is read as before, and any other answer, `{"lead":true}` or `{"lead":false}` with another field included, is invalid. | Test |
+| FR-055-AC-23 | `scope set --program P` and `scope set --lane ADDR` without `--description` keep the owner's current description, `--description ""` clears it and other text replaces it; `fleet assign` keeps, clears or replaces a lane's description the same way; `scope set`, `scope show` and `fleet assign` print the resulting description in text (`description: (none)` when there is none) and JSON. | Test |
 
 ## Dependencies
 
