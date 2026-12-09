@@ -1829,7 +1829,7 @@ fn run_fleet_capacity_window(
         .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))
 }
 
-#[implements("FR-055-AC-11")]
+#[implements("FR-055-AC-11", "FR-055-AC-23")]
 fn run_fleet_assign(
     lane: String,
     refs: &[String],
@@ -1860,12 +1860,7 @@ fn run_fleet_assign(
     let caller = live::caller_lane(&mut relay, &settings.machine.value);
     let writer = assign::AssignCaller::new(&settings.machine.value, caller);
     let set_by = writer.name.clone();
-    let request = assign::AssignRequest {
-        lane,
-        keep_description: description.is_none(),
-        scope: ix_board::work_scope::Scope::new(resolved, description, &set_by),
-        orchestrator,
-    };
+    let request = assign::AssignRequest::new(lane, resolved, description, &set_by, orchestrator);
     let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
         .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
     Ok(assign::assign(

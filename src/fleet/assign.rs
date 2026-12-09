@@ -9,7 +9,7 @@
 
 use super::observed::ObservedEvent;
 use crate::model::{Issue, IssueBatch, WorkflowStateType};
-use crate::work_scope::Scope;
+use crate::work_scope::{Scope, ScopeRef};
 use ix_trace_rs::implements;
 use relay_core::assignment::lane_address;
 use relay_core::fleet::{FleetLane, fleet_registry};
@@ -378,6 +378,42 @@ pub struct AssignRequest {
     pub keep_description: bool,
 }
 
+impl AssignRequest {
+    /// The request for `refs`; no `description` means the lane keeps its current one.
+    #[must_use]
+    #[implements("FR-055-AC-23")]
+    pub fn new(
+        lane: String,
+        refs: Vec<ScopeRef>,
+        description: Option<String>,
+        set_by: &str,
+        orchestrator: Option<String>,
+    ) -> Self {
+        Self {
+            lane,
+            keep_description: description.is_none(),
+            scope: Scope::new(refs, description, set_by),
+            orchestrator,
+        }
+    }
+}
+
+/// The command that stores a scope whose message was sent but whose write failed. A given
+/// description is repeated, `""` when cleared; a kept one is left to the stored scope.
+#[implements("FR-055-AC-23")]
+fn rerun_command(lane: &str, scope: &Scope, keep_description: bool) -> String {
+    let mut command = format!("ix-board scope set --lane {lane}");
+    for r in &scope.refs {
+        command.push(' ');
+        command.push_str(&r.key());
+    }
+    if !keep_description {
+        let text = scope.description.as_deref().unwrap_or_default();
+        command.push_str(&format!(" --description '{}'", text.replace('\'', r"'\''")));
+    }
+    command
+}
+
 fn closed(issue: &Issue) -> bool {
     matches!(
         issue.state_type,
@@ -517,7 +553,7 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
     "FR-035-AC-5",
     "FR-035-AC-8"
 )]
-#[implements("FR-035-AC-13", "FR-035-AC-14")]
+#[implements("FR-035-AC-13", "FR-035-AC-14", "FR-055-AC-23")]
 pub fn assign(
     bus: &mut impl AssignBus,
     ledger: &mut impl AssignLedger,
@@ -598,8 +634,7 @@ pub fn assign(
     scope.set_by.clone_from(&writer.name);
     if request.keep_description {
         // The relay lane scope has no revision: this reads the scope just read above.
-        scope.description = crate::work_scope::edited_description(
-            None,
+        scope.description = crate::work_scope::kept_description(
             held.iter()
                 .find(|(holder, _)| same_lane(holder, &lane))
                 .map(|(_, scope)| scope),
@@ -655,13 +690,8 @@ pub fn assign(
         Ok(set_at_ms) => report.scope_set_at_ms = Some(set_at_ms),
         Err(error) => {
             report.scope_write_error = Some(format!(
-                "sent, scope not stored; do not resend; rerun `ix-board scope set --lane {lane} {}`: {error}",
-                scope
-                    .refs
-                    .iter()
-                    .map(crate::work_scope::ScopeRef::key)
-                    .collect::<Vec<_>>()
-                    .join(" ")
+                "sent, scope not stored; do not resend; rerun `{}`: {error}",
+                rerun_command(&lane, &scope, request.keep_description)
             ));
         }
     }
@@ -676,6 +706,7 @@ pub fn assign(
 
 /// The plain-text rendering of a report.
 #[must_use]
+#[implements("FR-055-AC-23")]
 pub fn render_text(report: &AssignReport) -> String {
     let status = if report.succeeded() {
         "sent"

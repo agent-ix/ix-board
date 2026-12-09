@@ -220,17 +220,12 @@ impl From<&Scope> for relay_core::LaneScope {
     }
 }
 
-/// The description a `scope set` or `fleet assign` writes: without `--description` (`edit` is
-/// `None`) the current scope's description is kept; `--description ""` clears it; any other
-/// text replaces it.
+/// The description a write without `--description` keeps: the current scope's. With the flag,
+/// [`Scope::new`] replaces it, and drops blank text so `--description ""` clears it.
 #[must_use]
 #[implements("FR-055-AC-23")]
-pub fn edited_description(edit: Option<String>, current: Option<&Scope>) -> Option<String> {
-    match edit {
-        None => current.and_then(|scope| scope.description.clone()),
-        Some(text) if text.trim().is_empty() => None,
-        Some(text) => Some(text),
-    }
+pub fn kept_description(current: Option<&Scope>) -> Option<String> {
+    current.and_then(|scope| scope.description.clone())
 }
 
 impl Scope {
@@ -704,25 +699,14 @@ mod tests {
 
     #[test]
     #[trace("FR-055-AC-23")]
-    fn scope_set_keeps_the_description_without_one_clears_on_empty_and_replaces_otherwise() {
+    fn a_description_is_kept_without_one_cleared_on_blank_and_replaced_otherwise() {
+        let new = |text: &str| Scope::new(Vec::new(), Some(text.to_owned()), "x").description;
         let current = Scope::new(Vec::new(), Some("old".to_owned()), "x");
-        assert_eq!(
-            edited_description(None, Some(&current)).as_deref(),
-            Some("old")
-        );
-        assert_eq!(edited_description(None, None), None);
-        assert_eq!(
-            edited_description(Some(String::new()), Some(&current)),
-            None
-        );
-        assert_eq!(
-            edited_description(Some("  ".to_owned()), Some(&current)),
-            None
-        );
-        assert_eq!(
-            edited_description(Some("new".to_owned()), Some(&current)).as_deref(),
-            Some("new")
-        );
+        assert_eq!(kept_description(Some(&current)).as_deref(), Some("old"));
+        assert_eq!(kept_description(None), None);
+        assert_eq!(new(""), None);
+        assert_eq!(new("  "), None);
+        assert_eq!(new("new").as_deref(), Some("new"));
     }
 
     fn project(id: &str, name: &str, initiative: Option<(&str, &str)>) -> Project {

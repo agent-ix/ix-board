@@ -418,10 +418,8 @@ impl Owner {
                     refuse_reserved(&held, lane, scope)?;
                     // The relay lane scope has no revision: read, then write.
                     if keep_description {
-                        scope.description = ix_board::work_scope::edited_description(
-                            None,
-                            held.get(&lane.to_lowercase()),
-                        );
+                        scope.description =
+                            ix_board::work_scope::kept_description(held.get(&lane.to_lowercase()));
                     }
                 }
                 match scope {
@@ -450,7 +448,7 @@ fn write_program_scope(
     program_registry::edit(store, program, &setter(), |file| {
         let mut next = scope.clone();
         if let Some(next) = next.as_mut().filter(|_| keep_description) {
-            next.description = ix_board::work_scope::edited_description(None, file.scope.as_ref());
+            next.description = ix_board::work_scope::kept_description(file.scope.as_ref());
         }
         file.scope.clone_from(&next);
         stored = next;
@@ -820,6 +818,7 @@ pub fn render_program_list(list: &ProgramList) -> String {
     parts.join("\n\n")
 }
 
+#[implements("FR-055-AC-23")]
 fn render_scope(scope: &Scope) -> Vec<String> {
     let mut lines = vec![format!(
         "set by {} at {}",

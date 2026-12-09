@@ -376,6 +376,35 @@ fn a_scope_write_failure_after_the_send_says_do_not_resend_and_records_the_row()
     assert_eq!(ledger.rows().len(), 1);
 }
 
+#[trace("FR-055-AC-23")]
+#[test]
+fn the_rerun_command_after_a_failed_scope_write_repeats_a_given_description() {
+    let rerun = |description: Option<&str>| {
+        let mut bus = MemBus::new();
+        bus.fail_write = true;
+        let req = AssignRequest::new(
+            LANE.to_owned(),
+            ticket_scope(&["SWM-211"]).refs,
+            description.map(str::to_owned),
+            "x",
+            Some(ORCHESTRATOR.to_owned()),
+        );
+        assert_eq!(req.keep_description, description.is_none());
+        let report = assign(
+            &mut bus,
+            &mut NoLedger,
+            &req,
+            &batch(vec![open("SWM-211")]),
+            &orchestrator(),
+        )
+        .unwrap();
+        report.scope_write_error.unwrap()
+    };
+    assert!(rerun(Some("it's new")).contains(r"SWM-211 --description 'it'\''s new'`"));
+    assert!(rerun(Some("")).contains("SWM-211 --description ''`"));
+    assert!(!rerun(None).contains("--description"));
+}
+
 #[trace("FR-035-AC-14")]
 #[test]
 fn a_ledger_failure_after_the_send_is_a_defect_and_a_failed_result() {
