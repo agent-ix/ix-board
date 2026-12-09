@@ -101,6 +101,7 @@ fn request(lane: &str, tickets: &[&str]) -> AssignRequest {
         lane: lane.to_owned(),
         scope: ticket_scope(tickets),
         orchestrator: Some(ORCHESTRATOR.to_owned()),
+        keep_description: false,
     }
 }
 
@@ -109,6 +110,7 @@ struct MemBus {
     stale: bool,
     registrations: usize,
     lists: BTreeMap<String, Vec<String>>,
+    descriptions: BTreeMap<String, Option<String>>,
     sent: Vec<Message>,
     fail_send: bool,
     fail_write: bool,
@@ -121,6 +123,7 @@ impl MemBus {
             stale: false,
             registrations: 1,
             lists: BTreeMap::new(),
+            descriptions: BTreeMap::new(),
             sent: Vec::new(),
             fail_send: false,
             fail_write: false,
@@ -153,7 +156,9 @@ impl AssignBus for MemBus {
             .iter()
             .map(|(lane, tickets)| {
                 let tickets: Vec<&str> = tickets.iter().map(String::as_str).collect();
-                (lane.to_lowercase(), ticket_scope(&tickets))
+                let mut scope = ticket_scope(&tickets);
+                scope.description = self.descriptions.get(lane).cloned().flatten();
+                (lane.to_lowercase(), scope)
             })
             .collect())
     }
@@ -169,6 +174,8 @@ impl AssignBus for MemBus {
             ));
         }
         self.lists.insert(lane.to_owned(), scope.tickets());
+        self.descriptions
+            .insert(lane.to_owned(), scope.description.clone());
         Ok(1_000)
     }
     fn receipt_history(&mut self, _: i64) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
@@ -292,6 +299,40 @@ fn a_sent_assignment_stores_the_list_records_the_row_and_returns_without_waiting
 }
 
 #[trace("FR-035-AC-3")]
+#[trace("FR-055-AC-23")]
+#[test]
+fn an_assignment_without_a_description_keeps_the_lanes_and_empty_clears_it() {
+    let mut bus = MemBus::new();
+    let send = |bus: &mut MemBus, description: Option<&str>| {
+        let mut req = request(LANE, &["SWM-211"]);
+        req.keep_description = description.is_none();
+        req.scope.description = description
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned);
+        assign(
+            bus,
+            &mut NoLedger,
+            &req,
+            &batch(vec![open("SWM-211")]),
+            &orchestrator(),
+        )
+        .unwrap()
+    };
+    // A new description replaces it and is shown.
+    let report = send(&mut bus, Some("alpha"));
+    assert_eq!(bus.descriptions[LANE].as_deref(), Some("alpha"));
+    assert!(render_text(&report).contains("description: alpha"));
+    // No description: the lane's current description is kept, sent and shown.
+    let report = send(&mut bus, None);
+    assert_eq!(bus.descriptions[LANE].as_deref(), Some("alpha"));
+    assert_eq!(report.scope.description.as_deref(), Some("alpha"));
+    assert!(bus.sent.last().unwrap().text.contains("Description: alpha"));
+    // An empty description clears it.
+    let report = send(&mut bus, Some(""));
+    assert_eq!(bus.descriptions[LANE], None);
+    assert!(render_text(&report).contains("description: (none)"));
+}
+
 #[test]
 fn a_send_failure_writes_no_list_and_no_row() {
     let mut bus = MemBus::new();

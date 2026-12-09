@@ -275,9 +275,12 @@ Options:
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --lane <LANE>                  Lane address server:workspace:tab; the caller's own lane when neither flag is given
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
-      --description <DESCRIPTION>    Plain-language description of the work
+      --description <DESCRIPTION>    Plain-language description of the work; without it the current one is kept, and "" clears it
   -h, --help                         Print help
 ```
+
+Without `--description` the current description is kept; `--description ""` clears it; other
+text replaces it. The output shows the resulting description.
 
 ## ix-board scope resolve
 
@@ -1212,14 +1215,14 @@ Arguments:
   <REFS>...  Initiative or project names, kind:id refs, or ticket identifiers, in order
 
 Options:
-      --description <DESCRIPTION>    Plain-language description of the work
+      --description <DESCRIPTION>    Plain-language description of the work; without it the current one is kept, and "" clears it
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
 ```
 
-Resolves each argument to a scope reference as `scope set` does (names, `kind:value` refs or ticket identifiers). Reads each ticket reference (identifier, title, state, description with its acceptance criteria) from the Linear cache and sends the exact text to the lane as one relay message. After the relay accepts the message it writes the references, with `--description`, as the lane scope through relay-core and records one `assignment_history` row per ticket in the fleet ledger. It then prints `sent` and exits. It does not wait for the lane and reads no receipt. The first ticket reference is the lane's `current` ticket in `fleet status`. A later `assign` replaces the lane scope; the ledger keeps the earlier tickets. Nothing is written to `PLAN-*.md`.
+Resolves each argument to a scope reference as `scope set` does (names, `kind:value` refs or ticket identifiers). Reads each ticket reference (identifier, title, state, description with its acceptance criteria) from the Linear cache and sends the exact text to the lane as one relay message. After the relay accepts the message it writes the references, with `--description` (without it the lane's current description is kept; `--description ""` clears it), as the lane scope through relay-core and records one `assignment_history` row per ticket in the fleet ledger. It then prints `sent` and exits. It does not wait for the lane and reads no receipt. The first ticket reference is the lane's `current` ticket in `fleet status`. A later `assign` replaces the lane scope; the ledger keeps the earlier tickets. Nothing is written to `PLAN-*.md`.
 
 The caller must be the `orchestrator` of the program that lists the lane. The command refuses, before any send: a caller that is not that orchestrator; names that do not resolve; tickets that are unreadable, Done, Canceled, Duplicate, merged or named twice; a ticket another lane already holds (the lane is named); the caller's own lane; an unknown lane; a lane on a host whose registry lease expired (`host_registry_stale`); a lane without exactly one registered session (`no_recipient`); a first ticket id over 64 bytes; a message body over the relay limit of 4096 bytes (assign fewer tickets) or holding an unsafe character.
 

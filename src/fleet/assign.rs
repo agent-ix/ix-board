@@ -374,6 +374,8 @@ pub struct AssignRequest {
     pub scope: Scope,
     /// The orchestrator of the program whose roster lists the lane, when one does.
     pub orchestrator: Option<String>,
+    /// No `--description` was given: the lane's current description is kept.
+    pub keep_description: bool,
 }
 
 fn closed(issue: &Issue) -> bool {
@@ -594,10 +596,19 @@ pub fn assign(
         .unwrap_or_default();
     let mut scope = request.scope.clone();
     scope.set_by.clone_from(&writer.name);
+    if request.keep_description {
+        // The relay lane scope has no revision: this reads the scope just read above.
+        scope.description = crate::work_scope::edited_description(
+            None,
+            held.iter()
+                .find(|(holder, _)| same_lane(holder, &lane))
+                .map(|(_, scope)| scope),
+        );
+    }
     if let Err(error) = relay_core::scope::validate_lane_scope(&(&scope).into()) {
         return Err(AssignError::Refused(error.to_string()));
     }
-    let body = assignment_text(&lane, &request.scope, &issues);
+    let body = assignment_text(&lane, &scope, &issues);
     if let Some((offset, c)) = text::first_unsafe(&body) {
         return Err(AssignError::Text(format!(
             "ticket text holds U+{:04X} at byte {offset}; clean the ticket in Linear",
@@ -681,6 +692,10 @@ pub fn render_text(report: &AssignReport) -> String {
     if let Some(set_at_ms) = report.scope_set_at_ms {
         lines.push(format!("scope_set_at_ms: {set_at_ms}"));
     }
+    lines.push(format!(
+        "description: {}",
+        report.scope.description.as_deref().unwrap_or("(none)")
+    ));
     if let Some(error) = &report.scope_write_error {
         lines.push(format!("error: {error}"));
     }

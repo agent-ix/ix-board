@@ -60,7 +60,7 @@ pub enum ScopeCommand {
         /// Initiative or project names, kind:id refs, or ticket identifiers, in order.
         #[arg(required = true, num_args = 1..)]
         refs: Vec<String>,
-        /// Plain-language description of the work.
+        /// Plain-language description of the work; without it the current one is kept, and "" clears it.
         #[arg(long)]
         description: Option<String>,
     },
@@ -391,8 +391,10 @@ impl Owner {
         }
     }
 
-    /// Writes the scope, or clears it, and returns what is stored.
-    fn write(&self, scope: Option<Scope>) -> Result<Option<Scope>, Error> {
+    /// Writes the scope, or clears it, and returns what is stored. With `keep_description` (no
+    /// `--description`) the owner's current description is kept.
+    #[implements("FR-055-AC-23")]
+    fn write(&self, scope: Option<Scope>, keep_description: bool) -> Result<Option<Scope>, Error> {
         if let Some(scope) = &scope {
             relay_core::scope::validate_lane_scope(&scope.into()).map_err(|error| {
                 Error::ScopeRef {
@@ -401,15 +403,26 @@ impl Owner {
             })?;
         }
         match self {
-            Self::Program(program) => {
-                write_program_scope(&mut programs_store()?, program.name(), scope)
-            }
+            Self::Program(program) => write_program_scope(
+                &mut programs_store()?,
+                program.name(),
+                scope,
+                keep_description,
+            ),
             Self::Lane(lane) => {
                 let mut relay = relay()?;
-                if let Some(scope) = &scope {
+                let mut scope = scope;
+                if let Some(scope) = &mut scope {
                     let held =
                         ix_board::fleet::lane_scope::read_all(&mut relay).map_err(relay_error)?;
                     refuse_reserved(&held, lane, scope)?;
+                    // The relay lane scope has no revision: read, then write.
+                    if keep_description {
+                        scope.description = ix_board::work_scope::edited_description(
+                            None,
+                            held.get(&lane.to_lowercase()),
+                        );
+                    }
                 }
                 match scope {
                     Some(scope) => {
@@ -424,19 +437,27 @@ impl Owner {
 }
 
 /// Sets or clears a program's scope in its document, with the revision check, and returns what
-/// is stored.
-#[implements("FR-055-AC-3", "FR-055-AC-19")]
+/// is stored. With `keep_description` the stored scope keeps the description the document holds
+/// at the revision it is written over, so a concurrent edit cannot be lost.
+#[implements("FR-055-AC-3", "FR-055-AC-19", "FR-055-AC-23")]
 fn write_program_scope(
     store: &mut dyn ProgramStore,
     program: &str,
     scope: Option<Scope>,
+    keep_description: bool,
 ) -> Result<Option<Scope>, Error> {
+    let mut stored = None;
     program_registry::edit(store, program, &setter(), |file| {
-        file.scope.clone_from(&scope);
+        let mut next = scope.clone();
+        if let Some(next) = next.as_mut().filter(|_| keep_description) {
+            next.description = ix_board::work_scope::edited_description(None, file.scope.as_ref());
+        }
+        file.scope.clone_from(&next);
+        stored = next;
         Ok(())
     })
     .map_err(review)?;
-    Ok(scope)
+    Ok(stored)
 }
 
 /// Refuses a lane scope whose ticket references another lane's scope already reserves, with the
@@ -531,8 +552,9 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
         } => {
             let owner = Owner::resolve(&owner)?;
             let refs = resolve_refs(&snapshot()?, &refs)?;
+            let keep_description = description.is_none();
             let scope = Scope::new(refs, description, &setter());
-            let stored = owner.write(Some(scope))?;
+            let stored = owner.write(Some(scope), keep_description)?;
             Ok(Output::ScopeShow(ScopeShow {
                 owner: owner.owner(),
                 scope: stored,
@@ -547,7 +569,7 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
         }
         ScopeCommand::Clear { owner } => {
             let owner = Owner::resolve(&owner)?;
-            owner.write(None)?;
+            owner.write(None, false)?;
             Ok(Output::ScopeShow(ScopeShow {
                 owner: owner.owner(),
                 scope: None,
@@ -804,9 +826,10 @@ fn render_scope(scope: &Scope) -> Vec<String> {
         scope.set_by,
         ix_board::work_scope::rfc3339(scope.set_at_ms)
     )];
-    if let Some(description) = &scope.description {
-        lines.push(format!("description: {description}"));
-    }
+    lines.push(format!(
+        "description: {}",
+        scope.description.as_deref().unwrap_or("(none)")
+    ));
     lines.extend(scope.refs.iter().map(|r| format!("  {r}")));
     lines
 }
@@ -990,7 +1013,7 @@ mod tests {
             set_at_ms: 42,
         };
         assert_eq!(
-            write_program_scope(&mut store, "EXAMPLE", Some(scope.clone())).unwrap(),
+            write_program_scope(&mut store, "EXAMPLE", Some(scope.clone()), false).unwrap(),
             Some(scope.clone())
         );
         let stored = reload(&mut store);
@@ -1002,12 +1025,52 @@ mod tests {
             "other keys kept"
         );
         let shown = Owner::Program(Box::new(stored.clone())).read().unwrap();
-        assert_eq!(shown, Some(scope));
+        assert_eq!(shown, Some(scope.clone()));
         assert_eq!(
-            write_program_scope(&mut store, "EXAMPLE", None).unwrap(),
+            write_program_scope(&mut store, "EXAMPLE", None, false).unwrap(),
             None
         );
         assert_eq!(reload(&mut store).scope().scope, None);
+    }
+
+    #[test]
+    #[trace("FR-055-AC-23")]
+    fn program_scope_set_keeps_clears_or_replaces_the_description() {
+        let (mut store, _) = program_in_store();
+        let with = |description: Option<&str>| Scope {
+            refs: vec![ScopeRef {
+                kind: ScopeRefKind::Ticket,
+                id: "EX-4".into(),
+                label: None,
+            }],
+            description: description.map(str::to_owned),
+            set_by: "host-a:example:lead".into(),
+            set_at_ms: 42,
+        };
+        let description = |store: &mut MemoryStore| {
+            reload(store)
+                .scope()
+                .scope
+                .as_ref()
+                .and_then(|scope| scope.description.clone())
+        };
+        write_program_scope(&mut store, "EXAMPLE", Some(with(Some("alpha"))), false).unwrap();
+        // No --description: the current description is kept and shown.
+        let kept = write_program_scope(&mut store, "EXAMPLE", Some(with(None)), true).unwrap();
+        assert_eq!(kept.unwrap().description.as_deref(), Some("alpha"));
+        assert_eq!(description(&mut store).as_deref(), Some("alpha"));
+        // A new description replaces it.
+        write_program_scope(&mut store, "EXAMPLE", Some(with(Some("beta"))), false).unwrap();
+        assert_eq!(description(&mut store).as_deref(), Some("beta"));
+        // --description "" clears it (Scope::new drops empty text).
+        let cleared = Scope::new(with(None).refs, Some(String::new()), "x");
+        write_program_scope(&mut store, "EXAMPLE", Some(cleared), false).unwrap();
+        assert_eq!(description(&mut store), None);
+        let text = render_scope(&with(None));
+        assert!(
+            text.iter().any(|line| line == "description: (none)"),
+            "{text:?}"
+        );
     }
 
     #[test]

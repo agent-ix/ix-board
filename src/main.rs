@@ -311,7 +311,7 @@ enum FleetCommand {
         /// Initiative or project names, kind:id refs, or ticket identifiers, in order.
         #[arg(required = true, num_args = 1..)]
         refs: Vec<String>,
-        /// Plain-language description of the work.
+        /// Plain-language description of the work; without it the current one is kept, and "" clears it.
         #[arg(long)]
         description: Option<String>,
     },
@@ -1862,6 +1862,7 @@ fn run_fleet_assign(
     let set_by = writer.name.clone();
     let request = assign::AssignRequest {
         lane,
+        keep_description: description.is_none(),
         scope: ix_board::work_scope::Scope::new(resolved, description, &set_by),
         orchestrator,
     };

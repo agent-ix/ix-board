@@ -220,6 +220,19 @@ impl From<&Scope> for relay_core::LaneScope {
     }
 }
 
+/// The description a `scope set` or `fleet assign` writes: without `--description` (`edit` is
+/// `None`) the current scope's description is kept; `--description ""` clears it; any other
+/// text replaces it.
+#[must_use]
+#[implements("FR-055-AC-23")]
+pub fn edited_description(edit: Option<String>, current: Option<&Scope>) -> Option<String> {
+    match edit {
+        None => current.and_then(|scope| scope.description.clone()),
+        Some(text) if text.trim().is_empty() => None,
+        Some(text) => Some(text),
+    }
+}
+
 impl Scope {
     /// A scope set now by `set_by`.
     #[must_use]
@@ -688,6 +701,29 @@ mod tests {
     use super::*;
     use crate::Project;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-055-AC-23")]
+    fn scope_set_keeps_the_description_without_one_clears_on_empty_and_replaces_otherwise() {
+        let current = Scope::new(Vec::new(), Some("old".to_owned()), "x");
+        assert_eq!(
+            edited_description(None, Some(&current)).as_deref(),
+            Some("old")
+        );
+        assert_eq!(edited_description(None, None), None);
+        assert_eq!(
+            edited_description(Some(String::new()), Some(&current)),
+            None
+        );
+        assert_eq!(
+            edited_description(Some("  ".to_owned()), Some(&current)),
+            None
+        );
+        assert_eq!(
+            edited_description(Some("new".to_owned()), Some(&current)).as_deref(),
+            Some("new")
+        );
+    }
 
     fn project(id: &str, name: &str, initiative: Option<(&str, &str)>) -> Project {
         let initiatives: Vec<_> = initiative
