@@ -298,7 +298,6 @@ fn a_sent_assignment_stores_the_list_records_the_row_and_returns_without_waiting
     assert_eq!(rows[1].3, None);
 }
 
-#[trace("FR-035-AC-3")]
 #[trace("FR-055-AC-23")]
 #[test]
 fn an_assignment_without_a_description_keeps_the_lanes_and_empty_clears_it() {
@@ -333,6 +332,7 @@ fn an_assignment_without_a_description_keeps_the_lanes_and_empty_clears_it() {
     assert!(render_text(&report).contains("description: (none)"));
 }
 
+#[trace("FR-035-AC-3")]
 #[test]
 fn a_send_failure_writes_no_list_and_no_row() {
     let mut bus = MemBus::new();
