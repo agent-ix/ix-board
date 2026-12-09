@@ -24,7 +24,8 @@ A separate workstream (a second set of work for the same coordinator) is a separ
 
 The factory panel shows the caller's program scope. "Set the factory panel to X" means `ix-board scope set --program P X`. A user can override one pane with `/factory scope <name|ref|all>`; only the user types that.
 
-A lane scope is set with `ix-board scope set --lane <server:workspace:tab> <refs> --description "…"` and read with `ix-board scope show --lane <server:workspace:tab>`.
+A lane scope is set with `ix-board scope set --lane <server:workspace:tab> <refs> --description "…"` and read with `ix-board scope show --lane <server:workspace:tab>`. Without `--description`, `scope set` keeps the current description; `--description ""` clears it.
+
 
 Every program review command takes `--program <P>`; the default is the program whose Herdr workspace is the caller's. Check the scoped initiatives, projects and GitHub repositories, and see projects in the scoped initiatives that the scope does not hold:
 

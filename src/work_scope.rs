@@ -220,6 +220,14 @@ impl From<&Scope> for relay_core::LaneScope {
     }
 }
 
+/// The description a write without `--description` keeps: the current scope's. With the flag,
+/// [`Scope::new`] replaces it, and drops blank text so `--description ""` clears it.
+#[must_use]
+#[implements("FR-055-AC-23")]
+pub fn kept_description(current: Option<&Scope>) -> Option<String> {
+    current.and_then(|scope| scope.description.clone())
+}
+
 impl Scope {
     /// A scope set now by `set_by`.
     #[must_use]
@@ -688,6 +696,18 @@ mod tests {
     use super::*;
     use crate::Project;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-055-AC-23")]
+    fn a_description_is_kept_without_one_cleared_on_blank_and_replaced_otherwise() {
+        let new = |text: &str| Scope::new(Vec::new(), Some(text.to_owned()), "x").description;
+        let current = Scope::new(Vec::new(), Some("old".to_owned()), "x");
+        assert_eq!(kept_description(Some(&current)).as_deref(), Some("old"));
+        assert_eq!(kept_description(None), None);
+        assert_eq!(new(""), None);
+        assert_eq!(new("  "), None);
+        assert_eq!(new("new").as_deref(), Some("new"));
+    }
 
     fn project(id: &str, name: &str, initiative: Option<(&str, &str)>) -> Project {
         let initiatives: Vec<_> = initiative
