@@ -9,7 +9,7 @@
 
 use super::observed::ObservedEvent;
 use crate::model::{Issue, IssueBatch, WorkflowStateType};
-use crate::work_scope::{Scope, ScopeRef};
+use crate::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_trace_rs::implements;
 use relay_core::assignment::lane_address;
 use relay_core::fleet::{FleetLane, fleet_registry};
@@ -455,11 +455,79 @@ fn validate_tickets<'a>(
     Ok(found)
 }
 
-/// The assignment body: per ticket in order, the identifier, title, state and description exactly
-/// as read (the description carries the acceptance criteria) and the queue position.
-#[must_use]
+/// Resolve the entire order against one tracker read before sending.
+///
+/// # Errors
+///
+/// Stale evidence, missing program scope or a reference outside that scope.
+pub fn assignment_batch(
+    program: Option<&Scope>,
+    refs: &[ScopeRef],
+    snapshot: &crate::WorkspaceSnapshot,
+    stale: bool,
+    now: i64,
+) -> Result<IssueBatch, AssignError> {
+    if stale || !(0..=crate::CACHE_TTL_SECONDS).contains(&now.saturating_sub(snapshot.fetched_at)) {
+        return Err(AssignError::Refused(
+            "assignment requires fresh tracker evidence".into(),
+        ));
+    }
+    let scope = program
+        .filter(|s| !s.refs.is_empty())
+        .ok_or_else(|| AssignError::Refused("program has no scope".into()))?;
+    let members = scope.members(snapshot);
+    let projects = scope.project_ids(snapshot);
+    let mut issues = Vec::new();
+    for reference in refs {
+        let allowed = match reference.kind {
+            ScopeRefKind::Ticket => {
+                let mut matching = snapshot
+                    .issues
+                    .iter()
+                    .filter(|i| i.identifier.eq_ignore_ascii_case(&reference.id));
+                let issue = matching
+                    .next()
+                    .ok_or_else(|| AssignError::Unreadable(reference.id.clone()))?;
+                if matching.next().is_some() {
+                    return Err(AssignError::Refused(format!(
+                        "ambiguous ticket {}",
+                        reference.id
+                    )));
+                }
+                issues.push(issue.clone());
+                members.contains(&reference.id.to_ascii_uppercase())
+            }
+            ScopeRefKind::Project => projects.contains(&crate::ProjectId(reference.id.clone())),
+            ScopeRefKind::Initiative => scope
+                .refs
+                .iter()
+                .any(|r| r.kind == reference.kind && r.id == reference.id),
+        };
+        if !allowed {
+            return Err(AssignError::Refused(format!(
+                "{} outside program scope",
+                reference.key()
+            )));
+        }
+    }
+    Ok(IssueBatch {
+        issues,
+        complete: true,
+        missing: Vec::new(),
+    })
+}
+
+/// Full assignment text when it fits, otherwise an ordered scope lookup.
+///
+/// # Errors
+///
+/// Unsafe source text or a reference list that exceeds the relay limit.
 #[implements("FR-035-AC-2")]
-pub fn assignment_text(lane: &str, scope: &Scope, issues: &[&Issue]) -> String {
+pub fn assignment_text(
+    lane: &str,
+    scope: &Scope,
+    issues: &[&Issue],
+) -> Result<String, AssignError> {
     let total = issues.len();
     let mut out = match issues.first() {
         Some(first) => format!(
@@ -490,7 +558,30 @@ pub fn assignment_text(lane: &str, scope: &Scope, issues: &[&Issue]) -> String {
             description = issue.description.as_deref().unwrap_or("(none)"),
         ));
     }
-    out
+    if let Some((offset, c)) = text::first_unsafe(&out) {
+        return Err(AssignError::Text(format!(
+            "ticket text holds U+{:04X} at byte {offset}; clean the ticket in Linear",
+            u32::from(c)
+        )));
+    }
+    if out.len() <= relay_core::MAX_MESSAGE_BYTES {
+        return Ok(out);
+    }
+    let keys = scope
+        .refs
+        .iter()
+        .map(ScopeRef::key)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let compact = format!(
+        "ASSIGNMENT for lane {lane}: {keys}\nBefore acting, verify these exact ordered references with `ix-board scope show`. If missing or different, do not start this order. Read the full tickets and acceptance criteria with `ix-board issues` before starting."
+    );
+    if compact.len() > relay_core::MAX_MESSAGE_BYTES || text::first_unsafe(&compact).is_some() {
+        return Err(AssignError::Text(
+            "compact assignment exceeds the safe relay limit".into(),
+        ));
+    }
+    Ok(compact)
 }
 
 /// The first of `tickets` that the scope of a lane other than `lane` already reserves (an
@@ -643,20 +734,7 @@ pub fn assign(
     if let Err(error) = relay_core::scope::validate_lane_scope(&(&scope).into()) {
         return Err(AssignError::Refused(error.to_string()));
     }
-    let body = assignment_text(&lane, &scope, &issues);
-    if let Some((offset, c)) = text::first_unsafe(&body) {
-        return Err(AssignError::Text(format!(
-            "ticket text holds U+{:04X} at byte {offset}; clean the ticket in Linear",
-            u32::from(c)
-        )));
-    }
-    if body.len() > relay_core::MAX_MESSAGE_BYTES {
-        return Err(AssignError::Text(format!(
-            "the exact ticket text is {} bytes, over the relay limit of {}; assign fewer tickets",
-            body.len(),
-            relay_core::MAX_MESSAGE_BYTES
-        )));
-    }
+    let body = assignment_text(&lane, &scope, &issues)?;
     let sender: AgentName = writer
         .lane
         .as_ref()

@@ -1851,14 +1851,21 @@ fn run_fleet_assign(
     let mut service = ReadService::open_default(source)?;
     let snapshot = service.workspace_snapshot()?;
     let resolved = ix_board::work_scope::resolve_refs(&snapshot, refs)?;
-    let tickets: Vec<String> = resolved
-        .iter()
-        .filter(|r| r.kind == ix_board::work_scope::ScopeRefKind::Ticket)
-        .map(|r| r.id.clone())
-        .collect();
-    let batch = service.issues(&tickets)?;
-    let orchestrator = ix_board::program_registry::orchestrator_of(&lane)
-        .map_err(|e| config_error(e.to_string()))?;
+    let programs =
+        ix_board::program_registry::Programs::load().map_err(|e| config_error(e.to_string()))?;
+    let definition = ix_board::program_registry::assignment_program(&programs, &lane)
+        .map_err(|e| assign::AssignError::Refused(e.to_string()))?;
+    let program = definition.scope();
+    let batch = assign::assignment_batch(
+        program.scope.as_ref(),
+        &resolved,
+        &snapshot,
+        service
+            .cache_freshness()
+            .is_some_and(|freshness| freshness.stale),
+        ix_board::work_scope::now_ms() / 1000,
+    )?;
+    let orchestrator = program.orchestrator.clone();
     let mut relay =
         relay_core::Relay::connect(&settings.url.value, std::time::Duration::from_secs(5))
             .map_err(|e| assign::AssignError::Relay(format!("connect: {e}")))?

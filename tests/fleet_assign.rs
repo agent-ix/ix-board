@@ -9,7 +9,7 @@
 use ix_board::fleet::FleetConfig;
 use ix_board::fleet::assign::{
     AssignBus, AssignCaller, AssignError, AssignFailure, AssignLedger, AssignReport, AssignRequest,
-    NoLedger, RegistryView, assign, render_text,
+    NoLedger, RegistryView, assign, assignment_batch, assignment_text, render_text,
 };
 use ix_board::fleet::ledger::AssignSink;
 use ix_board::fleet::observed::ObservedEvent;
@@ -484,13 +484,13 @@ fn a_first_ticket_id_of_65_bytes_fails_before_any_send() {
 
 #[trace("FR-035-AC-13")]
 #[test]
-fn a_body_over_the_relay_bound_or_with_unsafe_text_is_refused_before_the_send() {
+fn unsafe_text_is_refused_even_for_an_oversized_delivery() {
     let mut bus = MemBus::new();
     let big = issue(
         "SWM-211",
         "Coding",
         WorkflowStateType::Started,
-        &"x".repeat(5_000),
+        &format!("{}\u{202E}", "x".repeat(5_000)),
     );
     let bad = issue(
         "SWM-212",
@@ -510,6 +510,63 @@ fn a_body_over_the_relay_bound_or_with_unsafe_text_is_refused_before_the_send() 
         assert!(matches!(error, AssignError::Text(_)), "{error}");
     }
     assert!(bus.sent.is_empty());
+}
+
+#[test]
+fn oversized_assignment_sends_one_compact_order_and_keeps_the_full_scope() {
+    let mut bus = MemBus::new();
+    let big = issue(
+        "SWM-211",
+        "Coding",
+        WorkflowStateType::Started,
+        &"x".repeat(5_000),
+    );
+    let request = request(LANE, &["SWM-211", "SWM-212"]);
+    assign(
+        &mut bus,
+        &mut NoLedger,
+        &request,
+        &batch(vec![big.clone(), open("SWM-212")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert_eq!(bus.sent.len(), 1);
+    let message = &bus.sent[0].text;
+    assert!(message.len() <= relay_core::MAX_MESSAGE_BYTES);
+    assert!(message.contains("ticket:SWM-211 ticket:SWM-212"));
+    assert!(message.contains("ix-board scope show"));
+    assert!(message.contains("ix-board issues"));
+    assert_eq!(bus.lists[LANE], ["SWM-211", "SWM-212"]);
+    let mut large = request.scope.clone();
+    large.refs = vec![large.refs[0].clone(); 500];
+    assert!(matches!(
+        assignment_text(LANE, &large, &[&big]),
+        Err(AssignError::Text(_))
+    ));
+}
+
+#[test]
+fn assignment_requires_one_fresh_snapshot_and_every_reference_in_scope() {
+    let program = ticket_scope(&["SWM-211"]);
+    let mut child = open("SWM-212");
+    child.parent_id = Some(IssueId("uuid-SWM-211".into()));
+    let snapshot = ix_board::WorkspaceSnapshot {
+        issues: vec![open("SWM-211"), child, open("SWM-213")],
+        projects: vec![],
+        fetched_at: 1_000,
+    };
+    let lane = ticket_scope(&["SWM-212"]);
+    let found = assignment_batch(Some(&program), &lane.refs, &snapshot, false, 1_001).unwrap();
+    assert_eq!(found.issues[0].identifier, "SWM-212");
+    assert!(assignment_batch(None, &lane.refs, &snapshot, false, 1_001).is_err());
+    assert!(assignment_batch(Some(&program), &lane.refs, &snapshot, true, 1_001).is_err());
+    assert!(assignment_batch(Some(&program), &lane.refs, &snapshot, false, 1_301).is_err());
+    let mut mixed = ticket_scope(&["SWM-212", "SWM-213"]);
+    assert!(assignment_batch(Some(&program), &mixed.refs, &snapshot, false, 1_001).is_err());
+    mixed.refs[1].kind = ScopeRefKind::Project;
+    mixed.refs[1].id = "p".into();
+    assert!(assignment_batch(Some(&program), &mixed.refs, &snapshot, false, 1_001).is_err());
+    assert!(assignment_batch(Some(&mixed), &mixed.refs, &snapshot, false, 1_001).is_ok());
 }
 
 #[trace("FR-035-AC-8", "FR-035-AC-13", "FR-055-AC-11")]
