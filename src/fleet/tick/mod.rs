@@ -342,7 +342,7 @@ pub struct ReadyWork {
 
 /// The sources the tick reads besides `fleet status`.
 pub trait TickSources {
-    /// Per lane (lower case), the remaining tickets of its FR-072 list in order.
+    /// Per lane (lower case), the original tickets of its FR-072 list in order.
     ///
     /// # Errors
     ///
@@ -397,6 +397,9 @@ pub trait TickSources {
 pub struct TickFacts {
     /// FR-072 lists by lane.
     pub assignments: Option<BTreeMap<String, Vec<String>>>,
+    /// Live positions of open tickets in the original lists. A missing lane in a
+    /// supplied map means unresolved evidence. Offline readers supply remaining lists.
+    pub remaining_positions: Option<BTreeMap<String, Vec<usize>>>,
     /// Host busy ratios.
     pub host_busy: Option<BTreeMap<String, f64>>,
     /// Lane-owned pull requests.
@@ -424,6 +427,28 @@ pub struct TickFacts {
 }
 
 impl TickFacts {
+    /// Index and identifier of the next open ticket, retaining the raw reservation list.
+    pub(crate) fn next_assigned(&self, lane: &str) -> Option<(usize, &str)> {
+        let tickets = self.assignments.as_ref()?.get(lane)?;
+        let position = match &self.remaining_positions {
+            Some(positions) => *positions.get(lane)?.first()?,
+            None => 0,
+        };
+        tickets.get(position).map(|id| (position, id.as_str()))
+    }
+
+    /// Unknown evidence never establishes an empty queue.
+    pub(crate) fn remaining_count(&self, lane: &str) -> Option<usize> {
+        let tickets = self.assignments.as_ref()?;
+        if tickets.get(lane).is_none_or(Vec::is_empty) {
+            return Some(0);
+        }
+        match &self.remaining_positions {
+            Some(positions) => positions.get(lane).map(Vec::len),
+            None => tickets.get(lane).map(Vec::len),
+        }
+    }
+
     /// Reads every source once; a failure is recorded, never silently an empty value.
     #[implements("FR-038-AC-24")]
     #[implements("FR-041-AC-24")]

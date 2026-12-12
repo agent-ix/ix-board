@@ -566,6 +566,85 @@ impl TickBudget {
     }
 }
 
+/// Resolve membership and closure from one cached snapshot. No Linear refresh on a tick.
+fn assignment_states(
+    scope: &crate::work_scope::Scope,
+    snapshot: &crate::WorkspaceSnapshot,
+    now_ms: i64,
+) -> Result<BTreeMap<String, bool>, String> {
+    let age = now_ms.saturating_sub(snapshot.fetched_at.saturating_mul(1_000));
+    if !(0..=crate::CACHE_TTL_SECONDS * 1_000).contains(&age) {
+        return Err(format!(
+            "stale or future assignment snapshot (age_ms={age})"
+        ));
+    }
+    let members = scope.members(snapshot);
+    Ok(snapshot
+        .issues
+        .iter()
+        .filter_map(|issue| {
+            let key = issue.identifier.to_ascii_uppercase();
+            members
+                .contains(&key)
+                .then(|| (key, crate::issue_is_open(issue)))
+        })
+        .collect())
+}
+
+fn cached_assignment_states(
+    scope: Option<crate::work_scope::Scope>,
+    now_ms: i64,
+) -> Result<BTreeMap<String, bool>, String> {
+    let scope = scope.ok_or("program scope unavailable")?;
+    let snapshot = crate::LinearGraphQlSource::from_env()
+        .and_then(crate::ReadService::open_default)
+        .and_then(|service| service.cached_workspace_snapshot())
+        .map_err(|error| error.to_string())?
+        .ok_or("no cached assignment snapshot")?;
+    assignment_states(&scope, &snapshot, now_ms)
+}
+
+fn reconcile_assignments(
+    facts: &mut TickFacts,
+    report: &mut FleetReport,
+    states: Result<BTreeMap<String, bool>, String>,
+) {
+    let Some(assignments) = &facts.assignments else {
+        return;
+    };
+    let mut positions = BTreeMap::new();
+    let mut defects = Vec::new();
+    for row in &report.rows {
+        let key = row.lane.to_lowercase();
+        let Some(tickets) = assignments.get(&key).filter(|list| !list.is_empty()) else {
+            continue;
+        };
+        let mut open = Vec::new();
+        let result = tickets.iter().enumerate().try_for_each(|(index, ticket)| {
+            let members = states.as_ref().map_err(Clone::clone)?;
+            match members.get(&ticket.to_ascii_uppercase()) {
+                Some(true) => open.push(index),
+                Some(false) => {}
+                None => return Err(format!("{ticket} missing or outside program scope")),
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                positions.insert(key, open);
+            }
+            Err(reason) if row.class == crate::fleet::ClassKind::Idle => {
+                defects.push((row.lane.clone(), reason));
+            }
+            Err(_) => {}
+        }
+    }
+    facts.remaining_positions = Some(positions);
+    for (lane, reason) in defects {
+        report.add_unreadable_lane_source("tick.assignment_states", &lane, reason);
+    }
+}
+
 /// Run a tick within `timeout`. The engine runs with the configured host budget; the fact sources
 /// and the commit share what remains (see [`TickBudget`]). The CLI process supervisor also bounds
 /// library calls and the final commit.
@@ -621,13 +700,24 @@ pub fn run_with_timeout(
     }
     live::record_session_turn_page(&config, &settings, &role_observations, &mut report);
     let mut source_config = config.clone();
-    source_config.host_timeout = budget.sources(Instant::now());
-    let facts = TickFacts::read_bounded(
+    let start = Instant::now();
+    source_config.host_timeout = budget.sources(start);
+    let scope = selected.and_then(|program| program.scope().scope.clone());
+    let now_ms = report.run_ms;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(cached_assignment_states(scope, now_ms));
+    });
+    let mut facts = TickFacts::read_bounded(
         Arc::new(live_sources(&report, leases, &source_config, &settings)),
         report.run_ms,
         config.tick_interval.as_secs(),
         source_config.host_timeout,
     );
+    let states = rx
+        .recv_timeout(source_config.host_timeout.saturating_sub(start.elapsed()))
+        .unwrap_or_else(|error| Err(format!("assignment snapshot unavailable: {error}")));
+    reconcile_assignments(&mut facts, &mut report, states);
     config.host_timeout = budget.commit(Instant::now());
     let orders = StandingOrders::load(settings.standing_orders_path.as_deref());
     let mut bus = connect(config.host_timeout).map_err(FleetError::Tick)?;

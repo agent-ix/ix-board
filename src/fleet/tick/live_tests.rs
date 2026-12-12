@@ -13,6 +13,87 @@ use std::collections::BTreeSet;
 
 struct CannedProm;
 
+#[test]
+fn live_assignment_projection_requires_fresh_members_and_keeps_reservations() {
+    use crate::work_scope::{Scope, resolve_refs};
+    let mut snapshot = crate::WorkspaceSnapshot {
+        fetched_at: 1_000,
+        ..Default::default()
+    };
+    for (id, state) in [
+        ("SWM-1", "completed"),
+        ("SWM-2", "canceled"),
+        ("SWM-3", "duplicate"),
+        ("SWM-4", "started"),
+        ("SWM-5", "started"),
+    ] {
+        snapshot.issues.push(
+            serde_json::from_value(serde_json::json!({
+                "id": id, "identifier": id, "title": id, "state": state, "state_name": state,
+                "state_type": state, "team_key": "SWM", "priority": 1, "sort_order": 1,
+                "blocked_by": [], "attachment_urls": [], "attachments_complete": true
+            }))
+            .unwrap(),
+        );
+    }
+    let tickets = vec![
+        "SWM-1".into(),
+        "SWM-2".into(),
+        "SWM-3".into(),
+        "SWM-4".into(),
+    ];
+    let scope = Scope::new(resolve_refs(&snapshot, &tickets).unwrap(), None, "h:w:plan");
+    let mut report = build_report(
+        &FleetConfig::default(),
+        &Sources {
+            relay: Ok(RelaySnapshot {
+                now_ms: 1_000_000,
+                registrations: vec![RegInfo {
+                    addr: "h:w:code".into(),
+                    queue: "h:w:code".into(),
+                    session_id: None,
+                    last_seen_ms: 1_000_000,
+                    has_pane: true,
+                }],
+                ..RelaySnapshot::default()
+            }),
+            series: None,
+        },
+        1_000_000,
+    );
+    report.rows[0].class = crate::fleet::ClassKind::Idle;
+    report.defects.clear();
+    let mut facts = TickFacts {
+        assignments: Some(BTreeMap::from([("h:w:code".into(), tickets.clone())])),
+        ..Default::default()
+    };
+    let fresh = assignment_states(&scope, &snapshot, 1_000_000).unwrap();
+    assert!(!fresh.contains_key("SWM-5"));
+    reconcile_assignments(&mut facts, &mut report, Ok(fresh.clone()));
+    assert_eq!(facts.next_assigned("h:w:code"), Some((3, "SWM-4")));
+    assert_eq!(facts.remaining_count("h:w:code"), Some(1));
+    assert_eq!(facts.assignments.as_ref().unwrap()["h:w:code"], tickets);
+    for now in [999_999, 1_000_001 + crate::CACHE_TTL_SECONDS * 1_000] {
+        let states = assignment_states(&scope, &snapshot, now);
+        assert!(states.is_err());
+        reconcile_assignments(&mut facts, &mut report, states);
+        assert_eq!(facts.remaining_count("h:w:code"), None);
+    }
+    for ticket in ["SWM-5", "SWM-404"] {
+        let mut invalid = report.clone();
+        invalid.defects.clear();
+        facts
+            .assignments
+            .as_mut()
+            .unwrap()
+            .insert("h:w:code".into(), vec![ticket.into(), "SWM-4".into()]);
+        reconcile_assignments(&mut facts, &mut invalid, Ok(fresh.clone()));
+        assert!(invalid.defects[0].is_lane_evidence_for("h:w:code"));
+        assert_eq!(facts.next_assigned("h:w:code"), None);
+        assert_eq!(facts.remaining_count("h:w:code"), None);
+    }
+}
+
 impl PromQuery for CannedProm {
     fn query(&self, expr: &str) -> Result<String, SourceError> {
         let result = if expr.starts_with("ix_fleet_host_busy_ratio{host=\"host-a\"}") {

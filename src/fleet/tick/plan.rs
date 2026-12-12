@@ -596,27 +596,22 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
                 if investigation_pending {
                     continue;
                 }
-                let ticket = input
-                    .facts
-                    .assignments
-                    .as_ref()
-                    .and_then(|a| a.get(&row.lane.to_lowercase()))
-                    .and_then(|t| t.first().cloned());
-                match (ticket, &input.facts.assignments) {
-                    (Some(ticket), _) => ctx.lane_cond(
+                let key = row.lane.to_lowercase();
+                match input.facts.next_assigned(&key) {
+                    Some((position, ticket)) => ctx.lane_cond(
                         ActionKind::PushNextTicket,
                         row,
                         "idle_with_assignment",
                         json!({"ticket": ticket, "assignment_list": {
-                            "source": "ix-relay FR-072", "position": 0}}),
+                            "source": "ix-relay FR-072", "position": position}}),
                     ),
-                    (None, Some(_)) => ctx.lane_cond(
+                    None if input.facts.remaining_count(&key) == Some(0) => ctx.lane_cond(
                         ActionKind::RouteIdleLane,
                         row,
                         "idle_assignment_list_empty",
                         json!({"class": "IDLE"}),
                     ),
-                    (None, None) => {}
+                    None => {}
                 }
             }
             ClassKind::Blocked => ctx.blocked(row),
