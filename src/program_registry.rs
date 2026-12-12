@@ -780,7 +780,7 @@ pub fn select_configured(explicit: Option<&str>) -> Result<ProgramDefinition, Re
 /// # Errors
 ///
 /// Missing, ambiguous or invalid roster ownership.
-#[implements("FR-055-AC-11")]
+#[implements("FR-055-AC-11", "FR-035-AC-17")]
 pub fn assignment_program(
     programs: &Programs,
     lane: &str,
@@ -1626,7 +1626,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-055-AC-11")]
+    #[trace("FR-055-AC-11", "FR-035-AC-17")]
     fn the_orchestrator_comes_from_the_program_listing_the_lane() {
         let mut programs = with_other();
         programs.records.push(record(

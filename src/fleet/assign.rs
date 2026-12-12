@@ -460,6 +460,7 @@ fn validate_tickets<'a>(
 /// # Errors
 ///
 /// Stale evidence, missing program scope or a reference outside that scope.
+#[implements("FR-035-AC-17")]
 pub fn assignment_batch(
     program: Option<&Scope>,
     refs: &[ScopeRef],
@@ -522,7 +523,7 @@ pub fn assignment_batch(
 /// # Errors
 ///
 /// Unsafe source text or a reference list that exceeds the relay limit.
-#[implements("FR-035-AC-2")]
+#[implements("FR-035-AC-2", "FR-035-AC-13", "FR-035-AC-18")]
 pub fn assignment_text(
     lane: &str,
     scope: &Scope,
@@ -644,7 +645,7 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
     "FR-035-AC-5",
     "FR-035-AC-8"
 )]
-#[implements("FR-035-AC-13", "FR-035-AC-14", "FR-055-AC-23")]
+#[implements("FR-035-AC-13", "FR-035-AC-14", "FR-055-AC-23", "FR-035-AC-18")]
 pub fn assign(
     bus: &mut impl AssignBus,
     ledger: &mut impl AssignLedger,

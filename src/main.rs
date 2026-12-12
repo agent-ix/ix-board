@@ -1835,7 +1835,7 @@ fn run_fleet_capacity_window(
         .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))
 }
 
-#[implements("FR-055-AC-11", "FR-055-AC-23")]
+#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17")]
 fn run_fleet_assign(
     lane: String,
     refs: &[String],

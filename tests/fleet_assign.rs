@@ -513,6 +513,7 @@ fn unsafe_text_is_refused_even_for_an_oversized_delivery() {
 }
 
 #[test]
+#[trace("FR-035-AC-13", "FR-035-AC-18")]
 fn oversized_assignment_sends_one_compact_order_and_keeps_the_full_scope() {
     let mut bus = MemBus::new();
     let big = issue(
@@ -546,6 +547,7 @@ fn oversized_assignment_sends_one_compact_order_and_keeps_the_full_scope() {
 }
 
 #[test]
+#[trace("FR-035-AC-17")]
 fn assignment_requires_one_fresh_snapshot_and_every_reference_in_scope() {
     let program = ticket_scope(&["SWM-211"]);
     let mut child = open("SWM-212");
