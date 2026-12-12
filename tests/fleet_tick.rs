@@ -1082,7 +1082,8 @@ fn live_assignment_projection_persists_actual_push_through_reassignment() {
     assert_eq!(push.detail["assignment_list"]["position"], 1);
     assert_eq!(
         rig.sql("SELECT remaining_assigned FROM lane_tick", |r| r
-            .get::<_, i64>(0)),
+            .get::<_, i64>(0)
+            .unwrap()),
         [1]
     );
     rig.assign(LANE, &["SWM-3"]);
