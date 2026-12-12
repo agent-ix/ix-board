@@ -7,14 +7,17 @@ relationships:
     type: implements
 provenance:
   source: SWM-2
-description: The ix-board library and CLI SHALL return an ordered ready queue for a requested team using project running state, blocker dependencies, and spec state.
+description: The ix-board library and CLI SHALL return an ordered ready queue for a selected program scope or an explicit team using project running state, blocker dependencies, and spec state.
 dependencies: []
 ---
 # FR-001: Produce a reasoned ready queue
 
 ## Description
 
-The ix-board `next --team <T>` command SHALL return eligible, not-yet-active
+The ix-board `next --program <P>` command SHALL return the ready queue of the
+stored program scope. Bare `next` SHALL apply the same rule to the caller's
+selected program. A missing or empty scope SHALL fail without falling back to
+the team's queue. The explicit `next --team <T>` command SHALL return eligible, not-yet-active
 tickets for the requested team. A project is running only when its Linear state
 is `Started`; `Paused` projects and their tickets are excluded. Issue states
 `Completed` and `Canceled` are closed; all other issue states are open. For
@@ -36,7 +39,7 @@ its inclusion and position.
 
 ## Inputs
 
-- A team identifier accepted by `next --team <T>`.
+- A selected program with stored scope or a team identifier accepted by `next --team <T>`.
 - Structured project, ticket, spec-state, and `blocked-by` dependency data.
 
 ## Outputs
@@ -55,6 +58,7 @@ its inclusion and position.
 | FR-001-AC-4 | A ticket remains excluded while any prerequisite in any recursive `blocked-by` layer, including a cross-team prerequisite, is not `Completed`; a canceled prerequisite does not resolve the block. | Test |
 | FR-001-AC-5 | Eligible tickets are ordered by project priority/manual order, then ticket priority/manual order, with identifiers as final tie-breakers; each row explains its project, step, and readiness. | Test |
 | FR-001-AC-6 | Given identical structured fixture data, repeated calls return the same rows, order, and reasons. | Test |
+| FR-001-AC-7 | Explicit and default program selection yield the ready rows and warnings of the program's scope status. A missing or empty scope fails. An eligible ticket in another project of the same team appears only in explicit team discovery when outside the program. | Test |
 
 ## Dependencies
 

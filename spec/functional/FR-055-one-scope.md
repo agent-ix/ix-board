@@ -58,9 +58,9 @@ JSON field.
 4. **Membership.** A ticket is in a scope when a ticket reference names it or one of
    its ancestors, its project is a project reference, or its project belongs to an
    initiative reference, all read from the Linear snapshot.
-5. **Current ticket.** The first ticket reference of a lane scope is the lane's
-   current ticket. `fleet status` reports each lane's scope as `scope` and its
-   current ticket as `current`. The explicit ticket references of every lane scope
+5. **Assignment order.** Reference order describes the assignment. `fleet status`
+   reports each lane's scope as `scope` and independently derives `observed` from
+   execution evidence. The explicit ticket references of every lane scope
    are the tickets reserved to that lane for the coordinator and the tick.
 6. **Checks.** A lane whose observed ticket (from its branch or working directory,
    [FR-037](./FR-037-fleet-observed-ticket-and-drift.md)) is resolved and not in its scope
@@ -175,7 +175,7 @@ JSON field.
 | FR-055-AC-3 | `scope set --program P` writes `scope` (refs with id and label, description, set_by, set_at_ms) to the program document and `scope show --program P` reads it back; `scope clear --program P` removes it. | Test |
 | FR-055-AC-4 | A ticket is in scope through an explicit ticket reference or an ancestor's, a project reference, or an initiative reference's projects, and not otherwise. | Test |
 | FR-055-AC-5 | `scope status`, `scope plan`, `scope hygiene` and `scope expand` with `--program P` report the selection of the program's scope references. | Test |
-| FR-055-AC-6 | The first ticket reference of a lane scope is the lane's `current` ticket in `fleet status`, and the lane's explicit ticket references are its reserved tickets. | Test |
+| FR-055-AC-6 | Fleet status preserves the ordered scope and reports activity only through `observed`, with no `current` field or inference from reference order. The lane's explicit ticket references remain its reserved tickets. | Test |
 | FR-055-AC-7 | A resolved observed ticket outside the lane scope gives one `out_of_scope` notice naming both, and an observed ticket missing from the snapshot or read against a stale snapshot gives none under ticket, project and initiative scopes; two lanes sharing a project or initiative reference give one `scope_overlap` notice naming both lanes and the shared references. | Test |
 | FR-055-AC-8 | A program document without `"version": 1` is refused with a message naming its version, that programs live in the relay, the `program delete P --revision N` command with its revision, the command path (`program create`, `program set`, `program lane add`, `program repo add`, `scope set --program`) and docs/scope.md; `program create` refuses a program that exists and a name that differs from an existing one only in case. | Test |
 | FR-055-AC-9 | Without `--program`, a program that lists the caller in `lanes` or as a role is chosen over one that only shares its Herdr workspace; several candidates at the deciding step exit 3 naming them; an unknown caller is an error; `[fleet].program` is refused. | Test |
