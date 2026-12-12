@@ -1318,13 +1318,7 @@ mod rollout_tests {
             .find(|lane| lane.lane == "draco:qsl:code")
             .expect("lane");
         assert_eq!(working.class, ClassKind::Working);
-        assert_eq!(
-            working
-                .scope
-                .as_ref()
-                .and_then(crate::work_scope::Scope::current),
-            Some("QSL-7")
-        );
+        assert_eq!(working.scope.as_ref().unwrap().tickets(), ["QSL-7"]);
     }
 
     #[test]
