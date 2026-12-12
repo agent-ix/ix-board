@@ -6,6 +6,7 @@
 use crate::program_registry::{connect_within, fetch};
 use crate::program_review::ProgramScope;
 use crate::{LinearGraphQlSource, NextStep, ReadService, WorkflowStateType, WorkspaceSnapshot};
+use ix_trace_rs::implements;
 use relay_work_wire::{AssignmentStatus, ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -54,6 +55,7 @@ struct Event {
 }
 
 impl Event {
+    #[implements("FR-057-AC-3")]
     fn main_stop(&self) -> bool {
         self.hook_event_name == "Stop"
             && !self.stop_hook_active
@@ -61,6 +63,7 @@ impl Event {
             && !self.session_id.trim().is_empty()
     }
 
+    #[implements("FR-057-AC-2")]
     fn owns(&self, work: &Snapshot, pane: &str) -> bool {
         self.main_stop()
             && work.binding.session == self.session_id
@@ -84,6 +87,7 @@ struct Report {
     status: &'static str,
 }
 
+#[implements("FR-057-AC-1", "FR-057-AC-2")]
 fn evaluate(
     lane: &str,
     program: &ProgramScope,
@@ -218,6 +222,7 @@ fn evaluate(
     Ok(report)
 }
 
+#[implements("FR-057-AC-2")]
 fn read_work(target: &Target, event: Option<&Event>) -> Result<Snapshot, &'static str> {
     let mut command = std::process::Command::new("agent-msg");
     command.arg("work");
@@ -242,6 +247,7 @@ fn read_work(target: &Target, event: Option<&Event>) -> Result<Snapshot, &'stati
     Ok(work)
 }
 
+#[implements("FR-057-AC-2", "FR-057-AC-3")]
 fn inspect(target: &Target, stop: bool) -> Result<Report, &'static str> {
     let event = if stop {
         let mut bytes = Vec::new();
@@ -280,6 +286,7 @@ fn inspect(target: &Target, stop: bool) -> Result<Report, &'static str> {
     )
 }
 
+#[implements("FR-057-AC-4")]
 fn claim(directory: &Path, report: &Report, ticket: &str) -> std::io::Result<bool> {
     let key = serde_json::to_vec(&(
         &report.program,
@@ -297,6 +304,7 @@ fn claim(directory: &Path, report: &Report, ticket: &str) -> std::io::Result<boo
     }
 }
 
+#[implements("FR-057-AC-3", "FR-057-AC-4")]
 fn response(report: &Report, enforce: bool, directory: &Path) -> Value {
     if enforce
         && let Some(ticket) = &report.next
@@ -310,6 +318,7 @@ fn response(report: &Report, enforce: bool, directory: &Path) -> Value {
 }
 
 /// Keep Stop bounded even if a cache, credential helper or stdin stalls.
+#[implements("FR-057-AC-1", "FR-057-AC-3")]
 pub fn run(command: Command) -> ExitCode {
     let (target, stop, enforce) = match command {
         Command::Check(target) => (target, false, false),

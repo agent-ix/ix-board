@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::*;
+use ix_trace_rs::trace;
 use serde_json::from_value;
 
 const LANE: &str = "draco:QSL:code";
@@ -54,6 +55,7 @@ fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
 }
 
 #[test]
+#[trace("FR-057-AC-1")]
 fn progress_and_candidates_follow_assignment_order_and_readiness() {
     let (program, work, mut data) = fixture();
     let report = evaluate(LANE, &program, &work, &data, NOW).unwrap();
@@ -88,6 +90,7 @@ fn progress_and_candidates_follow_assignment_order_and_readiness() {
 }
 
 #[test]
+#[trace("FR-057-AC-2")]
 fn only_current_unambiguous_lane_evidence_permits_a_start() {
     let (mut program, mut work, mut data) = fixture();
     assert!(evaluate("other:QSL:code", &program, &work, &data, NOW).is_err());
@@ -126,6 +129,7 @@ fn only_current_unambiguous_lane_evidence_permits_a_start() {
 }
 
 #[test]
+#[trace("FR-057-AC-2", "FR-057-AC-3")]
 fn only_main_stop_for_the_same_pane_and_session_is_eligible() {
     let (_, work, _) = fixture();
     let mut event: Event = from_value(
@@ -146,6 +150,7 @@ fn only_main_stop_for_the_same_pane_and_session_is_eligible() {
 }
 
 #[test]
+#[trace("FR-057-AC-3", "FR-057-AC-4")]
 fn shadow_and_write_errors_allow_stop_and_concurrent_claims_block_once() {
     let (program, work, data) = fixture();
     let report = evaluate(LANE, &program, &work, &data, NOW).unwrap();

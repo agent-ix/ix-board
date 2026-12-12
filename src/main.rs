@@ -729,7 +729,7 @@ fn parse_positive_size(value: &str) -> Result<NonZeroUsize, String> {
         .map_err(|_| "size must be a positive whole number".to_owned())
 }
 
-#[implements("FR-018-AC-20", "FR-054-AC-1", "FR-054-AC-7")]
+#[implements("FR-018-AC-20", "FR-054-AC-1", "FR-054-AC-7", "FR-057-AC-3")]
 fn main() -> std::process::ExitCode {
     let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,

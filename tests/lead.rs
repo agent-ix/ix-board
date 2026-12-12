@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Agent-IX
 
 use assert_cmd::Command;
+use ix_trace_rs::trace;
 use serde_json::Value;
 
 #[test]
+#[trace("FR-057-AC-3")]
 fn shadow_stop_reports_unknown_for_ineligible_input_without_blocking() {
     let output = Command::cargo_bin("ix-board")
         .unwrap()
