@@ -3356,8 +3356,15 @@ fn run_linear(command: Command) -> Result<Output, Error> {
             } else {
                 let definition = ix_board::program_registry::select_configured(program.as_deref())
                     .map_err(Error::from)?;
-                service
-                    .next_in_scope(definition.scope().scope.as_ref().ok_or(Error::EmptyScope)?)?
+                let scope = definition.scope().scope.as_ref()
+                    .filter(|scope| !scope.refs.is_empty())
+                    .ok_or_else(|| Error::ScopeRef {
+                        message: format!(
+                            "program {0} has no scope. Set it with `ix-board scope set --program {0} <refs>...`",
+                            definition.name()
+                        ),
+                    })?;
+                service.next_in_scope(scope)?
             };
             Ok(Output::Queue(ReadyQueue { items, warnings }))
         }
