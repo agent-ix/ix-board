@@ -579,6 +579,7 @@ fn millis(d: std::time::Duration) -> i64 {
 /// Plans one tick.
 #[implements("FR-038-AC-24", "FR-038-AC-10", "FR-034-AC-45", "FR-038-AC-26")]
 #[implements("FR-041-AC-24")]
+#[implements("FR-038-AC-20")]
 pub fn plan(input: &PlanInput<'_>) -> Plan {
     let mut ctx = Ctx {
         input,

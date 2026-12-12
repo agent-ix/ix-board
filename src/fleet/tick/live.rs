@@ -567,6 +567,7 @@ impl TickBudget {
 }
 
 /// Resolve membership and closure from one cached snapshot. No Linear refresh on a tick.
+#[implements("FR-038-AC-26")]
 fn assignment_states(
     scope: &crate::work_scope::Scope,
     snapshot: &crate::WorkspaceSnapshot,
@@ -591,6 +592,7 @@ fn assignment_states(
         .collect())
 }
 
+#[implements("FR-038-AC-26")]
 fn cached_assignment_states(
     scope: Option<crate::work_scope::Scope>,
     now_ms: i64,
@@ -604,6 +606,7 @@ fn cached_assignment_states(
     assignment_states(&scope, &snapshot, now_ms)
 }
 
+#[implements("FR-038-AC-20", "FR-038-AC-26")]
 fn reconcile_assignments(
     facts: &mut TickFacts,
     report: &mut FleetReport,
@@ -649,6 +652,7 @@ fn reconcile_assignments(
 /// and the commit share what remains (see [`TickBudget`]). The CLI process supervisor also bounds
 /// library calls and the final commit.
 #[implements("FR-038-AC-25")]
+#[implements("FR-038-AC-26")]
 pub fn run_with_timeout(
     file: Option<&toml::Value>,
     session: Option<&str>,

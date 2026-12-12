@@ -13,6 +13,7 @@ use std::collections::BTreeSet;
 
 struct CannedProm;
 
+#[trace("FR-038-AC-26")]
 #[test]
 fn live_assignment_projection_requires_fresh_members_and_keeps_reservations() {
     use crate::work_scope::{Scope, resolve_refs};

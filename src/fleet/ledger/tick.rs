@@ -199,6 +199,7 @@ impl Ledger {
     #[implements("FR-038-AC-24")]
     #[implements("FR-041-AC-15")]
     #[implements("FR-041-AC-21")]
+    #[implements("FR-039-AC-6", "FR-039-AC-11")]
     pub fn commit_tick(&mut self, commit: &TickCommit<'_>) -> Result<TickOutput, LedgerError> {
         let run_ms = commit.report.run_ms;
         let facts = commit.facts;
