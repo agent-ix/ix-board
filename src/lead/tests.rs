@@ -172,4 +172,8 @@ fn shadow_and_write_errors_allow_stop_and_concurrent_claims_block_once() {
             .any(|out| out["reason"].as_str().is_some_and(|s| s.contains("QSL-3")))
     );
     assert_eq!(response(&report, true, path), json!({}));
+    let mut reassigned = work;
+    reassigned.scope.as_mut().unwrap().set_at_ms += 1;
+    let other = evaluate(LANE, &program, &reassigned, &data, NOW).unwrap();
+    assert_eq!(response(&other, true, path)["decision"], "block");
 }

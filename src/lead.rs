@@ -74,6 +74,7 @@ struct Report {
     program: String,
     lane: String,
     assigned: Vec<String>,
+    scope_set_at_ms: i64,
     completed: usize,
     canceled: usize,
     remaining: usize,
@@ -110,6 +111,9 @@ fn evaluate(
         return Err("stale or future snapshot");
     }
     let scope = work.scope.as_ref().ok_or("missing assignment")?;
+    if scope.set_at_ms <= 0 || scope.set_at_ms > work.observed_at_ms {
+        return Err("invalid assignment timestamp");
+    }
     if scope.refs.is_empty()
         || scope.refs.iter().any(|item| {
             item.kind != ScopeRefKind::Ticket || !crate::work_scope::is_ticket_identifier(&item.id)
@@ -175,6 +179,7 @@ fn evaluate(
         program: program.program.clone(),
         lane: entry.address.clone(),
         remaining: assigned.len() - completed - canceled,
+        scope_set_at_ms: scope.set_at_ms,
         assigned,
         completed,
         canceled,
@@ -280,6 +285,7 @@ fn claim(directory: &Path, report: &Report, ticket: &str) -> std::io::Result<boo
         &report.program,
         report.lane.to_lowercase(),
         &report.assigned,
+        report.scope_set_at_ms,
         ticket,
     ))?;
     let name = format!("{:x}", Sha256::digest(key));
@@ -318,6 +324,9 @@ pub fn run(command: Command) -> ExitCode {
         .unwrap_or(Err("guard deadline"));
     if stop {
         let mut output = json!({});
+        if let Err(reason) = &result {
+            eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
+        }
         if let Ok(report) = result {
             if !enforce {
                 eprintln!("{}", json!(report));
