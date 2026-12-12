@@ -62,6 +62,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Check a single code lead or handle an opt-in Stop event.
+    Lead {
+        #[command(subcommand)]
+        command: ix_board::lead::Command,
+    },
     /// Check scoped coordinator obligations and bounded Claude Stop reminders.
     Coordinator {
         #[command(subcommand)]
@@ -758,6 +763,7 @@ fn main() -> std::process::ExitCode {
         return tick_supervisor::run(std::time::Duration::from_secs(*timeout), cli.json);
     }
     match cli.command {
+        Command::Lead { command } => return ix_board::lead::run(command),
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
@@ -3316,8 +3322,8 @@ fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
     let result = match command {
-        Command::Coordinator { .. } => {
-            unreachable!("coordinator is handled before network dispatch")
+        Command::Coordinator { .. } | Command::Lead { .. } => {
+            unreachable!("guards are handled before network dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),
         Command::Auth { .. } => unreachable!("auth commands are handled before Linear dispatch"),
