@@ -1649,18 +1649,19 @@ fn an_observed_ticket_outside_the_lane_scope_raises_out_of_scope() {
             .expect("row")
     };
     assert_eq!(row("h:w:wrong").observed.as_deref(), Some("SWM-9"));
-    assert_eq!(row("h:w:wrong").current.as_deref(), Some("SWM-1"));
     assert_eq!(row("h:w:right").observed.as_deref(), Some("SWM-4"));
     assert_eq!(
-        row("h:w:right").current.as_deref(),
-        Some("SWM-2"),
-        "the first ticket reference is current"
+        row("h:w:right").scope.as_ref().unwrap().tickets(),
+        ["SWM-2", "SWM-4"]
     );
+    let json = serde_json::to_value(row("h:w:right")).unwrap();
+    assert!(json.get("current").is_none());
+    assert_eq!(json["observed"], "SWM-4");
     assert_eq!(row("h:w:none").scope, None);
     assert_eq!(row("h:w:none").observed, None);
     let text = render_text(&report);
     assert!(
-        text.contains("scope=ticket:SWM-1  current=SWM-1  observed=SWM-9"),
+        text.contains("scope=ticket:SWM-1  observed=SWM-9"),
         "{text}"
     );
 }

@@ -754,6 +754,19 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         Ok((ready_queue(&snapshot, team)?, warnings))
     }
 
+    /// Returns the program's ready queue and warnings from the same scoped read as status.
+    ///
+    /// # Errors
+    ///
+    /// An empty scope, unresolved selector or failed workspace read prevents dispatch.
+    pub fn next_in_scope(
+        &mut self,
+        scope: &work_scope::Scope,
+    ) -> Result<(Vec<ReadyItem>, Vec<ReferenceWarning>), Error> {
+        let status = self.scope_status(&scope.selection())?;
+        Ok((status.ready_queue, status.warnings))
+    }
+
     /// Returns one project's goal, milestones, open tickets, and dependency layers.
     pub fn project_chunk(&mut self, identifier: &str) -> Result<ProjectChunk, Error> {
         if identifier.trim().is_empty() {

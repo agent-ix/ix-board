@@ -42,9 +42,6 @@ fn lane_notes(row: &LaneRow) -> String {
             .collect();
         let _ = write!(notes, "  scope={}", refs.join(","));
     }
-    if let Some(current) = &row.current {
-        let _ = write!(notes, "  current={current}");
-    }
     if let Some(observed) = &row.observed {
         let _ = write!(notes, "  observed={observed}");
     }

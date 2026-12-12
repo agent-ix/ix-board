@@ -89,12 +89,12 @@ enum Command {
         #[command(subcommand)]
         command: AuthCommand,
     },
-    /// Show the deterministic ready queue for one Linear team.
+    /// Show ready work in the selected program or an explicit Linear team.
     Next {
-        /// Linear team key; the program's linear_team when omitted.
+        /// Discover work across a Linear team, independent of program membership.
         #[arg(long, conflicts_with = "program")]
         team: Option<String>,
-        /// Registered program whose linear_team to read; the caller's program by default.
+        /// Restrict to the stored scope of this program (default: caller’s program).
         #[arg(long)]
         program: Option<String>,
     },
@@ -3311,20 +3311,6 @@ fn cadence_now_ms() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-/// The team `next` reads: `--team`, else the selected program's linear_team.
-fn next_team(team: Option<String>, program: Option<&str>) -> Result<String, Error> {
-    if let Some(team) = team {
-        return Ok(team);
-    }
-    let program = ix_board::program_registry::select_configured(program).map_err(Error::from)?;
-    program
-        .linear_team("next")
-        .map(str::to_owned)
-        .map_err(|error| Error::ProgramReview {
-            message: error.to_string(),
-        })
-}
-
 fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
@@ -3363,9 +3349,17 @@ fn run_linear(command: Command) -> Result<Output, Error> {
             unreachable!("failure clustering is handled before normal dispatch")
         }
         // The queue's JSON is a bare list, so its warnings are diagnostics (FR-046).
-        Command::Next { team, program } => service
-            .next_with_warnings(&next_team(team, program.as_deref())?)
-            .map(|(items, warnings)| Output::Queue(ReadyQueue { items, warnings })),
+        Command::Next { team, program } => {
+            let (items, warnings) = if let Some(team) = team {
+                service.next_with_warnings(&team)?
+            } else {
+                let definition = ix_board::program_registry::select_configured(program.as_deref())
+                    .map_err(Error::from)?;
+                service
+                    .next_in_scope(definition.scope().scope.as_ref().ok_or(Error::EmptyScope)?)?
+            };
+            Ok(Output::Queue(ReadyQueue { items, warnings }))
+        }
         Command::ProjectChunk { project } => service.project_chunk(&project).map(Output::Chunk),
         Command::Search { query } => service.search(&query).map(Output::Search),
         Command::Issues { identifiers } => service.issues(&identifiers).map(Output::Issues),
@@ -5369,7 +5363,6 @@ mod tests {
             compile_seconds: None,
             observed: None,
             scope: None,
-            current: None,
             pause: None,
             thresholds_defaulted: false,
             schema_version: ix_board::fleet::SCHEMA_VERSION,

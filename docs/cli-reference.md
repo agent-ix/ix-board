@@ -17,7 +17,7 @@ Commands:
   failures       Propose human-reviewed clusters for failed tests from stdin
   cache          Inspect shared cache and quota state without resolving credentials
   auth           Manage the Linear API key in the operating system credential store
-  next           Show the deterministic ready queue for one Linear team
+  next           Show ready work in the selected program or an explicit Linear team
   project-chunk  Return a project's goal, milestones, open tickets, and blocker layers
   search         Search structured project and issue fields
   issues         Read multiple exact Linear issues in one cached workspace request
@@ -129,15 +129,15 @@ Options:
 ## ix-board next
 
 ```text
-Show the deterministic ready queue for one Linear team
+Show ready work in the selected program or an explicit Linear team
 
 Usage: ix-board next [OPTIONS]
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
-      --team <TEAM>                  Linear team key; the program's linear_team when omitted
+      --team <TEAM>                  Discover work across a Linear team, independent of program membership
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
-      --program <PROGRAM>            Registered program whose linear_team to read; the caller's program by default
+      --program <PROGRAM>            Restrict to the stored scope of this program (default: caller’s program)
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
 ```
@@ -147,7 +147,11 @@ Options:
 `ix-board next --team <TEAM> --json` emits a fresh ordered queue as a
 bare array. Each item has string fields `project`, `identifier`, `title`,
 `reason`, and `next_step` (`specify` or `coding`). Warnings go to stderr.
-`next --help` lists `--json` and `--team`; it has no per-lane filter.
+`ix-board next --program P --json` returns the ordered `ready_queue` of
+`scope status --program P` in the same array format, with scope warnings on
+stderr. Bare `next` uses the caller's program. A missing or empty scope fails.
+Use `scope status --lane ADDR` to narrow work to a lane and verify membership
+in the authorized program before dispatch.
 
 The following is a trimmed capture from `ix-board next --team SWM --json`
 using ix-board 0.12.2. Project and issue labels are anonymized:
@@ -1056,7 +1060,7 @@ Exit status is 0 when the relay is readable and at least one lane row was produc
 
 A lane is `PAUSED` while an operator pause set with `agent-msg work pause --lane` is in force. The pause decides the class whatever the other evidence says. The row shows when the pause ends, who set it and why: `PAUSED  paused until_ms=1764990000000 by=host-a:team:plan: quota resets at 18:00`. Its evidence names the class the other evidence gave. An expired pause is not read. `fleet saturation` counts a `PAUSED` lane as capacity no more than a `DEAD` or `UNREACHABLE` lane.
 
-Each row also shows the lane scope (`scope`, set with `ix-board scope set --lane` or `fleet assign`), its first ticket reference as `current`, and `observed`, the ticket named by the lane's branch or worktree. An observed ticket outside the lane scope adds an `out_of_scope` notice naming both, and two lanes whose scopes share an initiative or project reference add one `scope_overlap` notice naming both lanes. See [Scope](scope.md).
+Each row also shows the lane scope (`scope`, set with `ix-board scope set --lane` or `fleet assign`), and `observed`, the ticket named by the lane's branch or worktree. An observed ticket outside the lane scope adds an `out_of_scope` notice naming both, and two lanes whose scopes share an initiative or project reference add one `scope_overlap` notice naming both lanes. See [Scope](scope.md).
 
 `[fleet].command_output_limit_bytes` sets the maximum retained bytes per stdout
 or stderr stream for fleet activity commands, including remote build status.
@@ -1222,7 +1226,7 @@ Options:
   -h, --help                         Print help
 ```
 
-Resolves each argument to a scope reference as `scope set` does (names, `kind:value` refs or ticket identifiers). Reads each ticket reference (identifier, title, state, description with its acceptance criteria) from the Linear cache and sends the exact text to the lane as one relay message. After the relay accepts the message it writes the references, with `--description` (without it the lane's current description is kept; `--description ""` clears it), as the lane scope through relay-core and records one `assignment_history` row per ticket in the fleet ledger. It then prints `sent` and exits. It does not wait for the lane and reads no receipt. The first ticket reference is the lane's `current` ticket in `fleet status`. A later `assign` replaces the lane scope; the ledger keeps the earlier tickets. Nothing is written to `PLAN-*.md`.
+Resolves each argument to a scope reference as `scope set` does (names, `kind:value` refs or ticket identifiers). Reads each ticket reference (identifier, title, state, description with its acceptance criteria) from the Linear cache and sends the exact text to the lane as one relay message. After the relay accepts the message it writes the references, with `--description` (without it the lane's current description is kept; `--description ""` clears it), as the lane scope through relay-core and records one `assignment_history` row per ticket in the fleet ledger. It then prints `sent` and exits. It does not wait for the lane and reads no receipt. Reference order describes the assignment. Fleet evidence schema 4 reports observed activity independently.. A later `assign` replaces the lane scope; the ledger keeps the earlier tickets. Nothing is written to `PLAN-*.md`.
 
 The caller must be the `orchestrator` of the program that lists the lane. The command refuses, before any send: a caller that is not that orchestrator; names that do not resolve; tickets that are unreadable, Done, Canceled, Duplicate, merged or named twice; a ticket another lane already holds (the lane is named); the caller's own lane; an unknown lane; a lane on a host whose registry lease expired (`host_registry_stale`); a lane without exactly one registered session (`no_recipient`); a first ticket id over 64 bytes; a message body over the relay limit of 4096 bytes (assign fewer tickets) or holding an unsafe character.
 

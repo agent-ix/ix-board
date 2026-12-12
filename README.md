@@ -59,7 +59,8 @@ Each command group has one example here. [docs/cli-reference.md](docs/cli-refere
 lists every command and flag.
 
 ```bash
-ix-board next --team ENG                       # ready queue for a team
+ix-board next --program P                      # ready work in the stored program scope
+ix-board next --team ENG                       # discovery across the Linear team
 ix-board project-chunk "Project name"          # goal, milestones, open tickets, blocker layers
 ix-board search "dependency graph"             # search projects and issues
 ix-board issues ENG-12 ENG-13                  # exact states for several issues

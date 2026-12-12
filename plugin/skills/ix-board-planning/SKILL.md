@@ -80,7 +80,11 @@ Reconcile is read-only. It groups merged PRs with open tickets, completed ticket
 
    Use `--project`, `--milestone`, or `--issue` when those are the requested scope. For an active-milestone handoff within a broader scope, add repeatable `--work-milestone <ID-OR-EXACT-NAME>` to `scope plan`. Hygiene checks linked PRs only when Linear contains structured PR attachments; report unavailable checks and missing links as limits, not clean results.
 
-3. For a team's ordered ready queue, identify the team key from the user's request or repository context, then run:
+3. For program dispatch, read `ix-board scope status --program <P> --json` and
+   use its `ready_queue`. Compare with the lane scope before assigning. On
+   versions with scoped `next` (check `next --help`), `ix-board next --program <P> --json`
+   returns that same ordered queue. Stop on missing scope. Use the team-wide
+   queue only for explicit discovery across the Linear team:
 
    ```bash
    ix-board next --team <TEAM>

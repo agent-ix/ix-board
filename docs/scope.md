@@ -85,8 +85,8 @@ A ticket is in a scope when a ticket reference names it or one of its
 ancestors, when its project is a project reference, or when its project belongs
 to an initiative reference.
 
-The first ticket reference of a lane scope is the lane's current ticket. `fleet
-status` shows each lane's `scope` and `current`, and the explicit ticket
+Reference order describes the assignment. `fleet status` shows each lane's
+`scope` and independently derives `observed` from hooks. The explicit ticket
 references of every lane scope are reserved to that lane. Two checks read lane
 scopes:
 

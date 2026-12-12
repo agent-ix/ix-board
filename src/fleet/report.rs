@@ -18,7 +18,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Version of the JSON evidence schema.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// One relay registration, reduced to what classification reads.
 #[derive(Clone, Debug)]
@@ -91,7 +91,6 @@ mod tests {
             compile_seconds: None,
             observed: None,
             scope: None,
-            current: None,
             pause: None,
             thresholds_defaulted: false,
             schema_version: SCHEMA_VERSION,
@@ -475,8 +474,6 @@ pub struct LaneRow {
     pub observed: Option<String>,
     /// The lane scope held in the relay (FR-055).
     pub scope: Option<crate::work_scope::Scope>,
-    /// The first ticket reference of the lane scope.
-    pub current: Option<String>,
     /// The operator pause in force, when the row is `PAUSED`.
     pub pause: Option<relay_work_wire::LanePauseRecord>,
     /// The class used the documented relay defaults because the relay thresholds were not read.
@@ -1208,10 +1205,6 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
             compile_seconds: series.and_then(|s| s.compile_seconds.get(&key).copied()),
             observed: None,
             scope: relay.lane_scopes.get(&key).cloned(),
-            current: relay
-                .lane_scopes
-                .get(&key)
-                .and_then(|s| s.current().map(str::to_owned)),
             pause: relay.lane_pauses.get(&key).cloned(),
             thresholds_defaulted: defaulted,
             schema_version: SCHEMA_VERSION,
@@ -1243,10 +1236,6 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
             compile_seconds: None,
             observed: None,
             scope: relay.lane_scopes.get(&key).cloned(),
-            current: relay
-                .lane_scopes
-                .get(&key)
-                .and_then(|s| s.current().map(str::to_owned)),
             pause: relay.lane_pauses.get(&key).cloned(),
             thresholds_defaulted: false,
             schema_version: SCHEMA_VERSION,
