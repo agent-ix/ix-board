@@ -13,6 +13,7 @@ Deterministic Linear project controls and cached reads for ready work and projec
 Usage: ix-board [OPTIONS] <COMMAND>
 
 Commands:
+  lead           Check a single code lead or handle an opt-in Stop event
   coordinator    Check scoped coordinator obligations and bounded Claude Stop reminders
   failures       Propose human-reviewed clusters for failed tests from stdin
   cache          Inspect shared cache and quota state without resolving credentials
@@ -125,6 +126,49 @@ Options:
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
 ```
+
+## ix-board lead
+
+Use this guard on an explicitly selected code-lead lane. The check allows
+12 seconds for remote diagnosis. Stop uses a four-second local budget. Each reads
+one program, the last complete local tracker snapshot and one verified
+`agent-msg work` snapshot. No Linear refresh or fleet scan runs in the hook.
+
+```text
+ix-board lead check --program P --lane host:workspace:tab
+ix-board lead stop --program P --lane host:workspace:tab
+ix-board lead stop --program P --lane host:workspace:tab --enforce
+```
+
+The check prints JSON with ordered assigned IDs, scope write time, completed,
+canceled (including duplicates), remaining, occupied ticket slots and capacity.
+Counts describe explicit ticket states only. `CONTINUE` names the first safe
+coding start. `PAUSED`, `FULL` and `NO_START` yield no recommendation.
+`UNKNOWN` names an evidence gap and exits 1. Review, merge and cleanup duties
+may remain even with no coding starts.
+
+The guard requires a tracker snapshot at most five minutes old and a verified
+relay snapshot at most ten seconds old. Started tickets and running or waiting
+worker reports occupy distinct ticket slots. Reports over 30 minutes old or
+contradicting tracker evidence prevent a nudge. A candidate must be an unstarted
+Specced ticket in the program and in the lane's ticket-only assignment. It must
+pass the ready queue rules and have complete, empty attachment and PR evidence.
+The lead still verifies ownership and file overlap before dispatch.
+
+Configure a separate Stop hook entry alongside existing hooks, with a timeout
+longer than four seconds. The command reads harness JSON on stdin, accepts only
+a non-recursive main Stop for the verified local session and pane, and always
+returns a JSON object on stdout. Start without `--enforce` to log reports on
+stderr and return `{}`. Missing evidence, invalid input and timeouts allow Stop.
+No check or observation consumes the budget.
+
+With explicit `--enforce`, the first eligible attempt returns a block and a
+concrete continuation. Atomic files under the ix-board state directory's
+`lead-claims` persist one claim per program, lane, ordered references, relay
+`set_at_ms` and ticket across session restarts on this host. A new scope write
+starts a new budget. Keep the assignment stable as tickets close. Remove only
+the lead hook entry or its enforcement flag to stop nudging. A dependency
+change after the turn ends still needs the coordinator's wakeup.
 
 ## ix-board next
 

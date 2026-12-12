@@ -17,7 +17,8 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const TIMEOUT: Duration = Duration::from_secs(4);
+const STOP_TIMEOUT: Duration = Duration::from_secs(4);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(12);
 const REPORT_AGE_MS: i64 = 30 * 60 * 1000;
 
 /// Lead checks are scoped by explicit program and lane.
@@ -233,7 +234,11 @@ fn read_work(target: &Target, event: Option<&Event>) -> Result<Snapshot, &'stati
     let output = crate::agents::run_with_output_limit(
         &mut command,
         None,
-        Duration::from_secs(2),
+        if event.is_some() {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_secs(10)
+        },
         1024 * 1024,
     )
     .map_err(|_| "work snapshot unavailable")?;
@@ -329,7 +334,7 @@ pub fn run(command: Command) -> ExitCode {
         let _ = sender.send(inspect(&target, stop));
     });
     let result = receiver
-        .recv_timeout(TIMEOUT)
+        .recv_timeout(if stop { STOP_TIMEOUT } else { CHECK_TIMEOUT })
         .unwrap_or(Err("guard deadline"));
     if stop {
         let mut output = json!({});
