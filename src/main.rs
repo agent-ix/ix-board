@@ -3311,6 +3311,7 @@ fn cadence_now_ms() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
+#[implements("FR-001-AC-7")]
 fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;

@@ -7,6 +7,7 @@ use ix_board::{
     Milestone, NextStep, Project, ProjectChunk, ProjectId, ProjectMutationSource, ProjectPriority,
     ProjectRunStatus, ReadService, SearchKind, TeamKey, WorkspaceSnapshot, WorkspaceSource,
 };
+use ix_trace_rs::trace;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
@@ -436,6 +437,7 @@ fn next_applies_project_ticket_order_and_recursive_cross_team_blockers() {
 }
 
 #[test]
+#[trace("FR-001-AC-7")]
 fn program_queue_excludes_ready_work_elsewhere_on_the_same_team() {
     use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 

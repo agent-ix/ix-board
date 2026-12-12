@@ -759,6 +759,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
     /// # Errors
     ///
     /// An empty scope, unresolved selector or failed workspace read prevents dispatch.
+    #[implements("FR-001-AC-7")]
     pub fn next_in_scope(
         &mut self,
         scope: &work_scope::Scope,

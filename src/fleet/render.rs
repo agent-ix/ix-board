@@ -20,7 +20,7 @@ fn class_text(row: &LaneRow) -> String {
 }
 
 /// The operator pause, scope and observed ticket of a row, as text appended to its line.
-#[implements("FR-034-AC-45", "FR-037-AC-9")]
+#[implements("FR-034-AC-45", "FR-037-AC-9", "FR-055-AC-6")]
 fn lane_notes(row: &LaneRow) -> String {
     let mut notes = String::new();
     if let Some(pause) = &row.pause {

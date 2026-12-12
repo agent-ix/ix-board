@@ -242,6 +242,7 @@ impl Scope {
 
     /// The ticket identifiers among the references, in order.
     #[must_use]
+    #[implements("FR-055-AC-6")]
     pub fn tickets(&self) -> Vec<String> {
         self.refs
             .iter()

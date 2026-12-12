@@ -967,7 +967,8 @@ fn thresholds(series: Option<&HostSeries>, cfg: &FleetConfig) -> (Thresholds, bo
     "FR-034-AC-47",
     "FR-034-AC-20",
     "FR-034-AC-42",
-    "FR-034-AC-43"
+    "FR-034-AC-43",
+    "FR-055-AC-6"
 )]
 pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> FleetReport {
     let relay = match &sources.relay {
