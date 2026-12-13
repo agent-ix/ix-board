@@ -5460,6 +5460,24 @@ mod tests {
     }
 
     #[test]
+    fn automation_cli_requires_fixed_ids_and_separates_controls() {
+        let parse = |cmd: &str| Cli::try_parse_from(cmd.split_ascii_whitespace());
+        assert!(
+            parse("ix-board program approve-queue SWM core --lane host:swm:worker SWM-1 SWM-2")
+                .is_ok()
+        );
+        assert!(parse("ix-board program approve-queue SWM core --lane host:swm:worker").is_err());
+        assert!(parse("ix-board program approve-start SWM project-id --after SWM-1").is_ok());
+        assert!(parse("ix-board program set SWM --clear-coordinator").is_ok());
+        assert!(parse("ix-board program set SWM --clear-coordinator --coordinator h:w:t").is_err());
+        assert!(parse("ix-board lead recover --program SWM --replenish").is_ok());
+        assert!(parse("ix-board lead recover --program SWM --activate-projects").is_ok());
+        assert!(
+            parse("ix-board lead recover --program SWM --lane h:w:t --activate-projects").is_err()
+        );
+    }
+
+    #[test]
     #[trace("FR-058-AC-3")]
     fn recovery_requires_explicit_program_and_enforcement() {
         let cli = Cli::try_parse_from(["ix-board", "fleet", "tick"]).unwrap();

@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use super::*;
+use crate::{IssueId, ProjectStatusCategory, WorkflowStateType, program_store::MemoryStore};
+use serde_json::{from_value, json};
+use std::collections::BTreeMap;
+
+const LANE: &str = "host:swm:worker";
+const PLANNER: &str = "host:swm:plan";
+
+fn fixture() -> (MemoryStore, ProgramDefinition, WorkspaceSnapshot) {
+    let program: ProgramScope = from_value(json!({
+        "version":1,"program":"SWM","planner":PLANNER,"orchestrator":"host:swm:orchestrator",
+        "lanes":[{"address":LANE,"slots":1}],
+        "scope":{"refs":[{"kind":"project","id":"p"}],"set_by":PLANNER,"set_at_ms":42}
+    }))
+    .unwrap();
+    let project = from_value(json!({
+        "id":"p","identifier":null,"name":"Projects","updated_at":"stamp","description":"",
+        "content":null,"status":"Started","status_category":"started","priority":0,"sort_order":0.0,
+        "target_date":null,"team_keys":[],"milestones":[],"initiatives":[]
+    }))
+    .unwrap();
+    let issues = (1..=5)
+        .map(|n| {
+            from_value(json!({
+                "id":format!("id-{n}"),"identifier":format!("SWM-{n}"),"title":"Task",
+                "state":"Specced","state_name":"Specced","state_type":"unstarted","team_key":"SWM",
+                "project_id":"p","priority":0.0,"sort_order":n,"blocked_by":[],"attachment_urls":[],
+                "attachments_complete":true
+            }))
+            .unwrap()
+        })
+        .collect();
+    let mut store = MemoryStore::default();
+    let def = program_registry::create(&mut store, &program, PLANNER).unwrap();
+    (
+        store,
+        def,
+        WorkspaceSnapshot {
+            projects: vec![project],
+            issues,
+            fetched_at: 42,
+        },
+    )
+}
+
+fn approve() -> Approval {
+    Approval::ApproveQueue {
+        program: "SWM".into(),
+        name: "compiler".into(),
+        lanes: vec![LANE.into()],
+        tickets: vec!["SWM-3".into(), "SWM-1".into(), "SWM-2".into()],
+        target_inventory: 2,
+    }
+}
+
+#[test]
+fn automation_grants_require_planner_and_current_revision() {
+    let (mut store, def, data) = fixture();
+    assert!(def.scope().to_body().unwrap().get("automation").is_none());
+    assert!(
+        approve()
+            .write(&mut store, &def, LANE, || panic!("unauthorized read"))
+            .is_err()
+    );
+    let granted = approve()
+        .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+        .unwrap();
+    assert!(
+        approve()
+            .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+            .is_err()
+    );
+    assert!(
+        approve()
+            .write(&mut store, &granted, PLANNER, || Ok(data.clone()))
+            .is_err()
+    );
+    let revoked = Approval::RevokeQueue {
+        program: "SWM".into(),
+        name: "compiler".into(),
+    }
+    .write(&mut store, &granted, PLANNER, || {
+        panic!("revoke requires no tracker")
+    })
+    .unwrap();
+    assert!(revoked.scope().automation.is_empty());
+    let mut missing = data;
+    missing.issues.pop();
+    missing.issues[0].project_id = None;
+    assert!(
+        approve()
+            .write(&mut store, &revoked, PLANNER, || Ok(missing))
+            .is_err()
+    );
+}
+
+#[test]
+fn automation_fixed_order_skips_blocked_spent_owned_and_unapproved() {
+    let (mut store, def, mut data) = fixture();
+    let approved = approve()
+        .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+        .unwrap();
+    let p = approved.scope();
+    let queue = &p.automation.queues[0];
+    let mut held = BTreeMap::new();
+    let select =
+        |d: &WorkspaceSnapshot, h: &BTreeMap<String, crate::work_scope::Scope>, s: &[String]| {
+            plan::inventory(p, queue, LANE, d, h, s).unwrap().append
+        };
+    assert_eq!(select(&data, &held, &[]), ["SWM-3", "SWM-1"]);
+    data.issues[2].blocked_by.push(IssueId("id-4".into()));
+    assert_eq!(select(&data, &held, &[]), ["SWM-1", "SWM-2"]);
+    let mut old = plan::append(None, &["SWM-1".into()], "old");
+    old.refs[0].label = Some("existing".into());
+    old.description = Some("preserve me".into());
+    held.insert(LANE.into(), old.clone());
+    data.issues[3].state_type = WorkflowStateType::Completed;
+    let chosen = select(&data, &held, &[]);
+    assert_eq!(chosen, ["SWM-3"]);
+    let new = plan::append(Some(&old), &chosen, "new");
+    assert_eq!(new.refs.first(), old.refs.first());
+    assert_eq!(new.description, old.description);
+    assert_eq!(new.tickets(), ["SWM-1", "SWM-3"]);
+    held.insert(
+        "other:swm:worker".into(),
+        plan::append(None, &chosen, "different"),
+    );
+    let spent = ["SWM-2".into()];
+    assert!(select(&data, &held, &spent).is_empty());
+    held.clear();
+    held.insert("other:swm:worker".into(), p.scope.clone().unwrap());
+    assert!(
+        select(&data, &held, &[]).is_empty(),
+        "a broad manual assignment already owns the project"
+    );
+    held.clear();
+    data.issues[0].assignee_id = Some("someone".into());
+    data.issues[2].attachments_complete = false;
+    assert!(select(&data, &held, &spent).is_empty());
+    assert!(plan::inventory(p, queue, "host:swm:other", &data, &held, &[]).is_err());
+}
+
+#[test]
+fn automation_inventory_preserves_work_and_defers_unknown_ownership() {
+    let (mut store, def, mut data) = fixture();
+    let approved = approve()
+        .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+        .unwrap();
+    let p = approved.scope();
+    let q = &p.automation.queues[0];
+    let mut held = BTreeMap::new();
+    let existing = plan::append(None, &["SWM-4".into(), "SWM-5".into()], "manual");
+    held.insert(LANE.into(), existing);
+    data.issues[3].state_type = WorkflowStateType::Started;
+    let full = plan::inventory(p, q, LANE, &data, &held, &[]).unwrap();
+    assert_eq!(full.actionable, 2);
+    assert!(full.append.is_empty());
+    data.issues[4].state_type = WorkflowStateType::Completed;
+    data.issues[0].parent_id = Some(IssueId("id-3".into()));
+    let one = plan::inventory(p, q, LANE, &data, &held, &[]).unwrap();
+    assert_eq!(
+        one.append,
+        ["SWM-1"],
+        "skip a parent that would grant descendants"
+    );
+    data.issues.pop();
+    assert!(plan::inventory(p, q, LANE, &data, &held, &[]).is_err());
+}
+
+#[test]
+fn automation_project_approval_waits_and_rejects_pause_change_or_replay() {
+    let (mut store, def, mut data) = fixture();
+    let approve = || Approval::ApproveStart {
+        program: "SWM".into(),
+        project: "p".into(),
+        after: vec!["SWM-1".into()],
+    };
+    assert!(
+        approve()
+            .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+            .is_err()
+    );
+    data.projects[0].status_category = ProjectStatusCategory::Planned;
+    data.projects[0].status = "Planned".into();
+    let granted = approve()
+        .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+        .unwrap();
+    let p = granted.scope();
+    let mut start = p.automation.starts[0].clone();
+    assert!(!plan::start_ready(p, &data, &start).unwrap());
+    data.issues[0].state_type = WorkflowStateType::Completed;
+    assert!(plan::start_ready(p, &data, &start).unwrap());
+    data.projects[0].status = "Paused".into();
+    assert!(plan::start_ready(p, &data, &start).is_err());
+    data.projects[0].status = "Planned".into();
+    data.projects[0].updated_at = Some("changed".into());
+    assert!(plan::start_ready(p, &data, &start).is_err());
+    data.projects[0].updated_at = Some("stamp".into());
+    start.state = StartState::Claimed;
+    assert!(plan::start_ready(p, &data, &start).is_err());
+}
+
+#[test]
+fn automation_coordinator_can_only_be_removed_with_guard_off() {
+    use program_registry::{ProgramFields, set_fields};
+    let (mut store, _, _) = fixture();
+    let set = ProgramFields {
+        coordinator: Some("host:swm:coordinator".into()),
+        enforce: Some(true),
+        ..Default::default()
+    };
+    set_fields(&mut store, "SWM", PLANNER, set).unwrap();
+    let clear = ProgramFields {
+        clear_coordinator: true,
+        ..Default::default()
+    };
+    assert!(set_fields(&mut store, "SWM", PLANNER, clear.clone()).is_err());
+    let off = ProgramFields {
+        enforce: Some(false),
+        ..clear
+    };
+    let program = set_fields(&mut store, "SWM", PLANNER, off).unwrap();
+    assert!(program.scope().coordinator.is_none());
+}

@@ -238,6 +238,14 @@ or tick recovery `wake`. Both modes require `agent-msg work recover`.
 Stop and recovery share a relay claim and a ten-second lane cooldown.
 Queued, delivered, acknowledged and acted upon are separate outcomes.
 
+### Replenish approved queues and activate projects
+
+See [Approve a fixed queue and start a project](program-approvals.md) before
+enabling effects. Use `program approve-queue` and `program approve-start`
+as the planner. Inspect `lead recover --program P` to preview the decisions.
+`--replenish`, `--activate-projects` and `--enforce` are independent.
+Upgrade every reader before adding a grant.
+
 ## ix-board next
 
 ```text

@@ -25,6 +25,12 @@ pub struct Args {
     /// Allow a verified wake. The default observes without sending.
     #[arg(long)]
     enforce: bool,
+    /// Append eligible fixed approvals as the verified orchestrator, independent of wakes.
+    #[arg(long)]
+    replenish: bool,
+    /// Spend explicit project authorizations as the verified planner.
+    #[arg(long, conflicts_with = "lane")]
+    activate_projects: bool,
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -440,6 +446,13 @@ fn replay(args: &Args) -> Result<Subscription, &'static str> {
         config.scope_lanes = Some(vec![registered.address.clone()]);
     }
     let fleet = crate::fleet::live_status_report(&config);
+    let automation = crate::automation::tick(
+        &program,
+        &config,
+        &fleet,
+        args.replenish,
+        args.activate_projects,
+    );
     let rows = recover_rows(
         &fleet,
         &args.program,
@@ -450,10 +463,14 @@ fn replay(args: &Args) -> Result<Subscription, &'static str> {
             RecoveryMode::Observe
         },
     );
-    let complete = rows.iter().all(|r| r.outcome != "UNKNOWN");
+    let complete = rows.iter().all(|r| r.outcome != "UNKNOWN")
+        && automation
+            .as_ref()
+            .is_ok_and(|v| v.is_null() || v["complete"] == true);
     println!(
         "{}",
-        serde_json::json!({"program":args.program,"complete":complete,"recovery":rows})
+        serde_json::json!({"program":args.program,"complete":complete,"recovery":rows,
+        "automation":automation.unwrap_or_else(|reason|serde_json::json!({"error":reason}))})
     );
     Ok(Subscription {
         lanes: config.scope_lanes.unwrap_or_default(),

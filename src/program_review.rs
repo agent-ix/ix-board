@@ -49,6 +49,9 @@ pub struct ProgramScope {
     pub repos: Vec<RepositoryRef>,
     #[serde(default)]
     pub lanes: Vec<LaneRef>,
+    /// Planner-approved fixed queues and one-shot project starts.
+    #[serde(default, skip_serializing_if = "crate::automation::Policy::is_empty")]
+    pub automation: crate::automation::Policy,
 }
 
 const GITHUB_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -213,6 +216,9 @@ impl ProgramScope {
 
     #[implements("FR-057-AC-7")]
     fn validate(&self) -> Result<(), ProgramReviewError> {
+        self.automation
+            .validate()
+            .map_err(ProgramReviewError::InvalidScope)?;
         if self.version != PROGRAM_SCHEMA_VERSION {
             return Err(ProgramReviewError::InvalidScope(format!(
                 "version must be {PROGRAM_SCHEMA_VERSION}"
@@ -312,6 +318,7 @@ impl ProgramScope {
     #[must_use]
     pub fn new(program: &str) -> Self {
         Self {
+            automation: Default::default(),
             version: PROGRAM_SCHEMA_VERSION,
             program: program.to_owned(),
             enforce: false,

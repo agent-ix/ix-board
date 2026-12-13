@@ -121,6 +121,9 @@ pub enum ScopeCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum ProgramCommand {
+    /// Authorize or revoke fixed work and one-shot project starts as the planner.
+    #[command(flatten)]
+    Approval(ix_board::automation::Approval),
     /// List the programs as `program show` objects.
     List {
         /// Only the programs the default-program rule picks for the caller.
@@ -168,6 +171,9 @@ pub enum ProgramCommand {
         /// Coordinator address server:workspace:tab.
         #[arg(long)]
         coordinator: Option<String>,
+        /// Remove the coordinator only when enforcement is off.
+        #[arg(long, conflicts_with = "coordinator")]
+        clear_coordinator: bool,
         /// Orchestrator address server:workspace:tab.
         #[arg(long)]
         orchestrator: Option<String>,
@@ -303,6 +309,9 @@ pub struct ScopeResolved {
 /// One program as `program show` and `program create` report it.
 #[derive(Debug, Serialize)]
 pub struct ProgramShow {
+    /// Explicit grants, omitted on programs without approvals.
+    #[serde(skip_serializing_if = "ix_board::automation::Policy::is_empty")]
+    pub automation: ix_board::automation::Policy,
     /// Program name.
     pub program: String,
     /// Linear team key of the program's tickets.
@@ -332,6 +341,7 @@ impl ProgramShow {
         let file = program.scope();
         Self {
             program: file.program.clone(),
+            automation: file.automation.clone(),
             linear_team: file.linear_team.clone(),
             herdr_workspace: file.workspace().to_owned(),
             coordinator: file.coordinator.clone(),
@@ -617,6 +627,10 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
 #[implements("FR-055-AC-10", "FR-019-AC-9", "FR-057-AC-7")]
 pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
     match command {
+        ProgramCommand::Approval(command) => {
+            let edited = command.apply().map_err(review)?;
+            Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
+        }
         ProgramCommand::List { mine } => list_programs(mine),
         ProgramCommand::Show { program } => {
             let program =
@@ -657,6 +671,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
         ProgramCommand::Set {
             program,
             coordinator,
+            clear_coordinator,
             orchestrator,
             planner,
             workspace,
@@ -665,6 +680,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
         } => {
             let fields = program_registry::ProgramFields {
                 coordinator,
+                clear_coordinator,
                 orchestrator,
                 planner,
                 herdr_workspace: workspace,
@@ -942,6 +958,21 @@ pub fn render_program(show: &ProgramShow) -> String {
         }
     }
     lines.push(format!("enforce: {}", show.enforce));
+    for q in &show.automation.queues {
+        lines.push(format!(
+            "queue {} (target {} per lane) {} → {}",
+            q.name,
+            q.target_inventory,
+            q.tickets.join(" "),
+            q.lanes.join(", ")
+        ));
+    }
+    for start in &show.automation.starts {
+        lines.push(format!(
+            "project {} {:?} after {:?}",
+            start.project, start.state, start.after
+        ));
+    }
     match &show.scope {
         Some(scope) => {
             lines.push("scope:".to_owned());

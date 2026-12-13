@@ -16,6 +16,9 @@ security_critical: false
 
 ## Purpose
 
+[FR-061](./functional/FR-061-program-approvals.md) covers fixed ticket
+approvals, atomic lane replenishment and one-time project starts.
+
 SWM-2 gives team leaders deterministic Linear reads for ready work, project
 context, and search through the ix-board CLI and library. SWM-3 adds explicit
 project status and priority writes so team leaders can control the run queue.
