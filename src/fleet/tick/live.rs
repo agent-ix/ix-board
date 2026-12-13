@@ -606,18 +606,26 @@ fn assignment_states(
     Ok(states)
 }
 
-#[implements("FR-038-AC-26")]
+#[implements("FR-038-AC-26", "FR-059-AC-3")]
 fn cached_assignment_states(
-    scope: Option<crate::work_scope::Scope>,
+    scope: Option<&crate::program_review::ProgramScope>,
     now_ms: i64,
+    report: &mut FleetReport,
+    budget: Duration,
 ) -> Result<BTreeMap<String, AssignmentState>, String> {
     let scope = scope.ok_or("program scope unavailable")?;
     let snapshot = crate::LinearGraphQlSource::from_env()
         .and_then(crate::ReadService::open_default)
         .and_then(|service| service.cached_workspace_snapshot())
-        .map_err(|error| error.to_string())?
-        .ok_or("no cached assignment snapshot")?;
-    assignment_states(&scope, &snapshot, now_ms)
+        .map_err(|error| error.to_string())
+        .and_then(|snapshot| snapshot.ok_or_else(|| "no cached assignment snapshot".to_owned()));
+    crate::fleet::signals::annotate(report, scope, snapshot.as_ref().ok(), budget);
+    let snapshot = snapshot?;
+    assignment_states(
+        scope.scope.as_ref().ok_or("program scope unavailable")?,
+        &snapshot,
+        now_ms,
+    )
 }
 
 #[implements("FR-038-AC-20", "FR-038-AC-26", "FR-038-AC-30")]
@@ -670,7 +678,7 @@ fn reconcile_assignments(
 /// and the commit share what remains (see [`TickBudget`]). The CLI process supervisor also bounds
 /// library calls and the final commit.
 #[implements("FR-038-AC-25")]
-#[implements("FR-038-AC-26")]
+#[implements("FR-038-AC-26", "FR-059-AC-3")]
 pub fn run_with_timeout(
     file: Option<&toml::Value>,
     session: Option<&str>,
@@ -724,11 +732,18 @@ pub fn run_with_timeout(
     let mut source_config = config.clone();
     let start = Instant::now();
     source_config.host_timeout = budget.sources(start);
-    let scope = selected.and_then(|program| program.scope().scope.clone());
     let now_ms = report.run_ms;
+    let mut annotated = report.clone();
+    let annotation_budget = source_config.host_timeout;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(cached_assignment_states(scope, now_ms));
+        let states = cached_assignment_states(
+            selected.as_ref().map(|program| program.scope()),
+            now_ms,
+            &mut annotated,
+            annotation_budget,
+        );
+        let _ = tx.send((states, annotated));
     });
     let mut facts = TickFacts::read_bounded(
         Arc::new(live_sources(&report, leases, &source_config, &settings)),
@@ -738,6 +753,10 @@ pub fn run_with_timeout(
     );
     let states = rx
         .recv_timeout(source_config.host_timeout.saturating_sub(start.elapsed()))
+        .map(|(states, annotated)| {
+            report = annotated;
+            states
+        })
         .unwrap_or_else(|error| Err(format!("assignment snapshot unavailable: {error}")));
     reconcile_assignments(&mut facts, &mut report, states);
     config.host_timeout = budget.commit(Instant::now());

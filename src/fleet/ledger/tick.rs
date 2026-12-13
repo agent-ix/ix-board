@@ -199,7 +199,7 @@ impl Ledger {
     #[implements("FR-038-AC-24")]
     #[implements("FR-041-AC-15")]
     #[implements("FR-041-AC-21")]
-    #[implements("FR-039-AC-6", "FR-039-AC-11")]
+    #[implements("FR-039-AC-6", "FR-039-AC-11", "FR-059-AC-4")]
     pub fn commit_tick(&mut self, commit: &TickCommit<'_>) -> Result<TickOutput, LedgerError> {
         let run_ms = commit.report.run_ms;
         let facts = commit.facts;
@@ -349,7 +349,7 @@ impl Ledger {
                     ready,
                     run_ms,
                     row.last_event_ms,
-                    serde_json::to_string(&row.evidence)?,
+                    crate::fleet::signals::ledger_evidence(row, run_ms)?,
                 ])?;
             }
             let mut host = tx.prepare(

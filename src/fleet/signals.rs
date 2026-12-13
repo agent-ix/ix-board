@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Independent observations for display. Neither a quiet branch nor an inbox proves idleness.
+
+use super::{FleetReport, LaneRow, RelaySnapshot, activity::Policy};
+use crate::{WorkspaceSnapshot, lead, program_review::ProgramScope};
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::time::{Duration, Instant};
+
+/// Transport backlog at the relay, distinct from native editor input and consumption.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct RelayInput {
+    /// Messages still awaiting delivery.
+    pub queued: usize,
+    /// Messages claimed but not yet acknowledged.
+    pub in_flight: usize,
+    /// Oldest queued message's sender timestamp, when readable.
+    pub oldest_sent_at_ms: Option<i64>,
+}
+
+/// Measurable branch evidence only. A local commit does not establish a push.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Progress {
+    /// Age at observation time of the pane branch's last commit.
+    pub commit_age_secs: u64,
+    /// Whether the configured working-without-progress window has elapsed.
+    pub quiet: bool,
+}
+
+/// A read-only projection of the same result as the Stop guard.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Continuation {
+    /// Shared decision status or UNKNOWN.
+    pub status: String,
+    /// Next duty if the evidence supports one.
+    pub action: Option<String>,
+    /// Ticket for that duty.
+    pub ticket: Option<String>,
+    /// Specific PR or other scoped subject.
+    pub subject: Option<String>,
+    /// Missing evidence. An unknown result does not imply completion.
+    pub gaps: Vec<String>,
+}
+
+/// Session, transport, artifact and work signals for a single observation.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Signals {
+    /// Native parent turn lifecycle. An open turn does not establish progress.
+    pub turn_open: Option<bool>,
+    /// Unreadable or ambiguous queues have no count.
+    pub relay_input: Option<RelayInput>,
+    /// Last branch artifact, when a working branch can be measured.
+    pub progress: Option<Progress>,
+    /// Assignment stamp for checking cached results against a newer scope.
+    pub scope_set_at_ms: Option<i64>,
+    /// A bound lane may only take work explicitly requested for its role.
+    #[serde(default)]
+    pub request_only: bool,
+    /// Unset when no program evaluation ran.
+    pub continuation: Option<Continuation>,
+}
+
+impl Signals {
+    /// A queued request must settle before another prompt is suggested.
+    #[implements("FR-059-AC-5")]
+    pub(crate) fn ready_for_prompt(&self) -> bool {
+        self.turn_open == Some(false)
+            && self
+                .relay_input
+                .is_some_and(|q| q.queued == 0 && q.in_flight == 0)
+    }
+
+    /// Return only a duty selected by the shared engine, preserving its assignment.
+    #[implements("FR-059-AC-5")]
+    pub(crate) fn next_duty(&self) -> Option<(&str, &str)> {
+        let result = self.continuation.as_ref()?;
+        if !self.ready_for_prompt() || result.status != "CONTINUE" {
+            return None;
+        }
+        Some((result.ticket.as_deref()?, result.action.as_deref()?))
+    }
+}
+
+impl fmt::Display for Signals {
+    #[implements("FR-059-AC-1", "FR-059-AC-2", "FR-059-AC-3")]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let turn = match self.turn_open {
+            Some(true) => "open",
+            Some(false) => "closed",
+            None => "unknown",
+        };
+        write!(f, "turn={turn}")?;
+        if let Some(input) = self.relay_input {
+            write!(
+                f,
+                " relay_queued={} in_flight={}",
+                input.queued, input.in_flight
+            )?;
+        } else {
+            write!(f, " relay_input=unknown")?;
+        }
+        if let Some(progress) = self.progress {
+            write!(
+                f,
+                " branch_commit={}s{}",
+                progress.commit_age_secs,
+                if progress.quiet { "(quiet)" } else { "" }
+            )?;
+        } else {
+            write!(f, " branch_commit=unknown")?;
+        }
+        if let Some(c) = &self.continuation {
+            write!(f, " duty={}", c.status)?;
+            for field in [c.action.as_ref(), c.ticket.as_ref(), c.subject.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                write!(
+                    f,
+                    " {}",
+                    field.split_whitespace().collect::<Vec<_>>().join(" ")
+                )?;
+            }
+            if !c.gaps.is_empty() {
+                write!(
+                    f,
+                    " gaps={}",
+                    c.gaps
+                        .join(", ")
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Read all queue counters in one pipeline, without reading any message into a report.
+#[implements("FR-059-AC-1")]
+pub(super) fn read_inputs(
+    relay: &mut relay_core::Relay,
+    registrations: &[relay_core::Registration],
+    now_ms: i64,
+) -> Result<BTreeMap<String, RelayInput>, relay_core::Error> {
+    let lanes: Vec<_> = registrations
+        .iter()
+        .filter_map(|reg| {
+            let lane = reg.full_address()?.to_string().to_lowercase();
+            let verified =
+                crate::relay_identity::verified_registration(registrations, &lane, now_ms)?;
+            Some((lane, &verified.name))
+        })
+        .collect();
+    let names: Vec<_> = lanes.iter().map(|(_, name)| *name).collect();
+    let queues = relay.lead_overviews(&names)?;
+    Ok(lanes
+        .into_iter()
+        .zip(queues)
+        .filter_map(|((lane, _), result)| {
+            let q = result.ok()?;
+            Some((
+                lane,
+                RelayInput {
+                    queued: q.len,
+                    in_flight: q.in_flight,
+                    oldest_sent_at_ms: q.oldest_sent_at_ms,
+                },
+            ))
+        })
+        .collect())
+}
+
+#[implements("FR-059-AC-1", "FR-059-AC-2")]
+pub(super) fn attach(report: &mut FleetReport, relay: Option<&RelaySnapshot>, policy: &Policy) {
+    for row in &mut report.rows {
+        let Some(activity) = row.activity.as_mut() else {
+            continue;
+        };
+        let turn = activity.sources.turn.value.as_ref();
+        let session = turn.and_then(|t| t.session_id.value());
+        let bound = session.is_some() && session == row.session_id.as_ref();
+        let relay_input = relay
+            .filter(|_| bound)
+            .and_then(|snapshot| snapshot.relay_inputs.get(&row.lane.to_lowercase()))
+            .copied();
+        let progress = activity.sources.branch.value.as_ref().and_then(|branch| {
+            if branch.ahead == 0 || branch.last_commit == 0 {
+                return None;
+            }
+            let age = u64::try_from(report.run_ms / 1000)
+                .ok()?
+                .checked_sub(branch.last_commit)?;
+            Some(Progress {
+                commit_age_secs: age,
+                quiet: age >= policy.working_without_progress_secs,
+            })
+        });
+        activity.signals = Signals {
+            turn_open: turn.and_then(|t| t.turn_open.value().copied()),
+            relay_input,
+            progress,
+            scope_set_at_ms: row.scope.as_ref().map(|scope| scope.set_at_ms),
+            request_only: false,
+            continuation: None,
+        };
+    }
+}
+
+#[implements("FR-059-AC-3")]
+fn decision(
+    row: &LaneRow,
+    program: &ProgramScope,
+    snapshot: Option<&WorkspaceSnapshot>,
+    budget: Duration,
+) -> Result<lead::Report, &'static str> {
+    let snapshot = snapshot.ok_or("tracker unavailable")?;
+    let scope = row.scope.as_ref().ok_or("no assignment")?;
+    let session = row.session_id.as_ref().ok_or("missing session")?;
+    let turn = row
+        .activity
+        .as_ref()
+        .and_then(|a| a.sources.turn.value.as_ref());
+    if turn.and_then(|t| t.session_id.value()) != Some(session) {
+        return Err("unverified session");
+    }
+    if budget.is_zero() {
+        return Err("observation deadline");
+    }
+    let target = lead::Target {
+        lane: row.lane.clone(),
+        program: program.program.clone(),
+    };
+    let work = lead::read_work_with_timeout(&target, None, budget)?;
+    if work.binding.session != *session || work.scope.as_ref() != Some(&scope.into()) {
+        return Err("session or scope changed");
+    }
+    if row.pause.is_some() && work.paused.is_none() {
+        return Err("pause changed");
+    }
+    lead::evaluate(
+        &row.lane,
+        program,
+        &work,
+        snapshot,
+        crate::coordinator::now_ms(),
+    )
+}
+
+/// Enrich a program's report with the shared read-only decision. A bounded number of
+/// simultaneous reads share a deadline. No claims, delivery or tracker refreshes occur here.
+#[implements("FR-059-AC-3")]
+pub fn annotate(
+    report: &mut FleetReport,
+    program: &ProgramScope,
+    snapshot: Option<&WorkspaceSnapshot>,
+    timeout: Duration,
+) {
+    let start = Instant::now();
+    let budget = timeout.min(Duration::from_secs(4));
+    let chunk_size = report.rows.len().div_ceil(4).max(1);
+    std::thread::scope(|threads| {
+        for chunk in report.rows.chunks_mut(chunk_size) {
+            threads.spawn(move || {
+                for row in chunk {
+                    let result = decision(
+                        row,
+                        program,
+                        snapshot,
+                        budget.saturating_sub(start.elapsed()),
+                    );
+                    if let Some(activity) = row.activity.as_mut() {
+                        activity.signals.request_only = program.lanes.iter().any(|lane| {
+                            lane.address.eq_ignore_ascii_case(&row.lane) && lane.binding.is_some()
+                        });
+                        activity.signals.continuation = Some(match result {
+                            Ok(r) => Continuation {
+                                status: r.status.to_owned(),
+                                action: r.action.map(str::to_owned),
+                                ticket: r.next,
+                                subject: r.subject,
+                                gaps: r.gaps,
+                            },
+                            Err(reason) => Continuation {
+                                status: "UNKNOWN".into(),
+                                action: None,
+                                ticket: None,
+                                subject: None,
+                                gaps: vec![reason.to_owned()],
+                            },
+                        });
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Retain the existing evidence array type for historical ledger consumers.
+#[implements("FR-059-AC-4")]
+pub(super) fn ledger_evidence(row: &LaneRow, run_ms: i64) -> serde_json::Result<String> {
+    let mut evidence = row.evidence.clone();
+    if let Some(activity) = &row.activity {
+        evidence.push(super::Evidence {
+            source: "fleet.signals".into(),
+            item: serde_json::to_string(&activity.signals)?,
+            ts_ms: Some(run_ms),
+        });
+    }
+    serde_json::to_string(&evidence)
+}

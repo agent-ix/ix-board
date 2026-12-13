@@ -1365,11 +1365,11 @@ fn count_roadmap_from_cache(
     }
 }
 
-#[implements("FR-034-AC-29", "FR-039-AC-14")]
+#[implements("FR-034-AC-29", "FR-039-AC-14", "FR-059-AC-3")]
 fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetReport, Error> {
     use ix_board::fleet::live;
     let settings = ix_board::settings_value()?;
-    let (mut config, _) = ix_board::fleet::FleetConfig::for_program(
+    let (mut config, definition) = ix_board::fleet::FleetConfig::for_program(
         settings.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
         program,
@@ -1403,6 +1403,14 @@ fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetRepor
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
     let mut report = ix_board::fleet::status_report(&config, &sources, local_now_ms);
+    if let Some(program) = definition.as_ref() {
+        ix_board::fleet::signals::annotate(
+            &mut report,
+            program.scope(),
+            config.membership.as_deref(),
+            config.host_timeout,
+        );
+    }
     let tick_settings = match ix_board::fleet::tick::TickSettings::from_toml(settings.as_ref()) {
         Ok(settings) => settings,
         Err(error) => {

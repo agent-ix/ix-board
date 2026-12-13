@@ -551,6 +551,7 @@ impl Ledger {
         self.record_inner(report, false)
     }
 
+    #[implements("FR-059-AC-4")]
     fn record_inner(
         &mut self,
         report: &FleetReport,
@@ -592,7 +593,7 @@ impl Ledger {
                     row.reason,
                     run_ms,
                     row.last_event_ms,
-                    serde_json::to_string(&row.evidence)?,
+                    super::signals::ledger_evidence(row, run_ms)?,
                 ])?;
             }
             let mut host = tx.prepare(
