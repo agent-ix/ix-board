@@ -233,6 +233,7 @@ fn automation_coordinator_can_only_be_removed_with_guard_off() {
 }
 
 #[test]
+#[trace("FR-061-AC-1", "FR-061-AC-3", "FR-055-AC-11")]
 fn automation_new_competing_roster_invalidates_a_prior_grant_even_with_case_changes() {
     let (mut store, def, data) = fixture();
     let granted = approve()
@@ -263,6 +264,7 @@ fn automation_new_competing_roster_invalidates_a_prior_grant_even_with_case_chan
 }
 
 #[test]
+#[trace("FR-061-AC-4")]
 fn automation_project_claim_rechecks_expiry_membership_and_reopened_prerequisites() {
     let (mut store, def, mut data) = fixture();
     data.projects[0].status_category = ProjectStatusCategory::Planned;

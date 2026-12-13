@@ -10,6 +10,7 @@ use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Apply the manual assignment ownership rule to both the grant and each later use.
+#[implements("FR-061-AC-1", "FR-061-AC-3", "FR-055-AC-11")]
 pub(super) fn unique_owner(
     programs: &crate::program_registry::Programs,
     name: &str,
@@ -124,6 +125,7 @@ pub(super) fn start_ready(
 }
 
 /// After the live status read, validate the refreshed workspace again before claiming.
+#[implements("FR-061-AC-4")]
 pub(super) fn confirm_start(
     p: &ProgramScope,
     data: &WorkspaceSnapshot,
