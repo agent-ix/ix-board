@@ -157,8 +157,29 @@ is `UNKNOWN`, the claim flags are null and there is no recommendation.
 
 The tracker snapshot must be at most five minutes old and the verified relay
 snapshot at most ten seconds old. Started tickets and active workers occupy
-distinct ticket slots. A running or waiting report older than 30 minutes or
-inconsistent with scope or tracker state prevents a nudge.
+distinct ticket slots.
+
+### Check a stale worker report
+
+Read `worker_reconciliation` on the lead report or fleet continuation. Each
+entry gives the ticket, a digest of the assignment ID, the outcome and a reason.
+The check compares running and waiting reports with the lead's native worker
+history. Stop checks only the local session. A fresh, complete sample must
+identify a unique direct child in the same lead session and show a later
+completion or stop. The check leaves relay records intact.
+
+Report the native child ID or exact path. For a worker covering several
+tickets use `<child-id>:<ticket>` for each one. A bare task key must match a
+unique direct `/root/<key>` child. Display names, elapsed time and ticket
+closure cannot establish completion. Check the assignment with its owner
+when the identity is missing or ambiguous.
+
+A `completed` worker may still have a result to check. A `stopped` worker
+provides no successful result. Neither closes the ticket. An unresolved
+stale or closed worker prevents new starts and reminders on that ticket.
+An unresolved worker outside scope prevents all reminders.
+
+### Interpret the recommended action
 
 | Action | What the lead checks |
 |---|---|

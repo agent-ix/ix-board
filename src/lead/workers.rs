@@ -1,0 +1,469 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Reconcile lead-reported assignments against verified native children in memory.
+
+use super::{REPORT_AGE_MS, fresh_ms, native::Evidence};
+use crate::WorkspaceSnapshot;
+use crate::agents::{WorkerObservation, WorkerRole, WorkerState};
+use ix_trace_rs::implements;
+use relay_work_wire::{Assignment, AssignmentStatus, Snapshot};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+
+/// A changed or unresolved relay assignment. Worker names and transcripts stay private.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Reconciliation {
+    /// Ticket reference in the original report.
+    pub ticket: String,
+    /// Short digest of the exact assignment key.
+    pub worker: String,
+    /// Native terminal state or unknown if a conflicting assignment remains.
+    pub outcome: String,
+    /// Evidence supporting this disposition.
+    pub reason: String,
+}
+
+pub(super) struct Projection {
+    pub work: Snapshot,
+    pub executing: BTreeSet<String>,
+    pub diagnostics: Vec<Reconciliation>,
+    pub gaps: Vec<String>,
+    pub uncertain: bool,
+}
+
+#[implements("FR-057-AC-9")]
+fn identity(report: &Assignment) -> Result<&str, &'static str> {
+    if report.pane.is_some() || report.session.is_some() {
+        return Err("separate pane worker");
+    }
+    let id = match report.agent_id.rsplit_once(':') {
+        Some((id, suffix)) if suffix.eq_ignore_ascii_case(&report.ticket) => id,
+        Some(_) => return Err("mismatched worker ticket suffix"),
+        None => &report.agent_id,
+    };
+    if report.role.eq_ignore_ascii_case("lead")
+        || id.is_empty()
+        || crate::work_scope::is_ticket_identifier(id.strip_prefix("/root/").unwrap_or(id))
+    {
+        return Err("no native worker identity");
+    }
+    Ok(id)
+}
+
+// A bare task key can denote exactly one direct /root child. Never use a display
+// name, case folding, substring or a nested path's final segment as an alias.
+#[implements("FR-057-AC-9")]
+fn child<'a>(
+    id: &str,
+    session: &str,
+    native: &'a Evidence,
+) -> Result<&'a WorkerObservation, &'static str> {
+    let mut matches = native.workers.iter().filter(|w| {
+        w.id.0 == id
+            || w.agent_path.as_deref().is_some_and(|path| {
+                path == id || (!id.contains('/') && path.strip_prefix("/root/") == Some(id))
+            })
+    });
+    let worker = matches.next().ok_or("no exact child")?;
+    if matches.next().is_some() {
+        return Err("ambiguous child identity");
+    }
+    if worker.role != WorkerRole::Worker
+        || worker.id.0.is_empty()
+        || worker.id.0 == session
+        || worker.parent_id.as_ref().is_none_or(|p| p.0 != session)
+        || worker.declared_depth.is_some_and(|d| d != 1)
+        || !worker.descendants_complete
+        || !worker.issues.is_empty()
+    {
+        return Err("incomplete or conflicting child identity");
+    }
+    Ok(worker)
+}
+
+#[implements("FR-057-AC-9", "FR-057-AC-10")]
+fn terminal(
+    report: &Assignment,
+    work: &Snapshot,
+    native: Option<&Evidence>,
+    now: i64,
+) -> Result<(AssignmentStatus, i64), &'static str> {
+    let id = identity(report)?;
+    let native = native.ok_or("verified lifecycle unavailable")?;
+    if let Some(reason) = native.unavailable() {
+        return Err(reason);
+    }
+    let worker = child(id, &work.binding.session, native)?;
+    // Distinct ticket claims on one thread are only unambiguous when both
+    // explicitly identify a per-ticket slice of that thread.
+    if work.assignments.iter().any(|other| {
+        !other.ticket.eq_ignore_ascii_case(&report.ticket)
+            && (!report.agent_id.contains(':') || !other.agent_id.contains(':'))
+            && identity(other)
+                .and_then(|key| child(key, &work.binding.session, native))
+                .is_ok_and(|matched| matched.id == worker.id)
+    }) {
+        return Err("conflicting worker tickets");
+    }
+    let state = match worker.state {
+        WorkerState::Completed => AssignmentStatus::Done,
+        WorkerState::Stopped => AssignmentStatus::Canceled,
+        _ => return Err("no terminal transition"),
+    };
+    let at = worker.state_changed_at.ok_or("missing transition time")?;
+    if worker.last_activity_at.is_some_and(|t| t > at)
+        || at > worker.observed_at
+        || worker.timestamp_unavailable_reason.is_some()
+        || worker
+            .provenance
+            .iter()
+            .any(|p| p.starts_with("correlated_parent_snapshot:"))
+    {
+        return Err("inconsistent or superseded transition");
+    }
+    // Host transitions have whole-second resolution. Even the beginning of
+    // the terminal second must follow the report, including clock tolerance.
+    let ms = i64::try_from(at)
+        .ok()
+        .and_then(|s| s.checked_mul(1000))
+        .ok_or("invalid transition time")?;
+    if report.reported_at_ms <= 0
+        || ms <= report.reported_at_ms.saturating_add(250)
+        || ms > now
+        || ms > work.observed_at_ms
+    {
+        return Err("transition does not follow report");
+    }
+    Ok((state, ms))
+}
+
+#[implements("FR-057-AC-11")]
+fn conflict(
+    ticket: &str,
+    report: &Assignment,
+    ids: &BTreeSet<String>,
+    snapshot: &WorkspaceSnapshot,
+    now: i64,
+) -> Option<&'static str> {
+    if !ids.contains(ticket) {
+        Some("worker ticket outside assignment")
+    } else if !fresh_ms(now, report.reported_at_ms, REPORT_AGE_MS) {
+        Some("stale or future worker report")
+    } else if !snapshot.issues.iter().any(|issue| {
+        issue.identifier.eq_ignore_ascii_case(ticket) && crate::model::issue_is_open(issue)
+    }) {
+        Some("worker ticket closed")
+    } else if report.role.eq_ignore_ascii_case("lead")
+        || report.agent_id.eq_ignore_ascii_case(&report.ticket)
+    {
+        Some("lead or ticket placeholder")
+    } else {
+        None
+    }
+}
+
+#[implements("FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-11")]
+pub(super) fn reconcile(
+    work: &Snapshot,
+    native: Option<&Evidence>,
+    now: i64,
+    ids: &BTreeSet<String>,
+    snapshot: &WorkspaceSnapshot,
+) -> Projection {
+    let native = native.filter(|evidence| evidence.matches(work, now));
+    let mut projected = work.clone();
+    let mut executing = BTreeSet::new();
+    let mut gaps = BTreeSet::new();
+    let mut diagnostics = Vec::new();
+    for row in &mut projected.assignments {
+        if !matches!(
+            row.status,
+            AssignmentStatus::Running | AssignmentStatus::Waiting
+        ) {
+            continue;
+        }
+        let ticket = row.ticket.to_ascii_uppercase();
+        let (outcome, reason) = match terminal(row, work, native, now) {
+            Ok((status, at)) => {
+                // A scope rewrite cannot turn an earlier assignment into new
+                // work. Preserve its old timestamp so the duty filter excludes it.
+                if work
+                    .scope
+                    .as_ref()
+                    .is_some_and(|s| row.reported_at_ms >= s.set_at_ms)
+                {
+                    row.reported_at_ms = at;
+                }
+                row.status = status;
+                let state = if status == AssignmentStatus::Done {
+                    "completed"
+                } else {
+                    "stopped"
+                };
+                (state, "newer native transition")
+            }
+            Err(reason) => {
+                executing.insert(ticket.clone());
+                let Some(gap) = conflict(&ticket, row, ids, snapshot, now) else {
+                    continue;
+                };
+                gaps.insert(format!("{ticket}: {gap} ({reason})"));
+                ("unknown", reason)
+            }
+        };
+        diagnostics.push(Reconciliation {
+            ticket,
+            worker: format!("{:x}", Sha256::digest(row.agent_id.as_bytes()))[..16].to_owned(),
+            outcome: outcome.into(),
+            reason: reason.into(),
+        });
+    }
+    Projection {
+        work: projected,
+        executing,
+        diagnostics,
+        uncertain: !gaps.is_empty(),
+        gaps: gaps.into_iter().collect(),
+    }
+}
+
+/// Expose lifecycle evidence even when a separate program-scope check vetoes action.
+#[implements("FR-057-AC-11")]
+pub(crate) fn diagnostics(
+    work: &Snapshot,
+    native: Option<&Evidence>,
+    now: i64,
+    snapshot: &WorkspaceSnapshot,
+) -> Vec<Reconciliation> {
+    let ids = work
+        .scope
+        .iter()
+        .flat_map(|s| &s.refs)
+        .map(|r| r.id.to_ascii_uppercase())
+        .collect();
+    reconcile(work, native, now, &ids, snapshot).diagnostics
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agents::{AgentId, EvidenceSource};
+    use crate::lead::{
+        evaluate_with_workers, native,
+        tests::{LANE, NOW, fixture},
+    };
+    use ix_trace_rs::trace;
+    use serde_json::{from_value, json};
+
+    fn assignment(id: &str, ticket: &str) -> Assignment {
+        from_value(json!({
+            "agent_id":id,"name":"display","ticket":ticket,"role":"reviewer",
+            "status":"running","reported_at_ms":NOW-2_000_000
+        }))
+        .unwrap()
+    }
+
+    fn observation() -> WorkerObservation {
+        WorkerObservation {
+            id: AgentId("child-id".into()),
+            parent_id: Some(AgentId("session".into())),
+            agent_path: Some("/root/review".into()),
+            declared_depth: Some(1),
+            role: WorkerRole::Worker,
+            state: WorkerState::Completed,
+            last_activity_at: Some(4_995),
+            state_changed_at: Some(4_995),
+            timestamp_unavailable_reason: None,
+            observed_at: 5_000,
+            source: EvidenceSource::Codex,
+            provenance: vec![],
+            descendants_complete: true,
+            issues: vec![],
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-5")]
+    fn unique_child_terminal_restores_recent_review_without_writing_to_relay() {
+        let (program, mut work, mut data) = fixture();
+        data.issues[1].state_type = crate::WorkflowStateType::Started;
+        for id in [
+            "child-id",
+            "/root/review",
+            "review",
+            "/root/review:QSL-2",
+            "child-id:QSL-2",
+        ] {
+            work.assignments = vec![assignment(id, "QSL-2")];
+            let native = native::fixture(&work, vec![observation()]);
+            let r =
+                evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+            assert_eq!(r.action, Some("CHECK_REVIEW"), "{id}");
+            assert_eq!(r.occupied, 1);
+            assert_eq!(r.worker_reconciliation[0].outcome, "completed");
+            assert_eq!(work.assignments[0].status, AssignmentStatus::Running);
+            assert_eq!(work.assignments[0].reported_at_ms, NOW - 2_000_000);
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-11")]
+    fn second_relay_key_only_releases_on_later_native_completion() {
+        // QSL-4517 was marked done under the short key only.
+        let (program, mut work, data) = fixture();
+        let mut done = assignment("review", "QSL-4517");
+        done.status = AssignmentStatus::Done;
+        done.reported_at_ms = NOW - 10;
+        work.assignments = vec![assignment("/root/review", "QSL-4517"), done];
+        let unresolved = evaluate_with_workers(LANE, &program, &work, &data, NOW, None).unwrap();
+        assert_eq!(unresolved.status, "UNKNOWN");
+        let native = native::fixture(&work, vec![observation()]);
+        let r = evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+        assert_eq!(r.action, Some("START"));
+        assert_eq!(r.worker_reconciliation.len(), 1);
+        let mut late = work.clone();
+        late.assignments[0].reported_at_ms = NOW - 100;
+        late.assignments[0].status = AssignmentStatus::Waiting;
+        let newer =
+            evaluate_with_workers(LANE, &program, &late, &data, NOW, Some(&native)).unwrap();
+        assert_eq!(newer.status, "UNKNOWN");
+        assert!(newer.next.is_none());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-9", "FR-057-AC-11")]
+    fn stale_foreign_report_needs_unique_verified_parent_and_later_terminal() {
+        let (program, mut work, data) = fixture();
+        work.assignments = vec![assignment("/root/review", "QSL-999")];
+        let refused = |children| {
+            let native = native::fixture(&work, children);
+            let r =
+                evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+            assert_eq!(r.status, "UNKNOWN");
+            assert!(r.next.is_none());
+            assert_eq!(r.worker_reconciliation[0].outcome, "unknown");
+        };
+        let changed = |edit: fn(&mut WorkerObservation)| {
+            let mut w = observation();
+            edit(&mut w);
+            refused(vec![w]);
+        };
+        changed(|w| w.parent_id = Some(AgentId("other".into())));
+        changed(|w| w.role = WorkerRole::Internal);
+        changed(|w| w.descendants_complete = false);
+        changed(|w| w.issues.push("conflict".into()));
+        changed(|w| w.last_activity_at = Some(4_996));
+        changed(|w| {
+            w.provenance
+                .push("correlated_parent_snapshot:session".into())
+        });
+        changed(|w| w.state = WorkerState::Running);
+        changed(|w| w.state = WorkerState::Waiting);
+        changed(|w| w.state_changed_at = None);
+        changed(|w| w.state_changed_at = Some(5_001));
+        changed(|w| {
+            w.state_changed_at = Some(3_000);
+            w.last_activity_at = None;
+        });
+        let mut duplicate = observation();
+        duplicate.id = AgentId("another thread".into());
+        refused(vec![observation(), duplicate]);
+        let native = native::fixture(&work, vec![observation()]);
+        work.binding.process_id += 1;
+        assert_eq!(
+            evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native))
+                .unwrap()
+                .status,
+            "UNKNOWN"
+        );
+    }
+
+    #[test]
+    #[trace("FR-057-AC-9", "FR-057-AC-11")]
+    fn ticket_placeholders_pane_workers_and_alias_conflicts_remain_unresolved() {
+        let (program, mut work, data) = fixture();
+        let mut pane = assignment("review", "QSL-999");
+        pane.pane = Some("pane".into());
+        pane.session = Some("session".into());
+        let mut lead = assignment("review", "QSL-999");
+        lead.role = "lead".into();
+        let mut placeholder = observation();
+        placeholder.agent_path = Some("/root/QSL-999".into());
+        placeholder.id = AgentId("placeholder".into());
+        for rows in [
+            vec![pane],
+            vec![lead],
+            vec![assignment("QSL-999", "QSL-999")],
+            vec![assignment("display", "QSL-999")],
+            vec![assignment("/root/review:QSL-3", "QSL-999")],
+            vec![
+                assignment("review", "QSL-999"),
+                assignment("/root/review", "QSL-3"),
+            ],
+        ] {
+            work.assignments = rows;
+            let native = native::fixture(&work, vec![observation(), placeholder.clone()]);
+            let r =
+                evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+            assert_eq!(r.status, "UNKNOWN");
+            assert!(
+                r.worker_reconciliation
+                    .iter()
+                    .all(|d| d.outcome == "unknown")
+            );
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-10", "FR-057-AC-11")]
+    fn historical_or_stopped_results_release_conflict_but_never_resurrect_a_duty() {
+        let (program, mut work, mut data) = fixture();
+        work.assignments = vec![assignment("review", "QSL-999")];
+        let mut old = observation();
+        old.state_changed_at = Some(3_100);
+        old.last_activity_at = old.state_changed_at;
+        let evidence = native::fixture(&work, vec![old.clone()]);
+        let r = evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&evidence)).unwrap();
+        assert_eq!(r.action, Some("START"));
+        assert_eq!(r.occupied, 0);
+        work.assignments[0].ticket = "QSL-2".into();
+        data.issues[1].state_type = crate::WorkflowStateType::Started;
+        let mut canceled = observation();
+        canceled.state = WorkerState::Stopped;
+        for w in [old, canceled, observation()] {
+            if w.state == WorkerState::Completed && w.state_changed_at == Some(4995) {
+                work.scope.as_mut().unwrap().set_at_ms = NOW - 10_000;
+            }
+            let native = native::fixture(&work, vec![w]);
+            let r =
+                evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+            assert_eq!(r.status, "UNKNOWN");
+            assert!(r.action.is_none());
+            assert_eq!(r.completed, 1);
+        }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-11", "FR-057-AC-8")]
+    fn unresolved_worker_suppresses_its_ticket_and_starts_but_not_independent_review() {
+        let (mut program, mut work, mut data) = fixture();
+        program.lanes[0].slots = Some(4);
+        work.assignments = vec![
+            assignment("review", "QSL-2"),
+            assignment("missing", "QSL-3"),
+        ];
+        data.issues[1].state_type = crate::WorkflowStateType::Started;
+        let native = native::fixture(&work, vec![observation()]);
+        let r = evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+        assert_eq!(r.action, Some("CHECK_REVIEW"));
+        assert_eq!(r.next.as_deref(), Some("QSL-2"));
+        assert_eq!(r.worker_reconciliation.len(), 2);
+        assert!(r.gaps[0].contains("QSL-3"));
+        work.assignments[1].ticket = "QSL-2".into();
+        let r = evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+        assert_eq!(r.status, "UNKNOWN");
+        assert!(r.next.is_none());
+    }
+}
