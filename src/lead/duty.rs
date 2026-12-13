@@ -218,7 +218,13 @@ fn delivery(
     Ok(Vec::new())
 }
 
-#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-7", "FR-057-AC-13")]
+#[implements(
+    "FR-057-AC-5",
+    "FR-057-AC-6",
+    "FR-057-AC-7",
+    "FR-057-AC-13",
+    "FR-062-AC-2"
+)]
 pub(super) fn collect(
     report: &mut Report,
     entry: &LaneRef,
@@ -281,6 +287,13 @@ pub(super) fn collect(
             Err("incomplete PR links")
         } else if let Some(binding) = &entry.binding {
             service(issue, binding, pulls, now).map(|task| task.into_iter().collect())
+        } else if issue.state_type == WorkflowStateType::Started
+            && issue.pull_requests.is_empty()
+            && let Some(task) = super::sources::disposition(report, id)
+        {
+            let mut tasks = workers(issue, work, now, since);
+            tasks.push(task);
+            Ok(tasks)
         } else {
             delivery(issue, work, pulls, now, since)
         };
