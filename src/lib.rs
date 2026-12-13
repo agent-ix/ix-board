@@ -627,6 +627,11 @@ pub fn default_cache_path() -> Result<PathBuf, Error> {
         return cache::select_cache_path(Some(&path), &path, &path);
     }
     let preferred = platform_cache_dir()?.join("linear.sqlite3");
+    cache::select_cache_path(None, &preferred, &temporary_cache_path())
+}
+
+#[implements("FR-004-AC-22", "FR-057-AC-16")]
+fn temporary_cache_path() -> PathBuf {
     #[cfg(unix)]
     let user = rustix::process::geteuid().as_raw().to_string();
     #[cfg(not(unix))]
@@ -642,10 +647,9 @@ pub fn default_cache_path() -> Result<PathBuf, Error> {
             )
         )
     };
-    let fallback = std::env::temp_dir()
+    std::env::temp_dir()
         .join(format!("ix-board-{user}"))
-        .join("linear.sqlite3");
-    cache::select_cache_path(None, &preferred, &fallback)
+        .join("linear.sqlite3")
 }
 
 #[cfg(target_os = "windows")]
