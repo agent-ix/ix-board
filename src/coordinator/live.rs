@@ -693,14 +693,6 @@ mod tests {
         fn lane_scopes(&mut self) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
             panic!("observed reads must use the already fetched lane scopes")
         }
-        fn assign(
-            &mut self,
-            _: &str,
-            _: &crate::work_scope::Scope,
-            _: &relay_core::Message,
-        ) -> Result<i64, crate::fleet::assign::AssignFailure> {
-            panic!("observed reads must not assign")
-        }
         fn receipt_history(
             &mut self,
             _: i64,
