@@ -197,12 +197,16 @@ ix-board fleet tick --program P --recovery observe
 ```
 
 Invoke recovery when a build, review or dependency changes. Omit `--lane` to
-check the roster. `--watch` subscribes to relay work events. Keep the tracker
-cache fresh and use the existing tick to reconcile missed changes. Recovery
-observes by default. Only opt into `lead recover --enforce` or tick recovery
-`wake` with upgraded receivers and `agent-msg work recover`. Stop and recovery
-share a relay claim and a ten-second lane cooldown. Queued, delivered,
-acknowledged and acted upon are separate outcomes.
+check the roster. `--watch` reconciles at startup, after batches of relay work
+events and at `fleet.tick_interval_secs` even without an event. With an idle lane,
+recovery shares one tracker read across the pass, with a 60-second maximum
+snapshot age and a 15-second deadline. An unavailable read prevents a wake.
+
+Recovery observes by default. Upgrade receiving inbox readers and hooks, then
+the watcher that advertises `recovery-v1`, before opting into `lead recover --enforce`
+or tick recovery `wake`. Both modes require `agent-msg work recover`.
+Stop and recovery share a relay claim and a ten-second lane cooldown.
+Queued, delivered, acknowledged and acted upon are separate outcomes.
 
 ## ix-board next
 
