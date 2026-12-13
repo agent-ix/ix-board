@@ -78,7 +78,13 @@ fn transition(worker: &WorkerObservation, work: &Snapshot, now: i64, since: i64)
 
 impl Projection {
     #[implements("FR-057-AC-12", "FR-057-AC-11")]
-    fn observe(&mut self, sample: &Evidence, now: i64, ids: &BTreeSet<String>) {
+    fn observe(
+        &mut self,
+        sample: &Evidence,
+        now: i64,
+        ids: &BTreeSet<String>,
+        reported: &BTreeSet<&str>,
+    ) {
         let session = self.work.binding.session.clone();
         for worker in sample
             .workers
@@ -113,6 +119,7 @@ impl Projection {
                     },
                 )
             } else if direct
+                && !reported.contains(worker.id.0.as_str())
                 && ids.contains(&ticket)
                 && matches!(worker.state, WorkerState::Completed | WorkerState::Stopped)
                 && let Some(scope) = self.work.scope.as_ref()
@@ -226,7 +233,7 @@ fn result_key(row: &Assignment) -> Option<String> {
     )
 }
 
-#[implements("FR-057-AC-9", "FR-057-AC-10")]
+#[implements("FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-12")]
 fn terminal(
     report: &Assignment,
     work: &Snapshot,
@@ -239,6 +246,9 @@ fn terminal(
         return Err(reason);
     }
     let worker = child(id, &work.binding.session, native)?;
+    if attributed(worker).is_some_and(|ticket| !ticket.eq_ignore_ascii_case(&report.ticket)) {
+        return Err("conflicting native worktree ticket");
+    }
     // Distinct ticket claims on one thread are only unambiguous when both
     // explicitly identify a per-ticket slice of that thread.
     if work.assignments.iter().any(|other| {
@@ -336,23 +346,34 @@ pub(super) fn reconcile(
                 .into(),
         );
     }
+    // A terminal child with a live relay report must pass terminal() exactly
+    // once. Do not generate a second native-only result for the same child,
+    // even when the reported assignment is newer than the sampled graph.
+    let mut reported = BTreeSet::new();
     if let Some(sample) = native.filter(|_| !unavailable) {
         projected.assignments.retain(|row| {
             if row.pane.is_some() || row.session.is_some() {
                 return true;
             }
-            if matches!(
+            let matched = identity(row).and_then(|key| child(key, &work.binding.session, sample));
+            let ongoing = matches!(
                 row.status,
                 AssignmentStatus::Running | AssignmentStatus::Waiting
-            ) && row.reported_at_ms.saturating_add(250) >= sample.started_ms
+            );
+            if ongoing
+                && let Ok(worker) = matched
+                && !worker.state.is_active()
             {
+                reported.insert(worker.id.0.as_str());
+                return true;
+            }
+            if ongoing && row.reported_at_ms.saturating_add(250) >= sample.started_ms {
                 // A fleet probe can precede a just-launched child. Do not discard
                 // a report on the strength of a graph collected before that report.
                 return true;
             }
-            let matched = identity(row).and_then(|key| child(key, &work.binding.session, sample));
             match matched {
-                // Native activity and worktree attribution supersede old annotations.
+                // Only active children or historical annotations remain here.
                 Ok(w) if w.state.is_active() || attributed(w).is_some() => false,
                 Err(
                     "no exact child"
@@ -403,7 +424,10 @@ pub(super) fn reconcile(
             }
             Err(reason) => {
                 executing.insert(ticket.clone());
-                let Some(gap) = conflict(&ticket, row, ids, snapshot, now) else {
+                let Some(gap) = conflict(&ticket, row, ids, snapshot, now).or_else(|| {
+                    (reason == "conflicting native worktree ticket")
+                        .then_some("worker attribution conflict")
+                }) else {
                     continue;
                 };
                 gaps.insert(format!("{ticket}: {gap} ({reason})"));
@@ -436,7 +460,7 @@ pub(super) fn reconcile(
         extra_slots: 0,
     };
     if let Some(sample) = native.filter(|_| !unavailable) {
-        projection.observe(sample, now, ids);
+        projection.observe(sample, now, ids, &reported);
         for ticket in projection.executing.intersection(ids) {
             if !snapshot.issues.iter().any(|i| {
                 i.identifier.eq_ignore_ascii_case(ticket) && crate::model::issue_is_open(i)
@@ -504,6 +528,56 @@ mod tests {
             descendants_complete: true,
             issues: vec![],
         }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-11", "FR-057-AC-12")]
+    fn attributed_terminal_requires_a_later_matching_transition_and_never_duplicates_results() {
+        let (program, mut work, mut data) = fixture();
+        let ids = BTreeSet::from(["QSL-2".to_owned(), "QSL-3".to_owned()]);
+        let mut worker = observation();
+        worker.provenance = vec![
+            "worktree_ticket:QSL-2".into(),
+            "assignment_start:4990".into(),
+            "native_role:reviewer".into(),
+        ];
+        let mut untimed = worker.clone();
+        untimed.state_changed_at = None;
+        untimed.timestamp_unavailable_reason =
+            Some("claude_metadata_has_no_lifecycle_timestamp".into());
+        for (sample, ticket, at) in [
+            (worker.clone(), "QSL-2", NOW - 1_000),
+            (worker.clone(), "QSL-2", NOW - 100),
+            (untimed, "QSL-2", NOW - 20_000),
+            (worker.clone(), "QSL-3", NOW - 20_000),
+        ] {
+            for status in [AssignmentStatus::Running, AssignmentStatus::Waiting] {
+                let mut row = assignment("review", ticket);
+                row.reported_at_ms = at;
+                row.status = status;
+                work.assignments = vec![row];
+                let native = native::fixture(&work, vec![sample.clone()]);
+                let projected = reconcile(&work, Some(&native), NOW, &ids, &data);
+                assert_eq!(projected.executing, BTreeSet::from([ticket.to_owned()]));
+                assert_eq!(projected.work.assignments, work.assignments);
+                assert!(projected.diagnostics.iter().all(|d| d.outcome == "unknown"));
+                let r = evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native))
+                    .unwrap();
+                assert_eq!(r.occupied, 1);
+                assert!(r.next.is_none());
+            }
+        }
+        data.issues[1].state_type = crate::WorkflowStateType::Started;
+        work.assignments = vec![assignment("review", "QSL-2")];
+        let native = native::fixture(&work, vec![worker]);
+        let projected = reconcile(&work, Some(&native), NOW, &ids, &data);
+        assert!(projected.executing.is_empty());
+        assert_eq!(projected.work.assignments.len(), 1);
+        assert_eq!(projected.diagnostics.len(), 1);
+        let mut report =
+            evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+        assert_eq!(report.action, Some("CHECK_REVIEW"));
+        assert!(!report.advance());
     }
 
     #[test]
