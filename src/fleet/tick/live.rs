@@ -691,6 +691,26 @@ pub fn run_with_timeout(
     program: Option<&str>,
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
+    run_with_recovery(file, session, program, timeout, None)
+}
+
+/// Run the regular tick, optionally reconciling idle leads in an explicit program.
+///
+/// # Errors
+/// Returns a tick error for missing program, invalid configuration or failure to commit.
+#[implements("FR-038-AC-25", "FR-038-AC-26", "FR-058-AC-3")]
+pub fn run_with_recovery(
+    file: Option<&toml::Value>,
+    session: Option<&str>,
+    program: Option<&str>,
+    timeout: Duration,
+    recovery: Option<super::RecoveryMode>,
+) -> Result<TickOutput, FleetError> {
+    if recovery.is_some() && program.is_none() {
+        return Err(FleetError::Config(
+            "recovery requires an explicit program".into(),
+        ));
+    }
     let started = Instant::now();
     let (mut config, selected) = FleetConfig::for_program(
         file,
@@ -765,6 +785,15 @@ pub fn run_with_timeout(
         })
         .unwrap_or_else(|error| Err(format!("assignment snapshot unavailable: {error}")));
     reconcile_assignments(&mut facts, &mut report, states);
+    if recovery == Some(super::RecoveryMode::Wake)
+        && let Some(progress) = &mut facts.assignment_progress
+    {
+        // The recovery path owns prompts in this mode. A separate PushNextTicket
+        // action would bypass the atomic claim during the same tick.
+        for lane in progress.values_mut() {
+            lane.next_position = None;
+        }
+    }
     config.host_timeout = budget.commit(Instant::now());
     let orders = StandingOrders::load(settings.standing_orders_path.as_deref());
     let mut bus = connect(config.host_timeout).map_err(FleetError::Tick)?;
@@ -776,7 +805,7 @@ pub fn run_with_timeout(
             resolved.as_deref()
         }
     };
-    commit_with_sends(
+    let mut output = commit_with_sends(
         &config,
         &mut report,
         &TickInputs {
@@ -786,7 +815,12 @@ pub fn run_with_timeout(
             session,
         },
         &mut bus,
-    )
+    )?;
+    if let (Some(mode), Some(program)) = (recovery, program) {
+        output.recovery = crate::lead::recovery::recover_rows(&report, program, None, mode);
+        output.complete &= output.recovery.iter().all(|r| r.outcome != "UNKNOWN");
+    }
+    Ok(output)
 }
 
 /// The FR-037 observed ticket of each lane, read in one relay stream pass. Missing or unreadable

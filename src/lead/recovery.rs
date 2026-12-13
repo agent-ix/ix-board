@@ -1,0 +1,669 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Stop, event and reconciliation consumers of the same scoped decision.
+
+use super::{Report, Target, inspect};
+use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow, WhenRelayUnreachable};
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{process::ExitCode, time::Duration};
+
+/// Reconcile a registered program or one exact lane.
+#[derive(Debug, clap::Args)]
+pub struct Args {
+    /// Registered program name.
+    #[arg(long)]
+    program: String,
+    /// Restrict to a full server:workspace:tab address.
+    #[arg(long)]
+    lane: Option<String>,
+    /// Subscribe to relay work transitions after initial reconciliation.
+    #[arg(long)]
+    watch: bool,
+    /// Allow a verified wake. The default observes without sending.
+    #[arg(long)]
+    enforce: bool,
+}
+
+#[derive(Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    Observe,
+    Claim,
+    Wake,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Outcome {
+    Eligible,
+    Claimed,
+    Queued,
+    Duplicate,
+    Refused,
+}
+
+#[derive(Deserialize)]
+struct Reply {
+    version: u8,
+    outcome: Outcome,
+    #[serde(default)]
+    spent: Vec<String>,
+}
+
+#[implements("FR-057-AC-4", "FR-058-AC-1")]
+fn fingerprint(report: &Report) -> Result<String, &'static str> {
+    let ticket = report.next.as_deref().ok_or("missing duty ticket")?;
+    let action = report.action.ok_or("missing duty action")?;
+    let key = serde_json::to_vec(&(
+        &report.program,
+        report.lane.to_lowercase(),
+        &report.assigned,
+        report.scope_set_at_ms,
+        ticket,
+        action,
+        &report.subject,
+    ))
+    .map_err(|_| "invalid duty key")?;
+    Ok(format!("{:x}", Sha256::digest(key)))
+}
+
+#[implements("FR-058-AC-1", "FR-058-AC-2")]
+fn request(report: &Report, mode: Mode, key: &str) -> Result<Reply, &'static str> {
+    let input=serde_json::json!({
+        "version":1,"mode":mode,"program":report.program,"program_revision":report.program_revision,
+        "lane":report.lane,"session":report.session,"pane":report.pane,"process_id":report.process_id,
+        "assigned":report.assigned,"scope_set_at_ms":report.scope_set_at_ms,"ticket":report.next,
+        "observed_at_ms":report.observed_at_ms,"claim":key,
+    }).to_string();
+    if input.len() > 65_536 {
+        return Err("recovery request too large");
+    }
+    let output = crate::agents::run_with_output_limit(
+        std::process::Command::new("agent-msg").args(["work", "recover"]),
+        Some(&input),
+        Duration::from_secs(if mode == Mode::Claim { 1 } else { 8 }),
+        96 * 1024,
+    )
+    .map_err(|_| "relay recovery unavailable")?;
+    let reply: Reply = serde_json::from_str(&output).map_err(|_| "invalid recovery reply")?;
+    if reply.version != 1
+        || !matches!(
+            (mode, reply.outcome),
+            (Mode::Claim, Outcome::Claimed)
+                | (Mode::Wake, Outcome::Queued)
+                | (Mode::Observe, Outcome::Eligible)
+                | (_, Outcome::Duplicate | Outcome::Refused)
+        )
+    {
+        return Err("unexpected recovery reply");
+    }
+    Ok(reply)
+}
+
+#[implements("FR-057-AC-4", "FR-058-AC-1")]
+fn spend(
+    report: &mut Report,
+    mode: Mode,
+    mut send: impl FnMut(&Report, Mode, &str) -> Result<Reply, &'static str>,
+) -> Result<Outcome, &'static str> {
+    for _ in 0..2 {
+        let reply = send(report, mode, &fingerprint(report)?)?;
+        if reply.outcome != Outcome::Duplicate {
+            return Ok(reply.outcome);
+        }
+        let spent = reply
+            .spent
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        loop {
+            if !report.advance() {
+                return Ok(Outcome::Duplicate);
+            }
+            if !spent.contains(&fingerprint(report)?) {
+                break;
+            }
+        }
+    }
+    Ok(Outcome::Duplicate)
+}
+
+#[implements("FR-057-AC-4", "FR-058-AC-1")]
+pub(super) fn claim(report: &mut Report) -> bool {
+    match spend(report, Mode::Claim, request) {
+        Ok(Outcome::Claimed) => true,
+        Ok(_) => false,
+        Err(reason) => {
+            eprintln!(
+                "{}",
+                serde_json::json!({"status":"UNKNOWN","reason":reason})
+            );
+            false
+        }
+    }
+}
+
+/// Optional recovery mode for a scheduled fleet tick.
+#[derive(Debug, Clone, Copy, clap::ValueEnum, PartialEq, Eq)]
+pub enum RecoveryMode {
+    /// Report opportunities without spending claims.
+    Observe,
+    /// Request one fenced reminder per verified idle lane.
+    Wake,
+}
+
+/// Outcome of one post-turn check. A queued reminder is not delivery evidence.
+#[derive(Debug, Clone, Serialize)]
+pub struct RecoveryRow {
+    /// Canonical lane.
+    pub lane: String,
+    /// Decision or transport result.
+    pub outcome: String,
+    /// Selected ticket, if any.
+    pub ticket: Option<String>,
+    /// Selected duty, if any.
+    pub action: Option<&'static str>,
+    /// Missing evidence or a refusal.
+    pub reason: Option<String>,
+}
+
+impl RecoveryRow {
+    fn state(lane: &str, outcome: &str, reason: Option<&str>) -> Self {
+        Self {
+            lane: lane.into(),
+            outcome: outcome.into(),
+            ticket: None,
+            action: None,
+            reason: reason.map(String::from),
+        }
+    }
+}
+
+struct Candidate<'a> {
+    lane: &'a str,
+    session: &'a str,
+    scope: &'a crate::work_scope::Scope,
+}
+
+#[implements("FR-058-AC-2")]
+fn candidate(row: &LaneRow) -> Result<Candidate<'_>, &'static str> {
+    let activity = row.activity.as_ref().ok_or("missing activity")?;
+    if row.pause.is_some()
+        || row.class != ClassKind::Idle
+        || activity.idle.is_none()
+        || !activity.signals.ready_for_prompt()
+    {
+        return Err("turn, pause or input state does not permit a reminder");
+    }
+    Ok(Candidate {
+        lane: &row.lane,
+        session: row.session_id.as_deref().ok_or("missing session")?,
+        scope: row.scope.as_ref().ok_or("no explicit assignment")?,
+    })
+}
+
+#[implements("FR-058-AC-1", "FR-058-AC-2")]
+fn reconcile(
+    candidate: &Candidate<'_>,
+    mut report: Report,
+    mode: RecoveryMode,
+    send: impl FnMut(&Report, Mode, &str) -> Result<Reply, &'static str>,
+) -> Result<RecoveryRow, &'static str> {
+    let lane = candidate.lane;
+    if report.session != candidate.session
+        || !report.lane.eq_ignore_ascii_case(lane)
+        || report.scope_set_at_ms != candidate.scope.set_at_ms
+        || !candidate
+            .scope
+            .refs
+            .iter()
+            .map(|r| r.id.to_ascii_uppercase())
+            .eq(report.assigned.iter().cloned())
+    {
+        return Err("session or assignment changed");
+    }
+    let status = if report.status == "CONTINUE" {
+        match spend(
+            &mut report,
+            if mode == RecoveryMode::Wake {
+                Mode::Wake
+            } else {
+                Mode::Observe
+            },
+            send,
+        )? {
+            Outcome::Eligible => "ELIGIBLE",
+            Outcome::Queued => "QUEUED",
+            Outcome::Duplicate => "DUPLICATE",
+            Outcome::Refused => "REFUSED",
+            Outcome::Claimed => return Err("unexpected Stop claim"),
+        }
+    } else {
+        report.status
+    };
+    Ok(RecoveryRow {
+        lane: lane.into(),
+        outcome: status.into(),
+        ticket: report.next,
+        action: report.action,
+        reason: (!report.gaps.is_empty()).then(|| report.gaps.join(", ")),
+    })
+}
+
+#[implements("FR-058-AC-2")]
+fn recover_one(
+    fleet: &FleetReport,
+    row: &LaneRow,
+    program: &str,
+    mode: RecoveryMode,
+) -> RecoveryRow {
+    let lane = &row.lane;
+    if row.pause.is_some() {
+        return RecoveryRow::state(lane, "PAUSED", None);
+    }
+    if fleet
+        .rows
+        .iter()
+        .filter(|r| r.lane.eq_ignore_ascii_case(lane))
+        .count()
+        != 1
+        || fleet.defects.iter().any(|d| d.is_lane_evidence_for(lane))
+    {
+        return RecoveryRow::state(
+            lane,
+            "UNKNOWN",
+            Some("ambiguous or incomplete lane evidence"),
+        );
+    }
+    let candidate = match candidate(row) {
+        Ok(c) => c,
+        Err(reason) => {
+            let state = if row.class == ClassKind::Unknown
+                || row.activity.as_ref().is_none_or(|a| {
+                    a.signals.turn_open.is_none() || a.signals.relay_input.is_none()
+                }) {
+                "UNKNOWN"
+            } else {
+                "SKIPPED"
+            };
+            return RecoveryRow::state(lane, state, Some(reason));
+        }
+    };
+    let target = Target {
+        program: program.into(),
+        lane: lane.clone(),
+    };
+    let result = inspect(&target, false).and_then(|r| reconcile(&candidate, r, mode, request));
+    result.unwrap_or_else(|why| RecoveryRow::state(lane, "UNKNOWN", Some(why)))
+}
+
+/// Scheduled and event callers use one selected lane set and one bounded tracker refresh.
+/// A failed refresh must never donate a last-good snapshot to an enforced recovery.
+#[implements("FR-058-AC-2", "FR-058-AC-3")]
+pub(crate) fn recover_rows(
+    fleet: &FleetReport,
+    program: &str,
+    only: Option<&str>,
+    mode: RecoveryMode,
+) -> Vec<RecoveryRow> {
+    let selected: Vec<_> = fleet
+        .rows
+        .iter()
+        .filter(|row| only.is_none_or(|lane| lane.eq_ignore_ascii_case(&row.lane)))
+        .collect();
+    if selected.is_empty() {
+        return vec![RecoveryRow::state(
+            only.unwrap_or_default(),
+            "UNKNOWN",
+            Some("no matching registered lane"),
+        )];
+    }
+    let ready = selected.iter().any(|row| candidate(row).is_ok());
+    let refreshed = !ready
+        || crate::LinearGraphQlSource::from_env()
+            .and_then(crate::ReadService::open_default)
+            .and_then(|mut service| {
+                service.workspace_snapshot_bounded(&crate::ReadPolicy {
+                    max_age: Duration::from_secs(60),
+                    deadline: Duration::from_secs(15),
+                })
+            })
+            .is_ok();
+    let mut rows = vec![RecoveryRow::state("", "UNKNOWN", None); selected.len()];
+    let size = selected.len().div_ceil(4);
+    std::thread::scope(|threads| {
+        for (out, chunk) in rows.chunks_mut(size).zip(selected.chunks(size)) {
+            threads.spawn(move || {
+                for (result, row) in out.iter_mut().zip(chunk) {
+                    *result = if !refreshed && candidate(row).is_ok() {
+                        RecoveryRow::state(
+                            &row.lane,
+                            "UNKNOWN",
+                            Some("bounded tracker refresh failed"),
+                        )
+                    } else {
+                        recover_one(fleet, row, program, mode)
+                    };
+                }
+            });
+        }
+    });
+    rows
+}
+
+struct Subscription {
+    lanes: Vec<String>,
+    interval: Duration,
+}
+
+#[implements("FR-058-AC-2", "FR-058-AC-3")]
+fn replay(args: &Args) -> Result<Subscription, &'static str> {
+    let file = crate::settings_value().map_err(|_| "invalid configuration")?;
+    let (mut config, definition) = FleetConfig::for_program(
+        file.as_ref(),
+        std::env::var("IX_PROMETHEUS_URL").ok(),
+        Some(&args.program),
+        WhenRelayUnreachable::Refuse,
+    )
+    .map_err(|_| "program unavailable")?;
+    let program = definition.ok_or("no program")?;
+    if let Some(lane) = &args.lane {
+        let registered = program
+            .scope()
+            .lanes
+            .iter()
+            .find(|l| l.address.eq_ignore_ascii_case(lane))
+            .ok_or("unregistered lane")?;
+        config.scope_lanes = Some(vec![registered.address.clone()]);
+    }
+    let fleet = crate::fleet::live_status_report(&config);
+    let rows = recover_rows(
+        &fleet,
+        &args.program,
+        args.lane.as_deref(),
+        if args.enforce {
+            RecoveryMode::Wake
+        } else {
+            RecoveryMode::Observe
+        },
+    );
+    let complete = rows.iter().all(|r| r.outcome != "UNKNOWN");
+    println!(
+        "{}",
+        serde_json::json!({"program":args.program,"complete":complete,"recovery":rows})
+    );
+    Ok(Subscription {
+        lanes: config.scope_lanes.unwrap_or_default(),
+        interval: config.tick_interval.max(Duration::from_secs(1)),
+    })
+}
+
+#[implements("FR-058-AC-3")]
+fn consume(page: redis::streams::StreamReadReply, lanes: &[String], cursor: &mut String) -> bool {
+    let mut changed = false;
+    for item in page.keys.into_iter().flat_map(|entry| entry.ids) {
+        let binding = item
+            .get::<String>("binding")
+            .and_then(|b| serde_json::from_str::<relay_work_wire::Binding>(&b).ok());
+        *cursor = item.id;
+        changed |= binding.is_none_or(|b| {
+            lanes
+                .iter()
+                .any(|lane| lane.eq_ignore_ascii_case(&b.address))
+        });
+    }
+    changed
+}
+
+#[implements("FR-058-AC-3")]
+fn watch(args: &Args) -> Result<(), &'static str> {
+    use redis::streams::{StreamRangeReply, StreamReadReply};
+    let settings = relay_core::config::load_core(Default::default())
+        .map_err(|_| "relay configuration unavailable")?;
+    let stream = format!("{}work-events", settings.prefix.value);
+    let mut conn = redis::Client::open(settings.url.value.as_str())
+        .and_then(|client| client.get_connection_with_timeout(Duration::from_secs(5)))
+        .map_err(|_| "relay connection failed")?;
+    conn.set_read_timeout(Some(Duration::from_secs(40)))
+        .map_err(|_| "relay deadline unavailable")?;
+    conn.set_write_timeout(Some(Duration::from_secs(5)))
+        .map_err(|_| "relay deadline unavailable")?;
+    // Anchor before reading state. Events that land during reconciliation stay after cursor.
+    let latest: StreamRangeReply = redis::cmd("XREVRANGE")
+        .arg(&stream)
+        .arg("+")
+        .arg("-")
+        .arg("COUNT")
+        .arg(1)
+        .query(&mut conn)
+        .map_err(|_| "relay event cursor unavailable")?;
+    let mut cursor = latest
+        .ids
+        .into_iter()
+        .next()
+        .map_or_else(|| "0-0".to_owned(), |id| id.id);
+    let mut subscription = replay(args)?;
+    let mut reconciled = std::time::Instant::now();
+    loop {
+        let wait = subscription
+            .interval
+            .saturating_sub(reconciled.elapsed())
+            .as_millis()
+            .clamp(1, 30000);
+        let page: Option<StreamReadReply> = redis::cmd("XREAD")
+            .arg("COUNT")
+            .arg(256)
+            .arg("BLOCK")
+            .arg(wait as u64)
+            .arg("STREAMS")
+            .arg(&stream)
+            .arg(&cursor)
+            .query(&mut conn)
+            .map_err(|_| "relay event subscription lost")?;
+        let changed = page.is_some_and(|p| consume(p, &subscription.lanes, &mut cursor));
+        // Notifications are invalidations only, never identity or dispatch authority.
+        if changed || reconciled.elapsed() >= subscription.interval {
+            subscription = replay(args)?;
+            reconciled = std::time::Instant::now();
+        }
+    }
+}
+
+#[implements("FR-058-AC-3")]
+pub(super) fn run(args: Args) -> ExitCode {
+    let result = if args.watch {
+        watch(&args)
+    } else {
+        replay(&args).map(|_| ())
+    };
+    if let Err(reason) = result {
+        println!(
+            "{}",
+            serde_json::json!({"status":"UNKNOWN","reason":reason})
+        );
+        return ExitCode::FAILURE;
+    }
+    ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lead::{
+        evaluate,
+        tests::{LANE, NOW, fixture},
+    };
+    use ix_trace_rs::trace;
+    use std::{collections::BTreeSet, sync::Mutex};
+
+    fn reply(outcome: Outcome) -> Result<Reply, &'static str> {
+        Ok(Reply {
+            version: 1,
+            outcome,
+            spent: vec![],
+        })
+    }
+
+    #[test]
+    #[trace("FR-057-AC-4", "FR-058-AC-1")]
+    fn claim_tracks_pr_and_slice_but_not_session_or_observation_time() {
+        let (p, w, d) = fixture();
+        let mut r = evaluate(LANE, &p, &w, &d, NOW).unwrap();
+        let key = fingerprint(&r).unwrap();
+        r.observed_at_ms += 100;
+        r.session = "new".into();
+        r.lane = r.lane.to_uppercase();
+        assert_eq!(key, fingerprint(&r).unwrap());
+        r.subject = Some("review-5697".into());
+        let first = fingerprint(&r).unwrap();
+        assert_ne!(first, key);
+        r.subject = Some("review-5655".into());
+        assert_ne!(first, fingerprint(&r).unwrap());
+        r.subject = None;
+        r.scope_set_at_ms += 1;
+        assert_ne!(key, fingerprint(&r).unwrap());
+    }
+
+    #[test]
+    #[trace("FR-058-AC-1")]
+    fn duplicate_checks_unspent_duty_and_unknown_transport_does_not_skip() {
+        let (p, w, d) = fixture();
+        let mut r = evaluate(LANE, &p, &w, &d, NOW).unwrap();
+        assert!(spend(&mut r, Mode::Claim, |_, _, _| Err("offline")).is_err());
+        assert_eq!(r.next.as_deref(), Some("QSL-3"));
+        assert_eq!(
+            spend(&mut r, Mode::Claim, |r, _, _| reply(
+                if r.next.as_deref() == Some("QSL-3") {
+                    Outcome::Duplicate
+                } else {
+                    Outcome::Claimed
+                }
+            ))
+            .unwrap(),
+            Outcome::Claimed
+        );
+        assert_eq!(r.next.as_deref(), Some("QSL-2"));
+    }
+
+    #[test]
+    #[trace("FR-058-AC-1", "FR-058-AC-2", "FR-058-AC-3")]
+    fn six_lane_unblock_reconciles_existing_work_and_coalesces_event_replay() {
+        let claims = Mutex::new(BTreeSet::new());
+        let mut wakes = 0;
+        for pass in 0..3 {
+            for index in 0..6 {
+                let (mut p, mut w, mut d) = fixture();
+                let lane = format!("host:QSL:lane-{index}");
+                p.lanes[0].address = lane.clone();
+                w.binding.address = lane.clone();
+                let id = format!("QSL-{}", 4400 + index);
+                w.scope.as_mut().unwrap().refs.truncate(1);
+                w.scope.as_mut().unwrap().refs[0].id = id.clone();
+                d.issues[2].identifier = id;
+                if pass == 0 {
+                    d.issues[2]
+                        .blocked_by
+                        .push(crate::IssueId("missing".into()));
+                }
+                if index == 5 {
+                    d.projects[0].status = "Paused".into();
+                }
+                let scope = w.scope.clone().unwrap().into();
+                let candidate = Candidate {
+                    lane: &lane,
+                    session: "session",
+                    scope: &scope,
+                };
+                let r = evaluate(&lane, &p, &w, &d, NOW).unwrap();
+                let result = reconcile(&candidate, r, RecoveryMode::Wake, |_, mode, key| {
+                    assert!(mode == Mode::Wake);
+                    if claims.lock().unwrap().insert(key.to_owned()) {
+                        wakes += 1;
+                        reply(Outcome::Queued)
+                    } else {
+                        reply(Outcome::Duplicate)
+                    }
+                })
+                .unwrap();
+                if index == 5 || pass == 0 {
+                    assert_eq!(result.outcome, "NO_START");
+                } else {
+                    assert_eq!(
+                        result.outcome,
+                        if pass == 1 { "QUEUED" } else { "DUPLICATE" }
+                    );
+                }
+            }
+        }
+        assert_eq!(wakes, 5);
+    }
+
+    #[test]
+    #[trace("FR-058-AC-2")]
+    fn stale_ownership_and_pauses_do_not_consume_a_claim() {
+        let (p, mut w, d) = fixture();
+        let mut scope: crate::work_scope::Scope = w.scope.clone().unwrap().into();
+        for reason in ["session", "scope", "pause", "observe"] {
+            if reason == "scope" {
+                scope.set_at_ms += 1;
+            } else {
+                scope.set_at_ms = 42;
+            }
+            w.paused = (reason == "pause").then(|| {
+                serde_json::from_value(serde_json::json!({"by":"operator","at_ms":NOW})).unwrap()
+            });
+            let candidate = Candidate {
+                lane: LANE,
+                session: if reason == "session" {
+                    "replaced"
+                } else {
+                    "session"
+                },
+                scope: &scope,
+            };
+            let r = evaluate(LANE, &p, &w, &d, NOW).unwrap();
+            let result = reconcile(&candidate, r, RecoveryMode::Observe, |_, m, _| {
+                assert!(m == Mode::Observe && reason == "observe");
+                reply(Outcome::Eligible)
+            });
+            match reason {
+                "pause" => assert_eq!(result.unwrap().outcome, "PAUSED"),
+                "observe" => assert_eq!(result.unwrap().outcome, "ELIGIBLE"),
+                _ => assert!(result.is_err()),
+            }
+        }
+    }
+
+    #[test]
+    #[trace("FR-058-AC-3")]
+    fn listener_advances_cursor_past_unrelated_entries_and_coalesces_the_page() {
+        use redis::streams::{StreamId, StreamKey, StreamReadReply};
+        let (_, work, _) = fixture();
+        let page = StreamReadReply {
+            keys: vec![StreamKey {
+                key: "work-events".into(),
+                ids: (1..=2)
+                    .map(|i| StreamId {
+                        id: format!("100-{i}"),
+                        map: [(
+                            "binding".into(),
+                            redis::Value::BulkString(serde_json::to_vec(&work.binding).unwrap()),
+                        )]
+                        .into(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            }],
+        };
+        let mut cursor = "0-0".to_owned();
+        assert!(!consume(
+            page.clone(),
+            &["other:qsl:lane".into()],
+            &mut cursor
+        ));
+        assert_eq!(cursor, "100-2");
+        assert!(consume(page, &[LANE.into()], &mut cursor));
+    }
+}

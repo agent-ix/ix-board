@@ -473,6 +473,7 @@ impl Ledger {
         prune(&tx, run_ms.saturating_sub(retention))?;
         tx.commit()?;
         Ok(TickOutput {
+            recovery: Vec::new(),
             schema_version: TICK_SCHEMA_VERSION,
             tick_id,
             relay_ms: run_ms,
