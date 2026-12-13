@@ -392,14 +392,23 @@ pub trait TickSources {
     }
 }
 
+/// Live progress without changing the ordered reservation list.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AssignmentProgress {
+    /// Every nonterminal ticket, including currently blocked work.
+    pub remaining: usize,
+    /// First actionable index in the raw list, absent if all work must wait.
+    pub next_position: Option<usize>,
+}
+
 /// What the tick read from [`TickSources`]; `None` is an unavailable source.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TickFacts {
     /// FR-072 lists by lane.
     pub assignments: Option<BTreeMap<String, Vec<String>>>,
-    /// Live positions of open tickets in the original lists. A missing lane in a
-    /// supplied map means unresolved evidence. Offline readers supply remaining lists.
-    pub remaining_positions: Option<BTreeMap<String, Vec<usize>>>,
+    /// A missing lane in a supplied map means unresolved evidence.
+    /// Offline readers without this map supply prefiltered assignments.
+    pub assignment_progress: Option<BTreeMap<String, AssignmentProgress>>,
     /// Host busy ratios.
     pub host_busy: Option<BTreeMap<String, f64>>,
     /// Lane-owned pull requests.
@@ -427,12 +436,12 @@ pub struct TickFacts {
 }
 
 impl TickFacts {
-    /// Index and identifier of the next open ticket, retaining the raw reservation list.
+    /// Index and identifier of the next actionable ticket, retaining the raw reservation list.
     #[implements("FR-038-AC-26")]
     pub(crate) fn next_assigned(&self, lane: &str) -> Option<(usize, &str)> {
         let tickets = self.assignments.as_ref()?.get(lane)?;
-        let position = match &self.remaining_positions {
-            Some(positions) => *positions.get(lane)?.first()?,
+        let position = match &self.assignment_progress {
+            Some(progress) => progress.get(lane)?.next_position?,
             None => 0,
         };
         tickets.get(position).map(|id| (position, id.as_str()))
@@ -445,8 +454,8 @@ impl TickFacts {
         if tickets.get(lane).is_none_or(Vec::is_empty) {
             return Some(0);
         }
-        match &self.remaining_positions {
-            Some(positions) => positions.get(lane).map(Vec::len),
+        match &self.assignment_progress {
+            Some(progress) => progress.get(lane).map(|lane| lane.remaining),
             None => tickets.get(lane).map(Vec::len),
         }
     }

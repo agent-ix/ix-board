@@ -44,26 +44,7 @@ fn live_assignment_projection_requires_fresh_members_and_keeps_reservations() {
         "SWM-4".into(),
     ];
     let scope = Scope::new(resolve_refs(&snapshot, &tickets).unwrap(), None, "h:w:plan");
-    let mut report = build_report(
-        &FleetConfig::default(),
-        &Sources {
-            relay: Ok(RelaySnapshot {
-                now_ms: 1_000_000,
-                registrations: vec![RegInfo {
-                    addr: "h:w:code".into(),
-                    queue: "h:w:code".into(),
-                    session_id: None,
-                    last_seen_ms: 1_000_000,
-                    has_pane: true,
-                }],
-                ..RelaySnapshot::default()
-            }),
-            series: None,
-        },
-        1_000_000,
-    );
-    report.rows[0].class = crate::fleet::ClassKind::Idle;
-    report.defects.clear();
+    let mut report = idle_delivery_report();
     let mut facts = TickFacts {
         assignments: Some(BTreeMap::from([("h:w:code".into(), tickets.clone())])),
         ..Default::default()
@@ -93,6 +74,120 @@ fn live_assignment_projection_requires_fresh_members_and_keeps_reservations() {
         assert_eq!(facts.next_assigned("h:w:code"), None);
         assert_eq!(facts.remaining_count("h:w:code"), None);
     }
+}
+
+fn idle_delivery_report() -> FleetReport {
+    let mut report = build_report(
+        &FleetConfig::default(),
+        &Sources {
+            relay: Ok(RelaySnapshot {
+                now_ms: 1_000_000,
+                registrations: vec![RegInfo {
+                    addr: "h:w:code".into(),
+                    queue: "h:w:code".into(),
+                    session_id: None,
+                    last_seen_ms: 1_000_000,
+                    has_pane: true,
+                }],
+                ..RelaySnapshot::default()
+            }),
+            series: None,
+        },
+        1_000_000,
+    );
+    report.rows[0].class = crate::fleet::ClassKind::Idle;
+    report.defects.clear();
+    report
+}
+
+#[test]
+fn delivery_tick_waits_for_real_readiness_and_keeps_blocked_reservations() {
+    use super::super::ActionKind;
+    use crate::work_scope::{Scope, resolve_refs};
+    use serde_json::json;
+    let project = |id: &str, status: &str| {
+        serde_json::from_value(json!({
+            "id":id,"name":id,"status":status,"priority":1,"sort_order":1,
+            "team_keys":[],"milestones":[],"initiatives":[]
+        }))
+        .unwrap()
+    };
+    let issue = |id: &str, project: &str, state: &str, blocked_by: &[&str]| {
+        serde_json::from_value(json!({
+            "id":id,"identifier":id,"title":id,"project_id":project,
+            "state":state,"state_name":state,"state_type":"unstarted",
+            "team_key":"SWM","priority":1,"sort_order":1,"blocked_by":blocked_by,
+            "attachment_urls":[],"attachments_complete":true
+        }))
+        .unwrap()
+    };
+    let mut snapshot = crate::WorkspaceSnapshot {
+        fetched_at: 1_000,
+        projects: vec![project("a", "Started"), project("p", "Paused")],
+        issues: vec![
+            issue("SWM-1", "a", "Backlog", &[]),
+            issue("SWM-2", "a", "Specify", &[]),
+            issue("SWM-3", "p", "Specced", &[]),
+            issue("SWM-4", "a", "Specced", &["missing"]),
+            issue("SWM-5", "a", "Specced", &["SWM-7"]),
+            issue("SWM-6", "a", "Specced", &["SWM-8"]),
+            issue("SWM-7", "a", "Completed", &["SWM-8"]),
+            issue("SWM-8", "a", "Specced", &[]),
+        ],
+    };
+    snapshot.issues[6].state_type = crate::WorkflowStateType::Completed;
+    let tickets: Vec<String> = snapshot
+        .issues
+        .iter()
+        .take(6)
+        .map(|i| i.identifier.clone())
+        .collect();
+    let scope = Scope::new(resolve_refs(&snapshot, &tickets).unwrap(), None, "h:w:plan");
+    let mut facts = TickFacts {
+        assignments: Some(BTreeMap::from([("h:w:code".into(), tickets.clone())])),
+        ..Default::default()
+    };
+    let tick = |facts: &mut TickFacts, snapshot: &crate::WorkspaceSnapshot| {
+        let mut report = idle_delivery_report();
+        report.run_ms = snapshot.fetched_at * 1000;
+        let states = assignment_states(&scope, snapshot, report.run_ms);
+        reconcile_assignments(facts, &mut report, states);
+        plan(&PlanInput {
+            report: &report,
+            first_seen: &[],
+            settings: &TickSettings::default(),
+            interval_ms: 300_000,
+            facts,
+            capacity: &Capacity::default(),
+            orders: &StandingOrders::Missing,
+            open: &[],
+        })
+        .actions
+        .into_iter()
+        .filter(|a| {
+            matches!(
+                a.action.kind,
+                ActionKind::PushNextTicket | ActionKind::RouteIdleLane
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    assert!(tick(&mut facts, &snapshot).is_empty());
+    assert_eq!(facts.remaining_count("h:w:code"), Some(6));
+    snapshot.issues[7].state_type = crate::WorkflowStateType::Completed;
+    snapshot.fetched_at += 60;
+    let actions = tick(&mut facts, &snapshot);
+    assert_eq!(actions.len(), 1);
+    let pushed = &actions[0].action;
+    assert_eq!(pushed.kind, ActionKind::PushNextTicket);
+    assert_eq!(pushed.detail["ticket"], "SWM-5");
+    assert_eq!(pushed.detail["assignment_list"]["position"], 4);
+    assert_eq!(facts.remaining_count("h:w:code"), Some(6));
+    assert_eq!(facts.assignments.as_ref().unwrap()["h:w:code"], tickets);
+    snapshot.issues.remove(5);
+    snapshot.fetched_at += 60;
+    assert!(tick(&mut facts, &snapshot).is_empty());
+    assert_eq!(facts.remaining_count("h:w:code"), None);
 }
 
 impl PromQuery for CannedProm {

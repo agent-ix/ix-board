@@ -566,13 +566,20 @@ impl TickBudget {
     }
 }
 
-/// Resolve membership and closure from one cached snapshot. No Linear refresh on a tick.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AssignmentState {
+    Terminal,
+    Pending,
+    Actionable,
+}
+
+/// Resolve membership, closure and coding readiness from a single cached snapshot.
 #[implements("FR-038-AC-26")]
 fn assignment_states(
     scope: &crate::work_scope::Scope,
     snapshot: &crate::WorkspaceSnapshot,
     now_ms: i64,
-) -> Result<BTreeMap<String, bool>, String> {
+) -> Result<BTreeMap<String, AssignmentState>, String> {
     let age = now_ms.saturating_sub(snapshot.fetched_at.saturating_mul(1_000));
     if !(0..=crate::CACHE_TTL_SECONDS * 1_000).contains(&age) {
         return Err(format!(
@@ -580,23 +587,40 @@ fn assignment_states(
         ));
     }
     let members = scope.members(snapshot);
-    Ok(snapshot
-        .issues
-        .iter()
-        .filter_map(|issue| {
-            let key = issue.identifier.to_ascii_uppercase();
-            members
-                .contains(&key)
-                .then(|| (key, crate::issue_is_open(issue)))
-        })
-        .collect())
+    let ready = crate::ready_queue_for(snapshot, |issue| {
+        issue.state_type == crate::WorkflowStateType::Unstarted
+            && members.contains(&issue.identifier.to_ascii_uppercase())
+    })
+    .map_err(|error| error.to_string())?
+    .into_iter()
+    .filter(|row| row.next_step == crate::NextStep::Coding)
+    .map(|row| row.identifier.to_ascii_uppercase())
+    .collect::<std::collections::BTreeSet<_>>();
+    let mut states = BTreeMap::new();
+    for issue in &snapshot.issues {
+        let key = issue.identifier.to_ascii_uppercase();
+        if !members.contains(&key) {
+            continue;
+        }
+        let state = if !crate::issue_is_open(issue) {
+            AssignmentState::Terminal
+        } else if issue.state_type == crate::WorkflowStateType::Started || ready.contains(&key) {
+            AssignmentState::Actionable
+        } else {
+            AssignmentState::Pending
+        };
+        if states.insert(key.clone(), state).is_some() {
+            return Err(format!("ambiguous ticket {key} in assignment snapshot"));
+        }
+    }
+    Ok(states)
 }
 
 #[implements("FR-038-AC-26")]
 fn cached_assignment_states(
     scope: Option<crate::work_scope::Scope>,
     now_ms: i64,
-) -> Result<BTreeMap<String, bool>, String> {
+) -> Result<BTreeMap<String, AssignmentState>, String> {
     let scope = scope.ok_or("program scope unavailable")?;
     let snapshot = crate::LinearGraphQlSource::from_env()
         .and_then(crate::ReadService::open_default)
@@ -610,31 +634,35 @@ fn cached_assignment_states(
 fn reconcile_assignments(
     facts: &mut TickFacts,
     report: &mut FleetReport,
-    states: Result<BTreeMap<String, bool>, String>,
+    states: Result<BTreeMap<String, AssignmentState>, String>,
 ) {
     let Some(assignments) = &facts.assignments else {
         return;
     };
-    let mut positions = BTreeMap::new();
+    let mut progress = BTreeMap::new();
     let mut defects = Vec::new();
     for row in &report.rows {
         let key = row.lane.to_lowercase();
         let Some(tickets) = assignments.get(&key).filter(|list| !list.is_empty()) else {
             continue;
         };
-        let mut open = Vec::new();
+        let mut lane = super::AssignmentProgress::default();
         let result = tickets.iter().enumerate().try_for_each(|(index, ticket)| {
             let members = states.as_ref().map_err(Clone::clone)?;
             match members.get(&ticket.to_ascii_uppercase()) {
-                Some(true) => open.push(index),
-                Some(false) => {}
+                Some(AssignmentState::Actionable) => {
+                    lane.remaining += 1;
+                    lane.next_position.get_or_insert(index);
+                }
+                Some(AssignmentState::Pending) => lane.remaining += 1,
+                Some(AssignmentState::Terminal) => {}
                 None => return Err(format!("{ticket} missing or outside program scope")),
             }
             Ok(())
         });
         match result {
             Ok(()) => {
-                positions.insert(key, open);
+                progress.insert(key, lane);
             }
             Err(reason) if row.class == crate::fleet::ClassKind::Idle => {
                 defects.push((row.lane.clone(), reason));
@@ -642,7 +670,7 @@ fn reconcile_assignments(
             Err(_) => {}
         }
     }
-    facts.remaining_positions = Some(positions);
+    facts.assignment_progress = Some(progress);
     for (lane, reason) in defects {
         report.add_unreadable_lane_source("tick.assignment_states", &lane, reason);
     }

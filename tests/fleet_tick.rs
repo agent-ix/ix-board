@@ -5,8 +5,8 @@
 
 use ix_board::fleet::ledger::{Ledger, TickCommit, tick_metrics};
 use ix_board::fleet::tick::{
-    Action, ActionKind, LanePr, LanePrRead, NeedReadyTicketsRead, ReadyWork, StandingOrders,
-    TickFacts, TickOutput, TickSettings, TickSources, Unread, caller_from,
+    Action, ActionKind, AssignmentProgress, LanePr, LanePrRead, NeedReadyTicketsRead, ReadyWork,
+    StandingOrders, TickFacts, TickOutput, TickSettings, TickSources, Unread, caller_from,
 };
 use ix_board::fleet::{
     ClassKind, Defect, DefectKind, FleetConfig, FleetReport, HostSummary, LaneRow, SourceError,
@@ -1075,7 +1075,13 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
 fn live_assignment_projection_persists_actual_push_through_reassignment() {
     let mut rig = Rig::new(300);
     rig.assign(LANE, &["SWM-1", "SWM-2"]);
-    rig.facts.remaining_positions = Some(BTreeMap::from([(LANE.to_lowercase(), vec![1])]));
+    rig.facts.assignment_progress = Some(BTreeMap::from([(
+        LANE.to_lowercase(),
+        AssignmentProgress {
+            remaining: 2,
+            next_position: Some(1),
+        },
+    )]));
     let out = rig.tick(&report(T0, vec![idle(LANE)], vec![]));
     let push = one(&out, ActionKind::PushNextTicket);
     assert_eq!(push.detail["ticket"], "SWM-2");
@@ -1084,10 +1090,16 @@ fn live_assignment_projection_persists_actual_push_through_reassignment() {
         rig.sql("SELECT remaining_assigned FROM lane_tick", |r| r
             .get::<_, i64>(0)
             .unwrap()),
-        [1]
+        [2]
     );
     rig.assign(LANE, &["SWM-3"]);
-    rig.facts.remaining_positions = Some(BTreeMap::from([(LANE.to_lowercase(), vec![0])]));
+    rig.facts.assignment_progress = Some(BTreeMap::from([(
+        LANE.to_lowercase(),
+        AssignmentProgress {
+            remaining: 1,
+            next_position: Some(0),
+        },
+    )]));
     rig.observed.insert(
         LANE.to_owned(),
         ix_board::fleet::observed::Observed::Ticket {
@@ -1099,11 +1111,14 @@ fn live_assignment_projection_persists_actual_push_through_reassignment() {
         executed_of(&rig, ActionKind::PushNextTicket),
         [(Some(T0 + 1000), Some(T0 + 1000))]
     );
-    rig.facts.remaining_positions = Some(BTreeMap::from([(LANE.to_lowercase(), vec![])]));
+    rig.facts.assignment_progress = Some(BTreeMap::from([(
+        LANE.to_lowercase(),
+        AssignmentProgress::default(),
+    )]));
     let out = rig.tick(&report(T0 + 2000, vec![idle(LANE)], vec![]));
     assert_eq!(of(&out, ActionKind::RouteIdleLane).len(), 1);
     assert!(of(&out, ActionKind::PushNextTicket).is_empty());
-    rig.facts.remaining_positions = Some(BTreeMap::new());
+    rig.facts.assignment_progress = Some(BTreeMap::new());
     let out = rig.tick(&report(T0 + 3000, vec![idle(LANE)], vec![]));
     assert!(of(&out, ActionKind::RouteIdleLane).is_empty());
     assert!(of(&out, ActionKind::PushNextTicket).is_empty());
