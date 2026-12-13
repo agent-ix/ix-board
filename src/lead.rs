@@ -7,7 +7,7 @@ use crate::program_registry::{connect_within, fetch};
 use crate::program_review::ProgramScope;
 use crate::{LinearGraphQlSource, NextStep, ReadService, WorkflowStateType, WorkspaceSnapshot};
 use ix_trace_rs::implements;
-use relay_work_wire::{AssignmentStatus, ScopeRefKind, Snapshot};
+use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod duty;
@@ -424,13 +424,7 @@ pub(super) fn inspect_with_native(
         .map_err(|_| "tracker cache unavailable")?
         .ok_or("empty tracker cache")?;
     let work = read_work(target, event.as_ref())?;
-    let local = if work.paused.is_none()
-        && work.assignments.iter().any(|a| {
-            matches!(
-                a.status,
-                AssignmentStatus::Running | AssignmentStatus::Waiting
-            )
-        }) {
+    let local = if native::needs_observation(&work) {
         match row {
             Some(row) => native::from_row(row, &work),
             None => native::observe(&work, stop),

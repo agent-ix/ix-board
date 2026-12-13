@@ -83,6 +83,24 @@ fn child<'a>(
     Ok(worker)
 }
 
+// A task and /root/task have the same reminder key even if a subsequent read
+// cannot obtain the probe. Only an exact native identity can supply a path for
+// a thread ID. This mapping is for reminder deduplication, never for deciding
+// whether an assignment is running or for identifying a relay record to edit.
+#[implements("FR-057-AC-4", "FR-057-AC-10")]
+fn result_key(row: &Assignment, session: &str, native: Option<&Evidence>) -> Option<String> {
+    let id = identity(row).ok()?;
+    let path = native
+        .and_then(|e| child(id, session, e).ok())
+        .and_then(|worker| worker.agent_path.as_deref())
+        .unwrap_or(id);
+    Some(if path.contains('/') {
+        path.to_owned()
+    } else {
+        format!("/root/{path}")
+    })
+}
+
 #[implements("FR-057-AC-9", "FR-057-AC-10")]
 fn terminal(
     report: &Assignment,
@@ -164,7 +182,7 @@ fn conflict(
     }
 }
 
-#[implements("FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-11")]
+#[implements("FR-057-AC-4", "FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-11")]
 pub(super) fn reconcile(
     work: &Snapshot,
     native: Option<&Evidence>,
@@ -219,6 +237,15 @@ pub(super) fn reconcile(
             outcome: outcome.into(),
             reason: reason.into(),
         });
+    }
+    // Keep original keys during the entire identity and conflict pass above.
+    // Only the private view used to select a returned duty gets a stable key.
+    for row in &mut projected.assignments {
+        if row.status == AssignmentStatus::Done
+            && let Some(key) = result_key(row, &work.binding.session, native)
+        {
+            row.agent_id = key;
+        }
     }
     Projection {
         work: projected,
@@ -306,6 +333,49 @@ mod tests {
             assert_eq!(work.assignments[0].status, AssignmentStatus::Running);
             assert_eq!(work.assignments[0].reported_at_ms, NOW - 2_000_000);
         }
+    }
+
+    #[test]
+    #[trace("FR-057-AC-4", "FR-057-AC-9", "FR-057-AC-10")]
+    fn native_completion_and_relay_aliases_share_one_claim() {
+        use crate::lead::recovery::{fingerprint, project};
+        let (program, mut work, mut data) = fixture();
+        data.issues[1].state_type = crate::WorkflowStateType::Started;
+        work.assignments.push(assignment("/root/review", "QSL-2"));
+        let native = native::fixture(&work, vec![observation()]);
+        let read = |work: &Snapshot, evidence: Option<&Evidence>| {
+            evaluate_with_workers(LANE, &program, work, &data, NOW, evidence).unwrap()
+        };
+        let first = read(&work, Some(&native));
+        let claim = fingerprint(&first).unwrap();
+        let assert_spent = |mut r: crate::lead::Report| {
+            assert_eq!(r.action, Some("CHECK_REVIEW"));
+            assert_eq!(r.subject, first.subject);
+            assert_eq!(fingerprint(&r).unwrap(), claim);
+            project(&mut r, Some(vec![claim.clone()]));
+            assert_eq!(r.status, "ALREADY_PROMPTED");
+        };
+        let mut done = assignment("review", "QSL-2");
+        done.status = AssignmentStatus::Done;
+        done.reported_at_ms = NOW - 500;
+        work.assignments.push(done.clone());
+        assert_spent(read(&work, Some(&native)));
+        assert_eq!(read(&work, None).status, "UNKNOWN");
+        work.assignments.pop();
+        assert_spent(read(&work, Some(&native)));
+        // The owner may also retire the old key first. The short spelling is
+        // stable when an intervening read cannot obtain a fresh native probe.
+        work.assignments = vec![done];
+        assert!(native::needs_observation(&work));
+        assert_spent(read(&work, None));
+        for id in ["review:QSL-2", "child-id", "child-id:QSL-2", "/root/review"] {
+            work.assignments[0].agent_id = id.into();
+            assert_spent(read(&work, Some(&native)));
+        }
+        work.assignments[0].role = "coder".into();
+        assert_ne!(fingerprint(&read(&work, Some(&native))).unwrap(), claim);
+        work.assignments[0].reported_at_ms = NOW - super::REPORT_AGE_MS - 1;
+        assert!(!native::needs_observation(&work));
     }
 
     #[test]
