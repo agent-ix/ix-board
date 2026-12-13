@@ -389,10 +389,12 @@ pub trait AssignWriter: AssignBus {
 }
 
 impl AssignWriter for Relay {
+    #[implements("FR-055-AC-14")]
     fn lane_revision(&mut self, lane: &str) -> Result<u64, String> {
         super::lane_scope::read_versioned(self, lane).map(|(_, revision)| revision)
     }
 
+    #[implements("FR-035-AC-3", "FR-035-AC-7", "FR-055-AC-11", "FR-055-AC-14")]
     fn assign(
         &mut self,
         lane: &str,
@@ -637,6 +639,7 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
     "FR-035-AC-8"
 )]
 #[implements("FR-035-AC-13", "FR-035-AC-14", "FR-055-AC-23", "FR-035-AC-18")]
+#[implements("FR-035-AC-7", "FR-055-AC-14")]
 pub fn assign(
     bus: &mut impl AssignWriter,
     ledger: &mut impl AssignLedger,

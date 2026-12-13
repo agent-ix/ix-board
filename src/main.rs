@@ -931,6 +931,7 @@ fn encode_output_json(output: &Output) -> Result<String, String> {
 }
 
 #[implements("FR-049-AC-1", "FR-034-AC-17")]
+#[implements("FR-035-AC-5", "FR-035-AC-14")]
 fn output_outcome(output: &Output) -> Outcome {
     match output {
         Output::Cached { result, .. } => output_outcome(result),

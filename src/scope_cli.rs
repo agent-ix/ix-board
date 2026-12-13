@@ -394,6 +394,7 @@ impl Owner {
     /// Writes the scope, or clears it, and returns what is stored. With `keep_description` (no
     /// `--description`) the owner's current description is kept.
     #[implements("FR-055-AC-23")]
+    #[implements("FR-055-AC-14")]
     fn write(&self, scope: Option<Scope>, keep_description: bool) -> Result<Option<Scope>, Error> {
         if let Some(scope) = &scope {
             relay_core::scope::validate_lane_scope(&scope.into()).map_err(|error| {

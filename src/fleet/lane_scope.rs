@@ -74,6 +74,7 @@ pub fn read_ticket_lists(relay: &mut Relay) -> Result<BTreeMap<String, Vec<Strin
 ///
 /// # Errors
 /// The relay could not be read.
+#[implements("FR-055-AC-14")]
 pub fn read_versioned(relay: &mut Relay, lane: &str) -> Result<(Option<Scope>, u64), String> {
     relay
         .lane_scope_versioned(lane)
@@ -87,6 +88,7 @@ pub fn read_versioned(relay: &mut Relay, lane: &str) -> Result<(Option<Scope>, u
 ///
 /// The scope is not valid or the relay refused the write.
 #[implements("FR-055-AC-3", "FR-055-AC-11")]
+#[implements("FR-055-AC-14")]
 pub fn write(
     relay: &mut Relay,
     lane: &str,
@@ -105,6 +107,7 @@ pub fn write(
 ///
 /// The relay refused the write.
 #[implements("FR-055-AC-3")]
+#[implements("FR-055-AC-14")]
 pub fn clear(relay: &mut Relay, lane: &str, expected_revision: u64) -> Result<bool, String> {
     relay
         .clear_lane_scope(lane, expected_revision)

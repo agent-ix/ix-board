@@ -678,6 +678,7 @@ fn register(relay: &mut Relay, session: &str, tab: &str) -> (AgentName, String) 
 }
 
 #[trace("FR-035-AC-1", "FR-035-AC-5")]
+#[trace("FR-035-AC-7", "FR-055-AC-14")]
 #[test]
 fn the_relay_holds_the_sent_message_and_the_ordered_list() {
     let (_container, port) = Container::start();
