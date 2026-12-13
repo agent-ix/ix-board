@@ -606,21 +606,29 @@ fn assignment_states(
     Ok(states)
 }
 
-#[implements("FR-038-AC-26")]
+#[implements("FR-038-AC-26", "FR-059-AC-3")]
 fn cached_assignment_states(
-    scope: Option<crate::work_scope::Scope>,
+    scope: Option<&crate::program_review::ProgramScope>,
     now_ms: i64,
+    report: &mut FleetReport,
+    budget: Duration,
 ) -> Result<BTreeMap<String, AssignmentState>, String> {
     let scope = scope.ok_or("program scope unavailable")?;
     let snapshot = crate::LinearGraphQlSource::from_env()
         .and_then(crate::ReadService::open_default)
         .and_then(|service| service.cached_workspace_snapshot())
-        .map_err(|error| error.to_string())?
-        .ok_or("no cached assignment snapshot")?;
-    assignment_states(&scope, &snapshot, now_ms)
+        .map_err(|error| error.to_string())
+        .and_then(|snapshot| snapshot.ok_or_else(|| "no cached assignment snapshot".to_owned()));
+    crate::fleet::signals::annotate(report, scope, snapshot.as_ref().ok(), budget);
+    let snapshot = snapshot?;
+    assignment_states(
+        scope.scope.as_ref().ok_or("program scope unavailable")?,
+        &snapshot,
+        now_ms,
+    )
 }
 
-#[implements("FR-038-AC-20", "FR-038-AC-26", "FR-038-AC-30")]
+#[implements("FR-038-AC-20", "FR-038-AC-26", "FR-038-AC-30", "FR-059-AC-5")]
 fn reconcile_assignments(
     facts: &mut TickFacts,
     report: &mut FleetReport,
@@ -642,7 +650,13 @@ fn reconcile_assignments(
             match members.get(&ticket.to_ascii_uppercase()) {
                 Some(AssignmentState::Actionable) => {
                     lane.remaining += 1;
-                    lane.next_position.get_or_insert(index);
+                    if row.activity.as_ref().is_none_or(|a| {
+                        a.signals
+                            .next_duty()
+                            .is_some_and(|(selected, _)| ticket.eq_ignore_ascii_case(selected))
+                    }) {
+                        lane.next_position.get_or_insert(index);
+                    }
                 }
                 Some(AssignmentState::Pending) => lane.remaining += 1,
                 Some(AssignmentState::Terminal) => {}
@@ -670,13 +684,33 @@ fn reconcile_assignments(
 /// and the commit share what remains (see [`TickBudget`]). The CLI process supervisor also bounds
 /// library calls and the final commit.
 #[implements("FR-038-AC-25")]
-#[implements("FR-038-AC-26")]
+#[implements("FR-038-AC-26", "FR-059-AC-3")]
 pub fn run_with_timeout(
     file: Option<&toml::Value>,
     session: Option<&str>,
     program: Option<&str>,
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
+    run_with_recovery(file, session, program, timeout, None)
+}
+
+/// Run the regular tick, optionally reconciling idle leads in an explicit program.
+///
+/// # Errors
+/// Returns a tick error for missing program, invalid configuration or failure to commit.
+#[implements("FR-038-AC-25", "FR-038-AC-26", "FR-058-AC-3")]
+pub fn run_with_recovery(
+    file: Option<&toml::Value>,
+    session: Option<&str>,
+    program: Option<&str>,
+    timeout: Duration,
+    recovery: Option<super::RecoveryMode>,
+) -> Result<TickOutput, FleetError> {
+    if recovery.is_some() && program.is_none() {
+        return Err(FleetError::Config(
+            "recovery requires an explicit program".into(),
+        ));
+    }
     let started = Instant::now();
     let (mut config, selected) = FleetConfig::for_program(
         file,
@@ -724,11 +758,18 @@ pub fn run_with_timeout(
     let mut source_config = config.clone();
     let start = Instant::now();
     source_config.host_timeout = budget.sources(start);
-    let scope = selected.and_then(|program| program.scope().scope.clone());
     let now_ms = report.run_ms;
+    let mut annotated = report.clone();
+    let annotation_budget = source_config.host_timeout;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = tx.send(cached_assignment_states(scope, now_ms));
+        let states = cached_assignment_states(
+            selected.as_ref().map(|program| program.scope()),
+            now_ms,
+            &mut annotated,
+            annotation_budget,
+        );
+        let _ = tx.send((states, annotated));
     });
     let mut facts = TickFacts::read_bounded(
         Arc::new(live_sources(&report, leases, &source_config, &settings)),
@@ -738,8 +779,21 @@ pub fn run_with_timeout(
     );
     let states = rx
         .recv_timeout(source_config.host_timeout.saturating_sub(start.elapsed()))
+        .map(|(states, annotated)| {
+            report = annotated;
+            states
+        })
         .unwrap_or_else(|error| Err(format!("assignment snapshot unavailable: {error}")));
     reconcile_assignments(&mut facts, &mut report, states);
+    if recovery == Some(super::RecoveryMode::Wake)
+        && let Some(progress) = &mut facts.assignment_progress
+    {
+        // The recovery path owns prompts in this mode. A separate PushNextTicket
+        // action would bypass the atomic claim during the same tick.
+        for lane in progress.values_mut() {
+            lane.next_position = None;
+        }
+    }
     config.host_timeout = budget.commit(Instant::now());
     let orders = StandingOrders::load(settings.standing_orders_path.as_deref());
     let mut bus = connect(config.host_timeout).map_err(FleetError::Tick)?;
@@ -751,7 +805,7 @@ pub fn run_with_timeout(
             resolved.as_deref()
         }
     };
-    commit_with_sends(
+    let mut output = commit_with_sends(
         &config,
         &mut report,
         &TickInputs {
@@ -761,7 +815,12 @@ pub fn run_with_timeout(
             session,
         },
         &mut bus,
-    )
+    )?;
+    if let (Some(mode), Some(program)) = (recovery, program) {
+        output.recovery = crate::lead::recovery::recover_rows(&report, program, None, mode);
+        output.complete &= output.recovery.iter().all(|r| r.outcome != "UNKNOWN");
+    }
+    Ok(output)
 }
 
 /// The FR-037 observed ticket of each lane, read in one relay stream pass. Missing or unreadable

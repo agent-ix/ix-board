@@ -45,6 +45,7 @@ fn binding(at: i64) -> Binding {
 
 fn lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
     LaneObservation {
+        signals: None,
         lane: LANE.into(),
         class,
         observed: None,
@@ -1792,6 +1793,74 @@ fn guard_reads_its_program_from_the_relay_and_refuses_program_tables() {
 }
 
 #[test]
+#[trace("FR-054-AC-20", "FR-057-AC-7")]
+fn binding_edits_invalidate_cached_findings_without_changing_membership() {
+    use crate::program_review::{DutyBinding, DutyRole, LaneRef, ProgramScope, ServiceRequest};
+    let mut scope = ProgramScope::new("qsl");
+    for address in [LANE, "draco:qsl:test"] {
+        scope.lanes.push(LaneRef {
+            address: address.into(),
+            slots: None,
+            binding: None,
+        });
+    }
+    let guard = scope.guard_revision();
+    let membership = scope.membership_revision();
+    let unbound = scope.report_revision();
+    scope.lanes[0].binding = Some(DutyBinding {
+        domain: "agent-ix/example".into(),
+        role: DutyRole::CodeLead,
+        request: Some(ServiceRequest {
+            id: "driver".into(),
+            ticket: "QSL-4419".into(),
+            scope_set_at_ms: START,
+            pr: Some(5655),
+        }),
+    });
+    let original = scope.report_revision();
+    assert_ne!(original, unbound);
+    scope.lanes.reverse();
+    assert_eq!(original, scope.report_revision());
+    scope.lanes[1]
+        .binding
+        .as_mut()
+        .unwrap()
+        .request
+        .as_mut()
+        .unwrap()
+        .pr = Some(5697);
+    let replacement = scope.report_revision();
+    assert_ne!(original, replacement);
+    scope.lanes[1].binding.as_mut().unwrap().request = None;
+    let withdrawn = scope.report_revision();
+    assert_ne!(withdrawn, replacement);
+    assert_ne!(withdrawn, unbound);
+    assert_eq!(guard, scope.guard_revision());
+    assert_eq!(membership, scope.membership_revision());
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open_test_store(&dir.path().join("guard.sqlite3")).unwrap();
+    let at = START + 15 * MINUTE;
+    for time in [START, START + 5 * MINUTE, START + 10 * MINUTE, at] {
+        let mut observed = observation(time, vec![lane(ClassKind::Idle, Some("QSL-4419"))], &[]);
+        observed.scope_revision = replacement.clone();
+        store.observe(PROGRAM, &entry(true), observed).unwrap();
+    }
+    assert!(
+        store
+            .claim(PROGRAM, &entry(true), &binding(at), &withdrawn, at)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim(PROGRAM, &entry(true), &binding(at), &replacement, at)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 #[trace("FR-054-AC-20", "FR-054-AC-18")]
 fn membership_edits_reset_the_cached_report_and_idle_runs() {
     use crate::program_review::ProgramScope;
@@ -1852,4 +1921,59 @@ fn membership_edits_reset_the_cached_report_and_idle_runs() {
             .is_none(),
         "a report cached under the old membership is not valid for the new one"
     );
+}
+
+#[test]
+#[trace("FR-059-AC-5", "FR-054-AC-22")]
+fn fleet_signals_coordinator_respects_duty_request_and_relay_backlog() {
+    use crate::fleet::signals::{Continuation, RelayInput, Signals};
+    let directory = tempfile::tempdir().unwrap();
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).unwrap();
+    let mut worker = lane(ClassKind::Idle, None);
+    worker.idle_proven_since_ms = Some(START);
+    let mut signals = Signals {
+        turn_open: Some(false),
+        request_only: true,
+        relay_input: Some(RelayInput {
+            queued: 0,
+            in_flight: 0,
+            oldest_sent_at_ms: None,
+        }),
+        continuation: Some(Continuation {
+            status: "AVAILABLE".into(),
+            ticket: None,
+            action: None,
+            subject: None,
+            gaps: vec![],
+        }),
+        ..Default::default()
+    };
+    worker.signals = Some(signals.clone());
+    let mut observe = |at, worker| {
+        store
+            .observe(
+                PROGRAM,
+                &entry(true),
+                observation(at, vec![worker], &["SWM-99"]),
+            )
+            .unwrap()
+    };
+    let at = START + 30 * MINUTE;
+    assert!(observe(at, worker.clone()).findings.is_empty());
+    worker.assignments = Some(vec!["QSL-4419".into(), "QSL-4462".into()]);
+    signals.continuation = Some(Continuation {
+        status: "CONTINUE".into(),
+        ticket: Some("QSL-4462".into()),
+        action: Some("REVIEW".into()),
+        subject: Some("5702".into()),
+        gaps: vec![],
+    });
+    signals.relay_input.as_mut().unwrap().queued = 1;
+    worker.signals = Some(signals.clone());
+    assert!(observe(at + MINUTE, worker.clone()).findings.is_empty());
+    signals.relay_input.as_mut().unwrap().queued = 0;
+    worker.signals = Some(signals);
+    let result = observe(at + 2 * MINUTE, worker);
+    assert_eq!(result.findings[0].ticket.as_deref(), Some("QSL-4462"));
+    assert!(result.findings[0].action.contains("REVIEW"));
 }

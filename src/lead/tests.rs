@@ -5,10 +5,10 @@ use super::*;
 use ix_trace_rs::trace;
 use serde_json::from_value;
 
-const LANE: &str = "draco:QSL:code";
-const NOW: i64 = 5_000_000;
+pub(super) const LANE: &str = "draco:QSL:code";
+pub(super) const NOW: i64 = 5_000_000;
 
-fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
+pub(super) fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
     let program = from_value(json!({
         "version":1,"program":"QSL","lanes":[{"address":LANE,"slots":1}],
         "scope":{"refs":[{"kind":"project","id":"p"}],"set_by":"planner","set_at_ms":42}
@@ -150,35 +150,267 @@ fn only_main_stop_for_the_same_pane_and_session_is_eligible() {
 }
 
 #[test]
-#[trace("FR-057-AC-3", "FR-057-AC-4")]
-fn shadow_and_write_errors_allow_stop_and_concurrent_claims_block_once() {
+#[trace("FR-057-AC-3")]
+fn shadow_does_not_claim_or_block() {
     let (program, work, data) = fixture();
-    let report = evaluate(LANE, &program, &work, &data, NOW).unwrap();
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path();
-    assert_eq!(response(&report, false, path), json!({}));
-    let file = tempfile::NamedTempFile::new().unwrap();
-    assert_eq!(response(&report, true, file.path()), json!({}));
-    let outputs = std::thread::scope(|scope| {
-        let a = scope.spawn(|| response(&report, true, path));
-        let b = scope.spawn(|| response(&report, true, path));
-        [a.join().unwrap(), b.join().unwrap()]
-    });
+    let mut report = evaluate(LANE, &program, &work, &data, NOW).unwrap();
+    assert_eq!(response(&mut report, false), json!({}));
+    assert!(report.reason().contains("QSL-3"));
+}
+
+fn pr_fixture(number: u64) -> (ProgramScope, Snapshot, WorkspaceSnapshot, evidence::Pulls) {
+    let (mut program, work, mut data) = fixture();
+    program
+        .repos
+        .push(from_value(json!({"name":"agent-ix/example","purpose":"Parser"})).unwrap());
+    let url = format!("https://github.com/agent-ix/example/pull/{number}");
+    let issue = &mut data.issues[1];
+    issue.state_type = WorkflowStateType::Started;
+    issue.pull_requests.push(
+        from_value(
+            json!({"url":url,"number":number,"repo":"example","status":"open","draft":false}),
+        )
+        .unwrap(),
+    );
+    let node = json!({"url":url,"headRefOid":"a".repeat(40),"state":"OPEN","isDraft":false,"mergeable":"MERGEABLE",
+        "commits":{"nodes":[{"commit":{"oid":"a".repeat(40),"statusCheckRollup":{"state":"SUCCESS"}}}]}});
+    let fact = evidence::parse_node(&node, &url, NOW).unwrap();
+    let mut pulls = evidence::Pulls::new();
+    pulls.insert(url, fact);
+    (program, work, data, pulls)
+}
+
+#[test]
+#[trace("FR-057-AC-5", "FR-057-AC-6")]
+fn review_result_is_not_approval_and_failing_head_drives_build_investigation() {
+    // QSL-4419 unposted result, QSL-4462 findings and QSL-4428 codegen failure.
+    let (program, mut work, mut data, mut pulls) = pr_fixture(5697);
+    let first = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(first.status, "UNKNOWN");
+    assert!(first.next.is_none());
+    work.assignments.push(from_value(json!({"agent_id":"opaque","name":"reviewer","ticket":"QSL-2","role":"reviewer","status":"done","reported_at_ms":NOW})).unwrap());
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("CHECK_REVIEW"));
+    assert_eq!(report.next.as_deref(), Some("QSL-2"));
+    assert_eq!(report.occupied, 1);
+    assert!(report.reason().contains("5697"));
+    work.assignments[0].reported_at_ms = 1;
     assert_eq!(
-        outputs
-            .iter()
-            .filter(|out| out["decision"] == "block")
-            .count(),
-        1
+        decide(LANE, &program, &work, &data, NOW, &pulls)
+            .unwrap()
+            .next,
+        None
     );
+    for (review, check, action) in [
+        ("CHANGES_REQUESTED", "SUCCESS", "RESOLVE_FINDINGS"),
+        ("APPROVED", "FAILURE", "CHECK_BUILD"),
+        ("APPROVED", "SUCCESS", "CHECK_MERGE"),
+    ] {
+        let fact = pulls.values_mut().next().unwrap();
+        fact.review = Some(review.to_owned());
+        fact.checks = Some(check.to_owned());
+        assert_eq!(
+            decide(LANE, &program, &work, &data, NOW, &pulls)
+                .unwrap()
+                .action,
+            Some(action)
+        );
+    }
+    for status in ["running", "waiting"] {
+        work.assignments[0].status = from_value(json!(status)).unwrap();
+        work.assignments[0].reported_at_ms = NOW;
+        assert_eq!(
+            decide(LANE, &program, &work, &data, NOW, &pulls)
+                .unwrap()
+                .status,
+            "FULL"
+        );
+    }
+    work.assignments.clear();
+    data.projects[0].status = "Paused".into();
     assert!(
-        outputs
-            .iter()
-            .any(|out| out["reason"].as_str().is_some_and(|s| s.contains("QSL-3")))
+        decide(LANE, &program, &work, &data, NOW, &pulls)
+            .unwrap()
+            .next
+            .is_none()
     );
-    assert_eq!(response(&report, true, path), json!({}));
-    let mut reassigned = work;
-    reassigned.scope.as_mut().unwrap().set_at_ms += 1;
-    let other = evaluate(LANE, &program, &reassigned, &data, NOW).unwrap();
-    assert_eq!(response(&other, true, path)["decision"], "block");
+    data.projects[0].status = "Started".into();
+    data.issues[1]
+        .blocked_by
+        .push(crate::IssueId("missing".into()));
+    assert!(
+        decide(LANE, &program, &work, &data, NOW, &pulls)
+            .unwrap()
+            .next
+            .is_none()
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-8", "FR-058-AC-1")]
+fn unknown_or_claimed_cleanup_does_not_starve_an_independent_ready_ticket() {
+    let (program, work, mut data, mut pulls) = pr_fixture(5701);
+    data.issues[1].state_type = WorkflowStateType::Completed;
+    let pr = &mut data.issues[1].pull_requests[0];
+    pr.status = crate::PullRequestStatus::Merged;
+    pr.merged_at = Some("1970-01-01T01:23:19Z".into());
+    let conflict = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(conflict.action, Some("START"));
+    assert!(!conflict.gaps.is_empty());
+    pulls.values_mut().next().unwrap().state = "MERGED".into();
+    let mut report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("CHECK_CLEANUP"));
+    let cleanup = recovery::fingerprint(&report).unwrap();
+    assert!(report.advance());
+    assert_eq!(report.next.as_deref(), Some("QSL-3"));
+    assert_eq!(report.action, Some("START"));
+    assert!(!report.advance());
+    let start = recovery::fingerprint(&report).unwrap();
+    let check = |spent| {
+        let mut report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+        recovery::project(&mut report, spent);
+        json!(report)
+    };
+    let after_cleanup = check(Some(vec![cleanup.clone()]));
+    assert_eq!(after_cleanup["next"], "QSL-3");
+    assert_eq!(after_cleanup["action"], "START");
+    assert_eq!(after_cleanup["candidates"][0]["already_prompted"], true);
+    assert_eq!(after_cleanup["candidates"][1]["already_prompted"], false);
+    let after_wake = check(Some(vec![cleanup, start]));
+    assert_eq!(after_wake["status"], "ALREADY_PROMPTED");
+    assert!(after_wake["next"].is_null());
+    assert_eq!(after_wake["candidates"][1]["ticket"], "QSL-3");
+    assert_eq!(after_wake["candidates"][1]["already_prompted"], true);
+    let unknown = check(None);
+    assert_eq!(unknown["status"], "UNKNOWN");
+    assert!(unknown["next"].is_null());
+    pulls.values_mut().next().unwrap().at -= 60_000;
+    let stale = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(stale.action, Some("START"));
+    assert!(stale.gaps[0].contains("stale"));
+    data.issues[1].pull_requests[0].merged_at = Some("1970-01-01T00:00:00Z".into());
+    let historical = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(historical.action, Some("START"));
+    assert!(historical.gaps.is_empty());
+}
+
+#[test]
+#[trace("FR-057-AC-7")]
+fn exact_service_slice_does_not_claim_a_second_pr_or_general_work() {
+    // QSL-4419 PRs #5697 and #5655 have different owners.
+    let (mut program, work, mut data, mut pulls) = pr_fixture(5655);
+    let (_, _, mut second, other) = pr_fixture(5697);
+    data.issues[1]
+        .pull_requests
+        .append(&mut second.issues[1].pull_requests);
+    pulls.extend(other);
+    pulls
+        .values_mut()
+        .for_each(|p| p.review = Some("CHANGES_REQUESTED".into()));
+    assert_eq!(
+        decide(LANE, &program, &work, &data, NOW, &pulls)
+            .unwrap()
+            .status,
+        "UNKNOWN"
+    );
+    let mut body = program.to_body().unwrap();
+    body["lanes"][0]["binding"] = json!({"role":"code-lead","domain":"agent-ix/example","request":{
+        "id":"driver","ticket":"QSL-2","scope_set_at_ms":42,"pr":5655}});
+    program = ProgramScope::from_body("QSL", &body).unwrap();
+    assert_eq!(program.to_body().unwrap(), body);
+    let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(report.action, Some("RESOLVE_FINDINGS"));
+    assert!(report.reason().contains("5655"));
+    assert!(!report.reason().contains("5697"));
+    let mut ambiguous = body.clone();
+    ambiguous["lanes"][0]["binding"]["request"]["pr"] = json!(null);
+    let no_pr = ProgramScope::from_body("QSL", &ambiguous).unwrap();
+    let refused = decide(LANE, &no_pr, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(refused.status, "UNKNOWN");
+    assert!(refused.action.is_none());
+    assert!(refused.gaps[0].contains("identify a linked PR"));
+    body["lanes"][0]["binding"]["domain"] = json!("other/repo");
+    assert!(ProgramScope::from_body("QSL", &body).is_err());
+    program.lanes[0]
+        .binding
+        .as_mut()
+        .unwrap()
+        .request
+        .as_mut()
+        .unwrap()
+        .scope_set_at_ms = 41;
+    assert_eq!(
+        decide(LANE, &program, &work, &data, NOW, &pulls)
+            .unwrap()
+            .status,
+        "UNKNOWN"
+    );
+    program.lanes[0].binding.as_mut().unwrap().request = None;
+    program.lanes[0].slots = Some(2);
+    let withdrawn = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(withdrawn.status, "AVAILABLE");
+    assert!(withdrawn.next.is_none());
+}
+
+#[test]
+#[trace("FR-057-AC-2", "FR-057-AC-5", "FR-057-AC-7")]
+fn requested_integration_batch_requires_a_current_request_and_no_active_worker() {
+    // QSL-4540 batch queue and QSL-4421 preparation slice.
+    let (mut program, mut work, mut data, _) = pr_fixture(5701);
+    data.issues[1].pull_requests.clear();
+    program.lanes[0].binding = Some(
+        from_value(json!({"role":"integrator","domain":"agent-ix/example",
+        "request":{"id":"batch-2","ticket":"QSL-2","scope_set_at_ms":42}}))
+        .unwrap(),
+    );
+    let report = evaluate(LANE, &program, &work, &data, NOW).unwrap();
+    assert_eq!(report.action, Some("RESUME_BATCH"));
+    program.lanes[0].binding.as_mut().unwrap().role = crate::program_review::DutyRole::CodeLead;
+    assert_eq!(
+        evaluate(LANE, &program, &work, &data, NOW).unwrap().action,
+        Some("CHECK_WORK")
+    );
+    work.assignments.push(from_value(json!({"agent_id":"c","name":"coder","ticket":"QSL-2","role":"coder","status":"running","reported_at_ms":NOW})).unwrap());
+    assert_eq!(
+        evaluate(LANE, &program, &work, &data, NOW).unwrap().status,
+        "IN_FLIGHT"
+    );
+    work.assignments[0].reported_at_ms = 0;
+    assert_eq!(
+        evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
+        "stale or future worker report"
+    );
+    work.assignments[0].reported_at_ms = NOW;
+    work.assignments[0].ticket = "QSL-999".into();
+    assert_eq!(
+        evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
+        "worker ticket outside assignment"
+    );
+    work.assignments[0].ticket = "QSL-2".into();
+    data.issues[1].state_type = WorkflowStateType::Completed;
+    assert_eq!(
+        evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
+        "worker ticket closed"
+    );
+}
+
+#[test]
+#[trace("FR-057-AC-2")]
+fn host_skew_does_not_hide_stale_or_future_work() {
+    let (program, mut work, data) = fixture();
+    work.observed_at_ms = NOW + 22;
+    assert_eq!(
+        evaluate(LANE, &program, &work, &data, NOW)
+            .unwrap()
+            .next
+            .as_deref(),
+        Some("QSL-3")
+    );
+    for at in [NOW + 251, NOW - 10_001] {
+        work.observed_at_ms = at;
+        assert_eq!(
+            evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
+            "stale or future snapshot"
+        );
+    }
 }

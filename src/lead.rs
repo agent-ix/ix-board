@@ -10,10 +10,11 @@ use ix_trace_rs::implements;
 use relay_work_wire::{AssignmentStatus, ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+mod duty;
+mod evidence;
+pub(crate) mod recovery;
 use std::collections::BTreeSet;
 use std::io::Read;
-use std::path::Path;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,16 +22,24 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(4);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(12);
 const REPORT_AGE_MS: i64 = 30 * 60 * 1000;
 
+/// Inter-host clocks can differ by a few milliseconds. Never extend the stale end.
+#[implements("FR-057-AC-2")]
+fn fresh_ms(now: i64, at: i64, limit: i64) -> bool {
+    at > 0 && (-250..=limit).contains(&now.saturating_sub(at))
+}
+
 /// Lead checks are scoped by explicit program and lane.
 #[derive(Debug, clap::Subcommand)]
 pub enum Command {
-    /// Report cached assignment progress and the next coding start as JSON.
+    /// Report cached assignment progress and the next authorized duty as JSON.
     Check(Target),
+    /// Reconcile scoped obligations after the turn ends.
+    Recover(recovery::Args),
     /// Read a main Stop event on stdin. Observe only unless --enforce is present.
     Stop {
         #[command(flatten)]
         target: Target,
-        /// Permit one continuation per ordered assignment and eligible ticket.
+        /// Permit one continuation per ordered assignment and actionable transition.
         #[arg(long)]
         enforce: bool,
     },
@@ -41,14 +50,14 @@ pub enum Command {
 pub struct Target {
     /// Registered program.
     #[arg(long)]
-    program: String,
+    pub(crate) program: String,
     /// Full server:workspace:tab address.
     #[arg(long)]
-    lane: String,
+    pub(crate) lane: String,
 }
 
 #[derive(Deserialize)]
-struct Event {
+pub(crate) struct Event {
     hook_event_name: String,
     stop_hook_active: bool,
     session_id: String,
@@ -74,27 +83,77 @@ impl Event {
 }
 
 #[derive(Debug, Serialize)]
-struct Report {
-    program: String,
-    lane: String,
-    assigned: Vec<String>,
-    scope_set_at_ms: i64,
-    completed: usize,
-    canceled: usize,
-    remaining: usize,
-    occupied: usize,
-    slots: u32,
-    next: Option<String>,
-    status: &'static str,
+pub(crate) struct Report {
+    pub(crate) program: String,
+    pub(crate) lane: String,
+    pub(crate) assigned: Vec<String>,
+    pub(crate) scope_set_at_ms: i64,
+    pub(crate) completed: usize,
+    pub(crate) canceled: usize,
+    pub(crate) remaining: usize,
+    pub(crate) occupied: usize,
+    pub(crate) slots: u32,
+    pub(crate) next: Option<String>,
+    pub(crate) status: &'static str,
+    pub(crate) role: &'static str,
+    pub(crate) action: Option<&'static str>,
+    pub(crate) subject: Option<String>,
+    pub(crate) gaps: Vec<String>,
+    pub(crate) program_revision: u64,
+    pub(crate) observed_at_ms: i64,
+    #[serde(skip)]
+    pub(crate) session: String,
+    #[serde(skip)]
+    pub(crate) pane: String,
+    #[serde(skip)]
+    pub(crate) process_id: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    candidates: Vec<recovery::CandidateDuty>,
+    #[serde(skip)]
+    pending: std::collections::VecDeque<duty::Task>,
+}
+
+impl Report {
+    /// Skip a previously claimed transition without consuming a fresh budget.
+    #[implements("FR-057-AC-4", "FR-057-AC-8")]
+    fn advance(&mut self) -> bool {
+        let Some(task) = self.pending.pop_front() else {
+            return false;
+        };
+        self.next = Some(task.ticket);
+        self.action = Some(task.action);
+        self.subject = (!task.subject.is_empty()).then_some(task.subject);
+        self.status = "CONTINUE";
+        true
+    }
 }
 
 #[implements("FR-057-AC-1", "FR-057-AC-2")]
-fn evaluate(
+pub(crate) fn evaluate(
     lane: &str,
     program: &ProgramScope,
     work: &Snapshot,
     snapshot: &WorkspaceSnapshot,
     now: i64,
+) -> Result<Report, &'static str> {
+    decide(
+        lane,
+        program,
+        work,
+        snapshot,
+        now,
+        &evidence::read(program, work, snapshot, now, false),
+    )
+}
+
+#[implements("FR-057-AC-1", "FR-057-AC-2", "FR-057-AC-5", "FR-057-AC-7")]
+fn decide(
+    lane: &str,
+    program: &ProgramScope,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    now: i64,
+    pulls: &evidence::Pulls,
 ) -> Result<Report, &'static str> {
     let mut roster = program
         .lanes
@@ -109,7 +168,7 @@ fn evaluate(
     {
         return Err("ambiguous or conflicting session");
     }
-    if !(0..=10_000).contains(&now.saturating_sub(work.observed_at_ms))
+    if !fresh_ms(now, work.observed_at_ms, 10_000)
         || !(0..=crate::CACHE_TTL_SECONDS)
             .contains(&(now / 1000).saturating_sub(snapshot.fetched_at))
     {
@@ -162,20 +221,28 @@ fn evaluate(
             _ => {}
         }
     }
+    if seen != ids {
+        return Err("missing tracker ticket");
+    }
+    let mut executing = BTreeSet::new();
     for worker in &work.assignments {
         if matches!(
             worker.status,
             AssignmentStatus::Running | AssignmentStatus::Waiting
         ) {
             let ticket = worker.ticket.to_ascii_uppercase();
-            if !ids.contains(&ticket)
-                || !(0..=REPORT_AGE_MS).contains(&now.saturating_sub(worker.reported_at_ms))
-                || !snapshot.issues.iter().any(|i| {
-                    i.identifier.eq_ignore_ascii_case(&ticket) && crate::model::issue_is_open(i)
-                })
-            {
-                return Err("stale or conflicting worker report");
+            if !ids.contains(&ticket) {
+                return Err("worker ticket outside assignment");
             }
+            if !fresh_ms(now, worker.reported_at_ms, REPORT_AGE_MS) {
+                return Err("stale or future worker report");
+            }
+            if !snapshot.issues.iter().any(|i| {
+                i.identifier.eq_ignore_ascii_case(&ticket) && crate::model::issue_is_open(i)
+            }) {
+                return Err("worker ticket closed");
+            }
+            executing.insert(ticket.clone());
             active.insert(ticket);
         }
     }
@@ -192,12 +259,27 @@ fn evaluate(
         slots,
         next: None,
         status: "NO_START",
+        session: work.binding.session.clone(),
+        pane: work.binding.pane.clone(),
+        process_id: work.binding.process_id,
+        observed_at_ms: work.observed_at_ms,
+        program_revision: 0,
+        role: entry
+            .binding
+            .as_ref()
+            .map_or("code-lead", |b| b.role.name()),
+        action: None,
+        subject: None,
+        gaps: Vec::new(),
+        candidates: Vec::new(),
+        pending: Default::default(),
     };
     if work.paused.is_some() {
         report.status = "PAUSED";
-    } else if report.occupied >= slots as usize {
-        report.status = "FULL";
-    } else {
+        return Ok(report);
+    }
+    duty::collect(&mut report, entry, work, snapshot, &executing, pulls, now);
+    if entry.binding.is_none() && report.occupied < slots as usize {
         let ready = crate::ready_queue_for(snapshot, |issue| {
             ids.contains(&issue.identifier.to_ascii_uppercase())
                 && !active.contains(&issue.identifier.to_ascii_uppercase())
@@ -207,41 +289,68 @@ fn evaluate(
                 && issue.attachment_urls.is_empty()
         })
         .map_err(|_| "unavailable readiness evidence")?;
-        report.next = report
-            .assigned
-            .iter()
-            .find(|id| {
-                ready.iter().any(|row| {
-                    row.next_step == NextStep::Coding && row.identifier.eq_ignore_ascii_case(id)
-                })
-            })
-            .cloned();
-        if report.next.is_some() {
-            report.status = "CONTINUE";
+        for id in &report.assigned {
+            if ready
+                .iter()
+                .any(|r| r.next_step == NextStep::Coding && r.identifier.eq_ignore_ascii_case(id))
+            {
+                if work.assignments.iter().any(|w| {
+                    w.ticket.eq_ignore_ascii_case(id) && w.reported_at_ms >= scope.set_at_ms
+                }) {
+                    report
+                        .gaps
+                        .push(format!("{id}: unstarted ticket has worker evidence"));
+                    continue;
+                }
+                report.pending.push_back(duty::Task {
+                    ticket: id.clone(),
+                    action: "START",
+                    subject: String::new(),
+                });
+            }
         }
+    }
+    if !report.advance() {
+        report.status = if !report.gaps.is_empty() {
+            "UNKNOWN"
+        } else if entry.binding.is_some() {
+            if executing.is_empty() {
+                "AVAILABLE"
+            } else {
+                "IN_FLIGHT"
+            }
+        } else if report.occupied >= slots as usize {
+            "FULL"
+        } else {
+            "NO_START"
+        };
     }
     Ok(report)
 }
 
 #[implements("FR-057-AC-2")]
 fn read_work(target: &Target, event: Option<&Event>) -> Result<Snapshot, &'static str> {
+    read_work_with_timeout(
+        target,
+        event,
+        Duration::from_secs(if event.is_some() { 2 } else { 10 }),
+    )
+}
+
+#[implements("FR-057-AC-2")]
+pub(crate) fn read_work_with_timeout(
+    target: &Target,
+    event: Option<&Event>,
+    timeout: Duration,
+) -> Result<Snapshot, &'static str> {
     let mut command = std::process::Command::new("agent-msg");
     command.arg("work");
     if event.is_none() {
         command.args(["--lead", &target.lane]);
     }
     command.arg("snapshot");
-    let output = crate::agents::run_with_output_limit(
-        &mut command,
-        None,
-        if event.is_some() {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_secs(10)
-        },
-        1024 * 1024,
-    )
-    .map_err(|_| "work snapshot unavailable")?;
+    let output = crate::agents::run_with_output_limit(&mut command, None, timeout, 1024 * 1024)
+        .map_err(|_| "work snapshot unavailable")?;
     let work: Snapshot = serde_json::from_str(&output).map_err(|_| "invalid work snapshot")?;
     if let Some(event) = event {
         let pane = std::env::var("HERDR_PANE_ID").map_err(|_| "missing local pane")?;
@@ -253,7 +362,7 @@ fn read_work(target: &Target, event: Option<&Event>) -> Result<Snapshot, &'stati
 }
 
 #[implements("FR-057-AC-2", "FR-057-AC-3")]
-fn inspect(target: &Target, stop: bool) -> Result<Report, &'static str> {
+pub(crate) fn inspect(target: &Target, stop: bool) -> Result<Report, &'static str> {
     let event = if stop {
         let mut bytes = Vec::new();
         std::io::stdin()
@@ -282,56 +391,43 @@ fn inspect(target: &Target, stop: bool) -> Result<Report, &'static str> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "invalid clock")?;
-    evaluate(
-        &target.lane,
-        program.scope(),
-        &work,
-        &snapshot,
-        i64::try_from(now.as_millis()).map_err(|_| "invalid clock")?,
-    )
-}
-
-#[implements("FR-057-AC-4")]
-fn claim(directory: &Path, report: &Report, ticket: &str) -> std::io::Result<bool> {
-    let key = serde_json::to_vec(&(
-        &report.program,
-        report.lane.to_lowercase(),
-        &report.assigned,
-        report.scope_set_at_ms,
-        ticket,
-    ))?;
-    let name = format!("{:x}", Sha256::digest(key));
-    std::fs::create_dir_all(directory)?;
-    match std::fs::File::create_new(directory.join(name)) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => Err(error),
-    }
+    let now = i64::try_from(now.as_millis()).map_err(|_| "invalid clock")?;
+    let mut report = if stop {
+        evaluate(&target.lane, program.scope(), &work, &snapshot, now)?
+    } else {
+        let pulls = evidence::read(program.scope(), &work, &snapshot, now, true);
+        decide(&target.lane, program.scope(), &work, &snapshot, now, &pulls)?
+    };
+    report.program_revision = program.revision();
+    Ok(report)
 }
 
 #[implements("FR-057-AC-3", "FR-057-AC-4")]
-fn response(report: &Report, enforce: bool, directory: &Path) -> Value {
-    if enforce
-        && let Some(ticket) = &report.next
-        && claim(directory, report, ticket).unwrap_or(false)
-    {
-        return json!({"decision":"block", "reason":format!(
-            "Assigned scope has {} remaining. Check ownership and overlap for {ticket} and dispatch it if still eligible. Preserve the existing assignment.", report.remaining
-        )});
+fn response(report: &mut Report, enforce: bool) -> Value {
+    if enforce && report.next.is_some() && recovery::claim(report) {
+        return json!({"decision":"block","reason":report.reason()});
     }
     json!({})
 }
 
 /// Keep Stop bounded even if a cache, credential helper or stdin stalls.
-#[implements("FR-057-AC-1", "FR-057-AC-3")]
+#[implements("FR-057-AC-1", "FR-057-AC-3", "FR-057-AC-8")]
 pub fn run(command: Command) -> ExitCode {
     let (target, stop, enforce) = match command {
+        Command::Recover(args) => return recovery::run(args),
         Command::Check(target) => (target, false, false),
         Command::Stop { target, enforce } => (target, true, enforce),
     };
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let _ = sender.send(inspect(&target, stop));
+        let result = inspect(&target, stop).map(|mut report| {
+            if !enforce {
+                recovery::annotate(&mut report);
+            }
+            let answer = response(&mut report, stop && enforce);
+            (report, answer)
+        });
+        let _ = sender.send(result);
     });
     let result = receiver
         .recv_timeout(if stop { STOP_TIMEOUT } else { CHECK_TIMEOUT })
@@ -341,25 +437,17 @@ pub fn run(command: Command) -> ExitCode {
         if let Err(reason) = &result {
             eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
         }
-        if let Ok(report) = result {
+        if let Ok((report, answer)) = result {
             if !enforce {
                 eprintln!("{}", json!(report));
-            } else if let Ok(path) = crate::fleet::ledger::default_path() {
-                let directory = path.with_file_name("lead-claims");
-                if directory.is_absolute()
-                    && crate::state_path::resolve_links(&directory)
-                        .and_then(|resolved| crate::state_path::forbidden_git(&resolved))
-                        .is_ok_and(|repo| repo.is_none())
-                {
-                    output = response(&report, enforce, &directory);
-                }
             }
+            output = answer;
         }
         println!("{output}");
         ExitCode::SUCCESS
     } else {
         match result {
-            Ok(report) => {
+            Ok((report, _)) => {
                 println!("{}", json!(report));
                 ExitCode::SUCCESS
             }

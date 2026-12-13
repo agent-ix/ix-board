@@ -132,6 +132,9 @@ pub struct Binding {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LaneObservation {
+    /// Independent activity evidence and the shared, non-consuming lead decision.
+    #[serde(default)]
+    pub signals: Option<crate::fleet::signals::Signals>,
     /// Normalized three-part address.
     pub lane: String,
     /// Shared fleet class spelling.

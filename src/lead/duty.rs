@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Select one verification prompt. A recommendation never authorizes a merge,
+//! change of ownership, review verdict or deletion.
+use super::{REPORT_AGE_MS, Report, evidence::Pulls};
+use crate::program_review::{DutyBinding, DutyRole, LaneRef};
+use crate::{Issue, PullRequestStatus, WorkflowStateType, WorkspaceSnapshot};
+use ix_trace_rs::implements;
+use relay_work_wire::{AssignmentStatus, Snapshot};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeSet, HashMap};
+
+#[derive(Debug)]
+pub(super) struct Task {
+    pub(super) ticket: String,
+    pub(super) action: &'static str,
+    pub(super) subject: String,
+}
+
+impl Report {
+    #[implements("FR-057-AC-3", "FR-057-AC-5")]
+    pub(super) fn reason(&self) -> String {
+        let instruction = match self.action {
+            Some("START") => "Check overlap and dispatch if still eligible",
+            Some("CHECK_REVIEW") => {
+                "Verify the returned review and post the result on the ticket if outstanding"
+            }
+            Some("RESOLVE_FINDINGS") => "Check the current head and resolve outstanding findings",
+            Some("CHECK_BUILD") => "Investigate the reported failure and resume when safe",
+            Some("CHECK_MERGE") => {
+                "Check the independent review, targeted tests and current head before proceeding with the normal merge process"
+            }
+            Some("CHECK_CLEANUP") => "Verify remaining acceptance and cleanup duties after merge",
+            Some("REVIEW") => "Verify and handle the requested independent review",
+            Some("RESUME_BATCH") => "Recheck the assigned batch and advance its next ready item",
+            Some("CHECK_WORK") => "Check the returned work and resume the next unfinished step",
+            _ => "Check the requested output",
+        };
+        format!(
+            "Assigned scope has {} remaining. {} {} {}. {}. Verify ownership and current evidence first. Preserve scope.",
+            self.remaining,
+            self.role,
+            self.next.as_deref().unwrap_or_default(),
+            self.subject.as_deref().unwrap_or_default(),
+            instruction
+        )
+    }
+}
+
+#[implements("FR-057-AC-5")]
+fn worker(issue: &Issue, work: &Snapshot, now: i64) -> Option<Task> {
+    let since = work.scope.as_ref()?.set_at_ms;
+    let latest = work
+        .assignments
+        .iter()
+        .filter(|w| {
+            w.ticket.eq_ignore_ascii_case(&issue.identifier)
+                && w.reported_at_ms >= since
+                && super::fresh_ms(now, w.reported_at_ms, REPORT_AGE_MS)
+        })
+        .max_by_key(|w| (w.reported_at_ms, &w.agent_id))?;
+    let action = match (latest.role.as_str(), latest.status) {
+        ("reviewer", AssignmentStatus::Done) => "CHECK_REVIEW",
+        ("build" | "builder", AssignmentStatus::Failed) => "CHECK_BUILD",
+        (
+            "coder" | "reviewer" | "build" | "builder",
+            AssignmentStatus::Done | AssignmentStatus::Failed,
+        ) => "CHECK_WORK",
+        _ => return None,
+    };
+    // The worker id is relay data, never instructions for the lead. Reporting
+    // the same result later must not renew the claim.
+    let identity = format!("{:x}", Sha256::digest(latest.agent_id.as_bytes()));
+    Some(Task {
+        ticket: issue.identifier.to_ascii_uppercase(),
+        action,
+        subject: format!(
+            "worker-{}-{}-{:?}",
+            &identity[..16],
+            latest.role,
+            latest.status
+        ),
+    })
+}
+
+#[implements("FR-057-AC-5", "FR-057-AC-6")]
+fn pull_task(
+    issue: &Issue,
+    pr: &crate::PullRequestFact,
+    pulls: &Pulls,
+    now: i64,
+) -> Result<Option<Task>, &'static str> {
+    let fact = pulls
+        .get(&pr.url)
+        .filter(|p| p.fresh(now))
+        .ok_or("missing or stale GitHub head")?;
+    let action = match (pr.status, fact.state.as_str()) {
+        (PullRequestStatus::Merged, "MERGED") => "CHECK_CLEANUP",
+        (PullRequestStatus::Closed, "CLOSED") => return Ok(None),
+        (PullRequestStatus::Open | PullRequestStatus::Draft, "OPEN")
+            if issue.state_type == WorkflowStateType::Started =>
+        {
+            if fact.review.as_deref() == Some("CHANGES_REQUESTED") {
+                "RESOLVE_FINDINGS"
+            } else if matches!(fact.checks.as_deref(), Some("FAILURE" | "ERROR")) {
+                "CHECK_BUILD"
+            } else if !fact.draft
+                && !pr.draft
+                && fact.mergeable == "MERGEABLE"
+                && fact.review.as_deref() == Some("APPROVED")
+                && fact.checks.as_deref() == Some("SUCCESS")
+            {
+                "CHECK_MERGE"
+            } else {
+                return Ok(None);
+            }
+        }
+        _ => return Err("conflicting tracker and GitHub states"),
+    };
+    Ok(Some(Task {
+        ticket: issue.identifier.to_ascii_uppercase(),
+        action,
+        subject: format!("{}@{}", pr.url, fact.head),
+    }))
+}
+
+#[implements("FR-057-AC-7")]
+fn service(
+    issue: &Issue,
+    binding: &DutyBinding,
+    pulls: &Pulls,
+    now: i64,
+) -> Result<Option<Task>, &'static str> {
+    let Some(request) = &binding.request else {
+        return Ok(None);
+    };
+    let mut subject = format!("{}#{}", binding.domain, request.id);
+    if request.pr.is_none() && !issue.pull_requests.is_empty() {
+        return Err("request must identify a linked PR");
+    }
+    if let Some(number) = request.pr {
+        let url = format!("https://github.com/{}/pull/{number}", binding.domain);
+        let mut matches = issue
+            .pull_requests
+            .iter()
+            .filter(|p| p.url == url && p.number == number);
+        let Some(pr) = matches.next() else {
+            return Err("request PR missing");
+        };
+        if matches.next().is_some() {
+            return Err("ambiguous request PR");
+        }
+        if binding.role == DutyRole::CodeLead {
+            let mut duty = pull_task(issue, pr, pulls, now)?;
+            if let Some(task) = &mut duty {
+                task.subject.push_str(&format!(":{}", request.id))
+            }
+            return Ok(duty);
+        }
+        let fact = pulls
+            .get(&url)
+            .filter(|p| p.fresh(now))
+            .ok_or("missing request head")?;
+        if pr.status != PullRequestStatus::Open || fact.state != "OPEN" || pr.draft || fact.draft {
+            return Err("request PR is not open and ready");
+        }
+        subject = format!("{url}@{}:{}", fact.head, request.id);
+    }
+    if issue.state_type != WorkflowStateType::Started {
+        return Err("request needs a started ticket");
+    }
+    let action = match binding.role {
+        DutyRole::Integrator => "RESUME_BATCH",
+        DutyRole::Reviewer => "REVIEW",
+        DutyRole::Specialist => "SERVICE",
+        DutyRole::CodeLead => "CHECK_WORK",
+    };
+    Ok(Some(Task {
+        ticket: request.ticket.to_ascii_uppercase(),
+        action,
+        subject,
+    }))
+}
+
+#[implements("FR-057-AC-5", "FR-057-AC-6")]
+fn delivery(
+    issue: &Issue,
+    work: &Snapshot,
+    pulls: &Pulls,
+    now: i64,
+) -> Result<Option<Task>, &'static str> {
+    if issue.pull_requests.len() > 1 {
+        return Err("multiple PRs require a scoped request");
+    }
+    if let Some(pr) = issue.pull_requests.first()
+        && let Some(task) = pull_task(issue, pr, pulls, now)?
+    {
+        return Ok(Some(task));
+    }
+    if issue.state_type == WorkflowStateType::Started {
+        if let Some(mut task) = worker(issue, work, now) {
+            if let Some(pr) = issue.pull_requests.first() {
+                task.subject = format!("{}@{}:{}", pr.url, pulls[&pr.url].head, task.subject);
+            }
+            return Ok(Some(task));
+        }
+        return Err("started ticket has no confirmed next duty");
+    }
+    Ok(None)
+}
+
+#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-7")]
+pub(super) fn collect(
+    report: &mut Report,
+    entry: &LaneRef,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    executing: &BTreeSet<String>,
+    pulls: &Pulls,
+    now: i64,
+) {
+    let issues: HashMap<_, _> = snapshot.issues.iter().map(|i| (&i.id, i)).collect();
+    let mut order = &report.assigned[..];
+    if let Some(binding) = &entry.binding {
+        let Some(request) = binding.request.as_ref() else {
+            return;
+        };
+        let Some(ticket) = report.assigned.iter().find(|id| {
+            id.eq_ignore_ascii_case(&request.ticket)
+                && request.scope_set_at_ms == report.scope_set_at_ms
+        }) else {
+            report.gaps.push("foreign or superseded request".into());
+            return;
+        };
+        order = std::slice::from_ref(ticket);
+    }
+    for id in order {
+        if executing.contains(id) {
+            continue;
+        }
+        let Some(issue) = snapshot
+            .issues
+            .iter()
+            .find(|i| i.identifier.eq_ignore_ascii_case(id))
+        else {
+            continue;
+        };
+        if matches!(
+            issue.state_type,
+            WorkflowStateType::Canceled | WorkflowStateType::Duplicate
+        ) {
+            continue;
+        }
+        if entry.binding.is_none() && !super::evidence::relevant(issue, report.scope_set_at_ms, now)
+        {
+            continue;
+        }
+        if !snapshot
+            .projects
+            .iter()
+            .any(|p| Some(&p.id) == issue.project_id.as_ref() && p.status == "Started")
+            || !crate::unresolved_blockers(issue, &issues).is_ok_and(|b| b.is_empty())
+        {
+            if entry.binding.is_some() {
+                report
+                    .gaps
+                    .push(format!("{id}: paused project or unresolved dependencies"))
+            }
+            continue;
+        }
+        let candidate = if !issue.attachments_complete {
+            Err("incomplete PR links")
+        } else if let Some(binding) = &entry.binding {
+            service(issue, binding, pulls, now)
+        } else {
+            delivery(issue, work, pulls, now)
+        };
+        match candidate {
+            Ok(Some(task)) => report.pending.push_back(task),
+            Err(reason) => report.gaps.push(format!("{id}: {reason}")),
+            Ok(None) => {}
+        }
+    }
+}

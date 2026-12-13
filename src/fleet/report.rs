@@ -248,6 +248,8 @@ mod tests {
 /// Everything read from the relay in one pass.
 #[derive(Clone, Debug, Default)]
 pub struct RelaySnapshot {
+    /// Read-only relay queue observations by verified, unambiguous lane address.
+    pub relay_inputs: BTreeMap<String, super::signals::RelayInput>,
     /// Fresh watcher-reported metrics publication failures, by host.
     pub metrics_failures: BTreeMap<String, String>,
     /// An unavailable optional watcher-health read is a notice and does not change lane state.

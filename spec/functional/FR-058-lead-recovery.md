@@ -1,0 +1,25 @@
+---
+id: FR-058
+title: Reconcile actionable obligations after a turn ends
+type: FR
+relationships:
+  - target: "ix://agent-ix/ix-board/FR-057"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-059"
+    type: depends_on
+---
+# FR-058. Reconcile actionable obligations after a turn ends
+
+## Description
+
+A program can recover an idle lead when a request, review, build or dependency
+changes or when an earlier obligation is still actionable. Each path SHALL
+evaluate current scoped evidence. Historical events only trigger a recheck.
+
+## Acceptance Criteria
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-058-AC-1 | Stop, recovery and scheduled reconciliation use the same stable claim per program, lane, scope write, ordered tickets, duty and subject. An observation timestamp or replacement session does not reset it. Skip a spent duty only after verified duplication. Unknown transport permits no effect. | Test |
+| FR-058-AC-2 | Only an idle, unpaused lane with a closed turn, verified work inactivity, empty input, current session, exact ticket assignment and an actionable decision can receive one reminder. Recheck the scope and session before the request. Observation cannot spend a claim. A queued outcome does not establish delivery. | Test |
+| FR-058-AC-3 | `lead recover` reconciles an explicit program or lane. `--watch` anchors its work-event cursor before the initial read, coalesces a batch, and reconciles on the fleet tick interval for transitions without an event. `fleet tick --recovery` uses the same evaluation and requires an explicit program. Only explicit enforcement permits a wake. Preserve unknown evidence and handle replay without repeating a duty. | Test |

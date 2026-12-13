@@ -1101,6 +1101,7 @@ pub fn edit_roster(
             (Some(_), Some(_)) => return Err(format!("lane {address} is already listed")),
             (Some(slots), None) => scope.lanes.push(crate::program_review::LaneRef {
                 address: address.to_owned(),
+                binding: None,
                 slots,
             }),
             (None, Some(index)) => {
@@ -1396,6 +1397,7 @@ mod tests {
         let mut lane_added = base.clone();
         lane_added.lanes.push(crate::program_review::LaneRef {
             address: "host-c:example:lane-3".to_owned(),
+            binding: None,
             slots: None,
         });
         assert_ne!(lane_added.guard_revision(), revision);

@@ -214,7 +214,7 @@ fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
     }
 }
 
-#[implements("FR-034-AC-17", "FR-034-AC-19", "FR-034-AC-43")]
+#[implements("FR-034-AC-17", "FR-034-AC-19", "FR-034-AC-43", "FR-059-AC-1")]
 fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
     let fail = |what: &str, e: relay_core::Error| SourceError(format!("relay {what}: {e}"));
     let lists = relay.lane_lists().map_err(|e| fail("lane lists", e))?;
@@ -229,6 +229,18 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
     let mut connection_untrusted = false;
     let registrations = match relay.agents() {
         Ok(agents) => {
+            if agents.skipped.is_empty() {
+                match super::signals::read_inputs(relay, &agents.registrations, snapshot.now_ms) {
+                    Ok(inputs) => snapshot.relay_inputs = inputs,
+                    Err(error) => {
+                        connection_untrusted = error.is_timeout();
+                        snapshot.connection_untrusted = connection_untrusted;
+                        snapshot
+                            .source_errors
+                            .insert("relay.input".into(), error.to_string());
+                    }
+                }
+            }
             let closed = closed_registration_history(&agents.registrations, timeout);
             if !closed.is_empty() {
                 eprintln!(
@@ -279,7 +291,7 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
     let activity_len = if connection_untrusted {
         snapshot.source_errors.insert(
             "relay.activity".into(),
-            "relay activity read skipped because the registrations timeout invalidated the connection".into(),
+            "relay activity read skipped because a prior timeout invalidated the connection".into(),
         );
         None
     } else {

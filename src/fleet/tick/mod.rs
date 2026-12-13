@@ -14,7 +14,10 @@ mod plan;
 mod pr;
 mod settings;
 
-pub use live::{TickInputs, caller_from, commit_with_sends, run, run_with_timeout};
+pub use crate::lead::recovery::{RecoveryMode, RecoveryRow};
+pub use live::{
+    TickInputs, caller_from, commit_with_sends, run, run_with_recovery, run_with_timeout,
+};
 pub use plan::{Capacity, OpenAction, PlanInput, plan};
 pub use settings::TickSettings;
 
@@ -583,6 +586,9 @@ impl StandingOrders {
 /// The result of one committed tick.
 #[derive(Clone, Debug, Serialize)]
 pub struct TickOutput {
+    /// Optional post-commit checks. A queued wake does not establish delivery.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recovery: Vec<RecoveryRow>,
     /// JSON schema version.
     pub schema_version: u32,
     /// Ledger id of the tick.
@@ -601,9 +607,21 @@ pub struct TickOutput {
 
 impl TickOutput {
     /// One line per action, then suppressions and unread sources.
+    #[implements("FR-058-AC-3")]
     pub fn render_text(&self) -> String {
         use std::fmt::Write;
         let mut out = format!("tick {} at {}\n", self.tick_id, self.relay_ms);
+        for row in &self.recovery {
+            let _ = writeln!(
+                out,
+                "recovery {} {} {} {} {}",
+                row.lane,
+                row.outcome,
+                row.ticket.as_deref().unwrap_or("-"),
+                row.action.unwrap_or("-"),
+                row.reason.as_deref().unwrap_or("")
+            );
+        }
         for a in &self.actions {
             let _ = writeln!(
                 out,

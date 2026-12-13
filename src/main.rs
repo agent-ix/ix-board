@@ -322,6 +322,9 @@ enum FleetCommand {
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     Tick {
+        /// Reconcile idle lead duties after commit. Only wake mode can enqueue reminders.
+        #[arg(long, requires = "program", value_enum)]
+        recovery: Option<ix_board::fleet::tick::RecoveryMode>,
         /// Total wall-clock deadline, including source reads and ledger commit.
         #[arg(long, default_value = "45s", value_parser = parse_duration)]
         timeout: u64,
@@ -1018,6 +1021,7 @@ fn validate_command(command: &Command) -> Result<(), Error> {
     }
 }
 
+#[implements("FR-058-AC-3")]
 fn run(command: Command) -> Result<Output, Error> {
     match command {
         Command::Cache {
@@ -1063,13 +1067,15 @@ fn run(command: Command) -> Result<Output, Error> {
                     session,
                     timeout,
                     program,
+                    recovery,
                     ..
                 },
-        } => ix_board::fleet::tick::run_with_timeout(
+        } => ix_board::fleet::tick::run_with_recovery(
             ix_board::settings_value()?.as_ref(),
             session.as_deref(),
             program.as_deref(),
             std::time::Duration::from_secs(timeout),
+            recovery,
         )
         .map(Output::FleetTick)
         .map_err(Error::Fleet),
@@ -1365,11 +1371,11 @@ fn count_roadmap_from_cache(
     }
 }
 
-#[implements("FR-034-AC-29", "FR-039-AC-14")]
+#[implements("FR-034-AC-29", "FR-039-AC-14", "FR-059-AC-3")]
 fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetReport, Error> {
     use ix_board::fleet::live;
     let settings = ix_board::settings_value()?;
-    let (mut config, _) = ix_board::fleet::FleetConfig::for_program(
+    let (mut config, definition) = ix_board::fleet::FleetConfig::for_program(
         settings.as_ref(),
         std::env::var("IX_PROMETHEUS_URL").ok(),
         program,
@@ -1403,6 +1409,14 @@ fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetRepor
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
     let mut report = ix_board::fleet::status_report(&config, &sources, local_now_ms);
+    if let Some(program) = definition.as_ref() {
+        ix_board::fleet::signals::annotate(
+            &mut report,
+            program.scope(),
+            config.membership.as_deref(),
+            config.host_timeout,
+        );
+    }
     let tick_settings = match ix_board::fleet::tick::TickSettings::from_toml(settings.as_ref()) {
         Ok(settings) => settings,
         Err(error) => {
@@ -5445,10 +5459,49 @@ mod tests {
         assert_eq!(output_outcome(&Output::Fleet(relay_down)).code(), 1);
     }
 
+    #[test]
+    #[trace("FR-058-AC-3")]
+    fn recovery_requires_explicit_program_and_enforcement() {
+        let cli = Cli::try_parse_from(["ix-board", "fleet", "tick"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Fleet {
+                command: crate::FleetCommand::Tick { recovery: None, .. }
+            }
+        ));
+        assert!(Cli::try_parse_from(["ix-board", "fleet", "tick", "--recovery", "wake"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "ix-board",
+                "fleet",
+                "tick",
+                "--program",
+                "QSL",
+                "--recovery",
+                "observe"
+            ])
+            .is_ok()
+        );
+        assert!(Cli::try_parse_from(["ix-board", "lead", "recover", "--watch"]).is_err());
+        assert!(
+            Cli::try_parse_from([
+                "ix-board",
+                "lead",
+                "recover",
+                "--program",
+                "QSL",
+                "--lane",
+                "a:b:c"
+            ])
+            .is_ok()
+        );
+    }
+
     #[trace("FR-038-AC-25")]
     #[test]
     fn a_committed_partial_tick_exits_zero() {
         let tick = ix_board::fleet::tick::TickOutput {
+            recovery: Vec::new(),
             schema_version: ix_board::fleet::tick::TICK_SCHEMA_VERSION,
             tick_id: 7,
             relay_ms: 1_000,

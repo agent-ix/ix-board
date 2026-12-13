@@ -44,6 +44,7 @@ pub(super) fn run(timeout: Duration, json: bool) -> ExitCode {
                 }
             };
             let output = TickOutput {
+                recovery: Vec::new(),
                 schema_version: TICK_SCHEMA_VERSION,
                 tick_id: 0,
                 relay_ms: 0,

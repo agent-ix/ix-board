@@ -76,7 +76,13 @@ pub(super) fn verified_coordinator_binding(
     )
 }
 
-#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-8", "FR-034-AC-47")]
+#[implements(
+    "FR-054-AC-2",
+    "FR-054-AC-4",
+    "FR-054-AC-8",
+    "FR-034-AC-47",
+    "FR-059-AC-3"
+)]
 pub(super) fn collect(
     program: &str,
     entry: &Program,
@@ -224,7 +230,7 @@ pub(super) fn collect(
     timing("binding_and_assignments", started.elapsed());
     let independent = Instant::now();
     // The one fleet engine collects and classifies the scoped lanes while the inventory reads.
-    let (report, inventory_result) = std::thread::scope(|workers| {
+    let (mut report, inventory_result) = std::thread::scope(|workers| {
         let inventory_read = workers.spawn(|| {
             let stage = Instant::now();
             let result = inventory(scope, assignments.as_ref(), timeout);
@@ -238,6 +244,12 @@ pub(super) fn collect(
             .map_err(|_| GuardError::Source("inventory worker failed".into()))?;
         Ok::<_, GuardError>((report, inventory))
     })?;
+    crate::fleet::signals::annotate(
+        &mut report,
+        scope,
+        inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot),
+        timeout.saturating_sub(started.elapsed()),
+    );
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
     let observed_states = match (assignments.as_ref(), &lane_events) {
         (Some(assignments), Ok(events)) => {
@@ -340,7 +352,8 @@ fn timing(stage: &str, elapsed: Duration) {
     "FR-054-AC-3",
     "FR-054-AC-6",
     "FR-054-AC-16",
-    "FR-054-AC-17"
+    "FR-054-AC-17",
+    "FR-059-AC-3"
 )]
 fn lane_observations(
     report: &FleetReport,
@@ -391,6 +404,9 @@ fn lane_observations(
                 .and_then(|row| row.activity.as_ref())
                 .and_then(|activity| activity.idle.as_ref());
             LaneObservation {
+                signals: row
+                    .and_then(|r| r.activity.as_ref())
+                    .map(|a| a.signals.clone()),
                 lane: name.clone(),
                 class: if pause.is_some() {
                     ClassKind::Paused
@@ -1030,6 +1046,7 @@ mod tests {
         let mut last = None;
         for at in [1_000_000, 1_300_000, 1_600_000] {
             let idle = LaneObservation {
+                signals: None,
                 lane: "draco:qsl:code".into(),
                 class: ClassKind::Idle,
                 observed: None,

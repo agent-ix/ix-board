@@ -8,7 +8,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
 use ix_board::program_registry::{self, LaneList, ProgramDefinition, Programs};
-use ix_board::program_review::{LaneRef, ProgramScope, RepositoryRef};
+use ix_board::program_review::{
+    DutyBinding, DutyRole, LaneRef, ProgramScope, RepositoryRef, ServiceRequest,
+};
 use ix_board::program_store::ProgramStore;
 use ix_board::work_scope::{Scope, ScopeRef, resolve_refs};
 use ix_board::{Error, LinearGraphQlSource, ReadService, ScopeSelectors};
@@ -206,6 +208,25 @@ pub enum LaneCommand {
         #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
         slots: Option<u32>,
     },
+    /// Restrict an existing lane to one role and repository. Omit --request to withdraw.
+    Bind {
+        program: String,
+        address: String,
+        #[arg(long, value_enum)]
+        role: DutyRole,
+        #[arg(long)]
+        domain: String,
+        #[arg(long,requires_all=["ticket","scope_set_at_ms"])]
+        request: Option<String>,
+        #[arg(long, requires = "request")]
+        ticket: Option<String>,
+        #[arg(long, requires = "request")]
+        scope_set_at_ms: Option<i64>,
+        #[arg(long, requires = "request")]
+        pr: Option<u64>,
+    },
+    /// Restore general delivery authority on this lane.
+    Unbind { program: String, address: String },
     /// Remove a lane from the roster.
     Remove {
         /// Program.
@@ -593,7 +614,7 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
 /// # Errors
 ///
 /// As each command.
-#[implements("FR-055-AC-10", "FR-019-AC-9")]
+#[implements("FR-055-AC-10", "FR-019-AC-9", "FR-057-AC-7")]
 pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
     match command {
         ProgramCommand::List { mine } => list_programs(mine),
@@ -680,6 +701,33 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 address,
                 slots,
             } => edit_roster(&program, &address, Some(slots)),
+            LaneCommand::Bind {
+                program,
+                address,
+                role,
+                domain,
+                request,
+                ticket,
+                scope_set_at_ms,
+                pr,
+            } => {
+                let request = request.map(|id| ServiceRequest {
+                    id,
+                    ticket: ticket.unwrap_or_default(),
+                    scope_set_at_ms: scope_set_at_ms.unwrap_or_default(),
+                    pr,
+                });
+                bind_lane(
+                    &program,
+                    &address,
+                    Some(DutyBinding {
+                        role,
+                        domain,
+                        request,
+                    }),
+                )
+            }
+            LaneCommand::Unbind { program, address } => bind_lane(&program, &address, None),
             LaneCommand::Remove { program, address } => edit_roster(&program, &address, None),
             LaneCommand::List { program, timeout } => {
                 let program = program_registry::resolve_configured(&program).map_err(review)?;
@@ -692,6 +740,21 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             }
         },
     }
+}
+
+#[implements("FR-057-AC-7")]
+fn bind_lane(program: &str, address: &str, binding: Option<DutyBinding>) -> Result<Output, Error> {
+    let edited = program_registry::edit(&mut programs_store()?, program, &setter(), |scope| {
+        let entry = scope
+            .lanes
+            .iter_mut()
+            .find(|e| e.address.eq_ignore_ascii_case(address))
+            .ok_or_else(|| format!("lane {address} is not listed"))?;
+        entry.binding = binding.clone();
+        Ok(())
+    })
+    .map_err(review)?;
+    Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
 }
 
 fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result<Output, Error> {
@@ -862,6 +925,7 @@ pub fn render_scope_show(show: &ScopeShow) -> String {
 }
 
 /// Text of `program show|create|lane add|lane remove`.
+#[implements("FR-057-AC-7")]
 pub fn render_program(show: &ProgramShow) -> String {
     let mut lines = vec![
         format!("program {} (revision {})", show.program, show.revision),
@@ -889,11 +953,26 @@ pub fn render_program(show: &ProgramShow) -> String {
         }
         None => lines.push("scope: none".to_owned()),
     }
-    lines.extend(
-        show.lanes.iter().map(|LaneRef { address, slots }| {
-            format!("lane: {address} slots={}", slots.unwrap_or(1))
-        }),
-    );
+    lines.extend(show.lanes.iter().map(
+        |LaneRef {
+             address,
+             slots,
+             binding,
+         }| {
+            let duty = binding
+                .as_ref()
+                .map(|b| {
+                    format!(
+                        " role={} domain={} request={}",
+                        b.role.name(),
+                        b.domain,
+                        b.request.as_ref().map_or("-", |r| r.id.as_str())
+                    )
+                })
+                .unwrap_or_default();
+            format!("lane: {address} slots={}{duty}", slots.unwrap_or(1))
+        },
+    ));
     lines.extend(
         show.repos
             .iter()

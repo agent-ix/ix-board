@@ -22,6 +22,7 @@ pub mod observed;
 mod render;
 mod report;
 pub mod saturation;
+pub mod signals;
 pub mod state;
 pub mod tick;
 
@@ -43,11 +44,12 @@ pub use report::{
 /// Builds a fleet report and completes the host-evidence classification pass.
 ///
 /// Consumers that need a final lane class or completeness verdict should use this entry point.
-#[implements("FR-034-AC-17")]
+#[implements("FR-034-AC-17", "FR-059-AC-1", "FR-059-AC-2")]
 pub fn status_report(config: &FleetConfig, sources: &Sources, now_ms: i64) -> FleetReport {
     let mut report = build_report(config, sources, now_ms);
     let observations = activity::collect(config, &report);
     activity::enrich(&mut report, config, observations);
+    signals::attach(&mut report, sources.relay.as_ref().ok(), &config.activity);
     report
 }
 

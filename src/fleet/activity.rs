@@ -215,6 +215,9 @@ impl Input {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Activity {
+    /// Independent execution, transport, artifact and obligation evidence.
+    #[serde(default)]
+    pub signals: super::signals::Signals,
     /// The idle proof of an IDLE lane; none for every other class.
     pub idle: Option<IdleProof>,
     /// Human-readable evidence phrases; no pane text is retained.
@@ -309,6 +312,7 @@ impl Activity {
             reasons.dedup();
         }
         Self {
+            signals: Default::default(),
             idle: None,
             phrases,
             diagnostics,

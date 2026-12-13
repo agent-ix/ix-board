@@ -14,14 +14,18 @@ relationships:
 
 The lead guard SHALL evaluate one registered delivery lane with an explicit
 ticket scope, a verified local relay snapshot and fresh cached tracker evidence.
-It SHALL leave other hooks intact. Its mandate covers new coding starts only.
+It SHALL leave other hooks intact. It SHALL prioritize outstanding assigned duties before new coding starts.
 An empty start queue carries no claim that the lead has completed its duties.
 
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-057-AC-1 | `lead check` reports explicit assigned, completed, canceled, remaining and occupied counts plus the next safe coding start in lane order. It excludes closed tickets, non-coding steps, inactive projects, unresolved blockers and work already reported in flight. It never mutates scope or consumes an attempt. | Test |
-| FR-057-AC-2 | Missing, foreign, ambiguous, stale or conflicting evidence, a pause or exhausted capacity prevents a block. Program membership and lane address must match. Enforced Stop also requires the current local session and pane. | Test |
+| FR-057-AC-1 | `lead check` reports explicit assigned, completed, canceled, remaining and occupied counts plus one next duty in lane order. For coding starts it excludes closed tickets, non-coding steps, inactive projects, unresolved blockers and work already reported in flight. It never mutates scope or consumes an attempt. | Test |
+| FR-057-AC-2 | A pause or missing, stale, foreign, ambiguous or conflicting evidence prevents a block on affected work. Exhausted capacity prevents new starts. Program membership and lane address must match. Enforced Stop also requires the current local session and pane. | Test |
 | FR-057-AC-3 | Only a main Stop event with an explicit false recursion flag and explicit `--enforce` can block. Other events, subagents, malformed input, storage failures and deadlines allow Stop. Output is a JSON object and a continuation identifies one ticket. Observation mode reports UNKNOWN with a reason on stderr for unavailable evidence. | Test |
-| FR-057-AC-4 | Concurrent enforced attempts against the same program, lane, scope write and candidate share at most one persistent nudge. Restarted sessions cannot claim it again. A new assignment with identical ticket IDs and a new relay write time has a new budget. | Test |
+| FR-057-AC-4 | Concurrent enforced attempts against the same program, lane, scope write, ticket, action and subject transition share at most one persistent nudge. Restarted sessions cannot claim it again. A new assignment with identical ticket IDs and a new relay write time has a new budget. | Test |
+| FR-057-AC-5 | Prefer unfinished work in scope order, including when all slots are occupied. Check returned reviews and failed builds from the current assignment within 30 minutes. Never infer approval from worker status. Exclude running or waiting workers, unresolved blockers and inactive projects. | Test |
+| FR-057-AC-6 | Use exact registered repository and linked PR, matching lifecycle state and a GitHub head younger than 60 seconds. Surface change requests, failed checks and merge checks. Check cleanup for a merged PR on an open ticket or a merge in the past 30 minutes under this assignment. Show gaps on missing or conflicting facts. Stop never fetches GitHub. | Test |
+| FR-057-AC-7 | A roster binding restricts a lane to a named role and repository domain. Only an explicit request in the same scope write and on the same ticket can recommend a service or slice. Match the requested PR when given. Withdrawal leaves the lane request-only. | Test |
+| FR-057-AC-8 | Retain independently eligible duties when earlier work lacks evidence or has already received its nudge. An unavailable claim does not grant permission to try another candidate. | Test |
