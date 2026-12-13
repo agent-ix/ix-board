@@ -161,6 +161,14 @@ The tracker snapshot must be at most five minutes old and the verified relay
 snapshot at most ten seconds old. Each active worker consumes a slot. A
 Started ticket prevents a duplicate start without reserving a worker slot.
 
+Sandboxed commands can refresh a private temporary cache when the platform
+cache is read-only. When the platform cache is writable, `lead check` and
+`lead stop` also check that private cache for a newer snapshot from the same
+Linear source. If the snapshots disagree at the same timestamp, the lead
+guard reports `UNKNOWN` and allows the turn to end. Setting
+`IX_BOARD_CACHE_PATH` limits both commands to that database. Stop never
+refreshes Linear.
+
 ### Inspect native workers
 
 Read `worker_reconciliation` on the lead report or fleet continuation. Each

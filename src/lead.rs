@@ -484,6 +484,7 @@ pub(crate) fn inspect(target: &Target, stop: bool) -> Result<Report, &'static st
     "FR-057-AC-9",
     "FR-057-AC-12",
     "FR-057-AC-13",
+    "FR-057-AC-16",
     "FR-062-AC-2"
 )]
 pub(super) fn inspect_with_native(
@@ -510,11 +511,21 @@ pub(super) fn inspect_with_native(
     };
     let mut relay = connect_within(Duration::from_secs(1)).map_err(|_| "relay unavailable")?;
     let program = fetch(&mut relay, &target.program).map_err(|_| "program unavailable")?;
-    let snapshot = LinearGraphQlSource::from_env()
+    let service = LinearGraphQlSource::from_env()
         .and_then(ReadService::open_default)
-        .and_then(|service| service.cached_workspace_snapshot())
-        .map_err(|_| "tracker cache unavailable")?
-        .ok_or("empty tracker cache")?;
+        .map_err(|_| "tracker cache unavailable")?;
+    let snapshot = if row.is_some() {
+        // Fleet recovery refreshes and journals its selected database separately.
+        service
+            .cached_workspace_snapshot()
+            .map_err(|_| "tracker cache unavailable")?
+    } else {
+        service.cache.lead_snapshot(
+            std::env::var_os("IX_BOARD_CACHE_PATH").is_some(),
+            &crate::temporary_cache_path(),
+        )?
+    }
+    .ok_or("empty tracker cache")?;
     let work = read_work(target, event.as_ref())?;
     let local = if native::needs_observation(&work) {
         match row {

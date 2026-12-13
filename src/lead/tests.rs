@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 use super::*;
+use crate::cache::{SnapshotCache, select_cache_path};
 use ix_trace_rs::trace;
 use serde_json::from_value;
 
@@ -52,6 +53,99 @@ pub(super) fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
             fetched_at: NOW / 1000,
         },
     )
+}
+
+#[test]
+#[trace("FR-057-AC-16", "FR-057-AC-2", "FR-004-AC-5")]
+fn lead_cache_selects_newest_matching_snapshot_without_weakening_age_limits() {
+    let (program, work, data) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private/linear.sqlite3");
+    let mut selected = SnapshotCache::open(&dir.path().join("primary"), "mine").unwrap();
+    let read = |db: &SnapshotCache| db.lead_snapshot(false, &path).unwrap().unwrap();
+    assert_eq!(selected.lead_snapshot(false, &path).unwrap(), None);
+    assert!(!path.parent().unwrap().exists());
+    // A directory cannot be opened as a database, forcing normal sandbox selection.
+    assert_eq!(select_cache_path(None, dir.path(), &path).unwrap(), path);
+    let mut alternate = SnapshotCache::open(&path, "mine").unwrap();
+    alternate.replace(data.fetched_at, &data).unwrap();
+    assert_eq!(read(&selected), data);
+    let mut newer = data.clone();
+    newer.fetched_at += 1;
+    SnapshotCache::open(&path, "foreign")
+        .unwrap()
+        .replace(newer.fetched_at, &newer)
+        .unwrap();
+    let mut older = data.clone();
+    older.fetched_at -= 301;
+    selected.replace(older.fetched_at, &older).unwrap();
+    assert_eq!(
+        selected.lead_snapshot(true, &path).unwrap(),
+        Some(older.clone())
+    );
+    assert_eq!(
+        evaluate(LANE, &program, &work, &read(&selected), NOW)
+            .unwrap()
+            .next
+            .as_deref(),
+        Some("QSL-3")
+    );
+    alternate.replace(older.fetched_at, &older).unwrap();
+    assert!(evaluate(LANE, &program, &work, &read(&selected), NOW).is_err());
+    selected.replace(data.fetched_at, &data).unwrap();
+    assert_eq!(read(&selected), data);
+    alternate.replace(newer.fetched_at, &newer).unwrap();
+    assert!(evaluate(LANE, &program, &work, &read(&selected), NOW).is_err());
+}
+
+#[test]
+#[trace("FR-057-AC-16", "FR-057-AC-2", "FR-057-AC-3")]
+fn lead_cache_refuses_conflicts_and_corruption() {
+    let (_, _, mut data) = fixture();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private/linear.sqlite3");
+    let mut selected = SnapshotCache::open(&dir.path().join("primary"), "mine").unwrap();
+    selected.replace(data.fetched_at, &data).unwrap();
+    select_cache_path(None, dir.path(), &path).unwrap();
+    data.issues.clear();
+    SnapshotCache::open(&path, "mine")
+        .unwrap()
+        .replace(data.fetched_at, &data)
+        .unwrap();
+    assert_eq!(
+        selected.lead_snapshot(false, &path),
+        Err("conflicting tracker snapshots")
+    );
+    std::fs::write(&path, b"corrupt").unwrap();
+    assert!(selected.lead_snapshot(false, &path).is_err());
+    assert!(selected.lead_snapshot(true, &path).is_ok());
+}
+
+#[cfg(unix)]
+#[test]
+#[trace("FR-057-AC-16", "FR-004-AC-22")]
+fn lead_cache_rejects_symlinks_and_nonprivate_directories() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("private/linear.sqlite3");
+    let selected = SnapshotCache::open(&dir.path().join("primary"), "mine").unwrap();
+    select_cache_path(None, dir.path(), &path).unwrap();
+    let link = dir.path().join("link");
+    symlink(path.parent().unwrap(), &link).unwrap();
+    assert!(
+        selected
+            .lead_snapshot(false, &link.join("linear.sqlite3"))
+            .is_err()
+    );
+    let db_link = path.with_extension("link");
+    symlink(&path, &db_link).unwrap();
+    assert!(selected.lead_snapshot(false, &db_link).is_err());
+    std::fs::set_permissions(
+        path.parent().unwrap(),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    assert!(selected.lead_snapshot(false, &path).is_err());
 }
 
 #[test]

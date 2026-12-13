@@ -99,30 +99,36 @@ fn cache_access_failure(error: &Error) -> bool {
     }
 }
 
+#[cfg(unix)]
+#[implements("FR-004-AC-22", "FR-057-AC-16")]
+fn validate_private_directory(parent: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let metadata = std::fs::symlink_metadata(parent).map_err(Error::CachePermissions)?;
+    if !metadata.is_dir()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.permissions().mode() & 0o777 != 0o700
+    {
+        return Err(Error::CachePermissions(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "temporary cache directory must be owned by this user, mode 0700, and not a symlink",
+        )));
+    }
+    Ok(())
+}
+
 #[implements("FR-004-AC-22")]
 fn probe_cache_path(path: &Path, private: bool) -> Result<(), Error> {
     if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
         if private {
             #[cfg(unix)]
             {
-                use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+                use std::os::unix::fs::DirBuilderExt;
                 match std::fs::DirBuilder::new().mode(0o700).create(parent) {
                     Ok(()) => {}
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
                     Err(error) => return Err(Error::CacheDirectory(error)),
                 }
-                let metadata =
-                    std::fs::symlink_metadata(parent).map_err(Error::CachePermissions)?;
-                if !metadata.is_dir()
-                    || metadata.file_type().is_symlink()
-                    || metadata.uid() != rustix::process::geteuid().as_raw()
-                    || metadata.permissions().mode() & 0o777 != 0o700
-                {
-                    return Err(Error::CachePermissions(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        "temporary cache directory must be owned by this user, mode 0700, and not a symlink",
-                    )));
-                }
+                validate_private_directory(parent)?;
             }
             #[cfg(not(unix))]
             std::fs::create_dir_all(parent).map_err(Error::CacheDirectory)?;
@@ -272,9 +278,14 @@ impl SnapshotCache {
             .map_err(Error::CacheDecode)
     }
 
+    #[implements("FR-057-AC-16")]
     pub(crate) fn last_complete(&self) -> Result<Option<WorkspaceSnapshot>, Error> {
-        let payload = self
-            .connection
+        self.complete_from(&self.connection)
+    }
+
+    #[implements("FR-057-AC-16")]
+    fn complete_from(&self, connection: &Connection) -> Result<Option<WorkspaceSnapshot>, Error> {
+        let payload = connection
             .query_row(
                 "SELECT payload FROM workspace_snapshot WHERE cache_key = ?1",
                 params![self.cache_key],
@@ -285,6 +296,69 @@ impl SnapshotCache {
         payload
             .map(|bytes| serde_json::from_slice(&bytes).map_err(Error::CacheDecode))
             .transpose()
+    }
+
+    /// A sandboxed writer can use the private fallback while its Stop hook can
+    /// still open the platform cache. Compare whole rows for the same credential.
+    #[implements("FR-057-AC-2", "FR-057-AC-16", "FR-004-AC-5")]
+    pub(crate) fn lead_snapshot(
+        &self,
+        explicit: bool,
+        fallback: &Path,
+    ) -> Result<Option<WorkspaceSnapshot>, &'static str> {
+        let selected = self
+            .last_complete()
+            .map_err(|_| "tracker cache unavailable")?;
+        if explicit || fallback == self.path {
+            return Ok(selected);
+        }
+        let Some(other) = self
+            .private_snapshot(fallback)
+            .map_err(|_| "private tracker cache unavailable")?
+        else {
+            return Ok(selected);
+        };
+        match selected {
+            Some(current) if current.fetched_at == other.fetched_at && current != other => {
+                Err("conflicting tracker snapshots")
+            }
+            Some(current) if current.fetched_at >= other.fetched_at => Ok(Some(current)),
+            _ => Ok(Some(other)),
+        }
+    }
+
+    #[implements("FR-057-AC-16", "FR-004-AC-22")]
+    fn private_snapshot(&self, path: &Path) -> Result<Option<WorkspaceSnapshot>, Error> {
+        use rusqlite::OpenFlags;
+        match std::fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(Error::CachePermissions(err)),
+            Ok(file) if !file.is_file() => return Err(Error::CacheDirectoryUnavailable),
+            Ok(_) => {}
+        }
+        let parent = path.parent().ok_or(Error::CacheDirectoryUnavailable)?;
+        #[cfg(unix)]
+        validate_private_directory(parent)?;
+        // macOS temp paths often begin with /var, a symlink to /private/var.
+        let resolved = parent
+            .canonicalize()
+            .map_err(Error::CachePermissions)?
+            .join(path.file_name().ok_or(Error::CacheDirectoryUnavailable)?);
+        let connection = Connection::open_with_flags(
+            resolved,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .map_err(Error::Cache)?;
+        connection
+            .busy_timeout(Duration::ZERO)
+            .map_err(Error::Cache)?;
+        let version: i64 = connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(Error::Cache)?;
+        if version != CACHE_VERSION {
+            return Ok(None);
+        }
+        self.complete_from(&connection)
     }
 
     pub(crate) fn baseline_within(
