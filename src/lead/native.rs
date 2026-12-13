@@ -214,28 +214,16 @@ fn host_for(machine: &str, stop: bool) -> Option<SystemHost> {
         .then(|| SystemHost::remote(host.label, host.target))
 }
 
-#[implements("FR-057-AC-4", "FR-057-AC-9")]
+#[implements("FR-057-AC-9")]
 pub(crate) fn needs_observation(work: &Snapshot) -> bool {
     work.paused.is_none()
         && work.assignments.iter().any(|a| {
             a.pane.is_none()
                 && a.session.is_none()
-                && (matches!(
+                && matches!(
                     a.status,
                     AssignmentStatus::Running | AssignmentStatus::Waiting
-                ) || (a.status == AssignmentStatus::Done
-                    && super::fresh_ms(
-                        work.observed_at_ms,
-                        a.reported_at_ms,
-                        super::REPORT_AGE_MS,
-                    )
-                    && work.scope.as_ref().is_some_and(|scope| {
-                        a.reported_at_ms >= scope.set_at_ms
-                            && scope
-                                .refs
-                                .iter()
-                                .any(|r| r.id.eq_ignore_ascii_case(&a.ticket))
-                    })))
+                )
         })
 }
 

@@ -84,21 +84,18 @@ fn child<'a>(
 }
 
 // A task and /root/task have the same reminder key even if a subsequent read
-// cannot obtain the probe. Only an exact native identity can supply a path for
-// a thread ID. This mapping is for reminder deduplication, never for deciding
-// whether an assignment is running or for identifying a relay record to edit.
+// cannot obtain the probe. Never rewrite an opaque ID from a transient lookup.
+// This mapping is for reminder deduplication, never for deciding whether an
+// assignment is running or for identifying a relay record to edit.
 #[implements("FR-057-AC-4", "FR-057-AC-10")]
-fn result_key(row: &Assignment, session: &str, native: Option<&Evidence>) -> Option<String> {
+fn result_key(row: &Assignment) -> Option<String> {
     let id = identity(row).ok()?;
-    let path = native
-        .and_then(|e| child(id, session, e).ok())
-        .and_then(|worker| worker.agent_path.as_deref())
-        .unwrap_or(id);
-    Some(if path.contains('/') {
-        path.to_owned()
-    } else {
-        format!("/root/{path}")
-    })
+    Some(
+        id.strip_prefix("/root/")
+            .filter(|task| !task.contains('/'))
+            .unwrap_or(id)
+            .to_owned(),
+    )
 }
 
 #[implements("FR-057-AC-9", "FR-057-AC-10")]
@@ -242,7 +239,7 @@ pub(super) fn reconcile(
     // Only the private view used to select a returned duty gets a stable key.
     for row in &mut projected.assignments {
         if row.status == AssignmentStatus::Done
-            && let Some(key) = result_key(row, &work.binding.session, native)
+            && let Some(key) = result_key(row)
         {
             row.agent_id = key;
         }
@@ -366,12 +363,25 @@ mod tests {
         // The owner may also retire the old key first. The short spelling is
         // stable when an intervening read cannot obtain a fresh native probe.
         work.assignments = vec![done];
-        assert!(native::needs_observation(&work));
+        assert!(!native::needs_observation(&work));
         assert_spent(read(&work, None));
-        for id in ["review:QSL-2", "child-id", "child-id:QSL-2", "/root/review"] {
+        for id in ["review:QSL-2", "/root/review"] {
             work.assignments[0].agent_id = id.into();
             assert_spent(read(&work, Some(&native)));
+            assert_spent(read(&work, None));
         }
+        // Thread IDs are persistent keys even when a probe can also resolve a path.
+        for id in ["child-id", "child-id:QSL-2"] {
+            work.assignments[0].agent_id = id.into();
+            let observed = read(&work, Some(&native));
+            let mut offline = read(&work, None);
+            let observed_claim = fingerprint(&observed).unwrap();
+            assert_eq!(offline.subject, observed.subject);
+            assert_eq!(fingerprint(&offline).unwrap(), observed_claim);
+            project(&mut offline, Some(vec![observed_claim]));
+            assert_eq!(offline.status, "ALREADY_PROMPTED");
+        }
+        work.assignments[0].agent_id = "review".into();
         work.assignments[0].role = "coder".into();
         assert_ne!(fingerprint(&read(&work, Some(&native))).unwrap(), claim);
         work.assignments[0].reported_at_ms = NOW - super::REPORT_AGE_MS - 1;
