@@ -33,6 +33,7 @@ impl Ledger {
     ///
     /// A database failure; nothing is changed.
     #[implements("FR-035-AC-7")]
+    #[implements("FR-039-AC-8")]
     pub fn record_assignment(&mut self, report: &AssignReport) -> Result<i64, LedgerError> {
         let tx = self.connection.transaction()?;
         tx.execute_batch(CLAIMS)?;
@@ -309,6 +310,7 @@ mod tests {
     }
 
     #[trace("FR-035-AC-7")]
+    #[trace("FR-039-AC-8")]
     #[test]
     fn a_later_assignment_replaces_the_lane_row_and_both_are_kept() {
         let (_directory, path) = test_ledger();

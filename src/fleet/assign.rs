@@ -631,6 +631,7 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
 
 /// Mirror the pinned relay-core Relay::assign claim tuple. The relay queue name
 /// binds a verified session. Local timestamps are intentionally absent on replay.
+#[implements("FR-035-AC-7")]
 fn delivery_claim(lane: &str, scope: &Scope, message: &Message) -> Result<[u8; 32], AssignError> {
     let Target::Agent(target) = &message.to else {
         return Err(AssignError::NoRecipient(lane.to_owned()));
@@ -796,6 +797,7 @@ pub fn assign(
 /// The plain-text rendering of a report.
 #[must_use]
 #[implements("FR-055-AC-23")]
+#[implements("FR-035-AC-14")]
 pub fn render_text(report: &AssignReport) -> String {
     let status = if report.succeeded() {
         "sent"

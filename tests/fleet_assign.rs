@@ -612,6 +612,7 @@ fn a_non_orchestrator_an_own_lane_a_stale_host_and_no_recipient_refuse_before_an
     }
 }
 
+#[trace("FR-035-AC-7")]
 #[test]
 fn same_millisecond_orders_retain_each_distinct_claim_and_replay_once() {
     let ledger = Ledger::new();
