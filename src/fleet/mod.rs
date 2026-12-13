@@ -57,6 +57,18 @@ pub fn status_report(config: &FleetConfig, sources: &Sources, now_ms: i64) -> Fl
 /// local clock.
 #[implements("FR-034-AC-17")]
 pub fn live_status_report(config: &FleetConfig) -> FleetReport {
+    live_status(config, None)
+}
+
+/// Event recovery retains the full identity registry but reads queues and
+/// host activity only for the selected roster. The periodic pass stays full.
+#[implements("FR-058-AC-4")]
+pub(crate) fn event_status_report(config: &FleetConfig) -> FleetReport {
+    live_status(config, config.scope_lanes.as_deref())
+}
+
+#[implements("FR-034-AC-17", "FR-058-AC-4")]
+fn live_status(config: &FleetConfig, selected: Option<&[String]>) -> FleetReport {
     let series: Option<std::sync::Arc<dyn SeriesSource>> =
         config.prometheus_url.as_ref().map(|url| {
             match live::PromHttp::new(url, config.host_timeout) {
@@ -65,7 +77,7 @@ pub fn live_status_report(config: &FleetConfig) -> FleetReport {
                 Err(error) => std::sync::Arc::new(live::UnavailablePrometheus(error.to_string())),
             }
         });
-    let relay = live::read_relay(config.host_timeout);
+    let relay = live::read_selected(config.host_timeout, selected);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| {

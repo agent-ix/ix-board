@@ -74,7 +74,7 @@ impl Signals {
         self.ready_for_prompt()
             && !self.request_only
             && self.continuation.as_ref().is_some_and(|c| {
-                c.status == "NO_START"
+                matches!(c.status.as_str(), "NO_START" | "COMPLETE")
                     || (self.scope_set_at_ms.is_none() && c.gaps == ["no assignment"])
             })
     }
@@ -156,16 +156,20 @@ impl fmt::Display for Signals {
 }
 
 /// Read all queue counters in one pipeline, without reading any message into a report.
-#[implements("FR-059-AC-1")]
+#[implements("FR-059-AC-1", "FR-058-AC-4")]
 pub(super) fn read_inputs(
     relay: &mut relay_core::Relay,
     registrations: &[relay_core::Registration],
     now_ms: i64,
+    selected: Option<&[String]>,
 ) -> Result<BTreeMap<String, RelayInput>, relay_core::Error> {
     let lanes: Vec<_> = registrations
         .iter()
         .filter_map(|reg| {
             let lane = reg.full_address()?.to_string().to_lowercase();
+            if selected.is_some_and(|lanes| !lanes.iter().any(|s| s.eq_ignore_ascii_case(&lane))) {
+                return None;
+            }
             let verified =
                 crate::relay_identity::verified_registration(registrations, &lane, now_ms)?;
             Some((lane, &verified.name))
@@ -231,7 +235,10 @@ pub(super) fn attach(report: &mut FleetReport, relay: Option<&RelaySnapshot>, po
     "FR-058-AC-1",
     "FR-057-AC-9",
     "FR-057-AC-10",
-    "FR-057-AC-11"
+    "FR-057-AC-11",
+    "FR-057-AC-12",
+    "FR-057-AC-13",
+    "FR-057-AC-14"
 )]
 fn decision(
     row: &LaneRow,
@@ -241,7 +248,11 @@ fn decision(
     diagnostics: &mut Vec<lead::workers::Reconciliation>,
 ) -> Result<lead::Report, &'static str> {
     let snapshot = snapshot.ok_or("tracker unavailable")?;
-    let scope = row.scope.as_ref().ok_or("no assignment")?;
+    let scope = row.scope.as_ref().ok_or(if row.pause.is_some() {
+        "lane paused"
+    } else {
+        "no assignment"
+    })?;
     let session = row.session_id.as_ref().ok_or("missing session")?;
     let turn = row
         .activity
@@ -264,7 +275,10 @@ fn decision(
     if row.pause.is_some() && work.paused.is_none() {
         return Err("pause changed");
     }
-    let native = lead::native::from_row(row, &work);
+    let native = lead::native::from_row(row, &work).map(|sample| sample.with_epochs(&work));
+    if work.paused.is_none() && native.is_none() {
+        return Err("verified native lifecycle unavailable");
+    }
     let now = crate::coordinator::now_ms();
     let mut decision =
         lead::evaluate_with_workers(&row.lane, program, &work, snapshot, now, native.as_ref())
@@ -280,7 +294,13 @@ fn decision(
 
 /// Enrich a program's report with the shared read-only decision. A bounded number of
 /// simultaneous reads share a deadline. No claims, delivery or tracker refreshes occur here.
-#[implements("FR-059-AC-3", "FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-11")]
+#[implements(
+    "FR-059-AC-3",
+    "FR-057-AC-9",
+    "FR-057-AC-10",
+    "FR-057-AC-11",
+    "FR-057-AC-14"
+)]
 pub fn annotate(
     report: &mut FleetReport,
     program: &ProgramScope,
@@ -323,7 +343,7 @@ pub fn annotate(
                             },
                             Err(reason) => Continuation {
                                 worker_reconciliation: diagnostics,
-                                status: "UNKNOWN".into(),
+                                status: lead::unavailable_status(reason).into(),
                                 action: None,
                                 ticket: None,
                                 subject: None,

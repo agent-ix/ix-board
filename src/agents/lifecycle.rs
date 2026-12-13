@@ -312,6 +312,9 @@ pub struct Lifecycle {
     /// Transient parser state: never serialized, so it stays off the probe wire.
     #[serde(skip)]
     pub awaiting_own_start: bool,
+    /// Bounded current-generation tool directories for local git verification only.
+    #[serde(skip)]
+    pub tool_directories: BTreeSet<String>,
 }
 
 /// Bounded correlation metadata for one lifecycle tool call.

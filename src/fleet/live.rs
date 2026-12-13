@@ -153,7 +153,16 @@ pub fn record_session_turn_page(
 
 /// Reads the relay snapshot over one bounded connection. The URL and key prefix resolve like
 /// every ix-relay binary (`IX_RELAY_URL`, then `~/.ix/relay/config.toml`).
+#[implements("FR-034-AC-17")]
 pub fn read_relay(timeout: Duration) -> Result<RelaySnapshot, SourceError> {
+    read_selected(timeout, None)
+}
+
+#[implements("FR-058-AC-4", "FR-034-AC-17")]
+pub(super) fn read_selected(
+    timeout: Duration,
+    selected: Option<&[String]>,
+) -> Result<RelaySnapshot, SourceError> {
     let connected = load_core(CoreFlags::default())
         .map_err(|e| SourceError(e.to_string()))
         .and_then(|settings| {
@@ -162,13 +171,15 @@ pub fn read_relay(timeout: Duration) -> Result<RelaySnapshot, SourceError> {
                 .with_prefix(settings.prefix.value.clone()))
         });
     let mut relay = connected?;
-    read_relay_on(&mut relay, timeout)
+    let mut snapshot = read_snapshot(&mut relay, timeout, selected)?;
+    read_metrics_health(&mut relay, timeout, &mut snapshot);
+    Ok(snapshot)
 }
 
 /// [`read_relay`] over a connection the caller made.
 #[implements("FR-034-AC-17", "FR-034-AC-42", "FR-034-AC-43")]
 pub fn read_relay_on(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
-    let mut snapshot = read_snapshot(relay, timeout)?;
+    let mut snapshot = read_snapshot(relay, timeout, None)?;
     read_metrics_health(relay, timeout, &mut snapshot);
     Ok(snapshot)
 }
@@ -214,8 +225,18 @@ fn read_lane_records(relay: &mut Relay, snapshot: &mut RelaySnapshot) -> bool {
     }
 }
 
-#[implements("FR-034-AC-17", "FR-034-AC-19", "FR-034-AC-43", "FR-059-AC-1")]
-fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, SourceError> {
+#[implements(
+    "FR-034-AC-17",
+    "FR-034-AC-19",
+    "FR-034-AC-43",
+    "FR-059-AC-1",
+    "FR-058-AC-4"
+)]
+fn read_snapshot(
+    relay: &mut Relay,
+    timeout: Duration,
+    selected: Option<&[String]>,
+) -> Result<RelaySnapshot, SourceError> {
     let fail = |what: &str, e: relay_core::Error| SourceError(format!("relay {what}: {e}"));
     let lists = relay.lane_lists().map_err(|e| fail("lane lists", e))?;
     let lane_registry_absent = lists.lists.is_empty();
@@ -230,7 +251,12 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
     let registrations = match relay.agents() {
         Ok(agents) => {
             if agents.skipped.is_empty() {
-                match super::signals::read_inputs(relay, &agents.registrations, snapshot.now_ms) {
+                match super::signals::read_inputs(
+                    relay,
+                    &agents.registrations,
+                    snapshot.now_ms,
+                    selected,
+                ) {
                     Ok(inputs) => snapshot.relay_inputs = inputs,
                     Err(error) => {
                         connection_untrusted = error.is_timeout();
@@ -241,7 +267,14 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
                     }
                 }
             }
-            let closed = closed_registration_history(&agents.registrations, timeout);
+            // The historical pane census can touch every remote host. Leave
+            // stale records unresolved until a full pass instead of probing or
+            // silently declaring them closed. Identity checks still see all rows.
+            let closed = if selected.is_none() {
+                closed_registration_history(&agents.registrations, timeout)
+            } else {
+                Default::default()
+            };
             if !closed.is_empty() {
                 eprintln!(
                     "relay.registrations: {} closed-pane registration(s) retained as informational history; watcher idle retention applies",
@@ -352,6 +385,7 @@ fn read_snapshot(relay: &mut Relay, timeout: Duration) -> Result<RelaySnapshot, 
     )
     .into_iter()
     .map(|lane| lane.address)
+    .filter(|lane| selected.is_none_or(|lanes| lanes.iter().any(|s| s.eq_ignore_ascii_case(lane))))
     .collect();
     addresses.sort();
     let parsed: Vec<Address> = addresses.iter().filter_map(|a| a.parse().ok()).collect();

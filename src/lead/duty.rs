@@ -48,10 +48,11 @@ impl Report {
     }
 }
 
-#[implements("FR-057-AC-5")]
-fn worker(issue: &Issue, work: &Snapshot, now: i64) -> Option<Task> {
-    let since = work.scope.as_ref()?.set_at_ms;
-    let latest = work
+#[implements("FR-057-AC-5", "FR-057-AC-12")]
+fn workers(issue: &Issue, work: &Snapshot, now: i64, since: i64) -> Vec<Task> {
+    // One finished sibling cannot erase the pending disposition of another.
+    // Signatures are digested and deduplicated after alias normalization.
+    let mut results: Vec<_> = work
         .assignments
         .iter()
         .filter(|w| {
@@ -59,29 +60,32 @@ fn worker(issue: &Issue, work: &Snapshot, now: i64) -> Option<Task> {
                 && w.reported_at_ms >= since
                 && super::fresh_ms(now, w.reported_at_ms, REPORT_AGE_MS)
         })
-        .max_by_key(|w| (w.reported_at_ms, &w.agent_id))?;
-    let action = match (latest.role.as_str(), latest.status) {
-        ("reviewer", AssignmentStatus::Done) => "CHECK_REVIEW",
-        ("build" | "builder", AssignmentStatus::Failed) => "CHECK_BUILD",
-        (
-            "coder" | "reviewer" | "build" | "builder",
-            AssignmentStatus::Done | AssignmentStatus::Failed,
-        ) => "CHECK_WORK",
-        _ => return None,
-    };
-    // The worker id is relay data, never instructions for the lead. Reporting
-    // the same result later must not renew the claim.
-    let identity = format!("{:x}", Sha256::digest(latest.agent_id.as_bytes()));
-    Some(Task {
-        ticket: issue.identifier.to_ascii_uppercase(),
-        action,
-        subject: format!(
-            "worker-{}-{}-{:?}",
-            &identity[..16],
-            latest.role,
-            latest.status
-        ),
-    })
+        .collect();
+    results.sort_by_key(|w| std::cmp::Reverse((w.reported_at_ms, &w.agent_id)));
+    let mut seen = BTreeSet::new();
+    results
+        .into_iter()
+        .filter_map(|w| {
+            if !seen.insert(&w.agent_id) {
+                return None;
+            }
+            let action = match (w.role.as_str(), w.status) {
+                ("reviewer", AssignmentStatus::Done) => "CHECK_REVIEW",
+                ("build" | "builder", AssignmentStatus::Failed) => "CHECK_BUILD",
+                (
+                    "coder" | "reviewer" | "build" | "builder" | "worker",
+                    AssignmentStatus::Done | AssignmentStatus::Failed,
+                ) => "CHECK_WORK",
+                _ => return None,
+            };
+            let identity = format!("{:x}", Sha256::digest(w.agent_id.as_bytes()));
+            Some(Task {
+                ticket: issue.identifier.to_ascii_uppercase(),
+                action,
+                subject: format!("worker-{}-{}-{:?}", &identity[..16], w.role, w.status),
+            })
+        })
+        .collect()
 }
 
 #[implements("FR-057-AC-5", "FR-057-AC-6")]
@@ -183,34 +187,38 @@ fn service(
     }))
 }
 
-#[implements("FR-057-AC-5", "FR-057-AC-6")]
+#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-12")]
 fn delivery(
     issue: &Issue,
     work: &Snapshot,
     pulls: &Pulls,
     now: i64,
-) -> Result<Option<Task>, &'static str> {
+    since: i64,
+) -> Result<Vec<Task>, &'static str> {
     if issue.pull_requests.len() > 1 {
         return Err("multiple PRs require a scoped request");
     }
     if let Some(pr) = issue.pull_requests.first()
         && let Some(task) = pull_task(issue, pr, pulls, now)?
     {
-        return Ok(Some(task));
+        return Ok(vec![task]);
     }
     if issue.state_type == WorkflowStateType::Started {
-        if let Some(mut task) = worker(issue, work, now) {
+        let mut tasks = workers(issue, work, now, since);
+        if !tasks.is_empty() {
             if let Some(pr) = issue.pull_requests.first() {
-                task.subject = format!("{}@{}:{}", pr.url, pulls[&pr.url].head, task.subject);
+                for task in &mut tasks {
+                    task.subject = format!("{}@{}:{}", pr.url, pulls[&pr.url].head, task.subject);
+                }
             }
-            return Ok(Some(task));
+            return Ok(tasks);
         }
         return Err("started ticket has no confirmed next duty");
     }
-    Ok(None)
+    Ok(Vec::new())
 }
 
-#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-7")]
+#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-7", "FR-057-AC-13")]
 pub(super) fn collect(
     report: &mut Report,
     entry: &LaneRef,
@@ -252,8 +260,8 @@ pub(super) fn collect(
         ) {
             continue;
         }
-        if entry.binding.is_none() && !super::evidence::relevant(issue, report.scope_set_at_ms, now)
-        {
+        let since = report.epochs.since(id, report.scope_set_at_ms);
+        if entry.binding.is_none() && !super::evidence::relevant(issue, since, now) {
             continue;
         }
         if !snapshot
@@ -272,14 +280,13 @@ pub(super) fn collect(
         let candidate = if !issue.attachments_complete {
             Err("incomplete PR links")
         } else if let Some(binding) = &entry.binding {
-            service(issue, binding, pulls, now)
+            service(issue, binding, pulls, now).map(|task| task.into_iter().collect())
         } else {
-            delivery(issue, work, pulls, now)
+            delivery(issue, work, pulls, now, since)
         };
         match candidate {
-            Ok(Some(task)) => report.pending.push_back(task),
+            Ok(tasks) => report.pending.extend(tasks),
             Err(reason) => report.gaps.push(format!("{id}: {reason}")),
-            Ok(None) => {}
         }
     }
 }
