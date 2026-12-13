@@ -273,17 +273,23 @@ pub fn annotate(
     timeout: Duration,
 ) {
     let start = Instant::now();
-    let budget = timeout.min(Duration::from_secs(4));
-    let chunk_size = report.rows.len().div_ceil(4).max(1);
+    // Remote agent-msg snapshots verify the foreground process and can take several
+    // seconds each. A shared queue keeps a slow host from stranding the rest of its chunk.
+    let budget = timeout.min(Duration::from_secs(20));
+    let workers = report.rows.len().min(8);
+    let rows = std::sync::Mutex::new(report.rows.iter_mut());
+    let next_row = || rows.lock().ok().and_then(|mut rows| rows.next());
     std::thread::scope(|threads| {
-        for chunk in report.rows.chunks_mut(chunk_size) {
-            threads.spawn(move || {
-                for row in chunk {
+        for _ in 0..workers {
+            threads.spawn(|| {
+                while let Some(row) = next_row() {
                     let result = decision(
                         row,
                         program,
                         snapshot,
-                        budget.saturating_sub(start.elapsed()),
+                        budget
+                            .saturating_sub(start.elapsed())
+                            .min(Duration::from_secs(10)),
                     );
                     if let Some(activity) = row.activity.as_mut() {
                         activity.signals.request_only = program.lanes.iter().any(|lane| {
