@@ -11,6 +11,7 @@ use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod duty;
+mod epochs;
 mod evidence;
 pub(crate) mod native;
 pub(crate) mod recovery;
@@ -90,9 +91,13 @@ pub(crate) struct Report {
     pub(crate) lane: String,
     pub(crate) assigned: Vec<String>,
     pub(crate) scope_set_at_ms: i64,
+    #[serde(skip)]
+    epochs: epochs::Epochs,
     pub(crate) completed: usize,
     pub(crate) canceled: usize,
     pub(crate) remaining: usize,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) blockers: BTreeSet<String>,
     pub(crate) occupied: usize,
     pub(crate) slots: u32,
     pub(crate) next: Option<String>,
@@ -159,7 +164,7 @@ pub(crate) fn evaluate_with_workers(
         work,
         snapshot,
         now,
-        &evidence::read(program, work, snapshot, now, false),
+        &evidence::read(program, work, snapshot, now, false, native),
         native,
     )
 }
@@ -182,7 +187,10 @@ fn decide(
     "FR-057-AC-5",
     "FR-057-AC-7",
     "FR-057-AC-10",
-    "FR-057-AC-11"
+    "FR-057-AC-11",
+    "FR-057-AC-12",
+    "FR-057-AC-13",
+    "FR-057-AC-14"
 )]
 fn decide_with_workers(
     lane: &str,
@@ -212,7 +220,11 @@ fn decide_with_workers(
     {
         return Err("stale or future snapshot");
     }
-    let scope = work.scope.as_ref().ok_or("missing assignment")?;
+    let scope = work.scope.as_ref().ok_or(if work.paused.is_some() {
+        "lane paused"
+    } else {
+        "missing assignment"
+    })?;
     if scope.set_at_ms <= 0 || scope.set_at_ms > work.observed_at_ms {
         return Err("invalid assignment timestamp");
     }
@@ -271,11 +283,13 @@ fn decide_with_workers(
         program: program.program.clone(),
         lane: entry.address.clone(),
         remaining: assigned.len() - completed - canceled,
+        blockers: BTreeSet::new(),
         scope_set_at_ms: scope.set_at_ms,
+        epochs: native.map(|n| n.epochs.clone()).unwrap_or_default(),
         assigned,
         completed,
         canceled,
-        occupied: active.len(),
+        occupied: active.len() + reconciled.extra_slots,
         slots,
         next: None,
         status: "NO_START",
@@ -301,7 +315,7 @@ fn decide_with_workers(
     }
     // A worker outside this assignment cannot be isolated to a known slot.
     // In-scope conflicts still allow a proven duty on a different ticket.
-    if !executing.is_subset(&ids) {
+    if reconciled.unbound || !executing.is_subset(&ids) {
         report.status = "UNKNOWN";
         return Ok(report);
     }
@@ -322,7 +336,8 @@ fn decide_with_workers(
                 .any(|r| r.next_step == NextStep::Coding && r.identifier.eq_ignore_ascii_case(id))
             {
                 if work.assignments.iter().any(|w| {
-                    w.ticket.eq_ignore_ascii_case(id) && w.reported_at_ms >= scope.set_at_ms
+                    w.ticket.eq_ignore_ascii_case(id)
+                        && w.reported_at_ms >= report.epochs.since(id, scope.set_at_ms)
                 }) {
                     report
                         .gaps
@@ -346,6 +361,16 @@ fn decide_with_workers(
             } else {
                 "IN_FLIGHT"
             }
+        } else if !executing.is_empty() && native.is_some() {
+            "IN_FLIGHT"
+        } else if report.remaining == 0 {
+            "COMPLETE"
+        } else if native.is_some()
+            && executing.is_empty()
+            && let Some(blockers) = all_blocked(snapshot, &ids)
+        {
+            report.blockers = blockers;
+            "BLOCKED"
         } else if report.occupied >= slots as usize {
             "FULL"
         } else {
@@ -353,6 +378,37 @@ fn decide_with_workers(
         };
     }
     Ok(report)
+}
+
+// A missing prerequisite is an evidence gap, not a confirmed external wait.
+#[implements("FR-057-AC-14")]
+fn all_blocked(snapshot: &WorkspaceSnapshot, ids: &BTreeSet<String>) -> Option<BTreeSet<String>> {
+    let index = snapshot.issues.iter().map(|i| (&i.id, i)).collect();
+    let mut blockers = BTreeSet::new();
+    for issue in snapshot.issues.iter().filter(|i| {
+        ids.contains(&i.identifier.to_ascii_uppercase()) && crate::model::issue_is_open(i)
+    }) {
+        let pending = crate::unresolved_blockers(issue, &index).ok()?;
+        if pending.is_empty()
+            || pending.iter().any(|ticket| {
+                !crate::work_scope::is_ticket_identifier(ticket)
+                    || ids.contains(&ticket.to_ascii_uppercase())
+            })
+        {
+            return None;
+        }
+        blockers.extend(pending);
+    }
+    (!blockers.is_empty()).then_some(blockers)
+}
+
+#[implements("FR-057-AC-14")]
+pub(crate) fn unavailable_status(reason: &str) -> &'static str {
+    match reason {
+        "missing assignment" | "no assignment" => "UNASSIGNED",
+        "lane paused" => "PAUSED",
+        _ => "UNKNOWN",
+    }
 }
 
 #[implements("FR-057-AC-2")]
@@ -393,7 +449,13 @@ pub(crate) fn inspect(target: &Target, stop: bool) -> Result<Report, &'static st
     inspect_with_native(target, stop, None)
 }
 
-#[implements("FR-057-AC-2", "FR-057-AC-3", "FR-057-AC-9")]
+#[implements(
+    "FR-057-AC-2",
+    "FR-057-AC-3",
+    "FR-057-AC-9",
+    "FR-057-AC-12",
+    "FR-057-AC-13"
+)]
 pub(super) fn inspect_with_native(
     target: &Target,
     stop: bool,
@@ -432,7 +494,11 @@ pub(super) fn inspect_with_native(
     } else {
         None
     };
+    let local = local.map(|sample| sample.with_epochs(&work));
     let native = local.as_ref();
+    if work.paused.is_none() && work.scope.is_some() && native.is_none() {
+        return Err("verified native lifecycle unavailable");
+    }
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "invalid clock")?;
@@ -440,7 +506,7 @@ pub(super) fn inspect_with_native(
     let mut report = if stop {
         evaluate_with_workers(&target.lane, program.scope(), &work, &snapshot, now, native)?
     } else {
-        let pulls = evidence::read(program.scope(), &work, &snapshot, now, true);
+        let pulls = evidence::read(program.scope(), &work, &snapshot, now, true, native);
         decide_with_workers(
             &target.lane,
             program.scope(),
@@ -464,7 +530,7 @@ fn response(report: &mut Report, enforce: bool) -> Value {
 }
 
 /// Keep Stop bounded even if a cache, credential helper or stdin stalls.
-#[implements("FR-057-AC-1", "FR-057-AC-3", "FR-057-AC-8")]
+#[implements("FR-057-AC-1", "FR-057-AC-3", "FR-057-AC-8", "FR-057-AC-14")]
 pub fn run(command: Command) -> ExitCode {
     let (target, stop, enforce) = match command {
         Command::Recover(args) => return recovery::run(args),
@@ -488,7 +554,10 @@ pub fn run(command: Command) -> ExitCode {
     if stop {
         let mut output = json!({});
         if let Err(reason) = &result {
-            eprintln!("{}", json!({"status":"UNKNOWN","reason":reason}));
+            eprintln!(
+                "{}",
+                json!({"status":unavailable_status(reason),"reason":reason})
+            );
         }
         if let Ok((report, answer)) = result {
             if !enforce {
@@ -505,8 +574,13 @@ pub fn run(command: Command) -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(reason) => {
-                println!("{}", json!({"status":"UNKNOWN","reason":reason}));
-                ExitCode::FAILURE
+                let status = unavailable_status(reason);
+                println!("{}", json!({"status":status,"reason":reason}));
+                if status == "UNKNOWN" {
+                    ExitCode::FAILURE
+                } else {
+                    ExitCode::SUCCESS
+                }
             }
         }
     }

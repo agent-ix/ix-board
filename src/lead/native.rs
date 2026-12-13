@@ -10,7 +10,7 @@ use crate::agents::{
 };
 use crate::fleet::LaneRow;
 use ix_trace_rs::implements;
-use relay_work_wire::{AssignmentStatus, Binding, Snapshot};
+use relay_work_wire::{Binding, Snapshot};
 use std::time::{Duration, Instant};
 
 const SAMPLE_AGE_MS: i64 = 60_000;
@@ -66,7 +66,7 @@ impl Stamp {
         })
     }
 
-    #[implements("FR-057-AC-9", "FR-057-AC-11")]
+    #[implements("FR-057-AC-9", "FR-057-AC-11", "FR-057-AC-12")]
     fn bind(&self, work: &Snapshot, workers: &[WorkerObservation]) -> Option<Evidence> {
         let binding = &work.binding;
         if self.session != binding.session
@@ -78,7 +78,6 @@ impl Stamp {
                 .split(':')
                 .next()
                 .is_none_or(|machine| !machine.eq_ignore_ascii_case(&binding.machine))
-            || workers.is_empty()
         {
             return None;
         }
@@ -102,10 +101,8 @@ impl Stamp {
         if !graph.availability.complete || graph.workers.len() != workers.len() {
             return None;
         }
-        if graph.direct != Some(0) || graph.nested != Some(0) {
-            return Some(Evidence::missing(work, "native worker still active"));
-        }
         Some(Evidence {
+            epochs: Default::default(),
             binding: binding.clone(),
             started_ms: i64::try_from(self.started_at).ok()?.checked_mul(1000)?,
             finished_ms: i64::try_from(self.finished_at).ok()?.checked_mul(1000)?,
@@ -116,17 +113,30 @@ impl Stamp {
 }
 
 pub(crate) struct Evidence {
+    pub(super) epochs: super::epochs::Epochs,
     binding: Binding,
-    started_ms: i64,
+    pub(super) started_ms: i64,
     finished_ms: i64,
     pub(crate) workers: Vec<WorkerObservation>,
     unavailable: Option<&'static str>,
 }
 
 impl Evidence {
+    #[implements("FR-057-AC-13")]
+    pub(crate) fn with_epochs(mut self, work: &Snapshot) -> Self {
+        if self.unavailable.is_none() {
+            match super::epochs::Epochs::read(work) {
+                Some(epochs) => self.epochs = epochs,
+                None => self.unavailable = Some("scope epoch evidence unavailable"),
+            }
+        }
+        self
+    }
+
     #[implements("FR-057-AC-11")]
     fn missing(work: &Snapshot, reason: &'static str) -> Self {
         Self {
+            epochs: Default::default(),
             binding: work.binding.clone(),
             started_ms: work.observed_at_ms,
             finished_ms: work.observed_at_ms,
@@ -151,6 +161,7 @@ impl Evidence {
 #[cfg(test)]
 pub(crate) fn fixture(work: &Snapshot, workers: Vec<WorkerObservation>) -> Evidence {
     Evidence {
+        epochs: Default::default(),
         binding: work.binding.clone(),
         started_ms: work.observed_at_ms,
         finished_ms: work.observed_at_ms,
@@ -214,17 +225,11 @@ fn host_for(machine: &str, stop: bool) -> Option<SystemHost> {
         .then(|| SystemHost::remote(host.label, host.target))
 }
 
-#[implements("FR-057-AC-9")]
+#[implements("FR-057-AC-9", "FR-057-AC-12")]
 pub(crate) fn needs_observation(work: &Snapshot) -> bool {
     work.paused.is_none()
-        && work.assignments.iter().any(|a| {
-            a.pane.is_none()
-                && a.session.is_none()
-                && matches!(
-                    a.status,
-                    AssignmentStatus::Running | AssignmentStatus::Waiting
-                )
-        })
+        && work.scope.is_some()
+        && matches!(work.binding.kind.as_str(), "codex" | "claude")
 }
 
 #[implements("FR-057-AC-9")]
@@ -329,13 +334,19 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-057-AC-9", "FR-057-AC-11", "FR-018-AC-10", "FR-018-AC-12")]
+    #[trace(
+        "FR-057-AC-9",
+        "FR-057-AC-11",
+        "FR-018-AC-10",
+        "FR-018-AC-12",
+        "FR-057-AC-12"
+    )]
     fn native_resume_requires_a_new_child_terminal_event() {
         let (_, work, _) = lead_fixture();
         let active = sample("");
         assert_eq!(
-            bind(&active, &work).unwrap().unavailable(),
-            Some("native worker still active")
+            bind(&active, &work).unwrap().workers[0].state,
+            WorkerState::Running
         );
         let done = sample(
             r#"{"timestamp":"2026-10-18T10:00:09Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"next"}}"#,

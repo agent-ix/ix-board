@@ -143,7 +143,9 @@ ix-board lead stop --program P --lane host:workspace:tab --enforce
 The check reports assigned IDs, scope write time, ticket counts, occupied slots,
 role, action, subject and evidence gaps. `CONTINUE` names one ticket in `next`.
 A full lane can still resolve findings. A completed ticket can still need cleanup.
-`PAUSED`, `FULL`, `AVAILABLE`, `IN_FLIGHT` and `NO_START` yield no recommendation.
+`PAUSED`, `FULL`, `AVAILABLE`, `IN_FLIGHT`, `COMPLETE` and `NO_START` yield no recommendation.
+`UNASSIGNED` means the lane has no scope. `BLOCKED` lists known external
+dependencies when all remaining work depends on them.
 `UNKNOWN` means evidence is missing or contradictory. An independent candidate
 can still proceed when a gap affects only another ticket.
 
@@ -156,23 +158,23 @@ means no new reminder is due. If reminder history cannot be read, the status
 is `UNKNOWN`, the claim flags are null and there is no recommendation.
 
 The tracker snapshot must be at most five minutes old and the verified relay
-snapshot at most ten seconds old. Started tickets and active workers occupy
-distinct ticket slots.
+snapshot at most ten seconds old. A started ticket and its first active worker
+share a slot. Additional parallel workers consume separate slots.
 
-### Check a stale worker report
+### Inspect native workers
 
 Read `worker_reconciliation` on the lead report or fleet continuation. Each
-entry gives the ticket, a digest of the assignment ID, the outcome and a reason.
-The check compares running and waiting reports with the lead's native worker
-history. Stop checks only the local session. A fresh, complete sample must
-identify a unique direct child in the same lead session and show a later
-completion or stop. The check leaves relay records intact.
+entry gives a ticket when known, a worker digest, the outcome and a reason.
+The check reads the harness even with zero worker reports. Stop checks only
+the local session. A fresh, complete sample can retire historical reports
+that have no current child. The view includes up to 32 retirement diagnostics.
+It leaves relay records intact. Leads do not register or remove workers.
 
-Report the native child ID or exact path. For a worker covering several
-tickets use `<child-id>:<ticket>` for each one. A bare task key must match a
-unique direct `/root/<key>` child. Display names, elapsed time and ticket
-closure cannot establish completion. Check the assignment with its owner
-when the identity is missing or ambiguous.
+The probe checks structured tool directories for the current assignment.
+The linked Git worktree directory and branch must identify the same single
+ticket. An active child without a unique in-scope binding has no safe
+dispatch recommendation. Missing or partial lifecycle evidence yields
+`UNKNOWN`. Check the parent session and probe coverage when this persists.
 
 A `completed` worker may still have a result to check. A `stopped` worker
 provides no successful result. Neither closes the ticket. An unresolved
@@ -218,7 +220,9 @@ Add a separate Stop hook with a timeout longer than four seconds. Start without
 `--enforce`. It reads a non-recursive main Stop from the verified session and pane,
 logs its decision on stderr and returns `{}` on stdout. Missing evidence,
 unavailable recovery storage and deadlines allow Stop. Enforcement requests
-continuation once per program, lane, scope write, ticket, action and subject.
+continuation once per program, lane, ticket assignment, action and subject.
+An approved queue append preserves the original assignment time and reminder
+history for retained tickets. Delivery still checks the latest full scope.
 
 ```text
 ix-board lead recover --program P --lane host:workspace:tab
@@ -227,8 +231,11 @@ ix-board fleet tick --program P --recovery observe
 ```
 
 Invoke recovery when a build, review or dependency changes. Omit `--lane` to
-check the roster. `--watch` reconciles at startup, after batches of relay work
-events and at `fleet.tick_interval_secs` even without an event. With an idle lane,
+check the roster. `--watch` subscribes to `work-events` and `coord-events`
+before its initial reconciliation. It batches lane changes with a five-second
+cooldown and ignores ordinary tool activity. Lane batches probe only affected
+hosts. The full pass retains the historical pane census. Program changes, reconnects and
+`fleet.tick_interval_secs` refresh the full selected roster. With an idle lane,
 recovery shares one tracker read across the pass, with a 60-second maximum
 snapshot age and a 15-second deadline. An unavailable read prevents a wake.
 

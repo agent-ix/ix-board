@@ -75,6 +75,22 @@ fn activity(state: &mut Lifecycle, at: Option<u64>) {
     state.last_activity_at = state.last_activity_at.into_iter().chain(at).max();
 }
 
+#[implements("FR-057-AC-12")]
+fn tool_directory(state: &mut Lifecycle, value: &Value) {
+    if let Some(cwd) = value
+        .as_str()
+        .filter(|s| std::path::Path::new(s).is_absolute())
+        && state.tool_directories.len() <= 4
+    {
+        // An overflow marker makes attribution fail closed for this generation.
+        state.tool_directories.insert(if cwd.len() <= 4096 {
+            cwd.to_owned()
+        } else {
+            String::new()
+        });
+    }
+}
+
 #[implements("FR-018-AC-20", "FR-034-AC-33", "FR-053-AC-6")]
 fn claude_turn_is_open(state: &Lifecycle) -> bool {
     state.execution_started_at.is_some() && state.execution_ended_at.is_none()
@@ -138,7 +154,13 @@ impl Harness for Claude {
     fn evidence_source(&self) -> EvidenceSource {
         EvidenceSource::Claude
     }
-    #[implements("FR-018-AC-20", "FR-034-AC-33", "FR-034-AC-35", "FR-053-AC-6")]
+    #[implements(
+        "FR-018-AC-20",
+        "FR-034-AC-33",
+        "FR-034-AC-35",
+        "FR-053-AC-6",
+        "FR-057-AC-12"
+    )]
     fn observe_record(&self, record: &Value, state: &mut Lifecycle) {
         let at = record_time(record);
         if let Some(id) = bounded_string(&record["agentId"]) {
@@ -174,6 +196,7 @@ impl Harness for Claude {
                 {
                     state.pending_execution_started_at = None;
                     if claude_assignment(record) {
+                        state.tool_directories.clear();
                         state.assignment_starts = state.assignment_starts.saturating_add(1);
                     }
                     state.execution_started_at = at;
@@ -222,6 +245,7 @@ impl Harness for Claude {
                     .flatten()
                 {
                     if block["type"] == "tool_use" {
+                        tool_directory(state, &record["cwd"]);
                         clear_assistant(state);
                         if let (Some(id), Some(name)) =
                             (block["id"].as_str(), block["name"].as_str())
@@ -271,6 +295,7 @@ impl Harness for Codex {
     #[implements(
         "FR-018-AC-20",
         "FR-018-AC-31",
+        "FR-057-AC-12",
         "FR-034-AC-25",
         "FR-034-AC-33",
         "FR-034-AC-35"
@@ -298,6 +323,7 @@ impl Harness for Codex {
             }
             (Some("event_msg"), Some("task_started" | "turn_started")) => {
                 state.awaiting_own_start = false;
+                state.tool_directories.clear();
                 if matches!(state.state, WorkerState::Completed | WorkerState::Stopped)
                     && state
                         .generation
@@ -348,6 +374,14 @@ impl Harness for Codex {
                     assistant(state, text.chars().take(4096).collect(), at);
                 }
             }
+            (Some("event_msg"), Some("exec_command_begin" | "exec_command_end"))
+                if state.state.is_active()
+                    && p["turn_id"]
+                        .as_str()
+                        .is_none_or(|id| state.generation.as_deref() == Some(id)) =>
+            {
+                tool_directory(state, &p["cwd"]);
+            }
             (Some("event_msg"), Some("collab_waiting_begin")) => {
                 activity(state, at);
                 execution_transition(state, WorkerState::Waiting, at, p["turn_id"].as_str());
@@ -368,6 +402,14 @@ impl Harness for Codex {
             }
             (Some("event_msg"), Some("item_completed")) => {
                 let item = &p["item"];
+                if item["type"] == "CommandExecution"
+                    && state.state.is_active()
+                    && p["turn_id"]
+                        .as_str()
+                        .is_none_or(|id| state.generation.as_deref() == Some(id))
+                {
+                    tool_directory(state, &item["cwd"]);
+                }
                 if item["type"] == "SubAgentActivity"
                     && item["kind"] == "interacted"
                     && let Some(id) = item["id"].as_str()
