@@ -164,6 +164,9 @@ pub struct Branch {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Input {
+    /// Live probe ownership, never restored from a cached or deserialized report.
+    #[serde(skip)]
+    pub native: Option<crate::lead::native::Stamp>,
     /// Named partial worker coverage, retained independently of source failures.
     #[serde(default)]
     pub worker_partial: Vec<String>,

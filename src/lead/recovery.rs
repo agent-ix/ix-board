@@ -3,7 +3,7 @@
 
 //! Stop, event and reconciliation consumers of the same scoped decision.
 
-use super::{Report, Target, inspect};
+use super::{Report, Target, inspect_with_native};
 use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow, WhenRelayUnreachable};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
@@ -312,7 +312,7 @@ fn reconcile(
     })
 }
 
-#[implements("FR-058-AC-2")]
+#[implements("FR-058-AC-2", "FR-057-AC-9")]
 fn recover_one(
     fleet: &FleetReport,
     row: &LaneRow,
@@ -355,7 +355,8 @@ fn recover_one(
         program: program.into(),
         lane: lane.clone(),
     };
-    let result = inspect(&target, false).and_then(|r| reconcile(&candidate, r, mode, request));
+    let result = inspect_with_native(&target, false, Some(row))
+        .and_then(|r| reconcile(&candidate, r, mode, request));
     result.unwrap_or_else(|why| RecoveryRow::state(lane, "UNKNOWN", Some(why)))
 }
 

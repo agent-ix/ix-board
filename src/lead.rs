@@ -7,12 +7,14 @@ use crate::program_registry::{connect_within, fetch};
 use crate::program_review::ProgramScope;
 use crate::{LinearGraphQlSource, NextStep, ReadService, WorkflowStateType, WorkspaceSnapshot};
 use ix_trace_rs::implements;
-use relay_work_wire::{AssignmentStatus, ScopeRefKind, Snapshot};
+use relay_work_wire::{ScopeRefKind, Snapshot};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod duty;
 mod evidence;
+pub(crate) mod native;
 pub(crate) mod recovery;
+pub mod workers;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::process::ExitCode;
@@ -99,6 +101,8 @@ pub(crate) struct Report {
     pub(crate) action: Option<&'static str>,
     pub(crate) subject: Option<String>,
     pub(crate) gaps: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) worker_reconciliation: Vec<workers::Reconciliation>,
     pub(crate) program_revision: u64,
     pub(crate) observed_at_ms: i64,
     #[serde(skip)]
@@ -128,6 +132,7 @@ impl Report {
     }
 }
 
+#[cfg(test)]
 #[implements("FR-057-AC-1", "FR-057-AC-2")]
 pub(crate) fn evaluate(
     lane: &str,
@@ -136,17 +141,30 @@ pub(crate) fn evaluate(
     snapshot: &WorkspaceSnapshot,
     now: i64,
 ) -> Result<Report, &'static str> {
-    decide(
+    evaluate_with_workers(lane, program, work, snapshot, now, None)
+}
+
+#[implements("FR-057-AC-1", "FR-057-AC-2", "FR-057-AC-9")]
+pub(crate) fn evaluate_with_workers(
+    lane: &str,
+    program: &ProgramScope,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    now: i64,
+    native: Option<&native::Evidence>,
+) -> Result<Report, &'static str> {
+    decide_with_workers(
         lane,
         program,
         work,
         snapshot,
         now,
         &evidence::read(program, work, snapshot, now, false),
+        native,
     )
 }
 
-#[implements("FR-057-AC-1", "FR-057-AC-2", "FR-057-AC-5", "FR-057-AC-7")]
+#[cfg(test)]
 fn decide(
     lane: &str,
     program: &ProgramScope,
@@ -154,6 +172,26 @@ fn decide(
     snapshot: &WorkspaceSnapshot,
     now: i64,
     pulls: &evidence::Pulls,
+) -> Result<Report, &'static str> {
+    decide_with_workers(lane, program, work, snapshot, now, pulls, None)
+}
+
+#[implements(
+    "FR-057-AC-1",
+    "FR-057-AC-2",
+    "FR-057-AC-5",
+    "FR-057-AC-7",
+    "FR-057-AC-10",
+    "FR-057-AC-11"
+)]
+fn decide_with_workers(
+    lane: &str,
+    program: &ProgramScope,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    now: i64,
+    pulls: &evidence::Pulls,
+    native: Option<&native::Evidence>,
 ) -> Result<Report, &'static str> {
     let mut roster = program
         .lanes
@@ -224,28 +262,10 @@ fn decide(
     if seen != ids {
         return Err("missing tracker ticket");
     }
-    let mut executing = BTreeSet::new();
-    for worker in &work.assignments {
-        if matches!(
-            worker.status,
-            AssignmentStatus::Running | AssignmentStatus::Waiting
-        ) {
-            let ticket = worker.ticket.to_ascii_uppercase();
-            if !ids.contains(&ticket) {
-                return Err("worker ticket outside assignment");
-            }
-            if !fresh_ms(now, worker.reported_at_ms, REPORT_AGE_MS) {
-                return Err("stale or future worker report");
-            }
-            if !snapshot.issues.iter().any(|i| {
-                i.identifier.eq_ignore_ascii_case(&ticket) && crate::model::issue_is_open(i)
-            }) {
-                return Err("worker ticket closed");
-            }
-            executing.insert(ticket.clone());
-            active.insert(ticket);
-        }
-    }
+    let reconciled = workers::reconcile(work, native, now, &ids, snapshot);
+    let work = &reconciled.work;
+    let executing = reconciled.executing;
+    active.extend(executing.iter().cloned());
     let slots = entry.slots.unwrap_or(1);
     let mut report = Report {
         program: program.program.clone(),
@@ -270,7 +290,8 @@ fn decide(
             .map_or("code-lead", |b| b.role.name()),
         action: None,
         subject: None,
-        gaps: Vec::new(),
+        gaps: reconciled.gaps,
+        worker_reconciliation: reconciled.diagnostics,
         candidates: Vec::new(),
         pending: Default::default(),
     };
@@ -278,8 +299,14 @@ fn decide(
         report.status = "PAUSED";
         return Ok(report);
     }
+    // A worker outside this assignment cannot be isolated to a known slot.
+    // In-scope conflicts still allow a proven duty on a different ticket.
+    if !executing.is_subset(&ids) {
+        report.status = "UNKNOWN";
+        return Ok(report);
+    }
     duty::collect(&mut report, entry, work, snapshot, &executing, pulls, now);
-    if entry.binding.is_none() && report.occupied < slots as usize {
+    if !reconciled.uncertain && entry.binding.is_none() && report.occupied < slots as usize {
         let ready = crate::ready_queue_for(snapshot, |issue| {
             ids.contains(&issue.identifier.to_ascii_uppercase())
                 && !active.contains(&issue.identifier.to_ascii_uppercase())
@@ -363,6 +390,15 @@ pub(crate) fn read_work_with_timeout(
 
 #[implements("FR-057-AC-2", "FR-057-AC-3")]
 pub(crate) fn inspect(target: &Target, stop: bool) -> Result<Report, &'static str> {
+    inspect_with_native(target, stop, None)
+}
+
+#[implements("FR-057-AC-2", "FR-057-AC-3", "FR-057-AC-9")]
+pub(super) fn inspect_with_native(
+    target: &Target,
+    stop: bool,
+    row: Option<&crate::fleet::LaneRow>,
+) -> Result<Report, &'static str> {
     let event = if stop {
         let mut bytes = Vec::new();
         std::io::stdin()
@@ -388,15 +424,32 @@ pub(crate) fn inspect(target: &Target, stop: bool) -> Result<Report, &'static st
         .map_err(|_| "tracker cache unavailable")?
         .ok_or("empty tracker cache")?;
     let work = read_work(target, event.as_ref())?;
+    let local = if native::needs_observation(&work) {
+        match row {
+            Some(row) => native::from_row(row, &work),
+            None => native::observe(&work, stop),
+        }
+    } else {
+        None
+    };
+    let native = local.as_ref();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "invalid clock")?;
     let now = i64::try_from(now.as_millis()).map_err(|_| "invalid clock")?;
     let mut report = if stop {
-        evaluate(&target.lane, program.scope(), &work, &snapshot, now)?
+        evaluate_with_workers(&target.lane, program.scope(), &work, &snapshot, now, native)?
     } else {
         let pulls = evidence::read(program.scope(), &work, &snapshot, now, true);
-        decide(&target.lane, program.scope(), &work, &snapshot, now, &pulls)?
+        decide_with_workers(
+            &target.lane,
+            program.scope(),
+            &work,
+            &snapshot,
+            now,
+            &pulls,
+            native,
+        )?
     };
     report.program_revision = program.revision();
     Ok(report)

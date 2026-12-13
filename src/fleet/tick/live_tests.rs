@@ -676,6 +676,7 @@ fn fleet_signals_tick_respects_selected_duty_and_message_backlog() {
     let mut activity = Activity::from_sources(Input::default());
     activity.signals.turn_open = Some(false);
     activity.signals.continuation = Some(Continuation {
+        worker_reconciliation: vec![],
         status: "CONTINUE".into(),
         ticket: Some("QSL-4462".into()),
         action: Some("RESOLVE_FINDINGS".into()),

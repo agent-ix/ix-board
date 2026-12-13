@@ -90,7 +90,7 @@ fn progress_and_candidates_follow_assignment_order_and_readiness() {
 }
 
 #[test]
-#[trace("FR-057-AC-2")]
+#[trace("FR-057-AC-2", "FR-057-AC-11")]
 fn only_current_unambiguous_lane_evidence_permits_a_start() {
     let (mut program, mut work, mut data) = fixture();
     assert!(evaluate("other:QSL:code", &program, &work, &data, NOW).is_err());
@@ -122,7 +122,9 @@ fn only_current_unambiguous_lane_evidence_permits_a_start() {
         Some("QSL-2")
     );
     work.assignments[0].reported_at_ms = 0;
-    assert!(evaluate(LANE, &program, &work, &data, NOW).is_err());
+    let stale = evaluate(LANE, &program, &work, &data, NOW).unwrap();
+    assert_eq!(stale.status, "UNKNOWN");
+    assert!(stale.next.is_none());
     work.assignments.clear();
     data.issues[2].project_id = None;
     assert!(evaluate(LANE, &program, &work, &data, NOW).is_err());
@@ -353,7 +355,7 @@ fn exact_service_slice_does_not_claim_a_second_pr_or_general_work() {
 }
 
 #[test]
-#[trace("FR-057-AC-2", "FR-057-AC-5", "FR-057-AC-7")]
+#[trace("FR-057-AC-2", "FR-057-AC-5", "FR-057-AC-7", "FR-057-AC-11")]
 fn requested_integration_batch_requires_a_current_request_and_no_active_worker() {
     // QSL-4540 batch queue and QSL-4421 preparation slice.
     let (mut program, mut work, mut data, _) = pr_fixture(5701);
@@ -376,22 +378,19 @@ fn requested_integration_batch_requires_a_current_request_and_no_active_worker()
         "IN_FLIGHT"
     );
     work.assignments[0].reported_at_ms = 0;
-    assert_eq!(
-        evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
-        "stale or future worker report"
-    );
+    let stale = evaluate(LANE, &program, &work, &data, NOW).unwrap();
+    assert_eq!(stale.status, "UNKNOWN");
+    assert!(stale.gaps[0].contains("stale or future worker report"));
     work.assignments[0].reported_at_ms = NOW;
     work.assignments[0].ticket = "QSL-999".into();
-    assert_eq!(
-        evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
-        "worker ticket outside assignment"
-    );
+    let foreign = evaluate(LANE, &program, &work, &data, NOW).unwrap();
+    assert_eq!(foreign.status, "UNKNOWN");
+    assert!(foreign.gaps[0].contains("worker ticket outside assignment"));
     work.assignments[0].ticket = "QSL-2".into();
     data.issues[1].state_type = WorkflowStateType::Completed;
-    assert_eq!(
-        evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
-        "worker ticket closed"
-    );
+    let closed = evaluate(LANE, &program, &work, &data, NOW).unwrap();
+    assert_eq!(closed.status, "UNKNOWN");
+    assert!(closed.gaps[0].contains("worker ticket closed"));
 }
 
 #[test]
