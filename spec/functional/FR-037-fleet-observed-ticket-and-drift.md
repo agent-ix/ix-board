@@ -56,7 +56,7 @@ and drift evidence as live inputs to `ix-board drift` ([FR-008](./FR-008-drift-s
 | FR-037-AC-6 | A parsed ticket not in the cache, or read against a cache older than the freshness bound, gives `unresolved` and no `out_of_scope` notice under a ticket, project or initiative lane scope; a resolved observed ticket outside the lane scope gives `out_of_scope`; no store of observed tickets is created or written. | Test |
 | FR-037-AC-7 | A `not_assigned` finding present in ticks 1 and 2 and absent in tick 3 gives one `drift_finding` row opened at tick 1 and closed at tick 3; a different rule or observed ticket on the same lane gives its own row. | Test |
 | FR-037-AC-8 | A lane that becomes `ambiguous` keeps its open finding open and gains no new row; the drift lane-minutes share over a fixture equals the hand-computed value counting only `WORKING` minutes. | Test |
-| FR-037-AC-9 | `fleet status` reads each lane's scope through relay-core and reports it per row as `scope`, its first ticket reference as `current`, and the hook-derived ticket as `observed`. When the observed ticket is not in the lane scope the report adds one `out_of_scope` notice naming both; two lanes sharing a project or initiative reference add one `scope_overlap` notice (FR-055). | Test |
+| FR-037-AC-9 | `fleet status` reads each lane's scope through relay-core and reports it per row as `scope` and the hook-derived ticket as `observed`. When the observed ticket is outside the lane scope the report adds one `out_of_scope` notice naming both. Two lanes sharing a project or initiative reference add one `scope_overlap` notice (FR-055). | Test |
 
 ## Dependencies
 

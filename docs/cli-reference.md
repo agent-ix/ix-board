@@ -13,11 +13,12 @@ Deterministic Linear project controls and cached reads for ready work and projec
 Usage: ix-board [OPTIONS] <COMMAND>
 
 Commands:
+  lead           Check a single code lead or handle an opt-in Stop event
   coordinator    Check scoped coordinator obligations and bounded Claude Stop reminders
   failures       Propose human-reviewed clusters for failed tests from stdin
   cache          Inspect shared cache and quota state without resolving credentials
   auth           Manage the Linear API key in the operating system credential store
-  next           Show the deterministic ready queue for one Linear team
+  next           Show ready work in the selected program or an explicit Linear team
   project-chunk  Return a project's goal, milestones, open tickets, and blocker layers
   search         Search structured project and issue fields
   issues         Read multiple exact Linear issues in one cached workspace request
@@ -126,18 +127,61 @@ Options:
   -h, --help                         Print help
 ```
 
+## ix-board lead
+
+Use this guard on an explicitly selected code-lead lane. The check allows
+12 seconds for remote diagnosis. Stop uses a four-second local budget. Each reads
+one program, the last complete local tracker snapshot and one verified
+`agent-msg work` snapshot. No Linear refresh or fleet scan runs in the hook.
+
+```text
+ix-board lead check --program P --lane host:workspace:tab
+ix-board lead stop --program P --lane host:workspace:tab
+ix-board lead stop --program P --lane host:workspace:tab --enforce
+```
+
+The check prints JSON with ordered assigned IDs, scope write time, completed,
+canceled (including duplicates), remaining, occupied ticket slots and capacity.
+Counts describe explicit ticket states only. `CONTINUE` names the first safe
+coding start. `PAUSED`, `FULL` and `NO_START` yield no recommendation.
+`UNKNOWN` names an evidence gap and exits 1. Review, merge and cleanup duties
+may remain even with no coding starts.
+
+The guard requires a tracker snapshot at most five minutes old and a verified
+relay snapshot at most ten seconds old. Started tickets and running or waiting
+worker reports occupy distinct ticket slots. Reports over 30 minutes old or
+contradicting tracker evidence prevent a nudge. A candidate must be an unstarted
+Specced ticket in the program and in the lane's ticket-only assignment. It must
+pass the ready queue rules and have complete, empty attachment and PR evidence.
+The lead still verifies ownership and file overlap before dispatch.
+
+Configure a separate Stop hook entry alongside existing hooks, with a timeout
+longer than four seconds. The command reads harness JSON on stdin, accepts only
+a non-recursive main Stop for the verified local session and pane, and always
+returns a JSON object on stdout. Start without `--enforce` to log reports on
+stderr and return `{}`. Missing evidence, invalid input and timeouts allow Stop.
+No check or observation consumes the budget.
+
+With explicit `--enforce`, the first eligible attempt returns a block and a
+concrete continuation. Atomic files under the ix-board state directory's
+`lead-claims` persist one claim per program, lane, ordered references, relay
+`set_at_ms` and ticket across session restarts on this host. A new scope write
+starts a new budget. Keep the assignment stable as tickets close. Remove only
+the lead hook entry or its enforcement flag to stop nudging. A dependency
+change after the turn ends still needs the coordinator's wakeup.
+
 ## ix-board next
 
 ```text
-Show the deterministic ready queue for one Linear team
+Show ready work in the selected program or an explicit Linear team
 
 Usage: ix-board next [OPTIONS]
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
-      --team <TEAM>                  Linear team key; the program's linear_team when omitted
+      --team <TEAM>                  Discover work across a Linear team, independent of program membership
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
-      --program <PROGRAM>            Registered program whose linear_team to read; the caller's program by default
+      --program <PROGRAM>            Restrict to the stored scope of this program (default: caller’s program)
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
 ```
@@ -147,7 +191,11 @@ Options:
 `ix-board next --team <TEAM> --json` emits a fresh ordered queue as a
 bare array. Each item has string fields `project`, `identifier`, `title`,
 `reason`, and `next_step` (`specify` or `coding`). Warnings go to stderr.
-`next --help` lists `--json` and `--team`; it has no per-lane filter.
+`ix-board next --program P --json` returns the ordered `ready_queue` of
+`scope status --program P` in the same array format, with scope warnings on
+stderr. Bare `next` uses the caller's program. A missing or empty scope fails.
+Use `scope status --lane ADDR` to narrow work to a lane and verify membership
+in the authorized program before dispatch.
 
 The following is a trimmed capture from `ix-board next --team SWM --json`
 using ix-board 0.12.2. Project and issue labels are anonymized:
@@ -1056,7 +1104,7 @@ Exit status is 0 when the relay is readable and at least one lane row was produc
 
 A lane is `PAUSED` while an operator pause set with `agent-msg work pause --lane` is in force. The pause decides the class whatever the other evidence says. The row shows when the pause ends, who set it and why: `PAUSED  paused until_ms=1764990000000 by=host-a:team:plan: quota resets at 18:00`. Its evidence names the class the other evidence gave. An expired pause is not read. `fleet saturation` counts a `PAUSED` lane as capacity no more than a `DEAD` or `UNREACHABLE` lane.
 
-Each row also shows the lane scope (`scope`, set with `ix-board scope set --lane` or `fleet assign`), its first ticket reference as `current`, and `observed`, the ticket named by the lane's branch or worktree. An observed ticket outside the lane scope adds an `out_of_scope` notice naming both, and two lanes whose scopes share an initiative or project reference add one `scope_overlap` notice naming both lanes. See [Scope](scope.md).
+Each row also shows the lane scope (`scope`, set with `ix-board scope set --lane` or `fleet assign`), and `observed`, the ticket named by the lane's branch or worktree. An observed ticket outside the lane scope adds an `out_of_scope` notice naming both, and two lanes whose scopes share an initiative or project reference add one `scope_overlap` notice naming both lanes. See [Scope](scope.md).
 
 `[fleet].command_output_limit_bytes` sets the maximum retained bytes per stdout
 or stderr stream for fleet activity commands, including remote build status.
@@ -1222,13 +1270,13 @@ Options:
   -h, --help                         Print help
 ```
 
-Resolves each argument to a scope reference as `scope set` does (names, `kind:value` refs or ticket identifiers). Reads each ticket reference (identifier, title, state, description with its acceptance criteria) from the Linear cache and sends the exact text to the lane as one relay message. After the relay accepts the message it writes the references, with `--description` (without it the lane's current description is kept; `--description ""` clears it), as the lane scope through relay-core and records one `assignment_history` row per ticket in the fleet ledger. It then prints `sent` and exits. It does not wait for the lane and reads no receipt. The first ticket reference is the lane's `current` ticket in `fleet status`. A later `assign` replaces the lane scope; the ledger keeps the earlier tickets. Nothing is written to `PLAN-*.md`.
+Resolves each argument to a scope reference as `scope set` does (names, `kind:value` refs or ticket identifiers). Reads each ticket reference (identifier, title, state, description with its acceptance criteria) from the Linear cache and sends the exact text when it fits. Above 4096 bytes the message carries ordered reference keys. The recipient must verify the stored scope and read the full tickets before acting. The relay checks the lane revision, verified session and operator pause, then stores the references and queues the message together. Omitting `--description` keeps the lane description and `--description ""` clears it. The fleet ledger records one `assignment_history` row per assignment. It then prints `sent` and exits. It does not wait for the lane and reads no receipt. Reference order describes the assignment. Fleet evidence schema 4 reports observed activity independently. A later `assign` replaces the lane scope; the ledger keeps the earlier tickets. Nothing is written to `PLAN-*.md`.
 
-The caller must be the `orchestrator` of the program that lists the lane. The command refuses, before any send: a caller that is not that orchestrator; names that do not resolve; tickets that are unreadable, Done, Canceled, Duplicate, merged or named twice; a ticket another lane already holds (the lane is named); the caller's own lane; an unknown lane; a lane on a host whose registry lease expired (`host_registry_stale`); a lane without exactly one registered session (`no_recipient`); a first ticket id over 64 bytes; a message body over the relay limit of 4096 bytes (assign fewer tickets) or holding an unsafe character.
+Exactly one program roster must list the lane and the caller must be its `orchestrator`. Every reference must be inside that program’s scope in a fresh tracker snapshot. The command refuses, before any send: a caller that is not that orchestrator; names that do not resolve; tickets that are unreadable, Done, Canceled, Duplicate, merged or named twice; a ticket another lane already holds (the lane is named); the caller's own lane; an unknown lane; a lane on a host whose registry lease expired (`host_registry_stale`); a lane without exactly one registered session (`no_recipient`); a first ticket id over 64 bytes; a compact reference over 4096 bytes or any unsafe ticket text.
 
-The report carries `lane`, `tickets`, `scope`, `sent_at_ms`, `sender_role`, `sender_addr`, `scope_set_at_ms`, `previous_tickets`, `scope_write_error` and `defects`. The `assignment_history` row holds `lane`, `ticket`, `assigned_at`, `replaced_at`, `sender_role` and `sender_addr`.
+The report carries `lane`, `tickets`, `scope`, `sent_at_ms`, `sender_role`, `sender_addr`, `scope_set_at_ms`, `previous_tickets` and `defects`. The `assignment_history` row holds `lane`, `ticket`, `assigned_at`, `replaced_at`, `sender_role` and `sender_addr`.
 
-Exit status: 0 when sent and stored. 3 for a refusal before any send. 1 when the message was sent but the lane scope was not stored: the output starts `sent, scope not stored` and says not to resend; rerun `ix-board scope set --lane LANE <refs>` (the row is recorded). 4 for an operational failure: the relay cannot be connected, the send fails (no scope, no row), or the ledger write fails after the send (`ledger_unwritable`).
+The command exits 0 after a successful assignment, 3 for a local refusal and 4 for a relay or ledger failure. A rejected relay transaction changes no scope and queues no message. If the relay reply is lost, inspect the current scope and receipts before retrying. Repeating the same current order for the same recipient session and unchanged content reuses the original assignment. The message `queued, ledger_unwritable` means enqueue succeeded but the local ledger write failed. Check receipts for delivery and acknowledgement before taking further action. The ledger identifies retries by the relay timestamp and a digest of the session, sender, lane, ordered scope, description and message. Distinct assignments can share a timestamp.
 
 ## ix-board fleet ledger query
 

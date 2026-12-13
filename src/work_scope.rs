@@ -151,7 +151,7 @@ impl TicketFacts {
 #[derive(Clone, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
-    /// The references in order; the first ticket reference is the current ticket.
+    /// References in assignment order, independent of execution activity.
     pub refs: Vec<ScopeRef>,
     /// Optional plain-language description of the work.
     #[serde(default)]
@@ -242,22 +242,13 @@ impl Scope {
 
     /// The ticket identifiers among the references, in order.
     #[must_use]
+    #[implements("FR-055-AC-6")]
     pub fn tickets(&self) -> Vec<String> {
         self.refs
             .iter()
             .filter(|r| r.kind == ScopeRefKind::Ticket)
             .map(|r| r.id.clone())
             .collect()
-    }
-
-    /// The first ticket reference: the lane's current ticket.
-    #[must_use]
-    #[implements("FR-055-AC-6")]
-    pub fn current(&self) -> Option<&str> {
-        self.refs
-            .iter()
-            .find(|r| r.kind == ScopeRefKind::Ticket)
-            .map(|r| r.id.as_str())
     }
 
     /// The projects the scope covers: its project references and the projects of its initiative
@@ -821,7 +812,7 @@ mod tests {
 
     #[test]
     #[trace("FR-055-AC-4", "FR-055-AC-6", "FR-055-AC-7")]
-    fn membership_current_ticket_and_overlap() {
+    fn membership_reservations_and_overlap() {
         let snapshot = snapshot();
         let lane = Scope::new(
             resolve_refs(&snapshot, &["initiative:i-1".into(), "QSL-2".into()]).unwrap(),
@@ -838,7 +829,7 @@ mod tests {
             "descendant of a ticket ref"
         );
         assert!(!lane.contains(&snapshot, "QSL-404"));
-        assert_eq!(lane.current(), Some("QSL-2"));
+        assert_eq!(lane.tickets(), ["QSL-2"]);
         let other = Scope::new(
             resolve_refs(&snapshot, &["Docs".into(), "initiative:i-1".into()]).unwrap(),
             None,

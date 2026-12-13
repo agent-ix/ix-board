@@ -9,7 +9,7 @@
 
 use super::observed::ObservedEvent;
 use crate::model::{Issue, IssueBatch, WorkflowStateType};
-use crate::work_scope::{Scope, ScopeRef};
+use crate::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_trace_rs::implements;
 use relay_core::assignment::lane_address;
 use relay_core::fleet::{FleetLane, fleet_registry};
@@ -19,6 +19,7 @@ use relay_core::{
     ACTIVITY_MAX_EVENTS, Address, AgentName, MachineName, Message, Relay, Target, text,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use thiserror::Error as ThisError;
 
@@ -96,8 +97,8 @@ pub enum AssignError {
     /// A relay read failed before the send.
     #[error("relay: {0}")]
     Relay(String),
-    /// The send failed; nothing was stored.
-    #[error("send failed, list unchanged: {0}")]
+    /// The relay refused the assignment or the transaction result was lost.
+    #[error("assignment failed: {0}")]
     Send(String),
     /// The ledger path could not be resolved.
     #[error("ledger: {0}")]
@@ -138,11 +139,12 @@ pub struct AssignReport {
     /// Relay time of the send, Unix milliseconds.
     pub sent_at_ms: i64,
     /// Relay time the stored scope was set, Unix milliseconds.
-    pub scope_set_at_ms: Option<i64>,
+    pub scope_set_at_ms: i64,
+    /// Relay claim fingerprint for ledger replay. No queue identity or body is logged.
+    #[serde(skip)]
+    pub delivery_claim: [u8; 32],
     /// The list the lane held before this assignment.
     pub previous_tickets: Vec<String>,
-    /// Why the list write failed after the send.
-    pub scope_write_error: Option<String>,
     /// Failures that did not stop the command but make its result incomplete.
     pub defects: Vec<AssignDefect>,
 }
@@ -152,7 +154,7 @@ impl AssignReport {
     #[must_use]
     #[implements("FR-035-AC-5", "FR-035-AC-14")]
     pub fn succeeded(&self) -> bool {
-        self.scope_write_error.is_none() && self.defects.is_empty()
+        self.defects.is_empty()
     }
 }
 
@@ -187,15 +189,6 @@ pub struct RegistryView {
 }
 
 /// The relay operations `fleet assign`, the action-send record and the scope reader use.
-/// Why one relay-core assignment did not complete.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AssignFailure {
-    /// Nothing was sent.
-    NotSent(String),
-    /// The message was sent but the lane scope was not stored; it must not be sent again.
-    SentScopeNotStored(String),
-}
-
 pub trait AssignBus {
     /// The registry and the relay clock.
     ///
@@ -209,15 +202,6 @@ pub trait AssignBus {
     ///
     /// The relay could not be read.
     fn lane_scopes(&mut self) -> Result<BTreeMap<String, Scope>, String>;
-    /// Sends `msg`, then stores `scope` as the lane's scope, in one relay-core
-    /// [`Relay::assign`] call. Returns the relay time the stored scope was set.
-    ///
-    /// # Errors
-    ///
-    /// [`AssignFailure::NotSent`] when nothing was sent, and
-    /// [`AssignFailure::SentScopeNotStored`] when the message was sent but the scope was
-    /// not stored.
-    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure>;
     /// Transport receipts observed at or after `since_ms`, with named coverage limitations.
     ///
     /// # Errors
@@ -272,17 +256,6 @@ impl AssignBus for Relay {
 
     fn lane_scopes(&mut self) -> Result<BTreeMap<String, Scope>, String> {
         super::lane_scope::read_all(self)
-    }
-
-    #[implements("FR-055-AC-11", "FR-055-AC-14")]
-    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure> {
-        match Relay::assign(self, lane, &scope.into(), msg) {
-            Ok(assigned) => Ok(assigned.scope.set_at_ms),
-            Err(relay_core::Error::Assign(
-                relay_core::assignment::AssignError::SentScopeNotStored { reason, .. },
-            )) => Err(AssignFailure::SentScopeNotStored(reason)),
-            Err(error) => Err(AssignFailure::NotSent(error.to_string())),
-        }
     }
 
     #[implements("FR-039-AC-13")]
@@ -398,20 +371,45 @@ impl AssignRequest {
     }
 }
 
-/// The command that stores a scope whose message was sent but whose write failed. A given
-/// description is repeated, `""` when cleared; a kept one is left to the stored scope.
-#[implements("FR-055-AC-23")]
-fn rerun_command(lane: &str, scope: &Scope, keep_description: bool) -> String {
-    let mut command = format!("ix-board scope set --lane {lane}");
-    for r in &scope.refs {
-        command.push(' ');
-        command.push_str(&r.key());
+/// Versioned writes are available only to the assignment path.
+pub trait AssignWriter: AssignBus {
+    /// Read the revision before reading any description or previous tickets.
+    ///
+    /// # Errors
+    /// The relay could not be read.
+    fn lane_revision(&mut self, lane: &str) -> Result<u64, String>;
+
+    /// Reserve the scope and enqueue atomically, returning the original commit time on replay.
+    ///
+    /// # Errors
+    /// The relay refused the request or its reply was lost.
+    fn assign(
+        &mut self,
+        lane: &str,
+        scope: &Scope,
+        msg: &Message,
+        expected_revision: u64,
+    ) -> Result<i64, String>;
+}
+
+impl AssignWriter for Relay {
+    #[implements("FR-055-AC-14")]
+    fn lane_revision(&mut self, lane: &str) -> Result<u64, String> {
+        super::lane_scope::read_versioned(self, lane).map(|(_, revision)| revision)
     }
-    if !keep_description {
-        let text = scope.description.as_deref().unwrap_or_default();
-        command.push_str(&format!(" --description '{}'", text.replace('\'', r"'\''")));
+
+    #[implements("FR-035-AC-3", "FR-035-AC-7", "FR-055-AC-11", "FR-055-AC-14")]
+    fn assign(
+        &mut self,
+        lane: &str,
+        scope: &Scope,
+        msg: &Message,
+        expected_revision: u64,
+    ) -> Result<i64, String> {
+        Relay::assign(self, lane, &scope.into(), msg, expected_revision)
+            .map(|assigned| assigned.scope.set_at_ms)
+            .map_err(|error| error.to_string())
     }
-    command
 }
 
 fn closed(issue: &Issue) -> bool {
@@ -455,11 +453,80 @@ fn validate_tickets<'a>(
     Ok(found)
 }
 
-/// The assignment body: per ticket in order, the identifier, title, state and description exactly
-/// as read (the description carries the acceptance criteria) and the queue position.
-#[must_use]
-#[implements("FR-035-AC-2")]
-pub fn assignment_text(lane: &str, scope: &Scope, issues: &[&Issue]) -> String {
+/// Resolve the entire order against one tracker read before sending.
+///
+/// # Errors
+///
+/// Stale evidence, missing program scope or a reference outside that scope.
+#[implements("FR-035-AC-17")]
+pub fn assignment_batch(
+    program: Option<&Scope>,
+    refs: &[ScopeRef],
+    snapshot: &crate::WorkspaceSnapshot,
+    stale: bool,
+    now: i64,
+) -> Result<IssueBatch, AssignError> {
+    if stale || !(0..=crate::CACHE_TTL_SECONDS).contains(&now.saturating_sub(snapshot.fetched_at)) {
+        return Err(AssignError::Refused(
+            "assignment requires fresh tracker evidence".into(),
+        ));
+    }
+    let scope = program
+        .filter(|s| !s.refs.is_empty())
+        .ok_or_else(|| AssignError::Refused("program has no scope".into()))?;
+    let members = scope.members(snapshot);
+    let projects = scope.project_ids(snapshot);
+    let mut issues = Vec::new();
+    for reference in refs {
+        let allowed = match reference.kind {
+            ScopeRefKind::Ticket => {
+                let mut matching = snapshot
+                    .issues
+                    .iter()
+                    .filter(|i| i.identifier.eq_ignore_ascii_case(&reference.id));
+                let issue = matching
+                    .next()
+                    .ok_or_else(|| AssignError::Unreadable(reference.id.clone()))?;
+                if matching.next().is_some() {
+                    return Err(AssignError::Refused(format!(
+                        "ambiguous ticket {}",
+                        reference.id
+                    )));
+                }
+                issues.push(issue.clone());
+                members.contains(&reference.id.to_ascii_uppercase())
+            }
+            ScopeRefKind::Project => projects.contains(&crate::ProjectId(reference.id.clone())),
+            ScopeRefKind::Initiative => scope
+                .refs
+                .iter()
+                .any(|r| r.kind == reference.kind && r.id == reference.id),
+        };
+        if !allowed {
+            return Err(AssignError::Refused(format!(
+                "{} outside program scope",
+                reference.key()
+            )));
+        }
+    }
+    Ok(IssueBatch {
+        issues,
+        complete: true,
+        missing: Vec::new(),
+    })
+}
+
+/// Full assignment text when it fits, otherwise an ordered scope lookup.
+///
+/// # Errors
+///
+/// Unsafe source text or a reference list that exceeds the relay limit.
+#[implements("FR-035-AC-2", "FR-035-AC-13", "FR-035-AC-18")]
+pub fn assignment_text(
+    lane: &str,
+    scope: &Scope,
+    issues: &[&Issue],
+) -> Result<String, AssignError> {
     let total = issues.len();
     let mut out = match issues.first() {
         Some(first) => format!(
@@ -490,7 +557,30 @@ pub fn assignment_text(lane: &str, scope: &Scope, issues: &[&Issue]) -> String {
             description = issue.description.as_deref().unwrap_or("(none)"),
         ));
     }
-    out
+    if let Some((offset, c)) = text::first_unsafe(&out) {
+        return Err(AssignError::Text(format!(
+            "ticket text holds U+{:04X} at byte {offset}; clean the ticket in Linear",
+            u32::from(c)
+        )));
+    }
+    if out.len() <= relay_core::MAX_MESSAGE_BYTES {
+        return Ok(out);
+    }
+    let keys = scope
+        .refs
+        .iter()
+        .map(ScopeRef::key)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let compact = format!(
+        "ASSIGNMENT for lane {lane}: {keys}\nBefore acting, verify these exact ordered references with `ix-board scope show`. If missing or different, do not start this order. Read the full tickets and acceptance criteria with `ix-board issues` before starting."
+    );
+    if compact.len() > relay_core::MAX_MESSAGE_BYTES || text::first_unsafe(&compact).is_some() {
+        return Err(AssignError::Text(
+            "compact assignment exceeds the safe relay limit".into(),
+        ));
+    }
+    Ok(compact)
 }
 
 /// The first of `tickets` that the scope of a lane other than `lane` already reserves (an
@@ -539,13 +629,34 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
     keys
 }
 
+/// Mirror the pinned relay-core Relay::assign claim tuple. The relay queue name
+/// binds a verified session. Local timestamps are intentionally absent on replay.
+#[implements("FR-035-AC-7")]
+fn delivery_claim(lane: &str, scope: &Scope, message: &Message) -> Result<[u8; 32], AssignError> {
+    let Target::Agent(target) = &message.to else {
+        return Err(AssignError::NoRecipient(lane.to_owned()));
+    };
+    let scope = relay_core::LaneScope::from(scope);
+    let payload = serde_json::to_vec(&(
+        lane,
+        &scope.refs,
+        &scope.description,
+        &scope.set_by,
+        &message.from,
+        target,
+        &message.text,
+        message.forwarded,
+    ))
+    .map_err(|error| AssignError::Refused(error.to_string()))?;
+    Ok(Sha256::digest(payload).into())
+}
+
 /// Sends the lane its tickets, stores the ordered list, records the assignment and returns. It
 /// never waits for the lane: whether the lane works the ticket is the fleet engine's scope.
 ///
 /// # Errors
 ///
-/// A refusal before any send, or a failed send, as [`AssignError`]. A list-write failure after
-/// an accepted send is an `Ok` report whose `scope_write_error` is set.
+/// A refusal or an unconfirmed relay transaction, as [`AssignError`].
 #[implements(
     "FR-035-AC-1",
     "FR-035-AC-3",
@@ -553,9 +664,10 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
     "FR-035-AC-5",
     "FR-035-AC-8"
 )]
-#[implements("FR-035-AC-13", "FR-035-AC-14", "FR-055-AC-23")]
+#[implements("FR-035-AC-13", "FR-035-AC-14", "FR-055-AC-23", "FR-035-AC-18")]
+#[implements("FR-035-AC-7", "FR-055-AC-14")]
 pub fn assign(
-    bus: &mut impl AssignBus,
+    bus: &mut impl AssignWriter,
     ledger: &mut impl AssignLedger,
     request: &AssignRequest,
     batch: &IssueBatch,
@@ -618,6 +730,7 @@ pub fn assign(
         )));
     };
     let recipient = (*recipient).clone();
+    let revision = bus.lane_revision(&lane).map_err(AssignError::Relay)?;
     let held = bus.lane_scopes().map_err(AssignError::Relay)?;
     if let Some((ticket, holder)) = reserved_elsewhere(&held, &lane, &ids) {
         return Err(AssignError::AssignedElsewhere {
@@ -633,7 +746,6 @@ pub fn assign(
     let mut scope = request.scope.clone();
     scope.set_by.clone_from(&writer.name);
     if request.keep_description {
-        // The relay lane scope has no revision: this reads the scope just read above.
         scope.description = crate::work_scope::kept_description(
             held.iter()
                 .find(|(holder, _)| same_lane(holder, &lane))
@@ -643,20 +755,7 @@ pub fn assign(
     if let Err(error) = relay_core::scope::validate_lane_scope(&(&scope).into()) {
         return Err(AssignError::Refused(error.to_string()));
     }
-    let body = assignment_text(&lane, &scope, &issues);
-    if let Some((offset, c)) = text::first_unsafe(&body) {
-        return Err(AssignError::Text(format!(
-            "ticket text holds U+{:04X} at byte {offset}; clean the ticket in Linear",
-            u32::from(c)
-        )));
-    }
-    if body.len() > relay_core::MAX_MESSAGE_BYTES {
-        return Err(AssignError::Text(format!(
-            "the exact ticket text is {} bytes, over the relay limit of {}; assign fewer tickets",
-            body.len(),
-            relay_core::MAX_MESSAGE_BYTES
-        )));
-    }
+    let body = assignment_text(&lane, &scope, &issues)?;
     let sender: AgentName = writer
         .lane
         .as_ref()
@@ -669,32 +768,23 @@ pub fn assign(
         sent_at_ms: registry.now_ms,
         forwarded: false,
     };
-    let stored = match bus.assign(&lane, &scope, &message) {
-        Ok(set_at_ms) => Ok(set_at_ms),
-        Err(AssignFailure::NotSent(error)) => return Err(AssignError::Send(error)),
-        Err(AssignFailure::SentScopeNotStored(error)) => Err(error),
-    };
+    let delivery_claim = delivery_claim(&lane, &scope, &message)?;
+    let set_at_ms = bus
+        .assign(&lane, &scope, &message, revision)
+        .map_err(AssignError::Send)?;
+    scope.set_at_ms = set_at_ms;
     let mut report = AssignReport {
         sender_role: "orchestrator".to_owned(),
         sender_addr: sender.to_string(),
         lane: lane.clone(),
         tickets: ids.clone(),
-        scope: scope.clone(),
-        sent_at_ms: registry.now_ms,
-        scope_set_at_ms: None,
+        scope,
+        sent_at_ms: set_at_ms,
+        scope_set_at_ms: set_at_ms,
+        delivery_claim,
         previous_tickets,
-        scope_write_error: None,
         defects: Vec::new(),
     };
-    match stored {
-        Ok(set_at_ms) => report.scope_set_at_ms = Some(set_at_ms),
-        Err(error) => {
-            report.scope_write_error = Some(format!(
-                "sent, scope not stored; do not resend; rerun `{}`: {error}",
-                rerun_command(&lane, &scope, request.keep_description)
-            ));
-        }
-    }
     if let Err(error) = ledger.record(&report) {
         report.defects.push(AssignDefect {
             kind: "ledger_unwritable".to_owned(),
@@ -707,29 +797,24 @@ pub fn assign(
 /// The plain-text rendering of a report.
 #[must_use]
 #[implements("FR-055-AC-23")]
+#[implements("FR-035-AC-14")]
 pub fn render_text(report: &AssignReport) -> String {
     let status = if report.succeeded() {
         "sent"
-    } else if report.scope_write_error.is_some() {
-        "sent, scope not stored"
     } else {
-        "failed"
+        "queued, ledger_unwritable"
     };
     let mut lines = vec![format!(
         "{status} lane={} tickets={}",
         report.lane,
         report.tickets.join(",")
     )];
-    if let Some(set_at_ms) = report.scope_set_at_ms {
-        lines.push(format!("scope_set_at_ms: {set_at_ms}"));
-    }
+    lines.push(format!("scope_set_at_ms: {}", report.scope_set_at_ms));
     lines.push(format!(
         "description: {}",
         report.scope.description.as_deref().unwrap_or("(none)")
     ));
-    if let Some(error) = &report.scope_write_error {
-        lines.push(format!("error: {error}"));
-    }
+
     for defect in &report.defects {
         lines.push(format!("defect: {} {}", defect.kind, defect.detail));
     }

@@ -74,6 +74,7 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
             member_tickets: BTreeSet::new(),
+            actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
             complete: false,
             unavailable: vec!["worker source unavailable".into()],

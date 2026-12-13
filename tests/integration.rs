@@ -7,6 +7,7 @@ use ix_board::{
     Milestone, NextStep, Project, ProjectChunk, ProjectId, ProjectMutationSource, ProjectPriority,
     ProjectRunStatus, ReadService, SearchKind, TeamKey, WorkspaceSnapshot, WorkspaceSource,
 };
+use ix_trace_rs::trace;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering},
@@ -433,6 +434,58 @@ fn next_applies_project_ticket_order_and_recursive_cross_team_blockers() {
             .all(|item| item.reason.contains("all recursive blockers are Completed"))
     );
     assert_eq!(reads.next("swm").expect("repeated queue"), result);
+}
+
+#[test]
+#[trace("FR-001-AC-7")]
+fn program_queue_excludes_ready_work_elsewhere_on_the_same_team() {
+    use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
+
+    let directory = TempDir::new().unwrap();
+    let mut snapshot = queue_fixture();
+    let dangling = issue(
+        "ix",
+        "SWM-88",
+        Some("p1"),
+        "Specced",
+        1.0,
+        1.0,
+        None,
+        &["missing"],
+    );
+    snapshot.issues.push(dangling);
+    let mut reads = service(
+        FixtureSource::new(snapshot),
+        ManualClock::new(1_000),
+        &directory,
+    );
+    let scope = Scope::new(
+        vec![ScopeRef {
+            kind: ScopeRefKind::Project,
+            id: "p1".into(),
+            label: None,
+        }],
+        None,
+        "h:w:t",
+    );
+    let (queue, warnings) = reads.next_in_scope(&scope).unwrap();
+    let status = reads.scope_status(&scope.selection()).unwrap();
+    assert_eq!(queue, status.ready_queue);
+    assert_eq!(warnings, status.warnings);
+    assert!(!warnings.is_empty());
+    assert!(queue.iter().any(|row| row.identifier == "SWM-1"));
+    assert!(queue.iter().all(|row| row.identifier != "SWM-20"));
+    assert!(
+        reads
+            .next("SWM")
+            .unwrap()
+            .iter()
+            .any(|row| row.identifier == "SWM-20")
+    );
+    assert!(matches!(
+        reads.next_in_scope(&Scope::default()),
+        Err(Error::EmptyScope)
+    ));
 }
 
 #[test]

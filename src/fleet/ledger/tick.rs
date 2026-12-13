@@ -132,10 +132,14 @@ fn record_lane_leads(
 /// Whether positive evidence says an action was executed when its condition cleared.
 /// `answer_dialog` expects the lane out of BLOCKED; `investigate_lane` expects a determined
 /// class (neither UNKNOWN nor UNREACHABLE) with no lane-scoped evidence defect;
-/// `push_next_ticket` expects the lane WORKING with its FR-037 observed ticket on the pushed ticket,
-/// the head of its FR-072 list (the tick leaves the list unchanged).
+/// `push_next_ticket` expects the lane WORKING on the most recently pushed ticket for this action.
 #[implements("FR-038-AC-10", "FR-039-AC-6")]
-fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
+fn executed(
+    commit: &TickCommit<'_>,
+    kind: ActionKind,
+    subject: &str,
+    pushed: Option<&str>,
+) -> bool {
     let report = commit.report;
     let Some(row) = report
         .rows
@@ -155,12 +159,6 @@ fn executed(commit: &TickCommit<'_>, kind: ActionKind, subject: &str) -> bool {
         }
         ActionKind::PushNextTicket => {
             let key = subject.to_lowercase();
-            let pushed = commit
-                .facts
-                .assignments
-                .as_ref()
-                .and_then(|a| a.get(&key))
-                .and_then(|tickets| tickets.first());
             row.class == ClassKind::Working
                 && pushed.is_some_and(|ticket| {
                     commit
@@ -201,6 +199,7 @@ impl Ledger {
     #[implements("FR-038-AC-24")]
     #[implements("FR-041-AC-15")]
     #[implements("FR-041-AC-21")]
+    #[implements("FR-039-AC-6", "FR-039-AC-11")]
     pub fn commit_tick(&mut self, commit: &TickCommit<'_>) -> Result<TickOutput, LedgerError> {
         let run_ms = commit.report.run_ms;
         let facts = commit.facts;
@@ -330,14 +329,12 @@ impl Ledger {
             )?;
             for row in &report.rows {
                 let key = row.lane.to_lowercase();
-                let remaining = facts
-                    .assignments
-                    .as_ref()
-                    .map(|a| a.get(&key).map_or(0, Vec::len));
+                let remaining = facts.remaining_count(&key);
                 // Unknown stays NULL: only a lane with a remaining ticket or an eligible unowned
                 // ready ticket is known to have ready work.
                 let ready = match (remaining, &facts.ready) {
-                    (Some(n), Some(ready)) => Some(n > 0 || ready.lanes.contains(&key)),
+                    (Some(1..), _) => Some(true),
+                    (Some(0), Some(ready)) => Some(ready.lanes.contains(&key)),
                     (None, Some(ready)) if ready.lanes.contains(&key) => Some(true),
                     _ => None,
                 };
@@ -414,12 +411,40 @@ impl Ledger {
                 action.parent_action_id = ids.get(&item.key).copied();
                 action.id = insert_action(&tx, tick_id, run_ms, &action)?;
             }
+            if action.kind == ActionKind::PushNextTicket {
+                tx.execute(
+                    "INSERT INTO audit_sample(at, lane, detail) VALUES(?1, ?2, ?3)",
+                    params![
+                        run_ms,
+                        action.subject,
+                        serde_json::json!({
+                            "kind": "push_next_ticket", "action_id": action.id,
+                            "ticket": action.detail["ticket"]
+                        })
+                        .to_string()
+                    ],
+                )?;
+            }
             if !item.record_only {
                 actions.push(action);
             }
         }
         for open in &planned.resolved {
-            let done = executed(commit, open.kind, &open.subject);
+            let pushed: Option<String> = if open.kind == ActionKind::PushNextTicket {
+                tx.query_row(
+                    "SELECT json_extract(detail,'$.ticket') FROM audit_sample
+                     WHERE lane=?1 AND json_valid(detail)
+                       AND json_extract(detail,'$.kind')='push_next_ticket'
+                       AND json_extract(detail,'$.action_id')=?2
+                     ORDER BY id DESC LIMIT 1",
+                    params![open.subject, open.id],
+                    |row| row.get(0),
+                )
+                .optional()?
+            } else {
+                None
+            };
+            let done = executed(commit, open.kind, &open.subject, pushed.as_deref());
             tx.execute(
                 "UPDATE action SET resolved_at = ?1,
                    executed_at = CASE WHEN ?2 THEN ?1 ELSE executed_at END WHERE id = ?3",
@@ -958,7 +983,6 @@ mod tests {
                     compile_seconds: None,
                     observed: None,
                     scope: None,
-                    current: None,
                     pause: None,
                     thresholds_defaulted: false,
                     schema_version: 1,

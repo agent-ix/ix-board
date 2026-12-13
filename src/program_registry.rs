@@ -775,33 +775,37 @@ pub fn select_configured(explicit: Option<&str>) -> Result<ProgramDefinition, Re
     select(&programs, explicit, caller)
 }
 
-/// The orchestrator of the program whose roster lists `lane`; `None` when no roster lists it or
-/// that program names no orchestrator. Only the program listing the lane is validated.
+/// The one program responsible for this lane's assignments and scope.
 ///
 /// # Errors
 ///
-/// The program listing the lane has an invalid document.
-#[implements("FR-055-AC-11")]
-pub fn orchestrator_in(programs: &Programs, lane: &str) -> Result<Option<String>, RegistryError> {
-    for record in programs.records() {
-        if lane_addresses(&record.body)
+/// Missing, ambiguous or invalid roster ownership.
+#[implements("FR-055-AC-11", "FR-035-AC-17")]
+pub fn assignment_program(
+    programs: &Programs,
+    lane: &str,
+) -> Result<ProgramDefinition, RegistryError> {
+    let mut matches = programs.records().iter().filter(|record| {
+        lane_addresses(&record.body)
             .iter()
             .any(|address| address.eq_ignore_ascii_case(lane))
-        {
-            return Ok(definition(record)?.scope().orchestrator.clone());
-        }
+    });
+    let Some(record) = matches.next() else {
+        return Err(RegistryError::Entry {
+            program: "*".into(),
+            message: format!("lane {lane} is in no program roster"),
+        });
+    };
+    if let Some(other) = matches.next() {
+        return Err(RegistryError::Entry {
+            program: record.name.clone(),
+            message: format!(
+                "lane {lane} also belongs to {}. Resolve the ambiguous roster before assigning",
+                other.name
+            ),
+        });
     }
-    Ok(None)
-}
-
-/// [`orchestrator_in`] over the relay's programs.
-///
-/// # Errors
-///
-/// As [`orchestrator_in`], or the relay cannot be read.
-#[implements("FR-055-AC-11")]
-pub fn orchestrator_of(lane: &str) -> Result<Option<String>, RegistryError> {
-    orchestrator_in(&Programs::load()?, lane)
+    definition(record)
 }
 
 /// Creates the program document for `scope`. An existing program is never replaced.
@@ -1622,7 +1626,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-055-AC-11")]
+    #[trace("FR-055-AC-11", "FR-035-AC-17")]
     fn the_orchestrator_comes_from_the_program_listing_the_lane() {
         let mut programs = with_other();
         programs.records.push(record(
@@ -1630,16 +1634,18 @@ mod tests {
             serde_json::json!({"version": 9, "lanes": [{"address": "host-x:b:lane"}]}),
         ));
         assert_eq!(
-            orchestrator_in(&programs, "HOST-B:example:lane-1")
+            assignment_program(&programs, "HOST-B:example:lane-1")
                 .unwrap()
+                .scope()
+                .orchestrator
                 .as_deref(),
             Some("host-a:example:orchestrator")
         );
-        assert_eq!(
-            orchestrator_in(&programs, "host-q:example:x").unwrap(),
-            None
-        );
-        assert!(orchestrator_in(&programs, "host-x:b:lane").is_err());
+        assert!(assignment_program(&programs, "host-q:example:x").is_err());
+        assert!(assignment_program(&programs, "host-x:b:lane").is_err());
+        programs.records[1].body["lanes"] =
+            serde_json::json!([{"address":"host-b:example:lane-1"}]);
+        assert!(assignment_program(&programs, "HOST-B:example:lane-1").is_err());
     }
 
     #[test]

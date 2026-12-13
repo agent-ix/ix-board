@@ -13,6 +13,18 @@ use ix_trace_rs::implements;
 use rusqlite::{OptionalExtension, params};
 use std::path::PathBuf;
 
+// Existing version-14 ledgers have no claim table. Install it with the first
+// assignment, leaving historical rows intact. A trigger follows the normal
+// history retention policy even for connections without foreign_keys enabled.
+const CLAIMS: &str = "
+CREATE TABLE IF NOT EXISTS assignment_claim(
+  assignment_id INTEGER PRIMARY KEY REFERENCES assignment_history(id) ON DELETE CASCADE,
+  claim BLOB NOT NULL, assigned_at INTEGER NOT NULL, UNIQUE(claim,assigned_at));
+CREATE TRIGGER IF NOT EXISTS prune_assignment_claim AFTER DELETE ON assignment_history
+BEGIN
+  DELETE FROM assignment_claim WHERE assignment_id=OLD.id;
+END;";
+
 impl Ledger {
     /// Inserts the row of one sent assignment and marks the lane's earlier rows replaced.
     /// Returns the row id.
@@ -21,8 +33,22 @@ impl Ledger {
     ///
     /// A database failure; nothing is changed.
     #[implements("FR-035-AC-7")]
+    #[implements("FR-039-AC-8")]
     pub fn record_assignment(&mut self, report: &AssignReport) -> Result<i64, LedgerError> {
         let tx = self.connection.transaction()?;
+        tx.execute_batch(CLAIMS)?;
+        // A retry returns the original relay timestamp, including after a lost reply.
+        // Recover the prior row without marking a newer assignment replaced.
+        if let Some(id) = tx
+            .query_row(
+                "SELECT assignment_id FROM assignment_claim WHERE claim=?1 AND assigned_at=?2",
+                params![report.delivery_claim, report.sent_at_ms],
+                |row| row.get(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
         tx.execute(
             "INSERT INTO assignment_history(lane, ticket, assigned_at, sender_role, sender_addr)
              VALUES(?1,?2,?3,?4,?5)",
@@ -35,6 +61,10 @@ impl Ledger {
             ],
         )?;
         let id = tx.last_insert_rowid();
+        tx.execute(
+            "INSERT INTO assignment_claim(assignment_id,claim,assigned_at) VALUES(?1,?2,?3)",
+            params![id, report.delivery_claim, report.sent_at_ms],
+        )?;
         tx.execute(
             "UPDATE assignment_history SET replaced_at=?1
              WHERE lane=?2 AND id<>?3 AND replaced_at IS NULL",
@@ -280,9 +310,20 @@ mod tests {
     }
 
     #[trace("FR-035-AC-7")]
+    #[trace("FR-039-AC-8")]
     #[test]
     fn a_later_assignment_replaces_the_lane_row_and_both_are_kept() {
         let (_directory, path) = test_ledger();
+        let ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
+        // Version 14 before the first claim write: legacy rows have no fingerprint.
+        ledger
+            .connection
+            .execute_batch(
+                "INSERT INTO assignment_history(lane, ticket, assigned_at, replaced_at)
+             VALUES ('host-a:team:lane', 'legacy', 1, 5)",
+            )
+            .unwrap();
+        drop(ledger);
         let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
         let mut report = AssignReport {
             sender_role: "orchestrator".to_owned(),
@@ -291,14 +332,18 @@ mod tests {
             tickets: vec!["SWM-1".to_owned(), "SWM-2".to_owned()],
             scope: crate::work_scope::Scope::default(),
             sent_at_ms: 10,
-            scope_set_at_ms: Some(1),
+            scope_set_at_ms: 10,
+            delivery_claim: [1; 32],
             previous_tickets: Vec::new(),
-            scope_write_error: None,
             defects: Vec::new(),
         };
-        ledger.record_assignment(&report).unwrap();
+        let id = ledger.record_assignment(&report).unwrap();
+        drop(ledger);
+        let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
+        assert_eq!(ledger.record_assignment(&report).unwrap(), id);
         report.tickets = vec!["SWM-3".to_owned()];
         report.sent_at_ms = 20;
+        report.delivery_claim = [2; 32];
         ledger.record_assignment(&report).unwrap();
         let rows = ledger
             .connection
@@ -317,9 +362,22 @@ mod tests {
         assert_eq!(
             rows,
             vec![
+                ("legacy".to_owned(), 1, Some(5)),
                 ("SWM-1,SWM-2".to_owned(), 10, Some(20)),
                 ("SWM-3".to_owned(), 20, None)
             ]
         );
+        let tx = ledger.connection.transaction().unwrap();
+        super::super::prune(&tx, 21).unwrap();
+        tx.commit().unwrap();
+        let claims: (i64, i64) = ledger
+            .connection
+            .query_row(
+                "SELECT COUNT(*), MIN(assigned_at) FROM assignment_claim",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(claims, (1, 20));
     }
 }

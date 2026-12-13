@@ -265,7 +265,6 @@ mod tests {
                     compile_seconds: None,
                     observed: None,
                     scope: None,
-                    current: None,
                     pause: None,
                     thresholds_defaulted: false,
                     schema_version: 1,

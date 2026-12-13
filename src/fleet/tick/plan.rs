@@ -579,6 +579,7 @@ fn millis(d: std::time::Duration) -> i64 {
 /// Plans one tick.
 #[implements("FR-038-AC-24", "FR-038-AC-10", "FR-034-AC-45", "FR-038-AC-26")]
 #[implements("FR-041-AC-24")]
+#[implements("FR-038-AC-20")]
 pub fn plan(input: &PlanInput<'_>) -> Plan {
     let mut ctx = Ctx {
         input,
@@ -596,27 +597,22 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
                 if investigation_pending {
                     continue;
                 }
-                let ticket = input
-                    .facts
-                    .assignments
-                    .as_ref()
-                    .and_then(|a| a.get(&row.lane.to_lowercase()))
-                    .and_then(|t| t.first().cloned());
-                match (ticket, &input.facts.assignments) {
-                    (Some(ticket), _) => ctx.lane_cond(
+                let key = row.lane.to_lowercase();
+                match input.facts.next_assigned(&key) {
+                    Some((position, ticket)) => ctx.lane_cond(
                         ActionKind::PushNextTicket,
                         row,
                         "idle_with_assignment",
                         json!({"ticket": ticket, "assignment_list": {
-                            "source": "ix-relay FR-072", "position": 0}}),
+                            "source": "ix-relay FR-072", "position": position}}),
                     ),
-                    (None, Some(_)) => ctx.lane_cond(
+                    None if input.facts.remaining_count(&key) == Some(0) => ctx.lane_cond(
                         ActionKind::RouteIdleLane,
                         row,
                         "idle_assignment_list_empty",
                         json!({"class": "IDLE"}),
                     ),
-                    (None, None) => {}
+                    None => {}
                 }
             }
             ClassKind::Blocked => ctx.blocked(row),
@@ -849,7 +845,6 @@ mod tests {
             compile_seconds: None,
             observed: None,
             scope: None,
-            current: None,
             pause: None,
             thresholds_defaulted: false,
             schema_version: 3,

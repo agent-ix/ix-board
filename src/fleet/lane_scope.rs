@@ -70,15 +70,33 @@ pub fn read_ticket_lists(relay: &mut Relay) -> Result<BTreeMap<String, Vec<Strin
     read_all(relay).map(|scopes| ticket_lists(&scopes))
 }
 
+/// Read one scope and its revision, including the revision of a cleared lane.
+///
+/// # Errors
+/// The relay could not be read.
+#[implements("FR-055-AC-14")]
+pub fn read_versioned(relay: &mut Relay, lane: &str) -> Result<(Option<Scope>, u64), String> {
+    relay
+        .lane_scope_versioned(lane)
+        .map(|(scope, revision)| (scope.map(Scope::from), revision))
+        .map_err(|error| format!("relay lane scope: {error}"))
+}
+
 /// Writes a lane scope; the relay stamps `set_at_ms` and returns the stored scope.
 ///
 /// # Errors
 ///
 /// The scope is not valid or the relay refused the write.
 #[implements("FR-055-AC-3", "FR-055-AC-11")]
-pub fn write(relay: &mut Relay, lane: &str, scope: &Scope) -> Result<Scope, String> {
+#[implements("FR-055-AC-14")]
+pub fn write(
+    relay: &mut Relay,
+    lane: &str,
+    scope: &Scope,
+    expected_revision: u64,
+) -> Result<Scope, String> {
     relay
-        .set_lane_scope(lane, &scope.into())
+        .set_lane_scope(lane, &scope.into(), expected_revision)
         .map(Scope::from)
         .map_err(|error| format!("relay lane scope write: {error}"))
 }
@@ -89,8 +107,9 @@ pub fn write(relay: &mut Relay, lane: &str, scope: &Scope) -> Result<Scope, Stri
 ///
 /// The relay refused the write.
 #[implements("FR-055-AC-3")]
-pub fn clear(relay: &mut Relay, lane: &str) -> Result<bool, String> {
+#[implements("FR-055-AC-14")]
+pub fn clear(relay: &mut Relay, lane: &str, expected_revision: u64) -> Result<bool, String> {
     relay
-        .clear_lane_scope(lane)
+        .clear_lane_scope(lane, expected_revision)
         .map_err(|error| format!("relay lane scope clear: {error}"))
 }

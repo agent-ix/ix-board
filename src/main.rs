@@ -62,6 +62,11 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
+    /// Check a single code lead or handle an opt-in Stop event.
+    Lead {
+        #[command(subcommand)]
+        command: ix_board::lead::Command,
+    },
     /// Check scoped coordinator obligations and bounded Claude Stop reminders.
     Coordinator {
         #[command(subcommand)]
@@ -89,12 +94,12 @@ enum Command {
         #[command(subcommand)]
         command: AuthCommand,
     },
-    /// Show the deterministic ready queue for one Linear team.
+    /// Show ready work in the selected program or an explicit Linear team.
     Next {
-        /// Linear team key; the program's linear_team when omitted.
+        /// Discover work across a Linear team, independent of program membership.
         #[arg(long, conflicts_with = "program")]
         team: Option<String>,
-        /// Registered program whose linear_team to read; the caller's program by default.
+        /// Restrict to the stored scope of this program (default: caller’s program).
         #[arg(long)]
         program: Option<String>,
     },
@@ -724,7 +729,7 @@ fn parse_positive_size(value: &str) -> Result<NonZeroUsize, String> {
         .map_err(|_| "size must be a positive whole number".to_owned())
 }
 
-#[implements("FR-018-AC-20", "FR-054-AC-1", "FR-054-AC-7")]
+#[implements("FR-018-AC-20", "FR-054-AC-1", "FR-054-AC-7", "FR-057-AC-3")]
 fn main() -> std::process::ExitCode {
     let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
@@ -758,6 +763,7 @@ fn main() -> std::process::ExitCode {
         return tick_supervisor::run(std::time::Duration::from_secs(*timeout), cli.json);
     }
     match cli.command {
+        Command::Lead { command } => return ix_board::lead::run(command),
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
@@ -925,6 +931,7 @@ fn encode_output_json(output: &Output) -> Result<String, String> {
 }
 
 #[implements("FR-049-AC-1", "FR-034-AC-17")]
+#[implements("FR-035-AC-5", "FR-035-AC-14")]
 fn output_outcome(output: &Output) -> Outcome {
     match output {
         Output::Cached { result, .. } => output_outcome(result),
@@ -941,8 +948,6 @@ fn output_outcome(output: &Output) -> Outcome {
         }
         Output::Fleet(_) => Outcome::Ok,
         Output::FleetAssign(report) if report.succeeded() => Outcome::Ok,
-        // Sent but not stored: a distinct exit so the caller reruns `scope set`, never resends.
-        Output::FleetAssign(report) if report.scope_write_error.is_some() => Outcome::Partial,
         Output::FleetAssign(_) => Outcome::Internal,
         // A committed tick succeeded; per-host defects are in its `complete` field and
         // `unavailable` list, not in the exit status.
@@ -1829,7 +1834,7 @@ fn run_fleet_capacity_window(
         .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))
 }
 
-#[implements("FR-055-AC-11", "FR-055-AC-23")]
+#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17")]
 fn run_fleet_assign(
     lane: String,
     refs: &[String],
@@ -1845,14 +1850,21 @@ fn run_fleet_assign(
     let mut service = ReadService::open_default(source)?;
     let snapshot = service.workspace_snapshot()?;
     let resolved = ix_board::work_scope::resolve_refs(&snapshot, refs)?;
-    let tickets: Vec<String> = resolved
-        .iter()
-        .filter(|r| r.kind == ix_board::work_scope::ScopeRefKind::Ticket)
-        .map(|r| r.id.clone())
-        .collect();
-    let batch = service.issues(&tickets)?;
-    let orchestrator = ix_board::program_registry::orchestrator_of(&lane)
-        .map_err(|e| config_error(e.to_string()))?;
+    let programs =
+        ix_board::program_registry::Programs::load().map_err(|e| config_error(e.to_string()))?;
+    let definition = ix_board::program_registry::assignment_program(&programs, &lane)
+        .map_err(|e| assign::AssignError::Refused(e.to_string()))?;
+    let program = definition.scope();
+    let batch = assign::assignment_batch(
+        program.scope.as_ref(),
+        &resolved,
+        &snapshot,
+        service
+            .cache_freshness()
+            .is_some_and(|freshness| freshness.stale),
+        ix_board::work_scope::now_ms() / 1000,
+    )?;
+    let orchestrator = program.orchestrator.clone();
     let mut relay =
         relay_core::Relay::connect(&settings.url.value, std::time::Duration::from_secs(5))
             .map_err(|e| assign::AssignError::Relay(format!("connect: {e}")))?
@@ -3311,26 +3323,13 @@ fn cadence_now_ms() -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-/// The team `next` reads: `--team`, else the selected program's linear_team.
-fn next_team(team: Option<String>, program: Option<&str>) -> Result<String, Error> {
-    if let Some(team) = team {
-        return Ok(team);
-    }
-    let program = ix_board::program_registry::select_configured(program).map_err(Error::from)?;
-    program
-        .linear_team("next")
-        .map(str::to_owned)
-        .map_err(|error| Error::ProgramReview {
-            message: error.to_string(),
-        })
-}
-
+#[implements("FR-001-AC-7")]
 fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
     let result = match command {
-        Command::Coordinator { .. } => {
-            unreachable!("coordinator is handled before network dispatch")
+        Command::Coordinator { .. } | Command::Lead { .. } => {
+            unreachable!("guards are handled before network dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),
         Command::Auth { .. } => unreachable!("auth commands are handled before Linear dispatch"),
@@ -3363,9 +3362,24 @@ fn run_linear(command: Command) -> Result<Output, Error> {
             unreachable!("failure clustering is handled before normal dispatch")
         }
         // The queue's JSON is a bare list, so its warnings are diagnostics (FR-046).
-        Command::Next { team, program } => service
-            .next_with_warnings(&next_team(team, program.as_deref())?)
-            .map(|(items, warnings)| Output::Queue(ReadyQueue { items, warnings })),
+        Command::Next { team, program } => {
+            let (items, warnings) = if let Some(team) = team {
+                service.next_with_warnings(&team)?
+            } else {
+                let definition = ix_board::program_registry::select_configured(program.as_deref())
+                    .map_err(Error::from)?;
+                let scope = definition.scope().scope.as_ref()
+                    .filter(|scope| !scope.refs.is_empty())
+                    .ok_or_else(|| Error::ScopeRef {
+                        message: format!(
+                            "program {0} has no scope. Set it with `ix-board scope set --program {0} <refs>...`",
+                            definition.name()
+                        ),
+                    })?;
+                service.next_in_scope(scope)?
+            };
+            Ok(Output::Queue(ReadyQueue { items, warnings }))
+        }
         Command::ProjectChunk { project } => service.project_chunk(&project).map(Output::Chunk),
         Command::Search { query } => service.search(&query).map(Output::Search),
         Command::Issues { identifiers } => service.issues(&identifiers).map(Output::Issues),
@@ -5369,7 +5383,6 @@ mod tests {
             compile_seconds: None,
             observed: None,
             scope: None,
-            current: None,
             pause: None,
             thresholds_defaulted: false,
             schema_version: ix_board::fleet::SCHEMA_VERSION,
@@ -6731,9 +6744,9 @@ mod fleet_assign_output {
             tickets: vec!["SWM-211".into()],
             scope: ix_board::work_scope::Scope::default(),
             sent_at_ms: 2,
-            scope_set_at_ms: Some(1),
+            scope_set_at_ms: 1,
+            delivery_claim: [0; 32],
             previous_tickets: vec![],
-            scope_write_error: None,
             defects: vec![],
         }
     }
@@ -6746,20 +6759,9 @@ mod fleet_assign_output {
         assert_eq!(output_outcome(&Output::FleetAssign(sent)).code(), 0);
     }
 
-    #[trace("FR-035-AC-3", "FR-055-AC-14")]
     #[trace("FR-035-AC-14")]
     #[test]
-    fn a_scope_or_ledger_failure_after_the_send_exits_non_zero_and_distinctly() {
-        let mut failed = report();
-        failed.scope_write_error = Some("sent, scope not stored; do not resend".into());
-        assert_eq!(
-            output_outcome(&Output::FleetAssign(failed.clone())).code(),
-            Outcome::Partial.code()
-        );
-        assert_ne!(Outcome::Partial.code(), 0);
-        let text = render_human(&Output::FleetAssign(failed));
-        assert!(text.starts_with("sent, scope not stored "), "{text}");
-        assert!(text.contains("do not resend"), "{text}");
+    fn a_ledger_failure_after_the_send_exits_non_zero() {
         let mut ledger = report();
         ledger.defects.push(AssignDefect {
             kind: "ledger_unwritable".into(),
@@ -6769,7 +6771,9 @@ mod fleet_assign_output {
             output_outcome(&Output::FleetAssign(ledger.clone())).code(),
             4
         );
-        assert!(render_human(&Output::FleetAssign(ledger)).contains("defect: ledger_unwritable"));
+        let text = render_human(&Output::FleetAssign(ledger));
+        assert!(text.starts_with("queued, ledger_unwritable lane="));
+        assert!(text.contains("defect: ledger_unwritable"));
     }
 }
 

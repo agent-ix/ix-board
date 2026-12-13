@@ -5,8 +5,8 @@
 
 use ix_board::fleet::ledger::{Ledger, TickCommit, tick_metrics};
 use ix_board::fleet::tick::{
-    Action, ActionKind, LanePr, LanePrRead, NeedReadyTicketsRead, ReadyWork, StandingOrders,
-    TickFacts, TickOutput, TickSettings, TickSources, Unread, caller_from,
+    Action, ActionKind, AssignmentProgress, LanePr, LanePrRead, NeedReadyTicketsRead, ReadyWork,
+    StandingOrders, TickFacts, TickOutput, TickSettings, TickSources, Unread, caller_from,
 };
 use ix_board::fleet::{
     ClassKind, Defect, DefectKind, FleetConfig, FleetReport, HostSummary, LaneRow, SourceError,
@@ -40,7 +40,6 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>) -> LaneRow {
         compile_seconds: None,
         observed: None,
         scope: None,
-        current: None,
         pause: None,
         thresholds_defaulted: false,
         schema_version: 1,
@@ -1071,6 +1070,66 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
     );
 }
 
+#[trace(
+    "FR-038-AC-20",
+    "FR-038-AC-26",
+    "FR-039-AC-6",
+    "FR-039-AC-11",
+    "FR-038-AC-30"
+)]
+#[test]
+fn live_assignment_projection_persists_actual_push_through_reassignment() {
+    let mut rig = Rig::new(300);
+    rig.assign(LANE, &["SWM-1", "SWM-2"]);
+    rig.facts.assignment_progress = Some(BTreeMap::from([(
+        LANE.to_lowercase(),
+        AssignmentProgress {
+            remaining: 2,
+            next_position: Some(1),
+        },
+    )]));
+    let out = rig.tick(&report(T0, vec![idle(LANE)], vec![]));
+    let push = one(&out, ActionKind::PushNextTicket);
+    assert_eq!(push.detail["ticket"], "SWM-2");
+    assert_eq!(push.detail["assignment_list"]["position"], 1);
+    assert_eq!(
+        rig.sql("SELECT remaining_assigned FROM lane_tick", |r| r
+            .get::<_, i64>(0)
+            .unwrap()),
+        [2]
+    );
+    rig.assign(LANE, &["SWM-3"]);
+    rig.facts.assignment_progress = Some(BTreeMap::from([(
+        LANE.to_lowercase(),
+        AssignmentProgress {
+            remaining: 1,
+            next_position: Some(0),
+        },
+    )]));
+    rig.observed.insert(
+        LANE.to_owned(),
+        ix_board::fleet::observed::Observed::Ticket {
+            ticket: "SWM-2".into(),
+        },
+    );
+    rig.tick(&report(T0 + 1000, vec![working(LANE)], vec![]));
+    assert_eq!(
+        executed_of(&rig, ActionKind::PushNextTicket),
+        [(Some(T0 + 1000), Some(T0 + 1000))]
+    );
+    rig.facts.assignment_progress = Some(BTreeMap::from([(
+        LANE.to_lowercase(),
+        AssignmentProgress::default(),
+    )]));
+    let out = rig.tick(&report(T0 + 2000, vec![idle(LANE)], vec![]));
+    assert_eq!(of(&out, ActionKind::RouteIdleLane).len(), 1);
+    assert!(of(&out, ActionKind::PushNextTicket).is_empty());
+    rig.facts.assignment_progress = Some(BTreeMap::new());
+    let out = rig.tick(&report(T0 + 3000, vec![idle(LANE)], vec![]));
+    assert!(of(&out, ActionKind::RouteIdleLane).is_empty());
+    assert!(of(&out, ActionKind::PushNextTicket).is_empty());
+}
+
 #[trace("FR-039-AC-11")]
 #[test]
 fn tick_rows_carry_ready_work_and_win_over_a_status_row_at_the_same_relay_time() {
@@ -1132,11 +1191,14 @@ fn tick_rows_carry_ready_work_and_win_over_a_status_row_at_the_same_relay_time()
     // With ready work unreadable a lane without a ticket is unknown, not "no ready work".
     let mut other = Rig::new(300);
     other.assign(LANE, &[]);
-    other.tick(&report(T0, vec![idle(LANE)], vec![]));
-    let unknown = other.sql("SELECT ready_work_available FROM lane_tick", |r| {
-        r.get::<_, Option<i64>>(0).unwrap()
-    });
-    assert_eq!(unknown, vec![None]);
+    other.assign("h:w:2", &["SWM-2"]);
+    other.facts.ready = None;
+    other.tick(&report(T0, vec![idle(LANE), idle("h:w:2")], vec![]));
+    let availability = other.sql(
+        "SELECT ready_work_available FROM lane_tick ORDER BY lane",
+        |r| r.get::<_, Option<i64>>(0).unwrap(),
+    );
+    assert_eq!(availability, vec![None, Some(1)]);
 }
 
 #[trace("FR-039-AC-14")]
@@ -1472,16 +1534,6 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
         &mut self,
     ) -> Result<std::collections::BTreeMap<String, ix_board::work_scope::Scope>, String> {
         Ok(std::collections::BTreeMap::new())
-    }
-    fn assign(
-        &mut self,
-        _: &str,
-        _: &ix_board::work_scope::Scope,
-        _: &relay_core::Message,
-    ) -> Result<i64, ix_board::fleet::assign::AssignFailure> {
-        Err(ix_board::fleet::assign::AssignFailure::NotSent(
-            "a tick assigns nothing".to_owned(),
-        ))
     }
     fn receipt_history(
         &mut self,

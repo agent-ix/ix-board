@@ -8,8 +8,8 @@
 
 use ix_board::fleet::FleetConfig;
 use ix_board::fleet::assign::{
-    AssignBus, AssignCaller, AssignError, AssignFailure, AssignLedger, AssignReport, AssignRequest,
-    NoLedger, RegistryView, assign, render_text,
+    AssignBus, AssignCaller, AssignError, AssignLedger, AssignReport, AssignRequest, AssignWriter,
+    NoLedger, RegistryView, assign, assignment_batch, assignment_text, render_text,
 };
 use ix_board::fleet::ledger::AssignSink;
 use ix_board::fleet::observed::ObservedEvent;
@@ -109,6 +109,7 @@ fn request(lane: &str, tickets: &[&str]) -> AssignRequest {
 struct MemBus {
     stale: bool,
     registrations: usize,
+    session: usize,
     lists: BTreeMap<String, Vec<String>>,
     descriptions: BTreeMap<String, Option<String>>,
     sent: Vec<Message>,
@@ -122,6 +123,7 @@ impl MemBus {
         Self {
             stale: false,
             registrations: 1,
+            session: 0,
             lists: BTreeMap::new(),
             descriptions: BTreeMap::new(),
             sent: Vec::new(),
@@ -145,7 +147,12 @@ impl AssignBus for MemBus {
                 })
                 .collect(),
             registrations: (0..self.registrations)
-                .map(|n| (format!("session/x{n}").parse().unwrap(), LANE.into()))
+                .map(|n| {
+                    (
+                        format!("session/x{}", self.session + n).parse().unwrap(),
+                        LANE.into(),
+                    )
+                })
                 .collect(),
         })
     }
@@ -162,22 +169,6 @@ impl AssignBus for MemBus {
             })
             .collect())
     }
-    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure> {
-        self.calls.push("assign");
-        if self.fail_send {
-            return Err(AssignFailure::NotSent("injected send failure".into()));
-        }
-        self.sent.push(msg.clone());
-        if self.fail_write {
-            return Err(AssignFailure::SentScopeNotStored(
-                "injected scope failure".into(),
-            ));
-        }
-        self.lists.insert(lane.to_owned(), scope.tickets());
-        self.descriptions
-            .insert(lane.to_owned(), scope.description.clone());
-        Ok(1_000)
-    }
     fn receipt_history(&mut self, _: i64) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
         self.calls.push("receipts");
         Ok((vec![], vec![]))
@@ -185,6 +176,35 @@ impl AssignBus for MemBus {
     fn lane_events(&mut self, _: &str) -> Result<Vec<ObservedEvent>, String> {
         self.calls.push("events");
         Ok(vec![])
+    }
+}
+
+impl AssignWriter for MemBus {
+    fn lane_revision(&mut self, _: &str) -> Result<u64, String> {
+        self.calls.push("revision");
+        Ok(7)
+    }
+
+    fn assign(
+        &mut self,
+        lane: &str,
+        scope: &Scope,
+        msg: &Message,
+        revision: u64,
+    ) -> Result<i64, String> {
+        self.calls.push("assign");
+        assert_eq!(revision, 7);
+        if self.fail_send {
+            return Err("injected send failure".into());
+        }
+        if self.fail_write {
+            return Err("stale scope revision".into());
+        }
+        self.sent.push(msg.clone());
+        self.lists.insert(lane.to_owned(), scope.tickets());
+        self.descriptions
+            .insert(lane.to_owned(), scope.description.clone());
+        Ok(1_000)
     }
 }
 
@@ -261,7 +281,7 @@ fn a_sent_assignment_stores_the_list_records_the_row_and_returns_without_waiting
     assert_eq!(bus.lists[LANE], ["SWM-211", "SWM-212"]);
     assert_eq!(
         bus.calls,
-        ["registry", "lane_scopes", "assign"],
+        ["registry", "revision", "lane_scopes", "assign"],
         "the command neither waits nor reads receipts or lane events"
     );
     let [message] = bus.sent.as_slice() else {
@@ -355,54 +375,23 @@ fn a_send_failure_writes_no_list_and_no_row() {
 
 #[trace("FR-035-AC-3", "FR-055-AC-14")]
 #[test]
-fn a_scope_write_failure_after_the_send_says_do_not_resend_and_records_the_row() {
+fn a_competing_scope_edit_prevents_enqueue_and_the_ledger_write() {
     let mut bus = MemBus::new();
     bus.fail_write = true;
     let ledger = Ledger::new();
-    let report = assign(
+    let error = assign(
         &mut bus,
         &mut ledger.sink(),
         &request(LANE, &["SWM-211"]),
         &batch(vec![open("SWM-211")]),
         &orchestrator(),
     )
-    .unwrap();
-    let message = report.scope_write_error.clone().unwrap();
-    assert!(message.contains(LANE) && message.contains("injected scope failure"));
-    assert!(!report.succeeded());
-    assert!(message.contains("do not resend") && message.contains("scope set --lane"));
-    assert!(render_text(&report).starts_with("sent, scope not stored "));
-    assert_eq!(bus.sent.len(), 1, "the message stays sent");
-    assert_eq!(ledger.rows().len(), 1);
-}
-
-#[trace("FR-055-AC-23")]
-#[test]
-fn the_rerun_command_after_a_failed_scope_write_repeats_a_given_description() {
-    let rerun = |description: Option<&str>| {
-        let mut bus = MemBus::new();
-        bus.fail_write = true;
-        let req = AssignRequest::new(
-            LANE.to_owned(),
-            ticket_scope(&["SWM-211"]).refs,
-            description.map(str::to_owned),
-            "x",
-            Some(ORCHESTRATOR.to_owned()),
-        );
-        assert_eq!(req.keep_description, description.is_none());
-        let report = assign(
-            &mut bus,
-            &mut NoLedger,
-            &req,
-            &batch(vec![open("SWM-211")]),
-            &orchestrator(),
-        )
-        .unwrap();
-        report.scope_write_error.unwrap()
-    };
-    assert!(rerun(Some("it's new")).contains(r"SWM-211 --description 'it'\''s new'`"));
-    assert!(rerun(Some("")).contains("SWM-211 --description ''`"));
-    assert!(!rerun(None).contains("--description"));
+    .unwrap_err();
+    assert!(error.to_string().contains("stale scope revision"));
+    assert!(error.operational());
+    assert!(bus.sent.is_empty());
+    assert!(bus.lists.is_empty());
+    assert!(ledger.rows().is_empty());
 }
 
 #[trace("FR-035-AC-14")]
@@ -424,6 +413,7 @@ fn a_ledger_failure_after_the_send_is_a_defect_and_a_failed_result() {
             .any(|d| d.kind == "ledger_unwritable" && d.detail.contains("injected ledger failure"))
     );
     assert!(!report.succeeded());
+    assert!(render_text(&report).starts_with("queued, ledger_unwritable lane="));
     assert_eq!(bus.lists[LANE], ["SWM-211"], "the list is stored");
 }
 
@@ -484,13 +474,13 @@ fn a_first_ticket_id_of_65_bytes_fails_before_any_send() {
 
 #[trace("FR-035-AC-13")]
 #[test]
-fn a_body_over_the_relay_bound_or_with_unsafe_text_is_refused_before_the_send() {
+fn unsafe_text_is_refused_even_for_an_oversized_delivery() {
     let mut bus = MemBus::new();
     let big = issue(
         "SWM-211",
         "Coding",
         WorkflowStateType::Started,
-        &"x".repeat(5_000),
+        &format!("{}\u{202E}", "x".repeat(5_000)),
     );
     let bad = issue(
         "SWM-212",
@@ -510,6 +500,65 @@ fn a_body_over_the_relay_bound_or_with_unsafe_text_is_refused_before_the_send() 
         assert!(matches!(error, AssignError::Text(_)), "{error}");
     }
     assert!(bus.sent.is_empty());
+}
+
+#[test]
+#[trace("FR-035-AC-13", "FR-035-AC-18")]
+fn oversized_assignment_sends_one_compact_order_and_keeps_the_full_scope() {
+    let mut bus = MemBus::new();
+    let big = issue(
+        "SWM-211",
+        "Coding",
+        WorkflowStateType::Started,
+        &"x".repeat(5_000),
+    );
+    let request = request(LANE, &["SWM-211", "SWM-212"]);
+    assign(
+        &mut bus,
+        &mut NoLedger,
+        &request,
+        &batch(vec![big.clone(), open("SWM-212")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert_eq!(bus.sent.len(), 1);
+    let message = &bus.sent[0].text;
+    assert!(message.len() <= relay_core::MAX_MESSAGE_BYTES);
+    assert!(message.contains("ticket:SWM-211 ticket:SWM-212"));
+    assert!(message.contains("ix-board scope show"));
+    assert!(message.contains("ix-board issues"));
+    assert_eq!(bus.lists[LANE], ["SWM-211", "SWM-212"]);
+    let mut large = request.scope.clone();
+    large.refs = vec![large.refs[0].clone(); 500];
+    assert!(matches!(
+        assignment_text(LANE, &large, &[&big]),
+        Err(AssignError::Text(_))
+    ));
+}
+
+#[test]
+#[trace("FR-035-AC-17")]
+fn assignment_requires_one_fresh_snapshot_and_every_reference_in_scope() {
+    let program = ticket_scope(&["SWM-211"]);
+    let mut child = open("SWM-212");
+    child.parent_id = Some(IssueId("uuid-SWM-211".into()));
+    let snapshot = ix_board::WorkspaceSnapshot {
+        issues: vec![open("SWM-211"), child, open("SWM-213")],
+        projects: vec![],
+        fetched_at: 1_000,
+    };
+    let lane = ticket_scope(&["SWM-212"]);
+    let found = assignment_batch(Some(&program), &lane.refs, &snapshot, false, 1_001).unwrap();
+    assert_eq!(found.issues[0].identifier, "SWM-212");
+    assert!(assignment_batch(None, &lane.refs, &snapshot, false, 1_001).is_err());
+    assert!(assignment_batch(Some(&program), &lane.refs, &snapshot, true, 1_001).is_err());
+    assert!(assignment_batch(Some(&program), &lane.refs, &snapshot, false, 1_301).is_err());
+    let mut mixed = ticket_scope(&["SWM-212", "SWM-213"]);
+    assert!(assignment_batch(Some(&program), &mixed.refs, &snapshot, false, 1_001).is_err());
+    mixed.refs[1].kind = ScopeRefKind::Project;
+    mixed.refs[1].id = "p".into();
+    assert!(assignment_batch(Some(&program), &mixed.refs, &snapshot, false, 1_001).is_err());
+    assert!(assignment_batch(Some(&mixed), &mixed.refs, &snapshot, false, 1_001).is_ok());
 }
 
 #[trace("FR-035-AC-8", "FR-035-AC-13", "FR-055-AC-11")]
@@ -561,6 +610,45 @@ fn a_non_orchestrator_an_own_lane_a_stale_host_and_no_recipient_refuse_before_an
     for fake in [&bus, &stale, &two] {
         assert!(!fake.calls.contains(&"assign"));
     }
+}
+
+#[trace("FR-035-AC-7")]
+#[test]
+fn same_millisecond_orders_retain_each_distinct_claim_and_replay_once() {
+    let ledger = Ledger::new();
+    let mut bus = MemBus::new();
+    let commit = |bus: &mut MemBus, req: &AssignRequest, batch: &IssueBatch| {
+        assign(bus, &mut ledger.sink(), req, batch, &orchestrator()).unwrap()
+    };
+    let mut req = request(LANE, &[]);
+    req.scope.refs.push(ScopeRef {
+        kind: ScopeRefKind::Project,
+        id: "330e8400-e29b-41d4-a716-446655440000".to_owned(),
+        label: None,
+    });
+    let empty = batch(vec![]);
+    let first = commit(&mut bus, &req, &empty);
+    req.scope.refs[0].id = "330e8400-e29b-41d4-a716-446655440001".to_owned();
+    let second = commit(&mut bus, &req, &empty);
+    assert_ne!(first.delivery_claim, second.delivery_claim);
+    req.scope.description = Some("review".to_owned());
+    let third = commit(&mut bus, &req, &empty);
+    bus.session += 1;
+    let fourth = commit(&mut bus, &req, &empty);
+    assert_ne!(third.delivery_claim, fourth.delivery_claim);
+    assert_eq!(ledger.rows().len(), 4);
+    let ticket = request(LANE, &["SWM-211"]);
+    let mut issues = batch(vec![open("SWM-211")]);
+    commit(&mut bus, &ticket, &issues);
+    issues.issues[0].title.push_str(" updated");
+    let latest = commit(&mut bus, &ticket, &issues);
+    let replay = commit(&mut bus, &ticket, &issues);
+    assert_eq!(latest.delivery_claim, replay.delivery_claim);
+    let rows = ledger.rows();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|row| row.2 == 1_000));
+    assert!(rows[..5].iter().all(|row| row.3 == Some(1_000)));
+    assert_eq!(rows[5].3, None);
 }
 
 struct Container(String);
@@ -637,6 +725,7 @@ fn register(relay: &mut Relay, session: &str, tab: &str) -> (AgentName, String) 
 }
 
 #[trace("FR-035-AC-1", "FR-035-AC-5")]
+#[trace("FR-035-AC-7", "FR-055-AC-14")]
 #[test]
 fn the_relay_holds_the_sent_message_and_the_ordered_list() {
     let (_container, port) = Container::start();
@@ -658,6 +747,23 @@ fn the_relay_holds_the_sent_message_and_the_ordered_list() {
         ["SWM-211", "SWM-212"]
     );
     assert_eq!(scope.set_by, ORCHESTRATOR);
+    assert_eq!(report.sent_at_ms, scope.set_at_ms);
+    assert_eq!(report.scope.set_at_ms, scope.set_at_ms);
+    let replay = assign(
+        &mut relay,
+        &mut ledger.sink(),
+        &request(&addr, &["SWM-211", "SWM-212"]),
+        &batch(vec![open("SWM-211"), open("SWM-212")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert_eq!(replay.sent_at_ms, report.sent_at_ms);
+    let (held, revision) = ix_board::fleet::lane_scope::read_versioned(&mut relay, &addr).unwrap();
+    assert_eq!(revision, 1);
+    assert_eq!(held.as_ref(), Some(&report.scope));
+    assert!(ix_board::fleet::lane_scope::clear(&mut relay, &addr, 0).is_err());
+    assert!(ix_board::fleet::lane_scope::write(&mut relay, &addr, &report.scope, 0).is_err());
+    assert_eq!(relay.lane_scope(&addr).unwrap(), Some(scope));
     assert_eq!(relay.inbox_len(&name).unwrap(), 1);
     assert_eq!(ledger.rows().len(), 1);
 }

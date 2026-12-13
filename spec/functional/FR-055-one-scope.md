@@ -44,9 +44,9 @@ JSON field.
    caller's address as `set_by` and the current time as `set_at_ms`. Without
    `--description` the owner's current description is kept; `--description ""`
    clears it; any other text replaces it. `fleet assign` writes a lane scope by the
-   same rule. The program write keeps the description under the document's revision
-   check; the relay lane scope has no revision, so a lane write reads the current
-   scope and then writes. Text and JSON output show the resulting description. With neither
+   same rule. Each owner keeps its description at the revision read before
+   the write. The relay rejects stale lane writes, including clears.
+   Text and JSON output show the resulting description. With neither
    flag the owner is the caller's own lane (`agent-msg whoami`). A program scope is
    written to the program document; a lane scope is written through relay-core.
    `scope set --lane` refuses a ticket reference that another lane's scope already
@@ -58,9 +58,9 @@ JSON field.
 4. **Membership.** A ticket is in a scope when a ticket reference names it or one of
    its ancestors, its project is a project reference, or its project belongs to an
    initiative reference, all read from the Linear snapshot.
-5. **Current ticket.** The first ticket reference of a lane scope is the lane's
-   current ticket. `fleet status` reports each lane's scope as `scope` and its
-   current ticket as `current`. The explicit ticket references of every lane scope
+5. **Assignment order.** Reference order describes the assignment. `fleet status`
+   reports each lane's scope as `scope` and independently derives `observed` from
+   execution evidence. The explicit ticket references of every lane scope
    are the tickets reserved to that lane for the coordinator and the tick.
 6. **Checks.** A lane whose observed ticket (from its branch or working directory,
    [FR-037](./FR-037-fleet-observed-ticket-and-drift.md)) is resolved and not in its scope
@@ -144,10 +144,10 @@ JSON field.
     `coordinator`, `orchestrator`, `planner`, `enforce`, `revision`, `lanes[{address}]`,
     `repos[{name,purpose}]` and `scope` (or null);
     without P it shows the caller's program.
-11. **Sent, not stored.** When `fleet assign` has sent the message but the lane scope
-    write fails, it exits non-zero, reports `sent, scope not stored`, tells the caller
-    not to resend and to rerun `ix-board scope set --lane ADDR <refs>`, and does not
-    resend.
+11. **Atomic assignment.** Relay reserves the scope and queues one receipted
+    delivery together, checking the original lane revision, operator pause and
+    verified recipient. Replaying the same current order for that session
+    reuses its original scope timestamp.
 12. **Stored names.** The fleet ledger (schema version 14) names the ticket a lane is observed
     working on `observed` (`drift_finding.observed`, `lane_interval.observed`); a ledger of another
     version is refused and is reset by hand. The read cache keeps a layout version; a cache of
@@ -175,7 +175,7 @@ JSON field.
 | FR-055-AC-3 | `scope set --program P` writes `scope` (refs with id and label, description, set_by, set_at_ms) to the program document and `scope show --program P` reads it back; `scope clear --program P` removes it. | Test |
 | FR-055-AC-4 | A ticket is in scope through an explicit ticket reference or an ancestor's, a project reference, or an initiative reference's projects, and not otherwise. | Test |
 | FR-055-AC-5 | `scope status`, `scope plan`, `scope hygiene` and `scope expand` with `--program P` report the selection of the program's scope references. | Test |
-| FR-055-AC-6 | The first ticket reference of a lane scope is the lane's `current` ticket in `fleet status`, and the lane's explicit ticket references are its reserved tickets. | Test |
+| FR-055-AC-6 | Fleet status preserves the ordered scope and reports activity only through `observed`, with no `current` field or inference from reference order. The lane's explicit ticket references remain its reserved tickets. | Test |
 | FR-055-AC-7 | A resolved observed ticket outside the lane scope gives one `out_of_scope` notice naming both, and an observed ticket missing from the snapshot or read against a stale snapshot gives none under ticket, project and initiative scopes; two lanes sharing a project or initiative reference give one `scope_overlap` notice naming both lanes and the shared references. | Test |
 | FR-055-AC-8 | A program document without `"version": 1` is refused with a message naming its version, that programs live in the relay, the `program delete P --revision N` command with its revision, the command path (`program create`, `program set`, `program lane add`, `program repo add`, `scope set --program`) and docs/scope.md; `program create` refuses a program that exists and a name that differs from an existing one only in case. | Test |
 | FR-055-AC-9 | Without `--program`, a program that lists the caller in `lanes` or as a role is chosen over one that only shares its Herdr workspace; several candidates at the deciding step exit 3 naming them; an unknown caller is an error; `[fleet].program` is refused. | Test |
@@ -183,7 +183,7 @@ JSON field.
 | FR-055-AC-11 | `fleet assign LANE <refs>...` resolves the references, refuses a caller that is not the program's `orchestrator`, and writes the lane scope through relay-core; `scope set --lane` and `fleet assign` refuse a ticket another lane's scope reserves through one shared check. | Test |
 | FR-055-AC-12 | `scope resolve --json` prints the resolved refs and writes nothing; an unknown or ambiguous name exits non-zero with the `error`, `input` and `candidates` JSON on stdout. | Test |
 | FR-055-AC-13 | `scope show --json` prints the owner kind and id with the scope or null, and `program show --json` prints the program's roles, lanes and scope. | Test |
-| FR-055-AC-14 | A `fleet assign` whose message was sent but whose scope write failed exits non-zero, says `sent, scope not stored` and `do not resend`, names `scope set --lane`, and sends once. | Test |
+| FR-055-AC-14 | A competing scope edit invalidates a stale set, clear or assignment. A refused assignment exits non-zero and queues nothing. | Test |
 | FR-055-AC-15 | The ledger has schema version 14 and no table, view or column named with the retired word; a cache of another layout version is discarded on open and its entries are not served, while other tables in the file are kept. | Test |
 | FR-055-AC-16 | Without `--program`, another program's document that fails validation or does not decode does not affect selection; the chosen program's invalid document is an error that exits 3 for `fleet status`, `fleet tick` and `fleet saturation`; no matching program exits 2 with `{"error":"no_program","workspace":…}` under `--json`, or 3 naming a record that does not decode; an unreachable relay exits 3, except `fleet status` without `--program`, which runs unscoped with the relay reported as an `unreadable_source` defect. | Test |
 | FR-055-AC-17 | `program set` rewrites only the role, workspace, team and `enforce` keys it is given and keeps every other field of the program document; no key, an empty value or a role that is not `server:workspace:tab` is refused and leaves the document unchanged. | Test |
@@ -196,8 +196,9 @@ JSON field.
 
 ## Dependencies
 
-- relay-core lane scopes: `set_lane_scope`, `clear_lane_scope`, `lane_scope`,
-  `lane_scopes`, and `assign` taking a lane scope (ix-relay SWM-797).
+- relay-core lane scopes use `lane_scope_versioned` to supply the expected revision
+  to `set_lane_scope`, `clear_lane_scope` and `assign` (ix-relay FR-057, FR-072).
+  Read-only consumers use `lane_scope` and `lane_scopes`.
 - relay-core program documents: `program_doc`, `program_doc_results`, `put_program_doc` with
   an expected revision, `delete_program_doc`, `delete_undecodable_program_doc`,
   `is_program_name` (ix-relay FR-077).

@@ -256,7 +256,6 @@ mod tests {
                     compile_seconds: None,
                     observed: Some("SWM-999".into()),
                     scope: None,
-                    current: None,
                     pause: None,
                     thresholds_defaulted: false,
                     schema_version: 3,

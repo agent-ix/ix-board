@@ -25,6 +25,13 @@ ix-board scope clear --lane host-b:QSL:code
 With neither `--program` nor `--lane`, `scope set`, `show` and `clear` use the
 caller's own lane (`agent-msg whoami`).
 
+Lane writes and clears use the revision the command read. If another writer
+changes the lane first, inspect `scope show` before trying again. A cleared
+lane retains its revision so a delayed order cannot recreate the old assignment.
+`fleet assign` commits the lane scope and message together. When the full ticket
+text exceeds 4096 bytes, the message lists the ordered references. Verify them
+against the stored scope and read each ticket before acting.
+
 `scope set` resolves each argument against the cached Linear snapshot.
 `kind:value` fixes the kind (`initiative:`, `project:`, `ticket:`). A bare ticket
 identifier is a ticket. Any other value matches an initiative or project UUID,
@@ -85,8 +92,8 @@ A ticket is in a scope when a ticket reference names it or one of its
 ancestors, when its project is a project reference, or when its project belongs
 to an initiative reference.
 
-The first ticket reference of a lane scope is the lane's current ticket. `fleet
-status` shows each lane's `scope` and `current`, and the explicit ticket
+Reference order describes the assignment. `fleet status` shows each lane's
+`scope` and independently derives `observed` from hooks. The explicit ticket
 references of every lane scope are reserved to that lane. Two checks read lane
 scopes:
 

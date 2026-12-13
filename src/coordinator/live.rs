@@ -267,6 +267,7 @@ pub(super) fn collect(
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
             member_tickets: BTreeSet::new(),
+            actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
             complete: false,
             unavailable: vec![bounded(&error.to_string(), 1000)],
@@ -496,7 +497,7 @@ fn read_workspace(timeout: Duration) -> Result<crate::WorkspaceSnapshot, GuardEr
         .map_err(|error| GuardError::Source(error.to_string()))
 }
 
-#[implements("FR-054-AC-2", "FR-054-AC-4")]
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-22")]
 fn evaluate_inventory(
     scope: &ProgramScope,
     snapshot: &crate::WorkspaceSnapshot,
@@ -516,7 +517,6 @@ fn evaluate_inventory(
         .iter()
         .filter(|issue| members.contains(&issue.identifier.to_ascii_uppercase()))
         .collect::<Vec<_>>();
-    let in_scope: BTreeSet<&str> = scoped.iter().map(|i| i.identifier.as_str()).collect();
     let mut unavailable = Vec::new();
     if assignments.is_none() {
         unavailable.push("complete fleet assignment ownership unavailable".into());
@@ -549,10 +549,7 @@ fn evaluate_inventory(
     );
     // The queue excludes unresolved prerequisites; the shared warning pass above preserves
     // that uncertainty so exclusion cannot be mistaken for scope exhaustion.
-    let queue = crate::ready_queue_for(snapshot, |issue| {
-        in_scope.contains(issue.identifier.as_str())
-    })
-    .map_err(|error| GuardError::Source(error.to_string()))?;
+    let delivery = crate::delivery_queue(snapshot, &members).map_err(GuardError::Source)?;
     let github = match github {
         Ok(evidence) => Some(evidence),
         Err(error) => {
@@ -569,7 +566,7 @@ fn evaluate_inventory(
         .map(|ticket| ticket.to_uppercase())
         .collect();
     let mut ready = Vec::new();
-    for candidate in queue {
+    for candidate in delivery.starts {
         let Some(issue) = scoped
             .iter()
             .find(|issue| issue.identifier == candidate.identifier)
@@ -655,6 +652,7 @@ fn evaluate_inventory(
         ready,
         open_tickets,
         member_tickets,
+        actionable_tickets: delivery.actionable,
         terminal_tickets,
         complete: unavailable.is_empty(),
         unavailable,
@@ -693,14 +691,6 @@ mod tests {
         fn lane_scopes(&mut self) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
             panic!("observed reads must use the already fetched lane scopes")
         }
-        fn assign(
-            &mut self,
-            _: &str,
-            _: &crate::work_scope::Scope,
-            _: &relay_core::Message,
-        ) -> Result<i64, crate::fleet::assign::AssignFailure> {
-            panic!("observed reads must not assign")
-        }
         fn receipt_history(
             &mut self,
             _: i64,
@@ -735,7 +725,6 @@ mod tests {
                 compile_seconds: None,
                 observed: None,
                 scope: None,
-                current: None,
                 pause: None,
                 thresholds_defaulted: false,
                 schema_version: crate::fleet::SCHEMA_VERSION,
@@ -763,6 +752,7 @@ mod tests {
                 ready: Vec::new(),
                 open_tickets: BTreeMap::from([("SWM-101".into(), "Coding".into())]),
                 member_tickets: BTreeSet::from(["SWM-101".into()]),
+                actionable_tickets: BTreeSet::from(["SWM-101".into()]),
                 terminal_tickets: BTreeMap::new(),
                 complete: true,
                 unavailable: Vec::new(),
@@ -841,6 +831,63 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-054-AC-22")]
+    fn coordinator_separates_authorized_starts_from_started_duties() {
+        for (name, state, project, actionable, start) in [
+            (
+                "Specced",
+                WorkflowStateType::Unstarted,
+                "Started",
+                true,
+                true,
+            ),
+            (
+                "Specced",
+                WorkflowStateType::Unstarted,
+                "Paused",
+                false,
+                false,
+            ),
+            (
+                "Specify",
+                WorkflowStateType::Unstarted,
+                "Started",
+                false,
+                false,
+            ),
+            (
+                "Backlog",
+                WorkflowStateType::Backlog,
+                "Started",
+                false,
+                false,
+            ),
+            ("Coding", WorkflowStateType::Started, "Paused", true, false),
+        ] {
+            let (scope, mut snapshot, assignments) = fixture();
+            snapshot.projects[0].status = project.into();
+            let issue = &mut snapshot.issues[0];
+            issue.state = name.into();
+            issue.state_name = name.into();
+            issue.state_type = state;
+            let inventory = evaluate_inventory(
+                &scope,
+                &snapshot,
+                Some(&assignments),
+                Ok(&ReconcileEvidence::default()),
+                1_000_000,
+            )
+            .expect("inventory");
+            assert_eq!(
+                inventory.actionable_tickets.contains("SWM-101"),
+                actionable,
+                "{name} in {project}"
+            );
+            assert_eq!(!inventory.ready.is_empty(), start, "{name} in {project}");
+        }
+    }
+
+    #[test]
     #[trace("FR-054-AC-2", "FR-054-AC-4")]
     fn shared_human_assignee_does_not_hide_unowned_ready_work() {
         let (scope, snapshot, assignments) = fixture();
@@ -872,6 +919,7 @@ mod tests {
         )
         .expect("partial inventory");
         assert!(inventory.ready.is_empty());
+        assert!(inventory.actionable_tickets.is_empty());
         assert!(!inventory.complete);
         assert!(
             inventory
@@ -1319,13 +1367,7 @@ mod rollout_tests {
             .find(|lane| lane.lane == "draco:qsl:code")
             .expect("lane");
         assert_eq!(working.class, ClassKind::Working);
-        assert_eq!(
-            working
-                .scope
-                .as_ref()
-                .and_then(crate::work_scope::Scope::current),
-            Some("QSL-7")
-        );
+        assert_eq!(working.scope.as_ref().unwrap().tickets(), ["QSL-7"]);
     }
 
     #[test]

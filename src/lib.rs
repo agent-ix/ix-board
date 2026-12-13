@@ -18,6 +18,7 @@ pub mod host_check;
 pub mod host_hygiene;
 pub mod http_text;
 mod hygiene;
+pub mod lead;
 mod linear;
 pub mod linear_summary;
 mod model;
@@ -754,6 +755,20 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         Ok((ready_queue(&snapshot, team)?, warnings))
     }
 
+    /// Returns the program's ready queue and warnings from the same scoped read as status.
+    ///
+    /// # Errors
+    ///
+    /// An empty scope, unresolved selector or failed workspace read prevents dispatch.
+    #[implements("FR-001-AC-7")]
+    pub fn next_in_scope(
+        &mut self,
+        scope: &work_scope::Scope,
+    ) -> Result<(Vec<ReadyItem>, Vec<ReferenceWarning>), Error> {
+        let status = self.scope_status(&scope.selection())?;
+        Ok((status.ready_queue, status.warnings))
+    }
+
     /// Returns one project's goal, milestones, open tickets, and dependency layers.
     pub fn project_chunk(&mut self, identifier: &str) -> Result<ProjectChunk, Error> {
         if identifier.trim().is_empty() {
@@ -1257,6 +1272,43 @@ fn ready_queue_for(
     is_member: impl Fn(&Issue) -> bool,
 ) -> Result<Vec<ReadyItem>, Error> {
     ready_queue_within(snapshot, is_member, Budget::unbounded())
+}
+
+struct DeliveryQueue {
+    starts: Vec<ReadyItem>,
+    actionable: BTreeSet<String>,
+}
+
+/// Preserve queue order for new starts. Started duties remain actionable for
+/// their owner even when new work in the project cannot start.
+#[implements("FR-038-AC-30", "FR-054-AC-22")]
+fn delivery_queue(
+    snapshot: &WorkspaceSnapshot,
+    members: &BTreeSet<String>,
+) -> Result<DeliveryQueue, String> {
+    let mut starts = ready_queue_for(snapshot, |issue| {
+        issue.state_type == WorkflowStateType::Unstarted
+            && members.contains(&issue.identifier.to_ascii_uppercase())
+    })
+    .map_err(|error| error.to_string())?;
+    starts.retain(|row| row.next_step == NextStep::Coding);
+    let mut actionable = starts
+        .iter()
+        .map(|row| row.identifier.to_ascii_uppercase())
+        .collect::<BTreeSet<_>>();
+    let mut seen = BTreeSet::new();
+    for issue in &snapshot.issues {
+        let key = issue.identifier.to_ascii_uppercase();
+        if members.contains(&key) {
+            if !seen.insert(key.clone()) {
+                return Err(format!("ambiguous ticket {key} in assignment snapshot"));
+            }
+            if issue.state_type == WorkflowStateType::Started {
+                actionable.insert(key);
+            }
+        }
+    }
+    Ok(DeliveryQueue { starts, actionable })
 }
 
 /// [`ready_queue_for`] that stops with [`Error::ReadTimeout`] once `budget` has expired.

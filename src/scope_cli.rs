@@ -394,6 +394,7 @@ impl Owner {
     /// Writes the scope, or clears it, and returns what is stored. With `keep_description` (no
     /// `--description`) the owner's current description is kept.
     #[implements("FR-055-AC-23")]
+    #[implements("FR-055-AC-14")]
     fn write(&self, scope: Option<Scope>, keep_description: bool) -> Result<Option<Scope>, Error> {
         if let Some(scope) = &scope {
             relay_core::scope::validate_lane_scope(&scope.into()).map_err(|error| {
@@ -411,22 +412,27 @@ impl Owner {
             ),
             Self::Lane(lane) => {
                 let mut relay = relay()?;
+                let (previous, revision) =
+                    ix_board::fleet::lane_scope::read_versioned(&mut relay, lane)
+                        .map_err(relay_error)?;
                 let mut scope = scope;
                 if let Some(scope) = &mut scope {
                     let held =
                         ix_board::fleet::lane_scope::read_all(&mut relay).map_err(relay_error)?;
                     refuse_reserved(&held, lane, scope)?;
-                    // The relay lane scope has no revision: read, then write.
                     if keep_description {
                         scope.description =
-                            ix_board::work_scope::kept_description(held.get(&lane.to_lowercase()));
+                            ix_board::work_scope::kept_description(previous.as_ref());
                     }
                 }
                 match scope {
                     Some(scope) => {
-                        ix_board::fleet::lane_scope::write(&mut relay, lane, &scope).map(Some)
+                        ix_board::fleet::lane_scope::write(&mut relay, lane, &scope, revision)
+                            .map(Some)
                     }
-                    None => ix_board::fleet::lane_scope::clear(&mut relay, lane).map(|_| None),
+                    None => {
+                        ix_board::fleet::lane_scope::clear(&mut relay, lane, revision).map(|_| None)
+                    }
                 }
                 .map_err(relay_error)
             }

@@ -139,7 +139,7 @@ Each tool names the program:
 | --- | --- |
 | Coordinator guard | `coordinator check --program P`; `[coordinator]` keeps only `state_path` |
 | Fleet status, tick and saturation | `--program P`, else the caller's program |
-| `next` | `--program P` (its `linear_team`), or `--team T` |
+| `next` | `--program P` (stored scope), or `--team T` |
 | Retro | `"program": "P"` in the retro file, or `retro snapshot --program P` |
 | Cadence | `"program": "P"` on each job; `cadence due --program P` |
 | Team metrics exporter | `"program": "P"` on each scope |

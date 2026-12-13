@@ -71,6 +71,7 @@ fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observat
         lanes,
         inventory: Inventory {
             observed_ms: at,
+            actionable_tickets: member_tickets.clone(),
             member_tickets,
             ready: ready.iter().map(|ticket| (*ticket).to_owned()).collect(),
             open_tickets: ready
@@ -1097,7 +1098,7 @@ fn a_terminal_only_queue_can_request_new_scoped_ready_work() {
 
 #[test]
 #[trace("FR-054-AC-4", "FR-054-AC-6")]
-fn an_assignment_prefix_is_not_skipped_without_explicit_terminal_evidence() {
+fn an_actionable_assignment_prefix_is_not_skipped_without_explicit_terminal_evidence() {
     let directory = tempfile::tempdir().expect("scratch directory");
     let mut store =
         open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
@@ -1127,6 +1128,59 @@ fn an_assignment_prefix_is_not_skipped_without_explicit_terminal_evidence() {
             .all(|finding| finding.ticket.as_deref() != Some("SWM-2")),
         "absence from another source cannot silently advance the ordered assignment"
     );
+}
+
+#[test]
+#[trace("FR-054-AC-22")]
+fn legacy_cached_finding_without_delivery_evidence_cannot_claim() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let path = directory.path().join("guard.sqlite3");
+    let mut store = open_test_store(&path).expect("scratch store");
+    let report = mature(&mut store, PROGRAM, Some("SWM-1"));
+    assert!(report.findings[0].eligible);
+    let mut legacy = serde_json::to_value(&report).expect("report json");
+    legacy["inventory"]
+        .as_object_mut()
+        .expect("inventory")
+        .remove("actionable_tickets");
+    let connection = rusqlite::Connection::open(&path).expect("second connection");
+    assert_eq!(
+        connection
+            .execute("UPDATE guard_reports SET report=?1", [legacy.to_string()])
+            .expect("legacy report"),
+        1
+    );
+    assert!(claim(&mut store, PROGRAM, report.observed_ms).is_none());
+}
+
+#[test]
+#[trace("FR-054-AC-22")]
+fn blocked_work_reserves_the_lane_and_only_an_actionable_successor_is_prompted() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    for step in 0..6 {
+        let mut queued = lane(ClassKind::Idle, Some("SWM-1"));
+        queued.assignments = Some(vec!["SWM-1".into(), "SWM-2".into()]);
+        let mut sample = observation(START + step * 5 * MINUTE, vec![queued], &["SWM-3"]);
+        sample.inventory.actionable_tickets.remove("SWM-1");
+        if step < 3 {
+            sample.inventory.actionable_tickets.remove("SWM-2");
+        }
+        let report = store
+            .observe(PROGRAM, &entry(true), sample)
+            .expect("guard observation");
+        if step < 3 {
+            assert!(
+                report.findings.is_empty(),
+                "open assignments reserve the lane"
+            );
+        } else if step == 5 {
+            assert_eq!(report.findings.len(), 1);
+            assert_eq!(report.findings[0].ticket.as_deref(), Some("SWM-2"));
+            assert!(report.findings[0].eligible);
+        }
+    }
 }
 
 #[test]

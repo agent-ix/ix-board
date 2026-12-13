@@ -342,7 +342,7 @@ pub struct ReadyWork {
 
 /// The sources the tick reads besides `fleet status`.
 pub trait TickSources {
-    /// Per lane (lower case), the remaining tickets of its FR-072 list in order.
+    /// Per lane (lower case), the original tickets of its FR-072 list in order.
     ///
     /// # Errors
     ///
@@ -392,11 +392,23 @@ pub trait TickSources {
     }
 }
 
+/// Live progress without changing the ordered reservation list.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AssignmentProgress {
+    /// Every nonterminal ticket, including currently blocked work.
+    pub remaining: usize,
+    /// First actionable index in the raw list, absent if all work must wait.
+    pub next_position: Option<usize>,
+}
+
 /// What the tick read from [`TickSources`]; `None` is an unavailable source.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TickFacts {
     /// FR-072 lists by lane.
     pub assignments: Option<BTreeMap<String, Vec<String>>>,
+    /// A missing lane in a supplied map means unresolved evidence.
+    /// Offline readers without this map supply prefiltered assignments.
+    pub assignment_progress: Option<BTreeMap<String, AssignmentProgress>>,
     /// Host busy ratios.
     pub host_busy: Option<BTreeMap<String, f64>>,
     /// Lane-owned pull requests.
@@ -424,6 +436,30 @@ pub struct TickFacts {
 }
 
 impl TickFacts {
+    /// Index and identifier of the next actionable ticket, retaining the raw reservation list.
+    #[implements("FR-038-AC-26", "FR-038-AC-30")]
+    pub(crate) fn next_assigned(&self, lane: &str) -> Option<(usize, &str)> {
+        let tickets = self.assignments.as_ref()?.get(lane)?;
+        let position = match &self.assignment_progress {
+            Some(progress) => progress.get(lane)?.next_position?,
+            None => 0,
+        };
+        tickets.get(position).map(|id| (position, id.as_str()))
+    }
+
+    /// Unknown evidence never establishes an empty queue.
+    #[implements("FR-038-AC-20", "FR-039-AC-11", "FR-038-AC-30")]
+    pub(crate) fn remaining_count(&self, lane: &str) -> Option<usize> {
+        let tickets = self.assignments.as_ref()?;
+        if tickets.get(lane).is_none_or(Vec::is_empty) {
+            return Some(0);
+        }
+        match &self.assignment_progress {
+            Some(progress) => progress.get(lane).map(|lane| lane.remaining),
+            None => tickets.get(lane).map(Vec::len),
+        }
+    }
+
     /// Reads every source once; a failure is recorded, never silently an empty value.
     #[implements("FR-038-AC-24")]
     #[implements("FR-041-AC-24")]
