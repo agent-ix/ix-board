@@ -210,6 +210,105 @@ fn pr_fixture(number: u64) -> (ProgramScope, Snapshot, WorkspaceSnapshot, eviden
     (program, work, data, pulls)
 }
 
+fn delivery_with_history() -> (ProgramScope, Snapshot, WorkspaceSnapshot, evidence::Pulls) {
+    // QSL-4469 had one failing live head and four merged links.
+    let (program, work, mut data, mut pulls) = pr_fixture(5707);
+    pulls.values_mut().next().unwrap().checks = Some("FAILURE".into());
+    for number in 5700..5704 {
+        let (_, _, mut old, mut facts) = pr_fixture(number);
+        let mut pr = old.issues[1].pull_requests.pop().unwrap();
+        pr.status = crate::PullRequestStatus::Merged;
+        facts.get_mut(&pr.url).unwrap().state = "MERGED".into();
+        data.issues[1].pull_requests.insert(0, pr);
+        pulls.extend(facts);
+    }
+    data.issues[1].attachment_urls = pulls.keys().cloned().collect();
+    (program, work, data, pulls)
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn one_actionable_open_head_is_independent_of_historical_link_order() {
+    let (program, work, mut data, mut pulls) = delivery_with_history();
+    for action in ["CHECK_BUILD", "RESOLVE_FINDINGS"] {
+        let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+        assert_eq!(report.action, Some(action));
+        assert_eq!(
+            report.subject.unwrap_or_default(),
+            format!(
+                "https://github.com/agent-ix/example/pull/5707@{}",
+                "a".repeat(40)
+            )
+        );
+        assert!(report.pending.is_empty());
+        data.issues[1].pull_requests.reverse();
+        let closed = &mut data.issues[1].pull_requests[2];
+        closed.status = crate::PullRequestStatus::Closed;
+        pulls.get_mut(&closed.url).unwrap().state = "CLOSED".into();
+        pulls
+            .get_mut("https://github.com/agent-ix/example/pull/5707")
+            .unwrap()
+            .review = Some("CHANGES_REQUESTED".into());
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-6", "FR-057-AC-15")]
+fn historical_pr_selection_requires_all_links_and_one_unambiguous_action() {
+    for case in [
+        "missing",
+        "stale",
+        "duplicate",
+        "duplicate attachment",
+        "missing metadata",
+        "mismatch",
+        "number",
+        "draft",
+        "no action",
+        "all merged",
+        "incomplete",
+        "unknown",
+        "two open",
+    ] {
+        let (program, work, mut data, mut pulls) = delivery_with_history();
+        let issue = &mut data.issues[1];
+        let history = issue.pull_requests[0].url.clone();
+        let open = issue.pull_requests[4].url.clone();
+        match case {
+            "missing" => {
+                pulls.remove(&history);
+            }
+            "stale" => pulls.get_mut(&history).unwrap().at -= 60_000,
+            "duplicate" => issue.pull_requests.push(issue.pull_requests[0].clone()),
+            "duplicate attachment" => issue.attachment_urls.push(history),
+            "missing metadata" => issue
+                .attachment_urls
+                .push("https://github.com/agent-ix/example/pull/5999".into()),
+            "mismatch" => pulls.get_mut(&history).unwrap().state = "CLOSED".into(),
+            "number" => issue.pull_requests[0].number += 1,
+            "draft" => {
+                issue.pull_requests[4].draft = true;
+                pulls.get_mut(&open).unwrap().draft = true;
+            }
+            "no action" => pulls.get_mut(&open).unwrap().checks = None,
+            "all merged" => {
+                issue.pull_requests[4].status = crate::PullRequestStatus::Merged;
+                pulls.get_mut(&open).unwrap().state = "MERGED".into();
+            }
+            "incomplete" => issue.attachments_complete = false,
+            "unknown" => issue.pull_requests[0].status = crate::PullRequestStatus::Unknown,
+            "two open" => {
+                issue.pull_requests[0].status = crate::PullRequestStatus::Open;
+                pulls.get_mut(&history).unwrap().state = "OPEN".into();
+            }
+            _ => unreachable!(),
+        }
+        let report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+        assert_eq!(report.status, "UNKNOWN", "{case}");
+        assert!(report.next.is_none(), "{case}");
+    }
+}
+
 #[test]
 #[trace("FR-057-AC-5", "FR-057-AC-6")]
 fn review_result_is_not_approval_and_failing_head_drives_build_investigation() {
