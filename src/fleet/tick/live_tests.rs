@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 struct CannedProm;
 
-#[trace("FR-038-AC-26")]
+#[trace("FR-038-AC-26", "FR-038-AC-30")]
 #[test]
 fn live_assignment_projection_requires_fresh_members_and_keeps_reservations() {
     use crate::work_scope::{Scope, resolve_refs};
@@ -101,6 +101,7 @@ fn idle_delivery_report() -> FleetReport {
 }
 
 #[test]
+#[trace("FR-038-AC-20", "FR-038-AC-26", "FR-038-AC-30")]
 fn delivery_tick_waits_for_real_readiness_and_keeps_blocked_reservations() {
     use super::super::ActionKind;
     use crate::work_scope::{Scope, resolve_refs};

@@ -574,7 +574,7 @@ enum AssignmentState {
 }
 
 /// Resolve membership, closure and coding readiness from a single cached snapshot.
-#[implements("FR-038-AC-26")]
+#[implements("FR-038-AC-26", "FR-038-AC-30")]
 fn assignment_states(
     scope: &crate::work_scope::Scope,
     snapshot: &crate::WorkspaceSnapshot,
@@ -630,7 +630,7 @@ fn cached_assignment_states(
     assignment_states(&scope, &snapshot, now_ms)
 }
 
-#[implements("FR-038-AC-20", "FR-038-AC-26")]
+#[implements("FR-038-AC-20", "FR-038-AC-26", "FR-038-AC-30")]
 fn reconcile_assignments(
     facts: &mut TickFacts,
     report: &mut FleetReport,

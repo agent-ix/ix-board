@@ -437,7 +437,7 @@ pub struct TickFacts {
 
 impl TickFacts {
     /// Index and identifier of the next actionable ticket, retaining the raw reservation list.
-    #[implements("FR-038-AC-26")]
+    #[implements("FR-038-AC-26", "FR-038-AC-30")]
     pub(crate) fn next_assigned(&self, lane: &str) -> Option<(usize, &str)> {
         let tickets = self.assignments.as_ref()?.get(lane)?;
         let position = match &self.assignment_progress {
@@ -448,7 +448,7 @@ impl TickFacts {
     }
 
     /// Unknown evidence never establishes an empty queue.
-    #[implements("FR-038-AC-20", "FR-039-AC-11")]
+    #[implements("FR-038-AC-20", "FR-039-AC-11", "FR-038-AC-30")]
     pub(crate) fn remaining_count(&self, lane: &str) -> Option<usize> {
         let tickets = self.assignments.as_ref()?;
         if tickets.get(lane).is_none_or(Vec::is_empty) {

@@ -1070,7 +1070,13 @@ fn executed_at_needs_positive_evidence_for_each_kind() {
     );
 }
 
-#[trace("FR-038-AC-20", "FR-038-AC-26", "FR-039-AC-6", "FR-039-AC-11")]
+#[trace(
+    "FR-038-AC-20",
+    "FR-038-AC-26",
+    "FR-039-AC-6",
+    "FR-039-AC-11",
+    "FR-038-AC-30"
+)]
 #[test]
 fn live_assignment_projection_persists_actual_push_through_reassignment() {
     let mut rig = Rig::new(300);
