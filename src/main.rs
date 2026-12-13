@@ -6745,6 +6745,7 @@ mod fleet_assign_output {
             scope: ix_board::work_scope::Scope::default(),
             sent_at_ms: 2,
             scope_set_at_ms: 1,
+            delivery_claim: [0; 32],
             previous_tickets: vec![],
             defects: vec![],
         }
@@ -6770,7 +6771,9 @@ mod fleet_assign_output {
             output_outcome(&Output::FleetAssign(ledger.clone())).code(),
             4
         );
-        assert!(render_human(&Output::FleetAssign(ledger)).contains("defect: ledger_unwritable"));
+        let text = render_human(&Output::FleetAssign(ledger));
+        assert!(text.starts_with("queued, ledger_unwritable lane="));
+        assert!(text.contains("defect: ledger_unwritable"));
     }
 }
 

@@ -19,6 +19,7 @@ use relay_core::{
     ACTIVITY_MAX_EVENTS, Address, AgentName, MachineName, Message, Relay, Target, text,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use thiserror::Error as ThisError;
 
@@ -139,6 +140,9 @@ pub struct AssignReport {
     pub sent_at_ms: i64,
     /// Relay time the stored scope was set, Unix milliseconds.
     pub scope_set_at_ms: i64,
+    /// Relay claim fingerprint for ledger replay. No queue identity or body is logged.
+    #[serde(skip)]
+    pub delivery_claim: [u8; 32],
     /// The list the lane held before this assignment.
     pub previous_tickets: Vec<String>,
     /// Failures that did not stop the command but make its result incomplete.
@@ -625,6 +629,27 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
     keys
 }
 
+/// Mirror the pinned relay-core Relay::assign claim tuple. The relay queue name
+/// binds a verified session. Local timestamps are intentionally absent on replay.
+fn delivery_claim(lane: &str, scope: &Scope, message: &Message) -> Result<[u8; 32], AssignError> {
+    let Target::Agent(target) = &message.to else {
+        return Err(AssignError::NoRecipient(lane.to_owned()));
+    };
+    let scope = relay_core::LaneScope::from(scope);
+    let payload = serde_json::to_vec(&(
+        lane,
+        &scope.refs,
+        &scope.description,
+        &scope.set_by,
+        &message.from,
+        target,
+        &message.text,
+        message.forwarded,
+    ))
+    .map_err(|error| AssignError::Refused(error.to_string()))?;
+    Ok(Sha256::digest(payload).into())
+}
+
 /// Sends the lane its tickets, stores the ordered list, records the assignment and returns. It
 /// never waits for the lane: whether the lane works the ticket is the fleet engine's scope.
 ///
@@ -742,6 +767,7 @@ pub fn assign(
         sent_at_ms: registry.now_ms,
         forwarded: false,
     };
+    let delivery_claim = delivery_claim(&lane, &scope, &message)?;
     let set_at_ms = bus
         .assign(&lane, &scope, &message, revision)
         .map_err(AssignError::Send)?;
@@ -754,6 +780,7 @@ pub fn assign(
         scope,
         sent_at_ms: set_at_ms,
         scope_set_at_ms: set_at_ms,
+        delivery_claim,
         previous_tickets,
         defects: Vec::new(),
     };
@@ -770,7 +797,11 @@ pub fn assign(
 #[must_use]
 #[implements("FR-055-AC-23")]
 pub fn render_text(report: &AssignReport) -> String {
-    let status = if report.succeeded() { "sent" } else { "failed" };
+    let status = if report.succeeded() {
+        "sent"
+    } else {
+        "queued, ledger_unwritable"
+    };
     let mut lines = vec![format!(
         "{status} lane={} tickets={}",
         report.lane,

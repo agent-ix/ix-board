@@ -1191,11 +1191,14 @@ fn tick_rows_carry_ready_work_and_win_over_a_status_row_at_the_same_relay_time()
     // With ready work unreadable a lane without a ticket is unknown, not "no ready work".
     let mut other = Rig::new(300);
     other.assign(LANE, &[]);
-    other.tick(&report(T0, vec![idle(LANE)], vec![]));
-    let unknown = other.sql("SELECT ready_work_available FROM lane_tick", |r| {
-        r.get::<_, Option<i64>>(0).unwrap()
-    });
-    assert_eq!(unknown, vec![None]);
+    other.assign("h:w:2", &["SWM-2"]);
+    other.facts.ready = None;
+    other.tick(&report(T0, vec![idle(LANE), idle("h:w:2")], vec![]));
+    let availability = other.sql(
+        "SELECT ready_work_available FROM lane_tick ORDER BY lane",
+        |r| r.get::<_, Option<i64>>(0).unwrap(),
+    );
+    assert_eq!(availability, vec![None, Some(1)]);
 }
 
 #[trace("FR-039-AC-14")]

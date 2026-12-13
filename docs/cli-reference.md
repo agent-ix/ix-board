@@ -1276,7 +1276,7 @@ Exactly one program roster must list the lane and the caller must be its `orches
 
 The report carries `lane`, `tickets`, `scope`, `sent_at_ms`, `sender_role`, `sender_addr`, `scope_set_at_ms`, `previous_tickets` and `defects`. The `assignment_history` row holds `lane`, `ticket`, `assigned_at`, `replaced_at`, `sender_role` and `sender_addr`.
 
-The command exits 0 after a successful assignment, 3 for a local refusal and 4 for a relay or ledger failure. A rejected relay transaction changes no scope and queues no message. If the relay reply is lost, inspect the current scope and receipts before retrying. Repeating the same current order for the same recipient session and unchanged content reuses the original assignment. A `ledger_unwritable` defect means delivery was queued but the local ledger write failed.
+The command exits 0 after a successful assignment, 3 for a local refusal and 4 for a relay or ledger failure. A rejected relay transaction changes no scope and queues no message. If the relay reply is lost, inspect the current scope and receipts before retrying. Repeating the same current order for the same recipient session and unchanged content reuses the original assignment. The message `queued, ledger_unwritable` means enqueue succeeded but the local ledger write failed. Check receipts for delivery and acknowledgement before taking further action. The ledger identifies retries by the relay timestamp and a digest of the session, sender, lane, ordered scope, description and message. Distinct assignments can share a timestamp.
 
 ## ix-board fleet ledger query
 

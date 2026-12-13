@@ -333,7 +333,8 @@ impl Ledger {
                 // Unknown stays NULL: only a lane with a remaining ticket or an eligible unowned
                 // ready ticket is known to have ready work.
                 let ready = match (remaining, &facts.ready) {
-                    (Some(n), Some(ready)) => Some(n > 0 || ready.lanes.contains(&key)),
+                    (Some(1..), _) => Some(true),
+                    (Some(0), Some(ready)) => Some(ready.lanes.contains(&key)),
                     (None, Some(ready)) if ready.lanes.contains(&key) => Some(true),
                     _ => None,
                 };

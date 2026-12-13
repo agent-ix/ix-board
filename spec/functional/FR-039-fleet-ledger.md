@@ -38,6 +38,8 @@ and left unchanged. There are no migrations: the user resets the ledger by delet
 (id, tick id, kind, lane, project, requested_count, emitted_at, executed_at, resolved_at),
 `defect`, `assignment_history` (lane, ticket, assigned_at, replaced_at, sender_role,
 sender_addr; written by `fleet assign`, [FR-035](./FR-035-fleet-assign.md)),
+`assignment_claim` (assignment row ID, relay claim digest and relay timestamp,
+created on the first assignment write and pruned with its history row),
 `ground_truth_sample` (lane, time, active or inactive, derived from hook events; at tick `t` the command writes labels for `t-W` and never for `t`, because truth at a time needs events up to `W` later; [FR-040](./FR-040-fleet-calibrate.md)), `calibration_run`,
 `audit_sample`, `saturation_sample` ([FR-041](./FR-041-fleet-saturation.md)),
 `cadence_job_run` ([FR-049](./FR-049-cadence.md)),
@@ -164,7 +166,9 @@ UTC day. `--since` filters each view by its UTC day or event `at_ms`.
   the lane has a remaining assigned ticket, or when an unowned ready ticket in
   the same tick's plan-coverage report belongs to a team or project the lane is
   eligible for (the lane's configured teams and projects; a lane with none
-  configured is eligible for all).
+  configured is eligible for all). Either positive result is sufficient even
+  when the other source is unavailable. With no positive evidence and an
+  unavailable source the value remains unknown.
 - **Run rows.** `lane_tick` rows are written by every committed `fleet status` and `fleet tick` run with the run's `source`. The views read `lane_tick_rows`, which keeps one row per lane per `observed_ms`, a `tick` row winning over a `status` row of the same relay time, so a status run and a tick at the same time never count twice. A `status` row leaves `ready_work_available` empty, so it never counts as ready work. Retention prunes an interval-like row (a gap, finding, action, cycle or capacity level) by the time it closed, so a row that is still open is never pruned.
 - **Action sends.** `action_send` rows join an action to the relay receipt of the
   message that carried it, matched by sender address (the configured session

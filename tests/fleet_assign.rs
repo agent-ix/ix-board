@@ -109,6 +109,7 @@ fn request(lane: &str, tickets: &[&str]) -> AssignRequest {
 struct MemBus {
     stale: bool,
     registrations: usize,
+    session: usize,
     lists: BTreeMap<String, Vec<String>>,
     descriptions: BTreeMap<String, Option<String>>,
     sent: Vec<Message>,
@@ -122,6 +123,7 @@ impl MemBus {
         Self {
             stale: false,
             registrations: 1,
+            session: 0,
             lists: BTreeMap::new(),
             descriptions: BTreeMap::new(),
             sent: Vec::new(),
@@ -145,7 +147,12 @@ impl AssignBus for MemBus {
                 })
                 .collect(),
             registrations: (0..self.registrations)
-                .map(|n| (format!("session/x{n}").parse().unwrap(), LANE.into()))
+                .map(|n| {
+                    (
+                        format!("session/x{}", self.session + n).parse().unwrap(),
+                        LANE.into(),
+                    )
+                })
                 .collect(),
         })
     }
@@ -406,6 +413,7 @@ fn a_ledger_failure_after_the_send_is_a_defect_and_a_failed_result() {
             .any(|d| d.kind == "ledger_unwritable" && d.detail.contains("injected ledger failure"))
     );
     assert!(!report.succeeded());
+    assert!(render_text(&report).starts_with("queued, ledger_unwritable lane="));
     assert_eq!(bus.lists[LANE], ["SWM-211"], "the list is stored");
 }
 
@@ -602,6 +610,44 @@ fn a_non_orchestrator_an_own_lane_a_stale_host_and_no_recipient_refuse_before_an
     for fake in [&bus, &stale, &two] {
         assert!(!fake.calls.contains(&"assign"));
     }
+}
+
+#[test]
+fn same_millisecond_orders_retain_each_distinct_claim_and_replay_once() {
+    let ledger = Ledger::new();
+    let mut bus = MemBus::new();
+    let commit = |bus: &mut MemBus, req: &AssignRequest, batch: &IssueBatch| {
+        assign(bus, &mut ledger.sink(), req, batch, &orchestrator()).unwrap()
+    };
+    let mut req = request(LANE, &[]);
+    req.scope.refs.push(ScopeRef {
+        kind: ScopeRefKind::Project,
+        id: "330e8400-e29b-41d4-a716-446655440000".to_owned(),
+        label: None,
+    });
+    let empty = batch(vec![]);
+    let first = commit(&mut bus, &req, &empty);
+    req.scope.refs[0].id = "330e8400-e29b-41d4-a716-446655440001".to_owned();
+    let second = commit(&mut bus, &req, &empty);
+    assert_ne!(first.delivery_claim, second.delivery_claim);
+    req.scope.description = Some("review".to_owned());
+    let third = commit(&mut bus, &req, &empty);
+    bus.session += 1;
+    let fourth = commit(&mut bus, &req, &empty);
+    assert_ne!(third.delivery_claim, fourth.delivery_claim);
+    assert_eq!(ledger.rows().len(), 4);
+    let ticket = request(LANE, &["SWM-211"]);
+    let mut issues = batch(vec![open("SWM-211")]);
+    commit(&mut bus, &ticket, &issues);
+    issues.issues[0].title.push_str(" updated");
+    let latest = commit(&mut bus, &ticket, &issues);
+    let replay = commit(&mut bus, &ticket, &issues);
+    assert_eq!(latest.delivery_claim, replay.delivery_claim);
+    let rows = ledger.rows();
+    assert_eq!(rows.len(), 6);
+    assert!(rows.iter().all(|row| row.2 == 1_000));
+    assert!(rows[..5].iter().all(|row| row.3 == Some(1_000)));
+    assert_eq!(rows[5].3, None);
 }
 
 struct Container(String);
