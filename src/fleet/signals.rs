@@ -65,6 +65,17 @@ pub struct Signals {
 }
 
 impl Signals {
+    /// A general-purpose lane can return to the ready pool after exhausting its assignment.
+    #[implements("FR-059-AC-5")]
+    pub(crate) fn can_staff(&self) -> bool {
+        self.ready_for_prompt()
+            && !self.request_only
+            && self.continuation.as_ref().is_some_and(|c| {
+                c.status == "NO_START"
+                    || (self.scope_set_at_ms.is_none() && c.gaps == ["no assignment"])
+            })
+    }
+
     /// A queued request must settle before another prompt is suggested.
     #[implements("FR-059-AC-5")]
     pub(crate) fn ready_for_prompt(&self) -> bool {

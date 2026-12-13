@@ -628,7 +628,7 @@ fn cached_assignment_states(
     )
 }
 
-#[implements("FR-038-AC-20", "FR-038-AC-26", "FR-038-AC-30")]
+#[implements("FR-038-AC-20", "FR-038-AC-26", "FR-038-AC-30", "FR-059-AC-5")]
 fn reconcile_assignments(
     facts: &mut TickFacts,
     report: &mut FleetReport,
@@ -650,7 +650,13 @@ fn reconcile_assignments(
             match members.get(&ticket.to_ascii_uppercase()) {
                 Some(AssignmentState::Actionable) => {
                     lane.remaining += 1;
-                    lane.next_position.get_or_insert(index);
+                    if row.activity.as_ref().is_none_or(|a| {
+                        a.signals
+                            .next_duty()
+                            .is_some_and(|(selected, _)| ticket.eq_ignore_ascii_case(selected))
+                    }) {
+                        lane.next_position.get_or_insert(index);
+                    }
                 }
                 Some(AssignmentState::Pending) => lane.remaining += 1,
                 Some(AssignmentState::Terminal) => {}

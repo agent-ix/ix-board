@@ -579,7 +579,7 @@ fn millis(d: std::time::Duration) -> i64 {
 /// Plans one tick.
 #[implements("FR-038-AC-24", "FR-038-AC-10", "FR-034-AC-45", "FR-038-AC-26")]
 #[implements("FR-041-AC-24")]
-#[implements("FR-038-AC-20")]
+#[implements("FR-038-AC-20", "FR-059-AC-5")]
 pub fn plan(input: &PlanInput<'_>) -> Plan {
     let mut ctx = Ctx {
         input,
@@ -599,20 +599,20 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
                 }
                 let key = row.lane.to_lowercase();
                 match input.facts.next_assigned(&key) {
-                    Some((position, ticket)) => ctx.lane_cond(
+                    Some((position, ticket)) if row.activity.as_ref().is_none_or(|a| a.signals.next_duty().is_some_and(|(selected, _)| selected.eq_ignore_ascii_case(ticket))) => ctx.lane_cond(
                         ActionKind::PushNextTicket,
                         row,
                         "idle_with_assignment",
-                        json!({"ticket": ticket, "assignment_list": {
+                        json!({"ticket": ticket, "duty": row.activity.as_ref().and_then(|a| a.signals.continuation.as_ref()), "assignment_list": {
                             "source": "ix-relay FR-072", "position": position}}),
                     ),
-                    None if input.facts.remaining_count(&key) == Some(0) => ctx.lane_cond(
+                    None if input.facts.remaining_count(&key) == Some(0) && row.activity.as_ref().is_none_or(|a| a.signals.can_staff()) => ctx.lane_cond(
                         ActionKind::RouteIdleLane,
                         row,
                         "idle_assignment_list_empty",
                         json!({"class": "IDLE"}),
                     ),
-                    None => {}
+                    _ => {}
                 }
             }
             ClassKind::Blocked => ctx.blocked(row),
