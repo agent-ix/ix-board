@@ -23,6 +23,25 @@ impl Ledger {
     #[implements("FR-035-AC-7")]
     pub fn record_assignment(&mut self, report: &AssignReport) -> Result<i64, LedgerError> {
         let tx = self.connection.transaction()?;
+        // A retry returns the original relay timestamp, including after a lost reply.
+        // Recover the prior row without marking a newer assignment replaced.
+        if let Some(id) = tx
+            .query_row(
+                "SELECT id FROM assignment_history
+             WHERE lane=?1 AND ticket=?2 AND assigned_at=?3 AND sender_role=?4 AND sender_addr=?5",
+                params![
+                    report.lane,
+                    report.tickets.join(","),
+                    report.sent_at_ms,
+                    report.sender_role,
+                    report.sender_addr
+                ],
+                |row| row.get(0),
+            )
+            .optional()?
+        {
+            return Ok(id);
+        }
         tx.execute(
             "INSERT INTO assignment_history(lane, ticket, assigned_at, sender_role, sender_addr)
              VALUES(?1,?2,?3,?4,?5)",
@@ -291,12 +310,12 @@ mod tests {
             tickets: vec!["SWM-1".to_owned(), "SWM-2".to_owned()],
             scope: crate::work_scope::Scope::default(),
             sent_at_ms: 10,
-            scope_set_at_ms: Some(1),
+            scope_set_at_ms: 10,
             previous_tickets: Vec::new(),
-            scope_write_error: None,
             defects: Vec::new(),
         };
-        ledger.record_assignment(&report).unwrap();
+        let id = ledger.record_assignment(&report).unwrap();
+        assert_eq!(ledger.record_assignment(&report).unwrap(), id);
         report.tickets = vec!["SWM-3".to_owned()];
         report.sent_at_ms = 20;
         ledger.record_assignment(&report).unwrap();

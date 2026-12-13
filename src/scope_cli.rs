@@ -411,22 +411,27 @@ impl Owner {
             ),
             Self::Lane(lane) => {
                 let mut relay = relay()?;
+                let (previous, revision) =
+                    ix_board::fleet::lane_scope::read_versioned(&mut relay, lane)
+                        .map_err(relay_error)?;
                 let mut scope = scope;
                 if let Some(scope) = &mut scope {
                     let held =
                         ix_board::fleet::lane_scope::read_all(&mut relay).map_err(relay_error)?;
                     refuse_reserved(&held, lane, scope)?;
-                    // The relay lane scope has no revision: read, then write.
                     if keep_description {
                         scope.description =
-                            ix_board::work_scope::kept_description(held.get(&lane.to_lowercase()));
+                            ix_board::work_scope::kept_description(previous.as_ref());
                     }
                 }
                 match scope {
                     Some(scope) => {
-                        ix_board::fleet::lane_scope::write(&mut relay, lane, &scope).map(Some)
+                        ix_board::fleet::lane_scope::write(&mut relay, lane, &scope, revision)
+                            .map(Some)
                     }
-                    None => ix_board::fleet::lane_scope::clear(&mut relay, lane).map(|_| None),
+                    None => {
+                        ix_board::fleet::lane_scope::clear(&mut relay, lane, revision).map(|_| None)
+                    }
                 }
                 .map_err(relay_error)
             }

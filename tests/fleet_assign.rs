@@ -8,7 +8,7 @@
 
 use ix_board::fleet::FleetConfig;
 use ix_board::fleet::assign::{
-    AssignBus, AssignCaller, AssignError, AssignFailure, AssignLedger, AssignReport, AssignRequest,
+    AssignBus, AssignCaller, AssignError, AssignLedger, AssignReport, AssignRequest, AssignWriter,
     NoLedger, RegistryView, assign, assignment_batch, assignment_text, render_text,
 };
 use ix_board::fleet::ledger::AssignSink;
@@ -162,22 +162,6 @@ impl AssignBus for MemBus {
             })
             .collect())
     }
-    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure> {
-        self.calls.push("assign");
-        if self.fail_send {
-            return Err(AssignFailure::NotSent("injected send failure".into()));
-        }
-        self.sent.push(msg.clone());
-        if self.fail_write {
-            return Err(AssignFailure::SentScopeNotStored(
-                "injected scope failure".into(),
-            ));
-        }
-        self.lists.insert(lane.to_owned(), scope.tickets());
-        self.descriptions
-            .insert(lane.to_owned(), scope.description.clone());
-        Ok(1_000)
-    }
     fn receipt_history(&mut self, _: i64) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
         self.calls.push("receipts");
         Ok((vec![], vec![]))
@@ -185,6 +169,35 @@ impl AssignBus for MemBus {
     fn lane_events(&mut self, _: &str) -> Result<Vec<ObservedEvent>, String> {
         self.calls.push("events");
         Ok(vec![])
+    }
+}
+
+impl AssignWriter for MemBus {
+    fn lane_revision(&mut self, _: &str) -> Result<u64, String> {
+        self.calls.push("revision");
+        Ok(7)
+    }
+
+    fn assign(
+        &mut self,
+        lane: &str,
+        scope: &Scope,
+        msg: &Message,
+        revision: u64,
+    ) -> Result<i64, String> {
+        self.calls.push("assign");
+        assert_eq!(revision, 7);
+        if self.fail_send {
+            return Err("injected send failure".into());
+        }
+        if self.fail_write {
+            return Err("stale scope revision".into());
+        }
+        self.sent.push(msg.clone());
+        self.lists.insert(lane.to_owned(), scope.tickets());
+        self.descriptions
+            .insert(lane.to_owned(), scope.description.clone());
+        Ok(1_000)
     }
 }
 
@@ -261,7 +274,7 @@ fn a_sent_assignment_stores_the_list_records_the_row_and_returns_without_waiting
     assert_eq!(bus.lists[LANE], ["SWM-211", "SWM-212"]);
     assert_eq!(
         bus.calls,
-        ["registry", "lane_scopes", "assign"],
+        ["registry", "revision", "lane_scopes", "assign"],
         "the command neither waits nor reads receipts or lane events"
     );
     let [message] = bus.sent.as_slice() else {
@@ -355,54 +368,23 @@ fn a_send_failure_writes_no_list_and_no_row() {
 
 #[trace("FR-035-AC-3", "FR-055-AC-14")]
 #[test]
-fn a_scope_write_failure_after_the_send_says_do_not_resend_and_records_the_row() {
+fn a_competing_scope_edit_prevents_enqueue_and_the_ledger_write() {
     let mut bus = MemBus::new();
     bus.fail_write = true;
     let ledger = Ledger::new();
-    let report = assign(
+    let error = assign(
         &mut bus,
         &mut ledger.sink(),
         &request(LANE, &["SWM-211"]),
         &batch(vec![open("SWM-211")]),
         &orchestrator(),
     )
-    .unwrap();
-    let message = report.scope_write_error.clone().unwrap();
-    assert!(message.contains(LANE) && message.contains("injected scope failure"));
-    assert!(!report.succeeded());
-    assert!(message.contains("do not resend") && message.contains("scope set --lane"));
-    assert!(render_text(&report).starts_with("sent, scope not stored "));
-    assert_eq!(bus.sent.len(), 1, "the message stays sent");
-    assert_eq!(ledger.rows().len(), 1);
-}
-
-#[trace("FR-055-AC-23")]
-#[test]
-fn the_rerun_command_after_a_failed_scope_write_repeats_a_given_description() {
-    let rerun = |description: Option<&str>| {
-        let mut bus = MemBus::new();
-        bus.fail_write = true;
-        let req = AssignRequest::new(
-            LANE.to_owned(),
-            ticket_scope(&["SWM-211"]).refs,
-            description.map(str::to_owned),
-            "x",
-            Some(ORCHESTRATOR.to_owned()),
-        );
-        assert_eq!(req.keep_description, description.is_none());
-        let report = assign(
-            &mut bus,
-            &mut NoLedger,
-            &req,
-            &batch(vec![open("SWM-211")]),
-            &orchestrator(),
-        )
-        .unwrap();
-        report.scope_write_error.unwrap()
-    };
-    assert!(rerun(Some("it's new")).contains(r"SWM-211 --description 'it'\''s new'`"));
-    assert!(rerun(Some("")).contains("SWM-211 --description ''`"));
-    assert!(!rerun(None).contains("--description"));
+    .unwrap_err();
+    assert!(error.to_string().contains("stale scope revision"));
+    assert!(error.operational());
+    assert!(bus.sent.is_empty());
+    assert!(bus.lists.is_empty());
+    assert!(ledger.rows().is_empty());
 }
 
 #[trace("FR-035-AC-14")]
@@ -717,6 +699,23 @@ fn the_relay_holds_the_sent_message_and_the_ordered_list() {
         ["SWM-211", "SWM-212"]
     );
     assert_eq!(scope.set_by, ORCHESTRATOR);
+    assert_eq!(report.sent_at_ms, scope.set_at_ms);
+    assert_eq!(report.scope.set_at_ms, scope.set_at_ms);
+    let replay = assign(
+        &mut relay,
+        &mut ledger.sink(),
+        &request(&addr, &["SWM-211", "SWM-212"]),
+        &batch(vec![open("SWM-211"), open("SWM-212")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert_eq!(replay.sent_at_ms, report.sent_at_ms);
+    let (held, revision) = ix_board::fleet::lane_scope::read_versioned(&mut relay, &addr).unwrap();
+    assert_eq!(revision, 1);
+    assert_eq!(held.as_ref(), Some(&report.scope));
+    assert!(ix_board::fleet::lane_scope::clear(&mut relay, &addr, 0).is_err());
+    assert!(ix_board::fleet::lane_scope::write(&mut relay, &addr, &report.scope, 0).is_err());
+    assert_eq!(relay.lane_scope(&addr).unwrap(), Some(scope));
     assert_eq!(relay.inbox_len(&name).unwrap(), 1);
     assert_eq!(ledger.rows().len(), 1);
 }

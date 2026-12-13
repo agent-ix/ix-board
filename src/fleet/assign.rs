@@ -96,8 +96,8 @@ pub enum AssignError {
     /// A relay read failed before the send.
     #[error("relay: {0}")]
     Relay(String),
-    /// The send failed; nothing was stored.
-    #[error("send failed, list unchanged: {0}")]
+    /// The relay refused the assignment or the transaction result was lost.
+    #[error("assignment failed: {0}")]
     Send(String),
     /// The ledger path could not be resolved.
     #[error("ledger: {0}")]
@@ -138,11 +138,9 @@ pub struct AssignReport {
     /// Relay time of the send, Unix milliseconds.
     pub sent_at_ms: i64,
     /// Relay time the stored scope was set, Unix milliseconds.
-    pub scope_set_at_ms: Option<i64>,
+    pub scope_set_at_ms: i64,
     /// The list the lane held before this assignment.
     pub previous_tickets: Vec<String>,
-    /// Why the list write failed after the send.
-    pub scope_write_error: Option<String>,
     /// Failures that did not stop the command but make its result incomplete.
     pub defects: Vec<AssignDefect>,
 }
@@ -152,7 +150,7 @@ impl AssignReport {
     #[must_use]
     #[implements("FR-035-AC-5", "FR-035-AC-14")]
     pub fn succeeded(&self) -> bool {
-        self.scope_write_error.is_none() && self.defects.is_empty()
+        self.defects.is_empty()
     }
 }
 
@@ -187,15 +185,6 @@ pub struct RegistryView {
 }
 
 /// The relay operations `fleet assign`, the action-send record and the scope reader use.
-/// Why one relay-core assignment did not complete.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AssignFailure {
-    /// Nothing was sent.
-    NotSent(String),
-    /// The message was sent but the lane scope was not stored; it must not be sent again.
-    SentScopeNotStored(String),
-}
-
 pub trait AssignBus {
     /// The registry and the relay clock.
     ///
@@ -209,15 +198,6 @@ pub trait AssignBus {
     ///
     /// The relay could not be read.
     fn lane_scopes(&mut self) -> Result<BTreeMap<String, Scope>, String>;
-    /// Sends `msg`, then stores `scope` as the lane's scope, in one relay-core
-    /// [`Relay::assign`] call. Returns the relay time the stored scope was set.
-    ///
-    /// # Errors
-    ///
-    /// [`AssignFailure::NotSent`] when nothing was sent, and
-    /// [`AssignFailure::SentScopeNotStored`] when the message was sent but the scope was
-    /// not stored.
-    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure>;
     /// Transport receipts observed at or after `since_ms`, with named coverage limitations.
     ///
     /// # Errors
@@ -272,17 +252,6 @@ impl AssignBus for Relay {
 
     fn lane_scopes(&mut self) -> Result<BTreeMap<String, Scope>, String> {
         super::lane_scope::read_all(self)
-    }
-
-    #[implements("FR-055-AC-11", "FR-055-AC-14")]
-    fn assign(&mut self, lane: &str, scope: &Scope, msg: &Message) -> Result<i64, AssignFailure> {
-        match Relay::assign(self, lane, &scope.into(), msg) {
-            Ok(assigned) => Ok(assigned.scope.set_at_ms),
-            Err(relay_core::Error::Assign(
-                relay_core::assignment::AssignError::SentScopeNotStored { reason, .. },
-            )) => Err(AssignFailure::SentScopeNotStored(reason)),
-            Err(error) => Err(AssignFailure::NotSent(error.to_string())),
-        }
     }
 
     #[implements("FR-039-AC-13")]
@@ -398,20 +367,43 @@ impl AssignRequest {
     }
 }
 
-/// The command that stores a scope whose message was sent but whose write failed. A given
-/// description is repeated, `""` when cleared; a kept one is left to the stored scope.
-#[implements("FR-055-AC-23")]
-fn rerun_command(lane: &str, scope: &Scope, keep_description: bool) -> String {
-    let mut command = format!("ix-board scope set --lane {lane}");
-    for r in &scope.refs {
-        command.push(' ');
-        command.push_str(&r.key());
+/// Versioned writes are available only to the assignment path.
+pub trait AssignWriter: AssignBus {
+    /// Read the revision before reading any description or previous tickets.
+    ///
+    /// # Errors
+    /// The relay could not be read.
+    fn lane_revision(&mut self, lane: &str) -> Result<u64, String>;
+
+    /// Reserve the scope and enqueue atomically, returning the original commit time on replay.
+    ///
+    /// # Errors
+    /// The relay refused the request or its reply was lost.
+    fn assign(
+        &mut self,
+        lane: &str,
+        scope: &Scope,
+        msg: &Message,
+        expected_revision: u64,
+    ) -> Result<i64, String>;
+}
+
+impl AssignWriter for Relay {
+    fn lane_revision(&mut self, lane: &str) -> Result<u64, String> {
+        super::lane_scope::read_versioned(self, lane).map(|(_, revision)| revision)
     }
-    if !keep_description {
-        let text = scope.description.as_deref().unwrap_or_default();
-        command.push_str(&format!(" --description '{}'", text.replace('\'', r"'\''")));
+
+    fn assign(
+        &mut self,
+        lane: &str,
+        scope: &Scope,
+        msg: &Message,
+        expected_revision: u64,
+    ) -> Result<i64, String> {
+        Relay::assign(self, lane, &scope.into(), msg, expected_revision)
+            .map(|assigned| assigned.scope.set_at_ms)
+            .map_err(|error| error.to_string())
     }
-    command
 }
 
 fn closed(issue: &Issue) -> bool {
@@ -636,8 +628,7 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
 ///
 /// # Errors
 ///
-/// A refusal before any send, or a failed send, as [`AssignError`]. A list-write failure after
-/// an accepted send is an `Ok` report whose `scope_write_error` is set.
+/// A refusal or an unconfirmed relay transaction, as [`AssignError`].
 #[implements(
     "FR-035-AC-1",
     "FR-035-AC-3",
@@ -647,7 +638,7 @@ pub fn ticket_keys(configured: &[String], tickets: &[String]) -> Vec<String> {
 )]
 #[implements("FR-035-AC-13", "FR-035-AC-14", "FR-055-AC-23", "FR-035-AC-18")]
 pub fn assign(
-    bus: &mut impl AssignBus,
+    bus: &mut impl AssignWriter,
     ledger: &mut impl AssignLedger,
     request: &AssignRequest,
     batch: &IssueBatch,
@@ -710,6 +701,7 @@ pub fn assign(
         )));
     };
     let recipient = (*recipient).clone();
+    let revision = bus.lane_revision(&lane).map_err(AssignError::Relay)?;
     let held = bus.lane_scopes().map_err(AssignError::Relay)?;
     if let Some((ticket, holder)) = reserved_elsewhere(&held, &lane, &ids) {
         return Err(AssignError::AssignedElsewhere {
@@ -725,7 +717,6 @@ pub fn assign(
     let mut scope = request.scope.clone();
     scope.set_by.clone_from(&writer.name);
     if request.keep_description {
-        // The relay lane scope has no revision: this reads the scope just read above.
         scope.description = crate::work_scope::kept_description(
             held.iter()
                 .find(|(holder, _)| same_lane(holder, &lane))
@@ -748,32 +739,21 @@ pub fn assign(
         sent_at_ms: registry.now_ms,
         forwarded: false,
     };
-    let stored = match bus.assign(&lane, &scope, &message) {
-        Ok(set_at_ms) => Ok(set_at_ms),
-        Err(AssignFailure::NotSent(error)) => return Err(AssignError::Send(error)),
-        Err(AssignFailure::SentScopeNotStored(error)) => Err(error),
-    };
+    let set_at_ms = bus
+        .assign(&lane, &scope, &message, revision)
+        .map_err(AssignError::Send)?;
+    scope.set_at_ms = set_at_ms;
     let mut report = AssignReport {
         sender_role: "orchestrator".to_owned(),
         sender_addr: sender.to_string(),
         lane: lane.clone(),
         tickets: ids.clone(),
-        scope: scope.clone(),
-        sent_at_ms: registry.now_ms,
-        scope_set_at_ms: None,
+        scope,
+        sent_at_ms: set_at_ms,
+        scope_set_at_ms: set_at_ms,
         previous_tickets,
-        scope_write_error: None,
         defects: Vec::new(),
     };
-    match stored {
-        Ok(set_at_ms) => report.scope_set_at_ms = Some(set_at_ms),
-        Err(error) => {
-            report.scope_write_error = Some(format!(
-                "sent, scope not stored; do not resend; rerun `{}`: {error}",
-                rerun_command(&lane, &scope, request.keep_description)
-            ));
-        }
-    }
     if let Err(error) = ledger.record(&report) {
         report.defects.push(AssignDefect {
             kind: "ledger_unwritable".to_owned(),
@@ -787,28 +767,18 @@ pub fn assign(
 #[must_use]
 #[implements("FR-055-AC-23")]
 pub fn render_text(report: &AssignReport) -> String {
-    let status = if report.succeeded() {
-        "sent"
-    } else if report.scope_write_error.is_some() {
-        "sent, scope not stored"
-    } else {
-        "failed"
-    };
+    let status = if report.succeeded() { "sent" } else { "failed" };
     let mut lines = vec![format!(
         "{status} lane={} tickets={}",
         report.lane,
         report.tickets.join(",")
     )];
-    if let Some(set_at_ms) = report.scope_set_at_ms {
-        lines.push(format!("scope_set_at_ms: {set_at_ms}"));
-    }
+    lines.push(format!("scope_set_at_ms: {}", report.scope_set_at_ms));
     lines.push(format!(
         "description: {}",
         report.scope.description.as_deref().unwrap_or("(none)")
     ));
-    if let Some(error) = &report.scope_write_error {
-        lines.push(format!("error: {error}"));
-    }
+
     for defect in &report.defects {
         lines.push(format!("defect: {} {}", defect.kind, defect.detail));
     }

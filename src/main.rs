@@ -947,8 +947,6 @@ fn output_outcome(output: &Output) -> Outcome {
         }
         Output::Fleet(_) => Outcome::Ok,
         Output::FleetAssign(report) if report.succeeded() => Outcome::Ok,
-        // Sent but not stored: a distinct exit so the caller reruns `scope set`, never resends.
-        Output::FleetAssign(report) if report.scope_write_error.is_some() => Outcome::Partial,
         Output::FleetAssign(_) => Outcome::Internal,
         // A committed tick succeeded; per-host defects are in its `complete` field and
         // `unavailable` list, not in the exit status.
@@ -6745,9 +6743,8 @@ mod fleet_assign_output {
             tickets: vec!["SWM-211".into()],
             scope: ix_board::work_scope::Scope::default(),
             sent_at_ms: 2,
-            scope_set_at_ms: Some(1),
+            scope_set_at_ms: 1,
             previous_tickets: vec![],
-            scope_write_error: None,
             defects: vec![],
         }
     }
@@ -6760,20 +6757,9 @@ mod fleet_assign_output {
         assert_eq!(output_outcome(&Output::FleetAssign(sent)).code(), 0);
     }
 
-    #[trace("FR-035-AC-3", "FR-055-AC-14")]
     #[trace("FR-035-AC-14")]
     #[test]
-    fn a_scope_or_ledger_failure_after_the_send_exits_non_zero_and_distinctly() {
-        let mut failed = report();
-        failed.scope_write_error = Some("sent, scope not stored; do not resend".into());
-        assert_eq!(
-            output_outcome(&Output::FleetAssign(failed.clone())).code(),
-            Outcome::Partial.code()
-        );
-        assert_ne!(Outcome::Partial.code(), 0);
-        let text = render_human(&Output::FleetAssign(failed));
-        assert!(text.starts_with("sent, scope not stored "), "{text}");
-        assert!(text.contains("do not resend"), "{text}");
+    fn a_ledger_failure_after_the_send_exits_non_zero() {
         let mut ledger = report();
         ledger.defects.push(AssignDefect {
             kind: "ledger_unwritable".into(),
