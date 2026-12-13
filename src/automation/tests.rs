@@ -231,3 +231,72 @@ fn automation_coordinator_can_only_be_removed_with_guard_off() {
     let program = set_fields(&mut store, "SWM", PLANNER, off).unwrap();
     assert!(program.scope().coordinator.is_none());
 }
+
+#[test]
+fn automation_new_competing_roster_invalidates_a_prior_grant_even_with_case_changes() {
+    let (mut store, def, data) = fixture();
+    let granted = approve()
+        .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+        .unwrap();
+    let before = program_registry::Programs::read(&mut store).unwrap();
+    plan::unique_owner(&before, granted.name(), LANE).unwrap();
+    assert!(plan::unique_owner(&before, "OTHER", LANE).is_err());
+    for spelling in [LANE.to_owned(), LANE.to_uppercase()] {
+        let mut changed = store.clone();
+        let mut other = ProgramScope::new("OTHER");
+        other.lanes = granted.scope().lanes.clone();
+        other.lanes[0].address = spelling;
+        program_registry::create(&mut changed, &other, PLANNER).unwrap();
+        let now = program_registry::Programs::read(&mut changed).unwrap();
+        assert_eq!(
+            program_registry::fetch(&mut changed, "SWM")
+                .unwrap()
+                .revision(),
+            granted.revision()
+        );
+        assert!(
+            plan::unique_owner(&now, granted.name(), LANE)
+                .unwrap_err()
+                .contains("ambiguous roster")
+        );
+    }
+}
+
+#[test]
+fn automation_project_claim_rechecks_expiry_membership_and_reopened_prerequisites() {
+    let (mut store, def, mut data) = fixture();
+    data.projects[0].status_category = ProjectStatusCategory::Planned;
+    data.projects[0].status = "Planned".into();
+    data.issues[0].state_type = WorkflowStateType::Completed;
+    let granted = Approval::ApproveStart {
+        program: "SWM".into(),
+        project: "p".into(),
+        after: vec!["SWM-1".into()],
+    }
+    .write(&mut store, &def, PLANNER, || Ok(data.clone()))
+    .unwrap();
+    let p = granted.scope();
+    let start = &p.automation.starts[0];
+    assert!(plan::start_ready(p, &data, start).unwrap());
+    let now = data.fetched_at + 61;
+    assert!(
+        plan::confirm_start(p, &data, start, now)
+            .unwrap_err()
+            .contains("expired")
+    );
+    data.fetched_at = now;
+    plan::confirm_start(p, &data, start, now).unwrap();
+    data.issues[0].state_type = WorkflowStateType::Started;
+    assert!(
+        plan::confirm_start(p, &data, start, now)
+            .unwrap_err()
+            .contains("reopened")
+    );
+    data.issues[0].state_type = WorkflowStateType::Completed;
+    data.issues[0].project_id = None;
+    assert!(
+        plan::confirm_start(p, &data, start, now)
+            .unwrap_err()
+            .contains("out-of-scope")
+    );
+}

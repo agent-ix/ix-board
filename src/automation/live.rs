@@ -9,7 +9,7 @@ use super::{
     program_registry, snapshot,
 };
 use crate::{
-    LinearGraphQlSource, WorkspaceSnapshot,
+    Deadline, LinearGraphQlSource, SystemClock, WorkspaceSnapshot, WorkspaceSource,
     agents::{WorkerRole, WorkerState},
     fleet::{ClassKind, FleetConfig, FleetReport, LaneRow, lane_scope, ledger},
     lead,
@@ -38,9 +38,22 @@ impl Program<'_> {
     }
 
     #[implements("FR-061-AC-4")]
-    fn activate(&mut self, caller: &str, start: &Start) -> Result<(), String> {
+    fn activate(
+        &mut self,
+        caller: &str,
+        start: &Start,
+        baseline: &WorkspaceSnapshot,
+    ) -> Result<(), String> {
         let source = LinearGraphQlSource::from_env().map_err(|e| e.to_string())?;
         source.start_approved(&start.project, &start.updated_at, || {
+            // The pass snapshot may now be old. Force one bounded delta per actual
+            // claim, including when several projects are considered in one pass.
+            let deadline = Deadline::start(&SystemClock, Duration::from_secs(15));
+            let fresh = source
+                .refresh_workspace_evaluated(Some(baseline), Some(&deadline))
+                .map_err(|e| e.to_string())?;
+            plan::confirm_start(&self.program, &fresh, start, now_ms() / 1000)?;
+            deadline.remaining().map_err(|e| e.to_string())?;
             let grant = self
                 .program
                 .automation
@@ -146,6 +159,7 @@ fn eligible(row: &LaneRow, config: &FleetConfig) -> Result<(), String> {
 }
 
 struct Allocation<'a> {
+    programs: program_registry::Programs,
     config: &'a FleetConfig,
     data: &'a WorkspaceSnapshot,
     caller: Option<&'a str>,
@@ -164,6 +178,7 @@ impl Allocation<'_> {
         spent: &[String],
     ) -> Result<(Value, bool), String> {
         let lane = &row.lane;
+        plan::unique_owner(&self.programs, &p.doc.name, lane)?;
         let prior = self.held.get(&lane.to_lowercase());
         if prior != row.scope.as_ref() {
             return Err("scope changed".into());
@@ -198,6 +213,10 @@ impl Allocation<'_> {
             )?;
             let binding = &work.binding;
             let (fresh, revision) = lane_scope::read_versioned(p.relay, lane)?;
+            // Another program can add this lane without advancing our own revision.
+            let current = program_registry::Programs::load_within(Duration::from_secs(2))
+                .map_err(|e| e.to_string())?;
+            plan::unique_owner(&current, &p.doc.name, lane)?;
             if work.version != 3
                 || work.paused.is_some()
                 || !binding.address.eq_ignore_ascii_case(lane)
@@ -255,6 +274,8 @@ fn queues(
     }
     let fence = p.relay.lane_scopes().map_err(|e| e.to_string())?;
     let mut supply = Allocation {
+        programs: program_registry::Programs::load_within(Duration::from_secs(2))
+            .map_err(|e| e.to_string())?,
         config,
         data,
         caller,
@@ -321,7 +342,7 @@ fn starts(
         match plan::start_ready(&p.program, data, &start) {
             Ok(true) => {
                 if let Some(actor) = caller {
-                    p.activate(actor, &start)?;
+                    p.activate(actor, &start, data)?;
                     report["effect"] = json!("started");
                 } else {
                     report["effect"] = json!("would_start")

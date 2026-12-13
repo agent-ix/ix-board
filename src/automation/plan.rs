@@ -9,6 +9,26 @@ use crate::{Issue, Project, ProjectStatusCategory, WorkflowStateType};
 use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Apply the manual assignment ownership rule to both the grant and each later use.
+pub(super) fn unique_owner(
+    programs: &crate::program_registry::Programs,
+    name: &str,
+    lane: &str,
+) -> Result<(), String> {
+    if !programs.broken().is_empty() {
+        return Err("cannot verify ownership with unreadable program records".into());
+    }
+    let owner =
+        crate::program_registry::assignment_program(programs, lane).map_err(|e| e.to_string())?;
+    if owner.name() != name {
+        return Err(format!(
+            "lane {lane} belongs to {} instead of {name}",
+            owner.name()
+        ));
+    }
+    delivery_lane(owner.scope(), lane)
+}
+
 #[implements("FR-061-AC-1", "FR-061-AC-2")]
 pub(super) fn delivery_lane(p: &ProgramScope, lane: &str) -> Result<(), String> {
     let entry = p
@@ -101,6 +121,22 @@ pub(super) fn start_ready(
         }
     }
     Ok(true)
+}
+
+/// After the live status read, validate the refreshed workspace again before claiming.
+pub(super) fn confirm_start(
+    p: &ProgramScope,
+    data: &WorkspaceSnapshot,
+    start: &Start,
+    now: i64,
+) -> Result<(), String> {
+    if !(0..=60).contains(&now.saturating_sub(data.fetched_at)) {
+        return Err("expired project prerequisite evidence".into());
+    }
+    if !start_ready(p, data, start)? {
+        return Err("project prerequisite reopened before claim".into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, serde::Serialize)]

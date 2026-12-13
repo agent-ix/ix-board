@@ -196,8 +196,10 @@ impl Approval {
                 ..
             } => {
                 let data = read()?;
+                let programs =
+                    program_registry::Programs::read(store).map_err(|e| e.to_string())?;
                 for lane in &lanes {
-                    plan::delivery_lane(&program, lane)?;
+                    plan::unique_owner(&programs, def.name(), lane)?;
                 }
                 let tickets: Vec<_> = tickets
                     .into_iter()
