@@ -425,7 +425,7 @@ struct Subscription {
     interval: Duration,
 }
 
-#[implements("FR-058-AC-2", "FR-058-AC-3")]
+#[implements("FR-058-AC-2", "FR-058-AC-3", "FR-061-AC-5")]
 fn replay(args: &Args) -> Result<Subscription, &'static str> {
     let file = crate::settings_value().map_err(|_| "invalid configuration")?;
     let (mut config, definition) = FleetConfig::for_program(

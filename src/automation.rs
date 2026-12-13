@@ -14,6 +14,7 @@ use crate::program_review::ProgramScope;
 use crate::program_store::ProgramStore;
 use crate::work_scope::is_ticket_identifier;
 use crate::{LinearGraphQlSource, ReadPolicy, ReadService, WorkspaceSnapshot};
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, time::Duration};
 
@@ -62,10 +63,12 @@ pub struct Start {
 }
 
 impl Policy {
+    #[implements("FR-061-AC-1")]
     pub fn is_empty(&self) -> bool {
         self.queues.is_empty() && self.starts.is_empty()
     }
 
+    #[implements("FR-061-AC-1")]
     pub(crate) fn validate(&self) -> Result<(), String> {
         let mut names = BTreeSet::new();
         let mut ids = BTreeSet::new();
@@ -107,6 +110,7 @@ impl Policy {
     }
 }
 
+#[implements("FR-061-AC-1")]
 fn canonical(id: &str) -> bool {
     is_ticket_identifier(id) && id == id.to_ascii_uppercase()
 }
@@ -139,6 +143,7 @@ pub enum Approval {
     RevokeStart { program: String, project: String },
 }
 
+#[implements("FR-061-AC-2", "FR-061-AC-4")]
 fn snapshot(max_age: Duration) -> Result<WorkspaceSnapshot, String> {
     LinearGraphQlSource::from_env()
         .and_then(ReadService::open_default)
@@ -156,6 +161,7 @@ impl Approval {
     ///
     /// # Errors
     /// Refuses unverified planners, stale revisions, invalid grants and missing evidence.
+    #[implements("FR-061-AC-1")]
     pub fn apply(self) -> Result<ProgramDefinition, String> {
         let program = match &self {
             Self::ApproveQueue { program, .. }
@@ -169,6 +175,7 @@ impl Approval {
         self.write(&mut store, &def, &caller, || snapshot(Duration::ZERO))
     }
 
+    #[implements("FR-061-AC-1", "FR-061-AC-4")]
     fn write(
         self,
         store: &mut dyn ProgramStore,
@@ -250,6 +257,7 @@ impl Approval {
     }
 }
 
+#[implements("FR-061-AC-1")]
 fn matches_role(role: &Option<String>, caller: &str) -> bool {
     role.as_deref()
         .is_some_and(|r| r.eq_ignore_ascii_case(caller))

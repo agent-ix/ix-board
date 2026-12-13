@@ -337,6 +337,7 @@ pub struct ProgramShow {
 }
 
 impl ProgramShow {
+    #[implements("FR-061-AC-1")]
     fn of(program: &ProgramDefinition) -> Self {
         let file = program.scope();
         Self {
@@ -625,6 +626,7 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
 ///
 /// As each command.
 #[implements("FR-055-AC-10", "FR-019-AC-9", "FR-057-AC-7")]
+#[implements("FR-061-AC-1", "FR-061-AC-6")]
 pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
     match command {
         ProgramCommand::Approval(command) => {
@@ -942,6 +944,7 @@ pub fn render_scope_show(show: &ScopeShow) -> String {
 
 /// Text of `program show|create|lane add|lane remove`.
 #[implements("FR-057-AC-7")]
+#[implements("FR-061-AC-1")]
 pub fn render_program(show: &ProgramShow) -> String {
     let mut lines = vec![
         format!("program {} (revision {})", show.program, show.revision),

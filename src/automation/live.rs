@@ -15,6 +15,7 @@ use crate::{
     lead,
     work_scope::{Scope, now_ms},
 };
+use ix_trace_rs::implements;
 use relay_core::{DirectoryRead, Message, Relay, Target, program::ProgramDoc};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, time::Duration};
@@ -26,6 +27,7 @@ struct Program<'a> {
 }
 
 impl Program<'_> {
+    #[implements("FR-061-AC-3", "FR-061-AC-4")]
     fn persist(&mut self, caller: &str) -> Result<(), String> {
         let body = self.program.to_body().map_err(|e| e.to_string())?;
         self.doc = self
@@ -35,6 +37,7 @@ impl Program<'_> {
         Ok(())
     }
 
+    #[implements("FR-061-AC-4")]
     fn activate(&mut self, caller: &str, start: &Start) -> Result<(), String> {
         let source = LinearGraphQlSource::from_env().map_err(|e| e.to_string())?;
         source.start_approved(&start.project, &start.updated_at, || {
@@ -55,6 +58,7 @@ impl Program<'_> {
         self.persist(caller)
     }
 
+    #[implements("FR-061-AC-3")]
     fn shortage(&mut self, queue: &Queue, caller: &str) -> Result<&'static str, String> {
         let planner = &queue.approved_by;
         let recipient = if caller.eq_ignore_ascii_case(planner) {
@@ -99,6 +103,7 @@ impl Program<'_> {
     }
 }
 
+#[implements("FR-061-AC-2", "FR-061-AC-3")]
 fn eligible(row: &LaneRow, config: &FleetConfig) -> Result<(), String> {
     if row.pause.is_some()
         || !matches!(
@@ -150,6 +155,7 @@ struct Allocation<'a> {
 }
 
 impl Allocation<'_> {
+    #[implements("FR-061-AC-2", "FR-061-AC-3")]
     fn replenish(
         &mut self,
         p: &mut Program<'_>,
@@ -233,6 +239,7 @@ impl Allocation<'_> {
     }
 }
 
+#[implements("FR-061-AC-2", "FR-061-AC-3", "FR-061-AC-5")]
 fn queues(
     p: &mut Program<'_>,
     config: &FleetConfig,
@@ -296,6 +303,7 @@ fn queues(
     Ok(results)
 }
 
+#[implements("FR-061-AC-4", "FR-061-AC-5")]
 fn starts(
     p: &mut Program<'_>,
     data: &WorkspaceSnapshot,
@@ -327,6 +335,7 @@ fn starts(
     Ok(results)
 }
 
+#[implements("FR-061-AC-5")]
 pub(crate) fn tick(
     def: &ProgramDefinition,
     config: &FleetConfig,

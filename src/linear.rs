@@ -2063,6 +2063,7 @@ impl ProjectMutationSource for LinearGraphQlSource {
 impl LinearGraphQlSource {
     /// Resolve the live status before claiming, then verify the write against Linear.
     /// A failed or uncertain mutation is never retried by the watcher.
+    #[implements("FR-061-AC-4")]
     pub(crate) fn start_approved(
         &self,
         id: &str,
@@ -3554,6 +3555,7 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-061-AC-4")]
     fn automation_start_requires_live_version_claim_and_linear_readback() {
         let status = |name: &str, kind: &str| {
             serde_json::json!({"data":{"project":{

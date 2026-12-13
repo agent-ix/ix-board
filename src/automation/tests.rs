@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::{IssueId, ProjectStatusCategory, WorkflowStateType, program_store::MemoryStore};
+use ix_trace_rs::trace;
 use serde_json::{from_value, json};
 use std::collections::BTreeMap;
 
@@ -57,6 +58,7 @@ fn approve() -> Approval {
 }
 
 #[test]
+#[trace("FR-061-AC-1", "FR-061-AC-5")]
 fn automation_grants_require_planner_and_current_revision() {
     let (mut store, def, data) = fixture();
     assert!(def.scope().to_body().unwrap().get("automation").is_none());
@@ -98,6 +100,7 @@ fn automation_grants_require_planner_and_current_revision() {
 }
 
 #[test]
+#[trace("FR-061-AC-2", "FR-061-AC-3")]
 fn automation_fixed_order_skips_blocked_spent_owned_and_unapproved() {
     let (mut store, def, mut data) = fixture();
     let approved = approve()
@@ -144,6 +147,7 @@ fn automation_fixed_order_skips_blocked_spent_owned_and_unapproved() {
 }
 
 #[test]
+#[trace("FR-061-AC-2", "FR-061-AC-3")]
 fn automation_inventory_preserves_work_and_defers_unknown_ownership() {
     let (mut store, def, mut data) = fixture();
     let approved = approve()
@@ -171,6 +175,7 @@ fn automation_inventory_preserves_work_and_defers_unknown_ownership() {
 }
 
 #[test]
+#[trace("FR-061-AC-4")]
 fn automation_project_approval_waits_and_rejects_pause_change_or_replay() {
     let (mut store, def, mut data) = fixture();
     let approve = || Approval::ApproveStart {
@@ -204,6 +209,7 @@ fn automation_project_approval_waits_and_rejects_pause_change_or_replay() {
 }
 
 #[test]
+#[trace("FR-061-AC-6")]
 fn automation_coordinator_can_only_be_removed_with_guard_off() {
     use program_registry::{ProgramFields, set_fields};
     let (mut store, _, _) = fixture();

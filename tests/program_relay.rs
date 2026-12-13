@@ -328,6 +328,7 @@ fn a_record_that_does_not_decode_is_listed_and_deleted_and_the_other_programs_ke
     assert_eq!(listed["programs"][0]["program"], "DEMO");
 }
 
+#[trace("FR-061-AC-1", "FR-061-AC-5", "FR-061-AC-6")]
 #[test]
 fn automation_grants_survive_program_edits_and_only_planner_can_revoke() {
     let planner = "host-a:demo:plan";

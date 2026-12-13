@@ -5460,6 +5460,7 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-061-AC-1", "FR-061-AC-5", "FR-061-AC-6")]
     fn automation_cli_requires_fixed_ids_and_separates_controls() {
         let parse = |cmd: &str| Cli::try_parse_from(cmd.split_ascii_whitespace());
         assert!(

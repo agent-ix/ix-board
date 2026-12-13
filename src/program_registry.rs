@@ -1138,7 +1138,7 @@ pub struct ProgramFields {
 ///
 /// No field is given, an address is not `server:workspace:tab`, a value is empty, or the edit
 /// fails.
-#[implements("FR-055-AC-17")]
+#[implements("FR-055-AC-17", "FR-061-AC-6")]
 pub fn set_fields(
     store: &mut dyn ProgramStore,
     program: &str,

@@ -214,7 +214,7 @@ impl ProgramScope {
         Ok(serde_json::to_value(self)?)
     }
 
-    #[implements("FR-057-AC-7")]
+    #[implements("FR-057-AC-7", "FR-061-AC-1")]
     fn validate(&self) -> Result<(), ProgramReviewError> {
         self.automation
             .validate()
@@ -316,6 +316,7 @@ impl ProgramScope {
 
     /// A new version-1 program with roles and no scope.
     #[must_use]
+    #[implements("FR-061-AC-1")]
     pub fn new(program: &str) -> Self {
         Self {
             automation: Default::default(),

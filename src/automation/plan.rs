@@ -6,8 +6,10 @@
 use super::{ProgramScope, Queue, Start, StartState, WorkspaceSnapshot, matches_role};
 use crate::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use crate::{Issue, Project, ProjectStatusCategory, WorkflowStateType};
+use ix_trace_rs::implements;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[implements("FR-061-AC-1", "FR-061-AC-2")]
 pub(super) fn delivery_lane(p: &ProgramScope, lane: &str) -> Result<(), String> {
     let entry = p
         .lanes
@@ -20,6 +22,7 @@ pub(super) fn delivery_lane(p: &ProgramScope, lane: &str) -> Result<(), String> 
     Ok(())
 }
 
+#[implements("FR-061-AC-1", "FR-061-AC-2")]
 pub(super) fn member<'a>(
     p: &ProgramScope,
     data: &'a WorkspaceSnapshot,
@@ -38,6 +41,7 @@ pub(super) fn member<'a>(
     Ok(issue)
 }
 
+#[implements("FR-061-AC-4")]
 pub(super) fn project<'a>(
     p: &ProgramScope,
     data: &'a WorkspaceSnapshot,
@@ -56,6 +60,7 @@ pub(super) fn project<'a>(
     Ok(proj)
 }
 
+#[implements("FR-061-AC-4")]
 pub(super) fn planned(proj: &Project) -> Result<&str, String> {
     if !matches!(
         proj.status_category,
@@ -74,6 +79,7 @@ pub(super) fn planned(proj: &Project) -> Result<&str, String> {
         .ok_or_else(|| "project version unknown".into())
 }
 
+#[implements("FR-061-AC-4")]
 pub(super) fn start_ready(
     p: &ProgramScope,
     data: &WorkspaceSnapshot,
@@ -104,6 +110,7 @@ pub(super) struct Inventory {
     pub unavailable: BTreeMap<String, &'static str>,
 }
 
+#[implements("FR-061-AC-2")]
 pub(super) fn inventory(
     p: &ProgramScope,
     q: &Queue,
@@ -172,6 +179,7 @@ pub(super) fn inventory(
 }
 
 // A parent reference can implicitly authorize descendants. Grant only leaf starts.
+#[implements("FR-061-AC-2")]
 fn unclaimed(p: &ProgramScope, data: &WorkspaceSnapshot, id: &str) -> bool {
     data.issues
         .iter()
@@ -197,6 +205,7 @@ fn unclaimed(p: &ProgramScope, data: &WorkspaceSnapshot, id: &str) -> bool {
         })
 }
 
+#[implements("FR-061-AC-3")]
 pub(super) fn append(current: Option<&Scope>, additions: &[String], actor: &str) -> Scope {
     let mut next = Scope::new(
         current.map(|s| s.refs.clone()).unwrap_or_default(),
