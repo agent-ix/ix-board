@@ -107,7 +107,7 @@ fn delivery_tick_waits_for_real_readiness_and_keeps_blocked_reservations() {
     use serde_json::json;
     let project = |id: &str, status: &str| {
         serde_json::from_value(json!({
-            "id":id,"name":id,"status":status,"priority":1,"sort_order":1,
+            "id":id,"name":id,"description":"","status":status,"priority":1,"sort_order":1,
             "team_keys":[],"milestones":[],"initiatives":[]
         }))
         .unwrap()
