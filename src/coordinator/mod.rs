@@ -166,6 +166,9 @@ pub struct Inventory {
     pub open_tickets: BTreeMap<String, String>,
     /// Every ticket positively resolved inside the configured project scope.
     pub member_tickets: BTreeSet<String>,
+    /// Started duties and authorized coding starts, including those already owned.
+    #[serde(default)]
+    pub actionable_tickets: BTreeSet<String>,
     /// Explicit native terminal states; absence never proves completion.
     pub terminal_tickets: BTreeMap<String, crate::WorkflowStateType>,
     /// Whether scope, blocker references, PRs, branches and assignments were all readable.

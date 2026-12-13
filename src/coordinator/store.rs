@@ -345,7 +345,21 @@ impl Store {
             let remaining = remaining_assignments(&observation, lane);
             let assignments = remaining.as_deref();
             if lane.class == ClassKind::Idle && lane.unavailable.is_none() {
-                let first_ticket = assignments.and_then(|tickets| tickets.first()).cloned();
+                let first_ticket = assignments
+                    .and_then(|tickets| {
+                        tickets.iter().find(|ticket| {
+                            observation
+                                .inventory
+                                .actionable_tickets
+                                .contains(&ticket.to_ascii_uppercase())
+                        })
+                    })
+                    .cloned();
+                if first_ticket.is_none() && assignments.is_some_and(|tickets| !tickets.is_empty())
+                {
+                    // Open but blocked work still reserves the lane.
+                    continue;
+                }
                 let kind = if first_ticket.is_some() {
                     ConditionKind::AssignedIdle
                 } else {
@@ -393,7 +407,7 @@ impl Store {
                     finding.idle_since_ms = Some(since);
                     finding.action = if let Some(ticket) = &first_ticket {
                         format!(
-                            "Resume assigned ticket {ticket}, the head of the lane's assignment list"
+                            "Resume assigned ticket {ticket}, the first actionable item in the lane's assignment list"
                         )
                     } else {
                         format!(
@@ -635,10 +649,31 @@ impl Store {
             if lines.len() >= 5 {
                 break;
             }
+            if finding.kind != ConditionKind::SourceFault
+                && (report.inventory.observed_ms > now
+                    || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)
+            {
+                continue;
+            }
+            // Older cached reports lack positive delivery eligibility evidence.
+            let actionable = |ticket: &str| {
+                report
+                    .inventory
+                    .actionable_tickets
+                    .contains(&ticket.to_ascii_uppercase())
+            };
             if finding.kind == ConditionKind::NeedsAssignment
                 && (staffing_claims >= report.inventory.ready.len()
-                    || report.inventory.observed_ms > now
-                    || now.saturating_sub(report.inventory.observed_ms) > CACHE_MAX_AGE_MS)
+                    || !report
+                        .inventory
+                        .ready
+                        .iter()
+                        .all(|ticket| actionable(ticket)))
+            {
+                continue;
+            }
+            if finding.kind == ConditionKind::AssignedIdle
+                && !finding.ticket.as_deref().is_some_and(actionable)
             {
                 continue;
             }
@@ -1158,6 +1193,7 @@ mod generation_race_tests {
                         ready: Vec::new(),
                         open_tickets: BTreeMap::new(),
                         member_tickets: Default::default(),
+                        actionable_tickets: Default::default(),
                         terminal_tickets: BTreeMap::new(),
                         complete: false,
                         unavailable: Vec::new(),
@@ -1190,6 +1226,7 @@ mod generation_race_tests {
                 ready: Vec::new(),
                 open_tickets: BTreeMap::new(),
                 member_tickets: Default::default(),
+                actionable_tickets: Default::default(),
                 terminal_tickets: BTreeMap::new(),
                 complete: false,
                 unavailable: Vec::new(),

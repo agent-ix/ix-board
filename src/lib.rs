@@ -1274,6 +1274,42 @@ fn ready_queue_for(
     ready_queue_within(snapshot, is_member, Budget::unbounded())
 }
 
+struct DeliveryQueue {
+    starts: Vec<ReadyItem>,
+    actionable: BTreeSet<String>,
+}
+
+/// Preserve queue order for new starts. Started duties remain actionable for
+/// their owner even when new work in the project cannot start.
+fn delivery_queue(
+    snapshot: &WorkspaceSnapshot,
+    members: &BTreeSet<String>,
+) -> Result<DeliveryQueue, String> {
+    let mut starts = ready_queue_for(snapshot, |issue| {
+        issue.state_type == WorkflowStateType::Unstarted
+            && members.contains(&issue.identifier.to_ascii_uppercase())
+    })
+    .map_err(|error| error.to_string())?;
+    starts.retain(|row| row.next_step == NextStep::Coding);
+    let mut actionable = starts
+        .iter()
+        .map(|row| row.identifier.to_ascii_uppercase())
+        .collect::<BTreeSet<_>>();
+    let mut seen = BTreeSet::new();
+    for issue in &snapshot.issues {
+        let key = issue.identifier.to_ascii_uppercase();
+        if members.contains(&key) {
+            if !seen.insert(key.clone()) {
+                return Err(format!("ambiguous ticket {key} in assignment snapshot"));
+            }
+            if issue.state_type == WorkflowStateType::Started {
+                actionable.insert(key);
+            }
+        }
+    }
+    Ok(DeliveryQueue { starts, actionable })
+}
+
 /// [`ready_queue_for`] that stops with [`Error::ReadTimeout`] once `budget` has expired.
 fn ready_queue_within(
     snapshot: &WorkspaceSnapshot,

@@ -206,6 +206,7 @@ fn failure_observation(reason: &str) -> Observation {
             member_tickets: std::collections::BTreeSet::new(),
             ready: Vec::new(),
             open_tickets: BTreeMap::new(),
+            actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
             complete: false,
             unavailable: vec![reason.to_owned()],

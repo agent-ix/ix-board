@@ -587,15 +587,7 @@ fn assignment_states(
         ));
     }
     let members = scope.members(snapshot);
-    let ready = crate::ready_queue_for(snapshot, |issue| {
-        issue.state_type == crate::WorkflowStateType::Unstarted
-            && members.contains(&issue.identifier.to_ascii_uppercase())
-    })
-    .map_err(|error| error.to_string())?
-    .into_iter()
-    .filter(|row| row.next_step == crate::NextStep::Coding)
-    .map(|row| row.identifier.to_ascii_uppercase())
-    .collect::<std::collections::BTreeSet<_>>();
+    let delivery = crate::delivery_queue(snapshot, &members)?;
     let mut states = BTreeMap::new();
     for issue in &snapshot.issues {
         let key = issue.identifier.to_ascii_uppercase();
@@ -604,14 +596,12 @@ fn assignment_states(
         }
         let state = if !crate::issue_is_open(issue) {
             AssignmentState::Terminal
-        } else if issue.state_type == crate::WorkflowStateType::Started || ready.contains(&key) {
+        } else if delivery.actionable.contains(&key) {
             AssignmentState::Actionable
         } else {
             AssignmentState::Pending
         };
-        if states.insert(key.clone(), state).is_some() {
-            return Err(format!("ambiguous ticket {key} in assignment snapshot"));
-        }
+        states.insert(key, state);
     }
     Ok(states)
 }
