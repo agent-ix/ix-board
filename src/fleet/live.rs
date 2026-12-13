@@ -153,6 +153,7 @@ pub fn record_session_turn_page(
 
 /// Reads the relay snapshot over one bounded connection. The URL and key prefix resolve like
 /// every ix-relay binary (`IX_RELAY_URL`, then `~/.ix/relay/config.toml`).
+#[implements("FR-034-AC-17")]
 pub fn read_relay(timeout: Duration) -> Result<RelaySnapshot, SourceError> {
     read_selected(timeout, None)
 }

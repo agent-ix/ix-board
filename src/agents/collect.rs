@@ -763,6 +763,7 @@ struct ClaudeMetadata {
     #[serde(default, rename = "stoppedByUser")]
     stopped: bool,
 }
+#[implements("FR-057-AC-12")]
 fn observation(
     id: AgentId,
     life: &Lifecycle,
