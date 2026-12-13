@@ -216,7 +216,8 @@ impl Store {
         "FR-054-AC-6",
         "FR-054-AC-13",
         "FR-054-AC-16",
-        "FR-054-AC-17"
+        "FR-054-AC-17",
+        "FR-054-AC-22"
     )]
     fn observe_inner(
         &mut self,
@@ -599,7 +600,7 @@ impl Store {
         Ok(report)
     }
 
-    #[implements("FR-054-AC-5", "FR-054-AC-6", "FR-054-AC-7")]
+    #[implements("FR-054-AC-5", "FR-054-AC-6", "FR-054-AC-7", "FR-054-AC-22")]
     pub(super) fn claim(
         &mut self,
         program: &str,

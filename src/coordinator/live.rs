@@ -497,7 +497,7 @@ fn read_workspace(timeout: Duration) -> Result<crate::WorkspaceSnapshot, GuardEr
         .map_err(|error| GuardError::Source(error.to_string()))
 }
 
-#[implements("FR-054-AC-2", "FR-054-AC-4")]
+#[implements("FR-054-AC-2", "FR-054-AC-4", "FR-054-AC-22")]
 fn evaluate_inventory(
     scope: &ProgramScope,
     snapshot: &crate::WorkspaceSnapshot,

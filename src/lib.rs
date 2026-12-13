@@ -1281,6 +1281,7 @@ struct DeliveryQueue {
 
 /// Preserve queue order for new starts. Started duties remain actionable for
 /// their owner even when new work in the project cannot start.
+#[implements("FR-038-AC-30", "FR-054-AC-22")]
 fn delivery_queue(
     snapshot: &WorkspaceSnapshot,
     members: &BTreeSet<String>,
