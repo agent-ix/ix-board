@@ -1940,6 +1940,7 @@ fn fleet_signals_coordinator_respects_duty_request_and_relay_backlog() {
             oldest_sent_at_ms: None,
         }),
         continuation: Some(Continuation {
+            worker_reconciliation: vec![],
             status: "AVAILABLE".into(),
             ticket: None,
             action: None,
@@ -1962,6 +1963,7 @@ fn fleet_signals_coordinator_respects_duty_request_and_relay_backlog() {
     assert!(observe(at, worker.clone()).findings.is_empty());
     worker.assignments = Some(vec!["QSL-4419".into(), "QSL-4462".into()]);
     signals.continuation = Some(Continuation {
+        worker_reconciliation: vec![],
         status: "CONTINUE".into(),
         ticket: Some("QSL-4462".into()),
         action: Some("REVIEW".into()),

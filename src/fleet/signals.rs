@@ -34,6 +34,9 @@ pub struct Progress {
 /// A read-only projection of the same result as the Stop guard.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Continuation {
+    /// Read-only native worker matches and unresolved lifecycle evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub worker_reconciliation: Vec<lead::workers::Reconciliation>,
     /// Shared decision status or UNKNOWN.
     pub status: String,
     /// Next duty if the evidence supports one.
@@ -223,12 +226,19 @@ pub(super) fn attach(report: &mut FleetReport, relay: Option<&RelaySnapshot>, po
     }
 }
 
-#[implements("FR-059-AC-3", "FR-058-AC-1")]
+#[implements(
+    "FR-059-AC-3",
+    "FR-058-AC-1",
+    "FR-057-AC-9",
+    "FR-057-AC-10",
+    "FR-057-AC-11"
+)]
 fn decision(
     row: &LaneRow,
     program: &ProgramScope,
     snapshot: Option<&WorkspaceSnapshot>,
     budget: Duration,
+    diagnostics: &mut Vec<lead::workers::Reconciliation>,
 ) -> Result<lead::Report, &'static str> {
     let snapshot = snapshot.ok_or("tracker unavailable")?;
     let scope = row.scope.as_ref().ok_or("no assignment")?;
@@ -254,20 +264,23 @@ fn decision(
     if row.pause.is_some() && work.paused.is_none() {
         return Err("pause changed");
     }
-    let mut decision = lead::evaluate(
-        &row.lane,
-        program,
-        &work,
-        snapshot,
-        crate::coordinator::now_ms(),
-    )?;
+    let native = lead::native::from_row(row, &work);
+    let now = crate::coordinator::now_ms();
+    let mut decision =
+        lead::evaluate_with_workers(&row.lane, program, &work, snapshot, now, native.as_ref())
+            .inspect_err(|_| {
+                if native.as_ref().is_some_and(|e| e.matches(&work, now)) {
+                    *diagnostics =
+                        lead::workers::diagnostics(&work, native.as_ref(), now, snapshot);
+                }
+            })?;
     lead::recovery::annotate(&mut decision);
     Ok(decision)
 }
 
 /// Enrich a program's report with the shared read-only decision. A bounded number of
 /// simultaneous reads share a deadline. No claims, delivery or tracker refreshes occur here.
-#[implements("FR-059-AC-3")]
+#[implements("FR-059-AC-3", "FR-057-AC-9", "FR-057-AC-10", "FR-057-AC-11")]
 pub fn annotate(
     report: &mut FleetReport,
     program: &ProgramScope,
@@ -285,6 +298,7 @@ pub fn annotate(
         for _ in 0..workers {
             threads.spawn(|| {
                 while let Some(row) = next_row() {
+                    let mut diagnostics = vec![];
                     let result = decision(
                         row,
                         program,
@@ -292,6 +306,7 @@ pub fn annotate(
                         budget
                             .saturating_sub(start.elapsed())
                             .min(Duration::from_secs(10)),
+                        &mut diagnostics,
                     );
                     if let Some(activity) = row.activity.as_mut() {
                         activity.signals.request_only = program.lanes.iter().any(|lane| {
@@ -299,6 +314,7 @@ pub fn annotate(
                         });
                         activity.signals.continuation = Some(match result {
                             Ok(r) => Continuation {
+                                worker_reconciliation: r.worker_reconciliation,
                                 status: r.status.to_owned(),
                                 action: r.action.map(str::to_owned),
                                 ticket: r.next,
@@ -306,6 +322,7 @@ pub fn annotate(
                                 gaps: r.gaps,
                             },
                             Err(reason) => Continuation {
+                                worker_reconciliation: diagnostics,
                                 status: "UNKNOWN".into(),
                                 action: None,
                                 ticket: None,

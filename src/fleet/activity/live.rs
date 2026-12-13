@@ -733,7 +733,8 @@ pub fn collect(config: &FleetConfig, report: &FleetReport) -> BTreeMap<String, I
     "FR-034-AC-28",
     "FR-034-AC-29",
     "FR-034-AC-40",
-    "FR-053-AC-1"
+    "FR-053-AC-1",
+    "FR-057-AC-9"
 )]
 fn collect_with(
     reader: &dyn Reader,
@@ -958,6 +959,14 @@ fn collect_with(
                             .find(|row| row.lane.eq_ignore_ascii_case(&lane))
                             .and_then(|row| row.session_id.as_deref());
                         let mut input = Input {
+                        native: probe.as_ref().ok().and_then(|probe| {
+                            let session = agent.session_id()?;
+                            if Some(session) != relay_session_id ||
+                                agents.iter().filter(|a| a.session_id() == Some(session)).count() != 1 {
+                                return None;
+                            }
+                            crate::lead::native::Stamp::capture(probe, session, &agent.pane_id, &agent.agent)
+                        }),
                         pane_live: true,
                         unattributed_builds: unattributed_builds.clone(),
                         host_probe: host_probe.clone(),
