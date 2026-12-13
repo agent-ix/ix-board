@@ -77,6 +77,71 @@ pub struct LaneRef {
     /// Number of tickets the lane works at once; one when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slots: Option<u32>,
+    /// Narrow this lane to a named service or implementation slice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<DutyBinding>,
+}
+
+/// A bound lane has no general dispatch authority. The domain is a program repository.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DutyBinding {
+    pub role: DutyRole,
+    pub domain: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<ServiceRequest>,
+}
+
+/// One requested output. Clearing a request preserves the role restriction.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceRequest {
+    pub id: String,
+    pub ticket: String,
+    pub scope_set_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum DutyRole {
+    CodeLead,
+    Integrator,
+    Reviewer,
+    Specialist,
+}
+
+impl DutyRole {
+    #[implements("FR-057-AC-7")]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CodeLead => "code-lead",
+            Self::Integrator => "integrator",
+            Self::Reviewer => "reviewer",
+            Self::Specialist => "specialist",
+        }
+    }
+}
+
+impl DutyBinding {
+    #[implements("FR-057-AC-7")]
+    fn valid(&self, repos: &[RepositoryRef]) -> bool {
+        repos
+            .iter()
+            .any(|r| r.name.eq_ignore_ascii_case(&self.domain))
+            && self.request.as_ref().is_none_or(|r| {
+                r.scope_set_at_ms > 0
+                    && crate::work_scope::is_ticket_identifier(&r.ticket)
+                    && !r.id.is_empty()
+                    && r.id.len() <= 64
+                    && r.id
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                    && r.pr != Some(0)
+                    && (self.role != DutyRole::Reviewer || r.pr.is_some())
+            })
+    }
 }
 
 #[derive(Debug, ThisError)]
@@ -146,6 +211,7 @@ impl ProgramScope {
         Ok(serde_json::to_value(self)?)
     }
 
+    #[implements("FR-057-AC-7")]
     fn validate(&self) -> Result<(), ProgramReviewError> {
         if self.version != PROGRAM_SCHEMA_VERSION {
             return Err(ProgramReviewError::InvalidScope(format!(
@@ -171,6 +237,12 @@ impl ProgramScope {
             if !crate::relay_address::is_valid(&lane.address) {
                 return Err(ProgramReviewError::InvalidScope(format!(
                     "lane {:?} needs a server:workspace:tab address",
+                    lane.address
+                )));
+            }
+            if lane.binding.as_ref().is_some_and(|b| !b.valid(&self.repos)) {
+                return Err(ProgramReviewError::InvalidScope(format!(
+                    "lane {} requires a registered repository domain and a valid scoped request (review requires PR)",
                     lane.address
                 )));
             }

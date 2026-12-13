@@ -140,35 +140,69 @@ ix-board lead stop --program P --lane host:workspace:tab
 ix-board lead stop --program P --lane host:workspace:tab --enforce
 ```
 
-The check prints JSON with ordered assigned IDs, scope write time, completed,
-canceled (including duplicates), remaining, occupied ticket slots and capacity.
-Counts describe explicit ticket states only. `CONTINUE` names the first safe
-coding start. `PAUSED`, `FULL` and `NO_START` yield no recommendation.
-`UNKNOWN` names an evidence gap and exits 1. Review, merge and cleanup duties
-may remain even with no coding starts.
+The check reports assigned IDs, scope write time, ticket counts, occupied slots,
+role, action, subject and evidence gaps. `CONTINUE` names one ticket in `next`.
+A full lane can still resolve findings. A completed ticket can still need cleanup.
+`PAUSED`, `FULL`, `AVAILABLE`, `IN_FLIGHT` and `NO_START` yield no recommendation.
+`UNKNOWN` means evidence is missing or contradictory. An independent candidate
+can still proceed when a gap affects only another ticket.
 
-The guard requires a tracker snapshot at most five minutes old and a verified
-relay snapshot at most ten seconds old. Started tickets and running or waiting
-worker reports occupy distinct ticket slots. Reports over 30 minutes old or
-contradicting tracker evidence prevent a nudge. A candidate must be an unstarted
-Specced ticket in the program and in the lane's ticket-only assignment. It must
-pass the ready queue rules and have complete, empty attachment and PR evidence.
-The lead still verifies ownership and file overlap before dispatch.
+The tracker snapshot must be at most five minutes old and the verified relay
+snapshot at most ten seconds old. Started tickets and active workers occupy
+distinct ticket slots. A running or waiting report older than 30 minutes or
+inconsistent with scope or tracker state prevents a nudge.
 
-Configure a separate Stop hook entry alongside existing hooks, with a timeout
-longer than four seconds. The command reads harness JSON on stdin, accepts only
-a non-recursive main Stop for the verified local session and pane, and always
-returns a JSON object on stdout. Start without `--enforce` to log reports on
-stderr and return `{}`. Missing evidence, invalid input and timeouts allow Stop.
-No check or observation consumes the budget.
+| Action | What the lead checks |
+|---|---|
+| `CHECK_REVIEW`, `CHECK_WORK` | A returned reviewer, coder or build result on a started ticket during this assignment and within 30 minutes. Verify whether the verdict is posted and what work remains. |
+| `RESOLVE_FINDINGS`, `CHECK_BUILD` | GitHub requests changes or reports failed checks at the linked head. A failed build worker also prompts investigation. |
+| `CHECK_MERGE` | GitHub reports approval, passing checks and a mergeable head. Verify independent review, targeted tests and the exact head before merging. |
+| `CHECK_CLEANUP` | GitHub confirms a merged PR on a started ticket or a completed ticket merged under this assignment in the last 30 minutes. Check acceptance and remaining cleanup. |
+| `START` | After existing duties, consider an assigned unstarted Specced ticket with no attachments or PRs. It must pass ready queue and capacity checks. Verify ownership and overlap. |
 
-With explicit `--enforce`, the first eligible attempt returns a block and a
-concrete continuation. Atomic files under the ix-board state directory's
-`lead-claims` persist one claim per program, lane, ordered references, relay
-`set_at_ms` and ticket across session restarts on this host. A new scope write
-starts a new budget. Keep the assignment stable as tickets close. Remove only
-the lead hook entry or its enforcement flag to stop nudging. A dependency
-change after the turn ends still needs the coordinator's wakeup.
+Checks and reconciliation read GitHub through `gh` for linked PRs in program
+repositories. Stop reads the same facts from a 60-second relay cache. Multiple
+PRs on one ticket need an explicit request naming the relevant PR.
+
+### Request a service or slice
+
+A binding limits continuation to one repository and role. Read the lane's
+`scope_set_at_ms` from `lead check`. Use a stable request ID for each output.
+
+```text
+ix-board program lane bind P host:workspace:tab --role reviewer --domain owner/repo --ticket P-40 --request review-21 --scope-set-at-ms 1797122012965 --pr 21
+ix-board program lane bind P host:workspace:tab --role reviewer --domain owner/repo
+ix-board program lane unbind P host:workspace:tab
+```
+
+The first command requests `REVIEW` for a linked PR. An `integrator` receives
+`RESUME_BATCH`, a `specialist` receives `SERVICE`, and a `code-lead` checks the
+specified slice. Each ticket must already belong to the current assignment.
+The second command withdraws the request while retaining the role. The third
+restores ordinary delivery authority. Upgrade all program readers before writing
+bindings. Earlier releases reject unknown roster fields.
+
+### Observe and enforce
+
+Add a separate Stop hook with a timeout longer than four seconds. Start without
+`--enforce`. It reads a non-recursive main Stop from the verified session and pane,
+logs its decision on stderr and returns `{}` on stdout. Missing evidence,
+unavailable recovery storage and deadlines allow Stop. Enforcement requests
+continuation once per program, lane, scope write, ticket, action and subject.
+
+```text
+ix-board lead recover --program P --lane host:workspace:tab
+ix-board lead recover --program P --watch
+ix-board fleet tick --program P --recovery observe
+```
+
+Invoke recovery when a build, review or dependency changes. Omit `--lane` to
+check the roster. `--watch` subscribes to relay work events. Keep the tracker
+cache fresh and use the existing tick to reconcile missed changes. Recovery
+observes by default. Only opt into `lead recover --enforce` or tick recovery
+`wake` with upgraded receivers and `agent-msg work recover`. Stop and recovery
+share a relay claim and a ten-second lane cooldown. Queued, delivered,
+acknowledged and acted upon are separate outcomes.
 
 ## ix-board next
 
