@@ -516,6 +516,7 @@ fn header(p: &Value, state: &mut Lifecycle) {
         WorkerRole::Unknown
     };
 }
+#[implements("FR-057-AC-12")]
 fn call(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
     activity(state, at);
     clear_assistant(state);
