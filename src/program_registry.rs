@@ -1116,6 +1116,8 @@ pub fn edit_roster(
 /// Role, identity and enforcement fields `program set` rewrites; `None` leaves a field as it is.
 #[derive(Clone, Debug, Default)]
 pub struct ProgramFields {
+    /// Unbind the coordinator of an observation-only program.
+    pub clear_coordinator: bool,
     /// Coordinator address server:workspace:tab.
     pub coordinator: Option<String>,
     /// Orchestrator address server:workspace:tab.
@@ -1136,7 +1138,7 @@ pub struct ProgramFields {
 ///
 /// No field is given, an address is not `server:workspace:tab`, a value is empty, or the edit
 /// fails.
-#[implements("FR-055-AC-17")]
+#[implements("FR-055-AC-17", "FR-061-AC-6")]
 pub fn set_fields(
     store: &mut dyn ProgramStore,
     program: &str,
@@ -1167,9 +1169,9 @@ pub fn set_fields(
         }
         changes.push((key, value));
     }
-    if changes.is_empty() && fields.enforce.is_none() {
+    if changes.is_empty() && fields.enforce.is_none() && !fields.clear_coordinator {
         return Err(entry(
-            "pass at least one of --coordinator, --orchestrator, --planner, --workspace, \
+            "pass at least one of --coordinator, --clear-coordinator, --orchestrator, --planner, --workspace, \
              --linear-team, --enforce"
                 .to_owned(),
         ));
@@ -1187,6 +1189,14 @@ pub fn set_fields(
         }
         if let Some(enforce) = fields.enforce {
             scope.enforce = enforce;
+        }
+        if fields.clear_coordinator {
+            if scope.enforce || changes.iter().any(|(key, _)| *key == "coordinator") {
+                return Err(
+                    "clear-coordinator requires enforcement off and no --coordinator".into(),
+                );
+            }
+            scope.coordinator = None;
         }
         Ok(())
     })

@@ -812,6 +812,7 @@ mod tests {
             initiatives: Vec::new(),
         };
         let scope = ProgramScope {
+            automation: Default::default(),
             version: crate::program_review::PROGRAM_SCHEMA_VERSION,
             program: "qsl".into(),
             enforce: false,

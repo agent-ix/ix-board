@@ -328,6 +328,62 @@ fn a_record_that_does_not_decode_is_listed_and_deleted_and_the_other_programs_ke
     assert_eq!(listed["programs"][0]["program"], "DEMO");
 }
 
+#[trace("FR-061-AC-1", "FR-061-AC-5", "FR-061-AC-6")]
+#[test]
+fn automation_grants_survive_program_edits_and_only_planner_can_revoke() {
+    let planner = "host-a:demo:plan";
+    let program = ProgramScope::from_body(
+        "DEMO",
+        &serde_json::json!({
+            "version":1,"program":"DEMO","planner":planner,"coordinator":"host-a:demo:lead",
+            "lanes":[{"address":"host-a:demo:code"}],
+            "automation":{"queues":[{"name":"parser","approved_by":planner,"approval_id":"1-1",
+            "tickets":["DM-1","DM-2"],"lanes":["host-a:demo:code"],"target_inventory":2}]}
+        }),
+    )
+    .unwrap();
+    let relay = TestRelay::with_programs([program]);
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "").unwrap();
+    let edited = ix_board(
+        &relay,
+        &config,
+        &["--json", "program", "set", "DEMO", "--clear-coordinator"],
+    );
+    assert!(edited.status.success(), "{edited:?}");
+    let shown = json(&edited);
+    assert!(shown["coordinator"].is_null());
+    assert_eq!(
+        shown["automation"]["queues"][0]["tickets"],
+        serde_json::json!(["DM-1", "DM-2"])
+    );
+    let revoke = |address: &str| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"));
+        relay
+            .env(&mut cmd)
+            .env("IX_BOARD_CONFIG_PATH", &config)
+            .env("PATH", caller(dir.path(), address))
+            .args(["--json", "program", "revoke-queue", "DEMO", "parser"])
+            .output()
+            .unwrap()
+    };
+    assert!(!revoke("host-a:demo:code").status.success());
+    let revoked = revoke(planner);
+    assert!(revoked.status.success(), "{revoked:?}");
+    assert!(json(&revoked).get("automation").is_none());
+    assert!(
+        relay
+            .connect()
+            .program_doc("DEMO")
+            .unwrap()
+            .unwrap()
+            .body
+            .get("automation")
+            .is_none()
+    );
+}
+
 /// A directory holding an `agent-msg` that reports `address` as the caller.
 fn caller(dir: &std::path::Path, address: &str) -> std::path::PathBuf {
     whoami(

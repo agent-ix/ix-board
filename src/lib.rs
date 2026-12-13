@@ -4,6 +4,7 @@
 //! Deterministic Linear project controls and cached reads for ready work, context, and search.
 
 pub mod agents;
+pub mod automation;
 pub mod build_input;
 pub mod build_stability;
 mod cache;

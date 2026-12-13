@@ -180,7 +180,7 @@ query ProjectStatuses($first: Int!, $after: String) {
 
 const PROJECT_STATUS_SCOPE_QUERY: &str = r#"
 query ProjectStatusScope($id: String!) {
-  project(id: $id) { id status { team { id } } }
+  project(id: $id) { id updatedAt status { name type team { id } } }
 }"#;
 
 const PROJECT_UPDATE_MUTATION: &str = r#"
@@ -2061,6 +2061,70 @@ impl ProjectMutationSource for LinearGraphQlSource {
 }
 
 impl LinearGraphQlSource {
+    /// Resolve the live status before claiming, then verify the write against Linear.
+    /// A failed or uncertain mutation is never retried by the watcher.
+    #[implements("FR-061-AC-4")]
+    pub(crate) fn start_approved(
+        &self,
+        id: &str,
+        updated_at: &str,
+        claim: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let statuses = self.project_statuses().map_err(|e| e.to_string())?;
+        let read = || -> Result<RawProjectStatusScope, String> {
+            let result: ProjectStatusScopeData = self
+                .request(
+                    PROJECT_STATUS_SCOPE_QUERY,
+                    ProjectIdVariables { id: id.to_owned() },
+                )
+                .map_err(|e| e.to_string())?;
+            result
+                .project
+                .filter(|p| p.id == id)
+                .ok_or_else(|| "project unavailable".into())
+        };
+        let current = read()?;
+        if current.updated_at.as_deref() != Some(updated_at)
+            || !matches!(
+                current.status.status_type,
+                ProjectStatusCategory::Backlog | ProjectStatusCategory::Planned
+            )
+            || current
+                .status
+                .name
+                .as_deref()
+                .is_none_or(|s| s.eq_ignore_ascii_case("paused"))
+        {
+            return Err("project changed before start".into());
+        }
+        let status_id = resolve_project_status_id(
+            &statuses,
+            ProjectRunStatus::Started,
+            current.status.team.as_ref().map(|t| t.id.as_str()),
+        )
+        .map_err(|e| e.to_string())?;
+        claim()?;
+        self.update_project(
+            &ProjectId(id.into()),
+            ProjectUpdateInput {
+                status_id: Some(status_id),
+                priority: None,
+                sort_order: None,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let status = read()?.status;
+        if status.status_type != ProjectStatusCategory::Started
+            || status
+                .name
+                .as_deref()
+                .is_none_or(|s| s.eq_ignore_ascii_case("paused"))
+        {
+            return Err("could not verify Started".into());
+        }
+        Ok(())
+    }
+
     fn project_statuses(&self) -> Result<Vec<RawProjectStatusOption>, Error> {
         let mut statuses = Vec::new();
         let mut after = None;
@@ -2368,14 +2432,18 @@ struct ProjectStatusScopeData {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawProjectStatusScope {
-    #[serde(rename = "id")]
-    _id: String,
+    id: String,
+    #[serde(rename = "updatedAt")]
+    updated_at: Option<String>,
     status: RawProjectStatusScopeStatus,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawProjectStatusScopeStatus {
+    name: Option<String>,
+    #[serde(rename = "type", default)]
+    status_type: ProjectStatusCategory,
     team: Option<RawStatusTeam>,
 }
 
@@ -3484,6 +3552,67 @@ mod tests {
 
     fn update_response() -> Value {
         serde_json::json!({"data": {"projectUpdate": {"success": true, "project": {"id": "project-id"}}}})
+    }
+
+    #[test]
+    #[trace("FR-061-AC-4")]
+    fn automation_start_requires_live_version_claim_and_linear_readback() {
+        let status = |name: &str, kind: &str| {
+            serde_json::json!({"data":{"project":{
+                "id":"project-id","updatedAt":"stamp","status":{"name":name,"type":kind,"team":null}
+            }}})
+        };
+        let (endpoint, server) = mock_linear(vec![
+            project_statuses_response(),
+            status("Paused", "planned"),
+            project_statuses_response(),
+            status("Planned", "planned"),
+            project_statuses_response(),
+            status("Planned", "planned"),
+            project_statuses_response(),
+            status("Planned", "planned"),
+            update_response(),
+            status("In Progress", "started"),
+            project_statuses_response(),
+            status("Planned", "planned"),
+            update_response(),
+            status("Paused", "planned"),
+        ]);
+        let source = LinearGraphQlSource::with_endpoint("test-key", endpoint).unwrap();
+        assert!(
+            source
+                .start_approved("project-id", "stamp", || panic!("paused"))
+                .is_err()
+        );
+        assert!(
+            source
+                .start_approved("project-id", "stale", || panic!("old"))
+                .is_err()
+        );
+        assert!(
+            source
+                .start_approved("project-id", "stamp", || Err("revoked".into()))
+                .is_err()
+        );
+        source
+            .start_approved("project-id", "stamp", || Ok(()))
+            .unwrap();
+        assert!(
+            source
+                .start_approved("project-id", "stamp", || Ok(()))
+                .is_err()
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|r| r["query"]
+                    .as_str()
+                    .unwrap()
+                    .contains("mutation ProjectUpdate"))
+                .count(),
+            2
+        );
     }
 
     #[test]

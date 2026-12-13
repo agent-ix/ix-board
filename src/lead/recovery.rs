@@ -29,6 +29,12 @@ pub struct Args {
     /// Allow a verified wake. The default observes without sending.
     #[arg(long)]
     enforce: bool,
+    /// Append eligible fixed approvals as the verified orchestrator, independent of wakes.
+    #[arg(long)]
+    replenish: bool,
+    /// Spend explicit project authorizations as the verified planner.
+    #[arg(long, conflicts_with = "lane")]
+    activate_projects: bool,
 }
 
 #[derive(Clone, Copy, Serialize, PartialEq, Eq)]
@@ -458,7 +464,7 @@ fn narrow(config: &mut FleetConfig, affected: &BTreeSet<String>) -> Result<bool,
     Ok(!lanes.is_empty())
 }
 
-#[implements("FR-058-AC-2", "FR-058-AC-3", "FR-058-AC-4")]
+#[implements("FR-058-AC-2", "FR-058-AC-3", "FR-058-AC-4", "FR-061-AC-5")]
 fn replay(args: &Args, affected: Option<&BTreeSet<String>>) -> Result<Subscription, &'static str> {
     let file = crate::settings_value().map_err(|_| "invalid configuration")?;
     let (mut config, definition) = FleetConfig::for_program(
@@ -490,6 +496,24 @@ fn replay(args: &Args, affected: Option<&BTreeSet<String>>) -> Result<Subscripti
     } else {
         crate::fleet::live_status_report(&config)
     };
+    let selected = if affected.is_some() || args.lane.is_some() {
+        Some(
+            config
+                .scope_lanes
+                .as_deref()
+                .ok_or("missing program lanes")?,
+        )
+    } else {
+        None
+    };
+    let automation = crate::automation::tick(
+        &program,
+        &config,
+        &fleet,
+        args.replenish,
+        args.activate_projects,
+        selected,
+    );
     let rows = recover_rows(
         &fleet,
         &args.program,
@@ -500,10 +524,14 @@ fn replay(args: &Args, affected: Option<&BTreeSet<String>>) -> Result<Subscripti
             RecoveryMode::Observe
         },
     );
-    let complete = rows.iter().all(|r| r.outcome != "UNKNOWN");
+    let complete = rows.iter().all(|r| r.outcome != "UNKNOWN")
+        && automation
+            .as_ref()
+            .is_ok_and(|v| v.is_null() || v["complete"] == true);
     println!(
         "{}",
-        serde_json::json!({"program":args.program,"complete":complete,"recovery":rows})
+        serde_json::json!({"program":args.program,"complete":complete,"recovery":rows,
+        "automation":automation.unwrap_or_else(|reason|serde_json::json!({"error":reason}))})
     );
     Ok(subscription)
 }
@@ -532,9 +560,14 @@ impl Changes {
             for item in entry.ids {
                 cursors[index].clone_from(&item.id);
                 let lane = if index == 0 {
-                    item.get::<String>("binding")
+                    let Some(address) = item
+                        .get::<String>("binding")
                         .and_then(|b| serde_json::from_str::<relay_work_wire::Binding>(&b).ok())
                         .map(|b| b.address)
+                    else {
+                        continue;
+                    };
+                    Some(address)
                 } else {
                     if item.get::<u8>("v") != Some(1)
                         || item
@@ -543,7 +576,8 @@ impl Changes {
                     {
                         continue;
                     }
-                    match item.get::<String>("kind").as_deref() {
+                    let kind = item.get::<String>("kind");
+                    match kind.as_deref() {
                         Some("activity")
                             if !matches!(
                                 item.get::<String>("subject").as_deref(),
@@ -567,7 +601,13 @@ impl Changes {
                         ) => {}
                         _ => continue,
                     }
-                    item.get::<String>("lane").filter(|s| !s.is_empty())
+                    let lane = item.get::<String>("lane").filter(|s| !s.is_empty());
+                    if lane.is_none()
+                        && matches!(kind.as_deref(), Some("activity" | "pause" | "scope"))
+                    {
+                        continue;
+                    }
+                    lane
                 };
                 match lane {
                     None => self.full = true,
@@ -948,6 +988,7 @@ mod tests {
         pending.consume(
             page(vec![
                 event("activity", "post_tool", "", "terra:QSL:other", "2-0"),
+                event("activity", "worker_update", "", "", "2-0"),
                 event("program", "", "SWM", "", "2-1"),
                 event("activity", "worker_update", "", LANE, "2-2"),
                 event("scope", "", "QSL", LANE, "2-3"),
