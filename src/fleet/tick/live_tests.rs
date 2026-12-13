@@ -592,3 +592,137 @@ fn idle_host_does_not_hide_another_incomplete_input() {
         ["saturation inputs incomplete; known host deficits only"]
     );
 }
+
+#[test]
+#[trace("FR-059-AC-1", "FR-059-AC-2", "FR-059-AC-3", "FR-059-AC-4")]
+fn fleet_signals_separate_active_turn_from_queued_input_and_quiet_branch() {
+    use crate::fleet::activity::{Activity, Branch, Input, Observation, Policy};
+    use crate::fleet::contract::Fact;
+    use crate::fleet::evidence::TurnFacts;
+    use crate::fleet::signals::{self, RelayInput, Signals};
+    let mut report = idle_delivery_report();
+    report.run_ms = 10_000_000;
+    let row = &mut report.rows[0];
+    row.session_id = Some("current".into());
+    row.class = crate::fleet::ClassKind::Working;
+    row.activity = Some(Activity::from_sources(Input {
+        turn: Observation::known(TurnFacts {
+            session_id: Fact::known("current".into(), 10000),
+            turn_open: Fact::known(true, 10000),
+            turn_started_at: Fact::known(Some(500), 10000),
+            turn_ended_at: Fact::known(None, 10000),
+            last_record_at: Fact::known(Some(9999), 10000),
+            open_tool_calls: Fact::known(vec![], 10000),
+            live_children: Fact::known(vec![], 10000),
+        }),
+        branch: Observation::known(Branch {
+            last_commit: 1000,
+            ahead: 1,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }));
+    let queue = RelayInput {
+        queued: 1,
+        in_flight: 0,
+        oldest_sent_at_ms: Some(9_000_000),
+    };
+    let mut relay = RelaySnapshot::default();
+    relay.relay_inputs.insert(row.lane.to_lowercase(), queue);
+    signals::attach(&mut report, Some(&relay), &Policy::default());
+    signals::annotate(
+        &mut report,
+        &crate::program_review::ProgramScope::new("qsl"),
+        None,
+        Duration::ZERO,
+    );
+    let row = &report.rows[0];
+    let info = &row.activity.as_ref().unwrap().signals;
+    assert_eq!(row.class, crate::fleet::ClassKind::Working);
+    assert_eq!(info.turn_open, Some(true));
+    assert_eq!(info.relay_input, Some(queue));
+    assert_eq!(info.progress.unwrap().commit_age_secs, 9000);
+    assert!(info.progress.unwrap().quiet);
+    assert!(!info.ready_for_prompt());
+    assert_eq!(info.continuation.as_ref().unwrap().status, "UNKNOWN");
+    let evidence: serde_json::Value =
+        serde_json::from_str(&signals::ledger_evidence(row, report.run_ms).unwrap()).unwrap();
+    let item = evidence.as_array().unwrap().last().unwrap();
+    assert_eq!(item["source"], "fleet.signals");
+    assert_eq!(
+        serde_json::from_str::<Signals>(item["item"].as_str().unwrap()).unwrap(),
+        *info
+    );
+    let text = crate::fleet::render_text(&report);
+    assert!(
+        text.contains(
+            "turn=open relay_queued=1 in_flight=0 branch_commit=9000s(quiet) duty=UNKNOWN"
+        )
+    );
+    report.rows[0].session_id = Some("restarted".into());
+    report.run_ms = 900_000;
+    signals::attach(&mut report, Some(&relay), &Policy::default());
+    let info = &report.rows[0].activity.as_ref().unwrap().signals;
+    assert!(info.relay_input.is_none() && info.progress.is_none());
+}
+
+#[test]
+#[trace("FR-059-AC-5", "FR-038-AC-30")]
+fn fleet_signals_tick_respects_selected_duty_and_message_backlog() {
+    use super::super::ActionKind;
+    use crate::fleet::activity::{Activity, Input};
+    use crate::fleet::signals::{Continuation, RelayInput};
+    let mut report = idle_delivery_report();
+    let mut activity = Activity::from_sources(Input::default());
+    activity.signals.turn_open = Some(false);
+    activity.signals.continuation = Some(Continuation {
+        status: "CONTINUE".into(),
+        ticket: Some("QSL-4462".into()),
+        action: Some("RESOLVE_FINDINGS".into()),
+        subject: Some("5702".into()),
+        gaps: vec![],
+    });
+    let mut facts = TickFacts {
+        assignments: Some(BTreeMap::from([(
+            "h:w:code".into(),
+            vec!["QSL-4428".into(), "QSL-4462".into()],
+        )])),
+        ..Default::default()
+    };
+    for (queued, in_flight) in [(1, 0), (0, 1), (0, 0)] {
+        activity.signals.relay_input = Some(RelayInput {
+            queued,
+            in_flight,
+            oldest_sent_at_ms: None,
+        });
+        report.rows[0].activity = Some(activity.clone());
+        let states = BTreeMap::from([
+            ("QSL-4428".into(), AssignmentState::Actionable),
+            ("QSL-4462".into(), AssignmentState::Actionable),
+        ]);
+        reconcile_assignments(&mut facts, &mut report, Ok(states));
+        let actions = plan(&PlanInput {
+            report: &report,
+            first_seen: &[],
+            settings: &TickSettings::default(),
+            interval_ms: 300_000,
+            facts: &facts,
+            capacity: &Capacity::default(),
+            orders: &StandingOrders::Missing,
+            open: &[],
+        })
+        .actions;
+        let push = actions
+            .iter()
+            .find(|p| p.action.kind == ActionKind::PushNextTicket);
+        if queued + in_flight == 0 {
+            assert_eq!(push.unwrap().action.detail["ticket"], "QSL-4462");
+            assert_eq!(
+                push.unwrap().action.detail["duty"]["action"],
+                "RESOLVE_FINDINGS"
+            );
+        } else {
+            assert!(push.is_none());
+        }
+    }
+}

@@ -217,7 +217,8 @@ impl Store {
         "FR-054-AC-13",
         "FR-054-AC-16",
         "FR-054-AC-17",
-        "FR-054-AC-22"
+        "FR-054-AC-22",
+        "FR-059-AC-5"
     )]
     fn observe_inner(
         &mut self,
@@ -346,19 +347,33 @@ impl Store {
             let remaining = remaining_assignments(&observation, lane);
             let assignments = remaining.as_deref();
             if lane.class == ClassKind::Idle && lane.unavailable.is_none() {
+                let selected = lane
+                    .signals
+                    .as_ref()
+                    .and_then(|signals| signals.next_duty());
                 let first_ticket = assignments
                     .and_then(|tickets| {
                         tickets.iter().find(|ticket| {
-                            observation
-                                .inventory
-                                .actionable_tickets
-                                .contains(&ticket.to_ascii_uppercase())
+                            (lane.signals.is_none()
+                                || selected.is_some_and(|(id, _)| ticket.eq_ignore_ascii_case(id)))
+                                && observation
+                                    .inventory
+                                    .actionable_tickets
+                                    .contains(&ticket.to_ascii_uppercase())
                         })
                     })
                     .cloned();
                 if first_ticket.is_none() && assignments.is_some_and(|tickets| !tickets.is_empty())
                 {
                     // Open but blocked work still reserves the lane.
+                    continue;
+                }
+                if first_ticket.is_none()
+                    && lane
+                        .signals
+                        .as_ref()
+                        .is_some_and(|signals| !signals.can_staff())
+                {
                     continue;
                 }
                 let kind = if first_ticket.is_some() {
@@ -406,7 +421,11 @@ impl Store {
                         suppressed: None,
                     });
                     finding.idle_since_ms = Some(since);
-                    finding.action = if let Some(ticket) = &first_ticket {
+                    finding.action = if let Some((ticket, action)) = selected {
+                        format!(
+                            "Verify {action} for assigned ticket {ticket} against the latest lead check before intervening"
+                        )
+                    } else if let Some(ticket) = &first_ticket {
                         format!(
                             "Resume assigned ticket {ticket}, the first actionable item in the lane's assignment list"
                         )

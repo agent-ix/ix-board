@@ -58,6 +58,7 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
         scope_revision: REVISION.into(),
         binding,
         lanes: vec![LaneObservation {
+            signals: None,
             lane: "draco:refresh-test:code".into(),
             class: ClassKind::Unknown,
             observed: None,

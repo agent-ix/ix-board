@@ -250,7 +250,7 @@ fn failure_report(program: &str, reason: &str) -> Report {
     }
 }
 
-#[implements("FR-054-AC-1", "FR-054-AC-16", "FR-054-AC-17")]
+#[implements("FR-054-AC-1", "FR-054-AC-16", "FR-054-AC-17", "FR-059-AC-3")]
 fn emit_report(report: &Report, json: bool) {
     if json {
         let _ = serde_json::to_writer(std::io::stdout().lock(), report);
@@ -278,6 +278,9 @@ fn emit_report(report: &Report, json: bool) {
             );
         }
         for lane in &report.lanes {
+            if let Some(signals) = &lane.signals {
+                println!("{}: {signals}", lane.lane);
+            }
             if let Some(check) = &lane.out_of_scope {
                 println!("{}: {check}", lane.lane);
             }
