@@ -77,18 +77,28 @@ fn activity(state: &mut Lifecycle, at: Option<u64>) {
 
 #[implements("FR-057-AC-12")]
 fn tool_directory(state: &mut Lifecycle, value: &Value) {
-    if let Some(cwd) = value
-        .as_str()
-        .filter(|s| std::path::Path::new(s).is_absolute())
-        && state.tool_directories.len() <= 4
-    {
-        // An overflow marker makes attribution fail closed for this generation.
-        state.tool_directories.insert(if cwd.len() <= 4096 {
-            cwd.to_owned()
-        } else {
-            String::new()
-        });
-    }
+    let Some(cwd) = value.as_str().filter(|_| state.tool_directories.len() <= 4) else {
+        return;
+    };
+    // Codex CommandExecution receipts use file URLs. Never resolve remote
+    // authorities or normalize an invalid location into a usable binding.
+    let path = if cwd.len() > 4096 {
+        None
+    } else if cwd.starts_with("file:") {
+        reqwest::Url::parse(cwd)
+            .ok()
+            .filter(|url| {
+                url.host_str().is_none() && url.query().is_none() && url.fragment().is_none()
+            })
+            .and_then(|url| url.to_file_path().ok())
+            .and_then(|path| path.into_os_string().into_string().ok())
+    } else {
+        std::path::Path::new(cwd)
+            .is_absolute()
+            .then(|| cwd.to_owned())
+    };
+    // A malformed location makes attribution fail closed for this generation.
+    state.tool_directories.insert(path.unwrap_or_default());
 }
 
 #[implements("FR-018-AC-20", "FR-034-AC-33", "FR-053-AC-6")]
@@ -525,10 +535,19 @@ fn call(p: &Value, state: &mut Lifecycle, at: Option<u64>) {
         state.issue("pending_call_limit");
         return;
     }
-    let target = p["arguments"]
+    let parsed = p["arguments"]
         .as_str()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| bounded_string(&v["target"]));
+        .and_then(|s| serde_json::from_str::<Value>(s).ok());
+    let args = parsed.as_ref().unwrap_or(&p["arguments"]);
+    if name == "exec_command"
+        && state.state.is_active()
+        && p["turn_id"]
+            .as_str()
+            .is_none_or(|id| state.generation.as_deref() == Some(id))
+    {
+        tool_directory(state, &args["workdir"]);
+    }
+    let target = bounded_string(&args["target"]);
     state.calls.insert(
         id,
         PendingCall {

@@ -577,7 +577,34 @@ mod tests {
         let mut report =
             evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
         assert_eq!(report.action, Some("CHECK_REVIEW"));
+        assert!(report.advance());
+        assert_eq!(report.action, Some("START"));
         assert!(!report.advance());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-12", "FR-057-AC-1")]
+    fn tracker_progress_does_not_duplicate_native_occupancy_or_reopen_started_tickets() {
+        let (program, work, mut data) = fixture();
+        data.issues[1].state_type = crate::WorkflowStateType::Started;
+        data.issues[2].state_type = crate::WorkflowStateType::Started;
+        let mut worker = observation();
+        worker.state = WorkerState::Running;
+        let active = native::fixture(&work, vec![worker]);
+        let report =
+            evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&active)).unwrap();
+        assert_eq!(report.occupied, 1);
+        assert_eq!(report.status, "UNKNOWN");
+        let empty = native::fixture(&work, vec![]);
+        let report =
+            evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&empty)).unwrap();
+        assert_eq!(report.occupied, 0);
+        assert!(report.next.is_none());
+        data.issues[2].state_type = crate::WorkflowStateType::Unstarted;
+        let report =
+            evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&empty)).unwrap();
+        assert_eq!(report.occupied, 0);
+        assert_eq!(report.next.as_deref(), Some("QSL-3"));
     }
 
     #[test]
@@ -683,7 +710,7 @@ mod tests {
             let r =
                 evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
             assert_eq!(r.action, Some("CHECK_REVIEW"), "{id}");
-            assert_eq!(r.occupied, 1);
+            assert_eq!(r.occupied, 0);
             assert_eq!(r.worker_reconciliation[0].outcome, "completed");
             assert_eq!(work.assignments[0].status, AssignmentStatus::Running);
             assert_eq!(work.assignments[0].reported_at_ms, NOW - 2_000_000);
@@ -696,6 +723,7 @@ mod tests {
         use crate::lead::recovery::{fingerprint, project};
         let (program, mut work, mut data) = fixture();
         data.issues[1].state_type = crate::WorkflowStateType::Started;
+        data.issues[2].state_type = crate::WorkflowStateType::Completed;
         work.assignments.push(assignment("/root/review", "QSL-2"));
         let native = native::fixture(&work, vec![observation()]);
         let read = |work: &Snapshot, evidence: Option<&Evidence>| {
@@ -879,6 +907,7 @@ mod tests {
         assert_eq!(r.occupied, 0);
         work.assignments[0].ticket = "QSL-2".into();
         data.issues[1].state_type = crate::WorkflowStateType::Started;
+        data.issues[2].state = "Backlog".into();
         let mut canceled = observation();
         canceled.state = WorkerState::Stopped;
         for w in [old, canceled, observation()] {

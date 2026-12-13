@@ -36,21 +36,33 @@ fn identifier(value: &str) -> Option<String> {
 }
 
 #[implements("FR-057-AC-12")]
-fn verified(cwd: &str, budget: &mut Budget) -> Option<String> {
+fn root(cwd: &str) -> Result<Option<&Path>, ()> {
     let directory = Path::new(cwd);
     if !directory.is_absolute()
         || directory
             .components()
             .any(|p| p == std::path::Component::ParentDir)
     {
-        return None;
+        return Err(());
     }
+    // A neutral workspace outside Git supplies no ticket. A failed read or
+    // depth limit must not hide a second, conflicting linked worktree.
+    let mut ancestors = directory.ancestors();
+    for ancestor in ancestors.by_ref().take(8) {
+        if ancestor.join(".git").try_exists().map_err(|_| ())? {
+            return Ok(Some(ancestor));
+        }
+    }
+    if ancestors.next().is_some() {
+        return Err(());
+    }
+    Ok(None)
+}
+
+#[implements("FR-057-AC-12")]
+fn verified(root: &Path, budget: &mut Budget) -> Option<String> {
     // Match both directions of a linked worktree and both names. Reject bare
     // repository directories, detached heads, moves and ambiguous batch names.
-    let root = directory
-        .ancestors()
-        .take(8)
-        .find(|p| p.join(".git").exists())?;
     let ticket = identifier(root.file_name()?.to_str()?)?;
     let marker = root.join(".git");
     let forward = read(&marker, budget)?;
@@ -77,7 +89,10 @@ pub(super) fn ticket(dirs: &BTreeSet<String>, budget: &mut Budget) -> Option<Str
     let mut found = None;
     for dir in dirs {
         budget.check().ok()?;
-        let ticket = verified(dir, budget)?;
+        let Some(worktree) = root(dir).ok()? else {
+            continue;
+        };
+        let ticket = verified(worktree, budget)?;
         if found.as_ref().is_some_and(|old| old != &ticket) {
             return None;
         }
@@ -128,7 +143,7 @@ mod tests {
         adapter.observe_record(&tool, &mut life);
         assert!(life.tool_directories.is_empty());
         fs::write(admin.join("HEAD"), "ref: refs/heads/qsl-4419").unwrap();
-        let receipt = serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","cwd":dir,"status":"completed"}}});
+        let receipt = serde_json::json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","cwd":reqwest::Url::from_directory_path(&dir).unwrap().to_string(),"status":"completed"}}});
         adapter.observe_record(&receipt, &mut life);
         assert_eq!(
             ticket(&life.tool_directories, &mut budget).as_deref(),
@@ -146,5 +161,37 @@ mod tests {
             ticket(&claude.tool_directories, &mut budget).as_deref(),
             Some("QSL-4419")
         );
+        let command = |workdir: &Path| {
+            serde_json::json!({
+                "timestamp":"2026-12-12T10:00:00Z","type":"response_item",
+                "payload":{"type":"function_call","name":"exec_command","call_id":"tool",
+                "arguments":serde_json::json!({"workdir":workdir,"cmd":"echo QSL-4444"}).to_string()}
+            })
+        };
+        adapter.observe_record(&start("c"), &mut life);
+        adapter.observe_record(&command(Path::new("/")), &mut life);
+        assert_eq!(ticket(&life.tool_directories, &mut budget), None);
+        adapter.observe_record(&command(&dir), &mut life);
+        assert_eq!(
+            ticket(&life.tool_directories, &mut budget).as_deref(),
+            Some("QSL-4419")
+        );
+        let other = root.path().join("ix-qsl-4420");
+        let other_admin = root.path().join(".git/worktrees/other");
+        fs::create_dir_all(&other).unwrap();
+        fs::create_dir_all(&other_admin).unwrap();
+        fs::write(
+            other.join(".git"),
+            format!("gitdir: {}\n", other_admin.display()),
+        )
+        .unwrap();
+        fs::write(
+            other_admin.join("gitdir"),
+            other.join(".git").to_str().unwrap(),
+        )
+        .unwrap();
+        fs::write(other_admin.join("HEAD"), "ref: refs/heads/qsl-4420").unwrap();
+        adapter.observe_record(&command(&other), &mut life);
+        assert_eq!(ticket(&life.tool_directories, &mut budget), None);
     }
 }

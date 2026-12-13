@@ -158,8 +158,8 @@ means no new reminder is due. If reminder history cannot be read, the status
 is `UNKNOWN`, the claim flags are null and there is no recommendation.
 
 The tracker snapshot must be at most five minutes old and the verified relay
-snapshot at most ten seconds old. A started ticket and its first active worker
-share a slot. Additional parallel workers consume separate slots.
+snapshot at most ten seconds old. Each active worker consumes a slot. A
+Started ticket prevents a duplicate start without reserving a worker slot.
 
 ### Inspect native workers
 

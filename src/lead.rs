@@ -289,7 +289,13 @@ fn decide_with_workers(
         assigned,
         completed,
         canceled,
-        occupied: active.len() + reconciled.extra_slots,
+        // Tracker progress prevents duplicate starts but consumes no worker
+        // capacity. Retain unresolved relay rows until a safe disposition.
+        occupied: if native.is_some() {
+            executing.len() + reconciled.extra_slots
+        } else {
+            active.len()
+        },
         slots,
         next: None,
         status: "NO_START",
