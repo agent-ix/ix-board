@@ -120,6 +120,9 @@ pub struct BuildDiagnostics {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Builds {
+    /// Only live per-ticket observations. Never trust historical ledger samples.
+    #[serde(skip)]
+    pub(crate) tickets: Vec<crate::lead::sources::Build>,
     /// Compatibility diagnostics, separate from human lane reasons.
     #[serde(default)]
     pub diagnostics: BuildDiagnostics,

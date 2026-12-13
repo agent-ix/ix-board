@@ -151,7 +151,7 @@ pub(super) fn relevant(issue: &crate::Issue, assigned: i64, now: i64) -> bool {
         })
 }
 
-#[implements("FR-057-AC-6", "FR-057-AC-13")]
+#[implements("FR-057-AC-6", "FR-057-AC-13", "FR-062-AC-3")]
 pub(super) fn read(
     program: &ProgramScope,
     work: &Snapshot,
@@ -160,7 +160,7 @@ pub(super) fn read(
     refresh: bool,
     native: Option<&native::Evidence>,
 ) -> Pulls {
-    let mut facts = Pulls::new();
+    let facts = Pulls::new();
     let Some(scope) = &work.scope else {
         return facts;
     };
@@ -220,6 +220,12 @@ pub(super) fn read(
             }
         }
     }
+    batch(pulls, now, refresh)
+}
+
+#[implements("FR-057-AC-6", "FR-062-AC-3")]
+pub(super) fn batch(pulls: Vec<(&str, &PullRequestFact)>, now: i64, refresh: bool) -> Pulls {
+    let mut facts = Pulls::new();
     if pulls.is_empty() {
         return facts;
     }

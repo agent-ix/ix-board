@@ -383,7 +383,7 @@ fn recover_one(
 
 /// Scheduled and event callers use one selected lane set and one bounded tracker refresh.
 /// A failed refresh must never donate a last-good snapshot to an enforced recovery.
-#[implements("FR-058-AC-2", "FR-058-AC-3")]
+#[implements("FR-058-AC-2", "FR-058-AC-3", "FR-062-AC-3")]
 pub(crate) fn recover_rows(
     fleet: &FleetReport,
     program: &str,
@@ -402,17 +402,27 @@ pub(crate) fn recover_rows(
             Some("no matching registered lane"),
         )];
     }
-    let ready = selected.iter().any(|row| candidate(row).is_ok());
-    let refreshed = !ready
-        || crate::LinearGraphQlSource::from_env()
+    let newest = selected
+        .iter()
+        .filter(|r| r.session_id.is_some() && r.pause.is_none())
+        .filter_map(|r| r.scope.as_ref().map(|s| s.set_at_ms))
+        .max();
+    let snapshot = newest.and_then(|stamp| {
+        let age = crate::coordinator::now_ms()
+            .saturating_sub(stamp)
+            .clamp(0, 60_000) as u64;
+        crate::LinearGraphQlSource::from_env()
             .and_then(crate::ReadService::open_default)
             .and_then(|mut service| {
                 service.workspace_snapshot_bounded(&crate::ReadPolicy {
-                    max_age: Duration::from_secs(60),
+                    max_age: Duration::from_secs((age / 1000).saturating_sub(1)),
                     deadline: Duration::from_secs(15),
                 })
             })
-            .is_ok();
+            .ok()
+            .filter(|s| s.fetched_at >= stamp / 1000)
+    });
+    let refreshed = snapshot.is_some();
     let mut rows = vec![RecoveryRow::state("", "UNKNOWN", None); selected.len()];
     let size = selected.len().div_ceil(4);
     std::thread::scope(|threads| {
@@ -432,6 +442,9 @@ pub(crate) fn recover_rows(
             });
         }
     });
+    if let Some(snapshot) = snapshot {
+        super::sources::record(program, &selected, &snapshot, &rows, fleet.run_ms);
+    }
     rows
 }
 

@@ -177,6 +177,14 @@ fn select(value: &mut Value, fields: &[&str], extra: &[&str], path: &str, paths:
 /// Malformed consumed values remain unchanged so the typed reader rejects them.
 #[implements("FR-051-AC-5", "FR-034-AC-25")]
 pub fn prepare_status(text: &str) -> Result<PreparedStatus, serde_json::Error> {
+    prepare(text, &[])
+}
+
+#[implements("FR-062-AC-2", "FR-034-AC-25")]
+pub(crate) fn prepare(
+    text: &str,
+    request_fields: &[&str],
+) -> Result<PreparedStatus, serde_json::Error> {
     let mut value: Value = serde_json::from_str(text)?;
     let mut ignored_fields = Vec::new();
     select(&mut value, STATUS, &[], "", &mut ignored_fields);
@@ -187,7 +195,11 @@ pub fn prepare_status(text: &str) -> Result<PreparedStatus, serde_json::Error> {
                 select(
                     row,
                     REQUEST,
-                    if name == "events" { EVENT } else { &[] },
+                    if name == "events" {
+                        EVENT
+                    } else {
+                        request_fields
+                    },
                     &path,
                     &mut ignored_fields,
                 );

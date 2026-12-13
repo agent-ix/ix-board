@@ -32,8 +32,20 @@ pub struct Progress {
 }
 
 /// A read-only projection of the same result as the Stop guard.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Continuation {
+    /// Only authoritative for a complete parent-bound native observation.
+    #[serde(default)]
+    pub native_complete: bool,
+    /// Current active workers, independent of tracker progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occupied: Option<usize>,
+    /// Configured lane slots for this observation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u32>,
+    /// Verified lead identity for matching the panel's current binding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
     /// Read-only native worker matches and unresolved lifecycle evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worker_reconciliation: Vec<lead::workers::Reconciliation>,
@@ -299,7 +311,8 @@ fn decision(
     "FR-057-AC-9",
     "FR-057-AC-10",
     "FR-057-AC-11",
-    "FR-057-AC-14"
+    "FR-057-AC-14",
+    "FR-062-AC-1"
 )]
 pub fn annotate(
     report: &mut FleetReport,
@@ -334,6 +347,10 @@ pub fn annotate(
                         });
                         activity.signals.continuation = Some(match result {
                             Ok(r) => Continuation {
+                                native_complete: r.native_complete,
+                                occupied: r.native_complete.then_some(r.occupied),
+                                slots: r.native_complete.then_some(r.slots),
+                                session: r.native_complete.then_some(r.session),
                                 worker_reconciliation: r.worker_reconciliation,
                                 status: r.status.to_owned(),
                                 action: r.action.map(str::to_owned),
@@ -348,6 +365,7 @@ pub fn annotate(
                                 ticket: None,
                                 subject: None,
                                 gaps: vec![reason.to_owned()],
+                                ..Default::default()
                             },
                         });
                     }

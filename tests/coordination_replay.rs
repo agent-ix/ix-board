@@ -175,3 +175,44 @@ fn watch_rechecks_only_changed_lanes_and_never_treats_events_as_authority() {
     assert!(relay.lane_scopes().unwrap().is_empty());
     assert_eq!(relay.program_doc("DEMO").unwrap().unwrap().revision, 1);
 }
+
+#[test]
+#[trace("FR-062-AC-3")]
+fn journal_coalesces_identical_coverage_and_rejects_late_observations() {
+    let fixture = TestRelay::with_programs([]);
+    let mut db = redis::Client::open(fixture.url.as_str())
+        .unwrap()
+        .get_connection()
+        .unwrap();
+    let stream = "t:board:lead:events:v1:DEMO";
+    let marker = format!("{stream}:last:{FIRST}");
+    for (ms, revision, accepted) in [
+        (10, "a", 1),
+        (11, "a", 1),
+        (12, "b", 1),
+        (10, "a", 0),
+        (12, "c", 0),
+    ] {
+        let actual: i32 = redis::cmd("EVAL")
+            .arg(include_str!("../src/lead/sources/append.lua"))
+            .arg(2)
+            .arg(&marker)
+            .arg(stream)
+            .arg(ms)
+            .arg(revision)
+            .arg(FIRST)
+            .arg("{}")
+            .arg(format!("guard-{ms}"))
+            .query(&mut db)
+            .unwrap();
+        assert_eq!(actual, accepted);
+    }
+    assert_eq!(db.xlen::<_, usize>(stream).unwrap(), 2);
+    assert_eq!(
+        db.hget::<_, _, String>(&marker, "guard").unwrap(),
+        "guard-12"
+    );
+    assert!(db.ttl::<_, i64>(&marker).unwrap() > 0);
+    assert!(db.ttl::<_, i64>(stream).unwrap() > 0);
+    assert!(!db.exists::<_, bool>("t:coord-events").unwrap());
+}
