@@ -10,6 +10,46 @@ use std::collections::BTreeMap;
 const LANE: &str = "host:swm:worker";
 const PLANNER: &str = "host:swm:plan";
 
+#[test]
+#[trace("FR-058-AC-4", "FR-061-AC-3", "FR-061-AC-5")]
+fn automation_lane_events_cannot_staff_siblings_or_claim_queue_shortage() {
+    let (mut store, def, data) = fixture();
+    let approved = approve()
+        .write(&mut store, &def, PLANNER, || Ok(data))
+        .unwrap();
+    let mut policy = approved.scope().automation.clone();
+    policy.queues[0].lanes.push("other:swm:sibling".into());
+    let mut unrelated = policy.queues[0].clone();
+    unrelated.lanes = vec!["other:swm:unrelated".into()];
+    unrelated.name = "other".into();
+    policy.queues.push(unrelated);
+    let lanes = [LANE.to_uppercase()];
+    let selected = Some(lanes.as_slice());
+    let queues = live::selected_queues(&policy, selected);
+    assert_eq!(queues.len(), 1);
+    assert_eq!(queues[0].lanes, [LANE]);
+    let low = json!({"lane":LANE});
+    assert_eq!(
+        live::queue_shortage(selected, &queues[0], std::slice::from_ref(&low), true),
+        None
+    );
+    assert!(live::selected_queues(&policy, Some(&["unrelated:swm:unknown".into()])).is_empty());
+    assert_eq!(live::selected_queues(&policy, None), policy.queues);
+    assert_eq!(
+        live::queue_shortage(None, &policy.queues[0], std::slice::from_ref(&low), true),
+        None
+    );
+    assert_eq!(
+        live::queue_shortage(
+            None,
+            &policy.queues[0],
+            &[low, json!({"lane":"other:swm:sibling"})],
+            true
+        ),
+        Some(true)
+    );
+}
+
 fn fixture() -> (MemoryStore, ProgramDefinition, WorkspaceSnapshot) {
     let program: ProgramScope = from_value(json!({
         "version":1,"program":"SWM","planner":PLANNER,"orchestrator":"host:swm:orchestrator",

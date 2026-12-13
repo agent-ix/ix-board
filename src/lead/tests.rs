@@ -55,6 +55,34 @@ pub(super) fn fixture() -> (ProgramScope, Snapshot, WorkspaceSnapshot) {
 }
 
 #[test]
+#[trace("FR-057-AC-14", "FR-057-AC-12")]
+fn explicit_external_blockers_pauses_and_completion_survive_empty_queues() {
+    let (program, mut work, mut data) = fixture();
+    work.scope.as_mut().unwrap().refs.pop();
+    let dependency = data.issues[1].id.clone();
+    data.issues[2].blocked_by.push(dependency);
+    let evidence = native::fixture(&work, vec![]);
+    let evaluate = |w: &Snapshot, d: &WorkspaceSnapshot| {
+        evaluate_with_workers(LANE, &program, w, d, NOW, Some(&evidence))
+    };
+    let result = evaluate(&work, &data).unwrap();
+    assert_eq!(result.status, "BLOCKED");
+    assert_eq!(result.blockers, BTreeSet::from(["QSL-2".to_owned()]));
+    data.issues[2].state_type = WorkflowStateType::Completed;
+    assert_eq!(evaluate(&work, &data).unwrap().status, "COMPLETE");
+    work.scope = None;
+    assert_eq!(
+        unavailable_status(evaluate(&work, &data).unwrap_err()),
+        "UNASSIGNED"
+    );
+    work.paused = Some(from_value(json!({"by":"operator","at_ms":NOW})).unwrap());
+    assert_eq!(
+        unavailable_status(evaluate(&work, &data).unwrap_err()),
+        "PAUSED"
+    );
+}
+
+#[test]
 #[trace("FR-057-AC-1")]
 fn progress_and_candidates_follow_assignment_order_and_readiness() {
     let (program, work, mut data) = fixture();

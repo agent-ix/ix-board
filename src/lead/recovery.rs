@@ -8,7 +8,11 @@ use crate::fleet::{ClassKind, FleetConfig, FleetReport, LaneRow, WhenRelayUnreac
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{process::ExitCode, time::Duration};
+use std::{
+    collections::BTreeSet,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
 
 /// Reconcile a registered program or one exact lane.
 #[derive(Debug, clap::Args)]
@@ -19,7 +23,7 @@ pub struct Args {
     /// Restrict to a full server:workspace:tab address.
     #[arg(long)]
     lane: Option<String>,
-    /// Subscribe to relay work transitions after initial reconciliation.
+    /// Subscribe to work and coordination events, with periodic full reconciliation.
     #[arg(long)]
     watch: bool,
     /// Allow a verified wake. The default observes without sending.
@@ -59,15 +63,23 @@ struct Reply {
     spent: Vec<String>,
 }
 
-#[implements("FR-057-AC-4", "FR-058-AC-1")]
+#[implements("FR-057-AC-4", "FR-058-AC-1", "FR-057-AC-13")]
 pub(super) fn fingerprint(report: &Report) -> Result<String, &'static str> {
     let ticket = report.next.as_deref().ok_or("missing duty ticket")?;
     let action = report.action.ok_or("missing duty action")?;
+    // Preserve the original v1 claim bytes on ordinary assignments and each
+    // retained prefix, including keys spent before the watcher upgrade.
+    let since = report.epochs.since(ticket, report.scope_set_at_ms);
+    let original: Vec<_> = report
+        .assigned
+        .iter()
+        .filter(|id| report.epochs.since(id, report.scope_set_at_ms) <= since)
+        .collect();
     let key = serde_json::to_vec(&(
         &report.program,
         report.lane.to_lowercase(),
-        &report.assigned,
-        report.scope_set_at_ms,
+        &original,
+        since,
         ticket,
         action,
         &report.subject,
@@ -318,7 +330,7 @@ fn reconcile(
     })
 }
 
-#[implements("FR-058-AC-2", "FR-057-AC-9")]
+#[implements("FR-058-AC-2", "FR-057-AC-9", "FR-057-AC-14")]
 fn recover_one(
     fleet: &FleetReport,
     row: &LaneRow,
@@ -346,10 +358,13 @@ fn recover_one(
     let candidate = match candidate(row) {
         Ok(c) => c,
         Err(reason) => {
-            let state = if row.class == ClassKind::Unknown
+            let state = if reason == "no explicit assignment" {
+                "UNASSIGNED"
+            } else if row.class == ClassKind::Unknown
                 || row.activity.as_ref().is_none_or(|a| {
                     a.signals.turn_open.is_none() || a.signals.relay_input.is_none()
-                }) {
+                })
+            {
                 "UNKNOWN"
             } else {
                 "SKIPPED"
@@ -425,8 +440,32 @@ struct Subscription {
     interval: Duration,
 }
 
-#[implements("FR-058-AC-2", "FR-058-AC-3", "FR-061-AC-5")]
-fn replay(args: &Args) -> Result<Subscription, &'static str> {
+/// Both the host inventory and explicit SSH profiles feed the activity
+/// collector independently of report rows. Narrow all three on a lane event.
+#[implements("FR-058-AC-4")]
+fn narrow(config: &mut FleetConfig, affected: &BTreeSet<String>) -> Result<bool, &'static str> {
+    let lanes = config.scope_lanes.as_mut().ok_or("missing program lanes")?;
+    lanes.retain(|lane| affected.contains(&lane.to_ascii_lowercase()));
+    let hosts: BTreeSet<_> = lanes
+        .iter()
+        .filter_map(|l| l.split_once(':').map(|(h, _)| h.to_lowercase()))
+        .collect();
+    config
+        .hosts
+        .retain(|host| hosts.contains(&host.to_lowercase()));
+    config
+        .activity
+        .hosts
+        .retain(|host, _| hosts.contains(&host.to_lowercase()));
+    config
+        .activity
+        .linear_users
+        .retain(|lane, _| lanes.iter().any(|l| l.eq_ignore_ascii_case(lane)));
+    Ok(!lanes.is_empty())
+}
+
+#[implements("FR-058-AC-2", "FR-058-AC-3", "FR-058-AC-4", "FR-061-AC-5")]
+fn replay(args: &Args, affected: Option<&BTreeSet<String>>) -> Result<Subscription, &'static str> {
     let file = crate::settings_value().map_err(|_| "invalid configuration")?;
     let (mut config, definition) = FleetConfig::for_program(
         file.as_ref(),
@@ -445,13 +484,35 @@ fn replay(args: &Args) -> Result<Subscription, &'static str> {
             .ok_or("unregistered lane")?;
         config.scope_lanes = Some(vec![registered.address.clone()]);
     }
-    let fleet = crate::fleet::live_status_report(&config);
+    let subscription = Subscription {
+        lanes: config.scope_lanes.clone().unwrap_or_default(),
+        interval: config.tick_interval.max(Duration::from_secs(1)),
+    };
+    let fleet = if let Some(affected) = affected {
+        if !narrow(&mut config, affected)? {
+            return Ok(subscription);
+        }
+        crate::fleet::event_status_report(&config)
+    } else {
+        crate::fleet::live_status_report(&config)
+    };
+    let selected = if affected.is_some() || args.lane.is_some() {
+        Some(
+            config
+                .scope_lanes
+                .as_deref()
+                .ok_or("missing program lanes")?,
+        )
+    } else {
+        None
+    };
     let automation = crate::automation::tick(
         &program,
         &config,
         &fleet,
         args.replenish,
         args.activate_projects,
+        selected,
     );
     let rows = recover_rows(
         &fleet,
@@ -472,35 +533,101 @@ fn replay(args: &Args) -> Result<Subscription, &'static str> {
         serde_json::json!({"program":args.program,"complete":complete,"recovery":rows,
         "automation":automation.unwrap_or_else(|reason|serde_json::json!({"error":reason}))})
     );
-    Ok(Subscription {
-        lanes: config.scope_lanes.unwrap_or_default(),
-        interval: config.tick_interval.max(Duration::from_secs(1)),
-    })
+    Ok(subscription)
 }
 
-#[implements("FR-058-AC-3")]
-fn consume(page: redis::streams::StreamReadReply, lanes: &[String], cursor: &mut String) -> bool {
-    let mut changed = false;
-    for item in page.keys.into_iter().flat_map(|entry| entry.ids) {
-        let binding = item
-            .get::<String>("binding")
-            .and_then(|b| serde_json::from_str::<relay_work_wire::Binding>(&b).ok());
-        *cursor = item.id;
-        changed |= binding.is_none_or(|b| {
-            lanes
-                .iter()
-                .any(|lane| lane.eq_ignore_ascii_case(&b.address))
-        });
+/// Only addresses from the verified roster can enter the bounded pending set.
+#[derive(Default)]
+struct Changes {
+    lanes: BTreeSet<String>,
+    full: bool,
+}
+
+impl Changes {
+    #[implements("FR-058-AC-3", "FR-058-AC-4")]
+    fn consume(
+        &mut self,
+        page: redis::streams::StreamReadReply,
+        program: &str,
+        lanes: &[String],
+        streams: &[String; 2],
+        cursors: &mut [String; 2],
+    ) {
+        for entry in page.keys {
+            let Some(index) = streams.iter().position(|key| key == &entry.key) else {
+                continue;
+            };
+            for item in entry.ids {
+                cursors[index].clone_from(&item.id);
+                let lane = if index == 0 {
+                    let Some(address) = item
+                        .get::<String>("binding")
+                        .and_then(|b| serde_json::from_str::<relay_work_wire::Binding>(&b).ok())
+                        .map(|b| b.address)
+                    else {
+                        continue;
+                    };
+                    Some(address)
+                } else {
+                    if item.get::<u8>("v") != Some(1)
+                        || item
+                            .get::<String>("program")
+                            .is_some_and(|p| !p.is_empty() && p != program)
+                    {
+                        continue;
+                    }
+                    let kind = item.get::<String>("kind");
+                    match kind.as_deref() {
+                        Some("activity")
+                            if !matches!(
+                                item.get::<String>("subject").as_deref(),
+                                Some(
+                                    "session_start"
+                                        | "session_end"
+                                        | "idle"
+                                        | "stop"
+                                        | "prompt"
+                                        | "blocked"
+                                        | "worker_dispatch"
+                                        | "worker_update"
+                                )
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Some(
+                            "scope" | "program" | "activity" | "pause" | "build" | "tracker"
+                            | "github",
+                        ) => {}
+                        _ => continue,
+                    }
+                    let lane = item.get::<String>("lane").filter(|s| !s.is_empty());
+                    if lane.is_none()
+                        && matches!(kind.as_deref(), Some("activity" | "pause" | "scope"))
+                    {
+                        continue;
+                    }
+                    lane
+                };
+                match lane {
+                    None => self.full = true,
+                    Some(address) if lanes.iter().any(|l| l.eq_ignore_ascii_case(&address)) => {
+                        self.lanes.insert(address.to_ascii_lowercase());
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
-    changed
 }
 
-#[implements("FR-058-AC-3")]
-fn watch(args: &Args) -> Result<(), &'static str> {
+#[implements("FR-058-AC-3", "FR-058-AC-4")]
+fn watch_connection(args: &Args) -> Result<(), &'static str> {
     use redis::streams::{StreamRangeReply, StreamReadReply};
     let settings = relay_core::config::load_core(Default::default())
         .map_err(|_| "relay configuration unavailable")?;
-    let stream = format!("{}work-events", settings.prefix.value);
+    let streams =
+        ["work-events", "coord-events"].map(|name| format!("{}{name}", settings.prefix.value));
     let mut conn = redis::Client::open(settings.url.value.as_str())
         .and_then(|client| client.get_connection_with_timeout(Duration::from_secs(5)))
         .map_err(|_| "relay connection failed")?;
@@ -508,43 +635,86 @@ fn watch(args: &Args) -> Result<(), &'static str> {
         .map_err(|_| "relay deadline unavailable")?;
     conn.set_write_timeout(Some(Duration::from_secs(5)))
         .map_err(|_| "relay deadline unavailable")?;
-    // Anchor before reading state. Events that land during reconciliation stay after cursor.
-    let latest: StreamRangeReply = redis::cmd("XREVRANGE")
-        .arg(&stream)
-        .arg("+")
-        .arg("-")
-        .arg("COUNT")
-        .arg(1)
-        .query(&mut conn)
-        .map_err(|_| "relay event cursor unavailable")?;
-    let mut cursor = latest
-        .ids
-        .into_iter()
-        .next()
-        .map_or_else(|| "0-0".to_owned(), |id| id.id);
-    let mut subscription = replay(args)?;
-    let mut reconciled = std::time::Instant::now();
+    // Both anchors precede the initial full scan, including on reconnect.
+    let mut cursors = [String::new(), String::new()];
+    for (stream, cursor) in streams.iter().zip(&mut cursors) {
+        let latest: StreamRangeReply = redis::cmd("XREVRANGE")
+            .arg(stream)
+            .arg("+")
+            .arg("-")
+            .arg("COUNT")
+            .arg(1)
+            .query(&mut conn)
+            .map_err(|_| "relay event cursor unavailable")?;
+        *cursor = latest
+            .ids
+            .into_iter()
+            .next()
+            .map_or_else(|| "0-0".to_owned(), |id| id.id);
+    }
+    let mut subscription = replay(args, None)?;
+    let mut reconciled = Instant::now();
+    let mut pending = Changes::default();
+    let mut last_event = Instant::now();
     loop {
-        let wait = subscription
-            .interval
-            .saturating_sub(reconciled.elapsed())
-            .as_millis()
-            .clamp(1, 30000);
+        // A fixed cooldown bounds work under sustained traffic without pushing
+        // the periodic full reconciliation further into the future.
+        let mut delay = subscription.interval.saturating_sub(reconciled.elapsed());
+        if pending.full || !pending.lanes.is_empty() {
+            delay = delay.min(Duration::from_secs(5).saturating_sub(last_event.elapsed()));
+        }
         let page: Option<StreamReadReply> = redis::cmd("XREAD")
             .arg("COUNT")
             .arg(256)
             .arg("BLOCK")
-            .arg(wait as u64)
+            .arg(delay.as_millis().clamp(1, 30000) as u64)
             .arg("STREAMS")
-            .arg(&stream)
-            .arg(&cursor)
+            .arg(&streams[..])
+            .arg(&cursors[..])
             .query(&mut conn)
             .map_err(|_| "relay event subscription lost")?;
-        let changed = page.is_some_and(|p| consume(p, &subscription.lanes, &mut cursor));
-        // Notifications are invalidations only, never identity or dispatch authority.
-        if changed || reconciled.elapsed() >= subscription.interval {
-            subscription = replay(args)?;
-            reconciled = std::time::Instant::now();
+        if let Some(page) = page {
+            pending.consume(
+                page,
+                &args.program,
+                &subscription.lanes,
+                &streams,
+                &mut cursors,
+            );
+        }
+        let due = reconciled.elapsed() >= subscription.interval;
+        if due
+            || ((pending.full || !pending.lanes.is_empty())
+                && last_event.elapsed() >= Duration::from_secs(5))
+        {
+            let full = due || pending.full;
+            subscription = replay(args, (!full).then_some(&pending.lanes))?;
+            last_event = Instant::now();
+            if full {
+                reconciled = last_event;
+            }
+            pending = Changes::default();
+        }
+    }
+}
+
+#[implements("FR-058-AC-4")]
+fn watch(args: &Args) -> Result<(), &'static str> {
+    loop {
+        match watch_connection(args) {
+            Err(
+                reason @ ("relay connection failed"
+                | "relay event cursor unavailable"
+                | "relay event subscription lost"
+                | "program unavailable"),
+            ) => {
+                eprintln!(
+                    "{}",
+                    serde_json::json!({"status":"UNKNOWN","reason":reason,"retry_seconds":5})
+                );
+                std::thread::sleep(Duration::from_secs(5));
+            }
+            result => return result,
         }
     }
 }
@@ -554,7 +724,7 @@ pub(super) fn run(args: Args) -> ExitCode {
     let result = if args.watch {
         watch(&args)
     } else {
-        replay(&args).map(|_| ())
+        replay(&args, None).map(|_| ())
     };
     if let Err(reason) = result {
         println!(
@@ -735,13 +905,109 @@ mod tests {
                     .collect(),
             }],
         };
-        let mut cursor = "0-0".to_owned();
-        assert!(!consume(
+        let streams = ["work-events".into(), "coord-events".into()];
+        let mut cursors = ["0-0".into(), "0-0".into()];
+        let mut pending = Changes::default();
+        pending.consume(
             page.clone(),
+            "QSL",
             &["other:qsl:lane".into()],
-            &mut cursor
-        ));
-        assert_eq!(cursor, "100-2");
-        assert!(consume(page, &[LANE.into()], &mut cursor));
+            &streams,
+            &mut cursors,
+        );
+        assert!(pending.lanes.is_empty());
+        assert_eq!(cursors[0], "100-2");
+        pending.consume(page, "QSL", &[LANE.into()], &streams, &mut cursors);
+        assert_eq!(pending.lanes, BTreeSet::from([LANE.to_ascii_lowercase()]));
+    }
+
+    #[test]
+    #[trace("FR-058-AC-4")]
+    fn lane_event_restricts_roster_host_profiles_and_comment_reads() {
+        let mut config = FleetConfig {
+            scope_lanes: Some(vec![
+                LANE.into(),
+                "terra:QSL:other".into(),
+                "draco:QSL:sibling".into(),
+            ]),
+            hosts: vec!["draco".into(), "terra".into()],
+            ..Default::default()
+        };
+        config.activity.hosts.insert("draco".into(), "local".into());
+        config
+            .activity
+            .hosts
+            .insert("titan".into(), "ssh-host".into());
+        config
+            .activity
+            .linear_users
+            .insert("draco:QSL:sibling".into(), "other".into());
+        assert!(
+            narrow(
+                &mut config,
+                &BTreeSet::from([LANE.to_ascii_lowercase(), "titan:other:missing".into()])
+            )
+            .unwrap()
+        );
+        assert_eq!(config.scope_lanes.as_ref().unwrap(), &[LANE]);
+        assert_eq!(config.hosts, ["draco"]);
+        assert_eq!(config.activity.hosts.len(), 1);
+        assert!(config.activity.hosts.contains_key("draco"));
+        assert!(config.activity.linear_users.is_empty());
+        assert!(!narrow(&mut config, &BTreeSet::new()).unwrap());
+    }
+
+    #[test]
+    #[trace("FR-058-AC-4")]
+    fn mechanical_events_coalesce_without_tool_chatter_or_cross_program_replay() {
+        use redis::streams::{StreamId, StreamKey, StreamReadReply};
+        let streams = ["work-events".into(), "coord-events".into()];
+        let mut cursors = ["0-0".into(), "0-0".into()];
+        let mut pending = Changes::default();
+        let event = |kind: &str, subject: &str, program: &str, lane: &str, id: &str| StreamId {
+            id: id.into(),
+            map: [
+                ("v", "1"),
+                ("kind", kind),
+                ("subject", subject),
+                ("program", program),
+                ("lane", lane),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.into(), redis::Value::BulkString(v.as_bytes().to_vec())))
+            .collect(),
+            ..Default::default()
+        };
+        let page = |ids| StreamReadReply {
+            keys: vec![StreamKey {
+                key: "coord-events".into(),
+                ids,
+            }],
+        };
+        let lanes = [LANE.into(), "terra:QSL:other".into()];
+        pending.consume(
+            page(vec![
+                event("activity", "post_tool", "", "terra:QSL:other", "2-0"),
+                event("activity", "worker_update", "", "", "2-0"),
+                event("program", "", "SWM", "", "2-1"),
+                event("activity", "worker_update", "", LANE, "2-2"),
+                event("scope", "", "QSL", LANE, "2-3"),
+            ]),
+            "QSL",
+            &lanes,
+            &streams,
+            &mut cursors,
+        );
+        assert_eq!(pending.lanes, BTreeSet::from([LANE.to_ascii_lowercase()]));
+        assert!(!pending.full);
+        assert_eq!(cursors, ["0-0", "2-3"]);
+        pending.consume(
+            page(vec![event("program", "", "QSL", "", "3-0")]),
+            "QSL",
+            &lanes,
+            &streams,
+            &mut cursors,
+        );
+        assert!(pending.full);
     }
 }

@@ -4,6 +4,7 @@
 //! Read-only bounded Rust collection, shared by local and remote probes.
 
 use super::AgentsError;
+mod worktree;
 use super::harness::{Harness, HarnessKind, adapter_for};
 use super::lifecycle::{
     AgentId, Availability, EvidenceSource, Lifecycle, WorkerObservation, WorkerRole, WorkerState,
@@ -762,7 +763,20 @@ struct ClaudeMetadata {
     #[serde(default, rename = "stoppedByUser")]
     stopped: bool,
 }
-fn observation(id: AgentId, life: &Lifecycle, adapter: &dyn Harness) -> WorkerObservation {
+#[implements("FR-057-AC-12")]
+fn observation(
+    id: AgentId,
+    life: &Lifecycle,
+    adapter: &dyn Harness,
+    budget: &mut Budget,
+) -> WorkerObservation {
+    let mut provenance = vec!["structured_transcript".into()];
+    if let Some(ticket) = worktree::ticket(&life.tool_directories, budget) {
+        provenance.push(format!("worktree_ticket:{ticket}"));
+        if let Some(start) = life.execution_started_at {
+            provenance.push(format!("assignment_start:{start}"));
+        }
+    }
     WorkerObservation {
         id,
         parent_id: life.identity.as_ref().and_then(|(_, p)| p.clone()),
@@ -778,12 +792,12 @@ fn observation(id: AgentId, life: &Lifecycle, adapter: &dyn Harness) -> WorkerOb
             .then(|| "lifecycle_timestamp_unavailable".into()),
         observed_at: epoch_now(),
         source: adapter.evidence_source(),
-        provenance: vec!["structured_transcript".into()],
+        provenance,
         descendants_complete: true,
         issues: life.issues.clone(),
     }
 }
-#[implements("FR-018-AC-20")]
+#[implements("FR-018-AC-20", "FR-057-AC-12")]
 fn collect_claude(
     parent: &Path,
     root: &str,
@@ -878,7 +892,7 @@ fn collect_claude(
                 }
             };
         merge_parent_facts(files, &life);
-        let mut worker = observation(AgentId(id.into()), &life, adapter);
+        let mut worker = observation(AgentId(id.into()), &life, adapter, budget);
         worker.descendants_complete = transcript_complete;
         if !transcript_complete {
             worker.provenance = vec!["identity_header".into()];
@@ -899,6 +913,12 @@ fn collect_claude(
         match metadata {
             Ok(meta) => {
                 worker.declared_depth = meta.spawn_depth;
+                if matches!(
+                    meta.agent_type.as_deref(),
+                    Some("reviewer" | "dev-team:reviewer")
+                ) {
+                    worker.provenance.push("native_role:reviewer".into());
+                }
                 worker.role = match meta.agent_type.as_deref() {
                     Some("guardian_review" | "approval" | "internal") => WorkerRole::Internal,
                     Some(_) => WorkerRole::Worker,
@@ -980,7 +1000,7 @@ fn merge_parent_facts(files: &mut SessionFiles, life: &Lifecycle) {
         }
     }
 }
-#[implements("FR-018-AC-20", "FR-034-AC-25")]
+#[implements("FR-018-AC-20", "FR-034-AC-25", "FR-057-AC-12")]
 fn collect_codex(
     headers: &BTreeMap<PathBuf, Lifecycle>,
     root: &str,
@@ -1042,7 +1062,7 @@ fn collect_codex(
         if let Some(time) = mtime(path) {
             files.child_mtimes.push(time);
         }
-        let mut worker = observation(id.clone(), &life, adapter);
+        let mut worker = observation(id.clone(), &life, adapter, budget);
         worker.descendants_complete = transcript_complete;
         files.workers.push(worker);
     }

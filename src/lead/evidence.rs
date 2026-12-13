@@ -151,13 +151,14 @@ pub(super) fn relevant(issue: &crate::Issue, assigned: i64, now: i64) -> bool {
         })
 }
 
-#[implements("FR-057-AC-6")]
+#[implements("FR-057-AC-6", "FR-057-AC-13")]
 pub(super) fn read(
     program: &ProgramScope,
     work: &Snapshot,
     snapshot: &WorkspaceSnapshot,
     now: i64,
     refresh: bool,
+    native: Option<&native::Evidence>,
 ) -> Pulls {
     let mut facts = Pulls::new();
     let Some(scope) = &work.scope else {
@@ -200,8 +201,10 @@ pub(super) fn read(
         else {
             return facts;
         };
-        if !issue.attachments_complete
-            || (entry.binding.is_none() && !relevant(issue, scope.set_at_ms, now))
+        let since = native.map_or(scope.set_at_ms, |n| {
+            n.epochs.since(&item.id, scope.set_at_ms)
+        });
+        if !issue.attachments_complete || (entry.binding.is_none() && !relevant(issue, since, now))
         {
             continue;
         }

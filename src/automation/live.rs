@@ -258,15 +258,54 @@ impl Allocation<'_> {
     }
 }
 
-#[implements("FR-061-AC-2", "FR-061-AC-3", "FR-061-AC-5")]
+/// Filter the projection only. The relay still fences the unmodified program document.
+#[implements("FR-058-AC-4", "FR-061-AC-5")]
+pub(super) fn selected_queues(policy: &super::Policy, selected: Option<&[String]>) -> Vec<Queue> {
+    policy
+        .queues
+        .iter()
+        .filter_map(|q| {
+            let Some(lanes) = selected else {
+                return Some(q.clone());
+            };
+            let selected_lanes: Vec<_> = q
+                .lanes
+                .iter()
+                .filter(|address| lanes.iter().any(|l| l.eq_ignore_ascii_case(address)))
+                .cloned()
+                .collect();
+            (!selected_lanes.is_empty()).then(|| Queue {
+                lanes: selected_lanes,
+                ..q.clone()
+            })
+        })
+        .collect()
+}
+
+#[implements("FR-058-AC-4", "FR-061-AC-3")]
+pub(super) fn queue_shortage(
+    selected: Option<&[String]>,
+    q: &Queue,
+    lanes: &[Value],
+    low: bool,
+) -> Option<bool> {
+    (selected.is_none()
+        && lanes.len() == q.lanes.len()
+        && lanes.iter().all(|l| l.get("error").is_none()))
+    .then_some(low)
+}
+
+#[implements("FR-058-AC-4", "FR-061-AC-2", "FR-061-AC-3", "FR-061-AC-5")]
 fn queues(
     p: &mut Program<'_>,
     config: &FleetConfig,
     fleet: &FleetReport,
     data: &WorkspaceSnapshot,
     caller: Option<&str>,
+    selected: Option<&[String]>,
 ) -> Result<Vec<Value>, String> {
-    if p.program.automation.queues.is_empty() {
+    let grants = selected_queues(&p.program.automation, selected);
+    if grants.is_empty() {
         return Ok(vec![]);
     }
     if caller.is_some_and(|c| !matches_role(&p.program.orchestrator, c)) {
@@ -289,7 +328,7 @@ fn queues(
         return Err("ambiguous lane scope identity".into());
     }
     let mut results = Vec::new();
-    for q in p.program.automation.queues.clone() {
+    for q in grants {
         let spent = p
             .relay
             .spent_approvals(&p.doc, &q.name)
@@ -312,8 +351,10 @@ fn queues(
                 Err(reason) => lanes.push(json!({"lane":lane,"error":reason})),
             }
         }
+        // Never infer a queue-wide shortage from a partial lane event.
+        let shortage = queue_shortage(selected, &q, &lanes, shortage);
         let mut report = json!({"queue":q.name,"spent":spent,"lanes":lanes,"shortage":shortage});
-        if shortage
+        if shortage == Some(true)
             && !q.shortage_reported
             && let Some(actor) = caller
         {
@@ -356,15 +397,26 @@ fn starts(
     Ok(results)
 }
 
-#[implements("FR-061-AC-5")]
+#[implements("FR-058-AC-4", "FR-061-AC-5")]
 pub(crate) fn tick(
     def: &ProgramDefinition,
     config: &FleetConfig,
     fleet: &FleetReport,
     replenish: bool,
     activate: bool,
+    selected: Option<&[String]>,
 ) -> Result<Value, String> {
-    if def.scope().automation.is_empty() {
+    let policy = &def.scope().automation;
+    if policy.is_empty()
+        || selected.is_some_and(|lanes| {
+            !policy.queues.iter().any(|queue| {
+                queue
+                    .lanes
+                    .iter()
+                    .any(|lane| lanes.iter().any(|l| l.eq_ignore_ascii_case(lane)))
+            })
+        })
+    {
         return Ok(Value::Null);
     }
     let mut relay = lane_scope::connect(Duration::from_secs(2))?;
@@ -381,7 +433,7 @@ pub(crate) fn tick(
         doc,
         program,
     };
-    let caller = if replenish || activate {
+    let caller = if replenish || (activate && selected.is_none()) {
         program_registry::caller_address()?
     } else {
         String::new()
@@ -393,8 +445,13 @@ pub(crate) fn tick(
         fleet,
         &data,
         replenish.then_some(caller.as_str()),
+        selected,
     );
-    let projects = starts(&mut p, &data, activate.then_some(caller.as_str()));
+    let projects = if selected.is_none() {
+        starts(&mut p, &data, activate.then_some(caller.as_str()))
+    } else {
+        Ok(vec![])
+    };
     // Report each enabled effect independently, including partial success.
     let mut errors = vec![];
     let queues = supply.unwrap_or_else(|error| {
