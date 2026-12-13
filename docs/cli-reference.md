@@ -192,9 +192,11 @@ An unresolved worker outside scope prevents all reminders.
 | `START` | After existing duties, consider an assigned unstarted Specced ticket with no attachments or PRs. It must pass ready queue and capacity checks. Verify ownership and overlap. |
 
 Checks and reconciliation read GitHub through `gh` for linked PRs in program
-repositories. Stop reads the same facts from a 60-second relay cache. Multiple
-PRs on one ticket need an explicit request naming the relevant PR. A bound
-request on a ticket with any linked PR must name the repository and PR number.
+repositories. Stop reads the same facts from a 60-second relay cache. On a
+started delivery ticket, the guard can select one actionable open PR among
+closed or merged links when every link has fresh, matching evidence. Duplicate
+links, drafts and multiple open PRs require clarification. A bound request
+on a ticket with any linked PR must name the repository and PR number.
 
 ### Request a service or slice
 
@@ -229,6 +231,8 @@ ix-board lead recover --program P --lane host:workspace:tab
 ix-board lead recover --program P --watch
 ix-board fleet tick --program P --recovery observe
 ```
+
+[Inspect mechanical transitions](coordination-events.md) to trace changes that led to a decision.
 
 Invoke recovery when a build, review or dependency changes. Omit `--lane` to
 check the roster. `--watch` subscribes to `work-events` and `coord-events`

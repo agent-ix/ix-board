@@ -99,6 +99,8 @@ impl BuildOwner {
 /// One request row: the producer's identity field joined to the shared ix-build projection.
 #[derive(Deserialize)]
 pub(crate) struct AttributedRequest {
+    #[serde(default)]
+    pub(crate) ticket: Option<String>,
     pub(crate) owner: String,
     #[serde(flatten)]
     pub(crate) request: RequestProjection,
@@ -129,10 +131,10 @@ impl Status {
 /// # Errors
 /// `ixbuild_status_decode` for undecodable JSON, a missing `requests` array or an undecodable
 /// row. The sample names the decode error, not the payload.
-#[implements("FR-053-AC-4", "FR-034-AC-25")]
+#[implements("FR-053-AC-4", "FR-034-AC-25", "FR-062-AC-2")]
 pub(crate) fn status(text: &str) -> Result<Status, Violation> {
     let fail = |detail: String| Violation::new(Rule::IxbuildStatusDecode, &detail);
-    let prepared = crate::build_input::prepare_status(text).map_err(|e| {
+    let prepared = crate::build_input::prepare(text, &["ticket"]).map_err(|e| {
         fail(format!(
             "ix-build status JSON (extra remote-shell output is not accepted): {e}"
         ))

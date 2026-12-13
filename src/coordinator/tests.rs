@@ -1946,6 +1946,7 @@ fn fleet_signals_coordinator_respects_duty_request_and_relay_backlog() {
             action: None,
             subject: None,
             gaps: vec![],
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -1969,6 +1970,7 @@ fn fleet_signals_coordinator_respects_duty_request_and_relay_backlog() {
         action: Some("REVIEW".into()),
         subject: Some("5702".into()),
         gaps: vec![],
+        ..Default::default()
     });
     signals.relay_input.as_mut().unwrap().queued = 1;
     worker.signals = Some(signals.clone());

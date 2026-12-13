@@ -682,6 +682,7 @@ fn fleet_signals_tick_respects_selected_duty_and_message_backlog() {
         action: Some("RESOLVE_FINDINGS".into()),
         subject: Some("5702".into()),
         gaps: vec![],
+        ..Default::default()
     });
     let mut facts = TickFacts {
         assignments: Some(BTreeMap::from([(

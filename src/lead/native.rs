@@ -102,6 +102,8 @@ impl Stamp {
             return None;
         }
         Some(Evidence {
+            guarded: Vec::new(),
+            builds: None,
             epochs: Default::default(),
             binding: binding.clone(),
             started_ms: i64::try_from(self.started_at).ok()?.checked_mul(1000)?,
@@ -113,6 +115,8 @@ impl Stamp {
 }
 
 pub(crate) struct Evidence {
+    pub(super) guarded: Vec<String>,
+    pub(super) builds: Option<Vec<super::sources::Build>>,
     pub(super) epochs: super::epochs::Epochs,
     binding: Binding,
     pub(super) started_ms: i64,
@@ -136,6 +140,8 @@ impl Evidence {
     #[implements("FR-057-AC-11")]
     fn missing(work: &Snapshot, reason: &'static str) -> Self {
         Self {
+            guarded: Vec::new(),
+            builds: None,
             epochs: Default::default(),
             binding: work.binding.clone(),
             started_ms: work.observed_at_ms,
@@ -161,6 +167,8 @@ impl Evidence {
 #[cfg(test)]
 pub(crate) fn fixture(work: &Snapshot, workers: Vec<WorkerObservation>) -> Evidence {
     Evidence {
+        guarded: Vec::new(),
+        builds: None,
         epochs: Default::default(),
         binding: work.binding.clone(),
         started_ms: work.observed_at_ms,
@@ -170,7 +178,7 @@ pub(crate) fn fixture(work: &Snapshot, workers: Vec<WorkerObservation>) -> Evide
     }
 }
 
-#[implements("FR-057-AC-9", "FR-057-AC-11")]
+#[implements("FR-057-AC-9", "FR-057-AC-11", "FR-062-AC-2")]
 pub(crate) fn from_row(row: &LaneRow, work: &Snapshot) -> Option<Evidence> {
     let input = &row.activity.as_ref()?.sources;
     if !row.lane.eq_ignore_ascii_case(&work.binding.address)
@@ -193,6 +201,12 @@ pub(crate) fn from_row(row: &LaneRow, work: &Snapshot) -> Option<Evidence> {
         .native
         .as_ref()?
         .bind(work, input.workers.value.as_ref()?)
+        .map(|mut sample| {
+            if input.builds.unknown.is_none() {
+                sample.builds = input.builds.value.as_ref().map(|b| b.tickets.clone());
+            }
+            sample
+        })
         .or_else(|| {
             Some(Evidence::missing(
                 work,

@@ -16,6 +16,9 @@ security_critical: false
 
 ## Purpose
 
+[FR-062](./functional/FR-062-coordination-evidence.md) covers worker occupancy,
+build duties and recent evidence for coordination decisions.
+
 [FR-061](./functional/FR-061-program-approvals.md) covers fixed ticket
 approvals, atomic lane replenishment and one-time project starts.
 

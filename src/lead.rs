@@ -15,6 +15,7 @@ mod epochs;
 mod evidence;
 pub(crate) mod native;
 pub(crate) mod recovery;
+pub(crate) mod sources;
 pub mod workers;
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -38,6 +39,8 @@ pub enum Command {
     Check(Target),
     /// Reconcile scoped obligations after the turn ends.
     Recover(recovery::Args),
+    /// Read bounded mechanical coordination history without probing any host.
+    Events(sources::Args),
     /// Read a main Stop event on stdin. Observe only unless --enforce is present.
     Stop {
         #[command(flatten)]
@@ -87,6 +90,9 @@ impl Event {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct Report {
+    pub(crate) native_complete: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) builds: Option<Vec<sources::Build>>,
     pub(crate) program: String,
     pub(crate) lane: String,
     pub(crate) assigned: Vec<String>,
@@ -190,7 +196,9 @@ fn decide(
     "FR-057-AC-11",
     "FR-057-AC-12",
     "FR-057-AC-13",
-    "FR-057-AC-14"
+    "FR-057-AC-14",
+    "FR-062-AC-1",
+    "FR-062-AC-2"
 )]
 fn decide_with_workers(
     lane: &str,
@@ -276,10 +284,16 @@ fn decide_with_workers(
     }
     let reconciled = workers::reconcile(work, native, now, &ids, snapshot);
     let work = &reconciled.work;
-    let executing = reconciled.executing;
+    let mut executing = reconciled.executing;
     active.extend(executing.iter().cloned());
+    if let Some(sample) = native {
+        active.extend(sample.guarded.iter().cloned());
+    }
     let slots = entry.slots.unwrap_or(1);
     let mut report = Report {
+        builds: None,
+        native_complete: native.is_some_and(|n| n.unavailable().is_none() && n.matches(work, now))
+            && work.paused.is_none(),
         program: program.program.clone(),
         lane: entry.address.clone(),
         remaining: assigned.len() - completed - canceled,
@@ -324,6 +338,15 @@ fn decide_with_workers(
     if reconciled.unbound || !executing.is_subset(&ids) {
         report.status = "UNKNOWN";
         return Ok(report);
+    }
+    if let Some(builds) = native
+        .filter(|_| report.native_complete)
+        .and_then(|n| n.builds.as_deref())
+    {
+        report.builds = Some(sources::scoped(builds, &report, now));
+        if entry.binding.is_none() {
+            sources::protect(&report, &mut executing, &mut active);
+        }
     }
     duty::collect(&mut report, entry, work, snapshot, &executing, pulls, now);
     if !reconciled.uncertain && entry.binding.is_none() && report.occupied < slots as usize {
@@ -460,7 +483,8 @@ pub(crate) fn inspect(target: &Target, stop: bool) -> Result<Report, &'static st
     "FR-057-AC-3",
     "FR-057-AC-9",
     "FR-057-AC-12",
-    "FR-057-AC-13"
+    "FR-057-AC-13",
+    "FR-062-AC-2"
 )]
 pub(super) fn inspect_with_native(
     target: &Target,
@@ -500,7 +524,14 @@ pub(super) fn inspect_with_native(
     } else {
         None
     };
-    let local = local.map(|sample| sample.with_epochs(&work));
+    let local = local.map(|mut sample| {
+        if row.is_none()
+            && let Some(ids) = sources::guarded(&target.program, &work)
+        {
+            sample.guarded = ids;
+        }
+        sample.with_epochs(&work)
+    });
     let native = local.as_ref();
     if work.paused.is_none() && work.scope.is_some() && native.is_none() {
         return Err("verified native lifecycle unavailable");
@@ -536,10 +567,17 @@ fn response(report: &mut Report, enforce: bool) -> Value {
 }
 
 /// Keep Stop bounded even if a cache, credential helper or stdin stalls.
-#[implements("FR-057-AC-1", "FR-057-AC-3", "FR-057-AC-8", "FR-057-AC-14")]
+#[implements(
+    "FR-057-AC-1",
+    "FR-057-AC-3",
+    "FR-057-AC-8",
+    "FR-057-AC-14",
+    "FR-062-AC-4"
+)]
 pub fn run(command: Command) -> ExitCode {
     let (target, stop, enforce) = match command {
         Command::Recover(args) => return recovery::run(args),
+        Command::Events(args) => return sources::events(&args),
         Command::Check(target) => (target, false, false),
         Command::Stop { target, enforce } => (target, true, enforce),
     };

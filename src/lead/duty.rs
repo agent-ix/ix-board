@@ -187,7 +187,52 @@ fn service(
     }))
 }
 
-#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-12")]
+/// A started delivery may have a history of already closed slices. Require
+/// positive evidence for *every* link before selecting the sole open head.
+#[implements("FR-057-AC-6", "FR-057-AC-15")]
+fn open_among_history(issue: &Issue, pulls: &Pulls, now: i64) -> Result<Task, &'static str> {
+    if issue.state_type != WorkflowStateType::Started {
+        return Err("multiple PRs require a scoped request");
+    }
+    let mut seen = BTreeSet::new();
+    let mut open = None;
+    for pr in &issue.pull_requests {
+        // Pulls already contains only registered repository URLs. Cross-check
+        // the tracker metadata too, including duplicate or inconsistent links.
+        let suffix = format!("/{}/pull/{}", pr.repo, pr.number);
+        if pr.number == 0
+            || pr.repo.is_empty()
+            || !pr.url.ends_with(&suffix)
+            || !seen.insert(pr.url.to_ascii_lowercase())
+        {
+            return Err("duplicate or conflicting PR links");
+        }
+        let fact = pulls
+            .get(&pr.url)
+            .filter(|p| p.fresh(now))
+            .ok_or("missing or stale GitHub head")?;
+        if fact.draft != pr.draft {
+            return Err("conflicting PR draft status");
+        }
+        match (pr.status, fact.state.as_str()) {
+            (PullRequestStatus::Closed, "CLOSED") | (PullRequestStatus::Merged, "MERGED") => {}
+            (PullRequestStatus::Open, "OPEN") if !pr.draft && open.is_none() => open = Some(pr),
+            _ => return Err("ambiguous or conflicting linked PRs"),
+        }
+    }
+    // Linear normalizes PR facts to one per URL. The original attachment
+    // list still exposes duplicates and links without a matching PR fact.
+    for url in &issue.attachment_urls {
+        let key = url.to_ascii_lowercase();
+        if key.starts_with("https://github.com/") && key.contains("/pull/") && !seen.remove(&key) {
+            return Err("duplicate or unverified PR attachment");
+        }
+    }
+    let pr = open.ok_or("multiple PRs require a scoped request")?;
+    pull_task(issue, pr, pulls, now)?.ok_or("open PR has no confirmed next duty")
+}
+
+#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-12", "FR-057-AC-15")]
 fn delivery(
     issue: &Issue,
     work: &Snapshot,
@@ -196,7 +241,7 @@ fn delivery(
     since: i64,
 ) -> Result<Vec<Task>, &'static str> {
     if issue.pull_requests.len() > 1 {
-        return Err("multiple PRs require a scoped request");
+        return open_among_history(issue, pulls, now).map(|task| vec![task]);
     }
     if let Some(pr) = issue.pull_requests.first()
         && let Some(task) = pull_task(issue, pr, pulls, now)?
@@ -218,7 +263,13 @@ fn delivery(
     Ok(Vec::new())
 }
 
-#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-7", "FR-057-AC-13")]
+#[implements(
+    "FR-057-AC-5",
+    "FR-057-AC-6",
+    "FR-057-AC-7",
+    "FR-057-AC-13",
+    "FR-062-AC-2"
+)]
 pub(super) fn collect(
     report: &mut Report,
     entry: &LaneRef,
@@ -281,6 +332,13 @@ pub(super) fn collect(
             Err("incomplete PR links")
         } else if let Some(binding) = &entry.binding {
             service(issue, binding, pulls, now).map(|task| task.into_iter().collect())
+        } else if issue.state_type == WorkflowStateType::Started
+            && issue.pull_requests.is_empty()
+            && let Some(task) = super::sources::disposition(report, id)
+        {
+            let mut tasks = workers(issue, work, now, since);
+            tasks.push(task);
+            Ok(tasks)
         } else {
             delivery(issue, work, pulls, now, since)
         };

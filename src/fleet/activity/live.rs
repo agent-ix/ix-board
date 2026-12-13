@@ -233,7 +233,7 @@ fn build_rows(text: &str) -> Result<(Vec<AttributedRequest>, BTreeMap<String, us
     Ok((status.rows, status.ignored))
 }
 
-#[implements("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4")]
+#[implements("FR-034-AC-25", "FR-034-AC-39", "FR-053-AC-4", "FR-062-AC-2")]
 fn builds_for(
     rows: &[AttributedRequest],
     diagnostics: &BTreeMap<String, usize>,
@@ -282,6 +282,19 @@ fn builds_for(
             *out.unknown_code.entry(raw.clone()).or_insert(0) += 1;
         }
         let trace = &row.request.trace;
+        // Aggregate counters accept suffix matches. Ticket duties need exact
+        // lane, explicit configured alias, or an exact host and tab label.
+        let exact = configured.is_some()
+            || owner.lane_address.is_some()
+            || lane
+                .split_once(':')
+                .is_some_and(|(_, workspace_tab)| owner.label.eq_ignore_ascii_case(workspace_tab))
+            || lane
+                .rsplit_once(':')
+                .is_some_and(|(_, tab)| owner.label.eq_ignore_ascii_case(tab));
+        if exact && let Some(build) = crate::lead::sources::Build::from_request(row, now) {
+            out.tickets.push(build);
+        }
         match trace.lifecycle_state.as_str() {
             "running" if trace.finished_at_ms.is_none() && trace.running_at_ms.is_some() => {
                 out.running += 1
