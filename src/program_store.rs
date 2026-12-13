@@ -164,6 +164,11 @@ pub struct RelayStore {
 }
 
 impl RelayStore {
+    #[implements("FR-057-AC-8", "FR-058-AC-1")]
+    pub(crate) fn recovery_spent(&mut self, lane: &str) -> Option<Vec<String>> {
+        self.relay.recovery_spent(lane).ok()
+    }
+
     /// Connects to the relay named by the standard ix-relay settings; `timeout` bounds the
     /// connection and each read.
     ///

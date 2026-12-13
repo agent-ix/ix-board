@@ -223,7 +223,7 @@ pub(super) fn attach(report: &mut FleetReport, relay: Option<&RelaySnapshot>, po
     }
 }
 
-#[implements("FR-059-AC-3")]
+#[implements("FR-059-AC-3", "FR-058-AC-1")]
 fn decision(
     row: &LaneRow,
     program: &ProgramScope,
@@ -254,13 +254,15 @@ fn decision(
     if row.pause.is_some() && work.paused.is_none() {
         return Err("pause changed");
     }
-    lead::evaluate(
+    let mut decision = lead::evaluate(
         &row.lane,
         program,
         &work,
         snapshot,
         crate::coordinator::now_ms(),
-    )
+    )?;
+    lead::recovery::annotate(&mut decision);
+    Ok(decision)
 }
 
 /// Enrich a program's report with the shared read-only decision. A bounded number of

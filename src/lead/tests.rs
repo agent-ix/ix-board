@@ -247,7 +247,7 @@ fn review_result_is_not_approval_and_failing_head_drives_build_investigation() {
 }
 
 #[test]
-#[trace("FR-057-AC-6", "FR-057-AC-8")]
+#[trace("FR-057-AC-6", "FR-057-AC-8", "FR-058-AC-1")]
 fn unknown_or_claimed_cleanup_does_not_starve_an_independent_ready_ticket() {
     let (program, work, mut data, mut pulls) = pr_fixture(5701);
     data.issues[1].state_type = WorkflowStateType::Completed;
@@ -260,10 +260,30 @@ fn unknown_or_claimed_cleanup_does_not_starve_an_independent_ready_ticket() {
     pulls.values_mut().next().unwrap().state = "MERGED".into();
     let mut report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
     assert_eq!(report.action, Some("CHECK_CLEANUP"));
+    let cleanup = recovery::fingerprint(&report).unwrap();
     assert!(report.advance());
     assert_eq!(report.next.as_deref(), Some("QSL-3"));
     assert_eq!(report.action, Some("START"));
     assert!(!report.advance());
+    let start = recovery::fingerprint(&report).unwrap();
+    let check = |spent| {
+        let mut report = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
+        recovery::project(&mut report, spent);
+        json!(report)
+    };
+    let after_cleanup = check(Some(vec![cleanup.clone()]));
+    assert_eq!(after_cleanup["next"], "QSL-3");
+    assert_eq!(after_cleanup["action"], "START");
+    assert_eq!(after_cleanup["candidates"][0]["already_prompted"], true);
+    assert_eq!(after_cleanup["candidates"][1]["already_prompted"], false);
+    let after_wake = check(Some(vec![cleanup, start]));
+    assert_eq!(after_wake["status"], "ALREADY_PROMPTED");
+    assert!(after_wake["next"].is_null());
+    assert_eq!(after_wake["candidates"][1]["ticket"], "QSL-3");
+    assert_eq!(after_wake["candidates"][1]["already_prompted"], true);
+    let unknown = check(None);
+    assert_eq!(unknown["status"], "UNKNOWN");
+    assert!(unknown["next"].is_null());
     pulls.values_mut().next().unwrap().at -= 60_000;
     let stale = decide(LANE, &program, &work, &data, NOW, &pulls).unwrap();
     assert_eq!(stale.action, Some("START"));
@@ -302,6 +322,13 @@ fn exact_service_slice_does_not_claim_a_second_pr_or_general_work() {
     assert_eq!(report.action, Some("RESOLVE_FINDINGS"));
     assert!(report.reason().contains("5655"));
     assert!(!report.reason().contains("5697"));
+    let mut ambiguous = body.clone();
+    ambiguous["lanes"][0]["binding"]["request"]["pr"] = json!(null);
+    let no_pr = ProgramScope::from_body("QSL", &ambiguous).unwrap();
+    let refused = decide(LANE, &no_pr, &work, &data, NOW, &pulls).unwrap();
+    assert_eq!(refused.status, "UNKNOWN");
+    assert!(refused.action.is_none());
+    assert!(refused.gaps[0].contains("identify a linked PR"));
     body["lanes"][0]["binding"]["domain"] = json!("other/repo");
     assert!(ProgramScope::from_body("QSL", &body).is_err());
     program.lanes[0]
@@ -326,7 +353,7 @@ fn exact_service_slice_does_not_claim_a_second_pr_or_general_work() {
 }
 
 #[test]
-#[trace("FR-057-AC-5", "FR-057-AC-7")]
+#[trace("FR-057-AC-2", "FR-057-AC-5", "FR-057-AC-7")]
 fn requested_integration_batch_requires_a_current_request_and_no_active_worker() {
     // QSL-4540 batch queue and QSL-4421 preparation slice.
     let (mut program, mut work, mut data, _) = pr_fixture(5701);
@@ -351,7 +378,19 @@ fn requested_integration_batch_requires_a_current_request_and_no_active_worker()
     work.assignments[0].reported_at_ms = 0;
     assert_eq!(
         evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
-        "stale or conflicting worker report"
+        "stale or future worker report"
+    );
+    work.assignments[0].reported_at_ms = NOW;
+    work.assignments[0].ticket = "QSL-999".into();
+    assert_eq!(
+        evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
+        "worker ticket outside assignment"
+    );
+    work.assignments[0].ticket = "QSL-2".into();
+    data.issues[1].state_type = WorkflowStateType::Completed;
+    assert_eq!(
+        evaluate(LANE, &program, &work, &data, NOW).unwrap_err(),
+        "worker ticket closed"
     );
 }
 

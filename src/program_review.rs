@@ -382,13 +382,36 @@ impl ProgramScope {
         )
     }
 
-    /// The revision a cached coordinator report and its idle runs are valid for: the guard
-    /// revision and the membership revision together, so either change resets them.
-    #[implements("FR-054-AC-20")]
+    /// A cached finding must still have the same role and request authority.
+    /// Include bindings only here, preserving membership and guard identities.
+    #[implements("FR-054-AC-20", "FR-057-AC-7")]
     pub fn report_revision(&self) -> String {
+        let bindings: BTreeSet<_> = self
+            .lanes
+            .iter()
+            .filter_map(|lane| {
+                let binding = lane.binding.as_ref()?;
+                let mut parts = vec![
+                    lane.address.to_lowercase(),
+                    binding.role.name().to_owned(),
+                    binding.domain.clone(),
+                ];
+                if let Some(request) = &binding.request {
+                    parts.extend([
+                        request.id.clone(),
+                        request.ticket.clone(),
+                        request.scope_set_at_ms.to_string(),
+                        request.pr.map(|pr| pr.to_string()).unwrap_or_default(),
+                    ]);
+                }
+                Some(hash_parts(b"program-binding-v1\0", parts))
+            })
+            .collect();
         hash_parts(
             b"program-report-v1\0",
-            [self.guard_revision(), self.membership_revision()],
+            [self.guard_revision(), self.membership_revision()]
+                .into_iter()
+                .chain(bindings),
         )
     }
 }

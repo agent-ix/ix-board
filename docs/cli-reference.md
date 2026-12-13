@@ -147,6 +147,14 @@ A full lane can still resolve findings. A completed ticket can still need cleanu
 `UNKNOWN` means evidence is missing or contradictory. An independent candidate
 can still proceed when a gap affects only another ticket.
 
+`candidates` lists currently supported duties in priority order. After a wake,
+match the named ticket in this list and verify its action and subject against
+current evidence. Stop if it is absent, paused or withdrawn. A true
+`already_prompted` means the reminder was claimed, not that the duty was
+completed. `next` selects the first duty without a claim. `ALREADY_PROMPTED`
+means no new reminder is due. If reminder history cannot be read, the status
+is `UNKNOWN`, the claim flags are null and there is no recommendation.
+
 The tracker snapshot must be at most five minutes old and the verified relay
 snapshot at most ten seconds old. Started tickets and active workers occupy
 distinct ticket slots. A running or waiting report older than 30 minutes or
@@ -162,7 +170,8 @@ inconsistent with scope or tracker state prevents a nudge.
 
 Checks and reconciliation read GitHub through `gh` for linked PRs in program
 repositories. Stop reads the same facts from a 60-second relay cache. Multiple
-PRs on one ticket need an explicit request naming the relevant PR.
+PRs on one ticket need an explicit request naming the relevant PR. A bound
+request on a ticket with any linked PR must name the repository and PR number.
 
 ### Request a service or slice
 

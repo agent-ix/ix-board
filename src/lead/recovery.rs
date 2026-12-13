@@ -54,7 +54,7 @@ struct Reply {
 }
 
 #[implements("FR-057-AC-4", "FR-058-AC-1")]
-fn fingerprint(report: &Report) -> Result<String, &'static str> {
+pub(super) fn fingerprint(report: &Report) -> Result<String, &'static str> {
     let ticket = report.next.as_deref().ok_or("missing duty ticket")?;
     let action = report.action.ok_or("missing duty action")?;
     let key = serde_json::to_vec(&(
@@ -68,6 +68,66 @@ fn fingerprint(report: &Report) -> Result<String, &'static str> {
     ))
     .map_err(|_| "invalid duty key")?;
     Ok(format!("{:x}", Sha256::digest(key)))
+}
+
+/// A wake spends the reminder before the recipient can recheck the duty.
+/// Keep current evidence visible independently of the next unused reminder.
+#[derive(Debug, Serialize)]
+pub(super) struct CandidateDuty {
+    ticket: String,
+    action: &'static str,
+    subject: Option<String>,
+    already_prompted: Option<bool>,
+}
+
+#[implements("FR-057-AC-8", "FR-058-AC-1")]
+pub(crate) fn annotate(report: &mut Report) {
+    if report.next.is_some() {
+        let spent = crate::program_store::RelayStore::connect(Duration::from_millis(500))
+            .ok()
+            .and_then(|mut relay| relay.recovery_spent(&report.lane));
+        project(report, spent);
+    }
+}
+
+#[implements("FR-057-AC-8", "FR-058-AC-1")]
+pub(super) fn project(report: &mut Report, spent: Option<Vec<String>>) {
+    let spent = spent.map(|keys| keys.into_iter().collect::<std::collections::BTreeSet<_>>());
+    while let (Some(ticket), Some(action)) = (&report.next, report.action) {
+        let already_prompted = spent
+            .as_ref()
+            .and_then(|keys| fingerprint(report).ok().map(|key| keys.contains(&key)));
+        report.candidates.push(CandidateDuty {
+            ticket: ticket.clone(),
+            action,
+            subject: report.subject.clone(),
+            already_prompted,
+        });
+        if !report.advance() {
+            break;
+        }
+    }
+    report.next = None;
+    report.action = None;
+    report.subject = None;
+    if report
+        .candidates
+        .iter()
+        .any(|c| c.already_prompted.is_none())
+    {
+        report.gaps.push("reminder history unavailable".into());
+        report.status = "UNKNOWN";
+    } else if let Some(next) = report
+        .candidates
+        .iter()
+        .find(|c| c.already_prompted == Some(false))
+    {
+        report.next = Some(next.ticket.clone());
+        report.action = Some(next.action);
+        report.subject = next.subject.clone();
+    } else {
+        report.status = "ALREADY_PROMPTED";
+    }
 }
 
 #[implements("FR-058-AC-1", "FR-058-AC-2")]

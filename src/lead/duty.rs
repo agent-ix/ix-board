@@ -136,6 +136,9 @@ fn service(
         return Ok(None);
     };
     let mut subject = format!("{}#{}", binding.domain, request.id);
+    if request.pr.is_none() && !issue.pull_requests.is_empty() {
+        return Err("request must identify a linked PR");
+    }
     if let Some(number) = request.pr {
         let url = format!("https://github.com/{}/pull/{number}", binding.domain);
         let mut matches = issue

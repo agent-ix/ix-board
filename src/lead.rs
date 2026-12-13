@@ -107,6 +107,8 @@ pub(crate) struct Report {
     pub(crate) pane: String,
     #[serde(skip)]
     pub(crate) process_id: u32,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    candidates: Vec<recovery::CandidateDuty>,
     #[serde(skip)]
     pending: std::collections::VecDeque<duty::Task>,
 }
@@ -229,13 +231,16 @@ fn decide(
             AssignmentStatus::Running | AssignmentStatus::Waiting
         ) {
             let ticket = worker.ticket.to_ascii_uppercase();
-            if !ids.contains(&ticket)
-                || !fresh_ms(now, worker.reported_at_ms, REPORT_AGE_MS)
-                || !snapshot.issues.iter().any(|i| {
-                    i.identifier.eq_ignore_ascii_case(&ticket) && crate::model::issue_is_open(i)
-                })
-            {
-                return Err("stale or conflicting worker report");
+            if !ids.contains(&ticket) {
+                return Err("worker ticket outside assignment");
+            }
+            if !fresh_ms(now, worker.reported_at_ms, REPORT_AGE_MS) {
+                return Err("stale or future worker report");
+            }
+            if !snapshot.issues.iter().any(|i| {
+                i.identifier.eq_ignore_ascii_case(&ticket) && crate::model::issue_is_open(i)
+            }) {
+                return Err("worker ticket closed");
             }
             executing.insert(ticket.clone());
             active.insert(ticket);
@@ -266,6 +271,7 @@ fn decide(
         action: None,
         subject: None,
         gaps: Vec::new(),
+        candidates: Vec::new(),
         pending: Default::default(),
     };
     if work.paused.is_some() {
@@ -405,7 +411,7 @@ fn response(report: &mut Report, enforce: bool) -> Value {
 }
 
 /// Keep Stop bounded even if a cache, credential helper or stdin stalls.
-#[implements("FR-057-AC-1", "FR-057-AC-3")]
+#[implements("FR-057-AC-1", "FR-057-AC-3", "FR-057-AC-8")]
 pub fn run(command: Command) -> ExitCode {
     let (target, stop, enforce) = match command {
         Command::Recover(args) => return recovery::run(args),
@@ -415,6 +421,9 @@ pub fn run(command: Command) -> ExitCode {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
         let result = inspect(&target, stop).map(|mut report| {
+            if !enforce {
+                recovery::annotate(&mut report);
+            }
             let answer = response(&mut report, stop && enforce);
             (report, answer)
         });

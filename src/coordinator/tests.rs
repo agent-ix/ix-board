@@ -1793,6 +1793,74 @@ fn guard_reads_its_program_from_the_relay_and_refuses_program_tables() {
 }
 
 #[test]
+#[trace("FR-054-AC-20", "FR-057-AC-7")]
+fn binding_edits_invalidate_cached_findings_without_changing_membership() {
+    use crate::program_review::{DutyBinding, DutyRole, LaneRef, ProgramScope, ServiceRequest};
+    let mut scope = ProgramScope::new("qsl");
+    for address in [LANE, "draco:qsl:test"] {
+        scope.lanes.push(LaneRef {
+            address: address.into(),
+            slots: None,
+            binding: None,
+        });
+    }
+    let guard = scope.guard_revision();
+    let membership = scope.membership_revision();
+    let unbound = scope.report_revision();
+    scope.lanes[0].binding = Some(DutyBinding {
+        domain: "agent-ix/example".into(),
+        role: DutyRole::CodeLead,
+        request: Some(ServiceRequest {
+            id: "driver".into(),
+            ticket: "QSL-4419".into(),
+            scope_set_at_ms: START,
+            pr: Some(5655),
+        }),
+    });
+    let original = scope.report_revision();
+    assert_ne!(original, unbound);
+    scope.lanes.reverse();
+    assert_eq!(original, scope.report_revision());
+    scope.lanes[1]
+        .binding
+        .as_mut()
+        .unwrap()
+        .request
+        .as_mut()
+        .unwrap()
+        .pr = Some(5697);
+    let replacement = scope.report_revision();
+    assert_ne!(original, replacement);
+    scope.lanes[1].binding.as_mut().unwrap().request = None;
+    let withdrawn = scope.report_revision();
+    assert_ne!(withdrawn, replacement);
+    assert_ne!(withdrawn, unbound);
+    assert_eq!(guard, scope.guard_revision());
+    assert_eq!(membership, scope.membership_revision());
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open_test_store(&dir.path().join("guard.sqlite3")).unwrap();
+    let at = START + 15 * MINUTE;
+    for time in [START, START + 5 * MINUTE, START + 10 * MINUTE, at] {
+        let mut observed = observation(time, vec![lane(ClassKind::Idle, Some("QSL-4419"))], &[]);
+        observed.scope_revision = replacement.clone();
+        store.observe(PROGRAM, &entry(true), observed).unwrap();
+    }
+    assert!(
+        store
+            .claim(PROGRAM, &entry(true), &binding(at), &withdrawn, at)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        store
+            .claim(PROGRAM, &entry(true), &binding(at), &replacement, at)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[test]
 #[trace("FR-054-AC-20", "FR-054-AC-18")]
 fn membership_edits_reset_the_cached_report_and_idle_runs() {
     use crate::program_review::ProgramScope;
