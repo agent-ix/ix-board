@@ -1532,16 +1532,6 @@ impl ix_board::fleet::assign::AssignBus for FakeBus {
     ) -> Result<std::collections::BTreeMap<String, ix_board::work_scope::Scope>, String> {
         Ok(std::collections::BTreeMap::new())
     }
-    fn assign(
-        &mut self,
-        _: &str,
-        _: &ix_board::work_scope::Scope,
-        _: &relay_core::Message,
-    ) -> Result<i64, ix_board::fleet::assign::AssignFailure> {
-        Err(ix_board::fleet::assign::AssignFailure::NotSent(
-            "a tick assigns nothing".to_owned(),
-        ))
-    }
     fn receipt_history(
         &mut self,
         _: i64,
