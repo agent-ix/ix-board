@@ -140,6 +140,7 @@ fn guard_child() {
         window: "1d".into(),
         metrics: Default::default(),
         department: None,
+        cost: None,
     };
     if std::env::var("SWM434_ALLOWED").unwrap() == "yes" {
         let ledger = Ledger::open(&ledger_path, &FleetConfig::default()).unwrap();

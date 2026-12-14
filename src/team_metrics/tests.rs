@@ -20,6 +20,7 @@ fn config(path: &std::path::Path) -> Config {
         github_interval_seconds: 3600,
         fleet_ledger: None,
         fleet_tick_interval_seconds: 300,
+        session_cost: None,
         scopes: vec![ScopeConfig {
             team_id: "factory".into(),
             scope_id: "completion".into(),
@@ -425,6 +426,7 @@ fn windowed_metrics_are_gauges_and_expired_sources_lose_values() {
             },
         )]),
         department: None,
+        cost: None,
     });
     let text = render(&config, &state, 1234, 1000).unwrap();
     assert!(text.contains("# TYPE ix_team_path_closed_24h gauge"));

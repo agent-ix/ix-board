@@ -129,6 +129,7 @@ pub fn run_backfill(
             window: format_window(window_secs),
             metrics,
             department,
+            cost: None,
         };
         store.append(&record)?;
         appended.push(record);

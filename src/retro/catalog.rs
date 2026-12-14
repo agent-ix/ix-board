@@ -237,6 +237,9 @@ pub struct Record {
     /// Version-one department envelope; omitted for legacy version-one records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub department: Option<super::department::Report>,
+    /// The `cost` family (FR-065); omitted when the writer had no cost source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost: Option<super::cost::CostReport>,
 }
 
 /// Snapshot JSON projection. Catalog classes are added to command output while the stored

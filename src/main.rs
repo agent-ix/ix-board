@@ -1994,6 +1994,24 @@ fn retro_config(
     }
 }
 
+/// The Prometheus the `cost` family reads (`IX_PROMETHEUS_URL` or `[fleet].prometheus_url`).
+#[implements("FR-065-AC-9")]
+fn retro_cost_source() -> Box<dyn retro::cost::CostSource> {
+    let settings = ix_board::settings_value().ok().flatten();
+    let url = ix_board::fleet::FleetConfig::from_toml(
+        settings.as_ref(),
+        std::env::var("IX_PROMETHEUS_URL").ok(),
+    )
+    .ok()
+    .and_then(|config| config.prometheus_url);
+    match url {
+        Some(url) => Box::new(retro::cost::PrometheusCost { url }),
+        None => Box::new(retro::cost::UnavailableCost(
+            "Prometheus URL is not configured".to_owned(),
+        )),
+    }
+}
+
 #[implements("FR-024-AC-24")]
 fn run_retro_snapshot(
     config_path: Option<&std::path::Path>,
@@ -2018,7 +2036,15 @@ fn run_retro_snapshot(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64());
-    let record = retro::run_snapshot(&config, window_secs, now, &sources, &store)?;
+    let cost = retro_cost_source();
+    let record = retro::run_snapshot(
+        &config,
+        window_secs,
+        now,
+        &sources,
+        Some(cost.as_ref()),
+        &store,
+    )?;
     if let Some(notice) = retro::unavailable_notice(&record) {
         eprintln!("{notice}");
     }
@@ -3225,6 +3251,7 @@ fn collect_eval_retro_record(
         window: retro::format_window(window_secs),
         metrics,
         department,
+        cost: None,
     })
 }
 

@@ -3,6 +3,7 @@
 //! Cached Prometheus metrics for explicitly configured operational teams.
 #![forbid(unsafe_code)]
 use clap::Parser;
+use ix_board::session_cost::{Collector as SessionCost, SessionCostConfig, TrackerKeys};
 use ix_board::team_metrics::{Collector, Config, Error, now_ms};
 use ix_trace_rs::implements;
 use std::{
@@ -99,9 +100,20 @@ fn serve(mut stream: TcpStream, cache: &RwLock<Cache>) -> Result<(), Error> {
     )?;
     Ok(())
 }
-/// The cached collector metrics plus the last committed `fleet tick`, when a ledger is configured.
-fn metrics_text(collector: &Collector, config: &Config, now: i64) -> Result<String, Error> {
+/// The cached collector metrics, the session cost counters, and the last committed `fleet tick`
+/// when a ledger is configured.
+fn metrics_text(
+    collector: &Collector,
+    config: &Config,
+    sessions: &RwLock<String>,
+    now: i64,
+) -> Result<String, Error> {
     let mut text = collector.metrics(now)?;
+    text.push_str(
+        &sessions
+            .read()
+            .map_err(|_| Error::Invalid("session cost text poisoned"))?,
+    );
     if let Some(path) = &config.fleet_ledger {
         let interval = i64::try_from(config.fleet_tick_interval_seconds * 1000).unwrap_or(i64::MAX);
         match ix_board::fleet::ledger::tick_metrics(path, now, interval) {
@@ -114,6 +126,48 @@ fn metrics_text(collector: &Collector, config: &Config, now: i64) -> Result<Stri
         }
     }
     Ok(text)
+}
+/// Starts the session cost collector on its own thread; its first pass may read days of
+/// transcripts, so it never delays the team metrics.
+#[implements("FR-065-AC-5", "FR-065-AC-6")]
+fn spawn_session_cost(
+    config: &Config,
+    session_cost: SessionCostConfig,
+    output: Arc<RwLock<String>>,
+) -> Result<(), Error> {
+    let keys = TrackerKeys::new(
+        config
+            .scopes
+            .iter()
+            .filter_map(|scope| Some((scope.selectors.team.clone()?, scope.program.clone()))),
+    );
+    let mut collector = SessionCost::open(
+        session_cost,
+        keys,
+        config.retention_seconds,
+        now_ms()? / 1000,
+    )
+    .map_err(|error| Error::Source(error.to_string()))?;
+    let interval = Duration::from_secs(config.activity_interval_seconds);
+    thread::spawn(move || {
+        loop {
+            let tick = Instant::now();
+            match now_ms() {
+                Ok(now) => {
+                    if let Err(error) = collector.pass(now / 1000) {
+                        eprintln!("session cost: {error}");
+                    }
+                    match output.write() {
+                        Ok(mut text) => *text = collector.render(),
+                        Err(_) => return,
+                    }
+                }
+                Err(error) => eprintln!("session cost clock: {error}"),
+            }
+            thread::sleep(interval.saturating_sub(tick.elapsed()));
+        }
+    });
+    Ok(())
 }
 #[implements("FR-033-AC-12")]
 fn run() -> Result<(), Error> {
@@ -133,9 +187,13 @@ fn run() -> Result<(), Error> {
         return Ok(());
     }
     let listener = TcpListener::bind(config.listen)?;
+    let sessions = Arc::new(RwLock::new(String::new()));
+    if let Some(session_cost) = config.session_cost.clone() {
+        spawn_session_cost(&config, session_cost, Arc::clone(&sessions))?;
+    }
     let mut collector = Collector::open(config.clone())?;
     let cache = Arc::new(RwLock::new(Cache {
-        metrics: metrics_text(&collector, &config, now_ms()?)?,
+        metrics: metrics_text(&collector, &config, &sessions, now_ms()?)?,
         updated: Instant::now(),
         stale_after: Duration::from_secs(
             config.activity_interval_seconds.saturating_mul(3).max(120),
@@ -166,6 +224,7 @@ fn run() -> Result<(), Error> {
     drop(sender);
     let output = Arc::clone(&cache);
     let worker_config = config.clone();
+    let worker_sessions = Arc::clone(&sessions);
     thread::spawn(move || {
         loop {
             let tick = Instant::now();
@@ -176,7 +235,8 @@ fn run() -> Result<(), Error> {
                 if let Err(error) = collector.activity(now_ms()?) {
                     eprintln!("activity evidence: {error}");
                 }
-                let metrics = metrics_text(&collector, &worker_config, now_ms()?)?;
+                let metrics =
+                    metrics_text(&collector, &worker_config, &worker_sessions, now_ms()?)?;
                 let mut target = output
                     .write()
                     .map_err(|_| Error::Invalid("metrics cache poisoned"))?;

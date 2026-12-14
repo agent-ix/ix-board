@@ -581,7 +581,7 @@ fn store_in(dir: &TempDir) -> Store {
 
 fn snapshot_with(rig: &Rig, config: &RetroConfig, window: u64) -> (Record, TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let record = run_snapshot(config, window, NOW, &rig.sources(), &store_in(&dir)).unwrap();
+    let record = run_snapshot(config, window, NOW, &rig.sources(), None, &store_in(&dir)).unwrap();
     (record, dir)
 }
 
@@ -637,7 +637,7 @@ fn snapshot_appends_one_record_with_every_catalog_id() {
     let rig = base_rig();
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     assert_eq!(lines(store.path()).len(), 1);
     let ids: Vec<_> = record.metrics.keys().cloned().collect();
     let mut expected: Vec<_> = CATALOG.iter().map(|m| m.id.to_owned()).collect();
@@ -979,7 +979,7 @@ fn local_metrics_read_a_real_directory_with_a_prunable_worktree() {
         repo.to_str().unwrap()
     ));
     let store_dir = tempfile::tempdir().unwrap();
-    let record = run_snapshot(&cfg, DAY, NOW, &sources, &store_in(&store_dir)).unwrap();
+    let record = run_snapshot(&cfg, DAY, NOW, &sources, None, &store_in(&store_dir)).unwrap();
     assert_eq!(value(&record, "worktrees_prunable"), Some(1.0));
     assert!(value(&record, "disk_bytes").unwrap() >= 100.0);
 
@@ -1373,7 +1373,7 @@ fn a_snapshot_only_reads_and_leaves_a_repository_untouched() {
         repo.path().to_str().unwrap()
     ));
     let store_dir = tempfile::tempdir().unwrap();
-    run_snapshot(&cfg, DAY, NOW, &sources, &store_in(&store_dir)).unwrap();
+    run_snapshot(&cfg, DAY, NOW, &sources, None, &store_in(&store_dir)).unwrap();
     assert_eq!(listing(repo.path()), before, "no repository write");
     // The sources expose reads only; the recorded calls are exactly those reads.
     const READS: [&str; 13] = [
@@ -1888,9 +1888,9 @@ fn consecutive_snapshots_append_and_leave_the_first_line_untouched() {
     let rig = base_rig();
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     let first = std::fs::read(store.path()).unwrap();
-    run_snapshot(&config(), DAY, NOW + 60.0, &rig.sources(), &store).unwrap();
+    run_snapshot(&config(), DAY, NOW + 60.0, &rig.sources(), None, &store).unwrap();
     let both = std::fs::read(store.path()).unwrap();
     assert!(both.starts_with(&first));
     assert_eq!(lines(store.path()).len(), 2);
@@ -1904,7 +1904,7 @@ fn a_store_inside_a_git_work_tree_is_refused_and_nothing_is_created() {
     git_init(repo.path());
     let root = repo.path().join("state");
     let store = Store::resolve("SWM", Some(root.clone().into()), None).unwrap();
-    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap_err();
+    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap_err();
     assert!(
         error.to_string().contains(root.to_str().unwrap()) || error.to_string().contains("state")
     );
@@ -1923,7 +1923,7 @@ fn a_store_inside_a_git_work_tree_is_refused_and_nothing_is_created() {
     let link = outside.path().join("link");
     std::os::unix::fs::symlink(repo.path(), &link).unwrap();
     let store = Store::resolve("SWM", Some(link.clone().into()), None).unwrap();
-    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap_err();
+    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap_err();
     assert!(matches!(
         error,
         ix_board::retro::RetroError::Store(StoreError::InsideGit { .. })
@@ -1952,6 +1952,7 @@ fn write_record_in(store: &Store, taken_at: &str, version: u32, window: &str) {
         DAY,
         NOW,
         &rig.sources(),
+        None,
         &store_in(&tempfile::tempdir().unwrap()),
     )
     .unwrap();
@@ -1999,7 +2000,7 @@ fn every_record_carries_its_fields_and_no_credential() {
     rig.workspace = Some(Ok(data));
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     let line = &lines(store.path())[0];
     let json: serde_json::Value = serde_json::from_str(line).unwrap();
     for field in [
@@ -2035,7 +2036,7 @@ fn an_unparsable_line_names_its_number_and_a_missing_final_newline_blocks_append
     bytes.pop();
     std::fs::write(store.path(), &bytes).unwrap();
     let rig = base_rig();
-    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap_err();
+    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap_err();
     assert!(matches!(
         error,
         ix_board::retro::RetroError::Store(StoreError::MissingFinalNewline(_))
@@ -2164,7 +2165,7 @@ fn unavailable_metrics_still_append_a_record_and_are_listed_for_stderr() {
     rig.prs = Some(Err("down".to_owned()));
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     assert_eq!(lines(store.path()).len(), 1);
     let notice = unavailable_notice(&record).unwrap();
     assert!(notice.contains("prs_open") && notice.contains("main_red_incidents"));
@@ -2226,6 +2227,7 @@ fn stored(id: &str, value: Option<f64>, query: &str) -> Metric {
 fn record(kind: RecordKind, taken_at: &str, metrics: &[(&str, Option<f64>, &str)]) -> Record {
     Record {
         department: None,
+        cost: None,
         schema_version: 1,
         kind,
         taken_at: taken_at.to_owned(),
@@ -3189,7 +3191,7 @@ fn backfill_queries_carry_the_window_and_differ_from_a_snapshot_of_another_windo
         );
     }
     for (index, now) in [NOW, NOW + HOUR].into_iter().enumerate() {
-        let record = run_snapshot(&config(), DAY, now, &rig.sources(), &store).unwrap();
+        let record = run_snapshot(&config(), DAY, now, &rig.sources(), None, &store).unwrap();
         assert!(
             record.metrics["prs_merged_per_hour"]
                 .query
@@ -3418,7 +3420,7 @@ fn read_only_collection_uses_operational_exports_and_writer_appends_exactly_once
             .iter()
             .any(|r| r.event_id == "host:sample:1")
     );
-    let persisted = run_snapshot(&c, DAY, NOW, &rig.sources(), &store).unwrap();
+    let persisted = run_snapshot(&c, DAY, NOW, &rig.sources(), None, &store).unwrap();
     assert_eq!(persisted, record);
     assert_eq!(store.read_all().unwrap().len(), 1);
 }
@@ -3431,8 +3433,8 @@ fn saved_json_jsonl_and_delta_share_version_validation_without_sources_or_writes
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
     let c = department_config();
-    let first = run_snapshot(&c, DAY, NOW, &rig.sources(), &store).unwrap();
-    let second = run_snapshot(&c, DAY, NOW + 1.0, &rig.sources(), &store).unwrap();
+    let first = run_snapshot(&c, DAY, NOW, &rig.sources(), None, &store).unwrap();
+    let second = run_snapshot(&c, DAY, NOW + 1.0, &rig.sources(), None, &store).unwrap();
     let bytes = std::fs::read(store.path()).unwrap();
     let expected = run_delta(&c, &store).unwrap();
     rig.calls.borrow_mut().clear();
@@ -3489,7 +3491,7 @@ fn department_snapshot_appends_v2_preserves_v1_bytes_and_delta_reads_no_collecto
     let rig = base_rig();
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let legacy = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let legacy = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     let original = std::fs::read(store.path()).unwrap();
     assert!(
         !serde_json::to_value(&legacy)
@@ -3499,7 +3501,7 @@ fn department_snapshot_appends_v2_preserves_v1_bytes_and_delta_reads_no_collecto
             .contains_key("department")
     );
     let config = department_config();
-    let current = run_snapshot(&config, DAY, NOW + 1.0, &rig.sources(), &store).unwrap();
+    let current = run_snapshot(&config, DAY, NOW + 1.0, &rig.sources(), None, &store).unwrap();
     assert_eq!(legacy.metrics, current.metrics);
     assert_eq!(current.schema_version, 2);
     assert_eq!(current.department.as_ref().unwrap().version, 1);
@@ -3530,11 +3532,11 @@ fn invalid_department_config_or_store_versions_refuse_before_reads_and_appends()
     let store = store_in(&dir);
     let mut c = department_config();
     c.department.as_mut().unwrap().version = 99;
-    let error = run_snapshot(&c, DAY, NOW, &rig.sources(), &store).unwrap_err();
+    let error = run_snapshot(&c, DAY, NOW, &rig.sources(), None, &store).unwrap_err();
     assert!(error.to_string().contains("department.version"));
     assert!(rig.calls.borrow().is_empty());
     assert!(!store.path().exists());
-    let valid = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let valid = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     let before = std::fs::read(store.path()).unwrap();
     let mut invalid = valid.clone();
     invalid.schema_version = 99;
@@ -3808,7 +3810,7 @@ fn configured_native_http_and_export_file_flow_through_snapshot_store_and_missin
         ..rig.sources()
     };
     let store = Store::resolve("QSL", Some(root.path().join("store").into()), None).unwrap();
-    let record = run_snapshot(&c, DAY, 1_800_000_000.0, &sources, &store).unwrap();
+    let record = run_snapshot(&c, DAY, 1_800_000_000.0, &sources, None, &store).unwrap();
     assert_eq!(record.schema_version, 2);
     let report = record.department.as_ref().unwrap();
     for (id, n) in [
@@ -3836,7 +3838,7 @@ fn configured_native_http_and_export_file_flow_through_snapshot_store_and_missin
     assert_eq!(report.loops["tag_repin_loop"].findings.len(), 1);
     assert_eq!(store.read_all().unwrap(), vec![record.clone()]);
     std::fs::remove_file(path).unwrap();
-    let unavailable = run_snapshot(&c, DAY, 1_800_000_000.0, &sources, &store)
+    let unavailable = run_snapshot(&c, DAY, 1_800_000_000.0, &sources, None, &store)
         .unwrap()
         .department
         .unwrap();
@@ -3880,7 +3882,7 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
         .insert("host-a".to_owned(), source.to_string());
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(&directory);
-    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     assert_eq!(value(&record, "build_kill_rate_host-a"), Some(2.0 / 3.0));
     assert_eq!(value(&record, "build_oom_count_host-a"), Some(1.0));
     assert_eq!(
@@ -3929,4 +3931,370 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
             .iter()
             .all(|defect| defect.class == "retro_metric_rising" && defect.previous == Some(0.0))
     );
+}
+
+mod cost_family {
+    use super::*;
+    use ix_board::retro::cost::{CostSettings, CostSource, Sample, default_prices};
+    use ix_board::session_cost::{Harness, Role};
+
+    type Answer = Box<dyn Fn(&str) -> Option<Result<Vec<Sample>, String>>>;
+
+    /// Prometheus double: the first answer whose rule matches a query wins.
+    struct FakeCost {
+        answers: Vec<Answer>,
+        queries: RefCell<Vec<String>>,
+    }
+
+    impl CostSource for FakeCost {
+        fn query(&self, expression: &str, _at: f64) -> Result<Vec<Sample>, String> {
+            self.queries.borrow_mut().push(expression.to_owned());
+            self.answers
+                .iter()
+                .find_map(|answer| answer(expression))
+                .unwrap_or_else(|| Ok(Vec::new()))
+        }
+    }
+
+    fn sample(labels: &[(&str, &str)], value: f64) -> Sample {
+        Sample {
+            labels: labels
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            value,
+        }
+    }
+
+    fn on(needle: &'static str, samples: Vec<Sample>) -> Answer {
+        Box::new(move |expression| expression.contains(needle).then(|| Ok(samples.clone())))
+    }
+
+    fn coder(kind: &str, value: f64) -> Sample {
+        sample(
+            &[
+                ("ticket", "SWM-7"),
+                ("role", "coder"),
+                ("model", "claude-opus-5-5"),
+                ("harness", "claude"),
+                ("kind", kind),
+            ],
+            value,
+        )
+    }
+
+    fn reviewer(kind: Option<&str>, value: f64) -> Sample {
+        let mut labels = vec![
+            ("ticket", "swm-7"),
+            ("role", "reviewer"),
+            ("model", "gpt-6.1-sol"),
+            ("harness", "codex"),
+        ];
+        if let Some(kind) = kind {
+            labels.push(("kind", kind));
+        }
+        sample(&labels, value)
+    }
+
+    fn coverage_answers(up: Vec<Sample>, since: f64) -> Vec<Answer> {
+        vec![
+            on("min_over_time", up),
+            on(
+                "max(ix_session_cost_counting_since_seconds)",
+                vec![sample(&[], since)],
+            ),
+        ]
+    }
+
+    fn both_up() -> Vec<Sample> {
+        vec![
+            sample(&[("harness", "claude")], 1.0),
+            sample(&[("harness", "codex")], 1.0),
+        ]
+    }
+
+    fn healthy() -> FakeCost {
+        let mut answers = coverage_answers(both_up(), NOW - 30.0 * DAY as f64);
+        let lead = |kind: &str, value: f64| {
+            sample(
+                &[
+                    ("ticket", ""),
+                    ("role", "lead"),
+                    ("model", "claude-opus-5-5"),
+                    ("harness", "claude"),
+                    ("kind", kind),
+                ],
+                value,
+            )
+        };
+        answers.extend([
+            on(
+                "ix_session_tokens_total{program=~\"(?i)swm\",ticket!=\"\"}",
+                vec![
+                    coder("input", 1000.0),
+                    coder("cache_write", 2000.0),
+                    coder("cache_read", 1_000_000.4),
+                    coder("output", 500.0),
+                    reviewer(Some("input"), 100.0),
+                    reviewer(Some("output"), 10.0),
+                ],
+            ),
+            on(
+                "ix_session_tokens_total{program=~\"(?i)swm\",ticket=\"\"}",
+                vec![lead("input", 40_000.0), lead("output", 8_000.0)],
+            ),
+            on(
+                "ix_session_calls_total{program=~\"(?i)swm\",ticket!=\"\"}",
+                vec![
+                    sample(&coder("x", 0.0).labels_without_kind(), 10.0),
+                    reviewer(None, 2.0),
+                ],
+            ),
+            on(
+                "ix_session_dispatches_total{program=~\"(?i)swm\",ticket!=\"\"}",
+                vec![
+                    sample(&coder("x", 0.0).labels_without_kind(), 1.0),
+                    reviewer(None, 1.0),
+                ],
+            ),
+            on(
+                "ix_session_first_call_input_tokens_total{program=~\"(?i)swm\",ticket!=\"\"}",
+                vec![
+                    sample(&coder("x", 0.0).labels_without_kind(), 3000.0),
+                    reviewer(None, 100.0),
+                ],
+            ),
+        ]);
+        FakeCost {
+            answers,
+            queries: RefCell::new(Vec::new()),
+        }
+    }
+
+    trait WithoutKind {
+        fn labels_without_kind(&self) -> Vec<(&str, &str)>;
+    }
+
+    impl WithoutKind for Sample {
+        fn labels_without_kind(&self) -> Vec<(&str, &str)> {
+            self.labels
+                .iter()
+                .filter(|(k, _)| k.as_str() != "kind")
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect()
+        }
+    }
+
+    fn merged_rig() -> Rig {
+        Rig {
+            workspace: Some(Ok(WorkspaceSnapshot {
+                projects: vec![project("p1", "Alpha")],
+                issues: vec![
+                    attached(issue("SWM-7", S::Completed, Some("p1"), 30.0, 1.0), 201),
+                    attached(issue("SWM-8", S::Started, Some("p1"), 30.0, 1.0), 9),
+                ],
+                fetched_at: 0,
+            })),
+            prs: Some(Ok(vec![
+                merged_pr(201, 5.0, 2.0),
+                merged_pr(9, 5.0, 48.0),
+                pr(12, true),
+            ])),
+            ..base_rig()
+        }
+    }
+
+    fn snapshot_cost(rig: &Rig, config: &RetroConfig, cost: &dyn CostSource) -> Record {
+        let dir = tempfile::tempdir().unwrap();
+        run_snapshot(
+            config,
+            DAY,
+            NOW,
+            &rig.sources(),
+            Some(cost),
+            &store_in(&dir),
+        )
+        .unwrap()
+    }
+
+    #[trace("FR-065-AC-7")]
+    #[test]
+    fn a_merged_pull_request_gets_tokens_and_cost_by_role_model_and_harness() {
+        let record = snapshot_cost(&merged_rig(), &config(), &healthy());
+        let cost = record.cost.as_ref().unwrap();
+        assert_eq!(cost.status, Status::Ok, "{:?}", cost.reason);
+        assert_eq!(
+            cost.tickets.len(),
+            1,
+            "only SWM-7's pull request merged in the window"
+        );
+        let row = &cost.tickets[0];
+        assert_eq!(row.ticket, "SWM-7");
+        assert_eq!(row.pull_requests, ["agent-ix/x#201"]);
+        assert_eq!(
+            (
+                row.tokens.input,
+                row.tokens.cache_write,
+                row.tokens.cache_read,
+                row.tokens.output
+            ),
+            (1100, 2000, 1_000_000, 510)
+        );
+        let coder = row
+            .breakdown
+            .iter()
+            .find(|b| b.role == Role::Coder)
+            .unwrap();
+        assert_eq!(
+            (coder.model.as_str(), coder.harness),
+            ("claude-opus-5-5", Harness::Claude)
+        );
+        assert_eq!((coder.calls, coder.dispatches), (10, 1));
+        assert_eq!(coder.first_call_input_mean, Some(3000.0));
+        assert_eq!(coder.context_per_call_mean, Some(100_300.0));
+        let usd = coder.cost_usd.unwrap();
+        assert!((usd - 0.224).abs() < 1e-9, "{usd}");
+        let reviewer = row
+            .breakdown
+            .iter()
+            .find(|b| b.role == Role::Reviewer)
+            .unwrap();
+        assert_eq!(reviewer.harness, Harness::Codex);
+        assert_eq!((reviewer.tokens.input, reviewer.tokens.output), (100, 10));
+        assert_eq!(reviewer.cost_usd, None);
+        assert_eq!(
+            reviewer.cost_reason.as_deref(),
+            Some("no price for model gpt-6.1-sol")
+        );
+        assert_eq!(row.cost_usd, None);
+        assert_eq!(
+            row.cost_reason.as_deref(),
+            Some("no price for model gpt-6.1-sol")
+        );
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["cost"]["tickets"][0]["ticket"], "SWM-7");
+        let text = ix_board::retro::render_text(&record);
+        assert!(text.contains("cost SWM-7 prs=agent-ix/x#201 tokens=1003610 cost_usd=unavailable"));
+    }
+
+    #[trace("FR-065-AC-10")]
+    #[test]
+    fn ticketless_usage_is_overhead_per_day_and_not_in_any_pull_request() {
+        let record = snapshot_cost(&merged_rig(), &config(), &healthy());
+        let cost = record.cost.unwrap();
+        assert_eq!(cost.overhead.len(), 1);
+        let lead = &cost.overhead[0];
+        assert_eq!((lead.role, lead.harness), (Role::Lead, Harness::Claude));
+        assert_eq!(lead.tokens_per_day, Some(48_000.0));
+        assert!((lead.cost_usd.unwrap() - 0.32).abs() < 1e-9);
+        assert!(
+            cost.tickets[0]
+                .breakdown
+                .iter()
+                .all(|b| b.role != Role::Lead)
+        );
+    }
+
+    #[trace("FR-065-AC-8")]
+    #[test]
+    fn cost_settings_default_and_configured() {
+        let defaults = config().cost;
+        assert_eq!(defaults, CostSettings::default());
+        assert_eq!(defaults.lookback_secs, 7 * DAY);
+        assert_eq!(defaults.prices, default_prices());
+        assert_eq!(defaults.prices["claude-opus-5-5"].output, 20.0);
+        let configured = config_with(
+            r#"{"cost": {"lookback": "3d", "prices": {"gpt-6.1-sol":
+                {"input": 1.0, "cache_write": 0.0, "cache_read": 0.1, "output": 8.0}}}}"#,
+        );
+        assert_eq!(configured.cost.lookback_secs, 3 * DAY);
+        assert_eq!(
+            configured.cost.prices.keys().collect::<Vec<_>>(),
+            ["gpt-6.1-sol"]
+        );
+        let fake = healthy();
+        let record = snapshot_cost(&merged_rig(), &configured, &fake);
+        let row = &record.cost.as_ref().unwrap().tickets[0];
+        let coder = row
+            .breakdown
+            .iter()
+            .find(|b| b.role == Role::Coder)
+            .unwrap();
+        assert_eq!(
+            coder.cost_usd, None,
+            "the configured table replaces the default"
+        );
+        let reviewer = row
+            .breakdown
+            .iter()
+            .find(|b| b.role == Role::Reviewer)
+            .unwrap();
+        assert!((reviewer.cost_usd.unwrap() - 0.00018).abs() < 1e-12);
+        assert!(fake.queries.borrow().iter().any(|q| q.contains("[3d]")));
+    }
+
+    fn unavailable_reason(rig: &Rig, cost: &dyn CostSource) -> String {
+        let record = snapshot_cost(rig, &config(), cost);
+        let report = record.cost.unwrap();
+        assert_eq!(report.status, Status::Unavailable);
+        assert!(report.tickets.is_empty() && report.overhead.is_empty());
+        report.reason.unwrap()
+    }
+
+    #[trace("FR-065-AC-9")]
+    #[test]
+    fn uncovered_or_unreadable_sources_make_the_family_unavailable() {
+        let failing = FakeCost {
+            answers: vec![Box::new(|_| {
+                Some(Err("Prometheus query request failed".to_owned()))
+            })],
+            queries: RefCell::new(Vec::new()),
+        };
+        assert!(unavailable_reason(&merged_rig(), &failing).contains("request failed"));
+
+        let down = FakeCost {
+            answers: coverage_answers(
+                vec![
+                    sample(&[("harness", "claude")], 0.0),
+                    sample(&[("harness", "codex")], 1.0),
+                ],
+                0.0,
+            ),
+            queries: RefCell::new(Vec::new()),
+        };
+        assert!(
+            unavailable_reason(&merged_rig(), &down).contains("claude session source was down")
+        );
+
+        let missing = FakeCost {
+            answers: coverage_answers(vec![sample(&[("harness", "claude")], 1.0)], 0.0),
+            queries: RefCell::new(Vec::new()),
+        };
+        assert!(unavailable_reason(&merged_rig(), &missing).contains("harness codex"));
+
+        let late = FakeCost {
+            answers: coverage_answers(both_up(), NOW - 3600.0),
+            queries: RefCell::new(Vec::new()),
+        };
+        assert!(unavailable_reason(&merged_rig(), &late).contains("started counting"));
+
+        let github = Rig {
+            prs: Some(Err("rate limited".to_owned())),
+            ..merged_rig()
+        };
+        assert!(unavailable_reason(&github, &healthy()).contains("GitHub unavailable"));
+
+        let mut incomplete = merged_rig();
+        if let Some(Ok(snapshot)) = &mut incomplete.workspace {
+            snapshot.issues[0].attachments_complete = false;
+        }
+        assert!(unavailable_reason(&incomplete, &healthy()).contains("attachments of SWM-7"));
+
+        let unconfigured =
+            ix_board::retro::cost::UnavailableCost("Prometheus URL is not configured".to_owned());
+        assert_eq!(
+            unavailable_reason(&merged_rig(), &unconfigured),
+            "Prometheus URL is not configured"
+        );
+    }
 }

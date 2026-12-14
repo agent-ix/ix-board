@@ -60,6 +60,9 @@ pub struct Config {
     /// The configured `fleet tick` interval; a tick older than twice this is not served.
     #[serde(default = "tick_interval")]
     pub fleet_tick_interval_seconds: u64,
+    /// Per-ticket token usage read from local session files (FR-065); unset reads none.
+    #[serde(default)]
+    pub session_cost: Option<crate::session_cost::SessionCostConfig>,
     /// At most four explicitly monitored scopes within the initial 1,000-series budget, each
     /// resolved from its file entry and the program registry when the file is loaded.
     #[serde(skip)]

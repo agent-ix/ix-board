@@ -108,10 +108,11 @@ fn meta(path: &Path, description: &str, depth: u32) {
     .unwrap();
 }
 
+type Labels = (String, String, Role, String, Harness);
+type Counted = (Usage, u64, u64, u64);
+
 /// Series as `(program, ticket, role, model, harness) -> (usage, calls, dispatches, first)`.
-fn series(
-    collector: &Collector,
-) -> BTreeMap<(String, String, Role, String, Harness), (Usage, u64, u64, u64)> {
+fn series(collector: &Collector) -> BTreeMap<Labels, Counted> {
     collector
         .series
         .iter()
@@ -139,13 +140,7 @@ fn usage(input: u64, cache_write: u64, cache_read: u64, output: u64) -> Usage {
     }
 }
 
-fn key(
-    program: &str,
-    ticket: &str,
-    role: Role,
-    model: &str,
-    harness: Harness,
-) -> (String, String, Role, String, Harness) {
+fn key(program: &str, ticket: &str, role: Role, model: &str, harness: Harness) -> Labels {
     (program.into(), ticket.into(), role, model.into(), harness)
 }
 
