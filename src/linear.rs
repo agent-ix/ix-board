@@ -129,6 +129,23 @@ query MarkerComments($first: Int!, $after: String, $prefix: String!, $needle: St
   }
 }"#;
 
+/// The marker comment query, with a creation-time lower bound when `since` is set.
+fn marker_comments_query(since: bool) -> String {
+    if since {
+        MARKER_COMMENTS_QUERY
+            .replace(
+                "$needle: String!)",
+                "$needle: String!, $since: DateTimeOrDuration!)",
+            )
+            .replace(
+                "{ body: { contains: $needle } }]",
+                "{ body: { contains: $needle } }, {createdAt: {gte: $since}}]",
+            )
+    } else {
+        MARKER_COMMENTS_QUERY.to_owned()
+    }
+}
+
 const ISSUE_UPDATES_QUERY: &str = r#"
 query IssueUpdates($first: Int!, $after: String, $since: DateTimeOrDuration!) {
   issues(first: $first, after: $after, filter: { updatedAt: { gte: $since } }) {
@@ -1193,19 +1210,7 @@ impl LinearGraphQlSource {
         needle: &str,
         since: Option<f64>,
     ) -> Result<Vec<MarkerComment>, String> {
-        let query = if since.is_some() {
-            MARKER_COMMENTS_QUERY
-                .replace(
-                    "$needle: String!)",
-                    "$needle: String!, $since: DateTimeOrDuration!)",
-                )
-                .replace(
-                    "{ body: { contains: $needle } }]",
-                    "{ body: { contains: $needle } }, {createdAt: {gte: $since}}]",
-                )
-        } else {
-            MARKER_COMMENTS_QUERY.to_owned()
-        };
+        let query = marker_comments_query(since.is_some());
         crate::retro::sources::read_all_pages(|after| {
             let data: CommentData = self
                 .request(
@@ -1228,27 +1233,18 @@ impl LinearGraphQlSource {
     }
 
     /// Like `fetch_marker_comments`, with the ticket each comment is on, for
-    /// readers that apply the per-ticket SR id ownership rule.
+    /// readers that apply the per-ticket SR id ownership rule. `None` reads the whole history.
     #[implements("FR-033-AC-10")]
     pub(crate) fn fetch_ticket_marker_comments(
         &self,
         prefix: &str,
         needle: &str,
-        since: f64,
+        since: Option<f64>,
     ) -> Result<Vec<TicketComment>, String> {
-        let query = MARKER_COMMENTS_QUERY
-            .replace(
-                "$needle: String!)",
-                "$needle: String!, $since: DateTimeOrDuration!)",
-            )
-            .replace(
-                "{ body: { contains: $needle } }]",
-                "{ body: { contains: $needle } }, {createdAt: {gte: $since}}]",
-            )
-            .replace(
-                "nodes { id createdAt body }",
-                "nodes { id createdAt body issue { id } }",
-            );
+        let query = marker_comments_query(since.is_some()).replace(
+            "nodes { id createdAt body }",
+            "nodes { id createdAt body issue { id } }",
+        );
         crate::retro::sources::read_all_pages(|after| {
             let data: TicketCommentData = self
                 .request(
@@ -1258,7 +1254,7 @@ impl LinearGraphQlSource {
                         after: after.map(str::to_owned),
                         prefix: prefix.to_owned(),
                         needle: needle.to_owned(),
-                        since: Some(crate::drift::format_timestamp(since)),
+                        since: since.map(crate::drift::format_timestamp),
                     },
                 )
                 .map_err(|error| error.to_string())?;

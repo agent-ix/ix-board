@@ -1783,10 +1783,59 @@ fn add_evidence(
     Ok(())
 }
 
+/// The reviewer records retro evaluation reads, with every SR identifier collision loser removed.
+/// For one repository on one ticket, the earliest `reviewer` record carrying an SR identifier owns
+/// it and later carriers are ignored, the rule every reader of reviewer records applies. `rows`
+/// must hold the ticket's whole reviewer history, so an owner posted before a window still wins.
+#[implements("FR-066-AC-9")]
+pub(super) fn owned_reviewer_records(rows: Vec<crate::TicketComment>) -> Vec<MarkerComment> {
+    let losers: BTreeSet<String> = crate::review::sr_id_losers(rows.iter().filter_map(|row| {
+        Some(crate::review::Carrier {
+            ticket: &row.ticket,
+            at_ms: chrono::DateTime::parse_from_rfc3339(row.comment.created_at.as_deref()?)
+                .ok()?
+                .timestamp_millis(),
+            comment_id: row.comment.id.as_deref()?,
+            body: &row.comment.body,
+        })
+    }))
+    .into_keys()
+    .map(str::to_owned)
+    .collect();
+    rows.into_iter()
+        .map(|row| row.comment)
+        .filter(|comment| comment.id.as_ref().is_none_or(|id| !losers.contains(id)))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-066-AC-9")]
+    fn retro_reads_only_the_earliest_reviewer_record_of_a_repo_and_sr_id_on_a_ticket() {
+        let on = |ticket: &str, id: &str, at: f64, pr: &str| crate::TicketComment {
+            ticket: ticket.to_owned(),
+            comment: reviewer_comment(id, at, &real_reviewer_body(pr, id)),
+        };
+        // The winner was posted before the window; its loser falls inside it.
+        let rows = vec![
+            on("issue-1", "loser", 20.0, "ix-board#8"),
+            on("issue-1", "winner", -30.0, "ix-board#7"),
+            on("issue-2", "other-ticket", 25.0, "ix-board#9"),
+        ];
+        let kept = owned_reviewer_records(rows);
+        let ids: Vec<_> = kept.iter().filter_map(|c| c.id.as_deref()).collect();
+        assert_eq!(ids, ["winner", "other-ticket"]);
+        let (count, refs) = reviewed_prs_count(&[], &kept, &window()).expect("valid rows");
+        assert_eq!(
+            count, 1,
+            "the loser's pull request is not counted as reviewed"
+        );
+        assert_eq!(refs, ["linear-comment:other-ticket"]);
+    }
 
     fn window() -> EvalWindow {
         EvalWindow {
