@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Tracker and repository access for review records, behind seams tests replace.
+
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{LinearGraphQlSource, MarkerComment};
+
+/// One tracker ticket with its comments.
+#[derive(Clone, Debug, Default)]
+pub struct Ticket {
+    /// Native issue id.
+    pub id: String,
+    /// Identifier such as `TEAM-12`.
+    pub identifier: String,
+    /// Native team id.
+    pub team_id: String,
+    /// Names of the labels the ticket carries.
+    pub labels: Vec<String>,
+    /// Every comment, oldest first.
+    pub comments: Vec<MarkerComment>,
+}
+
+/// Whether the review label was already on the ticket.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LabelChange {
+    /// The ticket already carried it.
+    Present,
+    /// It was added now.
+    Added,
+}
+
+/// The tracker operations review records need.
+pub trait Tracker {
+    /// The ticket with every comment.
+    fn ticket(&self, key: &str) -> Result<Ticket, String>;
+    /// Post a comment and return its id.
+    fn post_comment(&self, issue_id: &str, body: &str) -> Result<String, String>;
+    /// The body of one comment as the tracker returns it.
+    fn comment_body(&self, comment_id: &str) -> Result<String, String>;
+    /// Put a label on the ticket, reusing a workspace or team label of that name.
+    fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String>;
+}
+
+/// Line counts between two commits of the local repository.
+pub trait Diff {
+    /// Lines added and deleted from `from` to `to`.
+    fn numstat(&self, from: &str, to: &str) -> Result<(u64, u64), String>;
+}
+
+/// `git diff --numstat` in one directory.
+pub struct GitDiff(pub std::path::PathBuf);
+
+impl Diff for GitDiff {
+    fn numstat(&self, from: &str, to: &str) -> Result<(u64, u64), String> {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.0)
+            .args(["diff", "--numstat", from, to, "--"])
+            .output()
+            .map_err(|e| format!("git diff: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "git diff {from} {to} failed; are both commits in {}?",
+                self.0.display()
+            ));
+        }
+        let mut added = 0u64;
+        let mut deleted = 0u64;
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut parts = line.split('\t');
+            let (Some(a), Some(d)) = (parts.next(), parts.next()) else {
+                continue;
+            };
+            let (Ok(a), Ok(d)) = (a.parse::<u64>(), d.parse::<u64>()) else {
+                return Err("git diff has a binary change".into());
+            };
+            added = added.saturating_add(a);
+            deleted = deleted.saturating_add(d);
+        }
+        Ok((added, deleted))
+    }
+}
+
+const TICKET_QUERY: &str = r#"
+query ReviewTicket($id: String!, $after: String) {
+  issue(id: $id) {
+    id identifier team { id }
+    labels(first: 100) { nodes { name } }
+    comments(first: 100, after: $after) {
+      nodes { id createdAt body }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}"#;
+
+const COMMENT_CREATE: &str = r#"
+mutation ReviewComment($issueId: String!, $body: String!) {
+  commentCreate(input: { issueId: $issueId, body: $body }) { success comment { id } }
+}"#;
+
+const COMMENT_READ: &str = r#"
+query ReviewCommentRead($id: String!) { comment(id: $id) { id body } }"#;
+
+const LABEL_FIND: &str = r#"
+query ReviewLabel($name: String!) {
+  issueLabels(first: 50, filter: { name: { eq: $name } }) { nodes { id team { id } } }
+}"#;
+
+const LABEL_CREATE: &str = r#"
+mutation ReviewLabelCreate($name: String!, $teamId: String!) {
+  issueLabelCreate(input: { name: $name, teamId: $teamId }) { success issueLabel { id } }
+}"#;
+
+const LABEL_ADD: &str = r#"
+mutation ReviewLabelAdd($id: String!, $labelId: String!) {
+  issueAddLabel(id: $id, labelId: $labelId) { success }
+}"#;
+
+#[derive(Deserialize)]
+struct IdNode {
+    id: String,
+}
+#[derive(Deserialize)]
+struct NameNode {
+    name: String,
+}
+#[derive(Deserialize)]
+struct Nodes<T> {
+    nodes: Vec<T>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CommentPage {
+    nodes: Vec<MarkerComment>,
+    page_info: PageInfo,
+}
+#[derive(Deserialize)]
+struct RawTicket {
+    id: String,
+    identifier: String,
+    team: IdNode,
+    labels: Nodes<NameNode>,
+    comments: CommentPage,
+}
+#[derive(Deserialize)]
+struct TicketData {
+    issue: Option<RawTicket>,
+}
+#[derive(Deserialize)]
+struct Created {
+    success: bool,
+    comment: Option<IdNode>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CreateData {
+    comment_create: Created,
+}
+#[derive(Deserialize)]
+struct BodyNode {
+    id: String,
+    body: String,
+}
+#[derive(Deserialize)]
+struct ReadData {
+    comment: Option<BodyNode>,
+}
+#[derive(Deserialize)]
+struct LabelNode {
+    id: String,
+    team: Option<IdNode>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LabelData {
+    issue_labels: Nodes<LabelNode>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LabelCreated {
+    success: bool,
+    issue_label: Option<IdNode>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LabelCreateData {
+    issue_label_create: LabelCreated,
+}
+#[derive(Deserialize)]
+struct Success {
+    success: bool,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LabelAddData {
+    issue_add_label: Success,
+}
+
+const PAGE_LIMIT: usize = 50;
+
+/// The Linear tracker through the repository's GraphQL client.
+pub struct LinearTracker(pub LinearGraphQlSource);
+
+impl LinearTracker {
+    fn call<T: serde::de::DeserializeOwned>(
+        &self,
+        query: &str,
+        variables: serde_json::Value,
+    ) -> Result<T, String> {
+        self.0.request(query, variables).map_err(|e| e.to_string())
+    }
+}
+
+impl Tracker for LinearTracker {
+    fn ticket(&self, key: &str) -> Result<Ticket, String> {
+        let mut ticket: Option<Ticket> = None;
+        let mut after: Option<String> = None;
+        for _ in 0..PAGE_LIMIT {
+            let data: TicketData = self.call(TICKET_QUERY, json!({"id": key, "after": after}))?;
+            let raw = data
+                .issue
+                .ok_or_else(|| format!("ticket {key} not found"))?;
+            let page = raw.comments;
+            let entry = ticket.get_or_insert_with(|| Ticket {
+                id: raw.id,
+                identifier: raw.identifier,
+                team_id: raw.team.id,
+                labels: raw.labels.nodes.into_iter().map(|l| l.name).collect(),
+                comments: Vec::new(),
+            });
+            entry.comments.extend(page.nodes);
+            if !page.page_info.has_next_page {
+                return ticket.ok_or_else(|| "ticket unavailable".into());
+            }
+            after = Some(
+                page.page_info
+                    .end_cursor
+                    .ok_or("comment page has no cursor")?,
+            );
+        }
+        Err(format!(
+            "ticket {key} has more than {PAGE_LIMIT} comment pages"
+        ))
+    }
+
+    fn post_comment(&self, issue_id: &str, body: &str) -> Result<String, String> {
+        let data: CreateData =
+            self.call(COMMENT_CREATE, json!({"issueId": issue_id, "body": body}))?;
+        match data.comment_create {
+            Created {
+                success: true,
+                comment: Some(c),
+            } => Ok(c.id),
+            _ => Err("tracker did not create the comment".into()),
+        }
+    }
+
+    fn comment_body(&self, comment_id: &str) -> Result<String, String> {
+        let data: ReadData = self.call(COMMENT_READ, json!({"id": comment_id}))?;
+        data.comment
+            .filter(|c| c.id == comment_id)
+            .map(|c| c.body)
+            .ok_or_else(|| format!("comment {comment_id} not found"))
+    }
+
+    fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String> {
+        if ticket.labels.iter().any(|l| l == name) {
+            return Ok(LabelChange::Present);
+        }
+        let found: LabelData = self.call(LABEL_FIND, json!({"name": name}))?;
+        let existing = found
+            .issue_labels
+            .nodes
+            .into_iter()
+            .find(|l| l.team.as_ref().is_none_or(|t| t.id == ticket.team_id));
+        let label_id = match existing {
+            Some(label) => label.id,
+            None => {
+                let created: LabelCreateData = self.call(
+                    LABEL_CREATE,
+                    json!({"name": name, "teamId": ticket.team_id}),
+                )?;
+                match created.issue_label_create {
+                    LabelCreated {
+                        success: true,
+                        issue_label: Some(l),
+                    } => l.id,
+                    _ => return Err(format!("tracker did not create label {name}")),
+                }
+            }
+        };
+        let added: LabelAddData =
+            self.call(LABEL_ADD, json!({"id": ticket.id, "labelId": label_id}))?;
+        if added.issue_add_label.success {
+            Ok(LabelChange::Added)
+        } else {
+            Err(format!("tracker did not add label {name}"))
+        }
+    }
+}

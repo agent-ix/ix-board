@@ -1,0 +1,1124 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::{cell::RefCell, collections::BTreeMap};
+
+use clap::{CommandFactory, Parser};
+use ix_trace_rs::trace;
+
+use super::{
+    Code, Command,
+    post::{PostRequest, check_ticket_key, plan, post},
+    ready::{ReadyRequest, Reason, evaluate, merge_ready},
+    record::{
+        self, Binding, Check, Confidence, Disposition, DispositionData, Finding, Outcome,
+        Provenance, ReviewData, Role, ScopeUnit, Severity, TraceBinding,
+    },
+    sr_file::SrFile,
+    tracker::{Diff, LabelChange, Ticket, Tracker},
+};
+use crate::MarkerComment;
+
+fn head(c: char) -> String {
+    c.to_string().repeat(40)
+}
+
+fn provenance() -> Provenance {
+    Provenance {
+        repo: "example-org/example-repo".into(),
+        visibility: "private".into(),
+        quoin: "1.2.3".into(),
+        module: "spec-artifacts-process@v1.0.0".into(),
+        model: "model-x".into(),
+        run: "run-1".into(),
+    }
+}
+
+fn review_request(method: &str, at: char) -> PostRequest {
+    PostRequest {
+        ticket: "EX-7".into(),
+        pr: "example-repo#42".into(),
+        method: method.into(),
+        head: head(at),
+        lang: Some("rust".into()),
+        provenance: provenance(),
+        first_id: None,
+        round: None,
+        mergeable: None,
+    }
+}
+
+fn round_request(method: &str, at: char, round: u64, mergeable: bool) -> PostRequest {
+    PostRequest {
+        lang: None,
+        round: Some(round),
+        mergeable: Some(mergeable),
+        ..review_request(method, at)
+    }
+}
+
+fn finding(fnd: &str, severity: Severity) -> Finding {
+    Finding {
+        fnd: fnd.into(),
+        severity,
+        confidence: Confidence::High,
+        method: "code-review".into(),
+        check: Check::CodeBug,
+        artifact_id: "FR-001-AC-1".into(),
+        related_ids: vec![],
+        path: "src/lib.rs".into(),
+        lines: "10-12".into(),
+        excerpt: "The widget is counted once.".into(),
+        finding: format!("{fnd}: the counter is incremented twice when the cache is cold."),
+        outside_diff_failure: None,
+        test_id: None,
+        claimed_ac: None,
+        correct_ac: None,
+    }
+}
+
+fn data(findings: Vec<Finding>) -> ReviewData {
+    ReviewData {
+        clean: findings.is_empty(),
+        scope: vec![ScopeUnit {
+            id: "FR-001-AC-1".into(),
+            path: "spec/functional/FR-001-widgets.md".into(),
+            role: Role::Examined,
+            excerpt: "The widget is counted once.".into(),
+        }],
+        findings,
+        bindings: vec![],
+    }
+}
+
+fn yaml_block<T: serde::Serialize>(value: &T) -> String {
+    format!("```yaml\n{}```\n", serde_yaml::to_string(value).unwrap())
+}
+
+fn table(rows: &[(&str, &str)]) -> String {
+    let mut text = String::from("| ID | Severity | Summary | Refs |\n| --- | --- | --- | --- |\n");
+    for (fnd, severity) in rows {
+        text.push_str(&format!(
+            "| {fnd} | {severity} | {fnd} summary | src/lib.rs:10 |\n"
+        ));
+    }
+    text
+}
+
+fn placeholder() -> String {
+    table(&[]) + "| FND-001 | low | No findings (placeholder) | - |\n"
+}
+
+fn sr(id: &str, findings_table: &str, review: &ReviewData, extra: &str) -> SrFile {
+    SrFile::parse(&format!(
+        "---\nid: {id}\ntitle: \"code review\"\ntype: SpecReview\nanalysis: code-review\n---\n\n## Summary\n\nTicket: EX-7. Methods: code-review, because the change is local.\n\n## Findings\n\n{findings_table}\n## Review data\n\n{}\n{extra}",
+        yaml_block(review)
+    ))
+    .unwrap()
+}
+
+fn with_findings(id: &str, findings: Vec<Finding>) -> SrFile {
+    let rows: Vec<(&str, &str)> = findings
+        .iter()
+        .map(|f| (f.fnd.as_str(), f.severity.as_str()))
+        .collect();
+    sr(id, &table(&rows), &data(findings.clone()), "")
+}
+
+fn clean(id: &str) -> SrFile {
+    sr(id, &placeholder(), &data(vec![]), "")
+}
+
+fn comment(id: &str, minute: u32, body: &str) -> MarkerComment {
+    MarkerComment {
+        id: Some(id.into()),
+        created_at: Some(format!("2026-01-01T00:{minute:02}:00Z")),
+        body: body.into(),
+    }
+}
+
+/// An in-memory tracker that records every call.
+#[derive(Default)]
+struct Fake {
+    comments: RefCell<Vec<MarkerComment>>,
+    labels: RefCell<Vec<String>>,
+    calls: RefCell<Vec<&'static str>>,
+    mangle: bool,
+}
+
+impl Tracker for Fake {
+    fn ticket(&self, key: &str) -> Result<Ticket, String> {
+        self.calls.borrow_mut().push("ticket");
+        Ok(Ticket {
+            id: "issue-1".into(),
+            identifier: key.to_ascii_uppercase(),
+            team_id: "team-1".into(),
+            labels: self.labels.borrow().clone(),
+            comments: self.comments.borrow().clone(),
+        })
+    }
+    fn post_comment(&self, _: &str, body: &str) -> Result<String, String> {
+        self.calls.borrow_mut().push("post");
+        let mut comments = self.comments.borrow_mut();
+        let id = format!("c{}", comments.len() + 1);
+        let minute = u32::try_from(comments.len()).unwrap() + 1;
+        comments.push(comment(&id, minute, body));
+        Ok(id)
+    }
+    fn comment_body(&self, id: &str) -> Result<String, String> {
+        self.calls.borrow_mut().push("read");
+        let body = self
+            .comments
+            .borrow()
+            .iter()
+            .find(|c| c.id.as_deref() == Some(id))
+            .map(|c| c.body.clone())
+            .ok_or("missing")?;
+        Ok(if self.mangle {
+            body.replacen("+++ [reviewer data]", "---", 1)
+        } else {
+            body
+        })
+    }
+    fn ensure_label(&self, _: &Ticket, name: &str) -> Result<LabelChange, String> {
+        self.calls.borrow_mut().push("label");
+        let mut labels = self.labels.borrow_mut();
+        if labels.iter().any(|l| l == name) {
+            Ok(LabelChange::Present)
+        } else {
+            labels.push(name.into());
+            Ok(LabelChange::Added)
+        }
+    }
+}
+
+struct Lines(BTreeMap<(String, String), Result<(u64, u64), String>>);
+
+impl Diff for Lines {
+    fn numstat(&self, from: &str, to: &str) -> Result<(u64, u64), String> {
+        self.0
+            .get(&(from.to_owned(), to.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| Err("unknown commits".into()))
+    }
+}
+
+fn no_diff() -> Lines {
+    Lines(BTreeMap::new())
+}
+
+fn refused(result: Result<impl std::fmt::Debug, super::ReviewError>, code: Code, text: &str) {
+    let error = result.expect_err("refused");
+    assert_eq!(error.code, code, "{}", error.message);
+    assert!(
+        error.message.contains(text),
+        "{:?} does not contain {text:?}",
+        error.message
+    );
+}
+
+/// Post a review into the fake through the real command path.
+fn posted(fake: &Fake, request: &PostRequest, file: &SrFile) -> super::Posted {
+    post(request, file, fake).expect("posted")
+}
+
+fn dispositions_sr(id: &str, round: u64, data: &DispositionData, new_table: &str) -> SrFile {
+    let base = with_findings(
+        id,
+        vec![
+            finding("FND-001", Severity::High),
+            finding("FND-002", Severity::Medium),
+        ],
+    );
+    let mut text = base.text.clone();
+    text.push_str(&format!(
+        "\n## Dispositions (round {round})\n\n{}\n",
+        yaml_block(data)
+    ));
+    if !new_table.is_empty() {
+        text.push_str(&format!(
+            "\n## New findings (disposition pass {round})\n\n{new_table}\n"
+        ));
+    }
+    SrFile::parse(&text).unwrap()
+}
+
+fn fixed(fnd: &str) -> Disposition {
+    Disposition {
+        fnd: fnd.into(),
+        outcome: Outcome::Fixed,
+        after_excerpt: Some("The widget is counted once, on the warm path too.".into()),
+        reason: None,
+    }
+}
+
+fn open(fnd: &str) -> Disposition {
+    Disposition {
+        fnd: fnd.into(),
+        outcome: Outcome::StillOpen,
+        after_excerpt: None,
+        reason: Some("the cold path still increments twice".into()),
+    }
+}
+
+fn two_findings() -> Vec<Finding> {
+    vec![
+        finding("FND-001", Severity::High),
+        finding("FND-002", Severity::Medium),
+    ]
+}
+
+#[test]
+#[trace("FR-066-AC-1")]
+fn review_data_that_breaks_a_record_rule_is_refused() {
+    let mut clean_lie = data(two_findings());
+    clean_lie.clean = true;
+    let file = sr(
+        "SR-001",
+        &table(&[("FND-001", "high"), ("FND-002", "medium")]),
+        &clean_lie,
+        "",
+    );
+    refused(
+        plan(&review_request("code-review", 'a'), &file, &[]),
+        Code::Invalid,
+        "clean",
+    );
+
+    let file = sr(
+        "SR-001",
+        &table(&[("FND-001", "high")]),
+        &data(two_findings()),
+        "",
+    );
+    refused(
+        plan(&review_request("code-review", 'a'), &file, &[]),
+        Code::Invalid,
+        "lists",
+    );
+
+    let file = sr(
+        "SR-001",
+        &table(&[("FND-001", "medium"), ("FND-002", "medium")]),
+        &data(two_findings()),
+        "",
+    );
+    refused(
+        plan(&review_request("code-review", 'a'), &file, &[]),
+        Code::Invalid,
+        "FND-001 is medium",
+    );
+
+    let low = vec![finding("FND-001", Severity::Low)];
+    refused(
+        plan(
+            &review_request("code-review", 'a'),
+            &with_findings("SR-001", low),
+            &[],
+        ),
+        Code::Invalid,
+        "high or medium",
+    );
+
+    let mut trace = finding("FND-001", Severity::Medium);
+    trace.check = Check::Trace;
+    trace.test_id = Some("tc_1".into());
+    refused(
+        plan(
+            &review_request("code-review", 'a'),
+            &with_findings("SR-001", vec![trace]),
+            &[],
+        ),
+        Code::Invalid,
+        "claimed_ac",
+    );
+
+    let mut long = finding("FND-001", Severity::High);
+    long.excerpt = "x".repeat(601);
+    refused(
+        plan(
+            &review_request("code-review", 'a'),
+            &with_findings("SR-001", vec![long]),
+            &[],
+        ),
+        Code::Invalid,
+        "600",
+    );
+
+    let mut empty = finding("FND-001", Severity::High);
+    empty.path = " ".into();
+    refused(
+        plan(
+            &review_request("code-review", 'a'),
+            &with_findings("SR-001", vec![empty]),
+            &[],
+        ),
+        Code::Invalid,
+        "path is empty",
+    );
+
+    let mut bound = data(vec![]);
+    bound.bindings = vec![Binding {
+        test_id: "tc_2".into(),
+        ac_id: "FR-001-AC-1".into(),
+        trace: TraceBinding::Wrong,
+    }];
+    refused(
+        plan(
+            &review_request("code-review", 'a'),
+            &sr("SR-001", &placeholder(), &bound, ""),
+            &[],
+        ),
+        Code::Invalid,
+        "no trace finding",
+    );
+
+    let mut no_data = clean("SR-001").text;
+    no_data = no_data.replace("## Review data", "## Other");
+    refused(
+        plan(
+            &review_request("code-review", 'a'),
+            &SrFile::parse(&no_data).unwrap(),
+            &[],
+        ),
+        Code::Invalid,
+        "## Review data",
+    );
+
+    let unknown = clean("SR-001")
+        .text
+        .replace("bindings: []", "bindings: []\nverdict: ok");
+    refused(
+        plan(
+            &review_request("code-review", 'a'),
+            &SrFile::parse(&unknown).unwrap(),
+            &[],
+        ),
+        Code::Invalid,
+        "verdict",
+    );
+
+    assert!(SrFile::parse("---\nid: SR-001\ntype: FR\n---\n").is_err());
+}
+
+#[test]
+#[trace("FR-066-AC-2")]
+fn review_id_is_the_highest_on_the_ticket_plus_one_and_gaps_stay() {
+    let fake = Fake::default();
+    let first = posted(&fake, &review_request("code-review", 'a'), &clean("SR-999"));
+    assert_eq!(first.sr_id, "SR-001");
+    assert!(first.sr_file_id_updated);
+    let text = first.sr_file_text.unwrap();
+    assert!(text.starts_with("---\nid: SR-001\ntitle:"), "{text}");
+    assert_eq!(SrFile::parse(&text).unwrap().id, "SR-001");
+
+    // A gap: another PR's records hold SR-002 and a dispositions record SR-007.
+    let other = |id: &str, kind: &str| {
+        format!(
+            "<!-- {kind} repo=example-org/other id={id} method=code-review pr=other#1 head={} run=r -->",
+            head('b')
+        )
+    };
+    fake.comments.borrow_mut().extend([
+        comment("x1", 30, &other("SR-002", "reviewer")),
+        comment("x2", 31, &other("SR-007", "reviewer-dispositions")),
+    ]);
+    let next = posted(
+        &fake,
+        &review_request("gap-analysis", 'a'),
+        &clean("SR-008"),
+    );
+    assert_eq!(next.sr_id, "SR-008");
+    assert!(!next.sr_file_id_updated);
+
+    let mut ranged = review_request("spec-review/integrity", 'a');
+    ranged.first_id = Some(40);
+    assert_eq!(posted(&fake, &ranged, &clean("SR-040")).sr_id, "SR-040");
+    assert_eq!(
+        posted(&fake, &review_request("rust-review", 'a'), &clean("SR-1")).sr_id,
+        "SR-041"
+    );
+}
+
+#[test]
+#[trace("FR-066-AC-3")]
+fn review_comment_has_the_reviewer_layout_and_reads_back_as_sent() {
+    let fake = Fake::default();
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    let body = fake.comments.borrow()[0].body.clone();
+    let mut lines = body.lines();
+    let marker = lines.next().unwrap();
+    assert_eq!(
+        marker,
+        format!(
+            "<!-- reviewer repo=example-org/example-repo visibility=private quoin=1.2.3 module=spec-artifacts-process@v1.0.0 id=SR-001 method=code-review lang=rust pr=example-repo#42 head={} model=model-x run=run-1 -->",
+            head('a')
+        )
+    );
+    let (kind, fields) = crate::retro::metrics::marker_fields(marker).unwrap();
+    assert_eq!(kind, "reviewer");
+    assert_eq!(fields.len(), 11);
+    assert_eq!(
+        lines.find(|l| !l.trim().is_empty()),
+        Some("**SR-001 · #42 · FAIL**")
+    );
+    assert!(body.contains("| FND | Severity | Check | Summary |\n| --- | --- | --- | --- |\n| FND-001 | high | code-bug | FND-001 summary |"));
+    assert!(body.contains("Ticket: EX-7. Methods: code-review"));
+    assert!(body.contains("+++ [reviewer data]\n\n```yaml\n"));
+    assert!(body.ends_with("```\n\n+++"));
+    assert!(!body.lines().any(|l| l.trim() == "---"));
+    let read: ReviewData = record::data_block(&body).unwrap();
+    assert_eq!(read, data(two_findings()));
+    let records = record::read(&fake.comments.borrow());
+    assert_eq!(records.reviews.len(), 1);
+    assert!(records.invalid.is_empty());
+
+    let clean_fake = Fake::default();
+    posted(
+        &clean_fake,
+        &review_request("code-review", 'a'),
+        &clean("SR-001"),
+    );
+    let body = clean_fake.comments.borrow()[0].body.clone();
+    assert!(body.contains("**SR-001 · #42 · PASS**"));
+    assert!(!body.contains("| FND |"));
+    assert!(body.contains("clean: true") && body.contains("findings: []"));
+
+    let mut ticks = finding("FND-001", Severity::High);
+    ticks.excerpt = "```yaml\nkey: value\n```".into();
+    let p = plan(
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", vec![ticks.clone()]),
+        &[],
+    )
+    .unwrap();
+    assert!(p.body.contains("````yaml\n"));
+    let read: ReviewData = record::data_block(&p.body).unwrap();
+    assert_eq!(read.findings[0].excerpt, ticks.excerpt);
+
+    for prose in ["a\n---\nb", "+++ [more]", "```yaml\nx: 1\n```"] {
+        let text = clean("SR-001").text.replace("Ticket: EX-7.", prose);
+        refused(
+            plan(
+                &review_request("code-review", 'a'),
+                &SrFile::parse(&text).unwrap(),
+                &[],
+            ),
+            Code::Invalid,
+            "reserves",
+        );
+    }
+    let mut short = review_request("code-review", 'a');
+    short.head = "abc123".into();
+    refused(plan(&short, &clean("SR-001"), &[]), Code::Invalid, "full");
+    let mut spaced = review_request("code-review", 'a');
+    spaced.provenance.model = "model x".into();
+    refused(plan(&spaced, &clean("SR-001"), &[]), Code::Invalid, "model");
+}
+
+#[test]
+#[trace("FR-066-AC-3")]
+fn records_in_the_hand_written_layout_read_with_the_same_types() {
+    let body = format!(
+        "<!-- reviewer repo=example-org/example-repo visibility=private quoin=1 module=m@1 id=SR-014 method=code-review lang=py pr=example-repo#42 head={} model=m run=r -->\n\n**SR-014 · #42 · FAIL**\n\n| FND | Severity | Check | Summary |\n| --- | --- | --- | --- |\n| FND-001 | high | soundness | Case-sensitive match |\n\n+++ [reviewer data]\n\n```yaml\nclean: false\nscope:\n  - {{id: FR-001-AC-1, path: \"spec/a.md\", role: examined, excerpt: \"x\"}}\nfindings:\n  - fnd: FND-001\n    severity: high\n    confidence: high\n    method: code-review\n    check: soundness\n    artifact_id: FR-001-AC-1\n    related_ids: []\n    path: src/a.py\n    lines: \"32\"\n    excerpt: |-\n      x\n    finding: \"A lowercase name never matches.\"\nbindings: []\n```\n\n+++",
+        head('a')
+    );
+    let records = record::read(&[comment("c1", 1, &body)]);
+    assert!(records.invalid.is_empty(), "{:?}", records.invalid);
+    assert_eq!(records.reviews[0].data.findings[0].check, Check::Soundness);
+    assert_eq!(records.max_sr, Some(14));
+}
+
+#[test]
+#[trace("FR-066-AC-4")]
+fn a_second_record_for_the_same_method_or_round_is_refused_and_nothing_is_posted() {
+    let fake = Fake::default();
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    let before = fake.calls.borrow().iter().filter(|c| **c == "post").count();
+
+    let error = post(&review_request("code-review", 'a'), &clean("SR-001"), &fake).unwrap_err();
+    assert_eq!(
+        (error.code, error.sr_id.as_deref()),
+        (Code::Duplicate, Some("SR-001"))
+    );
+    let error = post(&review_request("code-review", 'b'), &clean("SR-001"), &fake).unwrap_err();
+    assert_eq!(
+        (error.code, error.sr_id.as_deref()),
+        (Code::AlreadyReviewed, Some("SR-001"))
+    );
+
+    let round1 = DispositionData {
+        dispositions: vec![fixed("FND-001"), open("FND-002")],
+        new_findings: vec![],
+    };
+    posted(
+        &fake,
+        &round_request("code-review", 'b', 1, false),
+        &dispositions_sr("SR-001", 1, &round1, ""),
+    );
+    let error = post(
+        &round_request("code-review", 'b', 1, false),
+        &dispositions_sr("SR-001", 1, &round1, ""),
+        &fake,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, Code::Duplicate);
+    let skipped = DispositionData {
+        dispositions: vec![fixed("FND-002")],
+        new_findings: vec![],
+    };
+    posted(
+        &fake,
+        &round_request("code-review", 'c', 3, true),
+        &dispositions_sr("SR-001", 3, &skipped, ""),
+    );
+    refused(
+        post(
+            &round_request("code-review", 'c', 2, true),
+            &dispositions_sr("SR-001", 2, &skipped, ""),
+            &fake,
+        ),
+        Code::Round,
+        "not above",
+    );
+    let after = fake.calls.borrow().iter().filter(|c| **c == "post").count();
+    assert_eq!(after, before + 2);
+}
+
+#[test]
+#[trace("FR-066-AC-5")]
+fn a_disposition_round_disposes_exactly_the_open_findings() {
+    let fake = Fake::default();
+    let none = DispositionData {
+        dispositions: vec![],
+        new_findings: vec![],
+    };
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, true),
+            &dispositions_sr("SR-001", 1, &none, ""),
+            &fake,
+        ),
+        Code::NoReview,
+        "no reviewer record",
+    );
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, true),
+            &dispositions_sr("SR-002", 1, &none, ""),
+            &fake,
+        ),
+        Code::Invalid,
+        "SR file id",
+    );
+    let partial = DispositionData {
+        dispositions: vec![fixed("FND-001")],
+        new_findings: vec![],
+    };
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, true),
+            &dispositions_sr("SR-001", 1, &partial, ""),
+            &fake,
+        ),
+        Code::Invalid,
+        "open findings",
+    );
+    let mut bare = fixed("FND-002");
+    bare.after_excerpt = None;
+    let unexcerpted = DispositionData {
+        dispositions: vec![fixed("FND-001"), bare],
+        new_findings: vec![],
+    };
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, true),
+            &dispositions_sr("SR-001", 1, &unexcerpted, ""),
+            &fake,
+        ),
+        Code::Invalid,
+        "after_excerpt",
+    );
+    let mut reasonless = open("FND-002");
+    reasonless.reason = None;
+    let unreasoned = DispositionData {
+        dispositions: vec![fixed("FND-001"), reasonless],
+        new_findings: vec![],
+    };
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, false),
+            &dispositions_sr("SR-001", 1, &unreasoned, ""),
+            &fake,
+        ),
+        Code::Invalid,
+        "reason",
+    );
+    let still = DispositionData {
+        dispositions: vec![fixed("FND-001"), open("FND-002")],
+        new_findings: vec![finding("FND-003", Severity::Medium)],
+    };
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, true),
+            &dispositions_sr("SR-001", 1, &still, &table(&[("FND-003", "medium")])),
+            &fake,
+        ),
+        Code::Invalid,
+        "--mergeable yes",
+    );
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, false),
+            &dispositions_sr("SR-001", 1, &still, &table(&[("FND-004", "medium")])),
+            &fake,
+        ),
+        Code::Invalid,
+        "lists",
+    );
+    let reused = DispositionData {
+        dispositions: vec![fixed("FND-001"), open("FND-002")],
+        new_findings: vec![finding("FND-001", Severity::Medium)],
+    };
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, false),
+            &dispositions_sr("SR-001", 1, &reused, &table(&[("FND-001", "medium")])),
+            &fake,
+        ),
+        Code::Invalid,
+        "repeats",
+    );
+
+    let round1 = posted(
+        &fake,
+        &round_request("code-review", 'b', 1, false),
+        &dispositions_sr("SR-001", 1, &still, &table(&[("FND-003", "medium")])),
+    );
+    assert_eq!((round1.sr_id.as_str(), round1.round), ("SR-001", Some(1)));
+    let body = fake.comments.borrow().last().unwrap().body.clone();
+    assert!(body.starts_with(&format!(
+        "<!-- reviewer-dispositions repo=example-org/example-repo visibility=private quoin=1.2.3 module=spec-artifacts-process@v1.0.0 id=SR-001 round=1 head={} mergeable=no model=model-x run=run-1 -->\n\n**SR-001 · #42 · FAIL**",
+        head('b')
+    )));
+    assert!(body.contains("| FND-001 | fixed | - |"));
+    assert!(body.contains("| FND-002 | still-open | the cold path still increments twice |"));
+    assert!(body.contains("new_findings:"));
+
+    // Round 2 needs FND-002 (still-open) and FND-003 (no outcome), nothing else.
+    let round2 = DispositionData {
+        dispositions: vec![fixed("FND-002"), fixed("FND-003")],
+        new_findings: vec![],
+    };
+    let done = posted(
+        &fake,
+        &round_request("code-review", 'c', 2, true),
+        &dispositions_sr("SR-001", 2, &round2, ""),
+    );
+    assert_eq!(done.kind, super::Kind::ReviewerDispositions);
+    assert!(
+        fake.comments
+            .borrow()
+            .last()
+            .unwrap()
+            .body
+            .contains("· PASS**")
+    );
+}
+
+#[test]
+#[trace("FR-066-AC-6")]
+fn github_targets_are_refused_before_any_tracker_call() {
+    for key in [
+        "https://github.com/example-org/example-repo/issues/3",
+        "example-org/example-repo#3",
+        "example-repo#3",
+        "github:EX-7",
+    ] {
+        let fake = Fake::default();
+        let mut request = review_request("code-review", 'a');
+        request.ticket = key.into();
+        refused(
+            post(&request, &clean("SR-001"), &fake),
+            Code::GithubTarget,
+            "GitHub",
+        );
+        let ready = ReadyRequest {
+            ticket: key.into(),
+            pr: "example-repo#42".into(),
+            head: head('a'),
+            methods: vec![],
+        };
+        refused(
+            merge_ready(&ready, &fake, &no_diff()),
+            Code::GithubTarget,
+            "GitHub",
+        );
+        assert!(fake.calls.borrow().is_empty());
+    }
+    refused(check_ticket_key("EX7"), Code::Invalid, "TEAM-n");
+    assert!(check_ticket_key("EX-7").is_ok());
+}
+
+#[test]
+#[trace("FR-066-AC-7")]
+fn a_post_labels_the_ticket_reads_back_and_reports_json() {
+    let fake = Fake::default();
+    let result = posted(&fake, &review_request("code-review", 'a'), &clean("SR-001"));
+    assert_eq!(*fake.calls.borrow(), ["ticket", "post", "label", "read"]);
+    let json = serde_json::to_value(&result).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "ticket": "EX-7", "kind": "reviewer", "sr_id": "SR-001", "comment_id": "c1",
+            "pr": "example-repo#42", "head": head('a'), "label": "added",
+            "read_back": "passed", "sr_file_id_updated": false
+        })
+    );
+    let again = posted(
+        &fake,
+        &review_request("gap-analysis", 'a'),
+        &clean("SR-002"),
+    );
+    assert_eq!(again.label, LabelChange::Present);
+
+    let mangled = Fake {
+        mangle: true,
+        ..Fake::default()
+    };
+    let error = post(
+        &review_request("code-review", 'a'),
+        &clean("SR-001"),
+        &mangled,
+    )
+    .unwrap_err();
+    assert_eq!(error.code, Code::ReadBack);
+    assert_eq!(error.comment_id.as_deref(), Some("c1"));
+}
+
+#[derive(Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+fn help(name: &str) -> String {
+    Cli::command()
+        .find_subcommand_mut(name)
+        .unwrap()
+        .render_long_help()
+        .to_string()
+}
+
+#[test]
+#[trace("FR-066-AC-8")]
+fn post_help_names_inputs_sections_refusals_and_output() {
+    let text = help("post");
+    for word in [
+        "--ticket",
+        "--pr",
+        "--method",
+        "--head",
+        "--file",
+        "--repo",
+        "--lang",
+        "--model",
+        "--run",
+        "--round",
+        "--mergeable",
+        "--first-id",
+        "## Review data",
+        "## Dispositions (round N)",
+        "## New findings (disposition pass N)",
+        "duplicate",
+        "GitHub",
+        "sr_id",
+        "comment_id",
+        "read_back",
+    ] {
+        assert!(text.contains(word), "post help lacks {word}");
+    }
+}
+
+#[test]
+#[trace("FR-067-AC-6")]
+fn merge_ready_help_names_inputs_rule_reasons_and_exits() {
+    let text = help("merge-ready");
+    for word in [
+        "--ticket",
+        "--pr",
+        "--head",
+        "--method",
+        "--repo-dir",
+        "no_review_record",
+        "method_not_reviewed",
+        "invalid_record",
+        "artifact_without_dispositions",
+        "finding_open",
+        "head_not_covered",
+        "exit=0",
+        "Exit 0 when ready, 1 when not ready",
+    ] {
+        assert!(text.contains(word), "merge-ready help lacks {word}");
+    }
+}
+
+fn ready_request(at: char, methods: &[&str]) -> ReadyRequest {
+    ReadyRequest {
+        ticket: "EX-7".into(),
+        pr: "example-repo#42".into(),
+        head: head(at),
+        methods: methods.iter().map(|m| (*m).to_owned()).collect(),
+    }
+}
+
+fn judge(fake: &Fake, request: &ReadyRequest, diff: &Lines) -> super::Readiness {
+    evaluate(
+        request,
+        "EX-7",
+        &record::read(&fake.comments.borrow()),
+        diff,
+    )
+    .unwrap()
+}
+
+fn lead(fake: &Fake, kind: &str, from: char, to: char, extra: &str) {
+    let mut comments = fake.comments.borrow_mut();
+    let n = comments.len() + 1;
+    comments.push(comment(
+        &format!("l{n}"),
+        u32::try_from(n).unwrap() + 20,
+        &format!(
+            "<!-- lead-record repo=example-org/example-repo pr=example-repo#42 kind={kind} from={} head={} {extra} -->",
+            head(from),
+            head(to)
+        ),
+    ));
+}
+
+#[test]
+#[trace("FR-067-AC-1")]
+fn missing_methods_invalid_records_and_other_prs_are_judged_per_pr() {
+    let fake = Fake::default();
+    let none = judge(&fake, &ready_request('a', &[]), &no_diff());
+    assert!(!none.ready);
+    assert_eq!(none.reasons, [Reason::NoReviewRecord]);
+
+    let mut other = review_request("code-review", 'a');
+    other.pr = "example-repo#43".into();
+    posted(&fake, &other, &with_findings("SR-001", two_findings()));
+    posted(&fake, &review_request("code-review", 'a'), &clean("SR-002"));
+    let result = judge(
+        &fake,
+        &ready_request('a', &["code-review", "gap-analysis"]),
+        &no_diff(),
+    );
+    assert_eq!(
+        result.reasons,
+        [Reason::MethodNotReviewed {
+            method: "gap-analysis".into()
+        }]
+    );
+    let broken = format!(
+        "<!-- reviewer repo=example-org/example-repo id=SR-003 method=gap-analysis pr=example-repo#42 head={} run=r -->\n\nno data",
+        head('a')
+    );
+    fake.comments.borrow_mut().push(comment("bad", 50, &broken));
+    let result = judge(&fake, &ready_request('a', &["code-review"]), &no_diff());
+    assert!(matches!(
+        result.reasons.as_slice(),
+        [Reason::InvalidRecord { comment_id, .. }] if comment_id == "bad"
+    ));
+}
+
+#[test]
+#[trace("FR-067-AC-2")]
+fn an_artifact_with_findings_needs_a_dispositions_record() {
+    let fake = Fake::default();
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    posted(
+        &fake,
+        &review_request("gap-analysis", 'a'),
+        &clean("SR-002"),
+    );
+    let result = judge(&fake, &ready_request('a', &[]), &no_diff());
+    assert!(
+        result
+            .reasons
+            .contains(&Reason::ArtifactWithoutDispositions {
+                sr: "SR-001".into()
+            })
+    );
+    assert!(
+        !result
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::ArtifactWithoutDispositions { sr } if sr == "SR-002"))
+    );
+}
+
+#[test]
+#[trace("FR-067-AC-3")]
+fn findings_are_judged_by_their_latest_round_and_final_fix_records() {
+    let fake = Fake::default();
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    let round1 = DispositionData {
+        dispositions: vec![fixed("FND-001"), open("FND-002")],
+        new_findings: vec![finding("FND-003", Severity::Medium)],
+    };
+    posted(
+        &fake,
+        &round_request("code-review", 'b', 1, false),
+        &dispositions_sr("SR-001", 1, &round1, &table(&[("FND-003", "medium")])),
+    );
+    let result = judge(&fake, &ready_request('b', &[]), &no_diff());
+    assert_eq!(
+        result.reasons,
+        [
+            Reason::FindingOpen {
+                sr: "SR-001".into(),
+                fnd: "FND-002".into(),
+                latest: Some(Outcome::StillOpen)
+            },
+            Reason::FindingOpen {
+                sr: "SR-001".into(),
+                fnd: "FND-003".into(),
+                latest: None
+            },
+        ]
+    );
+    let round2 = DispositionData {
+        dispositions: vec![fixed("FND-002"), open("FND-003")],
+        new_findings: vec![],
+    };
+    posted(
+        &fake,
+        &round_request("code-review", 'c', 2, false),
+        &dispositions_sr("SR-001", 2, &round2, ""),
+    );
+    lead(&fake, "final-fix", 'c', 'd', "fnd=SR-001/FND-003");
+    let diff = Lines(BTreeMap::from([((head('c'), head('d')), Ok((1, 1)))]));
+    let result = judge(&fake, &ready_request('d', &[]), &diff);
+    assert!(result.ready, "{:?}", result.reasons);
+    assert_eq!(result.reviewed_head.as_deref(), Some(head('c').as_str()));
+    assert_eq!(result.artifacts[0].rounds, [1, 2]);
+}
+
+#[test]
+#[trace("FR-067-AC-4")]
+fn the_head_is_covered_only_through_passing_rebases_and_one_line_fixes() {
+    let fake = Fake::default();
+    posted(&fake, &review_request("code-review", 'a'), &clean("SR-001"));
+    let diff = Lines(BTreeMap::from([
+        ((head('b'), head('c')), Ok((1, 1))),
+        ((head('a'), head('e')), Ok((2, 0))),
+    ]));
+    assert!(judge(&fake, &ready_request('a', &[]), &diff).ready);
+    lead(&fake, "rebase", 'a', 'b', "exit=0");
+    lead(&fake, "final-fix", 'b', 'c', "fnd=SR-001/FND-001");
+    lead(&fake, "rebase", 'a', 'd', "exit=1");
+    lead(&fake, "final-fix", 'a', 'e', "fnd=SR-001/FND-001");
+    lead(&fake, "final-fix", 'a', 'f', "fnd=SR-001/FND-001");
+    assert!(judge(&fake, &ready_request('c', &[]), &diff).ready);
+    for (at, detail) in [
+        ('d', "exit=1"),
+        ('e', "adds 2"),
+        ('f', "unknown commits"),
+        ('9', ""),
+    ] {
+        let result = judge(&fake, &ready_request(at, &[]), &diff);
+        let [
+            Reason::HeadNotCovered {
+                reviewed_head,
+                detail: why,
+                ..
+            },
+        ] = result.reasons.as_slice()
+        else {
+            panic!("{at}: {:?}", result.reasons);
+        };
+        assert_eq!(reviewed_head, &head('a'));
+        assert!(why.iter().any(|w| w.contains(detail)), "{at}: {why:?}");
+    }
+    // A later dispositions record moves the reviewed head; the old chain no longer starts there.
+    let empty = DispositionData {
+        dispositions: vec![],
+        new_findings: vec![],
+    };
+    let mut text = clean("SR-001").text;
+    text.push_str(&format!(
+        "\n## Dispositions (round 1)\n\n{}\n",
+        yaml_block(&empty)
+    ));
+    posted(
+        &fake,
+        &round_request("code-review", '7', 1, true),
+        &SrFile::parse(&text).unwrap(),
+    );
+    let result = judge(&fake, &ready_request('c', &[]), &diff);
+    assert!(
+        matches!(result.reasons.as_slice(), [Reason::HeadNotCovered { reviewed_head, .. }] if *reviewed_head == head('7'))
+    );
+}
+
+#[test]
+#[trace("FR-067-AC-5")]
+fn merge_ready_reports_json_and_the_ready_flag() {
+    let fake = Fake::default();
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    let not_ready = merge_ready(&ready_request('a', &["code-review"]), &fake, &no_diff()).unwrap();
+    let json = serde_json::to_value(&not_ready).unwrap();
+    assert_eq!(json["ready"], false);
+    assert_eq!(json["pr"], "example-repo#42");
+    assert_eq!(
+        json["reasons"][0],
+        serde_json::json!({"reason": "artifact_without_dispositions", "sr": "SR-001"})
+    );
+    assert_eq!(
+        json["reasons"][1],
+        serde_json::json!({"reason": "finding_open", "sr": "SR-001", "fnd": "FND-001", "latest": null})
+    );
+    let round = DispositionData {
+        dispositions: vec![fixed("FND-001"), fixed("FND-002")],
+        new_findings: vec![],
+    };
+    posted(
+        &fake,
+        &round_request("code-review", 'b', 1, true),
+        &dispositions_sr("SR-001", 1, &round, ""),
+    );
+    let ready = merge_ready(&ready_request('b', &["code-review"]), &fake, &no_diff()).unwrap();
+    let json = serde_json::to_value(&ready).unwrap();
+    assert_eq!(json["ready"], true);
+    assert_eq!(json["reasons"], serde_json::json!([]));
+    assert_eq!(json["artifacts"][0]["mergeable"], true);
+    let mut bad = ready_request('b', &[]);
+    bad.head = "short".into();
+    refused(merge_ready(&bad, &fake, &no_diff()), Code::Invalid, "full");
+}

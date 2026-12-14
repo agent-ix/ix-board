@@ -59,7 +59,8 @@ struct Review {
     findings: BTreeMap<String, String>,
 }
 
-fn yaml<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, String> {
+/// The one fenced `yaml` data block of a review record body, decoded as `T`.
+pub(crate) fn yaml<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, String> {
     if body.len() > 262144 {
         return Err("review record exceeds 256KiB".into());
     }

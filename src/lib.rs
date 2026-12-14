@@ -35,6 +35,7 @@ mod reference_warnings;
 mod relay_address;
 mod relay_identity;
 pub mod retro;
+pub mod review;
 mod scope;
 mod scope_activity;
 mod settings;
