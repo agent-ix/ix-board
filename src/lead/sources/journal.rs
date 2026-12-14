@@ -208,41 +208,6 @@ fn validate_guard(work: &relay_work_wire::Snapshot, at: i64, guard: &str) -> Opt
     .then_some(ids)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::lead::tests::{NOW, fixture};
-    use ix_trace_rs::trace;
-
-    #[test]
-    #[trace("FR-062-AC-2")]
-    fn veto_expires_on_changed_session_scope_or_age() {
-        let (_, mut work, _) = fixture();
-        let guard = json!([format!("{:x}", Sha256::digest("session")), 42, ["QSL-3"]]).to_string();
-        assert_eq!(validate_guard(&work, NOW, &guard).unwrap(), ["QSL-3"]);
-        assert!(validate_guard(&work, NOW - 60_001, &guard).is_none());
-        work.scope.as_mut().unwrap().set_at_ms += 1;
-        assert!(validate_guard(&work, NOW, &guard).is_none());
-        work.scope.as_mut().unwrap().set_at_ms = 42;
-        work.binding.session = "replacement".into();
-        assert!(validate_guard(&work, NOW, &guard).is_none());
-    }
-
-    #[test]
-    #[trace("FR-062-AC-3")]
-    fn tracker_and_pr_changes_ignore_issue_text_and_capture_reopened_dependencies() {
-        let (_, _, mut data) = fixture();
-        let dependency = data.issues[0].id.clone();
-        data.issues[2].blocked_by.push(dependency);
-        let pulls = evidence::Pulls::new();
-        let before = item(&data.issues[2], &data, &pulls);
-        data.issues[2].title = "private title".into();
-        assert_eq!(before, item(&data.issues[2], &data, &pulls));
-        data.issues[0].state_type = crate::WorkflowStateType::Started;
-        assert_ne!(before, item(&data.issues[2], &data, &pulls));
-    }
-}
-
 #[implements("FR-062-AC-4")]
 fn read(args: &Args) -> Result<Value, &'static str> {
     let program = crate::program_registry::resolve_configured(&args.program)
@@ -310,5 +275,40 @@ pub(crate) fn events(args: &Args) -> ExitCode {
             println!("{}", json!({"status":"UNKNOWN","reason":reason}));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lead::tests::{NOW, fixture};
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-062-AC-2")]
+    fn veto_expires_on_changed_session_scope_or_age() {
+        let (_, mut work, _) = fixture();
+        let guard = json!([format!("{:x}", Sha256::digest("session")), 42, ["QSL-3"]]).to_string();
+        assert_eq!(validate_guard(&work, NOW, &guard).unwrap(), ["QSL-3"]);
+        assert!(validate_guard(&work, NOW - 60_001, &guard).is_none());
+        work.scope.as_mut().unwrap().set_at_ms += 1;
+        assert!(validate_guard(&work, NOW, &guard).is_none());
+        work.scope.as_mut().unwrap().set_at_ms = 42;
+        work.binding.session = "replacement".into();
+        assert!(validate_guard(&work, NOW, &guard).is_none());
+    }
+
+    #[test]
+    #[trace("FR-062-AC-3")]
+    fn tracker_and_pr_changes_ignore_issue_text_and_capture_reopened_dependencies() {
+        let (_, _, mut data) = fixture();
+        let dependency = data.issues[0].id.clone();
+        data.issues[2].blocked_by.push(dependency);
+        let pulls = evidence::Pulls::new();
+        let before = item(&data.issues[2], &data, &pulls);
+        data.issues[2].title = "private title".into();
+        assert_eq!(before, item(&data.issues[2], &data, &pulls));
+        data.issues[0].state_type = crate::WorkflowStateType::Started;
+        assert_ne!(before, item(&data.issues[2], &data, &pulls));
     }
 }
