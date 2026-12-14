@@ -17,21 +17,25 @@ use super::claude::{ClaudeSession, list_sessions};
 use super::codex::{CodexFile, list_rollouts};
 use super::{
     CALLS_METRIC, COUNTING_SINCE_METRIC, Call, Counts, DISPATCHES_METRIC, FIRST_CALL_METRIC,
-    Harness, SOURCE_UP_METRIC, SeriesKey, TOKENS_METRIC, TokenKind, TrackerKeys,
+    Harness, SOURCE_UP_METRIC, Seen, SeenRequest, SeriesKey, TOKENS_METRIC, TokenKind, TrackerKeys,
 };
 
 /// Version of the persisted collector state.
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 fn default_max_series() -> usize {
     4_000
+}
+
+fn default_down_hold_secs() -> u64 {
+    900
 }
 
 /// The exporter's `session_cost` object (FR-065).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCostConfig {
-    /// Persisted counters, offsets and counting start.
+    /// Persisted counters, read positions, request identity and counting start.
     pub state_path: PathBuf,
     /// Claude projects directory; defaults to `$HOME/.claude/projects`.
     #[serde(default)]
@@ -42,6 +46,10 @@ pub struct SessionCostConfig {
     /// Largest number of label sets kept.
     #[serde(default = "default_max_series")]
     pub max_series: usize,
+    /// Seconds a harness stays down after a pass that could not count every call, so a scrape
+    /// sees it.
+    #[serde(default = "default_down_hold_secs")]
+    pub down_hold_secs: u64,
 }
 
 impl SessionCostConfig {
@@ -93,6 +101,21 @@ pub(super) struct Totals {
     grew_at: i64,
 }
 
+/// Read position of one session file. It is kept while the file exists, whatever its age, so
+/// a file that changes again is read on from where it was left.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Mark {
+    /// Byte offset after the last line read.
+    offset: u64,
+    /// File identity (the inode on Unix); another identity at the same path is a replacement.
+    id: u64,
+    /// A Codex thread's id and tracker key, so a thread it spawns keeps the key after a
+    /// restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_key: Option<(String, String)>,
+}
+
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SavedSeries {
@@ -107,12 +130,28 @@ struct Saved {
     counting_since: i64,
     saved_at: i64,
     series: Vec<SavedSeries>,
-    offsets: BTreeMap<PathBuf, u64>,
+    files: BTreeMap<PathBuf, Mark>,
+    seen: BTreeMap<String, SeenRequest>,
+    down_until: BTreeMap<Harness, i64>,
 }
 
 #[derive(Deserialize)]
 struct SavedVersion {
     version: u32,
+}
+
+/// How a file changed since its mark.
+#[derive(Clone, Copy, Debug)]
+enum Change {
+    /// Same identity and length; `offset` is where reading stopped.
+    Unchanged { offset: u64 },
+    /// Longer; lines before `count_from` were read already.
+    Grew { count_from: u64 },
+    /// Not seen before and created after the collector started counting.
+    New,
+    /// Shorter than its mark, or replaced: nothing in it is counted, and the harness is held
+    /// down because calls may have been lost.
+    Reset { len: u64 },
 }
 
 /// Reads local session files and keeps per-ticket counters (FR-065).
@@ -122,17 +161,20 @@ pub struct Collector {
     retention_secs: i64,
     counting_since: i64,
     saved_at: Option<i64>,
-    restored: BTreeMap<PathBuf, u64>,
     passes: u64,
     pub(super) series: BTreeMap<SeriesKey, Totals>,
+    marks: BTreeMap<PathBuf, Mark>,
+    seen: Seen,
     claude: BTreeMap<PathBuf, ClaudeSession>,
     codex: BTreeMap<PathBuf, CodexFile>,
-    codex_programs: HashMap<String, String>,
+    thread_keys: HashMap<String, String>,
+    down_until: BTreeMap<Harness, i64>,
     up: BTreeMap<Harness, bool>,
 }
 
 impl Collector {
-    /// Opens the collector, restoring counters and offsets from `state_path` when present.
+    /// Opens the collector, restoring counters, read positions, request identity and held
+    /// source events from `state_path` when present.
     ///
     /// # Errors
     ///
@@ -174,18 +216,27 @@ impl Collector {
             retention_secs: i64::try_from(retention_secs).unwrap_or(i64::MAX),
             counting_since: now,
             saved_at: None,
-            restored: BTreeMap::new(),
             passes: 0,
             series: BTreeMap::new(),
+            marks: BTreeMap::new(),
+            seen: Seen::new(),
             claude: BTreeMap::new(),
             codex: BTreeMap::new(),
-            codex_programs: HashMap::new(),
+            thread_keys: HashMap::new(),
+            down_until: BTreeMap::new(),
             up: BTreeMap::new(),
         };
         if let Some(saved) = saved {
             collector.counting_since = saved.counting_since;
             collector.saved_at = Some(saved.saved_at);
-            collector.restored = saved.offsets;
+            collector.thread_keys = saved
+                .files
+                .values()
+                .filter_map(|mark| mark.thread_key.clone())
+                .collect();
+            collector.marks = saved.files;
+            collector.seen = saved.seen.into_iter().collect();
+            collector.down_until = saved.down_until;
             collector.series = saved
                 .series
                 .into_iter()
@@ -195,35 +246,42 @@ impl Collector {
         Ok(collector)
     }
 
-    /// Reads every session file changed within the retention, adds the new calls, drops
-    /// series that stopped growing, and saves the state.
+    /// Reads every session file that changed since its mark, adds the new calls, drops series
+    /// and request ids not seen within the retention, holds a harness down after a pass that
+    /// could not count every call, and saves the state.
     ///
     /// # Errors
     ///
     /// The state file cannot be written. Source failures mark the harness down instead.
-    #[implements("FR-065-AC-5", "FR-065-AC-6")]
+    #[implements("FR-065-AC-1", "FR-065-AC-5", "FR-065-AC-6")]
     pub fn pass(&mut self, now: i64) -> Result<(), SessionCostError> {
         let oldest = now.saturating_sub(self.retention_secs);
         let mut calls = Vec::new();
-        let claude_up = self.read_claude(oldest, &mut calls);
-        let codex_up = self.read_codex(oldest, &mut calls);
-        let mut truncated = BTreeMap::new();
+        let claude_ok = self.read_claude(now, oldest, &mut calls);
+        let codex_ok = self.read_codex(oldest, &mut calls);
+        let mut complete =
+            BTreeMap::from([(Harness::Claude, claude_ok), (Harness::Codex, codex_ok)]);
         for call in calls {
-            if !self.add(call.clone(), now) {
-                truncated.insert(call.key.harness, true);
+            let harness = call.key.harness;
+            if !self.add(call, now) {
+                complete.insert(harness, false);
             }
         }
         self.series.retain(|_, totals| totals.grew_at >= oldest);
-        self.up.insert(
-            Harness::Claude,
-            claude_up && !truncated.contains_key(&Harness::Claude),
-        );
-        self.up.insert(
-            Harness::Codex,
-            codex_up && !truncated.contains_key(&Harness::Codex),
-        );
+        self.seen.retain(|_, request| request.at >= oldest);
+        let hold = i64::try_from(self.config.down_hold_secs).unwrap_or(i64::MAX);
+        for (harness, complete) in complete {
+            if !complete {
+                self.down_until.insert(harness, now.saturating_add(hold));
+            }
+            let held = self
+                .down_until
+                .get(&harness)
+                .is_some_and(|until| now < *until);
+            self.up.insert(harness, complete && !held);
+        }
+        self.down_until.retain(|_, until| now < *until);
         self.passes += 1;
-        self.restored.clear();
         self.save(now)
     }
 
@@ -237,27 +295,50 @@ impl Collector {
         true
     }
 
-    /// The offset from which a newly tracked file is counted.
-    fn count_from(&self, path: &Path, len: u64, modified: i64) -> u64 {
-        if let Some(offset) = self.restored.get(path) {
-            return (*offset).min(len);
-        }
-        if self.passes > 0 || self.saved_at.is_some_and(|saved| modified > saved) {
-            0
-        } else {
-            len
+    /// How `path` changed since its mark. On the first run, with no saved state, a file is
+    /// marked at its end and not counted.
+    fn change(&mut self, path: &Path, len: u64, id: u64) -> Change {
+        match self.marks.get(path) {
+            Some(mark) if mark.id != id || len < mark.offset => Change::Reset { len },
+            Some(mark) if len == mark.offset => Change::Unchanged {
+                offset: mark.offset,
+            },
+            Some(mark) => Change::Grew {
+                count_from: mark.offset,
+            },
+            // Every file seen since counting began has a mark, so a file without one is new;
+            // only the first run, with no state, starts the files it finds at their end.
+            None if self.passes > 0 || self.saved_at.is_some() => Change::New,
+            None => {
+                self.marks.insert(
+                    path.to_owned(),
+                    Mark {
+                        offset: len,
+                        id,
+                        thread_key: None,
+                    },
+                );
+                Change::Unchanged { offset: len }
+            }
         }
     }
 
-    fn read_claude(&mut self, oldest: i64, calls: &mut Vec<Call>) -> bool {
+    /// Drops the marks of files under `root` that no longer exist.
+    fn prune_marks(&mut self, root: &Path, present: &std::collections::BTreeSet<PathBuf>) {
+        self.marks
+            .retain(|path, _| !path.starts_with(root) || present.contains(path));
+    }
+
+    fn read_claude(&mut self, now: i64, oldest: i64, calls: &mut Vec<Call>) -> bool {
         let Some(root) = self.config.root(Harness::Claude) else {
             return false;
         };
         let Ok(sessions) = list_sessions(&root) else {
             return false;
         };
-        let mut up = true;
-        let mut live = BTreeMap::new();
+        let mut complete = true;
+        let mut present = std::collections::BTreeSet::new();
+        let mut loaded = BTreeMap::new();
         for (key, paths) in sessions {
             let files: Vec<(PathBuf, bool)> = paths
                 .main
@@ -265,30 +346,67 @@ impl Collector {
                 .map(|p| (p, true))
                 .chain(paths.subagents.into_iter().map(|p| (p, false)))
                 .collect();
-            let mut session = self.claude.remove(&key).unwrap_or_default();
-            let mut any = false;
+            let mut changes = Vec::new();
+            let mut recent = false;
             for (path, main) in files {
-                let Some((len, modified)) = stat(&path) else {
-                    up = false;
+                present.insert(path.clone());
+                let Some((len, modified, id)) = stat(&path) else {
+                    complete = false;
                     continue;
                 };
-                if modified < oldest {
-                    session.files.remove(&path);
-                    continue;
-                }
-                any = true;
-                let count_from = self.count_from(&path, len, modified);
-                session.track(&path, main, count_from);
+                let change = self.change(&path, len, id);
+                complete &= !matches!(change, Change::Reset { .. });
+                recent |= modified >= oldest;
+                changes.push((path, main, id, change));
             }
-            if any {
-                if session.read(&self.keys, calls).is_err() {
-                    up = false;
+            let session = self.claude.remove(&key);
+            if changes
+                .iter()
+                .all(|(.., change)| matches!(change, Change::Unchanged { .. }))
+            {
+                if recent && let Some(session) = session {
+                    loaded.insert(key, session);
                 }
-                live.insert(key, session);
+                continue;
             }
+            // A session not in memory is replayed from the start of every file, so subagents
+            // keep the main session's key and request ownership is rebuilt.
+            let mut session = session.unwrap_or_default();
+            for (path, main, _, change) in &changes {
+                match *change {
+                    Change::Reset { len } => session.track(path, *main, len),
+                    _ if session.tracks(path) => {}
+                    Change::New => session.track(path, *main, 0),
+                    Change::Grew { count_from } => session.track(path, *main, count_from),
+                    Change::Unchanged { offset } => session.track(path, *main, offset),
+                }
+            }
+            if session
+                .read(&self.keys, &mut self.seen, now, calls)
+                .is_err()
+            {
+                // The marks stay where they were and the session is replayed next pass; the
+                // calls already taken are its own requests then and are not taken again.
+                complete = false;
+                continue;
+            }
+            for (path, _, id, _) in &changes {
+                if let Some(offset) = session.offset(path) {
+                    self.marks.insert(
+                        path.clone(),
+                        Mark {
+                            offset,
+                            id: *id,
+                            thread_key: None,
+                        },
+                    );
+                }
+            }
+            loaded.insert(key, session);
         }
-        self.claude = live;
-        up
+        self.claude = loaded;
+        self.prune_marks(&root, &present);
+        complete
     }
 
     fn read_codex(&mut self, oldest: i64, calls: &mut Vec<Call>) -> bool {
@@ -298,30 +416,53 @@ impl Collector {
         let Ok(paths) = list_rollouts(&root) else {
             return false;
         };
-        let mut up = true;
-        let mut live = BTreeMap::new();
+        let mut complete = true;
+        let mut present = std::collections::BTreeSet::new();
+        let mut loaded = BTreeMap::new();
         for path in paths {
-            let Some((len, modified)) = stat(&path) else {
-                up = false;
+            present.insert(path.clone());
+            let Some((len, modified, id)) = stat(&path) else {
+                complete = false;
                 continue;
             };
-            if modified < oldest {
-                continue;
-            }
-            let mut file = match self.codex.remove(&path) {
-                Some(file) => file,
-                None => CodexFile::new(self.count_from(&path, len, modified)),
+            let change = self.change(&path, len, id);
+            let file = self.codex.remove(&path);
+            let mut file = match change {
+                Change::Unchanged { .. } => {
+                    if modified >= oldest
+                        && let Some(file) = file
+                    {
+                        loaded.insert(path, file);
+                    }
+                    continue;
+                }
+                Change::Reset { len } => {
+                    complete = false;
+                    CodexFile::new(len)
+                }
+                Change::Grew { count_from } => file.unwrap_or_else(|| CodexFile::new(count_from)),
+                Change::New => file.unwrap_or_else(|| CodexFile::new(0)),
             };
             if file
-                .read(&path, &self.keys, &mut self.codex_programs, calls)
+                .read(&path, &self.keys, &mut self.thread_keys, calls)
                 .is_err()
             {
-                up = false;
+                complete = false;
+            } else {
+                self.marks.insert(
+                    path.clone(),
+                    Mark {
+                        offset: file.offset,
+                        id,
+                        thread_key: file.thread_key(),
+                    },
+                );
             }
-            live.insert(path, file);
+            loaded.insert(path, file);
         }
-        self.codex = live;
-        up
+        self.codex = loaded;
+        self.prune_marks(&root, &present);
+        complete
     }
 
     fn save(&self, now: i64) -> Result<(), SessionCostError> {
@@ -330,12 +471,6 @@ impl Collector {
             path: path.clone(),
             source,
         };
-        let offsets = self
-            .claude
-            .values()
-            .flat_map(|s| s.files.iter().map(|(p, f)| (p.clone(), f.offset)))
-            .chain(self.codex.iter().map(|(p, f)| (p.clone(), f.offset)))
-            .collect();
         let saved = Saved {
             version: STATE_VERSION,
             counting_since: self.counting_since,
@@ -348,7 +483,13 @@ impl Collector {
                     totals: totals.clone(),
                 })
                 .collect(),
-            offsets,
+            files: self.marks.clone(),
+            seen: self
+                .seen
+                .iter()
+                .map(|(id, request)| (id.clone(), *request))
+                .collect(),
+            down_until: self.down_until.clone(),
         };
         let bytes = serde_json::to_vec(&saved).map_err(|source| SessionCostError::Json {
             path: path.clone(),
@@ -369,8 +510,8 @@ impl Collector {
         let mut text = String::new();
         let label_set = |key: &SeriesKey| {
             format!(
-                "program=\"{}\",ticket=\"{}\",role=\"{}\",model=\"{}\",harness=\"{}\"",
-                escape(&key.program),
+                "key=\"{}\",ticket=\"{}\",role=\"{}\",model=\"{}\",harness=\"{}\"",
+                escape(&key.key),
                 escape(&key.ticket),
                 key.role.as_str(),
                 escape(&key.model),
@@ -426,8 +567,9 @@ fn escape(value: &str) -> String {
         .replace('\n', "\\n")
 }
 
-/// Length and modification time in Unix seconds.
-pub(super) fn stat(path: &Path) -> Option<(u64, i64)> {
+/// Length, modification time in Unix seconds, and file identity (the inode on Unix, 0
+/// elsewhere).
+pub(super) fn stat(path: &Path) -> Option<(u64, i64, u64)> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta
         .modified()
@@ -435,7 +577,11 @@ pub(super) fn stat(path: &Path) -> Option<(u64, i64)> {
         .duration_since(UNIX_EPOCH)
         .ok()?
         .as_secs();
-    Some((meta.len(), i64::try_from(modified).ok()?))
+    #[cfg(unix)]
+    let id = std::os::unix::fs::MetadataExt::ino(&meta);
+    #[cfg(not(unix))]
+    let id = 0;
+    Some((meta.len(), i64::try_from(modified).ok()?, id))
 }
 
 /// Calls `f` with the start offset and text of every complete line from `offset`, and returns

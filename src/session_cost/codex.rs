@@ -36,7 +36,7 @@ struct Totals {
     output_tokens: u64,
 }
 
-/// What started a thread.
+/// What started a thread, from the rollout's first `session_meta`.
 #[derive(Clone, Debug, PartialEq)]
 enum Origin {
     /// Not yet read.
@@ -50,7 +50,7 @@ enum Origin {
 }
 
 /// Per-file reading state.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct CodexFile {
     /// Byte offset of the next unread line.
     pub(super) offset: u64,
@@ -58,6 +58,9 @@ pub(super) struct CodexFile {
     pub(super) count_from: u64,
     thread: Option<String>,
     origin: Origin,
+    /// A spawned thread's own items start at its first `agent_message`; what comes before is
+    /// the parent's history it inherited.
+    own_started: bool,
     model: String,
     last: Totals,
     pending: String,
@@ -71,6 +74,7 @@ impl CodexFile {
             count_from,
             thread: None,
             origin: Origin::Unknown,
+            own_started: false,
             model: String::new(),
             last: Totals::default(),
             pending: String::new(),
@@ -78,27 +82,49 @@ impl CodexFile {
         }
     }
 
-    /// Reads the file from its offset. `programs` maps a main thread id to its program, so a
-    /// spawned subagent naming no ticket keeps its parent's program.
+    /// The thread id and tracker key, once the thread's first call fixed its attribution. A
+    /// spawned thread with no ticket keeps the key of the thread that started it.
+    pub(super) fn thread_key(&self) -> Option<(String, String)> {
+        if matches!(self.origin, Origin::Other) {
+            return None;
+        }
+        Some((self.thread.clone()?, self.attribution.as_ref()?.key.clone()))
+    }
+
+    /// Reads the file from its offset. `thread_keys` maps a thread id to its tracker key, so a
+    /// spawned subagent naming no ticket keeps its parent's key. A read that fails part-way
+    /// leaves the file state and `calls` as they were, so the next read neither loses nor
+    /// recounts a delta.
     #[implements("FR-065-AC-2", "FR-065-AC-3")]
     pub(super) fn read(
         &mut self,
         path: &Path,
         keys: &TrackerKeys,
-        programs: &mut HashMap<String, String>,
+        thread_keys: &mut HashMap<String, String>,
         calls: &mut Vec<Call>,
     ) -> std::io::Result<()> {
-        let offset = super::collector::for_each_line(path, self.offset, |start, line| {
-            self.line(keys, programs, start, line, calls);
-        })?;
-        self.offset = offset;
-        Ok(())
+        let before = self.clone();
+        let emitted = calls.len();
+        let result = super::collector::for_each_line(path, self.offset, |start, line| {
+            self.line(keys, thread_keys, start, line, calls);
+        });
+        match result {
+            Ok(offset) => {
+                self.offset = offset;
+                Ok(())
+            }
+            Err(error) => {
+                *self = before;
+                calls.truncate(emitted);
+                Err(error)
+            }
+        }
     }
 
     fn line(
         &mut self,
         keys: &TrackerKeys,
-        programs: &mut HashMap<String, String>,
+        thread_keys: &mut HashMap<String, String>,
         start: u64,
         line: &str,
         calls: &mut Vec<Call>,
@@ -119,27 +145,13 @@ impl CodexFile {
             return;
         };
         match kind.as_str() {
-            "session_meta" => self.meta(&payload),
+            "session_meta" if self.origin == Origin::Unknown => self.meta(&payload),
             "turn_context" => {
                 if let Some(model) = payload.get("model").and_then(|m| m.as_str()) {
                     model.clone_into(&mut self.model);
                 }
             }
-            "response_item" if self.attribution.is_none() => {
-                if payload.get("type").and_then(|t| t.as_str()) == Some("message")
-                    && payload.get("role").and_then(|r| r.as_str()) == Some("user")
-                {
-                    let text = payload
-                        .get("content")
-                        .and_then(|c| c.as_array())
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
-                        .collect::<Vec<_>>()
-                        .join("\n");
-                    push_dispatch_text(&mut self.pending, &text);
-                }
-            }
+            "response_item" if self.attribution.is_none() => self.dispatch_text(&payload),
             "event_msg" if payload.get("type").and_then(|t| t.as_str()) == Some("token_count") => {
                 let Some(total) = payload
                     .get("info")
@@ -148,19 +160,49 @@ impl CodexFile {
                 else {
                     return;
                 };
-                self.count(
-                    keys,
-                    programs,
-                    start,
-                    total,
-                    super::line_time(timestamp.as_deref()),
-                    calls,
-                );
+                if matches!(self.origin, Origin::Spawned { .. }) && !self.own_started {
+                    // Inherited from the parent: a base, never this thread's usage.
+                    self.last = total;
+                    return;
+                }
+                let at = super::line_time(timestamp.as_deref());
+                self.count(keys, thread_keys, start, total, at, calls);
             }
             _ => {}
         }
     }
 
+    /// Dispatch text: a main thread's user messages; a spawned thread's `agent_message` items
+    /// and the user messages after the first of them.
+    fn dispatch_text(&mut self, payload: &serde_json::Value) {
+        let kind = payload.get("type").and_then(|t| t.as_str());
+        let role = payload.get("role").and_then(|r| r.as_str());
+        let spawned = matches!(self.origin, Origin::Spawned { .. });
+        let own = match kind {
+            Some("agent_message") => {
+                self.own_started = true;
+                true
+            }
+            Some("message") if role == Some("user") => !spawned || self.own_started,
+            _ => false,
+        };
+        if !own {
+            return;
+        }
+        let text = payload
+            .get("content")
+            .and_then(|c| c.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|block| block.get("type").and_then(|t| t.as_str()) != Some("encrypted_content"))
+            .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        push_dispatch_text(&mut self.pending, &text);
+    }
+
+    /// The first `session_meta` names the thread. A fork copies its parent's `session_meta`
+    /// after its own; that and any later one are ignored.
     fn meta(&mut self, payload: &serde_json::Value) {
         self.thread = payload
             .get("id")
@@ -190,7 +232,7 @@ impl CodexFile {
     fn count(
         &mut self,
         keys: &TrackerKeys,
-        programs: &mut HashMap<String, String>,
+        thread_keys: &mut HashMap<String, String>,
         start: u64,
         total: Totals,
         at: Option<f64>,
@@ -224,30 +266,29 @@ impl CodexFile {
                 keys,
                 path,
                 &self.pending,
-                programs.get(parent).map(String::as_str),
+                thread_keys.get(parent).map(String::as_str),
             ),
             Origin::Other => Attribution {
-                program: programs
-                    .get(self.thread.as_deref().unwrap_or_default())
-                    .cloned()
-                    .unwrap_or_else(|| super::UNATTRIBUTED_PROGRAM.to_owned()),
+                key: super::UNATTRIBUTED_KEY.to_owned(),
                 ticket: None,
                 role: Role::Unknown,
             },
             Origin::Main | Origin::Unknown => main_attribution(keys, &self.pending),
         });
         self.pending = String::new();
-        if matches!(self.origin, Origin::Main)
+        if matches!(self.origin, Origin::Main | Origin::Spawned { .. })
             && let Some(thread) = &self.thread
         {
-            programs.insert(thread.clone(), attribution.program.clone());
+            thread_keys
+                .entry(thread.clone())
+                .or_insert_with(|| attribution.key.clone());
         }
         if start < self.count_from {
             return;
         }
         calls.push(Call {
             key: SeriesKey {
-                program: attribution.program.clone(),
+                key: attribution.key.clone(),
                 ticket: attribution.ticket.clone().unwrap_or_default(),
                 role: attribution.role,
                 model: model_label(&self.model),
@@ -258,6 +299,30 @@ impl CodexFile {
             at,
         });
     }
+}
+
+/// The parent thread id a rollout's first line names, when it is a spawned thread's
+/// `session_meta`.
+pub(super) fn spawn_parent(path: &Path) -> Option<String> {
+    use std::io::BufRead as _;
+    let file = std::fs::File::open(path).ok()?;
+    let mut first = String::new();
+    std::io::BufReader::new(file).read_line(&mut first).ok()?;
+    let line: Line = serde_json::from_str(first.trim_end()).ok()?;
+    if line.kind.as_deref() != Some("session_meta") {
+        return None;
+    }
+    line.payload?
+        .pointer("/source/subagent/thread_spawn/parent_thread_id")
+        .and_then(|p| p.as_str())
+        .map(str::to_owned)
+}
+
+/// The thread id in a rollout file name, `rollout-<time>-<thread id>.jsonl`.
+pub(super) fn thread_of(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let id = stem.get(stem.len().checked_sub(36)?..)?;
+    (id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')).then(|| id.to_owned())
 }
 
 /// Every rollout file under a Codex sessions directory, at most three levels down

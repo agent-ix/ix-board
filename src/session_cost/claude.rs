@@ -4,15 +4,15 @@
 //! Claude Code session transcripts: a main `<session>.jsonl` and its subagent files under
 //! `<session>/subagents/`, each with an `agent-<id>.meta.json` beside it.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::{
-    Attribution, Call, Harness, SeriesKey, TrackerKeys, Usage, main_attribution, model_label,
-    push_dispatch_text, subagent_attribution,
+    Attribution, Call, Harness, Seen, SeenRequest, SeriesKey, TrackerKeys, Usage, main_attribution,
+    model_label, push_dispatch_text, subagent_attribution,
 };
 
 /// The parts of a transcript line the collector reads. Transcript lines carry many other
@@ -72,6 +72,8 @@ pub(super) struct ClaudeFile {
     pub(super) offset: u64,
     /// Lines that start before this offset set attribution only and are not counted.
     pub(super) count_from: u64,
+    /// Stable hash of the path, the owner tag of the requests this file shows first.
+    tag: u64,
     main: bool,
     description: String,
     depth: u32,
@@ -79,11 +81,10 @@ pub(super) struct ClaudeFile {
     attribution: Option<Attribution>,
 }
 
-/// One session: its main file, subagent files and the request ids already counted.
+/// One session: its main file and subagent files.
 #[derive(Debug, Default)]
 pub(super) struct ClaudeSession {
     pub(super) files: BTreeMap<PathBuf, ClaudeFile>,
-    seen: HashSet<String>,
 }
 
 /// Paths of one session: the main file, when present, and every subagent transcript.
@@ -155,11 +156,9 @@ fn collect_agents(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) -> std::io::
 }
 
 impl ClaudeSession {
-    /// Starts tracking a file; `count_from` is the offset from which its calls are counted.
+    /// Starts tracking a file, or restarts it when it was replaced. Lines that start before
+    /// `count_from` are read for attribution and request identity but not counted.
     pub(super) fn track(&mut self, path: &Path, main: bool, count_from: u64) {
-        if self.files.contains_key(path) {
-            return;
-        }
         let (description, depth) = if main {
             (String::new(), 0)
         } else {
@@ -170,6 +169,7 @@ impl ClaudeSession {
             ClaudeFile {
                 offset: 0,
                 count_from,
+                tag: super::fnv1a(path.as_os_str().as_encoded_bytes()),
                 main,
                 description,
                 depth,
@@ -179,12 +179,25 @@ impl ClaudeSession {
         );
     }
 
+    /// Where reading of `path` stopped.
+    pub(super) fn offset(&self, path: &Path) -> Option<u64> {
+        self.files.get(path).map(|file| file.offset)
+    }
+
+    /// True when the session already tracks `path`.
+    pub(super) fn tracks(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
     /// Reads every tracked file from its offset: the main file first, then subagents in
     /// ascending spawn depth, so a fork's inherited requests stay with their first owner.
+    /// `seen` is the host-wide request identity; `now` refreshes the sightings.
     #[implements("FR-065-AC-1", "FR-065-AC-3")]
     pub(super) fn read(
         &mut self,
         keys: &TrackerKeys,
+        seen: &mut Seen,
+        now: i64,
         calls: &mut Vec<Call>,
     ) -> std::io::Result<()> {
         let mut order: Vec<(bool, u32, PathBuf)> = self
@@ -193,25 +206,24 @@ impl ClaudeSession {
             .map(|(path, file)| (!file.main, file.depth, path.clone()))
             .collect();
         order.sort();
-        let mut session_program = self
+        let mut session_key = self
             .files
             .values()
             .find(|f| f.main)
             .and_then(|f| f.attribution.as_ref())
-            .map(|a| a.program.clone());
+            .map(|a| a.key.clone());
         for (_, _, path) in order {
             let Some(mut file) = self.files.remove(&path) else {
                 continue;
             };
+            let mut pass = Pass {
+                keys,
+                seen: &mut *seen,
+                now,
+                calls: &mut *calls,
+            };
             let result = super::collector::for_each_line(&path, file.offset, |start, line| {
-                self.line(
-                    keys,
-                    &mut file,
-                    session_program.as_deref(),
-                    start,
-                    line,
-                    calls,
-                );
+                line_of(&mut pass, &mut file, session_key.as_deref(), start, line);
             });
             match result {
                 Ok(offset) => file.offset = offset,
@@ -220,96 +232,128 @@ impl ClaudeSession {
                     return Err(error);
                 }
             }
-            if file.main && session_program.is_none() {
-                session_program = file.attribution.as_ref().map(|a| a.program.clone());
+            if file.main && session_key.is_none() {
+                session_key = file.attribution.as_ref().map(|a| a.key.clone());
             }
             self.files.insert(path, file);
         }
         Ok(())
     }
+}
 
-    fn line(
-        &mut self,
-        keys: &TrackerKeys,
-        file: &mut ClaudeFile,
-        session_program: Option<&str>,
-        start: u64,
-        line: &str,
-        calls: &mut Vec<Call>,
-    ) {
-        let pending_open = file.attribution.is_none();
-        if !pending_open && !line.contains("\"requestId\"") {
-            return;
-        }
-        let Ok(parsed) = serde_json::from_str::<Line>(line) else {
-            return;
-        };
-        match parsed.kind.as_deref() {
-            Some("user") if pending_open => {
-                if let Ok(user) = serde_json::from_str::<UserLine>(line)
-                    && let Some(content) = user.message.and_then(|m| m.content)
-                {
-                    push_dispatch_text(&mut file.pending, &content_text(&content));
-                }
+/// What one read of a session shares across its files.
+struct Pass<'a> {
+    keys: &'a TrackerKeys,
+    seen: &'a mut Seen,
+    now: i64,
+    calls: &'a mut Vec<Call>,
+}
+
+/// One transcript line. A request id counts once on the host, in the file that shows it first;
+/// the same id in another file is an inherited or copied request and closes that file's
+/// dispatch prefix. Lines before `count_from` are replayed: they set attribution and identity
+/// but are not counted.
+fn line_of(
+    pass: &mut Pass<'_>,
+    file: &mut ClaudeFile,
+    session_key: Option<&str>,
+    start: u64,
+    line: &str,
+) {
+    let Pass {
+        keys,
+        seen,
+        now,
+        calls,
+    } = pass;
+    let now = *now;
+    let pending_open = file.attribution.is_none();
+    if !pending_open && !line.contains("\"requestId\"") {
+        return;
+    }
+    let Ok(parsed) = serde_json::from_str::<Line>(line) else {
+        return;
+    };
+    match parsed.kind.as_deref() {
+        Some("user") if pending_open => {
+            if let Ok(user) = serde_json::from_str::<UserLine>(line)
+                && let Some(content) = user.message.and_then(|m| m.content)
+            {
+                push_dispatch_text(&mut file.pending, &content_text(&content));
             }
-            Some("assistant") => {
-                let Some(message) = parsed.message else {
-                    return;
-                };
-                let Some(id) = parsed.request_id.or(message.id) else {
-                    return;
-                };
-                if !self.seen.insert(id) {
-                    // A fork repeats the calls it inherited; its own directive follows them.
-                    if pending_open {
+        }
+        Some("assistant") => {
+            let Some(message) = parsed.message else {
+                return;
+            };
+            let Some(id) = parsed.request_id.or(message.id) else {
+                return;
+            };
+            let replay = start < file.count_from;
+            match seen.get_mut(&id) {
+                Some(request) if request.owner != file.tag => {
+                    // Shown first by another file: a fork's inherited call, whose own dispatch
+                    // follows it, or a resumed session's copy, which keeps its prompt.
+                    request.at = now;
+                    if pending_open && !file.main {
                         file.pending.clear();
                     }
                     return;
                 }
-                let model = message.model.unwrap_or_default();
-                let Some(usage) = message.usage.filter(|_| model != "<synthetic>") else {
-                    return;
-                };
-                let first_of_dispatch = pending_open;
-                let attribution = file.attribution.get_or_insert_with(|| {
-                    if file.main {
-                        main_attribution(keys, &file.pending)
-                    } else {
-                        subagent_attribution(
-                            keys,
-                            &file.description,
-                            &file.pending,
-                            session_program,
-                        )
+                Some(request) => {
+                    // Already this file's: a repeated line, or a replay after a restart.
+                    request.at = now;
+                    if !replay || !pending_open {
+                        return;
                     }
-                });
-                file.pending = String::new();
-                if start < file.count_from {
-                    return;
                 }
-                calls.push(Call {
-                    key: SeriesKey {
-                        program: attribution.program.clone(),
-                        ticket: attribution.ticket.clone().unwrap_or_default(),
-                        role: attribution.role,
-                        model: model_label(&model),
-                        harness: Harness::Claude,
-                    },
-                    usage: Usage {
-                        input: usage.input_tokens,
-                        cache_write: usage.cache_creation_input_tokens,
-                        cache_read: usage.cache_read_input_tokens,
-                        output: usage.output_tokens,
-                    },
-                    first_of_dispatch,
-                    at: super::line_time(parsed.timestamp.as_deref()),
-                });
+                None => {
+                    seen.insert(
+                        id,
+                        SeenRequest {
+                            owner: file.tag,
+                            at: now,
+                        },
+                    );
+                }
             }
-            _ => {}
+            let model = message.model.unwrap_or_default();
+            let Some(usage) = message.usage.filter(|_| model != "<synthetic>") else {
+                return;
+            };
+            let first_of_dispatch = pending_open;
+            let attribution = file.attribution.get_or_insert_with(|| {
+                if file.main {
+                    main_attribution(keys, &file.pending)
+                } else {
+                    subagent_attribution(keys, &file.description, &file.pending, session_key)
+                }
+            });
+            file.pending = String::new();
+            if replay {
+                return;
+            }
+            calls.push(Call {
+                key: SeriesKey {
+                    key: attribution.key.clone(),
+                    ticket: attribution.ticket.clone().unwrap_or_default(),
+                    role: attribution.role,
+                    model: model_label(&model),
+                    harness: Harness::Claude,
+                },
+                usage: Usage {
+                    input: usage.input_tokens,
+                    cache_write: usage.cache_creation_input_tokens,
+                    cache_read: usage.cache_read_input_tokens,
+                    output: usage.output_tokens,
+                },
+                first_of_dispatch,
+                at: super::line_time(parsed.timestamp.as_deref()),
+            });
         }
+        _ => {}
     }
 }
-
 /// Text of a user message: a string, or the `text` blocks of a block list.
 fn content_text(content: &serde_json::Value) -> String {
     match content {

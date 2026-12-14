@@ -2061,33 +2061,46 @@ fn run_retro_cost_local(
     if until <= since {
         return Err(retro::RetroError::EmptyRange.into());
     }
-    // Every registered program's key, so a ticket of another program is not counted here.
-    let mut pairs: Vec<(String, String)> = config
-        .linear_teams
-        .iter()
-        .map(|team| (team.clone(), config.team.clone()))
-        .collect();
-    if let Ok(programs) = ix_board::program_registry::Programs::load() {
-        for record in programs.records() {
-            if let Ok(definition) = ix_board::program_registry::resolve(&programs, &record.name)
-                && let Ok(team) = definition.linear_team("retro cost-local")
-                && !definition.name().eq_ignore_ascii_case(&config.team)
-            {
-                pairs.push((team.to_owned(), definition.name().to_owned()));
-            }
-        }
-    }
-    let keys = ix_board::session_cost::TrackerKeys::new(pairs);
+    let key_owners = registered_key_owners();
+    // Every registered program's key and this program's own, so a ticket of another program
+    // is recognised as a ticket and not read as overhead.
+    let keys = ix_board::session_cost::TrackerKeys::new(
+        config.linear_teams.iter().cloned().chain(
+            key_owners
+                .as_ref()
+                .map(|owners| owners.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default(),
+        ),
+    );
     let usage = ix_board::session_cost::read_local(&roots, &keys, since, until);
     let linear = retro::live::linear_or_unreadable();
     Ok(retro::cost::local_report(
         &config,
-        since,
-        until,
+        (since, until),
         &usage,
-        linear.as_ref(),
-        &retro::live::LiveGithub,
+        (linear.as_ref(), &retro::live::LiveGithub),
+        &key_owners,
     ))
+}
+
+/// Registered programs by Linear team key; a key in more than one program is shared.
+#[implements("FR-065-AC-10", "FR-065-AC-11")]
+fn registered_key_owners() -> retro::cost::KeyOwners {
+    let programs = ix_board::program_registry::Programs::load().map_err(|e| e.to_string())?;
+    let mut owners: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for record in programs.records() {
+        let definition = ix_board::program_registry::resolve(&programs, &record.name)
+            .map_err(|e| format!("{}: {e}", record.name))?;
+        // A program with no Linear team has no tracker key.
+        if let Ok(team) = definition.linear_team("retro cost") {
+            owners
+                .entry(team.to_owned())
+                .or_default()
+                .insert(definition.name().to_owned());
+        }
+    }
+    Ok(owners)
 }
 
 /// The Prometheus the `cost` family reads (`IX_PROMETHEUS_URL` or `[fleet].prometheus_url`).
@@ -2133,14 +2146,12 @@ fn run_retro_snapshot(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64());
     let cost = retro_cost_source();
-    let record = retro::run_snapshot(
-        &config,
-        window_secs,
-        now,
-        &sources,
-        Some(cost.as_ref()),
-        &store,
-    )?;
+    let key_owners = registered_key_owners();
+    let input = retro::cost::CostInput {
+        source: cost.as_ref(),
+        key_owners: &key_owners,
+    };
+    let record = retro::run_snapshot(&config, window_secs, now, &sources, Some(&input), &store)?;
     if let Some(notice) = retro::unavailable_notice(&record) {
         eprintln!("{notice}");
     }

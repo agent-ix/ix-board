@@ -3935,24 +3935,99 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
 
 mod cost_family {
     use super::*;
-    use ix_board::retro::cost::{CostSettings, CostSource, Sample, default_prices};
+    use std::collections::BTreeSet;
+
+    use ix_board::retro::cost::{
+        CostInput, CostSettings, CostSource, KeyOwners, Sample, default_prices,
+    };
     use ix_board::session_cost::{Harness, Role};
 
     type Answer = Box<dyn Fn(&str) -> Option<Result<Vec<Sample>, String>>>;
 
-    /// Prometheus double: the first answer whose rule matches a query wins.
+    /// One counter or gauge series as Prometheus holds it: labels and `(time, value)` samples.
+    struct Series {
+        labels: BTreeMap<String, String>,
+        points: Vec<(f64, f64)>,
+    }
+
+    /// Prometheus double. Aggregating coverage queries are answered by the first matching
+    /// rule; plain selectors are evaluated against `series` at the query time, so the family
+    /// is tested against sample series.
     struct FakeCost {
         answers: Vec<Answer>,
-        queries: RefCell<Vec<String>>,
+        series: Vec<Series>,
+        queries: RefCell<Vec<(String, f64)>>,
+    }
+
+    impl FakeCost {
+        fn new(answers: Vec<Answer>, series: Vec<Series>) -> Self {
+            Self {
+                answers,
+                series,
+                queries: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    /// `name="v"`, `name!="v"` and `name=~"a|b"` (literal alternatives) against a label set.
+    fn matches(selector: &str, labels: &BTreeMap<String, String>) -> bool {
+        selector
+            .split(',')
+            .filter(|m| !m.is_empty())
+            .all(|matcher| {
+                let (name, op, value) = ["=~", "!=", "="]
+                    .iter()
+                    .find_map(|op| {
+                        matcher
+                            .split_once(op)
+                            .map(|(name, value)| (name, *op, value.trim_matches('"')))
+                    })
+                    .unwrap();
+                let actual = labels.get(name).map(String::as_str).unwrap_or("");
+                match op {
+                    "=" => actual == value,
+                    "!=" => actual != value,
+                    _ => value
+                        .split('|')
+                        .any(|alternative| alternative.replace('\\', "") == actual),
+                }
+            })
     }
 
     impl CostSource for FakeCost {
-        fn query(&self, expression: &str, _at: f64) -> Result<Vec<Sample>, String> {
-            self.queries.borrow_mut().push(expression.to_owned());
-            self.answers
+        fn query(&self, expression: &str, at: f64) -> Result<Vec<Sample>, String> {
+            self.queries.borrow_mut().push((expression.to_owned(), at));
+            if expression.contains('(') {
+                return self
+                    .answers
+                    .iter()
+                    .find_map(|answer| answer(expression))
+                    .unwrap_or_else(|| Ok(Vec::new()));
+            }
+            let (name, selector) = expression
+                .split_once('{')
+                .map_or((expression, ""), |(name, rest)| {
+                    (name, rest.trim_end_matches('}'))
+                });
+            Ok(self
+                .series
                 .iter()
-                .find_map(|answer| answer(expression))
-                .unwrap_or_else(|| Ok(Vec::new()))
+                .filter(|series| series.labels["__name__"] == name)
+                .filter(|series| matches(selector, &series.labels))
+                .filter_map(|series| {
+                    // Scraped continuously from its first to its last point; stale five
+                    // minutes after the last.
+                    let last = series.points.last()?.0;
+                    if at > last + 300.0 {
+                        return None;
+                    }
+                    let value = series.points.iter().rfind(|(t, _)| *t <= at)?.1;
+                    Some(Sample {
+                        labels: series.labels.clone(),
+                        value,
+                    })
+                })
+                .collect())
         }
     }
 
@@ -3970,30 +4045,63 @@ mod cost_family {
         Box::new(move |expression| expression.contains(needle).then(|| Ok(samples.clone())))
     }
 
-    fn coder(kind: &str, value: f64) -> Sample {
-        sample(
-            &[
-                ("ticket", "SWM-7"),
-                ("role", "coder"),
-                ("model", "claude-opus-5-5"),
-                ("harness", "claude"),
-                ("kind", kind),
-            ],
-            value,
-        )
+    const LOOKBACK_START: f64 = NOW - 7.0 * DAY as f64;
+    const WINDOW_START: f64 = NOW - DAY as f64;
+
+    /// A series from exporter `h1` with the given labels and samples.
+    fn series(metric: &str, labels: &[(&str, &str)], points: &[(f64, f64)]) -> Series {
+        let mut all: BTreeMap<String, String> = labels
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        all.insert("__name__".to_owned(), metric.to_owned());
+        all.insert("instance".to_owned(), "h1".to_owned());
+        Series {
+            labels: all,
+            points: points.to_vec(),
+        }
     }
 
-    fn reviewer(kind: Option<&str>, value: f64) -> Sample {
-        let mut labels = vec![
-            ("ticket", "swm-7"),
-            ("role", "reviewer"),
-            ("model", "gpt-6.1-sol"),
-            ("harness", "codex"),
-        ];
-        if let Some(kind) = kind {
-            labels.push(("kind", kind));
-        }
-        sample(&labels, value)
+    fn labels<'a>(
+        key: &'a str,
+        ticket: &'a str,
+        role: &'a str,
+        model: &'a str,
+        harness: &'a str,
+    ) -> Vec<(&'a str, &'a str)> {
+        vec![
+            ("key", key),
+            ("ticket", ticket),
+            ("role", role),
+            ("model", model),
+            ("harness", harness),
+        ]
+    }
+
+    /// Token series of one label set: `kind -> points`.
+    fn tokens(base: &[(&str, &str)], kinds: &[(&str, &[(f64, f64)])]) -> Vec<Series> {
+        kinds
+            .iter()
+            .map(|(kind, points)| {
+                let mut all = base.to_vec();
+                all.push(("kind", kind));
+                series("ix_session_tokens_total", &all, points)
+            })
+            .collect()
+    }
+
+    /// Exporter `h1` served both harness gauges at the window starts and now.
+    fn serving() -> Vec<Series> {
+        ["claude", "codex"]
+            .into_iter()
+            .map(|harness| {
+                series(
+                    "ix_session_cost_source_up",
+                    &[("harness", harness)],
+                    &[(LOOKBACK_START, 1.0), (WINDOW_START, 1.0), (NOW, 1.0)],
+                )
+            })
+            .collect()
     }
 
     fn coverage_answers(up: Vec<Sample>, since: f64) -> Vec<Answer> {
@@ -4013,76 +4121,64 @@ mod cost_family {
         ]
     }
 
+    /// SWM-7's coder series was born inside the lookback, so its whole value is its growth;
+    /// the reviewer series existed at the lookback start.
+    fn healthy_series() -> Vec<Series> {
+        let coder = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        let reviewer = labels("SWM", "SWM-7", "reviewer", "gpt-6.1-sol", "codex");
+        let lead = labels("SWM", "", "lead", "claude-opus-5-5", "claude");
+        let mut all = serving();
+        all.extend(tokens(
+            &coder,
+            &[
+                ("input", &[(NOW - HOUR, 600.0), (NOW, 1000.0)]),
+                ("cache_write", &[(NOW, 2000.0)]),
+                ("cache_read", &[(NOW, 1_000_000.0)]),
+                ("output", &[(NOW, 500.0)]),
+            ],
+        ));
+        all.extend(tokens(
+            &reviewer,
+            &[
+                ("input", &[(LOOKBACK_START, 50.0), (NOW, 150.0)]),
+                ("output", &[(NOW, 10.0)]),
+            ],
+        ));
+        all.extend(tokens(
+            &lead,
+            &[
+                ("input", &[(WINDOW_START, 10_000.0), (NOW, 50_000.0)]),
+                ("output", &[(WINDOW_START, 2_000.0), (NOW, 10_000.0)]),
+            ],
+        ));
+        for (metric, coder_value, reviewer_points) in [
+            (
+                "ix_session_calls_total",
+                10.0,
+                [(LOOKBACK_START, 1.0), (NOW, 3.0)],
+            ),
+            (
+                "ix_session_dispatches_total",
+                1.0,
+                [(LOOKBACK_START, 0.0), (NOW, 1.0)],
+            ),
+            (
+                "ix_session_first_call_input_tokens_total",
+                3000.0,
+                [(LOOKBACK_START, 0.0), (NOW, 100.0)],
+            ),
+        ] {
+            all.push(series(metric, &coder, &[(NOW, coder_value)]));
+            all.push(series(metric, &reviewer, &reviewer_points));
+        }
+        all
+    }
+
     fn healthy() -> FakeCost {
-        let mut answers = coverage_answers(both_up(), NOW - 30.0 * DAY as f64);
-        let lead = |kind: &str, value: f64| {
-            sample(
-                &[
-                    ("ticket", ""),
-                    ("role", "lead"),
-                    ("model", "claude-opus-5-5"),
-                    ("harness", "claude"),
-                    ("kind", kind),
-                ],
-                value,
-            )
-        };
-        answers.extend([
-            on(
-                "ix_session_tokens_total{program=~\"(?i)swm\",ticket!=\"\"}",
-                vec![
-                    coder("input", 1000.0),
-                    coder("cache_write", 2000.0),
-                    coder("cache_read", 1_000_000.4),
-                    coder("output", 500.0),
-                    reviewer(Some("input"), 100.0),
-                    reviewer(Some("output"), 10.0),
-                ],
-            ),
-            on(
-                "ix_session_tokens_total{program=~\"(?i)swm\",ticket=\"\"}",
-                vec![lead("input", 40_000.0), lead("output", 8_000.0)],
-            ),
-            on(
-                "ix_session_calls_total{program=~\"(?i)swm\",ticket!=\"\"}",
-                vec![
-                    sample(&coder("x", 0.0).labels_without_kind(), 10.0),
-                    reviewer(None, 2.0),
-                ],
-            ),
-            on(
-                "ix_session_dispatches_total{program=~\"(?i)swm\",ticket!=\"\"}",
-                vec![
-                    sample(&coder("x", 0.0).labels_without_kind(), 1.0),
-                    reviewer(None, 1.0),
-                ],
-            ),
-            on(
-                "ix_session_first_call_input_tokens_total{program=~\"(?i)swm\",ticket!=\"\"}",
-                vec![
-                    sample(&coder("x", 0.0).labels_without_kind(), 3000.0),
-                    reviewer(None, 100.0),
-                ],
-            ),
-        ]);
-        FakeCost {
-            answers,
-            queries: RefCell::new(Vec::new()),
-        }
-    }
-
-    trait WithoutKind {
-        fn labels_without_kind(&self) -> Vec<(&str, &str)>;
-    }
-
-    impl WithoutKind for Sample {
-        fn labels_without_kind(&self) -> Vec<(&str, &str)> {
-            self.labels
-                .iter()
-                .filter(|(k, _)| k.as_str() != "kind")
-                .map(|(k, v)| (k.as_str(), v.as_str()))
-                .collect()
-        }
+        FakeCost::new(
+            coverage_answers(both_up(), NOW - 30.0 * DAY as f64),
+            healthy_series(),
+        )
     }
 
     fn merged_rig() -> Rig {
@@ -4092,11 +4188,13 @@ mod cost_family {
                 issues: vec![
                     attached(issue("SWM-7", S::Completed, Some("p1"), 30.0, 1.0), 201),
                     attached(issue("SWM-8", S::Started, Some("p1"), 30.0, 1.0), 9),
+                    attached(issue("SWM-10", S::Completed, Some("p1"), 30.0, 1.0), 202),
                 ],
                 fetched_at: 0,
             })),
             prs: Some(Ok(vec![
                 merged_pr(201, 5.0, 2.0),
+                merged_pr(202, 5.0, 3.0),
                 merged_pr(9, 5.0, 48.0),
                 pr(12, true),
             ])),
@@ -4104,41 +4202,65 @@ mod cost_family {
         }
     }
 
-    fn snapshot_cost(rig: &Rig, config: &RetroConfig, cost: &dyn CostSource) -> Record {
+    fn owners(shared: bool) -> KeyOwners {
+        let mut programs = BTreeSet::from(["SWM".to_owned()]);
+        if shared {
+            programs.insert("TOOLING".to_owned());
+        }
+        Ok(BTreeMap::from([("SWM".to_owned(), programs)]))
+    }
+
+    fn snapshot_with(
+        rig: &Rig,
+        config: &RetroConfig,
+        cost: &dyn CostSource,
+        key_owners: &KeyOwners,
+    ) -> Record {
         let dir = tempfile::tempdir().unwrap();
+        let input = CostInput {
+            source: cost,
+            key_owners,
+        };
         run_snapshot(
             config,
             DAY,
             NOW,
             &rig.sources(),
-            Some(cost),
+            Some(&input),
             &store_in(&dir),
         )
         .unwrap()
     }
 
+    fn snapshot_cost(rig: &Rig, config: &RetroConfig, cost: &dyn CostSource) -> Record {
+        snapshot_with(rig, config, cost, &owners(false))
+    }
+
     #[trace("FR-065-AC-7")]
     #[test]
     fn a_merged_pull_request_gets_tokens_and_cost_by_role_model_and_harness() {
-        let record = snapshot_cost(&merged_rig(), &config(), &healthy());
+        let fake = healthy();
+        let record = snapshot_cost(&merged_rig(), &config(), &fake);
         let cost = record.cost.as_ref().unwrap();
         assert_eq!(cost.status, Status::Ok, "{:?}", cost.reason);
+        let tickets: Vec<&str> = cost.tickets.iter().map(|t| t.ticket.as_str()).collect();
         assert_eq!(
-            cost.tickets.len(),
-            1,
-            "only SWM-7's pull request merged in the window"
+            tickets,
+            ["SWM-10", "SWM-7"],
+            "only pull requests merged in the window"
         );
-        let row = &cost.tickets[0];
-        assert_eq!(row.ticket, "SWM-7");
+        let row = &cost.tickets[1];
         assert_eq!(row.pull_requests, ["agent-ix/x#201"]);
+        let total = row.tokens.unwrap();
         assert_eq!(
             (
-                row.tokens.input,
-                row.tokens.cache_write,
-                row.tokens.cache_read,
-                row.tokens.output
+                total.input,
+                total.cache_write,
+                total.cache_read,
+                total.output
             ),
-            (1100, 2000, 1_000_000, 510)
+            (1100, 2000, 1_000_000, 510),
+            "a series born inside the lookback counts its whole value"
         );
         let coder = row
             .breakdown
@@ -4161,6 +4283,7 @@ mod cost_family {
             .unwrap();
         assert_eq!(reviewer.harness, Harness::Codex);
         assert_eq!((reviewer.tokens.input, reviewer.tokens.output), (100, 10));
+        assert_eq!((reviewer.calls, reviewer.dispatches), (2, 1));
         assert_eq!(reviewer.cost_usd, None);
         assert_eq!(
             reviewer.cost_reason.as_deref(),
@@ -4168,31 +4291,138 @@ mod cost_family {
         );
         assert_eq!(row.cost_usd, None);
         assert_eq!(
-            row.cost_reason.as_deref(),
+            row.reason.as_deref(),
             Some("no price for model gpt-6.1-sol")
         );
+        // A merged ticket with no usage series is unavailable, never zero.
+        let quiet = &cost.tickets[0];
+        assert_eq!((quiet.tokens, quiet.cost_usd), (None, None));
+        assert_eq!(
+            quiet.reason.as_deref(),
+            Some("no usage recorded on the hosts that report")
+        );
+        assert!(
+            fake.queries
+                .borrow()
+                .iter()
+                .all(|(query, _)| !query.contains("increase(")),
+            "counters are read as values at two times"
+        );
         let json = serde_json::to_value(&record).unwrap();
-        assert_eq!(json["cost"]["tickets"][0]["ticket"], "SWM-7");
+        assert_eq!(json["cost"]["tickets"][1]["ticket"], "SWM-7");
         let text = ix_board::retro::render_text(&record);
         assert!(text.contains("cost SWM-7 prs=agent-ix/x#201 tokens=1003610 cost_usd=unavailable"));
+        assert!(text.contains(
+            "cost SWM-10 prs=agent-ix/x#202 tokens=unavailable cost_usd=unavailable (no usage recorded on the hosts that report)"
+        ));
+    }
+
+    #[trace("FR-065-AC-7", "FR-065-AC-9")]
+    #[test]
+    fn a_counter_that_cannot_be_read_exactly_makes_its_row_unavailable() {
+        let coder = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        let other = labels("SWM", "SWM-10", "coder", "claude-opus-5-5", "claude");
+        let lead = labels("SWM", "", "lead", "claude-opus-5-5", "claude");
+        let cases: Vec<(&str, Vec<Series>)> = vec![
+            (
+                "went down inside the window",
+                tokens(
+                    &coder,
+                    &[("input", &[(LOOKBACK_START, 900.0), (NOW, 100.0)])],
+                ),
+            ),
+            (
+                "stopped being served inside the window",
+                tokens(&coder, &[("input", &[(LOOKBACK_START, 900.0)])]),
+            ),
+        ];
+        for (reason, broken) in cases {
+            let mut all = serving();
+            all.extend(broken);
+            all.extend(tokens(&other, &[("input", &[(NOW, 5.0)])]));
+            all.extend(tokens(
+                &lead,
+                &[("input", &[(WINDOW_START, 10.0), (NOW, 4.0)])],
+            ));
+            let fake = FakeCost::new(coverage_answers(both_up(), 0.0), all);
+            let record = snapshot_cost(&merged_rig(), &config(), &fake);
+            let cost = record.cost.unwrap();
+            assert_eq!(cost.status, Status::Ok);
+            let row = cost.tickets.iter().find(|t| t.ticket == "SWM-7").unwrap();
+            assert_eq!((row.tokens, row.cost_usd), (None, None), "{reason}");
+            assert!(row.reason.as_deref().unwrap().contains(reason), "{row:?}");
+            assert!(row.breakdown.is_empty());
+            let fine = cost.tickets.iter().find(|t| t.ticket == "SWM-10").unwrap();
+            assert_eq!(fine.tokens.unwrap().input, 5, "other rows are unaffected");
+            assert!(cost.overhead.is_empty());
+            assert!(
+                cost.overhead_reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("went down inside the window")
+            );
+        }
+
+        // A series from an exporter that was not served at the window start has no known
+        // starting value.
+        let mut all: Vec<Series> = serving()
+            .into_iter()
+            .map(|mut s| {
+                s.points.retain(|(t, _)| *t == NOW);
+                s
+            })
+            .collect();
+        all.extend(tokens(&coder, &[("input", &[(NOW, 100.0)])]));
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), all);
+        let record = snapshot_cost(&merged_rig(), &config(), &fake);
+        let row = record
+            .cost
+            .unwrap()
+            .tickets
+            .into_iter()
+            .find(|t| t.ticket == "SWM-7")
+            .unwrap();
+        assert_eq!(row.tokens, None);
+        assert!(row.reason.unwrap().contains("not served then"));
     }
 
     #[trace("FR-065-AC-10")]
     #[test]
-    fn ticketless_usage_is_overhead_per_day_and_not_in_any_pull_request() {
-        let record = snapshot_cost(&merged_rig(), &config(), &healthy());
+    fn ticketless_usage_is_overhead_per_key_per_day_and_not_in_any_pull_request() {
+        let record = snapshot_with(&merged_rig(), &config(), &healthy(), &owners(true));
         let cost = record.cost.unwrap();
         assert_eq!(cost.overhead.len(), 1);
         let lead = &cost.overhead[0];
+        assert_eq!(lead.key.as_deref(), Some("SWM"));
         assert_eq!((lead.role, lead.harness), (Role::Lead, Harness::Claude));
         assert_eq!(lead.tokens_per_day, Some(48_000.0));
         assert!((lead.cost_usd.unwrap() - 0.32).abs() < 1e-9);
         assert!(
-            cost.tickets[0]
-                .breakdown
+            cost.tickets
                 .iter()
+                .flat_map(|t| &t.breakdown)
                 .all(|b| b.role != Role::Lead)
         );
+        assert_eq!(cost.shared_keys.len(), 1);
+        assert_eq!(cost.shared_keys[0].key, "SWM");
+        assert_eq!(cost.shared_keys[0].programs, ["SWM", "TOOLING"]);
+        let text = ix_board::retro::cost::render_text(&cost);
+        assert!(text.contains("cost overhead key=SWM role=lead"));
+        assert!(text.contains("shared key SWM: programs SWM, TOOLING"));
+
+        let unknown = snapshot_with(
+            &merged_rig(),
+            &config(),
+            &healthy(),
+            &Err("relay down".to_owned()),
+        );
+        let cost = unknown.cost.unwrap();
+        assert_eq!(
+            cost.status,
+            Status::Ok,
+            "the rows do not depend on the registry"
+        );
+        assert!(cost.shared_keys_reason.unwrap().contains("relay down"));
     }
 
     #[trace("FR-065-AC-8")]
@@ -4212,9 +4442,20 @@ mod cost_family {
             configured.cost.prices.keys().collect::<Vec<_>>(),
             ["gpt-6.1-sol"]
         );
-        let fake = healthy();
+        let fake = FakeCost::new(
+            coverage_answers(both_up(), NOW - 30.0 * DAY as f64),
+            healthy_series(),
+        );
         let record = snapshot_cost(&merged_rig(), &configured, &fake);
-        let row = &record.cost.as_ref().unwrap().tickets[0];
+        let row = record
+            .cost
+            .as_ref()
+            .unwrap()
+            .tickets
+            .iter()
+            .find(|t| t.ticket == "SWM-7")
+            .unwrap()
+            .clone();
         let coder = row
             .breakdown
             .iter()
@@ -4224,13 +4465,13 @@ mod cost_family {
             coder.cost_usd, None,
             "the configured table replaces the default"
         );
-        let reviewer = row
-            .breakdown
-            .iter()
-            .find(|b| b.role == Role::Reviewer)
-            .unwrap();
-        assert!((reviewer.cost_usd.unwrap() - 0.00018).abs() < 1e-12);
-        assert!(fake.queries.borrow().iter().any(|q| q.contains("[3d]")));
+        assert!(
+            fake.queries
+                .borrow()
+                .iter()
+                .any(|(query, at)| query.contains("ticket=~") && *at == NOW - 3.0 * DAY as f64),
+            "ticket usage starts at the configured lookback"
+        );
     }
 
     fn unavailable_reason(rig: &Rig, cost: &dyn CostSource) -> String {
@@ -4244,38 +4485,35 @@ mod cost_family {
     #[trace("FR-065-AC-9")]
     #[test]
     fn uncovered_or_unreadable_sources_make_the_family_unavailable() {
-        let failing = FakeCost {
-            answers: vec![Box::new(|_| {
+        let failing = FakeCost::new(
+            vec![Box::new(|_| {
                 Some(Err("Prometheus query request failed".to_owned()))
             })],
-            queries: RefCell::new(Vec::new()),
-        };
+            Vec::new(),
+        );
         assert!(unavailable_reason(&merged_rig(), &failing).contains("request failed"));
 
-        let down = FakeCost {
-            answers: coverage_answers(
+        let down = FakeCost::new(
+            coverage_answers(
                 vec![
                     sample(&[("harness", "claude")], 0.0),
                     sample(&[("harness", "codex")], 1.0),
                 ],
                 0.0,
             ),
-            queries: RefCell::new(Vec::new()),
-        };
+            healthy_series(),
+        );
         assert!(
             unavailable_reason(&merged_rig(), &down).contains("claude session source was down")
         );
 
-        let missing = FakeCost {
-            answers: coverage_answers(vec![sample(&[("harness", "claude")], 1.0)], 0.0),
-            queries: RefCell::new(Vec::new()),
-        };
+        let missing = FakeCost::new(
+            coverage_answers(vec![sample(&[("harness", "claude")], 1.0)], 0.0),
+            healthy_series(),
+        );
         assert!(unavailable_reason(&merged_rig(), &missing).contains("harness codex"));
 
-        let late = FakeCost {
-            answers: coverage_answers(both_up(), NOW - 3600.0),
-            queries: RefCell::new(Vec::new()),
-        };
+        let late = FakeCost::new(coverage_answers(both_up(), NOW - 3600.0), healthy_series());
         assert!(unavailable_reason(&merged_rig(), &late).contains("started counting"));
 
         let github = Rig {
@@ -4300,8 +4538,8 @@ mod cost_family {
 
     fn local_usage(sources_ok: bool) -> ix_board::session_cost::LocalUsage {
         use ix_board::session_cost::{Counts, LocalUsage, SeriesKey, Usage};
-        let key = |program: &str, ticket: &str, role: Role, model: &str| SeriesKey {
-            program: program.to_owned(),
+        let key = |tracker: &str, ticket: &str, role: Role, model: &str| SeriesKey {
+            key: tracker.to_owned(),
             ticket: ticket.to_owned(),
             role,
             model: model.to_owned(),
@@ -4341,6 +4579,10 @@ mod cost_family {
                     key("QSL", "QSL-1", Role::Coder, "claude-opus-5-5"),
                     counts(9, 9, 1, 1, 9),
                 ),
+                (
+                    key("QSL", "", Role::Lead, "claude-opus-5-5"),
+                    counts(9, 9, 1, 1, 9),
+                ),
             ]),
             sources: BTreeMap::from([
                 (Harness::Claude, (Some(PathBuf::from("/c")), result)),
@@ -4349,18 +4591,24 @@ mod cost_family {
         }
     }
 
+    fn local(
+        rig: &Rig,
+        usage: &ix_board::session_cost::LocalUsage,
+        key_owners: &KeyOwners,
+    ) -> ix_board::retro::cost::LocalCostReport {
+        ix_board::retro::cost::local_report(
+            &config(),
+            (NOW - DAY as f64, NOW),
+            usage,
+            (rig, rig),
+            key_owners,
+        )
+    }
+
     #[trace("FR-065-AC-12")]
     #[test]
     fn local_report_joins_merged_pull_requests_and_states_its_coverage() {
-        let rig = merged_rig();
-        let report = ix_board::retro::cost::local_report(
-            &config(),
-            NOW - DAY as f64,
-            NOW,
-            &local_usage(true),
-            &rig,
-            &rig,
-        );
+        let report = local(&merged_rig(), &local_usage(true), &owners(true));
         assert_eq!(report.status, Status::Ok);
         assert!(report.coverage.starts_with("this host only"));
         assert!(report.coverage.contains(&report.since) && report.coverage.contains(&report.until));
@@ -4373,20 +4621,34 @@ mod cost_family {
         assert_eq!(
             tickets,
             [
+                ("SWM-10", vec!["agent-ix/x#202".to_owned()]),
                 ("SWM-7", vec!["agent-ix/x#201".to_owned()]),
                 ("SWM-9", Vec::new())
             ],
-            "only SWM tickets; SWM-9 has usage and no merged pull request"
+            "the program's keys only; SWM-9 has usage and no merged pull request"
         );
-        let coder = &report.tickets[0];
+        let quiet = &report.tickets[0];
+        assert_eq!(quiet.tokens, None);
+        assert_eq!(
+            quiet.reason.as_deref(),
+            Some("no usage recorded on this host in the window")
+        );
+        let coder = &report.tickets[1];
         assert!((coder.cost_usd.unwrap() - 6.0).abs() < 1e-9);
         assert_eq!(coder.breakdown[0].first_call_input_mean, Some(400_000.0));
         assert_eq!(coder.breakdown[0].context_per_call_mean, Some(250_000.0));
-        assert_eq!(report.overhead.len(), 1);
+        assert_eq!(
+            report.overhead.len(),
+            1,
+            "QSL overhead is not this program's"
+        );
+        assert_eq!(report.overhead[0].key.as_deref(), Some("SWM"));
         assert_eq!(report.overhead[0].tokens_per_day, Some(2_000_000.0));
+        assert_eq!(report.shared_keys[0].programs, ["SWM", "TOOLING"]);
         let text = ix_board::retro::cost::render_local_text(&report);
         assert!(text.starts_with("coverage: this host only"));
         assert!(text.contains("cost SWM-7 prs=agent-ix/x#201 tokens=1100000 cost_usd=6.00"));
+        assert!(text.contains("shared key SWM: programs SWM, TOOLING"));
     }
 
     #[trace("FR-065-AC-12")]
@@ -4396,14 +4658,7 @@ mod cost_family {
             prs: Some(Err("rate limited".to_owned())),
             ..merged_rig()
         };
-        let report = ix_board::retro::cost::local_report(
-            &config(),
-            NOW - DAY as f64,
-            NOW,
-            &local_usage(true),
-            &rig,
-            &rig,
-        );
+        let report = local(&rig, &local_usage(true), &owners(false));
         assert_eq!(report.status, Status::Ok);
         assert_eq!(report.pull_request_join, Status::Unavailable);
         assert!(
@@ -4424,19 +4679,25 @@ mod cost_family {
 
     #[trace("FR-065-AC-11")]
     #[test]
-    fn local_report_is_unavailable_when_a_source_was_not_read_and_bounds_parse() {
-        let rig = merged_rig();
-        let report = ix_board::retro::cost::local_report(
-            &config(),
-            NOW - DAY as f64,
-            NOW,
-            &local_usage(false),
-            &rig,
-            &rig,
-        );
+    fn local_report_is_unavailable_when_a_source_or_the_registry_was_not_read() {
+        let report = local(&merged_rig(), &local_usage(false), &owners(false));
         assert_eq!(report.status, Status::Unavailable);
         assert!(report.tickets.is_empty() && report.overhead.is_empty());
         assert!(report.reason.unwrap().contains("permission denied"));
+
+        let report = local(
+            &merged_rig(),
+            &local_usage(true),
+            &Err("relay down".to_owned()),
+        );
+        assert_eq!(report.status, Status::Unavailable);
+        assert!(report.tickets.is_empty() && report.overhead.is_empty());
+        assert!(
+            report
+                .reason
+                .unwrap()
+                .contains("program registry unreadable")
+        );
 
         use ix_board::retro::cost::parse_bound;
         assert_eq!(parse_bound("7d", NOW).unwrap(), NOW - 7.0 * DAY as f64);

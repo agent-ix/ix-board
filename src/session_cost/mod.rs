@@ -31,8 +31,8 @@ pub const SOURCE_UP_METRIC: &str = "ix_session_cost_source_up";
 /// Gauge, the Unix second from which the collector has counted usage.
 pub const COUNTING_SINCE_METRIC: &str = "ix_session_cost_counting_since_seconds";
 
-/// Program label of usage whose session names no configured tracker key.
-pub const UNATTRIBUTED_PROGRAM: &str = "unattributed";
+/// `key` label of usage whose session names no configured tracker key.
+pub const UNATTRIBUTED_KEY: &str = "unattributed";
 
 /// Agent harness that wrote a session file.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -190,8 +190,10 @@ impl Usage {
 #[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SeriesKey {
-    /// Program name.
-    pub program: String,
+    /// Tracker key of the ticket, or of the session for usage that names no ticket;
+    /// [`UNATTRIBUTED_KEY`] when no configured key is known. No program is chosen here: a key
+    /// may be shared by several programs, and the retro selects series by ticket id.
+    pub key: String,
     /// Tracker id, empty for usage that names no ticket.
     pub ticket: String,
     /// Role of the agent.
@@ -205,7 +207,7 @@ pub struct SeriesKey {
 /// Who a session file's calls belong to, fixed at its first own call.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Attribution {
-    pub(crate) program: String,
+    pub(crate) key: String,
     pub(crate) ticket: Option<String>,
     pub(crate) role: Role,
 }
@@ -259,30 +261,27 @@ fn default_root(harness: Harness) -> Option<std::path::PathBuf> {
     })
 }
 
-/// Tracker keys of the configured programs: `(key, program)`.
+/// Tracker keys of the configured programs, such as each program's Linear team key.
 #[derive(Clone, Debug, Default)]
 pub struct TrackerKeys {
-    keys: Vec<(String, String)>,
+    keys: std::collections::BTreeSet<String>,
 }
 
 impl TrackerKeys {
-    /// Keys from `(tracker key, program name)` pairs, such as each program's Linear team key.
-    /// When programs share a key, the first pair names the program.
-    pub fn new(pairs: impl IntoIterator<Item = (String, String)>) -> Self {
-        let mut seen = std::collections::HashSet::new();
-        let keys: Vec<(String, String)> = pairs
-            .into_iter()
-            .filter(|(key, _)| !key.is_empty() && seen.insert(key.clone()))
-            .collect();
-        Self { keys }
+    /// The set of keys; empty keys are ignored. The order the keys are configured in does not
+    /// matter, so every host labels a ticket the same way.
+    pub fn new(keys: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            keys: keys.into_iter().filter(|key| !key.is_empty()).collect(),
+        }
     }
 
-    /// The earliest tracker id in `text` with its program, such as `("SWM-899", "SWM")`.
+    /// The earliest tracker id in `text` with its key, such as `("SWM-899", "SWM")`.
     #[implements("FR-065-AC-3")]
     pub fn first_ticket(&self, text: &str) -> Option<(String, String)> {
         let bytes = text.as_bytes();
         let mut best: Option<(usize, String, String)> = None;
-        for (key, program) in &self.keys {
+        for key in &self.keys {
             let mut from = 0;
             while let Some(found) = text[from..].find(key.as_str()) {
                 let start = from + found;
@@ -299,46 +298,69 @@ impl TrackerKeys {
                 let after_ok = bytes.get(end).is_none_or(|b| !b.is_ascii_alphanumeric());
                 if (1..=7).contains(&digits) && after_ok {
                     if best.as_ref().is_none_or(|(at, _, _)| start < *at) {
-                        best = Some((start, text[start..end].to_owned(), program.clone()));
+                        best = Some((start, text[start..end].to_owned(), key.clone()));
                     }
                     break;
                 }
             }
         }
-        best.map(|(_, ticket, program)| (ticket, program))
+        best.map(|(_, ticket, key)| (ticket, key))
     }
 }
 
-/// The role a dispatch text names; the first matching rule wins. A skill counts when it is
-/// invoked as `/<skill>` or named with its plugin as `<plugin>:<skill>`.
+/// Characters at the start of a dispatch in which `fix round` or `disposition` refine the role.
+pub const ROLE_OPENING_CHARS: usize = 300;
+
+/// Role skills and the role each names. A skill matches as `/<skill>` or `dev-team:<skill>`,
+/// followed by a character that cannot continue a skill name.
+const ROLE_SKILLS: [(&str, Role); 8] = [
+    ("reviewer", Role::Reviewer),
+    ("coder", Role::Coder),
+    ("code-lead", Role::Lead),
+    ("coordinator", Role::Coordinator),
+    ("program-manager", Role::Coordinator),
+    ("team-minder", Role::Coordinator),
+    ("fleet-orchestrator", Role::Coordinator),
+    ("qsl-minder", Role::Coordinator),
+];
+
+/// The role a dispatch names. The role line is the first place the dispatch names a role skill;
+/// `fix round` (or `fix-round`) and then `disposition` within its first [`ROLE_OPENING_CHARS`]
+/// characters refine the role, and the same words later in the body do not.
 #[implements("FR-065-AC-4")]
 pub fn role_from_text(text: &str) -> Role {
     let lower = text.to_lowercase();
-    let skill = |names: &[&str]| {
-        names
-            .iter()
-            .any(|name| lower.contains(&format!("/{name}")) || lower.contains(&format!(":{name}")))
-    };
-    if lower.contains("fix round") || lower.contains("fix-round") {
-        Role::FixRound
-    } else if lower.contains("disposition") {
-        Role::Disposition
-    } else if skill(&["reviewer"]) {
-        Role::Reviewer
-    } else if skill(&["coder"]) {
-        Role::Coder
-    } else if skill(&["code-lead"]) {
-        Role::Lead
-    } else if skill(&[
-        "program-manager",
-        "team-minder",
-        "fleet-orchestrator",
-        "qsl-minder",
-    ]) {
-        Role::Coordinator
-    } else {
-        Role::Unknown
+    let opening: String = lower.chars().take(ROLE_OPENING_CHARS).collect();
+    if opening.contains("fix round") || opening.contains("fix-round") {
+        return Role::FixRound;
     }
+    if opening.contains("disposition") {
+        return Role::Disposition;
+    }
+    let bytes = lower.as_bytes();
+    let mut best: Option<(usize, Role)> = None;
+    for (skill, role) in ROLE_SKILLS {
+        for prefix in ["/", "dev-team:"] {
+            let needle = format!("{prefix}{skill}");
+            let mut from = 0;
+            while let Some(found) = lower[from..].find(&needle) {
+                let start = from + found;
+                let end = start + needle.len();
+                from = end;
+                // A name that goes on (`/coder-x`, `/coder_x`, `/coder.rs`) is another word.
+                let name_char = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_';
+                let continues = bytes.get(end).is_some_and(name_char)
+                    || (bytes.get(end) == Some(&b'.') && bytes.get(end + 1).is_some_and(name_char));
+                if !continues {
+                    if best.is_none_or(|(at, _)| start < at) {
+                        best = Some((start, role));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    best.map_or(Role::Unknown, |(_, role)| role)
 }
 
 /// Largest dispatch text kept while waiting for a file's first own call.
@@ -358,40 +380,64 @@ fn push_dispatch_text(buffer: &mut String, text: &str) {
     buffer.push('\n');
 }
 
-/// Attribution of a subagent from its dispatch description and text.
+/// Attribution of a subagent from its dispatch description and text. A subagent that names no
+/// ticket keeps the key of the session or thread that started it.
 fn subagent_attribution(
     keys: &TrackerKeys,
     description: &str,
     text: &str,
-    session_program: Option<&str>,
+    session_key: Option<&str>,
 ) -> Attribution {
     let found = keys
         .first_ticket(description)
         .or_else(|| keys.first_ticket(text));
     let role = role_from_text(&format!("{description}\n{text}"));
     match found {
-        Some((ticket, program)) => Attribution {
-            program,
+        Some((ticket, key)) => Attribution {
+            key,
             ticket: Some(ticket),
             role,
         },
         None => Attribution {
-            program: session_program.unwrap_or(UNATTRIBUTED_PROGRAM).to_owned(),
+            key: session_key.unwrap_or(UNATTRIBUTED_KEY).to_owned(),
             ticket: None,
             role,
         },
     }
 }
 
-/// Attribution of a main session from its first prompt: lead overhead, no ticket.
+/// Attribution of a main session from its first prompt: lead overhead, no ticket, under the
+/// key of the first tracker id the prompt names.
 fn main_attribution(keys: &TrackerKeys, text: &str) -> Attribution {
     Attribution {
-        program: keys
+        key: keys
             .first_ticket(text)
-            .map_or_else(|| UNATTRIBUTED_PROGRAM.to_owned(), |(_, program)| program),
+            .map_or_else(|| UNATTRIBUTED_KEY.to_owned(), |(_, key)| key),
         ticket: None,
         role: role_from_text(text),
     }
+}
+
+/// A stable 64-bit FNV-1a hash, used to name the file that first showed a request.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// Claude request ids already seen on this host: the file that showed each first (a stable
+/// hash of its path) and the last time any file showed it. One identity spans every session,
+/// so a resumed or branched session that copies earlier requests does not count them again.
+pub(crate) type Seen = std::collections::HashMap<String, SeenRequest>;
+
+/// Owner and last sighting of one request id.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SeenRequest {
+    /// Stable hash of the path of the file that showed the request first.
+    pub(crate) owner: u64,
+    /// Unix second of the last pass that read a line with this id.
+    pub(crate) at: i64,
 }
 
 /// A label-safe model id: at most 64 characters of letters, digits and `._:-`.

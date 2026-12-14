@@ -81,7 +81,7 @@ pub fn run_snapshot(
     window_secs: u64,
     now: f64,
     sources: &Sources<'_>,
-    cost: Option<&dyn cost::CostSource>,
+    cost: Option<&cost::CostInput<'_>>,
     store: &Store,
 ) -> Result<Record, RetroError> {
     config.validate_department()?;
@@ -104,7 +104,7 @@ pub fn run_snapshot(
         .or_else(|| stored.first())
         .and_then(|r| r.department.as_ref());
     let mut record = collect_snapshot(config, frame, sources, previous, baseline)?;
-    record.cost = cost.map(|cost| cost::collect(config, frame, sources, cost));
+    record.cost = cost.map(|input| cost::collect(config, frame, sources, input));
     store.append(&record)?;
     Ok(record)
 }

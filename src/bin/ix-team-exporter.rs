@@ -139,7 +139,7 @@ fn spawn_session_cost(
         config
             .scopes
             .iter()
-            .filter_map(|scope| Some((scope.selectors.team.clone()?, scope.program.clone()))),
+            .filter_map(|scope| scope.selectors.team.clone()),
     );
     let mut collector = SessionCost::open(
         session_cost,

@@ -23,10 +23,7 @@ fn now() -> i64 {
 }
 
 fn keys() -> TrackerKeys {
-    TrackerKeys::new([
-        ("SWM".to_owned(), "SWM".to_owned()),
-        ("QSL".to_owned(), "QSL".to_owned()),
-    ])
+    TrackerKeys::new(["SWM".to_owned(), "QSL".to_owned()])
 }
 
 struct Rig {
@@ -58,6 +55,7 @@ impl Rig {
             claude_projects: Some(self.claude.clone()),
             codex_sessions: Some(self.codex.clone()),
             max_series,
+            down_hold_secs: 900,
         }
     }
 
@@ -111,7 +109,7 @@ fn meta(path: &Path, description: &str, depth: u32) {
 type Labels = (String, String, Role, String, Harness);
 type Counted = (Usage, u64, u64, u64);
 
-/// Series as `(program, ticket, role, model, harness) -> (usage, calls, dispatches, first)`.
+/// Series as `(key, ticket, role, model, harness) -> (usage, calls, dispatches, first)`.
 fn series(collector: &Collector) -> BTreeMap<Labels, Counted> {
     collector
         .series
@@ -119,7 +117,7 @@ fn series(collector: &Collector) -> BTreeMap<Labels, Counted> {
         .map(|(k, t)| {
             (
                 (
-                    k.program.clone(),
+                    k.key.clone(),
                     k.ticket.clone(),
                     k.role,
                     k.model.clone(),
@@ -145,8 +143,8 @@ fn usage(input: u64, cache_write: u64, cache_read: u64, output: u64) -> Usage {
     }
 }
 
-fn key(program: &str, ticket: &str, role: Role, model: &str, harness: Harness) -> Labels {
-    (program.into(), ticket.into(), role, model.into(), harness)
+fn key(tracker: &str, ticket: &str, role: Role, model: &str, harness: Harness) -> Labels {
+    (tracker.into(), ticket.into(), role, model.into(), harness)
 }
 
 fn write_claude_session(rig: &Rig) {
@@ -228,14 +226,17 @@ fn claude_requests_are_counted_once_and_inherited_requests_stay_with_their_first
 #[test]
 fn ticket_comes_from_description_first_and_only_from_configured_keys() {
     let keys = keys();
-    let shared = TrackerKeys::new([
-        ("SWM".to_owned(), "TOOLS".to_owned()),
-        ("SWM".to_owned(), "SWM".to_owned()),
-    ]);
+    let reversed = TrackerKeys::new(["QSL".to_owned(), "SWM".to_owned(), String::new()]);
+    for text in ["for SWM-3 and QSL-4", "QSL-4 then SWM-3", "none"] {
+        assert_eq!(
+            keys.first_ticket(text),
+            reversed.first_ticket(text),
+            "configuration order does not change the label: {text}"
+        );
+    }
     assert_eq!(
-        shared.first_ticket("for SWM-3"),
-        Some(("SWM-3".to_owned(), "TOOLS".to_owned())),
-        "the first program configured with a shared key names it"
+        keys.first_ticket("for SWM-3"),
+        Some(("SWM-3".to_owned(), "SWM".to_owned()))
     );
     let attribution = subagent_attribution(
         &keys,
@@ -244,44 +245,78 @@ fn ticket_comes_from_description_first_and_only_from_configured_keys() {
         Some("SWM"),
     );
     assert_eq!(attribution.ticket.as_deref(), Some("QSL-77"));
-    assert_eq!(attribution.program, "QSL");
+    assert_eq!(attribution.key, "QSL");
     let attribution =
         subagent_attribution(&keys, "No id here", "see ABC-9 then SWM-5", Some("QSL"));
     assert_eq!(attribution.ticket.as_deref(), Some("SWM-5"));
-    assert_eq!(attribution.program, "SWM");
+    assert_eq!(attribution.key, "SWM");
     let attribution = subagent_attribution(&keys, "plain", "XSWM-5 and SWM-12345678", Some("QSL"));
     assert_eq!(attribution.ticket, None);
-    assert_eq!(attribution.program, "QSL");
+    assert_eq!(attribution.key, "QSL");
     let main = main_attribution(&keys, "/code-lead SWM-899 lane");
     assert_eq!(main.ticket, None);
-    assert_eq!(main.program, "SWM");
-    assert_eq!(
-        main_attribution(&keys, "hello").program,
-        UNATTRIBUTED_PROGRAM
-    );
+    assert_eq!(main.key, "SWM");
+    assert_eq!(main_attribution(&keys, "hello").key, UNATTRIBUTED_KEY);
 }
 
 #[trace("FR-065-AC-4")]
 #[test]
-fn role_follows_the_first_matching_rule() {
+fn role_comes_from_the_role_line_and_the_opening_refines_it() {
+    let filler = "Context for the work follows. ".repeat(12);
+    assert!(filler.len() > ROLE_OPENING_CHARS);
     for (text, role) in [
-        ("Your role is /coder. Fix round 2 on PR 7", Role::FixRound),
         (
-            "Your role is /reviewer: disposition pass",
+            "Your role is /coder. Fix round 2 on PR 7".to_owned(),
+            Role::FixRound,
+        ),
+        (
+            "Your role is /reviewer: disposition pass".to_owned(),
             Role::Disposition,
         ),
-        ("Your role is `/reviewer`", Role::Reviewer),
-        ("Your role is `/coder` (dev-team plugin)", Role::Coder),
-        ("/code-lead SWM", Role::Lead),
-        ("Follow the `dev-team:coder` skill", Role::Coder),
-        ("Load Skill `dev-team:reviewer` first", Role::Reviewer),
-        ("Run /qsl-minder for the check-in", Role::Coordinator),
-        // A role word that is only the subject of the work does not name the role.
-        ("Rewrite the minder-only fleet tick docs", Role::Unknown),
-        ("/program-manager QSL", Role::Coordinator),
-        ("Audit the checker", Role::Unknown),
+        ("Your role is `/reviewer`".to_owned(), Role::Reviewer),
+        (
+            "Your role is `/coder` (dev-team plugin)".to_owned(),
+            Role::Coder,
+        ),
+        ("/code-lead SWM".to_owned(), Role::Lead),
+        ("Follow the `dev-team:coder` skill".to_owned(), Role::Coder),
+        (
+            "Load Skill `dev-team:reviewer` first".to_owned(),
+            Role::Reviewer,
+        ),
+        (
+            "Run /qsl-minder for the check-in".to_owned(),
+            Role::Coordinator,
+        ),
+        ("You are /coordinator for SWM".to_owned(), Role::Coordinator),
+        ("Load `dev-team:coordinator`".to_owned(), Role::Coordinator),
+        ("/program-manager QSL".to_owned(), Role::Coordinator),
+        // The role line is the first place a role skill is named.
+        (
+            "Your role is /reviewer. Do not act as /coder.".to_owned(),
+            Role::Reviewer,
+        ),
+        // The same words later in the body do not refine the role.
+        (
+            format!("Your role is /reviewer.\n{filler}The gap is fixed in the fix round."),
+            Role::Reviewer,
+        ),
+        (
+            format!("Your role is /coder.\n{filler}Read the review dispositions first."),
+            Role::Coder,
+        ),
+        // A role word that is only the subject of the work, or a path, names no role.
+        (
+            "Rewrite the minder-only fleet tick docs".to_owned(),
+            Role::Unknown,
+        ),
+        (
+            "Edit src/coder.rs and src/reviewer_tests.rs".to_owned(),
+            Role::Unknown,
+        ),
+        ("Audit the checker".to_owned(), Role::Unknown),
     ] {
-        assert_eq!(role_from_text(text), role, "{text}");
+        assert_eq!(role_from_text(&text), role, "{text}");
     }
 }
 
@@ -314,6 +349,20 @@ fn codex_model(model: &str) -> serde_json::Value {
     json!({"type": "turn_context", "payload": {"model": model}})
 }
 
+fn codex_agent_message(text: &str) -> serde_json::Value {
+    json!({"type": "response_item", "payload": {
+        "type": "agent_message",
+        "content": [{"type": "input_text", "text": text}, {"type": "encrypted_content"}]
+    }})
+}
+
+fn spawned(id: &str, parent: &str, path: &str) -> serde_json::Value {
+    codex_meta(
+        id,
+        json!({"subagent": {"thread_spawn": {"parent_thread_id": parent, "depth": 1, "agent_path": path}}}),
+    )
+}
+
 #[trace("FR-065-AC-2", "FR-065-AC-3")]
 #[test]
 fn codex_usage_is_the_sum_of_positive_cumulative_deltas() {
@@ -337,12 +386,9 @@ fn codex_usage_is_the_sum_of_positive_cumulative_deltas() {
     append(
         &day.join("rollout-b-child.jsonl"),
         &[
-            codex_meta(
-                "T2",
-                json!({"subagent": {"thread_spawn": {"parent_thread_id": "T1", "depth": 1, "agent_path": "/root/coder"}}}),
-            ),
+            spawned("T2", "T1", "/root/coder"),
             codex_model("gpt-6.1-sol"),
-            codex_user("Your role is /coder. Ticket SWM-12."),
+            codex_agent_message("Your role is /coder. Ticket SWM-12."),
             token_count(Some([500, 400, 0, 5])),
         ],
     );
@@ -367,7 +413,7 @@ fn codex_usage_is_the_sum_of_positive_cumulative_deltas() {
         ),
         (
             key(
-                UNATTRIBUTED_PROGRAM,
+                UNATTRIBUTED_KEY,
                 "",
                 Role::Unknown,
                 "codex-auto-review",
@@ -377,6 +423,75 @@ fn codex_usage_is_the_sum_of_positive_cumulative_deltas() {
         ),
     ]);
     assert_eq!(series(&collector), expected);
+}
+
+#[trace("FR-065-AC-2", "FR-065-AC-3")]
+#[test]
+fn a_codex_fork_is_named_by_its_own_first_session_meta_and_its_inherited_items_are_not_counted() {
+    let rig = Rig::new();
+    let mut collector = rig.open();
+    collector.pass(now()).unwrap();
+    let day = rig.codex.join("2026").join("12").join("14");
+    append(
+        &day.join("rollout-a-main.jsonl"),
+        &[
+            codex_meta("T1", json!("cli")),
+            codex_model("gpt-6.1-sol"),
+            codex_user("/code-lead for QSL-1 lane"),
+            token_count(Some([100, 0, 0, 10])),
+        ],
+    );
+    // A fork carries its parent's session_meta, prompt and totals after its own meta.
+    let inherited = [
+        codex_meta("T1", json!("cli")),
+        codex_model("gpt-6.1-sol"),
+        codex_user("/code-lead for QSL-1 lane; the reviewer is on SWM-77"),
+        token_count(Some([100, 0, 0, 10])),
+    ];
+    let mut with_ticket = vec![spawned("T2", "T1", "/root/review")];
+    with_ticket.extend(inherited.iter().cloned());
+    with_ticket.extend([
+        codex_agent_message("Message Type: NEW_TASK\nTask name: /root/review SWM-12 /reviewer"),
+        token_count(Some([400, 200, 0, 30])),
+    ]);
+    append(&day.join("rollout-b-fork.jsonl"), &with_ticket);
+    let mut without_ticket = vec![spawned("T4", "T1", "/root/explore")];
+    without_ticket.extend(inherited.iter().cloned());
+    without_ticket.extend([
+        codex_agent_message("Message Type: NEW_TASK\nTask name: /root/explore"),
+        token_count(Some([50, 0, 0, 5])),
+    ]);
+    append(&day.join("rollout-c-fork.jsonl"), &without_ticket);
+    append(
+        &day.join("rollout-a-main.jsonl"),
+        &[token_count(Some([160, 0, 0, 20]))],
+    );
+    collector.pass(now()).unwrap();
+    let expected = BTreeMap::from([
+        (
+            key("QSL", "", Role::Lead, "gpt-6.1-sol", Harness::Codex),
+            (usage(160, 0, 0, 20), 2, 1, 100),
+        ),
+        (
+            key(
+                "SWM",
+                "SWM-12",
+                Role::Reviewer,
+                "gpt-6.1-sol",
+                Harness::Codex,
+            ),
+            (usage(100, 0, 200, 20), 1, 1, 300),
+        ),
+        (
+            key("QSL", "", Role::Unknown, "gpt-6.1-sol", Harness::Codex),
+            (usage(50, 0, 0, 5), 1, 1, 50),
+        ),
+    ]);
+    assert_eq!(
+        series(&collector),
+        expected,
+        "inherited totals are a base, the fork keeps its own thread, and the parent keeps QSL"
+    );
 }
 
 fn rendered(collector: &Collector) -> Vec<(String, BTreeMap<String, String>, f64)> {
@@ -418,7 +533,7 @@ fn exported_series_carry_only_bounded_labels() {
     collector.pass(now()).unwrap();
     write_claude_session(&rig);
     collector.pass(now()).unwrap();
-    let allowed: BTreeSet<&str> = ["program", "ticket", "role", "model", "harness", "kind"].into();
+    let allowed: BTreeSet<&str> = ["key", "ticket", "role", "model", "harness", "kind"].into();
     let rows = rendered(&collector);
     assert!(rows.iter().any(|(name, _, _)| name == TOKENS_METRIC));
     for (name, labels, _) in &rows {
@@ -454,9 +569,18 @@ fn unreadable_missing_and_overfull_sources_are_reported_by_the_up_gauge() {
     let mut collector = Collector::open(rig.config(1), keys(), WEEK, now()).unwrap();
     collector.pass(now()).unwrap();
     write_claude_session(&rig);
-    collector.pass(now()).unwrap();
+    let overflow = now();
+    collector.pass(overflow).unwrap();
     assert_eq!(collector.series.len(), 1);
     assert_eq!(source_up(&collector, "claude"), Some(0.0));
+    collector.pass(overflow + 60).unwrap();
+    assert_eq!(
+        source_up(&collector, "claude"),
+        Some(0.0),
+        "a pass that dropped calls stays visible for the hold"
+    );
+    collector.pass(overflow + 901).unwrap();
+    assert_eq!(source_up(&collector, "claude"), Some(1.0));
 }
 
 #[trace("FR-065-AC-6")]
@@ -498,6 +622,117 @@ fn restart_counts_lines_written_while_stopped_once_and_first_run_counts_none() {
     writeln!(file, "{tail}").unwrap();
     collector.pass(now()).unwrap();
     assert_eq!(series(&collector)[&lead].0, usage(1110, 0, 0, 3));
+}
+
+#[trace("FR-065-AC-1")]
+#[test]
+fn a_resumed_session_that_copies_requests_does_not_count_them_again() {
+    let rig = Rig::new();
+    let mut collector = rig.open();
+    collector.pass(now()).unwrap();
+    let project = rig.claude.join("proj");
+    append(
+        &project.join("S1.jsonl"),
+        &[
+            user("/code-lead SWM-0"),
+            assistant("A", "m", [1, 0, 0, 1]),
+            assistant("B", "m", [10, 0, 0, 1]),
+        ],
+    );
+    collector.pass(now()).unwrap();
+    // Resuming writes a new session file that repeats the earlier requests.
+    append(
+        &project.join("S2.jsonl"),
+        &[
+            user("/code-lead SWM-0"),
+            assistant("A", "m", [1, 0, 0, 1]),
+            assistant("B", "m", [10, 0, 0, 1]),
+            user("continue"),
+            assistant("C", "m", [100, 0, 0, 1]),
+        ],
+    );
+    collector.pass(now()).unwrap();
+    let lead = key("SWM", "", Role::Lead, "m", Harness::Claude);
+    assert_eq!(series(&collector)[&lead], (usage(111, 0, 0, 3), 3, 2, 101));
+    drop(collector);
+
+    // The request identity survives a restart.
+    append(
+        &project.join("S3.jsonl"),
+        &[
+            user("/code-lead SWM-0"),
+            assistant("A", "m", [1, 0, 0, 1]),
+            assistant("C", "m", [100, 0, 0, 1]),
+            assistant("D", "m", [1000, 0, 0, 1]),
+        ],
+    );
+    let mut collector = rig.open();
+    collector.pass(now()).unwrap();
+    assert_eq!(series(&collector)[&lead].0, usage(1111, 0, 0, 4));
+}
+
+#[trace("FR-065-AC-5", "FR-065-AC-6")]
+#[test]
+fn an_idle_file_reads_on_from_its_mark_and_a_shrunk_file_is_a_held_reset() {
+    let rig = Rig::new();
+    let main = rig.claude.join("proj").join("S1.jsonl");
+    let start = now();
+    let mut collector = Collector::open(rig.config(4_000), keys(), 60, start).unwrap();
+    collector.pass(start).unwrap();
+    append(
+        &main,
+        &[user("/code-lead SWM-0"), assistant("A", "m", [1, 0, 0, 1])],
+    );
+    collector.pass(start).unwrap();
+    let lead = key("SWM", "", Role::Lead, "m", Harness::Claude);
+    assert_eq!(series(&collector)[&lead].0, usage(1, 0, 0, 1));
+
+    // An hour later the file is past the 60-second retention: its series and request ids
+    // leave, its read position stays.
+    let later = start + 3_600;
+    collector.pass(later).unwrap();
+    assert!(collector.series.is_empty());
+    append(
+        &main,
+        &[
+            json!({"type": "last-prompt", "lastPrompt": "x"}),
+            assistant("B", "m", [10, 0, 0, 1]),
+        ],
+    );
+    collector.pass(later).unwrap();
+    assert_eq!(
+        series(&collector)[&lead].0,
+        usage(10, 0, 0, 1),
+        "only the call written after the mark is counted"
+    );
+    assert_eq!(source_up(&collector, "claude"), Some(1.0));
+
+    // A file shorter than its mark was rewritten: nothing in it is counted, and the source
+    // stays down for the hold so a scrape sees it.
+    std::fs::write(
+        &main,
+        format!(
+            "{}\n{}\n",
+            user("/code-lead SWM-0"),
+            assistant("Z", "m", [7, 0, 0, 7])
+        ),
+    )
+    .unwrap();
+    collector.pass(later).unwrap();
+    assert_eq!(series(&collector)[&lead].0, usage(10, 0, 0, 1));
+    assert_eq!(source_up(&collector, "claude"), Some(0.0));
+    collector.pass(later + 60).unwrap();
+    assert_eq!(source_up(&collector, "claude"), Some(0.0), "held");
+    drop(collector);
+    let mut collector = Collector::open(rig.config(4_000), keys(), 60, later).unwrap();
+    collector.pass(later + 120).unwrap();
+    assert_eq!(
+        source_up(&collector, "claude"),
+        Some(0.0),
+        "the hold survives a restart"
+    );
+    collector.pass(later + 901).unwrap();
+    assert_eq!(source_up(&collector, "claude"), Some(1.0));
 }
 
 fn at(mut line: serde_json::Value, timestamp: &str) -> serde_json::Value {
@@ -605,7 +840,7 @@ fn local_read_counts_only_calls_inside_the_window_and_writes_nothing() {
         .iter()
         .map(|(k, c)| {
             (
-                (k.program.clone(), k.ticket.clone(), k.role, k.harness),
+                (k.key.clone(), k.ticket.clone(), k.role, k.harness),
                 (c.usage, c.calls, c.dispatches),
             )
         })

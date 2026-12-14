@@ -5,13 +5,13 @@
 //! readers and attribution but no collector state and no exported counters (FR-065).
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ix_trace_rs::implements;
 
 use super::claude::{ClaudeSession, list_sessions};
-use super::codex::{CodexFile, list_rollouts};
-use super::{Call, Counts, Harness, SeriesKey, TrackerKeys, default_root};
+use super::codex::{CodexFile, list_rollouts, spawn_parent, thread_of};
+use super::{Call, Counts, Harness, Seen, SeriesKey, TrackerKeys, default_root};
 
 /// Session directories read by [`read_local`]; an absent entry uses the `$HOME` default.
 #[derive(Clone, Debug, Default)]
@@ -76,19 +76,21 @@ pub fn read_local(roots: &LocalRoots, keys: &TrackerKeys, since: f64, until: f64
     usage
 }
 
-fn changed_since(path: &std::path::Path, since: f64) -> Result<bool, String> {
-    let (_, modified) = super::collector::stat(path)
+fn changed_since(path: &Path, since: f64) -> Result<bool, String> {
+    let (_, modified, _) = super::collector::stat(path)
         .ok_or_else(|| format!("{}: cannot read file metadata", path.display()))?;
     Ok(modified as f64 >= since.floor())
 }
 
 fn read_claude(
-    root: &std::path::Path,
+    root: &Path,
     keys: &TrackerKeys,
     since: f64,
     calls: &mut Vec<Call>,
 ) -> Result<(), String> {
     let sessions = list_sessions(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    // One request identity over every file read, as in the collector.
+    let mut seen = Seen::new();
     for (_, paths) in sessions {
         let mut session = ClaudeSession::default();
         let files = paths
@@ -101,36 +103,66 @@ fn read_claude(
             if changed_since(&path, since)? {
                 any = true;
             }
-            // Every file of a changed session is read, so a subagent keeps the program its main
+            // Every file of a changed session is read, so a subagent keeps the key its main
             // session set even when the main file is older than the window.
             session.track(&path, main, 0);
         }
         if any {
             session
-                .read(keys, calls)
+                .read(keys, &mut seen, 0, calls)
                 .map_err(|e| format!("{}: {e}", root.display()))?;
         }
     }
     Ok(())
 }
 
+/// Largest chain of parent threads read to find a spawned thread's key.
+const PARENT_DEPTH: usize = 8;
+
 fn read_codex(
-    root: &std::path::Path,
+    root: &Path,
     keys: &TrackerKeys,
     since: f64,
     calls: &mut Vec<Call>,
 ) -> Result<(), String> {
     let paths = list_rollouts(root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let mut programs = HashMap::new();
-    for path in paths {
-        if !changed_since(&path, since)? {
+    let by_thread: HashMap<String, PathBuf> = paths
+        .iter()
+        .filter_map(|path| Some((thread_of(path)?, path.clone())))
+        .collect();
+    let mut thread_keys = HashMap::new();
+    for path in &paths {
+        if !changed_since(path, since)? {
             continue;
         }
-        // Rollouts are read in path (start time) order, so a parent thread sets its program
-        // before the threads it spawns.
+        learn_parent_keys(path, keys, &by_thread, &mut thread_keys, PARENT_DEPTH)?;
         CodexFile::new(0)
-            .read(&path, keys, &mut programs, calls)
+            .read(path, keys, &mut thread_keys, calls)
             .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     Ok(())
+}
+
+/// Reads, without counting, the parent threads of a spawned rollout whose keys are not known
+/// yet, so the spawned thread keeps its parent's key when the parent is older than the window.
+fn learn_parent_keys(
+    path: &Path,
+    keys: &TrackerKeys,
+    by_thread: &HashMap<String, PathBuf>,
+    thread_keys: &mut HashMap<String, String>,
+    depth: usize,
+) -> Result<(), String> {
+    let Some(parent) = spawn_parent(path) else {
+        return Ok(());
+    };
+    if depth == 0 || thread_keys.contains_key(&parent) {
+        return Ok(());
+    }
+    let Some(parent_path) = by_thread.get(&parent) else {
+        return Ok(());
+    };
+    learn_parent_keys(parent_path, keys, by_thread, thread_keys, depth - 1)?;
+    CodexFile::new(u64::MAX)
+        .read(parent_path, keys, thread_keys, &mut Vec::new())
+        .map_err(|e| format!("{}: {e}", parent_path.display()))
 }
