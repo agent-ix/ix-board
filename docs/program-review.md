@@ -122,13 +122,14 @@ their own settings.
 | `program` | Every tool; it must match the document name. Retro stores and cadence runs are kept under the name in lower case |
 | `linear_team` | Retro (Linear team), fleet (team keys), coordinator guard (team keys), exporter (team selector) |
 | `herdr_workspace` | Program selection, retro (utilization), exporter (workspace), `program lane list` |
-| `coordinator` | Coordinator guard, fleet tick (minder and lane lead), retro and exporter leads |
-| `orchestrator` | `fleet assign` (the only caller it accepts), fleet tick (orchestrator), retro and exporter leads |
+| `coordinator` | Coordinator guard, fleet tick (the only session it accepts; minder and lane lead), retro and exporter leads |
+| `orchestrator` | `fleet assign` (the only caller it accepts), fleet tick (orchestrator action target), retro and exporter leads |
 | `planner` | Fleet tick (planner of every project), retro and exporter leads |
 | `scope` | Retro (progress projects), fleet saturation, fleet tick planners, coordinator guard, `program check`, `roadmap`, `orphans`, `chain`, `scope status|plan|hygiene|expand --program` |
 | `repos` | Retro (pull requests), fleet pull-request reader (at most 20), coordinator guard, `program check`, `reconcile` |
 | `lanes` | Coordinator guard, fleet status and tick, `program lane list` |
 | `enforce` | Coordinator guard (block or observe) |
+| `feedback_project` | `problem report` (the Linear project it files and links tickets in) |
 
 The projects of a scope are its project references and the projects of its
 initiative references.

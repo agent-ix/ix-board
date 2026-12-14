@@ -1128,6 +1128,8 @@ pub struct ProgramFields {
     pub herdr_workspace: Option<String>,
     /// Linear team key of the program's tickets.
     pub linear_team: Option<String>,
+    /// Linear project `problem report` files into.
+    pub feedback_project: Option<String>,
     /// Whether the coordinator guard enforces.
     pub enforce: Option<bool>,
 }
@@ -1138,7 +1140,7 @@ pub struct ProgramFields {
 ///
 /// No field is given, an address is not `server:workspace:tab`, a value is empty, or the edit
 /// fails.
-#[implements("FR-055-AC-17", "FR-061-AC-6")]
+#[implements("FR-055-AC-17", "FR-061-AC-6", "FR-068-AC-1")]
 pub fn set_fields(
     store: &mut dyn ProgramStore,
     program: &str,
@@ -1151,6 +1153,7 @@ pub fn set_fields(
         ("planner", fields.planner, true),
         ("herdr_workspace", fields.herdr_workspace, false),
         ("linear_team", fields.linear_team, false),
+        ("feedback_project", fields.feedback_project, false),
     ];
     let entry = |message: String| RegistryError::Entry {
         program: program.to_owned(),
@@ -1172,7 +1175,7 @@ pub fn set_fields(
     if changes.is_empty() && fields.enforce.is_none() && !fields.clear_coordinator {
         return Err(entry(
             "pass at least one of --coordinator, --clear-coordinator, --orchestrator, --planner, --workspace, \
-             --linear-team, --enforce"
+             --linear-team, --feedback-project, --enforce"
                 .to_owned(),
         ));
     }
@@ -1183,6 +1186,7 @@ pub fn set_fields(
                 "orchestrator" => &mut scope.orchestrator,
                 "planner" => &mut scope.planner,
                 "herdr_workspace" => &mut scope.herdr_workspace,
+                "feedback_project" => &mut scope.feedback_project,
                 _ => &mut scope.linear_team,
             };
             *slot = Some(value.clone());
@@ -1480,6 +1484,32 @@ mod tests {
         bad.coordinator = Some("not-an-address".to_owned());
         assert!(create(&mut store, &bad, "x").is_err());
         assert_eq!(Programs::read(&mut store).unwrap().names(), ["EXAMPLE"]);
+    }
+
+    #[test]
+    #[trace("FR-068-AC-1")]
+    fn program_set_stores_the_feedback_project_in_the_program_document() {
+        let mut store = store();
+        assert_eq!(reread(&mut store).scope().feedback_project, None);
+        set_fields(
+            &mut store,
+            "EXAMPLE",
+            "host-a:example:lead",
+            ProgramFields {
+                feedback_project: Some("Tool feedback".into()),
+                ..ProgramFields::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            reread(&mut store).scope().feedback_project.as_deref(),
+            Some("Tool feedback")
+        );
+        let empty = ProgramFields {
+            feedback_project: Some(" ".into()),
+            ..ProgramFields::default()
+        };
+        assert!(set_fields(&mut store, "EXAMPLE", "x", empty).is_err());
     }
 
     #[test]

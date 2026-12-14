@@ -164,7 +164,7 @@ pub enum ProgramCommand {
         /// Program.
         program: String,
     },
-    /// Set a program's roles, Herdr workspace, Linear team or enforcement.
+    /// Set a program's roles, Herdr workspace, Linear team, feedback project or enforcement.
     Set {
         /// Program.
         program: String,
@@ -186,6 +186,9 @@ pub enum ProgramCommand {
         /// Linear team key of the program's tickets.
         #[arg(long)]
         linear_team: Option<String>,
+        /// Linear project name `problem report` files and links tickets in.
+        #[arg(long)]
+        feedback_project: Option<String>,
         /// Whether the coordinator guard blocks turns and spends reminders.
         #[arg(long)]
         enforce: Option<bool>,
@@ -324,6 +327,8 @@ pub struct ProgramShow {
     pub orchestrator: Option<String>,
     /// Planner address.
     pub planner: Option<String>,
+    /// Linear project `problem report` files into.
+    pub feedback_project: Option<String>,
     /// The lane roster.
     pub lanes: Vec<LaneRef>,
     /// Repositories with their purpose.
@@ -348,6 +353,7 @@ impl ProgramShow {
             coordinator: file.coordinator.clone(),
             orchestrator: file.orchestrator.clone(),
             planner: file.planner.clone(),
+            feedback_project: file.feedback_project.clone(),
             lanes: file.lanes.clone(),
             repos: file.repos.clone(),
             scope: file.scope.clone(),
@@ -678,6 +684,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             planner,
             workspace,
             linear_team,
+            feedback_project,
             enforce,
         } => {
             let fields = program_registry::ProgramFields {
@@ -687,6 +694,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 planner,
                 herdr_workspace: workspace,
                 linear_team,
+                feedback_project,
                 enforce,
             };
             let edited =
@@ -955,6 +963,7 @@ pub fn render_program(show: &ProgramShow) -> String {
         ("coordinator", &show.coordinator),
         ("orchestrator", &show.orchestrator),
         ("planner", &show.planner),
+        ("feedback_project", &show.feedback_project),
     ] {
         if let Some(value) = value {
             lines.push(format!("{field}: {value}"));
@@ -1069,6 +1078,21 @@ mod tests {
 
     fn example_scope() -> ProgramScope {
         serde_json::from_str(FILE).unwrap()
+    }
+
+    #[test]
+    #[trace("FR-068-AC-1")]
+    fn program_show_prints_the_feedback_project() {
+        let mut scope = example_scope();
+        let none = ProgramShow::of(&ProgramDefinition::new(1, scope.clone()));
+        assert!(!render_program(&none).contains("feedback_project"));
+        scope.feedback_project = Some("Tool feedback".into());
+        let show = ProgramShow::of(&ProgramDefinition::new(1, scope));
+        assert!(render_program(&show).contains("feedback_project: Tool feedback"));
+        assert_eq!(
+            serde_json::to_value(&show).unwrap()["feedback_project"],
+            "Tool feedback"
+        );
     }
 
     #[test]

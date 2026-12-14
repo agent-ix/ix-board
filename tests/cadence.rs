@@ -270,7 +270,7 @@ fn cadence_due_creates_the_default_manifest_on_first_run() {
 }
 
 #[test]
-#[trace("FR-049-AC-3", "FR-049-AC-6")]
+#[trace("FR-049-AC-3", "FR-049-AC-6", "FR-038-AC-33")]
 fn cadence_run_releases_ledger_for_fleet_tick_and_concurrent_due() {
     let directory = tempfile::tempdir().unwrap();
     let manifest_path = directory.path().join("cadence.json");
@@ -281,7 +281,7 @@ fn cadence_run_releases_ledger_for_fleet_tick_and_concurrent_due() {
             "id": "tick",
             "interval_secs": 3600,
             "kind": "fleet_tick",
-            "command": ["fleet", "tick"],
+            "command": ["fleet", "tick", "--program", "QSL"],
             "owner_role": "minder"
         }]
     });
@@ -293,6 +293,10 @@ fn cadence_run_releases_ledger_for_fleet_tick_and_concurrent_due() {
         .arg(&manifest_path)
         .env("IX_BOARD_LEDGER_PATH", &ledger_path)
         .env("IX_BOARD_CONFIG_PATH", &config_path)
+        .env("PATH", "/nonexistent")
+        .env_remove("HERDR_PANE_ID")
+        .env_remove("IX_BOARD_CADENCE_MANIFEST")
+        .stderr(std::process::Stdio::piped())
         .envs(relay_vars())
         .spawn()
         .unwrap();
@@ -312,6 +316,12 @@ fn cadence_run_releases_ledger_for_fleet_tick_and_concurrent_due() {
     assert!(
         !String::from_utf8_lossy(&run.stderr).contains("another writer holds the ledger lock"),
         "fleet tick child was blocked by the cadence writer lock: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    // The child tick found its job in the manifest cadence run read and passed the guard.
+    assert!(
+        !String::from_utf8_lossy(&run.stderr).contains("caller_unresolved"),
+        "the cadence fleet_tick job was refused by the tick caller guard: {}",
         String::from_utf8_lossy(&run.stderr)
     );
 }

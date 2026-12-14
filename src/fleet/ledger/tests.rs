@@ -420,6 +420,14 @@ fn a_new_ledger_is_built_at_the_current_version_and_every_other_version_is_refus
             Ledger::open(&path, &FleetConfig::default()),
             Err(LedgerError::UnsupportedVersion { found: refused, .. }) if refused == found
         ));
+        let message = Ledger::open(&path, &FleetConfig::default())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            message.contains(&format!("delete {} to reset it", path.display())),
+            "{message}"
+        );
         assert!(check_compatible(&path).is_err(), "version {found}");
         assert_eq!(std::fs::read(&path).unwrap(), before, "version {found}");
     }
@@ -976,4 +984,204 @@ fn prune_timing_on_449k_rows() {
         "lane_tick rows {rows}; run with prune {:?}",
         started.elapsed()
     );
+}
+
+/// Inserts one action row as `fleet tick` writes it.
+fn action(
+    ledger: &Ledger,
+    kind: &str,
+    role: &str,
+    addr: &str,
+    emitted: i64,
+    resolved: Option<i64>,
+) {
+    ledger
+        .connection
+        .execute(
+            "INSERT INTO action(kind,lane,target_role,target_addr,emitted_at,resolved_at,rung)
+             VALUES(?1,?2,?3,?4,?5,?6,0)",
+            params![kind, "host-b:prog:lane-1", role, addr, emitted, resolved],
+        )
+        .unwrap();
+}
+
+#[trace("FR-039-AC-22")]
+#[test]
+fn a_role_reads_its_own_open_actions_through_the_query_filters_without_writing() {
+    let (_dir, path) = path();
+    let ledger = open(&path);
+    action(
+        &ledger,
+        "escalate_stuck",
+        "lead",
+        "host-a:prog:minder",
+        MIN,
+        None,
+    );
+    action(
+        &ledger,
+        "ladder_rung",
+        "orchestrator",
+        "host-a:prog:orch",
+        2 * MIN,
+        None,
+    );
+    action(
+        &ledger,
+        "escalate_block",
+        "lead",
+        "host-a:prog:minder",
+        3 * MIN,
+        Some(4 * MIN),
+    );
+    action(
+        &ledger,
+        "fix_source",
+        "orchestrator",
+        "host-a:prog:orch",
+        5 * MIN,
+        None,
+    );
+    drop(ledger);
+    let before = std::fs::read(&path).unwrap();
+    let ids = |filter: RowFilter| -> Vec<String> {
+        query_filtered(&path, "action_rows", None, &filter)
+            .unwrap()
+            .rows
+            .iter()
+            .map(|row| row["kind"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(
+        ids(RowFilter {
+            target: Some("HOST-A:prog:minder".into()),
+            open: Some(true),
+            ..RowFilter::default()
+        }),
+        ["escalate_stuck"]
+    );
+    assert_eq!(
+        ids(RowFilter {
+            target: Some("host-a:prog:minder".into()),
+            open: Some(false),
+            ..RowFilter::default()
+        }),
+        ["escalate_block"]
+    );
+    assert_eq!(
+        ids(RowFilter {
+            role: Some("orchestrator".into()),
+            kind: Some("fix_source".into()),
+            ..RowFilter::default()
+        }),
+        ["fix_source"]
+    );
+    assert_eq!(ids(RowFilter::default()).len(), 4);
+    // A filter on a column the view lacks is refused, naming the flag.
+    let error = query_filtered(
+        &path,
+        "idle_minutes",
+        None,
+        &RowFilter {
+            open: Some(true),
+            ..RowFilter::default()
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, LedgerError::NoFilterColumn { flag: "--open", .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("--open"), "{error}");
+    let filtered_since = query_filtered(
+        &path,
+        "action_rows",
+        Some(Duration::from_secs(60)),
+        &RowFilter {
+            role: Some("lead".into()),
+            ..RowFilter::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        filtered_since.rows.len(),
+        2,
+        "no run yet: --since keeps all"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[trace("FR-039-AC-23")]
+#[test]
+fn a_note_is_its_own_row_kind_readable_through_the_filters_and_never_an_action() {
+    let (_dir, path) = path();
+    let mut ledger = open(&path);
+    let note = |text: &str, lane: Option<&str>, ticket: Option<&str>| Note {
+        kind: NoteKind::Note,
+        at_ms: 7 * MIN,
+        author_addr: Some("host-a:prog:minder".into()),
+        lane: lane.map(str::to_owned),
+        ticket: ticket.map(str::to_owned),
+        text: text.to_owned(),
+        detail: None,
+    };
+    let first = ledger
+        .record_note(&note(
+            "assigned EX-4 by hand",
+            Some("host-b:prog:lane-1"),
+            Some("EX-4"),
+        ))
+        .unwrap();
+    let second = ledger
+        .record_note(&note("host disk at 90%", None, None))
+        .unwrap();
+    assert!(second > first);
+    for refused in [
+        note("  ", None, None),
+        note("x", Some("lane-1"), None),
+        note("x", None, Some(" ")),
+    ] {
+        assert!(matches!(
+            ledger.record_note(&refused),
+            Err(LedgerError::Note(_))
+        ));
+    }
+    drop(ledger);
+    for table in ["action", "action_send", "defect", "tick", "run"] {
+        assert_eq!(
+            count(&path, &format!("SELECT COUNT(*) FROM {table}")),
+            0,
+            "{table}"
+        );
+    }
+    let rows = query_filtered(
+        &path,
+        "note_rows",
+        None,
+        &RowFilter {
+            target: Some("host-b:prog:lane-1".into()),
+            kind: Some("note".into()),
+            ..RowFilter::default()
+        },
+    )
+    .unwrap()
+    .rows;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["ticket"], "EX-4");
+    assert_eq!(rows[0]["target_role"], "lane");
+    assert_eq!(rows[0]["author_addr"], "host-a:prog:minder");
+    assert_eq!(rows[0]["at_ms"], 7 * MIN);
+    assert_eq!(query(&path, "note_rows", None).unwrap().rows.len(), 2);
+    assert!(matches!(
+        query_filtered(
+            &path,
+            "note_rows",
+            None,
+            &RowFilter {
+                open: Some(true),
+                ..RowFilter::default()
+            }
+        ),
+        Err(LedgerError::NoFilterColumn { .. })
+    ));
 }

@@ -15,6 +15,7 @@ Usage: ix-board [OPTIONS] <COMMAND>
 Commands:
   lead           Check a single code lead or handle an opt-in Stop event
   review         Record a review on the tracker ticket, or check whether a PR's review allows a merge
+  problem        Report a broken tool, credential or host to the program's feedback project
   coordinator    Check scoped coordinator obligations and bounded Claude Stop reminders
   failures       Propose human-reviewed clusters for failed tests from stdin
   cache          Inspect shared cache and quota state without resolving credentials
@@ -227,6 +228,57 @@ the chain to the merge head.
 
 The JSON is on stdout whether ready or not. Exit status follows the table under
 `review post`.
+
+## ix-board problem report
+
+```text
+Report a broken tool, credential or host, or tool output that contradicts an artifact
+
+Usage: ix-board problem report [OPTIONS] --kind <KIND> --tool <TOOL> --invocation <INVOCATION> --expected <EXPECTED> --actual <ACTUAL> --symptom <SYMPTOM>
+
+Options:
+      --kind <KIND>              What is broken [possible values: tool, credential, host, contradiction]
+      --tool <TOOL>              The tool, credential or host, such as ix-build or a host name
+      --invocation <INVOCATION>  The exact invocation that showed the problem, with no credential value in it
+      --expected <EXPECTED>      The expected result
+      --actual <ACTUAL>          The actual result, with no credential value in it
+      --symptom <SYMPTOM>        A short stable phrase for the problem, with no timestamp, id or path that changes between occurrences
+      --program <PROGRAM>        Registered program; the caller's program by default
+      --json                     Emit machine-readable JSON on stdout instead of human-readable text
+  -h, --help                     Print help (see more with '--help')
+```
+
+Any lane calls it when a tool, credential or host is broken, or when tool output
+contradicts a ticket, PR, spec or file:
+
+```bash
+ix-board problem report --kind tool --tool ix-build \
+  --invocation "ix-build run -- cargo check" \
+  --expected "the build is admitted" \
+  --actual "queue paused at 12:00:01 (request 7)" --symptom "queue paused"
+```
+
+The ticket goes to the program's feedback project, set with
+`ix-board program set P --feedback-project <name>`, on the project's team whose
+key is the program's `linear_team`. The dedup key is the kind, the tool and the
+symptom, without case or extra spaces; the actual result does not count, so pick a
+symptom that stays the same from one occurrence to the next. While a ticket with that key is open,
+a report adds a comment to the oldest one (`linked`) instead of filing another
+(`filed`). Each report then appends a `problem_report` row to the fleet ledger,
+read with `fleet ledger query note_rows --kind problem_report`. The command
+sends no relay message.
+
+The invocation, expected and actual results go into the ticket and the ledger as
+given. Never paste a credential value, token or key; for `--kind credential` name
+the credential and where it is configured, not its value.
+
+| Exit | Meaning |
+|------|---------|
+| 0 | filed or linked, ledger row written |
+| 2 | the program sets no feedback project; nothing filed |
+| 3 | invalid input, or the feedback project has no team for the ticket; nothing filed |
+| 4 | tracker failure; nothing filed |
+| 5 | filed or linked, ledger row not written; the message names the ticket |
 
 ## ix-board lead
 
@@ -926,7 +978,7 @@ Options:
 ## ix-board program set
 
 ```text
-Set a program's roles, Herdr workspace, Linear team or enforcement
+Set a program's roles, Herdr workspace, Linear team, feedback project or enforcement
 
 Usage: ix-board program set [OPTIONS] <PROGRAM>
 
@@ -934,16 +986,18 @@ Arguments:
   <PROGRAM>  Program
 
 Options:
-      --coordinator <COORDINATOR>    Coordinator address server:workspace:tab
-      --json                         Emit machine-readable JSON on stdout instead of human-readable text
-      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
-      --orchestrator <ORCHESTRATOR>  Orchestrator address server:workspace:tab
-      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
-      --planner <PLANNER>            Planner address server:workspace:tab
-      --workspace <WORKSPACE>        Herdr workspace of the program's sessions
-      --linear-team <LINEAR_TEAM>    Linear team key of the program's tickets
-      --enforce <ENFORCE>            Whether the coordinator guard blocks turns and spends reminders [possible values: true, false]
-  -h, --help                         Print help
+      --coordinator <COORDINATOR>            Coordinator address server:workspace:tab
+      --json                                 Emit machine-readable JSON on stdout instead of human-readable text
+      --clear-coordinator                    Remove the coordinator only when enforcement is off
+      --diagnostics-format <FORMAT>          Diagnostic stream format on stderr [default: human]
+      --color <WHEN>                         Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+      --orchestrator <ORCHESTRATOR>          Orchestrator address server:workspace:tab
+      --planner <PLANNER>                    Planner address server:workspace:tab
+      --workspace <WORKSPACE>                Herdr workspace of the program's sessions
+      --linear-team <LINEAR_TEAM>            Linear team key of the program's tickets
+      --feedback-project <FEEDBACK_PROJECT>  Linear project name `problem report` files and links tickets in
+      --enforce <ENFORCE>                    Whether the coordinator guard blocks turns and spends reminders [possible values: true, false]
+  -h, --help                                 Print help
 ```
 
 Rewrites only the given keys of the program document (checking its relay revision and
@@ -1450,8 +1504,29 @@ Options:
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --session <SESSION>            Address of the session running the tick, recorded with it
       --program <PROGRAM>            Registered program; the caller's program by default
-  -h, --help                         Print help
+      --scheduled-job <JOB_ID>       The fleet_tick cadence job this run with no session is, by its manifest id. A caller with a session is never scheduled, whatever it passes: it must be the minder
+  -h, --help                         Print help (see more with '--help')
 ```
+
+### Who may run a tick
+
+A tick commits actions and escalation rungs, so only the program's minder (its
+`coordinator`) runs it. Before it reads any source or opens the ledger, the tick
+resolves its caller from `agent-msg whoami`, checked against one fresh verified
+relay registration on this machine and this Herdr pane:
+
+| Caller | Result |
+|--------|--------|
+| the program's `coordinator`, also when it holds the orchestrator role | runs |
+| any other verified session, the orchestrator included | refused, `not_coordinator` |
+| no session, with `--scheduled-job <id>` naming a `fleet_tick` job of the program's cadence manifest | runs, records no session |
+| no session, with no job, an unknown job or a job of another kind | refused, `caller_unresolved` |
+| a Herdr session that cannot be verified | refused, `caller_unresolved`, whatever it passes |
+
+A refused tick exits 2; with `--json` it prints `{"error": "<code>", "message": ...}`.
+`cadence run` passes `--scheduled-job` with the job's own id to every `fleet_tick`
+job, so cadence timers need no change. A timer, cron or ssh run outside cadence
+names a `fleet_tick` job of the manifest the same way.
 
 `fleet tick --json` reads `fleet status` internally and prints a deterministic, ordered action list (FR-038): `push_next_ticket`, `answer_dialog`, `escalate_block`, `escalate_stuck`, `add_lane`, `escalate_stale_pr`, `investigate_lane`, `ladder_rung`, `escalate_drain`, `fix_source`, `route_dead_lane`, `route_idle_lane` and `need_ready_tickets`, each with `id`, `target`, `reason`, `severity`, `due_by`, `condition_started_at`, evidence and kind-specific `detail`, sorted by severity, subject and kind. An action id stays the same while its condition persists. Each tick commits one `tick` row, one `lane_tick` row per lane (source `tick`) and the `action` rows to the ledger; it makes no relay, Linear or GitHub write. A tick that cannot evaluate (the relay cannot be read) prints an error, exits 4 and commits nothing; a tick with source defects exits 1 after printing the list.
 
@@ -1459,7 +1534,7 @@ The in-fleet ladder: a condition's own action is rung 0, sent in the tick that f
 
 Settings come from the `[fleet_tick]` table: `stale_pr_after_secs` (default 3h), `drain_cap_secs` (4h), `drain_build_window_secs` (default 5m), `standing_orders_path`, `default_busy_target` (0.85), and the table `busy_targets`. A free lane slot is bounded by `[fleet.capacity_limits.<host>].lane_capacity`, the same setting saturation reads; `[fleet_tick].lane_capacity` is refused. `tick_interval_secs` stays under `[fleet]`. The orchestrator, minder, lane leads and project planners come from the selected program (`--program P`, else the caller's program): the program's `orchestrator`, its `coordinator` as minder and lead of every `lanes` entry, and its `planner` for every project. See [Program registry](program-review.md#program-registry).
 
-Sources: the ticket references of the lane scopes are read through relay-core; a read failure is a source defect (`tick.assignments`) routed as `fix_source` in the same tick. Host busy ratio comes from `ix_fleet_host_busy_ratio{host}` in the same bounded per-host watcher read used by `fleet status`. A missing, invalid, duplicate or older-than-two-push-interval ratio creates a host-scoped `prometheus.host_busy` defect and disables only that host; the tick does not reread Prometheus for ratios. Ready unassigned work (SWM-212) remains a named seam, so live `add_lane` still waits for its `ready_work()` reader; SWM-281 does not start SWM-212. Lane pull-request activity (SWM-282) remains a named seam until its reader lands. `need_ready_tickets` reads live saturation and writes one action row per owning planner project, including `project`, `requested_count`, and the existing `emitted_at` / `resolved_at` relay timestamps. A source defect becomes `fix_source` in the tick in which it first appears. `investigate_lane` goes to the lead, not the lane, when the lane is BLOCKED. A DEAD lane and an IDLE lane whose scope holds no ticket emit `route_dead_lane` and `route_idle_lane` to the orchestrator. Without `--session` the caller is resolved through the relay from `HERDR_PANE_ID` and this machine's registration. Each tick sets `executed_at` of a `push_next_ticket` when the lane is observed working on the pushed ticket. A defect belongs to the run that reads its source: `fleet status` never closes the `tick.*` defects a tick raises. `answer_dialog` depends on the SWM-226 standing-order file: its machine-readable format is not specified, so a readable file lets the tick emit `answer_dialog` for a BLOCKED(dialog) with the block reason and no order id, and a missing or unreadable file emits `escalate_block`. BLOCKED(question) always emits `escalate_block`. A failed cadence run is a `cadence_failed` defect with source `cadence:<program>/<team>/<job>` and a `fix_source` action; it does not make the report partial. The exporter (`ix-team-exporter`) serves `ix_fleet_tick_timestamp_seconds` and `ix_fleet_tick_actions{kind}` from the last committed tick when its configuration sets `fleet_ledger`, and omits them when that tick is older than twice `fleet_tick_interval_seconds`.
+Sources: the ticket references of the lane scopes are read through relay-core; a read failure is a source defect (`tick.assignments`) routed as `fix_source` in the same tick. Host busy ratio comes from `ix_fleet_host_busy_ratio{host}` in the same bounded per-host watcher read used by `fleet status`. A missing, invalid, duplicate or older-than-two-push-interval ratio creates a host-scoped `prometheus.host_busy` defect and disables only that host; the tick does not reread Prometheus for ratios. Ready unassigned work (SWM-212) remains a named seam, so live `add_lane` still waits for its `ready_work()` reader; SWM-281 does not start SWM-212. Lane pull-request activity (SWM-282) remains a named seam until its reader lands. `need_ready_tickets` reads live saturation and writes one action row per owning planner project, including `project`, `requested_count`, and the existing `emitted_at` / `resolved_at` relay timestamps. A source defect becomes `fix_source` in the tick in which it first appears. `investigate_lane` goes to the lead, not the lane, when the lane is BLOCKED. A DEAD lane and an IDLE lane whose scope holds no ticket emit `route_dead_lane` and `route_idle_lane` to the orchestrator. Without `--session` the tick records the verified caller address below; a scheduled run records none. Each tick sets `executed_at` of a `push_next_ticket` when the lane is observed working on the pushed ticket. A defect belongs to the run that reads its source: `fleet status` never closes the `tick.*` defects a tick raises. `answer_dialog` depends on the SWM-226 standing-order file: its machine-readable format is not specified, so a readable file lets the tick emit `answer_dialog` for a BLOCKED(dialog) with the block reason and no order id, and a missing or unreadable file emits `escalate_block`. BLOCKED(question) always emits `escalate_block`. A failed cadence run is a `cadence_failed` defect with source `cadence:<program>/<team>/<job>` and a `fix_source` action; it does not make the report partial. The exporter (`ix-team-exporter`) serves `ix_fleet_tick_timestamp_seconds` and `ix_fleet_tick_actions{kind}` from the last committed tick when its configuration sets `fleet_ledger`, and omits them when that tick is older than twice `fleet_tick_interval_seconds`.
 
 Tick defaults to a 45-second total deadline; `--timeout 1m` changes it. The fleet engine runs with the configured host budget (`host_timeout`, default 20 seconds), as `fleet status` does. The fact sources then run concurrently under one shared deadline: the time left after the engine, less 5 seconds kept for the commit, capped at the host budget. Completed facts survive another source timing out. Incomplete sources appear in `unavailable` and generate source defects. Deadline and partial results exit 1; early failures preserve their defined error code and return JSON when requested. A deadline cancels the tick process group. `tick_id=0` means no result was acknowledged; inspect the ledger for a transaction committed before cancellation.
 
@@ -1514,23 +1589,71 @@ Print the rows of one ledger view without writing
 Usage: ix-board fleet ledger query [OPTIONS] <VIEW>
 
 Arguments:
-  <VIEW>  View name, for example idle_minutes or defect_rows
+  <VIEW>  View name, for example action_rows, note_rows, idle_minutes or defect_rows
 
 Options:
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
       --since <SINCE>                Only rows within this window before the newest run (for example 90s, 20m, 4h)
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
-  -h, --help                         Print help
+      --target <TARGET>              Only rows addressed to this server:workspace:tab (target_addr)
+      --role <ROLE>                  Only rows addressed to this role (target_role): lane, lead, orchestrator, planner, host or minder
+      --kind <KIND>                  Only rows of this kind, for example push_next_ticket, note or problem_report
+      --open                         Only rows that are not resolved (no resolved_at)
+      --closed                       Only resolved rows
+  -h, --help                         Print help (see more with '--help')
 ```
 
-`fleet status` appends each run to a schema-versioned SQLite ledger (FR-039): a run record, one `lane_tick` row per lane (class, reason, evidence, relay time of the run), per-host lane counts, and the defects with their first-seen and close times. `fleet ledger query` reads it without writing or locking. Queryable views: `idle_minutes`, `idle_lane_with_ready_work_ticks`, `lanes_with_ready_work`, `idle_lane_episodes_with_ready_work`, `idle_lane_episode_with_ready_work_max`, `defect_rows`, `idle_capacity_minutes_with_ready_work`, `time_to_action_p90`, `missed_idle_minutes`, `detection_to_action_p90`, `drift_lane_minutes_share`, `blocked_lane_minutes`, `idle_lane_minutes_during_build_pause`, `need_ready_tickets_actions`, `need_ready_tickets_due`, `need_ready_tickets_without_planner_order`, `failed_probe_ticks` and `probe_failure_without_routed_defect`. `--json` prints `{"view", "since_ms", "rows"}`; text prints one `column=value` line per row. `--since` is measured back from the newest run on the relay clock, never the local clock, and views without a time column (`idle_lane_episode_with_ready_work_max`) refuse it. Ready-work and remaining-assignment measures carry forward only across short gaps; capacity views return NULL and available=0 with a reason whenever sources are unknown. `time_to_action_p90` and `detection_to_action_p90` report a null p90 and a non-zero `unbounded_count` when a population includes an uncompleted action. The pause view reports `available=0` and `unavailable_reason=no pause producer`. All stored times are relay server time; a run whose relay could not be read stores the host clock in `host_ms` with `relay_unavailable`, writes no lane rows, closes no defects and prunes nothing.
+### Read your own actions and notes
+
+Any role reads its own work without writing the ledger:
+
+```bash
+ix-board fleet ledger query action_rows --target <your address> --open
+ix-board fleet ledger query action_rows --role orchestrator --kind route_idle_lane --open
+ix-board fleet ledger query note_rows --kind problem_report --since 4h
+```
+
+`action_rows` holds every tick action with its kind, lane, rung, `target_role`,
+`target_addr`, `emitted_at`, `due_by`, `executed_at` and `resolved_at`.
+`--target` and `--role` match without case; filters combine with each other and
+with `--since`. A filter on a view without its column (`target_addr`,
+`target_role`, `kind`, `resolved_at`) exits 3 naming the flag; `note_rows` has no
+`resolved_at`, so it refuses `--open` and `--closed`.
+
+## ix-board fleet ledger note
+
+```text
+Append an ad hoc note to the ledger; it never creates an action or an escalation rung
+
+Usage: ix-board fleet ledger note [OPTIONS] <TEXT>
+
+Arguments:
+  <TEXT>  The note text
+
+Options:
+      --ticket <TICKET>  Ticket the note concerns
+      --lane <LANE>      Lane the note concerns, server:workspace:tab; filterable as its target_addr
+      --json             Emit machine-readable JSON on stdout instead of human-readable text
+  -h, --help             Print help (see more with '--help')
+```
+
+```bash
+ix-board fleet ledger note "build queue paused for the release" --ticket TEAM-12
+```
+
+The note is stored with the relay time and the verified caller address (none for
+a run with no session) and read with `fleet ledger query note_rows`, filtered by
+`--kind note` or by `--target <lane>`. Empty text, an empty ticket or a lane that
+is not `server:workspace:tab` exits 3, as does a ledger that cannot be opened; a relay failure exits 4.
+
+`fleet status` appends each run to a schema-versioned SQLite ledger (FR-039): a run record, one `lane_tick` row per lane (class, reason, evidence, relay time of the run), per-host lane counts, and the defects with their first-seen and close times. `fleet ledger query` reads it without writing or locking. Queryable views: `action_rows`, `note_rows`, `idle_minutes`, `idle_lane_with_ready_work_ticks`, `lanes_with_ready_work`, `idle_lane_episodes_with_ready_work`, `idle_lane_episode_with_ready_work_max`, `defect_rows`, `idle_capacity_minutes_with_ready_work`, `time_to_action_p90`, `missed_idle_minutes`, `detection_to_action_p90`, `drift_lane_minutes_share`, `blocked_lane_minutes`, `idle_lane_minutes_during_build_pause`, `need_ready_tickets_actions`, `need_ready_tickets_due`, `need_ready_tickets_without_planner_order`, `failed_probe_ticks` and `probe_failure_without_routed_defect`. `--json` prints `{"view", "since_ms", "rows"}`; text prints one `column=value` line per row. `--since` is measured back from the newest run on the relay clock, never the local clock, and views without a time column (`idle_lane_episode_with_ready_work_max`) refuse it. Ready-work and remaining-assignment measures carry forward only across short gaps; capacity views return NULL and available=0 with a reason whenever sources are unknown. `time_to_action_p90` and `detection_to_action_p90` report a null p90 and a non-zero `unbounded_count` when a population includes an uncompleted action. The pause view reports `available=0` and `unavailable_reason=no pause producer`. All stored times are relay server time; a run whose relay could not be read stores the host clock in `host_ms` with `relay_unavailable`, writes no lane rows, closes no defects and prunes nothing.
 
 `fleet ledger route-defect <defect-id> <ticket>` records a ticket for an open probe defect. It reads the current relay server time itself; closed, absent, already-routed and non-probe defects are refused.
 
 Additional queryable role views: `plan_coverage_gap_rows`, `plan_coverage_gap_open_cycles_max`, `short_queue_open_cycles_max`, `drift_findings`, `drift_finding_open_cycles_max`, `ladder_rungs_emitted`, `escalation_rung`, `orchestrator_rungs_emitted`, `orchestrator_rung_open_cycles_max`, `escalation_rung_send_latency_max`, `escalation_rungs_suppressed`, `add_lane_action_open_cycles_max`, `investigate_lane_actions`, `push_next_ticket_actions`, `answer_dialog_actions`, `escalate_block_actions`, `add_lane_actions`, `investigate_lane_unexecuted_ticks`, `minder_addressed_actions`, `tick_actions_unexecuted_by_minder`, `minder_turns_without_committed_tick`, `cycle_events`, `dialog_answer_violations`, `answer_dialog_latency_max`, `lane_tick_rows`, `lane_span` and `cycle_missed`.
 
-The ledger lives at `IX_BOARD_LEDGER_PATH`, else `[fleet] ledger_path`, else `$XDG_STATE_HOME/ix-board/fleet-ledger.sqlite3` (`~/.local/state/ix-board/fleet-ledger.sqlite3`). A path inside a git work tree, or on a network filesystem (NFS, SMB/CIFS, 9p, a WSL `/mnt/<drive>` path, a Windows UNC share), is refused. Writers take an exclusive lock on `<ledger>.lock` and wait up to `ledger_lock_wait_secs`; on Windows a lock file whose process has exited is broken. The ledger schema version is 14. A new ledger is built at that version. A ledger of any other version is refused without a change; delete the file to reset it. The ticket a lane is observed working on is stored as `observed` (`lane_interval.observed`, `drift_finding.observed` and the `drift_findings` view). `[fleet]` ledger keys: `ledger_path`, `ledger_retention_days` (default 30; closed and point-in-time rows older than this are pruned, open rows never), `ledger_lock_wait_secs` (default 10), `tick_interval_secs` (default 300), `cycle_interval_secs` (default 600) and `grace_secs` (default cycle plus tick). The tick and cycle intervals and grace are stored on each run, so a changed value applies to later runs only.
+The ledger lives at `IX_BOARD_LEDGER_PATH`, else `[fleet] ledger_path`, else `$XDG_STATE_HOME/ix-board/fleet-ledger.sqlite3` (`~/.local/state/ix-board/fleet-ledger.sqlite3`). A path inside a git work tree, or on a network filesystem (NFS, SMB/CIFS, 9p, a WSL `/mnt/<drive>` path, a Windows UNC share), is refused. Writers take an exclusive lock on `<ledger>.lock` and wait up to `ledger_lock_wait_secs`; on Windows a lock file whose process has exited is broken. The ledger schema version is 15. A new ledger is built at that version. A ledger of any other version is refused without a change; delete the file to reset it. The ticket a lane is observed working on is stored as `observed` (`lane_interval.observed`, `drift_finding.observed` and the `drift_findings` view). `[fleet]` ledger keys: `ledger_path`, `ledger_retention_days` (default 30; closed and point-in-time rows older than this are pruned, open rows never), `ledger_lock_wait_secs` (default 10), `tick_interval_secs` (default 300), `cycle_interval_secs` (default 600) and `grace_secs` (default cycle plus tick). The tick and cycle intervals and grace are stored on each run, so a changed value applies to later runs only.
 
 When the ledger cannot be opened or written, `fleet status` still prints the report and adds one `ledger_unwritable` defect carrying the reason. The report exits 0 while the relay is readable and lane rows remain usable; a failed report with no rows exits 1. An unknown view, a missing ledger or `--since` on an untimed view exits 3.
 

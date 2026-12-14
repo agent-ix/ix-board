@@ -103,6 +103,15 @@ pub enum FleetError {
     /// The tick could not evaluate the fleet and committed nothing.
     #[error("fleet tick could not evaluate: {0}")]
     Tick(String),
+    /// A verified caller that is not the program's minder (its coordinator) ran `fleet tick`; no
+    /// source was read and the ledger was not opened.
+    #[error("not_coordinator: {0}")]
+    NotCoordinator(String),
+    /// `fleet tick` could not verify its caller, or a caller with no session named no
+    /// `fleet_tick` cadence job with `--scheduled-job`; no source was read and the ledger was not
+    /// opened.
+    #[error("caller_unresolved: {0}")]
+    CallerUnresolved(String),
     /// No registered program uses the caller's Herdr workspace, and none was named.
     #[error("{message}")]
     NoProgram {

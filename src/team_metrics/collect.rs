@@ -547,12 +547,12 @@ impl Collector {
                             comments.extend(client.fetch_ticket_marker_comments(
                                 "<!-- reviewer ",
                                 &format!("repo={repo} "),
-                                window - 3600.0,
+                                Some(window - 3600.0),
                             )?);
                             comments.extend(client.fetch_ticket_marker_comments(
                                 "<!-- reviewer-dispositions ",
                                 &format!("repo={repo} "),
-                                window,
+                                Some(window),
                             )?);
                         }
                         super::reviews::calculate(

@@ -1356,17 +1356,12 @@ fn read_linear_marker_metrics(
     let start_secs = window.start_ms as f64 / 1000.0;
     let mut comments = Vec::new();
     for repository in repositories {
-        for (kind, prefix) in [
-            ("reviewer", "<!-- reviewer "),
-            ("reviewer-dispositions", "<!-- reviewer-dispositions "),
-        ] {
-            let mut rows = linear.fetch_marker_comments(
-                prefix,
-                &format!("repo={repository} "),
-                (kind == "reviewer-dispositions").then_some(start_secs),
-            )?;
-            comments.append(&mut rows);
-        }
+        comments.extend(read_owned_reviewer_comments(&linear, repository)?);
+        comments.extend(linear.fetch_marker_comments(
+            "<!-- reviewer-dispositions ",
+            &format!("repo={repository} "),
+            Some(start_secs),
+        )?);
     }
     for comment in &comments {
         let created_at = comment
@@ -1712,7 +1707,6 @@ fn read_reviewed_prs(
         return Err("retro config has no repositories for Linear review evidence".to_owned());
     }
     let linear = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
-    let start_secs = window.start_ms as f64 / 1000.0;
     let mut prs = Vec::new();
     let mut comments = Vec::new();
     for repository in repositories {
@@ -1721,11 +1715,7 @@ fn read_reviewed_prs(
             github_guard_state_path,
             github_guard_max_bytes,
         )?);
-        comments.extend(linear.fetch_marker_comments(
-            "<!-- reviewer ",
-            &format!("repo={repository} "),
-            Some(start_secs),
-        )?);
+        comments.extend(read_owned_reviewer_comments(&linear, repository)?);
     }
     let (count, evidence_refs) = reviewed_prs_count(&prs, &comments, window)?;
     if comments.iter().any(|comment| comment.created_at.is_none()) {
@@ -1761,11 +1751,7 @@ fn read_pr_methods_with_multiple_runs(
             github_guard_state_path,
             github_guard_max_bytes,
         )?);
-        comments.extend(linear.fetch_marker_comments(
-            "<!-- reviewer ",
-            &format!("repo={repository} "),
-            None,
-        )?);
+        comments.extend(read_owned_reviewer_comments(&linear, repository)?);
     }
     linear::pr_methods_with_multiple_runs(&prs, &comments, window)
 }
@@ -2034,6 +2020,23 @@ pub fn linear_class_a_adapters_with_github(
     results
 }
 
+/// The whole reviewer-record history of `repository`, without the records that lost their SR
+/// identifier to an earlier record of the same repository on the same ticket (FR-066). The
+/// history is read unbounded so an owner posted before the evaluated window still wins.
+#[implements("FR-066-AC-9")]
+fn read_owned_reviewer_comments(
+    linear: &crate::LinearGraphQlSource,
+    repository: &str,
+) -> Result<Vec<crate::MarkerComment>, String> {
+    Ok(linear::owned_reviewer_records(
+        linear.fetch_ticket_marker_comments(
+            "<!-- reviewer ",
+            &format!("repo={repository} "),
+            None,
+        )?,
+    ))
+}
+
 fn read_linear_review_comments(
     linear: &crate::LinearGraphQlSource,
     repositories: &[String],
@@ -2043,11 +2046,7 @@ fn read_linear_review_comments(
     }
     let mut comments = Vec::new();
     for repository in repositories {
-        comments.extend(linear.fetch_marker_comments(
-            "<!-- reviewer ",
-            &format!("repo={repository} "),
-            None,
-        )?);
+        comments.extend(read_owned_reviewer_comments(linear, repository)?);
         comments.extend(linear.fetch_marker_comments(
             "<!-- reviewer-dispositions ",
             &format!("repo={repository} "),
@@ -2149,11 +2148,7 @@ fn read_linear_join_comments(
     }
     let mut comments = Vec::new();
     for repository in repositories {
-        comments.extend(linear.fetch_marker_comments(
-            "<!-- reviewer ",
-            &format!("repo={repository} "),
-            None,
-        )?);
+        comments.extend(read_owned_reviewer_comments(linear, repository)?);
         comments.extend(linear.fetch_marker_comments(
             "<!-- lead-record ",
             &format!("repo={repository} "),
@@ -2627,11 +2622,7 @@ fn read_merged_prs_without_review(
             github_guard_state_path,
             github_guard_max_bytes,
         )?);
-        comments.extend(linear.fetch_marker_comments(
-            "<!-- reviewer ",
-            &format!("repo={repository} "),
-            None,
-        )?);
+        comments.extend(read_owned_reviewer_comments(&linear, repository)?);
     }
     merged_prs_without_review_count(&prs, &comments, window)
 }
