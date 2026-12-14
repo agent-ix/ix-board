@@ -6,6 +6,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use ix_trace_rs::implements;
+
+use super::record::is_full_hash;
 use crate::{LinearGraphQlSource, MarkerComment};
 
 /// One tracker ticket with its comments.
@@ -19,7 +22,7 @@ pub struct Ticket {
     pub team_id: String,
     /// Names of the labels the ticket carries.
     pub labels: Vec<String>,
-    /// Every comment, oldest first.
+    /// Every comment, in the order the tracker returns them; readers order by creation time.
     pub comments: Vec<MarkerComment>,
 }
 
@@ -55,11 +58,15 @@ pub trait Diff {
 pub struct GitDiff(pub std::path::PathBuf);
 
 impl Diff for GitDiff {
+    #[implements("FR-067-AC-4")]
     fn numstat(&self, from: &str, to: &str) -> Result<(u64, u64), String> {
+        if !is_full_hash(from) || !is_full_hash(to) {
+            return Err("final-fix commits must be full commit hashes".into());
+        }
         let output = std::process::Command::new("git")
             .arg("-C")
             .arg(&self.0)
-            .args(["diff", "--numstat", from, to, "--"])
+            .args(["diff", "--numstat", "--end-of-options", from, to, "--"])
             .output()
             .map_err(|e| format!("git diff: {e}"))?;
         if !output.status.success() {
@@ -208,20 +215,35 @@ struct LabelAddData {
 
 const PAGE_LIMIT: usize = 50;
 
-/// The Linear tracker through the repository's GraphQL client.
-pub struct LinearTracker(pub LinearGraphQlSource);
+/// One GraphQL request returning the response `data`. The credential stays inside
+/// the implementation; the tracker never sees or prints it.
+pub trait GraphQl {
+    /// Send one query with its variables.
+    fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String>;
+}
 
-impl LinearTracker {
+impl GraphQl for LinearGraphQlSource {
+    #[implements("FR-066-AC-7")]
+    fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.request(query, variables).map_err(|e| e.to_string())
+    }
+}
+
+/// The Linear tracker through the repository's GraphQL client.
+pub struct LinearTracker<G = LinearGraphQlSource>(pub G);
+
+impl<G: GraphQl> LinearTracker<G> {
     fn call<T: serde::de::DeserializeOwned>(
         &self,
         query: &str,
         variables: serde_json::Value,
     ) -> Result<T, String> {
-        self.0.request(query, variables).map_err(|e| e.to_string())
+        serde_json::from_value(self.0.call(query, variables)?)
+            .map_err(|e| format!("unexpected tracker response: {e}"))
     }
 }
 
-impl Tracker for LinearTracker {
+impl<G: GraphQl> Tracker for LinearTracker<G> {
     fn ticket(&self, key: &str) -> Result<Ticket, String> {
         let mut ticket: Option<Ticket> = None;
         let mut after: Option<String> = None;
@@ -273,6 +295,7 @@ impl Tracker for LinearTracker {
             .ok_or_else(|| format!("comment {comment_id} not found"))
     }
 
+    #[implements("FR-066-AC-7")]
     fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String> {
         if ticket.labels.iter().any(|l| l == name) {
             return Ok(LabelChange::Present);

@@ -249,8 +249,11 @@ pub(crate) enum MarkerKind<'a> {
         method: &'a str,
         lang: &'a str,
         pr: &'a str,
+        /// The comment id of a colliding record this one replaces.
+        supersedes: Option<&'a str>,
     },
     Dispositions {
+        pr: &'a str,
         round: u64,
         mergeable: bool,
     },
@@ -302,13 +305,20 @@ pub(crate) fn marker(
         ("id", id.to_owned()),
     ];
     match kind {
-        MarkerKind::Review { method, lang, pr } => fields.extend([
+        MarkerKind::Review {
+            method, lang, pr, ..
+        } => fields.extend([
             ("method", (*method).to_owned()),
             ("lang", (*lang).to_owned()),
             ("pr", (*pr).to_owned()),
             ("head", head.to_owned()),
         ]),
-        MarkerKind::Dispositions { round, mergeable } => fields.extend([
+        MarkerKind::Dispositions {
+            pr,
+            round,
+            mergeable,
+        } => fields.extend([
+            ("pr", (*pr).to_owned()),
             ("round", round.to_string()),
             ("head", head.to_owned()),
             (
@@ -318,6 +328,13 @@ pub(crate) fn marker(
         ]),
     }
     fields.extend([("model", p.model.clone()), ("run", p.run.clone())]);
+    if let MarkerKind::Review {
+        supersedes: Some(comment),
+        ..
+    } = kind
+    {
+        fields.push(("supersedes", (*comment).to_owned()));
+    }
     for (key, value) in &fields {
         if value.is_empty()
             || value.contains(char::is_whitespace)
@@ -504,6 +521,8 @@ pub(crate) struct ReviewRecord {
     pub pr: String,
     pub head: String,
     pub data: ReviewData,
+    /// The colliding record this one replaces.
+    pub supersedes: Option<String>,
 }
 
 /// A parsed `reviewer-dispositions` record.
@@ -512,6 +531,8 @@ pub(crate) struct DispositionRecord {
     pub stamp: Stamp,
     pub repo: String,
     pub sr: u64,
+    /// The pull request, when the marker names one.
+    pub pr: Option<String>,
     pub round: u64,
     pub head: String,
     pub mergeable: bool,
@@ -555,6 +576,8 @@ pub(crate) struct Records {
     pub invalid: Vec<Invalid>,
     /// Highest SR number named by any `reviewer` or `reviewer-dispositions` marker.
     pub max_sr: Option<u64>,
+    /// Comment ids of reviewer records replaced through `supersedes`.
+    pub superseded: BTreeSet<String>,
 }
 
 fn lead_fields(line: &str) -> Option<BTreeMap<&str, &str>> {
@@ -619,18 +642,16 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                     let method = field(&fields, "method")?.to_owned();
                     let pr = pr.clone().ok_or("marker pr is not <repo>#<n>")?;
                     let data: ReviewData = data_block(&comment.body)?;
-                    Ok((
-                        Some(ReviewRecord {
-                            stamp,
-                            repo,
-                            sr,
-                            method,
-                            pr,
-                            head,
-                            data,
-                        }),
-                        None,
-                    ))
+                    Ok(Parsed::Review(ReviewRecord {
+                        stamp,
+                        repo,
+                        sr,
+                        method,
+                        pr,
+                        head,
+                        data,
+                        supersedes: fields.get("supersedes").map(|s| (*s).to_owned()),
+                    }))
                 } else {
                     let round = field(&fields, "round")?
                         .parse()
@@ -641,24 +662,24 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                         _ => return Err("marker mergeable is not yes or no".into()),
                     };
                     let data: DispositionData = data_block(&comment.body)?;
-                    Ok((
-                        None,
-                        Some(DispositionRecord {
-                            stamp,
-                            repo,
-                            sr,
-                            round,
-                            head,
-                            mergeable,
-                            data,
-                        }),
-                    ))
+                    if fields.contains_key("pr") && pr.is_none() {
+                        return Err("marker pr is not <repo>#<n>".into());
+                    }
+                    Ok(Parsed::Dispositions(DispositionRecord {
+                        stamp,
+                        repo,
+                        sr,
+                        pr: pr.clone(),
+                        round,
+                        head,
+                        mergeable,
+                        data,
+                    }))
                 }
             });
             match parsed {
-                Ok((Some(review), _)) => records.reviews.push(review),
-                Ok((None, Some(d))) => records.dispositions.push(d),
-                Ok((None, None)) => {}
+                Ok(Parsed::Review(review)) => records.reviews.push(review),
+                Ok(Parsed::Dispositions(d)) => records.dispositions.push(d),
                 Err(reason) => records.invalid.push(Invalid {
                     comment_id: comment.id.clone().unwrap_or_default(),
                     pr,
@@ -676,6 +697,9 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                 let pr = pr.clone().ok_or("lead record pr is not <repo>#<n>")?;
                 let from = field(&fields, "from")?.to_owned();
                 let head = field(&fields, "head")?.to_owned();
+                if !is_full_hash(&from) || !is_full_hash(&head) {
+                    return Err("lead record from and head must be full commit hashes".into());
+                }
                 let kind = if kind == Some("rebase") {
                     LeadKind::Rebase {
                         exit: field(&fields, "exit")?
@@ -713,7 +737,80 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
             }
         }
     }
+    supersede(&mut records);
     records
+}
+
+enum Parsed {
+    Review(ReviewRecord),
+    Dispositions(DispositionRecord),
+}
+
+/// Drop each reviewer record that a record of the same repository, pull request
+/// and method names in `supersedes`.
+#[implements("FR-066-AC-9")]
+fn supersede(records: &mut Records) {
+    let replaced: BTreeSet<String> = records
+        .reviews
+        .iter()
+        .filter_map(|r| {
+            let target = r.supersedes.as_deref()?;
+            records
+                .reviews
+                .iter()
+                .find(|s| {
+                    s.stamp.comment_id == target
+                        && s.repo == r.repo
+                        && s.pr == r.pr
+                        && s.method == r.method
+                        && s.stamp.comment_id != r.stamp.comment_id
+                })
+                .map(|s| s.stamp.comment_id.clone())
+        })
+        .collect();
+    records
+        .reviews
+        .retain(|r| !replaced.contains(&r.stamp.comment_id));
+    records.superseded = replaced;
+}
+
+/// Other reviewer records on the ticket that carry this record's repository and SR id.
+#[implements("FR-066-AC-9", "FR-067-AC-7")]
+pub(crate) fn same_id<'a>(records: &'a Records, review: &ReviewRecord) -> Vec<&'a ReviewRecord> {
+    records
+        .reviews
+        .iter()
+        .filter(|r| {
+            r.repo == review.repo
+                && r.sr == review.sr
+                && r.stamp.comment_id != review.stamp.comment_id
+        })
+        .collect()
+}
+
+/// The reviewer records a dispositions record could belong to: same repository
+/// and SR id, and the same pull request when the marker names one. Exactly one
+/// candidate binds it; none or several leave it unbound.
+#[implements("FR-067-AC-7")]
+pub(crate) fn candidates<'a>(records: &'a Records, d: &DispositionRecord) -> Vec<&'a ReviewRecord> {
+    records
+        .reviews
+        .iter()
+        .filter(|r| r.repo == d.repo && r.sr == d.sr && d.pr.as_ref().is_none_or(|p| *p == r.pr))
+        .collect()
+}
+
+/// The dispositions records bound to exactly this review.
+#[implements("FR-066-AC-5", "FR-067-AC-7")]
+pub(crate) fn bound<'a>(records: &'a Records, review: &ReviewRecord) -> Vec<&'a DispositionRecord> {
+    records
+        .dispositions
+        .iter()
+        .filter(|d| {
+            matches!(candidates(records, d).as_slice(),
+                [one] if one.stamp.comment_id == review.stamp.comment_id)
+        })
+        .collect()
 }
 
 /// Every finding of one artifact with its latest outcome, before `before_round`

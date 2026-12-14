@@ -166,9 +166,26 @@ the disposition round reads the same id. `--visibility`, `--quoin` and
 `--module` default to `gh repo view`, `quoin --version` and
 `quoin module list`.
 
-Output is one JSON object with `sr_id`, `comment_id`, `label` and
-`read_back`. A refusal prints `{"error": <code>, "message": ...}` and exits 2.
-A tracker failure or a read-back mismatch exits 4.
+After posting, the command reads the ticket again. If another reviewer record
+took the same SR id at the same time, the outcome is `sr_id_collision`
+(exit 6). The later record of the two is superseded; `collision.repost` says
+whether that is yours. Post the review again with
+`--supersedes <collision.supersede_comment_id>`: it takes the next free id and
+readers ignore the old comment. Until then `merge-ready` is not ready.
+
+Output is one JSON object with `outcome`, `sr_id`, `comment_id`, `label`,
+`read_back` and `sr_file_id_updated`. A refusal or failure prints
+`{"error": <code>, "message": ...}`.
+
+| Exit | `review post` | `review merge-ready` |
+|------|---------------|----------------------|
+| 0 | posted, read back, SR id unique | ready |
+| 1 | - | not ready |
+| 2 | refused, nothing posted | refused (GitHub target) |
+| 3 | invalid input, nothing posted | invalid input |
+| 4 | tracker failure, or posted and the read-back failed (comment id given) | tracker failure |
+| 6 | posted, SR id collision | - |
+| 7 | posted, SR file id not written | - |
 
 ## ix-board review merge-ready
 
@@ -184,20 +201,27 @@ The result is not ready, with each reason named, when the ticket has:
 - no reviewer record for the pull request (`no_review_record`);
 - no reviewer record for a `--method` (`method_not_reviewed`);
 - an incomplete record for the pull request (`invalid_record`);
+- another reviewer record with the SR id of one of the pull request's reviews
+  (`sr_id_collision`);
+- a dispositions record with one of its SR ids that binds to no single review
+  (`unbound_dispositions`);
 - an artifact with findings and no dispositions record
   (`artifact_without_dispositions`);
 - a finding whose latest outcome is `still-open` or missing, unless a
-  `final-fix` lead record names it (`finding_open`);
+  `final-fix` lead record on the covering chain names it (`finding_open`);
 - a head that is not covered from the reviewed head (`head_not_covered`).
 
-The reviewed head is the `head` of the latest reviewer or dispositions record
-of the pull request. It covers the merge head directly, or through a chain of
-`rebase` lead records with `exit=0` and `final-fix` lead records whose diff,
-measured with `git diff --numstat` in `--repo-dir`, adds and deletes at most
-one line each.
+A dispositions record belongs to the one reviewer record with the same
+repository, SR id and pull request. The reviewed head is the `head` of the
+latest reviewer or bound dispositions record of the pull request. It covers the
+merge head directly, or through a chain of `rebase` lead records with `exit=0`
+and `final-fix` lead records whose diff, measured with `git diff --numstat` in
+`--repo-dir`, adds and deletes at most one line each. Lead-record commit values
+must be full hashes. A `final-fix` record closes findings only when it is on
+the chain to the merge head.
 
-Exit status is 0 when ready and 1 when not ready, with the JSON on stdout in
-both cases.
+The JSON is on stdout whether ready or not. Exit status follows the table under
+`review post`.
 
 ## ix-board lead
 

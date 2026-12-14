@@ -441,7 +441,7 @@ impl LinearGraphQlSource {
         Self::with_endpoint(api_key, ENDPOINT)
     }
 
-    fn with_endpoint(
+    pub(crate) fn with_endpoint(
         api_key: impl Into<String>,
         endpoint: impl Into<String>,
     ) -> Result<Self, Error> {

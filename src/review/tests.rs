@@ -45,6 +45,7 @@ fn review_request(method: &str, at: char) -> PostRequest {
         first_id: None,
         round: None,
         mergeable: None,
+        supersedes: None,
     }
 }
 
@@ -144,14 +145,26 @@ struct Fake {
     labels: RefCell<Vec<String>>,
     calls: RefCell<Vec<&'static str>>,
     mangle: bool,
+    /// A comment another reviewer posts while this one posts: (minute, body).
+    race: RefCell<Option<(u32, String)>>,
+    /// The identifier the tracker resolves every key to.
+    identifier: Option<String>,
+    /// Make every ticket read fail.
+    down: bool,
 }
 
 impl Tracker for Fake {
     fn ticket(&self, key: &str) -> Result<Ticket, String> {
         self.calls.borrow_mut().push("ticket");
+        if self.down {
+            return Err("tracker unavailable".into());
+        }
         Ok(Ticket {
             id: "issue-1".into(),
-            identifier: key.to_ascii_uppercase(),
+            identifier: self
+                .identifier
+                .clone()
+                .unwrap_or_else(|| key.to_ascii_uppercase()),
             team_id: "team-1".into(),
             labels: self.labels.borrow().clone(),
             comments: self.comments.borrow().clone(),
@@ -160,6 +173,9 @@ impl Tracker for Fake {
     fn post_comment(&self, _: &str, body: &str) -> Result<String, String> {
         self.calls.borrow_mut().push("post");
         let mut comments = self.comments.borrow_mut();
+        if let Some((minute, body)) = self.race.borrow_mut().take() {
+            comments.push(comment("race", minute, &body));
+        }
         let id = format!("c{}", comments.len() + 1);
         let minute = u32::try_from(comments.len()).unwrap() + 1;
         comments.push(comment(&id, minute, body));
@@ -407,7 +423,7 @@ fn review_id_is_the_highest_on_the_ticket_plus_one_and_gaps_stay() {
     let fake = Fake::default();
     let first = posted(&fake, &review_request("code-review", 'a'), &clean("SR-999"));
     assert_eq!(first.sr_id, "SR-001");
-    assert!(first.sr_file_id_updated);
+    assert!(first.sr_file_text.is_some());
     let text = first.sr_file_text.unwrap();
     assert!(text.starts_with("---\nid: SR-001\ntitle:"), "{text}");
     assert_eq!(SrFile::parse(&text).unwrap().id, "SR-001");
@@ -429,7 +445,7 @@ fn review_id_is_the_highest_on_the_ticket_plus_one_and_gaps_stay() {
         &clean("SR-008"),
     );
     assert_eq!(next.sr_id, "SR-008");
-    assert!(!next.sr_file_id_updated);
+    assert!(next.sr_file_text.is_none());
 
     let mut ranged = review_request("spec-review/integrity", 'a');
     ranged.first_id = Some(40);
@@ -712,7 +728,7 @@ fn a_disposition_round_disposes_exactly_the_open_findings() {
     assert_eq!((round1.sr_id.as_str(), round1.round), ("SR-001", Some(1)));
     let body = fake.comments.borrow().last().unwrap().body.clone();
     assert!(body.starts_with(&format!(
-        "<!-- reviewer-dispositions repo=example-org/example-repo visibility=private quoin=1.2.3 module=spec-artifacts-process@v1.0.0 id=SR-001 round=1 head={} mergeable=no model=model-x run=run-1 -->\n\n**SR-001 · #42 · FAIL**",
+        "<!-- reviewer-dispositions repo=example-org/example-repo visibility=private quoin=1.2.3 module=spec-artifacts-process@v1.0.0 id=SR-001 pr=example-repo#42 round=1 head={} mergeable=no model=model-x run=run-1 -->\n\n**SR-001 · #42 · FAIL**",
         head('b')
     )));
     assert!(body.contains("| FND-001 | fixed | - |"));
@@ -779,14 +795,17 @@ fn github_targets_are_refused_before_any_tracker_call() {
 fn a_post_labels_the_ticket_reads_back_and_reports_json() {
     let fake = Fake::default();
     let result = posted(&fake, &review_request("code-review", 'a'), &clean("SR-001"));
-    assert_eq!(*fake.calls.borrow(), ["ticket", "post", "label", "read"]);
+    assert_eq!(
+        *fake.calls.borrow(),
+        ["ticket", "post", "label", "read", "ticket"]
+    );
     let json = serde_json::to_value(&result).unwrap();
     assert_eq!(
         json,
         serde_json::json!({
             "ticket": "EX-7", "kind": "reviewer", "sr_id": "SR-001", "comment_id": "c1",
             "pr": "example-repo#42", "head": head('a'), "label": "added",
-            "read_back": "passed", "sr_file_id_updated": false
+            "read_back": "passed", "sr_file_id_updated": false, "outcome": "posted"
         })
     );
     let again = posted(
@@ -849,6 +868,10 @@ fn post_help_names_inputs_sections_refusals_and_output() {
         "sr_id",
         "comment_id",
         "read_back",
+        "--supersedes",
+        "6  post: posted, SR id collision",
+        "7  post: posted, SR file id not written",
+        "3  post: invalid input, nothing posted",
     ] {
         assert!(text.contains(word), "post help lacks {word}");
     }
@@ -870,8 +893,11 @@ fn merge_ready_help_names_inputs_rule_reasons_and_exits() {
         "artifact_without_dispositions",
         "finding_open",
         "head_not_covered",
+        "sr_id_collision",
+        "unbound_dispositions",
+        "step of the chain that covers --head",
         "exit=0",
-        "Exit 0 when ready, 1 when not ready",
+        "1  post: -                                   merge-ready: not ready",
     ] {
         assert!(text.contains(word), "merge-ready help lacks {word}");
     }
@@ -886,7 +912,7 @@ fn ready_request(at: char, methods: &[&str]) -> ReadyRequest {
     }
 }
 
-fn judge(fake: &Fake, request: &ReadyRequest, diff: &Lines) -> super::Readiness {
+fn judge(fake: &Fake, request: &ReadyRequest, diff: &dyn Diff) -> super::Readiness {
     evaluate(
         request,
         "EX-7",
@@ -1121,4 +1147,589 @@ fn merge_ready_reports_json_and_the_ready_flag() {
     let mut bad = ready_request('b', &[]);
     bad.head = "short".into();
     refused(merge_ready(&bad, &fake, &no_diff()), Code::Invalid, "full");
+}
+
+fn other_pr_review(method: &str) -> String {
+    let mut request = review_request(method, 'a');
+    request.pr = "example-repo#43".into();
+    plan(&request, &with_findings("SR-001", two_findings()), &[])
+        .unwrap()
+        .body
+}
+
+#[test]
+#[trace("FR-066-AC-9")]
+fn a_colliding_sr_id_is_reported_and_the_later_record_is_superseded() {
+    let fake = Fake::default();
+    // Another reviewer posts SR-001 for #43 just before this post lands.
+    *fake.race.borrow_mut() = Some((0, other_pr_review("code-review")));
+    let first = posted(&fake, &review_request("code-review", 'a'), &clean("SR-999"));
+    assert_eq!(first.outcome, super::PostOutcome::SrIdCollision);
+    assert_eq!(first.sr_id, "SR-001");
+    let collision = first.collision.clone().unwrap();
+    assert_eq!(collision.other_comment_id, "race");
+    assert_eq!(collision.supersede_comment_id, first.comment_id);
+    assert!(collision.repost);
+    assert!(
+        first.sr_file_text.is_none(),
+        "the loser keeps the old SR file id"
+    );
+
+    refused(
+        post(
+            &round_request("code-review", 'b', 1, true),
+            &clean("SR-001"),
+            &fake,
+        ),
+        Code::Invalid,
+        "--supersedes",
+    );
+    let mut wrong = review_request("code-review", 'a');
+    wrong.supersedes = Some("race".into());
+    refused(
+        post(&wrong, &clean("SR-002"), &fake),
+        Code::Invalid,
+        "names no colliding",
+    );
+
+    let mut again = review_request("code-review", 'a');
+    again.supersedes = Some(first.comment_id.clone());
+    let second = posted(&fake, &again, &clean("SR-001"));
+    assert_eq!(
+        (second.outcome, second.sr_id.as_str()),
+        (super::PostOutcome::Posted, "SR-002")
+    );
+    assert!(
+        fake.comments
+            .borrow()
+            .last()
+            .unwrap()
+            .body
+            .lines()
+            .next()
+            .unwrap()
+            .ends_with(&format!("supersedes={} -->", first.comment_id))
+    );
+    let records = record::read(&fake.comments.borrow());
+    assert!(records.superseded.contains(&first.comment_id));
+    assert_eq!(records.reviews.len(), 2);
+
+    // The earlier record is the winner: it is told of the collision but keeps its id.
+    let winner = Fake::default();
+    *winner.race.borrow_mut() = Some((59, other_pr_review("code-review")));
+    let kept = posted(
+        &winner,
+        &review_request("code-review", 'a'),
+        &clean("SR-999"),
+    );
+    let collision = kept.collision.unwrap();
+    assert!(!collision.repost);
+    assert_eq!(collision.supersede_comment_id, "race");
+    assert!(kept.sr_file_text.is_some());
+}
+
+#[test]
+#[trace("FR-067-AC-7")]
+fn colliding_ids_and_unbound_dispositions_are_never_ready() {
+    // Two PRs on one ticket hold SR-001.
+    let fake = Fake::default();
+    *fake.race.borrow_mut() = Some((0, other_pr_review("code-review")));
+    let ours = posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    for pr in ["example-repo#42", "example-repo#43"] {
+        let mut request = ready_request('a', &[]);
+        request.pr = pr.into();
+        let result = judge(&fake, &request, &no_diff());
+        assert!(
+            result.reasons.contains(&Reason::SrIdCollision {
+                sr: "SR-001".into(),
+                comment_ids: vec!["race".into(), ours.comment_id.clone()],
+            }),
+            "{pr}: {:?}",
+            result.reasons
+        );
+    }
+    // A dispositions record without pr= cannot be bound to either review.
+    let legacy = format!(
+        "<!-- reviewer-dispositions repo=example-org/example-repo id=SR-001 round=1 head={} mergeable=yes run=r -->\n\n```yaml\ndispositions:\n- fnd: FND-001\n  outcome: fixed\n  after_excerpt: x\n- fnd: FND-002\n  outcome: fixed\n  after_excerpt: x\n```",
+        head('b')
+    );
+    fake.comments
+        .borrow_mut()
+        .push(comment("legacy", 40, &legacy));
+    let result = judge(&fake, &ready_request('a', &[]), &no_diff());
+    assert!(result.reasons.contains(&Reason::UnboundDispositions {
+        sr: "SR-001".into(),
+        comment_id: "legacy".into(),
+        candidates: 2,
+    }));
+    assert!(
+        result
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::FindingOpen { fnd, .. } if fnd == "FND-001"))
+    );
+
+    // #43's own dispositions (pr=) bind to #43 only and never close #42's findings.
+    let other = Fake::default();
+    posted(
+        &other,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    let mut theirs = review_request("code-review", 'a');
+    theirs.pr = "example-repo#43".into();
+    theirs.first_id = Some(1);
+    let sibling = plan(&theirs, &with_findings("SR-001", two_findings()), &[])
+        .unwrap()
+        .body;
+    other
+        .comments
+        .borrow_mut()
+        .push(comment("sibling", 30, &sibling));
+    let round = DispositionData {
+        dispositions: vec![fixed("FND-001"), fixed("FND-002")],
+        new_findings: vec![],
+    };
+    let mut round_43 = round_request("code-review", 'b', 1, true);
+    round_43.pr = "example-repo#43".into();
+    refused(
+        post(&round_43, &dispositions_sr("SR-001", 1, &round, ""), &other),
+        Code::Invalid,
+        "collision",
+    );
+    let body = plan(
+        &round_request("code-review", 'b', 1, true),
+        &dispositions_sr("SR-001", 1, &round, ""),
+        &[comment("only", 1, &sibling)],
+    )
+    .unwrap_err();
+    assert_eq!(body.code, Code::NoReview);
+    let result = judge(&other, &ready_request('a', &[]), &no_diff());
+    assert!(
+        result
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::SrIdCollision { .. }))
+    );
+
+    // One PR with two reviewer records sharing an id.
+    let same = Fake::default();
+    let mut dup = review_request("gap-analysis", 'a');
+    dup.first_id = Some(1);
+    let a = plan(&review_request("code-review", 'a'), &clean("SR-001"), &[])
+        .unwrap()
+        .body;
+    let b = plan(&dup, &clean("SR-001"), &[]).unwrap().body;
+    same.comments
+        .borrow_mut()
+        .extend([comment("one", 1, &a), comment("two", 2, &b)]);
+    let result = judge(
+        &same,
+        &ready_request('a', &["code-review", "gap-analysis"]),
+        &no_diff(),
+    );
+    assert_eq!(
+        result.reasons,
+        [Reason::SrIdCollision {
+            sr: "SR-001".into(),
+            comment_ids: vec!["one".into(), "two".into()],
+        }]
+    );
+}
+
+struct Refuse;
+
+impl Diff for Refuse {
+    fn numstat(&self, from: &str, to: &str) -> Result<(u64, u64), String> {
+        assert!(
+            record::is_full_hash(from) && record::is_full_hash(to),
+            "{from} {to}"
+        );
+        Err("not in this repository".into())
+    }
+}
+
+#[test]
+#[trace("FR-067-AC-4")]
+fn option_shaped_commit_values_never_reach_git() {
+    let fake = Fake::default();
+    posted(&fake, &review_request("code-review", 'a'), &clean("SR-001"));
+    fake.comments.borrow_mut().push(comment(
+        "evil",
+        40,
+        &format!(
+            "<!-- lead-record repo=example-org/example-repo pr=example-repo#42 kind=final-fix from={} head=--output=/x fnd=SR-001/FND-001 -->",
+            head('a')
+        ),
+    ));
+    let result = judge(&fake, &ready_request('b', &[]), &Refuse);
+    assert!(
+        result
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::InvalidRecord { comment_id, .. } if comment_id == "evil"))
+    );
+    assert!(
+        result
+            .reasons
+            .iter()
+            .any(|r| matches!(r, Reason::HeadNotCovered { .. }))
+    );
+    let git = super::GitDiff(std::path::PathBuf::from("."));
+    assert!(
+        git.numstat("--output=/x", &head('a'))
+            .unwrap_err()
+            .contains("full commit")
+    );
+    assert!(
+        git.numstat(&head('a'), "-p")
+            .unwrap_err()
+            .contains("full commit")
+    );
+}
+
+#[test]
+#[trace("FR-067-AC-3")]
+fn a_final_fix_closes_findings_only_on_the_chain_to_the_head() {
+    let fake = Fake::default();
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", vec![finding("FND-001", Severity::High)]),
+    );
+    let round = DispositionData {
+        dispositions: vec![open("FND-001")],
+        new_findings: vec![],
+    };
+    let mut text = with_findings("SR-001", vec![finding("FND-001", Severity::High)]).text;
+    text.push_str(&format!(
+        "\n## Dispositions (round 1)\n\n{}\n",
+        yaml_block(&round)
+    ));
+    posted(
+        &fake,
+        &round_request("code-review", 'b', 1, false),
+        &SrFile::parse(&text).unwrap(),
+    );
+    lead(&fake, "final-fix", 'b', 'c', "fnd=SR-001/FND-001");
+    let diff = Lines(BTreeMap::from([((head('b'), head('c')), Ok((1, 1)))]));
+    let at_reviewed = judge(&fake, &ready_request('b', &[]), &diff);
+    assert_eq!(
+        at_reviewed.reasons,
+        [Reason::FindingOpen {
+            sr: "SR-001".into(),
+            fnd: "FND-001".into(),
+            latest: Some(Outcome::StillOpen)
+        }]
+    );
+    assert!(judge(&fake, &ready_request('c', &[]), &diff).ready);
+}
+
+/// A tracker handle the run tests lend to `run_with`.
+struct Lent<'a>(&'a Fake);
+
+impl Tracker for Lent<'_> {
+    fn ticket(&self, key: &str) -> Result<Ticket, String> {
+        self.0.ticket(key)
+    }
+    fn post_comment(&self, issue: &str, body: &str) -> Result<String, String> {
+        self.0.post_comment(issue, body)
+    }
+    fn comment_body(&self, id: &str) -> Result<String, String> {
+        self.0.comment_body(id)
+    }
+    fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String> {
+        self.0.ensure_label(ticket, name)
+    }
+}
+
+fn run(fake: &Fake, args: &[&str]) -> (u8, serde_json::Value) {
+    let tracker =
+        || -> Result<Box<dyn Tracker + '_>, super::ReviewError> { Ok(Box::new(Lent(fake))) };
+    let diff = |_: &std::path::Path| -> Box<dyn Diff> { Box::new(no_diff()) };
+    let env = super::Env {
+        tracker: &tracker,
+        diff: &diff,
+    };
+    let cli = Cli::try_parse_from(std::iter::once("review").chain(args.iter().copied())).unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = super::run_with(cli.command, &env, &mut out, &mut err);
+    let json = serde_json::from_slice(&out).unwrap_or(serde_json::Value::Null);
+    (code, json)
+}
+
+fn post_args<'a>(file: &'a str, head: &'a str, ticket: &'a str) -> Vec<&'a str> {
+    vec![
+        "post",
+        "--ticket",
+        ticket,
+        "--pr",
+        "example-repo#42",
+        "--repo",
+        "example-org/example-repo",
+        "--method",
+        "code-review",
+        "--lang",
+        "rust",
+        "--head",
+        head,
+        "--model",
+        "m",
+        "--run",
+        "r",
+        "--visibility",
+        "private",
+        "--quoin",
+        "1",
+        "--module",
+        "m@1",
+        "--file",
+        file,
+    ]
+}
+
+#[test]
+#[trace("FR-066-AC-7", "FR-066-AC-10", "FR-067-AC-5")]
+fn exit_statuses_follow_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sr.md");
+    std::fs::write(&path, clean("SR-999").text).unwrap();
+    let file = path.to_str().unwrap();
+    let (a, b) = (head('a'), head('b'));
+
+    let fake = Fake::default();
+    let (code, json) = run(&fake, &post_args(file, &a, "EX-7"));
+    assert_eq!((code, json["outcome"].as_str()), (0, Some("posted")));
+    assert_eq!(json["sr_file_id_updated"], true);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("id: SR-001")
+    );
+    assert_eq!(run(&fake, &post_args(file, &a, "EX-7")).0, 2);
+    assert_eq!(
+        run(&fake, &post_args(file, &a, "example-org/example-repo#7")).0,
+        2
+    );
+    assert_eq!(run(&Fake::default(), &post_args(file, "abc", "EX-7")).0, 3);
+    let down = Fake {
+        down: true,
+        ..Fake::default()
+    };
+    assert_eq!(run(&down, &post_args(file, &a, "EX-7")).0, 4);
+    let mangled = Fake {
+        mangle: true,
+        ..Fake::default()
+    };
+    let (code, json) = run(&mangled, &post_args(file, &a, "EX-7"));
+    assert_eq!((code, json["comment_id"].as_str()), (4, Some("c1")));
+
+    let race = Fake::default();
+    *race.race.borrow_mut() = Some((0, other_pr_review("code-review")));
+    let (code, json) = run(&race, &post_args(file, &a, "EX-7"));
+    assert_eq!(
+        (code, json["outcome"].as_str()),
+        (6, Some("sr_id_collision"))
+    );
+
+    std::fs::write(&path, clean("SR-999").text).unwrap();
+    let mut readonly = std::fs::metadata(&path).unwrap().permissions();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&path, readonly).unwrap();
+    let (code, json) = run(&Fake::default(), &post_args(file, &a, "EX-7"));
+    assert_eq!(
+        (code, json["outcome"].as_str(), json["comment_id"].as_str()),
+        (7, Some("sr_file_not_updated"), Some("c1"))
+    );
+    assert!(json["sr_file_error"].is_string());
+
+    let ready = |head: &str, ticket: &str| -> Vec<String> {
+        [
+            "merge-ready",
+            "--ticket",
+            ticket,
+            "--pr",
+            "example-repo#42",
+            "--head",
+            head,
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect()
+    };
+    let call = |fake: &Fake, args: Vec<String>| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        run(fake, &args)
+    };
+    let (code, json) = call(&fake, ready(&a, "EX-7"));
+    assert_eq!((code, json["ready"].as_bool()), (0, Some(true)));
+    let (code, json) = call(&fake, ready(&b, "EX-7"));
+    assert_eq!((code, json["ready"].as_bool()), (1, Some(false)));
+    assert_eq!(
+        call(&fake, ready(&a, "https://github.com/x/y/issues/1")).0,
+        2
+    );
+    assert_eq!(call(&fake, ready("short", "EX-7")).0, 3);
+    assert_eq!(call(&down, ready(&a, "EX-7")).0, 4);
+}
+
+#[test]
+#[trace("FR-066-AC-6", "FR-067-AC-5")]
+fn a_ticket_the_tracker_resolves_to_another_identifier_is_refused() {
+    let fake = Fake {
+        identifier: Some("EX-8".into()),
+        ..Fake::default()
+    };
+    refused(
+        post(&review_request("code-review", 'a'), &clean("SR-001"), &fake),
+        Code::Invalid,
+        "resolved EX-7 to EX-8",
+    );
+    refused(
+        merge_ready(&ready_request('a', &[]), &fake, &no_diff()),
+        Code::Invalid,
+        "resolved EX-7 to EX-8",
+    );
+    assert!(!fake.calls.borrow().contains(&"post"));
+}
+
+/// A scripted GraphQL transport: replies in order, records every request.
+struct Script {
+    replies: RefCell<std::collections::VecDeque<serde_json::Value>>,
+    sent: RefCell<Vec<(String, serde_json::Value)>>,
+}
+
+impl Script {
+    fn new(replies: Vec<serde_json::Value>) -> Self {
+        Self {
+            replies: RefCell::new(replies.into()),
+            sent: RefCell::new(Vec::new()),
+        }
+    }
+    fn operations(&self) -> Vec<String> {
+        self.sent
+            .borrow()
+            .iter()
+            .map(|(q, _)| {
+                q.split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .split('(')
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect()
+    }
+}
+
+impl super::GraphQl for Script {
+    fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String> {
+        self.sent.borrow_mut().push((query.to_owned(), variables));
+        self.replies
+            .borrow_mut()
+            .pop_front()
+            .ok_or_else(|| "no scripted reply".into())
+    }
+}
+
+fn ticket_on_team(labels: &[&str]) -> Ticket {
+    Ticket {
+        id: "issue-1".into(),
+        identifier: "EX-7".into(),
+        team_id: "team-1".into(),
+        labels: labels.iter().map(|l| (*l).to_owned()).collect(),
+        comments: vec![],
+    }
+}
+
+#[test]
+#[trace("FR-066-AC-7")]
+fn the_label_is_reused_from_the_workspace_or_team_and_created_only_when_absent() {
+    use serde_json::json;
+    let added = json!({"issueAddLabel": {"success": true}});
+
+    let script = Script::new(vec![]);
+    let present =
+        super::LinearTracker(script).ensure_label(&ticket_on_team(&["has-review"]), "has-review");
+    assert_eq!(present, Ok(LabelChange::Present));
+
+    for (found, reused) in [
+        (
+            json!([{"id": "workspace-label", "team": null}]),
+            "workspace-label",
+        ),
+        (
+            json!([{"id": "other", "team": {"id": "team-2"}}, {"id": "team-label", "team": {"id": "team-1"}}]),
+            "team-label",
+        ),
+    ] {
+        let tracker = super::LinearTracker(Script::new(vec![
+            json!({"issueLabels": {"nodes": found}}),
+            added.clone(),
+        ]));
+        assert_eq!(
+            tracker.ensure_label(&ticket_on_team(&[]), "has-review"),
+            Ok(LabelChange::Added)
+        );
+        assert_eq!(tracker.0.operations(), ["ReviewLabel", "ReviewLabelAdd"]);
+        assert_eq!(
+            tracker.0.sent.borrow()[1].1,
+            json!({"id": "issue-1", "labelId": reused})
+        );
+    }
+
+    let tracker = super::LinearTracker(Script::new(vec![
+        json!({"issueLabels": {"nodes": [{"id": "other", "team": {"id": "team-2"}}]}}),
+        json!({"issueLabelCreate": {"success": true, "issueLabel": {"id": "new-label"}}}),
+        added,
+    ]));
+    assert_eq!(
+        tracker.ensure_label(&ticket_on_team(&[]), "has-review"),
+        Ok(LabelChange::Added)
+    );
+    assert_eq!(
+        tracker.0.operations(),
+        ["ReviewLabel", "ReviewLabelCreate", "ReviewLabelAdd"]
+    );
+    let sent = tracker.0.sent.borrow();
+    assert_eq!(sent[1].1, json!({"name": "has-review", "teamId": "team-1"}));
+    assert_eq!(sent[2].1, json!({"id": "issue-1", "labelId": "new-label"}));
+}
+
+#[test]
+#[trace("FR-066-AC-7")]
+fn tracker_requests_and_errors_carry_no_credential() {
+    use serde_json::json;
+    let tracker = super::LinearTracker(Script::new(vec![
+        json!({"issue": {"id": "issue-1", "identifier": "EX-7", "team": {"id": "team-1"}, "labels": {"nodes": []},
+            "comments": {"nodes": [{"id": "a", "createdAt": "2026-01-01T00:00:00Z", "body": "x"}], "pageInfo": {"hasNextPage": true, "endCursor": "p2"}}}}),
+        json!({"issue": {"id": "issue-1", "identifier": "EX-7", "team": {"id": "team-1"}, "labels": {"nodes": []},
+            "comments": {"nodes": [{"id": "b", "createdAt": "2026-01-01T00:01:00Z", "body": "y"}], "pageInfo": {"hasNextPage": false, "endCursor": null}}}}),
+        json!({"commentCreate": {"success": true, "comment": {"id": "c9"}}}),
+        json!({"comment": {"id": "c9", "body": "z"}}),
+    ]));
+    let ticket = tracker.ticket("EX-7").unwrap();
+    assert_eq!(ticket.comments.len(), 2);
+    assert_eq!(tracker.post_comment("issue-1", "z"), Ok("c9".into()));
+    assert_eq!(tracker.comment_body("c9"), Ok("z".into()));
+    let sent = tracker.0.sent.borrow();
+    assert_eq!(sent[1].1["after"], "p2");
+    assert_eq!(sent[2].1, json!({"issueId": "issue-1", "body": "z"}));
+    for (_, variables) in sent.iter() {
+        let text = variables.to_string().to_ascii_lowercase();
+        assert!(
+            !text.contains("key") && !text.contains("authorization") && !text.contains("token")
+        );
+    }
+
+    // The real client against a closed port: its error names no part of the key.
+    let secret = "lin_api_DO_NOT_PRINT_0123456789";
+    let source = crate::LinearGraphQlSource::with_endpoint(secret, "http://127.0.0.1:1").unwrap();
+    let error = super::LinearTracker(source).ticket("EX-7").unwrap_err();
+    assert!(!error.contains("DO_NOT_PRINT"), "{error}");
 }

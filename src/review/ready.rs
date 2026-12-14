@@ -3,7 +3,7 @@
 
 //! `review merge-ready`: whether a pull request's review record allows a merge.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::{
     Code, ReviewError,
     post::check_ticket_key,
-    record::{self, DispositionRecord, LeadKind, Outcome, Records, ReviewRecord, pr_key, sr_id},
+    record::{self, LeadKind, Outcome, Records, ReviewRecord, pr_key, sr_id},
     tracker::{Diff, Tracker},
 };
 
@@ -45,6 +45,22 @@ pub enum Reason {
         comment_id: String,
         /// What is wrong.
         detail: String,
+    },
+    /// Another reviewer record on the ticket carries the SR id of one of this PR's reviews.
+    SrIdCollision {
+        /// The shared SR id.
+        sr: String,
+        /// Every reviewer record carrying it.
+        comment_ids: Vec<String>,
+    },
+    /// A dispositions record with one of this PR's SR ids binds to no single review.
+    UnboundDispositions {
+        /// The SR id it names.
+        sr: String,
+        /// The dispositions comment.
+        comment_id: String,
+        /// How many reviewer records it could belong to.
+        candidates: usize,
     },
     /// An artifact with findings has no dispositions record.
     ArtifactWithoutDispositions {
@@ -109,21 +125,28 @@ pub struct Readiness {
     pub reasons: Vec<Reason>,
 }
 
-/// Coverage from the reviewed head through passing rebase and one-line final-fix records.
-#[implements("FR-067-AC-4")]
+/// Coverage from the reviewed head through passing rebase and one-line final-fix
+/// records. On success, the findings closed by the final-fix records on the chain
+/// that reaches `head`.
+#[implements("FR-067-AC-3", "FR-067-AC-4")]
 fn covers(
     reviewed: &str,
     head: &str,
     pr: &str,
     records: &Records,
     diff: &dyn Diff,
-) -> Result<(), Vec<String>> {
-    let mut covered = BTreeSet::from([reviewed.to_owned()]);
+) -> Result<BTreeSet<(u64, String)>, Vec<String>> {
+    // Each covered commit maps to the lead record that first reached it.
+    let mut covered: BTreeMap<String, Option<usize>> =
+        BTreeMap::from([(reviewed.to_owned(), None)]);
     let mut detail = BTreeSet::new();
     loop {
         let mut grew = false;
-        for lead in &records.lead {
-            if lead.pr != pr || !covered.contains(&lead.from) || covered.contains(&lead.head) {
+        for (index, lead) in records.lead.iter().enumerate() {
+            if lead.pr != pr
+                || !covered.contains_key(&lead.from)
+                || covered.contains_key(&lead.head)
+            {
                 continue;
             }
             let step = match &lead.kind {
@@ -143,7 +166,7 @@ fn covers(
             };
             match step {
                 Ok(()) => {
-                    covered.insert(lead.head.clone());
+                    covered.insert(lead.head.clone(), Some(index));
                     grew = true;
                 }
                 Err(e) => {
@@ -155,15 +178,30 @@ fn covers(
             break;
         }
     }
-    if covered.contains(head) {
-        Ok(())
-    } else {
-        Err(detail.into_iter().collect())
+    let mut closes = BTreeSet::new();
+    let mut at = covered
+        .get(head)
+        .ok_or_else(|| detail.into_iter().collect::<Vec<_>>())?;
+    while let Some(index) = at {
+        let Some(lead) = records.lead.get(*index) else {
+            break;
+        };
+        if let LeadKind::FinalFix { closes: named } = &lead.kind {
+            closes.extend(named.iter().cloned());
+        }
+        at = covered.get(&lead.from).unwrap_or(&None);
     }
+    Ok(closes)
 }
 
 /// Judge the pull request from the ticket's records.
-#[implements("FR-067-AC-1", "FR-067-AC-2", "FR-067-AC-3", "FR-067-AC-4")]
+#[implements(
+    "FR-067-AC-1",
+    "FR-067-AC-2",
+    "FR-067-AC-3",
+    "FR-067-AC-4",
+    "FR-067-AC-7"
+)]
 pub(crate) fn evaluate(
     request: &ReadyRequest,
     ticket: &str,
@@ -188,22 +226,11 @@ pub(crate) fn evaluate(
         .map(|(r, _)| r)
         .filter(|r| r.contains('/'));
     let mut reasons = Vec::new();
-    let mut reviews: Vec<&ReviewRecord> = Vec::new();
-    let mut seen = BTreeSet::new();
-    for review in records
+    let reviews: Vec<&ReviewRecord> = records
         .reviews
         .iter()
         .filter(|r| r.pr == pr && owner_repo.is_none_or(|o| r.repo == o))
-    {
-        if seen.insert((review.repo.as_str(), review.sr)) {
-            reviews.push(review);
-        } else {
-            reasons.push(Reason::InvalidRecord {
-                comment_id: review.stamp.comment_id.clone(),
-                detail: format!("a second reviewer record for {}", sr_id(review.sr)),
-            });
-        }
-    }
+        .collect();
     let artifacts: BTreeSet<(String, u64)> =
         reviews.iter().map(|r| (r.repo.clone(), r.sr)).collect();
     for bad in &records.invalid {
@@ -226,25 +253,62 @@ pub(crate) fn evaluate(
             });
         }
     }
-    let closed_by_fix: BTreeSet<(u64, String)> = records
-        .lead
-        .iter()
-        .filter(|l| l.pr == pr)
-        .filter_map(|l| match &l.kind {
-            LeadKind::FinalFix { closes } => Some(closes.iter().cloned()),
-            LeadKind::Rebase { .. } => None,
-        })
-        .flatten()
-        .collect();
-    let mut summary = Vec::new();
-    let mut latest: Option<(i64, &str)> = None;
-    for review in &reviews {
-        let id = sr_id(review.sr);
-        let rounds: Vec<&DispositionRecord> = records
-            .dispositions
+    for (repo, sr) in &artifacts {
+        let sharing: Vec<String> = records
+            .reviews
             .iter()
-            .filter(|d| d.repo == review.repo && d.sr == review.sr)
+            .filter(|r| &r.repo == repo && r.sr == *sr)
+            .map(|r| r.stamp.comment_id.clone())
             .collect();
+        if sharing.len() > 1 {
+            reasons.push(Reason::SrIdCollision {
+                sr: sr_id(*sr),
+                comment_ids: sharing,
+            });
+        }
+    }
+    for d in &records.dispositions {
+        if !artifacts.contains(&(d.repo.clone(), d.sr)) && d.pr.as_deref() != Some(pr.as_str()) {
+            continue;
+        }
+        let candidates = record::candidates(records, d);
+        let ours = candidates.iter().any(|r| r.pr == pr);
+        if candidates.len() != 1 && (ours || d.pr.as_deref() == Some(pr.as_str())) {
+            reasons.push(Reason::UnboundDispositions {
+                sr: sr_id(d.sr),
+                comment_id: d.stamp.comment_id.clone(),
+                candidates: candidates.len(),
+            });
+        }
+    }
+    let mut latest: Option<(i64, &str)> = None;
+    let mut per_review = Vec::new();
+    for review in &reviews {
+        let rounds = record::bound(records, review);
+        let stamps = std::iter::once((review.stamp.at_ms, review.head.as_str()))
+            .chain(rounds.iter().map(|d| (d.stamp.at_ms, d.head.as_str())));
+        for (at, head) in stamps {
+            if latest.is_none_or(|(t, _)| at >= t) {
+                latest = Some((at, head));
+            }
+        }
+        per_review.push((*review, rounds));
+    }
+    let reviewed_head = latest.map(|(_, h)| h.to_owned());
+    let mut closed_by_fix = BTreeSet::new();
+    if let Some(reviewed) = &reviewed_head {
+        match covers(reviewed, &request.head, &pr, records, diff) {
+            Ok(closes) => closed_by_fix = closes,
+            Err(detail) => reasons.push(Reason::HeadNotCovered {
+                reviewed_head: reviewed.clone(),
+                head: request.head.clone(),
+                detail,
+            }),
+        }
+    }
+    let mut summary = Vec::new();
+    for (review, rounds) in per_review {
+        let id = sr_id(review.sr);
         if !review.data.findings.is_empty() && rounds.is_empty() {
             reasons.push(Reason::ArtifactWithoutDispositions { sr: id.clone() });
         }
@@ -257,13 +321,6 @@ pub(crate) fn evaluate(
                     fnd,
                     latest: outcome,
                 });
-            }
-        }
-        let stamps = std::iter::once((review.stamp.at_ms, review.head.as_str()))
-            .chain(rounds.iter().map(|d| (d.stamp.at_ms, d.head.as_str())));
-        for (at, head) in stamps {
-            if latest.is_none_or(|(t, _)| at >= t) {
-                latest = Some((at, head));
             }
         }
         let mut numbers: Vec<u64> = rounds.iter().map(|d| d.round).collect();
@@ -280,16 +337,6 @@ pub(crate) fn evaluate(
             rounds: numbers,
             mergeable,
             comment_id: review.stamp.comment_id.clone(),
-        });
-    }
-    let reviewed_head = latest.map(|(_, h)| h.to_owned());
-    if let Some(reviewed) = &reviewed_head
-        && let Err(detail) = covers(reviewed, &request.head, &pr, records, diff)
-    {
-        reasons.push(Reason::HeadNotCovered {
-            reviewed_head: reviewed.clone(),
-            head: request.head.clone(),
-            detail,
         });
     }
     Ok(Readiness {

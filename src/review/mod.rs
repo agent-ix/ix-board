@@ -10,18 +10,22 @@ mod record;
 mod sr_file;
 mod tracker;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use clap::{Args, Subcommand, ValueEnum};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
-pub use post::{Kind, PostRequest, Posted};
+pub use post::{Collision, Kind, PostOutcome, PostRequest, Posted};
 pub use ready::{Artifact, Readiness, ReadyRequest, Reason};
 pub use record::Provenance;
-pub use tracker::{Diff, GitDiff, LabelChange, LinearTracker, Ticket, Tracker};
+pub use tracker::{Diff, GitDiff, GraphQl, LabelChange, LinearTracker, Ticket, Tracker};
 
-/// Why a review command stopped.
+/// Why a review command stopped before or while writing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Code {
@@ -44,10 +48,17 @@ pub enum Code {
 }
 
 impl Code {
-    fn exit(self) -> u8 {
+    /// The process exit status, per the exit table in the help.
+    #[implements("FR-066-AC-7", "FR-067-AC-5")]
+    pub fn exit(self) -> u8 {
         match self {
+            Self::GithubTarget
+            | Self::Duplicate
+            | Self::AlreadyReviewed
+            | Self::NoReview
+            | Self::Round => 2,
+            Self::Invalid => 3,
             Self::Tracker | Self::ReadBack => 4,
-            _ => 2,
         }
     }
 }
@@ -67,6 +78,9 @@ pub struct ReviewError {
     /// The comment concerned, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_id: Option<String>,
+    /// A second comment concerned, such as a record sharing the SR id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_comment_id: Option<String>,
 }
 
 impl ReviewError {
@@ -76,11 +90,29 @@ impl ReviewError {
             message: message.into(),
             sr_id: None,
             comment_id: None,
+            other_comment_id: None,
         }
     }
 }
 
-const POST_HELP: &str = "\
+/// One exit-status table for both commands; the FRs and docs carry the same rows.
+macro_rules! exit_table {
+    () => {
+        "\
+Exit status:
+  0  post: posted, read back, SR id unique     merge-ready: ready
+  1  post: -                                   merge-ready: not ready
+  2  post: refused, nothing posted             merge-ready: refused (GitHub target)
+  3  post: invalid input, nothing posted       merge-ready: invalid input
+  4  post: tracker failure, or posted and the  merge-ready: tracker failure
+     read-back failed (comment id given)
+  6  post: posted, SR id collision             merge-ready: -
+  7  post: posted, SR file id not written      merge-ready: -"
+    };
+}
+
+const POST_HELP: &str = concat!(
+    "\
 Record one review method's result, or one disposition round of it, as one marked
 comment on the pull request's tracker ticket (Linear). Review records go to the
 tracker only: a GitHub URL or owner/repo#n given as the ticket is refused.
@@ -89,12 +121,21 @@ Review (no --round): reads the SR file, allocates the SR id (highest SR-NNN on
 the ticket plus one, or --first-id if higher; three digits at least), builds the
 `<!-- reviewer ... -->` marker, the `**SR-NNN · #N · PASS|FAIL**` heading, the
 findings table and the `+++ [reviewer data]` yaml block, posts it, adds the
-has-review label, reads the comment back and checks it, then writes the
+has-review label, reads the comment back and checks it, re-reads the ticket to
+check that no other reviewer record carries the same SR id, then writes the
 allocated id into the SR file's frontmatter.
+
+SR id collision (exit 6): two reviewers allocated the same id at once. The later
+record (by creation time, then comment id) is superseded: its reviewer posts the
+review again with --supersedes <that comment id>, which takes the next free id
+and marks the old comment as replaced. 'collision.repost' says whether that is
+this record. Readers ignore a superseded record; until the re-post exists,
+merge-ready is not ready for the PRs concerned.
 
 Disposition round (--round N --mergeable yes|no): the SR id is the one the
 ticket's reviewer record for this PR and method carries, and the SR file's id
-must match it. Posts a `<!-- reviewer-dispositions ... -->` record.
+must match it. Posts a `<!-- reviewer-dispositions ... pr=<repo>#<n> ... -->`
+record.
 
 SR file sections read (a quire SpecReview):
   ## Summary                              prose after the heading
@@ -109,54 +150,76 @@ SR file sections read (a quire SpecReview):
 
 Refused (exit 2, nothing posted): a GitHub target; a record for the same PR,
 method and head (duplicate) or for the same PR and method at another head; a
-disposition round already present or not above the artifact's latest round;
-data that breaks the record rules (clean vs findings, table ids or severities
-that differ from the data block, an empty required field, a severity other than
-high or medium, a trace finding without test_id/claimed_ac/correct_ac, an excerpt
-over 600 characters, a disposition set other than the open findings, fixed
-without after_excerpt, another outcome without reason, --mergeable yes while a
-finding stays still-open or a new one is added); prose with a bare --- line, a
-+++ line or a yaml fence.
+disposition round with no review, already present, or not above the artifact's
+latest round.
+
+Invalid (exit 3, nothing posted): data that breaks the record rules (clean vs
+findings, table ids or severities that differ from the data block, an empty
+required field, a severity other than high or medium, a trace finding without
+test_id/claimed_ac/correct_ac, an excerpt over 600 characters, a disposition set
+other than the open findings, fixed without after_excerpt, another outcome
+without reason, --mergeable yes while a finding stays still-open or a new one is
+added, a round on an artifact whose SR id collides); prose with a bare --- line,
+a +++ line or a yaml fence; a malformed input.
 
 Output: one JSON object
-  {\"ticket\",\"kind\",\"sr_id\",\"round\",\"comment_id\",\"pr\",\"head\",
-   \"label\":\"present|added\",\"read_back\":\"passed\",\"sr_file_id_updated\"}
-On failure: {\"error\":<code>,\"message\",\"sr_id\"?,\"comment_id\"?}; exit 2 for a
-refusal, 4 when the tracker fails or the read-back does not match.";
+  {\"outcome\":\"posted|sr_id_collision|sr_file_not_updated\",\"ticket\",\"kind\",
+   \"sr_id\",\"round\",\"comment_id\",\"pr\",\"head\",\"label\":\"present|added\",
+   \"read_back\":\"passed\",\"sr_file_id_updated\",\"sr_file_error\"?,
+   \"collision\"?:{\"other_comment_id\",\"supersede_comment_id\",\"repost\"}}
+On a refusal or failure: {\"error\":<code>,\"message\",\"sr_id\"?,\"comment_id\"?,
+\"other_comment_id\"?}.
 
-const READY_HELP: &str = "\
+",
+    exit_table!()
+);
+
+const READY_HELP: &str = concat!(
+    "\
 Say whether a pull request's review record on the tracker ticket allows a merge.
-Reads the ticket's reviewer and reviewer-dispositions markers for this PR and its
+Reads the ticket's reviewer and reviewer-dispositions markers and the PR's
 lead-record rebase and final-fix records. Checks, GitHub mergeability and CI are
 not judged here.
 
 Reasons (each named in 'reasons'):
   no_review_record              no reviewer record names this PR
   method_not_reviewed           a --method has no reviewer record for this PR
-  invalid_record                a record for this PR is incomplete or unparseable,
-                                or a second reviewer record for one artifact
+  invalid_record                a record for this PR is incomplete or unparseable
+  sr_id_collision               another reviewer record on the ticket carries the
+                                SR id of one of this PR's reviews
+  unbound_dispositions          a dispositions record with one of this PR's SR ids
+                                cannot be bound to exactly one review
   artifact_without_dispositions an artifact with findings has no dispositions record
   finding_open                  a finding's latest outcome (highest round) is
-                                still-open or missing, and no final-fix record
-                                names it as SR-NNN/FND-NNN
+                                still-open or missing, and no final-fix record on
+                                the covered chain names it as SR-NNN/FND-NNN
   head_not_covered              --head is not covered from the reviewed head
 
-Coverage: the reviewed head is the head= of the latest-created reviewer or
+Binding: a dispositions record belongs to the one reviewer record with the same
+repository and SR id, and the same PR when the marker names one. None or several
+candidates leave it unbound.
+
+Coverage: the reviewed head is the head= of the latest-created reviewer or bound
 reviewer-dispositions record of this PR. A head is covered when it is the
 reviewed head, or one step from a covered commit C by a rebase record with
 exit=0 from C, or by a final-fix record from C whose `git diff --numstat` in
---repo-dir adds at most one line and deletes at most one.
+--repo-dir adds at most one line and deletes at most one. Commit values must be
+full hashes. A final-fix record closes the findings it names only when it is a
+step of the chain that covers --head.
 
 Output: one JSON object {\"ready\",\"ticket\",\"pr\",\"head\",\"reviewed_head\",
-\"artifacts\",\"reasons\"}. Exit 0 when ready, 1 when not ready, 2 for a refused
-input (a GitHub target), 3 for an invalid input, 4 when the tracker fails.";
+\"artifacts\",\"reasons\"}, on stdout whether ready or not.
+
+",
+    exit_table!()
+);
 
 /// Review record commands.
 #[derive(Subcommand, Debug)]
 pub enum Command {
     /// Record a review or a disposition round on the ticket.
     #[command(long_about = POST_HELP)]
-    Post(PostArgs),
+    Post(Box<PostArgs>),
     /// Say whether a pull request's review record allows a merge.
     #[command(long_about = READY_HELP)]
     MergeReady(ReadyArgs),
@@ -223,6 +286,9 @@ pub struct PostArgs {
     /// First SR id of the brief's range, such as SR-040.
     #[arg(long)]
     pub first_id: Option<String>,
+    /// Comment id of this method's colliding reviewer record to replace (after exit 6).
+    #[arg(long)]
+    pub supersedes: Option<String>,
     /// public or private; read with `gh repo view` when omitted.
     #[arg(long)]
     pub visibility: Option<String>,
@@ -328,26 +394,25 @@ fn provenance(args: &PostArgs) -> Result<Provenance, ReviewError> {
     })
 }
 
-fn emit<T: Serialize>(value: &T) {
-    match serde_json::to_string(value) {
-        Ok(text) => println!("{text}"),
-        Err(e) => eprintln!("{e}"),
+fn emit<T: Serialize>(out: &mut dyn Write, value: &T) {
+    if let Ok(text) = serde_json::to_string(value) {
+        let _ = writeln!(out, "{text}");
     }
 }
 
-fn fail(error: &ReviewError) -> ExitCode {
-    eprintln!("{}", error.message);
-    emit(error);
-    ExitCode::from(error.code.exit())
+fn fail(out: &mut dyn Write, err: &mut dyn Write, error: &ReviewError) -> u8 {
+    let _ = writeln!(err, "{}", error.message);
+    emit(out, error);
+    error.code.exit()
 }
 
-fn tracker() -> Result<LinearTracker, ReviewError> {
-    crate::LinearGraphQlSource::from_env()
-        .map(LinearTracker)
-        .map_err(|e| ReviewError::new(Code::Tracker, e.to_string()))
+/// The tracker and repository a command runs against.
+pub(crate) struct Env<'a> {
+    pub tracker: &'a dyn Fn() -> Result<Box<dyn Tracker + 'a>, ReviewError>,
+    pub diff: &'a dyn Fn(&Path) -> Box<dyn Diff>,
 }
 
-fn run_post(args: &PostArgs) -> Result<Posted, ReviewError> {
+fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
     post::check_ticket_key(&args.ticket)?;
     let first_id = args
         .first_id
@@ -378,36 +443,45 @@ fn run_post(args: &PostArgs) -> Result<Posted, ReviewError> {
         first_id,
         round: args.round,
         mergeable: args.mergeable.map(|m| matches!(m, YesNo::Yes)),
+        supersedes: args.supersedes.clone(),
     };
-    let posted = post::post(&request, &sr, &tracker()?)?;
-    if let Some(text) = &posted.sr_file_text {
-        std::fs::write(&args.file, text).map_err(|e| {
-            let mut error = ReviewError::new(
-                Code::Invalid,
-                format!(
-                    "posted {}, but cannot write its id into {}: {e}",
-                    posted.sr_id,
-                    args.file.display()
-                ),
-            );
-            error.comment_id = Some(posted.comment_id.clone());
-            error.sr_id = Some(posted.sr_id.clone());
-            error
-        })?;
-    }
+    let tracker = (env.tracker)()?;
+    let mut posted = post::post(&request, &sr, tracker.as_ref())?;
+    post::write_sr_file(&mut posted, |text| {
+        std::fs::write(&args.file, text)
+            .map_err(|e| format!("cannot write {}: {e}", args.file.display()))
+    });
     Ok(posted)
 }
 
-/// Run a parsed review command; JSON on stdout.
-#[implements("FR-066-AC-7", "FR-066-AC-8", "FR-067-AC-5", "FR-067-AC-6")]
-pub fn run(command: Command) -> ExitCode {
+/// Run a parsed command against the given tracker and repository; JSON on `out`.
+#[implements(
+    "FR-066-AC-7",
+    "FR-066-AC-8",
+    "FR-066-AC-10",
+    "FR-067-AC-5",
+    "FR-067-AC-6"
+)]
+pub(crate) fn run_with(
+    command: Command,
+    env: &Env<'_>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
     match command {
-        Command::Post(args) => match run_post(&args) {
+        Command::Post(args) => match run_post(&args, env) {
             Ok(posted) => {
-                emit(&posted);
-                ExitCode::SUCCESS
+                if posted.outcome != PostOutcome::Posted {
+                    let _ = writeln!(
+                        err,
+                        "posted {} as {}, outcome {:?}",
+                        posted.comment_id, posted.sr_id, posted.outcome
+                    );
+                }
+                emit(out, &posted);
+                posted.outcome.exit()
             }
-            Err(error) => fail(&error),
+            Err(error) => fail(out, err, &error),
         },
         Command::MergeReady(args) => {
             let request = ReadyRequest {
@@ -417,26 +491,39 @@ pub fn run(command: Command) -> ExitCode {
                 methods: args.methods,
             };
             let result = post::check_ticket_key(&request.ticket)
-                .and_then(|()| tracker())
-                .and_then(|t| ready::merge_ready(&request, &t, &GitDiff(args.repo_dir)));
+                .and_then(|()| (env.tracker)())
+                .and_then(|t| {
+                    ready::merge_ready(&request, t.as_ref(), (env.diff)(&args.repo_dir).as_ref())
+                });
             match result {
                 Ok(readiness) => {
-                    emit(&readiness);
-                    if readiness.ready {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::from(1)
-                    }
+                    emit(out, &readiness);
+                    if readiness.ready { 0 } else { 1 }
                 }
-                Err(error) if error.code == Code::Invalid => {
-                    eprintln!("{}", error.message);
-                    emit(&error);
-                    ExitCode::from(3)
-                }
-                Err(error) => fail(&error),
+                Err(error) => fail(out, err, &error),
             }
         }
     }
+}
+
+/// Run a parsed review command against Linear and the local repository.
+pub fn run(command: Command) -> ExitCode {
+    let tracker = || -> Result<Box<dyn Tracker>, ReviewError> {
+        crate::LinearGraphQlSource::from_env()
+            .map(|source| Box::new(LinearTracker(source)) as Box<dyn Tracker>)
+            .map_err(|e| ReviewError::new(Code::Tracker, e.to_string()))
+    };
+    let diff = |dir: &Path| -> Box<dyn Diff> { Box::new(GitDiff(dir.to_path_buf())) };
+    let env = Env {
+        tracker: &tracker,
+        diff: &diff,
+    };
+    ExitCode::from(run_with(
+        command,
+        &env,
+        &mut std::io::stdout().lock(),
+        &mut std::io::stderr().lock(),
+    ))
 }
 
 #[cfg(test)]
