@@ -37,6 +37,7 @@ mod relay_identity;
 pub mod retro;
 mod scope;
 mod scope_activity;
+pub mod session_cost;
 mod settings;
 pub mod skills_check;
 mod state_path;
