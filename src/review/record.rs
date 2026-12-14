@@ -566,6 +566,19 @@ pub(crate) struct Records {
     /// Reviewer records that lost their SR id to an earlier record: loser comment id to
     /// winner comment id. Every other field of `Records` leaves them out.
     pub losers: BTreeMap<String, String>,
+    /// The marker fields of each collision loser, for readers that must report it.
+    pub lost: Vec<Lost>,
+}
+
+/// A reviewer record that lost its SR id to an earlier one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Lost {
+    pub comment_id: String,
+    pub winner_comment_id: String,
+    pub repo: String,
+    pub sr: u64,
+    pub pr: Option<String>,
+    pub method: Option<String>,
 }
 
 fn lead_fields(line: &str) -> Option<BTreeMap<&str, &str>> {
@@ -623,11 +636,23 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
     .collect();
     let mut records = Records::default();
     for comment in comments {
-        if comment
-            .id
-            .as_ref()
-            .is_some_and(|id| losers.contains_key(id))
-        {
+        if let Some((id, winner)) = comment.id.as_ref().and_then(|id| losers.get_key_value(id)) {
+            if let Some((_, fields)) = marker_fields(first_line(&comment.body)) {
+                records.lost.push(Lost {
+                    comment_id: id.clone(),
+                    winner_comment_id: winner.clone(),
+                    repo: fields
+                        .get("repo")
+                        .map(|r| (*r).to_owned())
+                        .unwrap_or_default(),
+                    sr: fields
+                        .get("id")
+                        .and_then(|i| sr_number(i))
+                        .unwrap_or_default(),
+                    pr: fields.get("pr").and_then(|p| pr_key(p)),
+                    method: fields.get("method").map(|m| (*m).to_owned()),
+                });
+            }
             continue;
         }
         let line = first_line(&comment.body);
@@ -808,11 +833,21 @@ pub(crate) fn sr_id_losers<'a>(
 }
 
 /// The live reviewer records a dispositions record could belong to: same
-/// repository and SR id, and the same pull request when the marker names one.
-/// Live records hold each SR id once, so there is at most one; a record with none
-/// is unbound and closes no finding.
+/// repository and SR id, and the same pull request when the marker names one. A
+/// record without `pr` binds only when no collision loser shares its id. Live
+/// records hold each SR id once, so there is at most one; a record with none is
+/// unbound and closes no finding.
 #[implements("FR-067-AC-7")]
 pub(crate) fn candidates<'a>(records: &'a Records, d: &DispositionRecord) -> Vec<&'a ReviewRecord> {
+    // Without pr= a record binds only to an id with one carrier on the ticket at all.
+    if d.pr.is_none()
+        && records
+            .lost
+            .iter()
+            .any(|l| l.repo == d.repo && l.sr == d.sr)
+    {
+        return Vec::new();
+    }
     records
         .reviews
         .iter()

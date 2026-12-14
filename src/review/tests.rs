@@ -893,6 +893,7 @@ fn merge_ready_help_names_inputs_rule_reasons_and_exits() {
         "finding_open",
         "head_not_covered",
         "collision loser",
+        "sr_id_lost",
         "unbound_dispositions",
         "step of the chain that covers --head",
         "exit=0",
@@ -1229,7 +1230,7 @@ fn a_loser_of_another_pr_reposts_under_the_next_id_and_each_pr_binds_its_own() {
     let file = with_findings("SR-001", two_findings());
     let lost = posted(&fake, &review_request("code-review", 'a'), &file);
     assert_eq!(lost.outcome, super::PostOutcome::SrIdCollision);
-    // Until the re-post, PR 42 is simply not reviewed.
+    // Until the re-post, PR 42 is not reviewed and its lost record is named.
     let result = judge(&fake, &ready_request('a', &["code-review"]), &no_diff());
     assert_eq!(
         result.reasons,
@@ -1237,7 +1238,12 @@ fn a_loser_of_another_pr_reposts_under_the_next_id_and_each_pr_binds_its_own() {
             Reason::NoReviewRecord,
             Reason::MethodNotReviewed {
                 method: "code-review".into()
-            }
+            },
+            Reason::SrIdLost {
+                sr: "SR-001".into(),
+                comment_id: lost.comment_id.clone(),
+                winner_comment_id: "race".into(),
+            },
         ]
     );
     let again = posted(&fake, &review_request("code-review", 'a'), &file);
@@ -1266,68 +1272,124 @@ fn a_loser_of_another_pr_reposts_under_the_next_id_and_each_pr_binds_its_own() {
     }
 }
 
+fn handwritten_dispositions(id: &str, pr: &str, minute: u32) -> MarkerComment {
+    comment(
+        id,
+        minute,
+        &format!(
+            "<!-- reviewer-dispositions repo=example-org/example-repo id=SR-001 {pr}round=1 head={} mergeable=yes run=r -->\n\n```yaml\ndispositions:\n- fnd: FND-001\n  outcome: fixed\n  after_excerpt: x\n- fnd: FND-002\n  outcome: fixed\n  after_excerpt: x\n```",
+            head('b')
+        ),
+    )
+}
+
 #[test]
-#[trace("FR-067-AC-7")]
-fn a_dispositions_record_without_pr_binds_once_and_never_moves() {
+#[trace("FR-067-AC-7", "FR-067-AC-8")]
+fn a_dispositions_record_without_pr_on_a_shared_id_binds_to_nothing() {
     let fake = Fake::default();
-    *fake.race.borrow_mut() = Some((0, other_pr_review("code-review")));
-    let file = with_findings("SR-001", two_findings());
-    posted(&fake, &review_request("code-review", 'a'), &file);
-    let handwritten = |id: &str, pr: &str, minute: u32| {
-        comment(
-            id,
-            minute,
-            &format!(
-                "<!-- reviewer-dispositions repo=example-org/example-repo id=SR-001 {pr}round=1 head={} mergeable=yes run=r -->\n\n```yaml\ndispositions:\n- fnd: FND-001\n  outcome: fixed\n  after_excerpt: x\n- fnd: FND-002\n  outcome: fixed\n  after_excerpt: x\n```",
-                head('b')
-            ),
-        )
-    };
+    // The winner: PR 42's review with open findings, posted by the tool.
+    let winner = posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    // A loser for PR 43, posted by hand with the same id, and its pr-less dispositions.
     fake.comments
         .borrow_mut()
-        .push(handwritten("plain", "", 10));
-    let bound_to = |fake: &Fake| {
-        let records = record::read(&fake.comments.borrow());
-        records
-            .dispositions
-            .iter()
-            .find(|d| d.stamp.comment_id == "plain")
-            .map(|d| {
-                record::candidates(&records, d)
-                    .iter()
-                    .map(|r| r.stamp.comment_id.clone())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap()
-    };
-    assert_eq!(bound_to(&fake), ["race"]);
-    posted(&fake, &review_request("code-review", 'a'), &file);
-    assert_eq!(
-        bound_to(&fake),
-        ["race"],
-        "the re-post does not move the binding"
-    );
-    let mut theirs = ready_request('b', &[]);
-    theirs.pr = "example-repo#43".into();
-    assert!(judge(&fake, &theirs, &no_diff()).ready);
-    // PR 42's review (now SR-002) is not closed by it.
+        .push(comment("lost", 5, &other_pr_review("code-review")));
+    fake.comments
+        .borrow_mut()
+        .push(handwritten_dispositions("plain", "", 10));
+    let records = record::read(&fake.comments.borrow());
+    let plain = records
+        .dispositions
+        .iter()
+        .find(|d| d.stamp.comment_id == "plain")
+        .unwrap();
+    assert!(record::candidates(&records, plain).is_empty());
     let ours = judge(&fake, &ready_request('a', &[]), &no_diff());
+    assert!(!ours.ready);
     assert_eq!(
         ours.reasons[0],
         Reason::ArtifactWithoutDispositions {
-            sr: "SR-002".into()
+            sr: "SR-001".into()
         }
     );
-    assert_eq!(ours.reasons.len(), 3, "FND-001 and FND-002 open");
-    // A dispositions record naming PR 42 with an id no live review of PR 42 has is unbound.
+    assert_eq!(ours.reasons.len(), 3, "FND-001 and FND-002 stay open");
+    let mut theirs = ready_request('a', &[]);
+    theirs.pr = "example-repo#43".into();
+    assert!(
+        judge(&fake, &theirs, &no_diff())
+            .reasons
+            .contains(&Reason::SrIdLost {
+                sr: "SR-001".into(),
+                comment_id: "lost".into(),
+                winner_comment_id: winner.comment_id.clone(),
+            })
+    );
+    // A dispositions record naming PR 43, which has no live review with that id, is unbound.
     fake.comments
         .borrow_mut()
-        .push(handwritten("stray", "pr=example-repo#42 ", 40));
-    let ours = judge(&fake, &ready_request('a', &[]), &no_diff());
-    assert!(ours.reasons.contains(&Reason::UnboundDispositions {
+        .push(handwritten_dispositions("stray", "pr=example-repo#43 ", 40));
+    let theirs = judge(&fake, &theirs, &no_diff());
+    assert!(theirs.reasons.contains(&Reason::UnboundDispositions {
         sr: "SR-001".into(),
         comment_id: "stray".into(),
     }));
+}
+
+#[test]
+#[trace("FR-067-AC-8")]
+fn a_lost_review_blocks_merge_ready_until_it_is_posted_again() {
+    let fake = Fake::default();
+    *fake.race.borrow_mut() = Some((0, review_body_for_42()));
+    let for_43 = |method: &str, at: char| {
+        let mut request = review_request(method, at);
+        request.pr = "example-repo#43".into();
+        request
+    };
+    let file = with_findings("SR-001", vec![finding("FND-001", Severity::High)]);
+    let lost = posted(&fake, &for_43("code-review", 'a'), &file);
+    assert_eq!(lost.outcome, super::PostOutcome::SrIdCollision);
+    let gap = posted(&fake, &for_43("gap-analysis", 'a'), &clean("SR-999"));
+    assert_eq!(gap.outcome, super::PostOutcome::Posted);
+    let mut request = ready_request('a', &[]);
+    request.pr = "example-repo#43".into();
+    let result = judge(&fake, &request, &no_diff());
+    assert_eq!(
+        result.reasons,
+        [Reason::SrIdLost {
+            sr: "SR-001".into(),
+            comment_id: lost.comment_id.clone(),
+            winner_comment_id: "race".into(),
+        }]
+    );
+    let again = posted(&fake, &for_43("code-review", 'a'), &file);
+    assert_eq!(again.outcome, super::PostOutcome::Posted);
+    let round = DispositionData {
+        dispositions: vec![fixed("FND-001")],
+        new_findings: vec![],
+    };
+    let mut disposed = round_request("code-review", 'b', 1, true);
+    disposed.pr = "example-repo#43".into();
+    posted(
+        &fake,
+        &disposed,
+        &dispositions_sr(&again.sr_id, 1, &round, ""),
+    );
+    request.head = head('b');
+    let result = judge(&fake, &request, &no_diff());
+    assert!(result.ready, "{:?}", result.reasons);
+}
+
+fn review_body_for_42() -> String {
+    plan(
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+        &[],
+    )
+    .unwrap()
+    .body
 }
 
 struct Refuse;

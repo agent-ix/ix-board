@@ -184,6 +184,10 @@ Reasons (each named in 'reasons'):
   no_review_record              no reviewer record names this PR
   method_not_reviewed           a --method has no reviewer record for this PR
   invalid_record                a record for this PR is incomplete or unparseable
+  sr_id_lost                    a reviewer record of this PR lost its SR id to an
+                                earlier record (names both comment ids) and its
+                                method has no live review of this PR; clears when
+                                the review is posted again
   unbound_dispositions          a dispositions record naming this PR binds to no
                                 live review
   artifact_without_dispositions an artifact with findings has no dispositions record
@@ -193,12 +197,12 @@ Reasons (each named in 'reasons'):
   head_not_covered              --head is not covered from the reviewed head
 
 Live records: a reviewer record that lost its SR id to an earlier reviewer record
-of the same repository (a collision loser) is ignored; a PR whose only record
-lost is not reviewed until the review is posted again.
+of the same repository (a collision loser) is ignored as a review and reported
+as sr_id_lost until the review is posted again.
 
 Binding: a dispositions record belongs to the live review with the same
-repository, SR id and PR; without pr= it binds when exactly one live review has
-that repository and SR id. One that binds to nothing closes no finding.
+repository, SR id and PR; without pr= it binds only when exactly one reviewer
+record on the ticket carries that repository and SR id, loser or not. One that binds to nothing closes no finding.
 
 Coverage: the reviewed head is the head= of the latest-created reviewer or bound
 reviewer-dispositions record of this PR. A head is covered when it is the

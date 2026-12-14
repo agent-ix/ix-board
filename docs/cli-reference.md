@@ -203,6 +203,8 @@ The result is not ready, with each reason named, when the ticket has:
 - no reviewer record for the pull request (`no_review_record`);
 - no reviewer record for a `--method` (`method_not_reviewed`);
 - an incomplete record for the pull request (`invalid_record`);
+- a reviewer record of the pull request that lost its SR id and has not been
+  posted again (`sr_id_lost`, with both comment ids);
 - a dispositions record naming the pull request that binds to no live review
   (`unbound_dispositions`);
 - an artifact with findings and no dispositions record
@@ -211,11 +213,11 @@ The result is not ready, with each reason named, when the ticket has:
   `final-fix` lead record on the covering chain names it (`finding_open`);
 - a head that is not covered from the reviewed head (`head_not_covered`).
 
-Collision losers are ignored, so a pull request whose only review record lost
-its SR id is not reviewed until the review is posted again. A dispositions
+Collision losers are ignored as reviews and reported as `sr_id_lost` until the
+review is posted again. A dispositions
 record belongs to the live review with the same repository, SR id and pull
-request; one without `pr=` binds when exactly one live review has that
-repository and SR id. The reviewed head is the `head` of the
+request; one without `pr=` binds only when exactly one reviewer record,
+loser or not, carries that repository and SR id. The reviewed head is the `head` of the
 latest reviewer or bound dispositions record of the pull request. It covers the
 merge head directly, or through a chain of `rebase` lead records with `exit=0`
 and `final-fix` lead records whose diff, measured with `git diff --numstat` in

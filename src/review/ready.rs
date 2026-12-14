@@ -46,6 +46,16 @@ pub enum Reason {
         /// What is wrong.
         detail: String,
     },
+    /// A reviewer record of this pull request lost its SR id to an earlier record and
+    /// its method has not been posted again under its own id.
+    SrIdLost {
+        /// The SR id it lost.
+        sr: String,
+        /// The losing record.
+        comment_id: String,
+        /// The record that owns the SR id.
+        winner_comment_id: String,
+    },
     /// A dispositions record naming this pull request binds to no live review.
     UnboundDispositions {
         /// The SR id it names.
@@ -191,7 +201,8 @@ fn covers(
     "FR-067-AC-2",
     "FR-067-AC-3",
     "FR-067-AC-4",
-    "FR-067-AC-7"
+    "FR-067-AC-7",
+    "FR-067-AC-8"
 )]
 pub(crate) fn evaluate(
     request: &ReadyRequest,
@@ -241,6 +252,21 @@ pub(crate) fn evaluate(
         if !reviews.iter().any(|r| &r.method == method) {
             reasons.push(Reason::MethodNotReviewed {
                 method: method.clone(),
+            });
+        }
+    }
+    for lost in &records.lost {
+        let ours =
+            lost.pr.as_deref() == Some(pr.as_str()) && owner_repo.is_none_or(|o| lost.repo == o);
+        let reposted = lost
+            .method
+            .as_ref()
+            .is_some_and(|m| reviews.iter().any(|r| &r.method == m));
+        if ours && !reposted {
+            reasons.push(Reason::SrIdLost {
+                sr: sr_id(lost.sr),
+                comment_id: lost.comment_id.clone(),
+                winner_comment_id: lost.winner_comment_id.clone(),
             });
         }
     }
