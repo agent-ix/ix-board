@@ -821,6 +821,7 @@ mod tests {
             coordinator: None,
             orchestrator: None,
             planner: None,
+            feedback_project: None,
             scope: Some(crate::work_scope::Scope::new(
                 vec![crate::work_scope::ScopeRef {
                     kind: crate::work_scope::ScopeRefKind::Project,

@@ -445,42 +445,6 @@ fn connect(timeout: Duration) -> Result<Relay, String> {
         .with_prefix(settings.prefix.value.clone()))
 }
 
-/// The address of the session that owns `pane` on `machine`, from the relay registrations given as
-/// `(machine, herdr pane, verified address)`.
-pub fn caller_from(
-    registrations: &[(String, Option<String>, Option<String>)],
-    machine: &str,
-    pane: &str,
-) -> Option<String> {
-    registrations
-        .iter()
-        .find(|(m, p, _)| m == machine && p.as_deref() == Some(pane))
-        .and_then(|(_, _, addr)| addr.clone())
-}
-
-/// The calling session resolved through the relay: this machine and `HERDR_PANE_ID` against the
-/// registrations. `None` when the session is not under herdr or is not registered.
-fn resolve_caller(timeout: Duration) -> Option<String> {
-    let pane = std::env::var("HERDR_PANE_ID")
-        .ok()
-        .filter(|p| !p.is_empty())?;
-    let machine = relay_core::machine_name().ok()?;
-    let mut relay = connect(timeout).ok()?;
-    let agents = relay.agents().ok()?;
-    let regs: Vec<_> = agents
-        .registrations
-        .iter()
-        .map(|r| {
-            (
-                r.machine.as_str().to_owned(),
-                r.herdr_pane.as_ref().map(|p| p.as_str().to_owned()),
-                r.full_address().map(|a| a.to_string()),
-            )
-        })
-        .collect();
-    caller_from(&regs, machine.as_str(), &pane)
-}
-
 fn host_now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -691,20 +655,24 @@ pub fn run_with_timeout(
     program: Option<&str>,
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
-    run_with_recovery(file, session, program, timeout, None)
+    run_with_recovery(file, session, program, timeout, None, false)
 }
 
 /// Run the regular tick, optionally reconciling idle leads in an explicit program.
 ///
 /// # Errors
-/// Returns a tick error for missing program, invalid configuration or failure to commit.
+/// Returns a tick error for missing program, invalid configuration or failure to commit, and
+/// refuses a caller that is not the program's coordinator or orchestrator (see
+/// [`super::authorize`]) before anything is read or written.
 #[implements("FR-038-AC-25", "FR-038-AC-26", "FR-058-AC-3")]
+#[implements("FR-038-AC-31", "FR-038-AC-32")]
 pub fn run_with_recovery(
     file: Option<&toml::Value>,
     session: Option<&str>,
     program: Option<&str>,
     timeout: Duration,
     recovery: Option<super::RecoveryMode>,
+    scheduled: bool,
 ) -> Result<TickOutput, FleetError> {
     if recovery.is_some() && program.is_none() {
         return Err(FleetError::Config(
@@ -729,6 +697,14 @@ pub fn run_with_recovery(
     if let Some(selected) = &selected {
         settings.apply_program(selected);
     }
+    // The caller is checked before any source is read or the ledger is opened.
+    let caller = {
+        let mut relay = connect(config.host_timeout).map_err(FleetError::Tick)?;
+        let machine =
+            relay_core::machine_name().map_err(|error| FleetError::Tick(error.to_string()))?;
+        live::caller_identity(&mut relay, &machine)
+    };
+    super::caller::authorize(&settings, &caller, scheduled)?;
     let series: Option<Arc<dyn SeriesSource>> = config.prometheus_url.as_ref().map(|url| {
         match live::PromHttp::new(url, config.host_timeout) {
             Ok(query) => Arc::new(live::PrometheusSeries { query }) as Arc<dyn SeriesSource>,
@@ -797,14 +773,11 @@ pub fn run_with_recovery(
     config.host_timeout = budget.commit(Instant::now());
     let orders = StandingOrders::load(settings.standing_orders_path.as_deref());
     let mut bus = connect(config.host_timeout).map_err(FleetError::Tick)?;
-    let resolved;
-    let session = match session {
-        Some(given) => Some(given),
-        None => {
-            resolved = resolve_caller(config.host_timeout);
-            resolved.as_deref()
-        }
+    let verified = match &caller {
+        live::CallerIdentity::Session(address) => Some(address.to_string()),
+        live::CallerIdentity::NoSession | live::CallerIdentity::Unverified(_) => None,
     };
+    let session = session.or(verified.as_deref());
     let mut output = commit_with_sends(
         &config,
         &mut report,

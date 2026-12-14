@@ -103,6 +103,14 @@ pub enum FleetError {
     /// The tick could not evaluate the fleet and committed nothing.
     #[error("fleet tick could not evaluate: {0}")]
     Tick(String),
+    /// A verified caller that holds neither the program's coordinator (minder) nor orchestrator
+    /// role ran `fleet tick`; nothing was read or written.
+    #[error("not_coordinator: {0}")]
+    NotCoordinator(String),
+    /// `fleet tick` could not verify its caller, or a caller with no session omitted
+    /// `--scheduled`; nothing was read or written.
+    #[error("caller_unresolved: {0}")]
+    CallerUnresolved(String),
     /// No registered program uses the caller's Herdr workspace, and none was named.
     #[error("{message}")]
     NoProgram {

@@ -1088,26 +1088,111 @@ pub fn collect_receipts(
 /// `None` when the caller is not a registered lane, so the own-lane guard has nothing to compare.
 #[implements("FR-054-AC-11", "FR-054-AC-12")]
 pub fn caller_lane(relay: &mut Relay, machine: &relay_core::MachineName) -> Option<Address> {
-    // A session that is not a placed lead has no lane to compare.
-    let crate::relay_identity::Whoami::Lead(identity) =
-        crate::relay_identity::current(Duration::from_secs(3)).ok()?
-    else {
-        return None;
-    };
-    let agents = relay.agents().ok()?;
-    let now = relay.lane_lists().ok()?.now_ms;
-    let address = identity.address.as_deref()?;
-    let registration =
-        crate::relay_identity::verified_registration(&agents.registrations, address, now)?;
-    if registration.machine != *machine {
-        return None;
+    match caller_identity(relay, machine) {
+        CallerIdentity::Session(address) => Some(address),
+        CallerIdentity::NoSession | CallerIdentity::Unverified(_) => None,
     }
-    identity
-        .matches(
-            registration,
-            address,
-            std::env::var("HERDR_PANE_ID").ok().as_deref(),
-        )
-        .then(|| address.parse().ok())
-        .flatten()
+}
+
+/// The relay server time and the verified caller address (none for a caller with no verified
+/// session), for a ledger note or problem report.
+///
+/// # Errors
+///
+/// The relay settings, connection or clock read failed.
+pub fn relay_time_and_caller(
+    timeout: Duration,
+) -> Result<(i64, Option<String>), super::FleetError> {
+    use super::FleetError;
+    let settings = load_core(CoreFlags::default()).map_err(|e| FleetError::Relay(e.to_string()))?;
+    let mut relay = Relay::connect(&settings.url.value, timeout)
+        .map_err(|e| FleetError::Relay(format!("connect: {e}")))?
+        .with_prefix(settings.prefix.value.clone());
+    let now_ms = relay
+        .lane_lists()
+        .map_err(|e| FleetError::Relay(e.to_string()))?
+        .now_ms;
+    let caller = match caller_identity(&mut relay, &settings.machine.value) {
+        CallerIdentity::Session(address) => Some(address.to_string()),
+        CallerIdentity::NoSession | CallerIdentity::Unverified(_) => None,
+    };
+    Ok((now_ms, caller))
+}
+
+/// Who is calling a coordination command, resolved from the shared native identity
+/// (`agent-msg whoami`) and revalidated against the fresh relay registry on this machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CallerIdentity {
+    /// A placed lead whose address, pane and machine match one verified registration.
+    Session(Address),
+    /// No session at all: not under Herdr and not a placed lead (a timer, cron or ssh run).
+    NoSession,
+    /// A Herdr session whose identity could not be verified; the text says why.
+    Unverified(String),
+}
+
+/// Resolves the caller of this process. Reads the relay registry only for a placed lead.
+#[implements("FR-038-AC-31")]
+pub fn caller_identity(relay: &mut Relay, machine: &relay_core::MachineName) -> CallerIdentity {
+    let pane = std::env::var("HERDR_PANE_ID")
+        .ok()
+        .filter(|pane| !pane.is_empty());
+    classify_caller(
+        crate::relay_identity::current(Duration::from_secs(3)),
+        pane.as_deref(),
+        || {
+            let agents = relay.agents().map_err(|error| error.to_string())?;
+            let now = relay
+                .lane_lists()
+                .map_err(|error| error.to_string())?
+                .now_ms;
+            Ok((agents.registrations, now))
+        },
+        machine,
+    )
+}
+
+/// The registrations of the relay registry and the relay time they were read at.
+type RegistryRead = Result<(Vec<relay_core::Registration>, i64), String>;
+
+/// Classifies a caller from its native identity answer, its Herdr pane and the registry.
+#[implements("FR-038-AC-31", "FR-054-AC-11", "FR-054-AC-12")]
+pub(crate) fn classify_caller(
+    whoami: Result<crate::relay_identity::Whoami, SourceError>,
+    pane: Option<&str>,
+    registry: impl FnOnce() -> RegistryRead,
+    machine: &relay_core::MachineName,
+) -> CallerIdentity {
+    use crate::relay_identity::Whoami;
+    let identity = match (whoami, pane) {
+        (Ok(Whoami::Lead(identity)), _) => identity,
+        (Ok(Whoami::NotALead) | Err(_), None) => return CallerIdentity::NoSession,
+        (Ok(Whoami::NotALead), Some(pane)) => {
+            return CallerIdentity::Unverified(format!("Herdr pane {pane} is not a placed lead"));
+        }
+        (Err(error), Some(_)) => return CallerIdentity::Unverified(error.0),
+    };
+    let unverified = |why: &str| CallerIdentity::Unverified(format!("{}: {why}", identity.name));
+    let Some(address) = identity.address.as_deref() else {
+        return unverified("the native identity has no verified address");
+    };
+    let (registrations, now) = match registry() {
+        Ok(read) => read,
+        Err(error) => return unverified(&format!("relay registry unreadable: {error}")),
+    };
+    let Some(registration) =
+        crate::relay_identity::verified_registration(&registrations, address, now)
+    else {
+        return unverified("no single fresh verified registration");
+    };
+    if registration.machine != *machine {
+        return unverified("registered on another machine");
+    }
+    if !identity.matches(registration, address, pane) {
+        return unverified("the registration does not match this pane");
+    }
+    address.parse().map_or_else(
+        |_| unverified("the address is not server:workspace:tab"),
+        CallerIdentity::Session,
+    )
 }

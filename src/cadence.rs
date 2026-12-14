@@ -562,13 +562,24 @@ fn run_job_with_executor(
 #[implements("FR-049-AC-7")]
 fn execute(job: &Job) -> Result<std::process::ExitStatus, std::io::Error> {
     let executable = std::env::current_exe()?;
-    let status = Command::new(&executable).args(&job.command).status()?;
+    let status = Command::new(&executable).args(job_args(job)).status()?;
     if status.success()
         && let Some(after_success) = &job.after_success
     {
         return Command::new(executable).args(after_success).status();
     }
     Ok(status)
+}
+
+/// The arguments a job runs with. A cadence run has no session, so a `fleet_tick` job runs with
+/// `--scheduled`, the caller class `fleet tick` admits without a session (FR-038).
+#[implements("FR-038-AC-33")]
+fn job_args(job: &Job) -> Vec<String> {
+    let mut args = job.command.clone();
+    if job.kind == JobKind::FleetTick && !args.iter().any(|arg| arg == "--scheduled") {
+        args.push("--scheduled".to_owned());
+    }
+    args
 }
 
 fn unix_time_ms() -> i64 {
@@ -618,8 +629,8 @@ pub fn open_ledger(settings: Option<&toml::Value>) -> Result<Ledger, CadenceErro
 #[cfg(test)]
 mod tests {
     use super::{
-        DueState, Job, JobKind, Manifest, RunOutcome, classify_due, due, run_job_with_executor,
-        validate_manifest,
+        DueState, Job, JobKind, Manifest, RunOutcome, classify_due, due, job_args,
+        run_job_with_executor, validate_manifest,
     };
     use crate::fleet::FleetConfig;
     use crate::fleet::ledger::Ledger;
@@ -641,6 +652,25 @@ mod tests {
             owner_role: "minder".to_owned(),
             after_success: None,
         }
+    }
+
+    #[test]
+    #[trace("FR-038-AC-33")]
+    fn a_cadence_fleet_tick_job_runs_as_the_scheduled_caller_class() {
+        let tick = |command: &[&str]| Job {
+            kind: JobKind::FleetTick,
+            command: command.iter().map(|arg| (*arg).to_owned()).collect(),
+            ..job("tick")
+        };
+        assert_eq!(
+            job_args(&tick(&["fleet", "tick", "--program", "QSL"])),
+            ["fleet", "tick", "--program", "QSL", "--scheduled"]
+        );
+        assert_eq!(
+            job_args(&tick(&["fleet", "tick", "--scheduled"])),
+            ["fleet", "tick", "--scheduled"]
+        );
+        assert_eq!(job_args(&job("retro")), job("retro").command);
     }
 
     #[test]

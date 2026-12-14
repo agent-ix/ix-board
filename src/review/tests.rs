@@ -1648,20 +1648,21 @@ fn a_ticket_the_tracker_resolves_to_another_identifier_is_refused() {
     assert!(!fake.calls.borrow().contains(&"post"));
 }
 
-/// A scripted GraphQL transport: replies in order, records every request.
-struct Script {
+/// A scripted GraphQL transport: replies in order, records every request. Shared by the tests of
+/// every tracker client built on [`super::GraphQl`].
+pub(crate) struct Script {
     replies: RefCell<std::collections::VecDeque<serde_json::Value>>,
-    sent: RefCell<Vec<(String, serde_json::Value)>>,
+    pub(crate) sent: RefCell<Vec<(String, serde_json::Value)>>,
 }
 
 impl Script {
-    fn new(replies: Vec<serde_json::Value>) -> Self {
+    pub(crate) fn new(replies: Vec<serde_json::Value>) -> Self {
         Self {
             replies: RefCell::new(replies.into()),
             sent: RefCell::new(Vec::new()),
         }
     }
-    fn operations(&self) -> Vec<String> {
+    pub(crate) fn operations(&self) -> Vec<String> {
         self.sent
             .borrow()
             .iter()

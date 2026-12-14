@@ -12,6 +12,7 @@ mod assign_rows;
 pub mod capacity;
 mod cycle;
 mod lock;
+mod note;
 mod role_metrics;
 mod schema;
 #[cfg(test)]
@@ -35,6 +36,7 @@ pub use capacity::{
     CapacityEvent, CapacityHost, CapacityLevel, CapacityRun, CapacityStatus, CapacityStep,
 };
 pub use cycle::ActivityCoverage;
+pub use note::{Note, NoteKind};
 pub use schema::{QUERYABLE, VERSION};
 pub use tick::{TickCommit, tick_metrics};
 
@@ -88,6 +90,19 @@ pub enum LedgerError {
     /// The view carries no time to filter on.
     #[error("view {0} has no time column and does not take --since")]
     NoSince(String),
+    /// A row filter names a column the view does not have.
+    #[error("view {view} has no {column} column and does not take {flag}")]
+    NoFilterColumn {
+        /// View name.
+        view: String,
+        /// The refused flag.
+        flag: &'static str,
+        /// The column the flag filters on.
+        column: &'static str,
+    },
+    /// A note or problem report was refused.
+    #[error("ledger note refused: {0}")]
+    Note(String),
     /// The ledger file does not exist.
     #[error("{0}: no ledger yet; `fleet status` creates it")]
     Missing(PathBuf),
@@ -273,6 +288,7 @@ fn build(tx: &rusqlite::Transaction<'_>) -> Result<(), LedgerError> {
         schema::V10,
         schema::V11,
         schema::V12,
+        schema::V15,
     ] {
         for statement in list {
             tx.execute_batch(statement)?;
@@ -873,6 +889,70 @@ impl LedgerRows {
 /// database failure. Nothing is written, migrated or locked.
 #[implements("FR-041-AC-11")]
 pub fn query(path: &Path, view: &str, since: Option<Duration>) -> Result<LedgerRows, LedgerError> {
+    query_filtered(path, view, since, &RowFilter::default())
+}
+
+/// Row filters of `fleet ledger query`. Each one applies to the view column it names and is
+/// refused on a view without that column; text values compare without case.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowFilter {
+    /// Only rows whose `target_addr` is this address.
+    pub target: Option<String>,
+    /// Only rows whose `target_role` is this role.
+    pub role: Option<String>,
+    /// Only rows of this `kind`.
+    pub kind: Option<String>,
+    /// `Some(true)`: only rows with no `resolved_at`; `Some(false)`: only resolved rows.
+    pub open: Option<bool>,
+}
+
+impl RowFilter {
+    /// `(flag, column, SQL condition, bound value)` of each filter that is set.
+    fn conditions(&self) -> Vec<(&'static str, &'static str, &'static str, Option<String>)> {
+        let text = [
+            (
+                "--target",
+                "target_addr",
+                "target_addr = ? COLLATE NOCASE",
+                &self.target,
+            ),
+            (
+                "--role",
+                "target_role",
+                "target_role = ? COLLATE NOCASE",
+                &self.role,
+            ),
+            ("--kind", "kind", "kind = ? COLLATE NOCASE", &self.kind),
+        ];
+        let mut out: Vec<_> = text
+            .into_iter()
+            .filter_map(|(flag, column, condition, value)| {
+                value
+                    .as_ref()
+                    .map(|value| (flag, column, condition, Some(value.clone())))
+            })
+            .collect();
+        match self.open {
+            Some(true) => out.push(("--open", "resolved_at", "resolved_at IS NULL", None)),
+            Some(false) => out.push(("--closed", "resolved_at", "resolved_at IS NOT NULL", None)),
+            None => {}
+        }
+        out
+    }
+}
+
+/// Rows of one view as JSON objects, narrowed by `filter`.
+///
+/// # Errors
+///
+/// As [`query`], and [`LedgerError::NoFilterColumn`] for a filter whose column the view lacks.
+#[implements("FR-039-AC-22")]
+pub fn query_filtered(
+    path: &Path,
+    view: &str,
+    since: Option<Duration>,
+    filter: &RowFilter,
+) -> Result<LedgerRows, LedgerError> {
     if !QUERYABLE.contains(&view) {
         return Err(LedgerError::UnknownView(view.to_owned()));
     }
@@ -902,22 +982,48 @@ pub fn query(path: &Path, view: &str, since: Option<Duration>) -> Result<LedgerR
         }
         None => None,
     };
-    let sql = if since_ms.is_some() {
-        format!("SELECT * FROM {view} WHERE at_ms >= ?1 ORDER BY at_ms")
-    } else {
-        format!("SELECT * FROM {view}")
-    };
+    let conditions = filter.conditions();
+    if !conditions.is_empty() {
+        let probe = connection.prepare(&format!("SELECT * FROM {view} LIMIT 0"))?;
+        let columns = probe.column_names();
+        if let Some((flag, column, ..)) = conditions
+            .iter()
+            .find(|(_, column, ..)| !columns.contains(column))
+        {
+            return Err(LedgerError::NoFilterColumn {
+                view: view.to_owned(),
+                flag,
+                column,
+            });
+        }
+    }
+    let mut clauses = Vec::new();
+    let mut values: Vec<rusqlite::types::Value> = Vec::new();
+    if let Some(ms) = since_ms {
+        clauses.push("at_ms >= ?");
+        values.push(ms.into());
+    }
+    for (_, _, condition, value) in conditions {
+        clauses.push(condition);
+        if let Some(value) = value {
+            values.push(value.into());
+        }
+    }
+    let mut sql = format!("SELECT * FROM {view}");
+    if !clauses.is_empty() {
+        sql.push_str(" WHERE ");
+        sql.push_str(&clauses.join(" AND "));
+    }
+    if since_ms.is_some() {
+        sql.push_str(" ORDER BY at_ms");
+    }
     let mut statement = connection.prepare(&sql)?;
     let names: Vec<String> = statement
         .column_names()
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let mut rows = if let Some(ms) = since_ms {
-        statement.query([ms])?
-    } else {
-        statement.query([])?
-    };
+    let mut rows = statement.query(rusqlite::params_from_iter(values))?;
     let mut out = Vec::new();
     while let Some(row) = rows.next()? {
         let mut object = serde_json::Map::new();

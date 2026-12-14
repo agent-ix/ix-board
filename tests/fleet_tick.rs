@@ -6,7 +6,7 @@
 use ix_board::fleet::ledger::{Ledger, TickCommit, tick_metrics};
 use ix_board::fleet::tick::{
     Action, ActionKind, AssignmentProgress, LanePr, LanePrRead, NeedReadyTicketsRead, ReadyWork,
-    StandingOrders, TickFacts, TickOutput, TickSettings, TickSources, Unread, caller_from,
+    StandingOrders, TickFacts, TickOutput, TickSettings, TickSources, Unread,
 };
 use ix_board::fleet::{
     ClassKind, Defect, DefectKind, FleetConfig, FleetReport, HostSummary, LaneRow, SourceError,
@@ -1234,38 +1234,6 @@ fn a_tick_records_its_session_address_and_configured_role() {
     assert_eq!(sessions[0], (MINDER.to_owned(), "minder".to_owned()));
     assert_eq!(sessions[1].1, "orchestrator");
     assert_eq!(sessions[2], ("x:y:z".to_owned(), "other".to_owned()));
-}
-
-#[trace("FR-039-AC-14")]
-#[test]
-fn without_a_session_flag_the_caller_is_the_registration_of_this_pane_on_this_machine() {
-    let regs = vec![
-        (
-            "m1".to_owned(),
-            Some("w1:p1".to_owned()),
-            Some("m1:ws:a".to_owned()),
-        ),
-        (
-            "m2".to_owned(),
-            Some("w1:p1".to_owned()),
-            Some("m2:ws:b".to_owned()),
-        ),
-        ("m2".to_owned(), Some("w1:p2".to_owned()), None),
-    ];
-    assert_eq!(
-        caller_from(&regs, "m2", "w1:p1").as_deref(),
-        Some("m2:ws:b")
-    );
-    assert_eq!(
-        caller_from(&regs, "m1", "w1:p1").as_deref(),
-        Some("m1:ws:a")
-    );
-    assert_eq!(
-        caller_from(&regs, "m2", "w1:p2"),
-        None,
-        "no verified address"
-    );
-    assert_eq!(caller_from(&regs, "m3", "w1:p1"), None);
 }
 
 #[trace("FR-038-AC-19", "FR-038-AC-20")]

@@ -528,4 +528,4 @@ pub fn run(command: Command) -> ExitCode {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

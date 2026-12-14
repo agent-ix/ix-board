@@ -9,7 +9,7 @@
 use ix_trace_rs::implements;
 
 /// The schema version this build writes.
-pub const VERSION: i64 = 14;
+pub const VERSION: i64 = 15;
 
 pub const V1: &str = "
 CREATE TABLE run(
@@ -241,6 +241,27 @@ pub const V12: &[&str] = &[
     "DROP VIEW IF EXISTS act_on_undetermined_unexecuted_ticks",
     "DROP VIEW IF EXISTS ladder_rungs_emitted",
     LADDER_RUNGS_EMITTED,
+];
+
+/// Version 15 adds coordinator notes and problem reports, and the action and note views the
+/// `fleet ledger query` filters read (FR-039, FR-068).
+pub const V15: &[&str] = &[
+    "CREATE TABLE note(
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       kind TEXT NOT NULL CHECK(kind IN ('note','problem_report')),
+       at_ms INTEGER NOT NULL, author_addr TEXT, lane TEXT, ticket TEXT,
+       text TEXT NOT NULL, detail TEXT)",
+    "CREATE INDEX note_time ON note(at_ms)",
+    "CREATE VIEW note_rows AS
+       SELECT id AS note_id,kind,at_ms,author_addr,lane,lane AS target_addr,
+              CASE WHEN lane IS NULL THEN NULL ELSE 'lane' END AS target_role,
+              ticket,text,detail
+       FROM note",
+    "CREATE VIEW action_rows AS
+       SELECT id AS action_id,tick_id,kind,lane,project,requested_count,severity,rung,
+              target_role,target_addr,parent_action_id,condition_started_at,emitted_at,due_by,
+              executed_at,resolved_at,emitted_at AS at_ms
+       FROM action",
 ];
 
 /// Views replaced when installing the version 7 definitions.
@@ -1115,6 +1136,8 @@ pub const QUERYABLE: &[&str] = &[
     "lane_count_reductions",
     "lane_reductions_without_throttle_evidence",
     "host_output_share_of_recorded_level",
+    "action_rows",
+    "note_rows",
 ];
 
 /// Views without an `at_ms` column, which refuse `--since`.
@@ -1150,4 +1173,5 @@ pub const PRUNE: &[(&str, &str)] = &[
     ("host_build_pause_interval", "end_ms"),
     ("capacity_throttle_sample", "at"),
     ("tick", "committed_at"),
+    ("note", "at_ms"),
 ];

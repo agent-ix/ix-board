@@ -42,6 +42,9 @@ pub struct ProgramScope {
     /// Relay address of the planner that supplies the program's projects.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planner: Option<String>,
+    /// Linear project where `problem report` files broken tools, credentials and hosts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub feedback_project: Option<String>,
     /// What the program covers, set with `scope set --program`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
@@ -328,6 +331,7 @@ impl ProgramScope {
             coordinator: None,
             orchestrator: None,
             planner: None,
+            feedback_project: None,
             scope: None,
             repos: Vec::new(),
             lanes: Vec::new(),

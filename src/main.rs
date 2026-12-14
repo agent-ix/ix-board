@@ -72,6 +72,11 @@ enum Command {
         #[command(subcommand)]
         command: ix_board::review::Command,
     },
+    /// Report a broken tool, credential or host to the program's feedback project.
+    Problem {
+        #[command(subcommand)]
+        command: ix_board::problem_report::Command,
+    },
     /// Check scoped coordinator obligations and bounded Claude Stop reminders.
     Coordinator {
         #[command(subcommand)]
@@ -326,6 +331,11 @@ enum FleetCommand {
         description: Option<String>,
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
+    ///
+    /// Only the program's coordinator (minder) or orchestrator runs it: any other verified caller
+    /// is refused with not_coordinator, and an unverified Herdr session with caller_unresolved,
+    /// before anything is read or written. A timer or cron run with no session passes
+    /// --scheduled; `cadence run` adds it to fleet_tick jobs.
     Tick {
         /// Reconcile idle lead duties after commit. Only wake mode can enqueue reminders.
         #[arg(long, requires = "program", value_enum)]
@@ -342,6 +352,10 @@ enum FleetCommand {
         /// Registered program; the caller's program by default.
         #[arg(long)]
         program: Option<String>,
+        /// Run from a timer or cron with no session. A Herdr session is never scheduled: it must
+        /// be the program's coordinator or orchestrator.
+        #[arg(long)]
+        scheduled: bool,
     },
     /// Read live supply, duty and ready-buffer deficit for configured projects.
     Saturation {
@@ -429,12 +443,46 @@ enum CycleCommand {
 #[derive(Subcommand, Debug)]
 enum LedgerCommand {
     /// Print the rows of one ledger view without writing.
+    ///
+    /// Any role reads its own open actions with `query action_rows --target <its address> --open`
+    /// and notes with `query note_rows`. Each filter needs its column in the view (target_addr,
+    /// target_role, kind, resolved_at) and is refused on a view without it.
     Query {
-        /// View name, for example idle_minutes or defect_rows.
+        /// View name, for example action_rows, note_rows, idle_minutes or defect_rows.
         view: String,
         /// Only rows within this window before the newest run (for example 90s, 20m, 4h).
         #[arg(long, value_parser = parse_duration)]
         since: Option<u64>,
+        /// Only rows addressed to this server:workspace:tab (target_addr).
+        #[arg(long)]
+        target: Option<String>,
+        /// Only rows addressed to this role (target_role): lane, lead, orchestrator, planner,
+        /// host or minder.
+        #[arg(long)]
+        role: Option<String>,
+        /// Only rows of this kind, for example push_next_ticket, note or problem_report.
+        #[arg(long)]
+        kind: Option<String>,
+        /// Only rows that are not resolved (no resolved_at).
+        #[arg(long, conflicts_with = "closed")]
+        open: bool,
+        /// Only resolved rows.
+        #[arg(long)]
+        closed: bool,
+    },
+    /// Append an ad hoc note to the ledger; it never creates an action or an escalation rung.
+    ///
+    /// The note is stored with the relay time and the verified caller address (none for a run
+    /// with no session) and is read with `fleet ledger query note_rows`.
+    Note {
+        /// The note text.
+        text: String,
+        /// Ticket the note concerns.
+        #[arg(long)]
+        ticket: Option<String>,
+        /// Lane the note concerns, server:workspace:tab; filterable as its target_addr.
+        #[arg(long)]
+        lane: Option<String>,
     },
     /// Record the Linear ticket that owns an open probe defect.
     RouteDefect {
@@ -679,6 +727,7 @@ enum Output {
         routed_at_ms: i64,
     },
     FleetCycle(FleetCycleReport),
+    FleetNote(FleetNoteReport),
     FleetAssign(ix_board::fleet::assign::AssignReport),
     FleetTick(ix_board::fleet::tick::TickOutput),
     CadenceDue(ix_board::cadence::DueReport),
@@ -727,6 +776,12 @@ enum Output {
     Reconcile(ReconcileReport),
     Chain(ChainReport),
     Orphans(OrphansReport),
+}
+
+#[derive(Serialize)]
+struct FleetNoteReport {
+    note_id: i64,
+    note: ix_board::fleet::ledger::Note,
 }
 
 #[derive(Serialize)]
@@ -797,6 +852,7 @@ fn main() -> std::process::ExitCode {
     match cli.command {
         Command::Lead { command } => return ix_board::lead::run(command),
         Command::Review { command } => return ix_board::review::run(command),
+        Command::Problem { command } => return ix_board::problem_report::run(command, cli.json),
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
@@ -893,6 +949,10 @@ fn main() -> std::process::ExitCode {
                 emit_result(
                     &serde_json::json!({"error": "no_program", "workspace": workspace}).to_string(),
                 );
+            } else if cli.json
+                && let Some(refusal) = caller_refusal(&error)
+            {
+                emit_result(&refusal.to_string());
             }
             if matches!(
                 error,
@@ -916,6 +976,10 @@ fn error_outcome(error: &Error) -> Outcome {
         Error::NoProgram { .. } | Error::Fleet(ix_board::fleet::FleetError::NoProgram { .. }) => {
             Outcome::Refused
         }
+        Error::Fleet(
+            ix_board::fleet::FleetError::NotCoordinator(_)
+            | ix_board::fleet::FleetError::CallerUnresolved(_),
+        ) => Outcome::Refused,
         Error::Assign(assign) if assign.operational() => Outcome::Internal,
         Error::Fleet(ix_board::fleet::FleetError::Tick(_))
         | Error::Fleet(ix_board::fleet::FleetError::Relay(_)) => Outcome::Internal,
@@ -941,6 +1005,21 @@ fn error_outcome(error: &Error) -> Outcome {
         Error::EmptyCredentialInput => Outcome::Invalid,
         _ => Outcome::Internal,
     }
+}
+
+/// The JSON body of a `fleet tick` caller refusal, so the supervised tick still prints JSON.
+#[implements("FR-038-AC-31", "FR-038-AC-32")]
+fn caller_refusal(error: &Error) -> Option<serde_json::Value> {
+    let (code, message) = match error {
+        Error::Fleet(ix_board::fleet::FleetError::NotCoordinator(message)) => {
+            ("not_coordinator", message)
+        }
+        Error::Fleet(ix_board::fleet::FleetError::CallerUnresolved(message)) => {
+            ("caller_unresolved", message)
+        }
+        _ => return None,
+    };
+    Some(serde_json::json!({"error": code, "message": message}))
 }
 
 /// The caller's workspace when `error` says no registered program uses it.
@@ -1098,6 +1177,7 @@ fn run(command: Command) -> Result<Output, Error> {
                     timeout,
                     program,
                     recovery,
+                    scheduled,
                     ..
                 },
         } => ix_board::fleet::tick::run_with_recovery(
@@ -1106,6 +1186,7 @@ fn run(command: Command) -> Result<Output, Error> {
             program.as_deref(),
             std::time::Duration::from_secs(timeout),
             recovery,
+            scheduled,
         )
         .map(Output::FleetTick)
         .map_err(Error::Fleet),
@@ -1128,9 +1209,34 @@ fn run(command: Command) -> Result<Output, Error> {
         Command::Fleet {
             command:
                 FleetCommand::Ledger {
-                    command: LedgerCommand::Query { view, since },
+                    command:
+                        LedgerCommand::Query {
+                            view,
+                            since,
+                            target,
+                            role,
+                            kind,
+                            open,
+                            closed,
+                        },
                 },
-        } => run_fleet_ledger_query(&view, since).map(Output::FleetLedger),
+        } => run_fleet_ledger_query(
+            &view,
+            since,
+            &ix_board::fleet::ledger::RowFilter {
+                target,
+                role,
+                kind,
+                open: (open || closed).then_some(open),
+            },
+        )
+        .map(Output::FleetLedger),
+        Command::Fleet {
+            command:
+                FleetCommand::Ledger {
+                    command: LedgerCommand::Note { text, ticket, lane },
+                },
+        } => run_fleet_ledger_note(text, ticket, lane).map(Output::FleetNote),
         Command::Fleet {
             command:
                 FleetCommand::Ledger {
@@ -1514,9 +1620,11 @@ fn record_run(
     }
 }
 
+#[implements("FR-039-AC-22")]
 fn run_fleet_ledger_query(
     view: &str,
     since: Option<u64>,
+    filter: &ix_board::fleet::ledger::RowFilter,
 ) -> Result<ix_board::fleet::ledger::LedgerRows, Error> {
     use ix_board::fleet::{FleetError, ledger};
     let settings = ix_board::settings_value()?;
@@ -1525,8 +1633,42 @@ fn run_fleet_ledger_query(
         std::env::var("IX_PROMETHEUS_URL").ok(),
     )?;
     let path = ledger::resolve_path(&config).map_err(|e| FleetError::Ledger(e.to_string()))?;
-    ledger::query(&path, view, since.map(std::time::Duration::from_secs))
-        .map_err(|e| Error::Fleet(FleetError::Ledger(e.to_string())))
+    ledger::query_filtered(
+        &path,
+        view,
+        since.map(std::time::Duration::from_secs),
+        filter,
+    )
+    .map_err(|e| Error::Fleet(FleetError::Ledger(e.to_string())))
+}
+
+#[implements("FR-039-AC-23")]
+fn run_fleet_ledger_note(
+    text: String,
+    ticket: Option<String>,
+    lane: Option<String>,
+) -> Result<FleetNoteReport, Error> {
+    use ix_board::fleet::{FleetError, ledger};
+    let settings = ix_board::settings_value()?;
+    let config = ix_board::fleet::FleetConfig::from_toml(
+        settings.as_ref(),
+        std::env::var("IX_PROMETHEUS_URL").ok(),
+    )?;
+    let (at_ms, author_addr) = ix_board::fleet::live::relay_time_and_caller(config.host_timeout)?;
+    let note = ledger::Note {
+        kind: ledger::NoteKind::Note,
+        at_ms,
+        author_addr,
+        lane,
+        ticket,
+        text,
+        detail: None,
+    };
+    let path = ledger::resolve_path(&config).map_err(|e| FleetError::Ledger(e.to_string()))?;
+    let note_id = ledger::Ledger::open(&path, &config)
+        .and_then(|mut store| store.record_note(&note))
+        .map_err(|e| Error::Fleet(FleetError::Ledger(e.to_string())))?;
+    Ok(FleetNoteReport { note_id, note })
 }
 
 #[implements("FR-039-AC-20")]
@@ -3482,7 +3624,10 @@ fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
     let result = match command {
-        Command::Coordinator { .. } | Command::Lead { .. } | Command::Review { .. } => {
+        Command::Coordinator { .. }
+        | Command::Lead { .. }
+        | Command::Review { .. }
+        | Command::Problem { .. } => {
             unreachable!("guards are handled before network dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),
@@ -4427,6 +4572,16 @@ fn render_human(output: &Output) -> String {
         } => {
             format!("routed defect {defect_id} to {ticket} at relay-ms {routed_at_ms}")
         }
+        Output::FleetNote(report) => format!(
+            "noted {} at relay-ms {}{}",
+            report.note_id,
+            report.note.at_ms,
+            report
+                .note
+                .author_addr
+                .as_deref()
+                .map_or_else(String::new, |by| format!(" by {by}"))
+        ),
         Output::FleetCycle(report) => format!(
             "{} cycle for {} at relay-ms {}",
             report.operation,
@@ -5498,6 +5653,39 @@ mod tests {
     use ix_board::{IssueBatch, IssueId, IssueReference, ScopeStatus};
     use ix_cli_kit::exit::Outcome;
     use ix_trace_rs::trace;
+
+    #[trace("FR-038-AC-32")]
+    #[test]
+    fn a_tick_caller_refusal_exits_refused_with_a_json_error() {
+        use ix_board::fleet::FleetError;
+        for (error, code) in [
+            (FleetError::NotCoordinator("lane".into()), "not_coordinator"),
+            (
+                FleetError::CallerUnresolved("no session".into()),
+                "caller_unresolved",
+            ),
+        ] {
+            let error = super::Error::Fleet(error);
+            assert_eq!(super::error_outcome(&error), Outcome::Refused);
+            assert_eq!(Outcome::Refused.code(), 2);
+            let body = super::caller_refusal(&error).expect("a refusal body");
+            assert_eq!(body["error"], code);
+            assert!(body["message"].is_string());
+        }
+        assert!(
+            super::caller_refusal(&super::Error::Fleet(FleetError::Tick("x".into()))).is_none()
+        );
+        let cli = Cli::try_parse_from(["ix-board", "fleet", "tick", "--scheduled"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Fleet {
+                command: crate::FleetCommand::Tick {
+                    scheduled: true,
+                    ..
+                }
+            }
+        ));
+    }
 
     #[trace("FR-034-AC-15", "FR-034-AC-17", "FR-034-AC-38")]
     #[test]
