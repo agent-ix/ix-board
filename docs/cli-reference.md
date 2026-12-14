@@ -14,6 +14,7 @@ Usage: ix-board [OPTIONS] <COMMAND>
 
 Commands:
   lead           Check a single code lead or handle an opt-in Stop event
+  review         Record a review on the tracker ticket, or check whether a PR's review allows a merge
   coordinator    Check scoped coordinator obligations and bounded Claude Stop reminders
   failures       Propose human-reviewed clusters for failed tests from stdin
   cache          Inspect shared cache and quota state without resolving credentials
@@ -126,6 +127,77 @@ Options:
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
   -h, --help                         Print help
 ```
+
+## ix-board review post
+
+Record one review method's result, or one disposition round, as one marked
+comment on the pull request's Linear ticket. The command allocates the SR id,
+builds the marker and data block from the SpecReview file, refuses duplicates
+and GitHub targets, posts the comment, adds `has-review` and reads the comment
+back.
+
+```bash
+ix-board review post --ticket TEAM-12 --pr example-repo#42 \
+  --repo example-org/example-repo --method code-review --lang rust \
+  --head <full sha> --model <model id> --run <run id> \
+  --file "$SCRATCHPAD/team-12-code-review.md"
+
+ix-board review post --ticket TEAM-12 --pr example-repo#42 \
+  --repo example-org/example-repo --method code-review \
+  --head <full sha checked> --model <model id> --run <run id> \
+  --round 1 --mergeable yes --file "$SCRATCHPAD/team-12-code-review.md"
+```
+
+The SpecReview file carries the data the comment posts:
+
+- `## Findings` holds the findings table. A `(placeholder)` row marks a clean
+  review.
+- `## Review data` holds one fenced `yaml` block with `clean`, `scope`,
+  `findings` and `bindings`, exactly as posted.
+- `## Dispositions (round N)` holds one fenced `yaml` block with
+  `dispositions` and, when the round found a defect, `new_findings`. Those
+  new findings are also listed in a `## New findings (disposition pass N)`
+  table.
+- `## Summary` is posted after the verdict heading. `## Notes` is posted as
+  one `Notes:` line.
+
+After a review the allocated id is written into the file's frontmatter, so
+the disposition round reads the same id. `--visibility`, `--quoin` and
+`--module` default to `gh repo view`, `quoin --version` and
+`quoin module list`.
+
+Output is one JSON object with `sr_id`, `comment_id`, `label` and
+`read_back`. A refusal prints `{"error": <code>, "message": ...}` and exits 2.
+A tracker failure or a read-back mismatch exits 4.
+
+## ix-board review merge-ready
+
+Say whether a pull request's review record allows a merge.
+
+```bash
+ix-board review merge-ready --ticket TEAM-12 --pr example-repo#42 \
+  --head <full sha to merge> --method code-review --method gap-analysis
+```
+
+The result is not ready, with each reason named, when the ticket has:
+
+- no reviewer record for the pull request (`no_review_record`);
+- no reviewer record for a `--method` (`method_not_reviewed`);
+- an incomplete record for the pull request (`invalid_record`);
+- an artifact with findings and no dispositions record
+  (`artifact_without_dispositions`);
+- a finding whose latest outcome is `still-open` or missing, unless a
+  `final-fix` lead record names it (`finding_open`);
+- a head that is not covered from the reviewed head (`head_not_covered`).
+
+The reviewed head is the `head` of the latest reviewer or dispositions record
+of the pull request. It covers the merge head directly, or through a chain of
+`rebase` lead records with `exit=0` and `final-fix` lead records whose diff,
+measured with `git diff --numstat` in `--repo-dir`, adds and deletes at most
+one line each.
+
+Exit status is 0 when ready and 1 when not ready, with the JSON on stdout in
+both cases.
 
 ## ix-board lead
 
