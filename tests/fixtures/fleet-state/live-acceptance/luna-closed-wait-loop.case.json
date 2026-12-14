@@ -13,5 +13,5 @@
   "blocked_reason": "wait_loop",
   "blocked_observed_at": 1796077757,
   "expected_class": "IDLE",
-  "expected_reason": "turn_closed_no_owned_work"
+  "expected_reason": "turn_closed_no_running_tasks"
 }

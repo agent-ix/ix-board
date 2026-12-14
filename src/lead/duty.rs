@@ -11,7 +11,7 @@ use relay_work_wire::{AssignmentStatus, Snapshot};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(super) struct Task {
     pub(super) ticket: String,
     pub(super) action: &'static str,
@@ -232,13 +232,20 @@ fn open_among_history(issue: &Issue, pulls: &Pulls, now: i64) -> Result<Task, &'
     pull_task(issue, pr, pulls, now)?.ok_or("open PR has no confirmed next duty")
 }
 
-#[implements("FR-057-AC-5", "FR-057-AC-6", "FR-057-AC-12", "FR-057-AC-15")]
+#[implements(
+    "FR-057-AC-5",
+    "FR-057-AC-6",
+    "FR-057-AC-12",
+    "FR-057-AC-15",
+    "FR-064-AC-1"
+)]
 fn delivery(
     issue: &Issue,
     work: &Snapshot,
     pulls: &Pulls,
     now: i64,
     since: i64,
+    mut tasks: Vec<Task>,
 ) -> Result<Vec<Task>, &'static str> {
     if issue.pull_requests.len() > 1 {
         return open_among_history(issue, pulls, now).map(|task| vec![task]);
@@ -246,16 +253,25 @@ fn delivery(
     if let Some(pr) = issue.pull_requests.first()
         && let Some(task) = pull_task(issue, pr, pulls, now)?
     {
-        return Ok(vec![task]);
+        if tasks.is_empty() {
+            return Ok(vec![task]);
+        }
+        if !tasks
+            .iter()
+            .any(|t| t.action == task.action && t.subject == task.subject)
+        {
+            tasks.push(task);
+        }
     }
     if issue.state_type == WorkflowStateType::Started {
-        let mut tasks = workers(issue, work, now, since);
-        if !tasks.is_empty() {
-            if let Some(pr) = issue.pull_requests.first() {
-                for task in &mut tasks {
-                    task.subject = format!("{}@{}:{}", pr.url, pulls[&pr.url].head, task.subject);
-                }
+        let mut finished = workers(issue, work, now, since);
+        if let Some(pr) = issue.pull_requests.first() {
+            for task in &mut finished {
+                task.subject = format!("{}@{}:{}", pr.url, pulls[&pr.url].head, task.subject);
             }
+        }
+        tasks.extend(finished);
+        if !tasks.is_empty() {
             return Ok(tasks);
         }
         return Err("started ticket has no confirmed next duty");
@@ -268,7 +284,8 @@ fn delivery(
     "FR-057-AC-6",
     "FR-057-AC-7",
     "FR-057-AC-13",
-    "FR-062-AC-2"
+    "FR-062-AC-2",
+    "FR-064-AC-3"
 )]
 pub(super) fn collect(
     report: &mut Report,
@@ -276,7 +293,7 @@ pub(super) fn collect(
     work: &Snapshot,
     snapshot: &WorkspaceSnapshot,
     executing: &BTreeSet<String>,
-    pulls: &Pulls,
+    (pulls, records): (&Pulls, &super::reviews::Records),
     now: i64,
 ) {
     let issues: HashMap<_, _> = snapshot.issues.iter().map(|i| (&i.id, i)).collect();
@@ -331,7 +348,9 @@ pub(super) fn collect(
         let candidate = if !issue.attachments_complete {
             Err("incomplete PR links")
         } else if let Some(binding) = &entry.binding {
-            service(issue, binding, pulls, now).map(|task| task.into_iter().collect())
+            records.task(issue, entry).unwrap_or_else(|| {
+                service(issue, binding, pulls, now).map(|task| task.into_iter().collect())
+            })
         } else if issue.state_type == WorkflowStateType::Started
             && issue.pull_requests.is_empty()
             && let Some(task) = super::sources::disposition(report, id)
@@ -340,7 +359,10 @@ pub(super) fn collect(
             tasks.push(task);
             Ok(tasks)
         } else {
-            delivery(issue, work, pulls, now, since)
+            records
+                .task(issue, entry)
+                .unwrap_or_else(|| Ok(Vec::new()))
+                .and_then(|tasks| delivery(issue, work, pulls, now, since, tasks))
         };
         match candidate {
             Ok(tasks) => report.pending.extend(tasks),

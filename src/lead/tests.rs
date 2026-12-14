@@ -282,7 +282,9 @@ fn shadow_does_not_claim_or_block() {
     assert!(report.reason().contains("QSL-3"));
 }
 
-fn pr_fixture(number: u64) -> (ProgramScope, Snapshot, WorkspaceSnapshot, evidence::Pulls) {
+pub(super) fn pr_fixture(
+    number: u64,
+) -> (ProgramScope, Snapshot, WorkspaceSnapshot, evidence::Pulls) {
     let (mut program, work, mut data) = fixture();
     program
         .repos

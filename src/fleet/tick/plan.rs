@@ -858,7 +858,7 @@ mod tests {
                 row(
                     idle_with_defect,
                     ClassKind::Idle,
-                    "turn_closed_no_owned_work",
+                    "turn_closed_no_running_tasks",
                 ),
             ],
             hosts: vec![HostSummary {

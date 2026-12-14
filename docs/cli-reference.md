@@ -129,6 +129,38 @@ Options:
 
 ## ix-board lead
 
+### Inspect all program leads
+
+`ix-board lead list --program QSL` returns JSON for the registered roster in
+host and address order. The command can refresh Linear and read live fleet
+evidence. It does not assign tickets, claim reminders or send messages.
+
+Each lead has an ordered `tickets` array, role, worker observations and recent
+recovery decisions for this assignment. Read `session` and `execution` together.
+An idle lead can own an open PR, a review or an entire integration queue.
+`assignment` and `responsibility` report the work separately. `ACTIONABLE`
+requires a current duty and a closed turn with no pending input. It is a hint to
+inspect the lead. Recovery still rechecks its own safeguards before sending.
+
+`primary` identifies the displayed ticket. Only an actionable lead has a
+`next` ticket. The progress clock names the latest observed commit, PR opening
+or merge, ticket completion or build finish during this assignment. A build
+finish records activity regardless of its outcome.
+
+`state_since_ms` tracks the current session turn or its close.
+`progress_at_ms` dates the milestone named by `progress_source`.
+A missing clock stays null. A long build alone does not make a lead overdue.
+If `complete` is false, inspect the affected leads and their evidence gaps
+before making decisions. The display retains a row even for a missing session.
+
+Recovery rechecks Linear comments on eligible lead checks and idle watcher
+reconciliation. A comment alone does not trigger a push. Stop and fleet reads
+can reuse verified evidence for up to 60 seconds. To monitor a whole train,
+bind an integrator with `--request train-queue` on the started queue ticket
+and omit `--pr`. Existing single-PR bindings stay on their selected PR.
+
+### Check a single lead
+
 Use this guard on an explicitly selected code-lead lane. The check allows
 12 seconds for remote diagnosis. Stop uses a four-second local budget. Each reads
 one program, the last complete local tracker snapshot and one verified

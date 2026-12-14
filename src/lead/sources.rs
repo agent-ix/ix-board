@@ -10,15 +10,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
-mod journal;
+pub(super) mod journal;
 pub(super) use journal::{Args, events, guarded, record};
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]
 pub(crate) struct Build {
-    ticket: String,
-    queued: i64,
+    pub(super) ticket: String,
+    pub(super) queued: i64,
     state: String,
-    finished: Option<i64>,
+    pub(super) finished: Option<i64>,
     attempt: String,
 }
 
