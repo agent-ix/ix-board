@@ -125,7 +125,12 @@ fn series(collector: &Collector) -> BTreeMap<Labels, Counted> {
                     k.model.clone(),
                     k.harness,
                 ),
-                (t.usage, t.calls, t.dispatches, t.first_call_input),
+                (
+                    t.counts.usage,
+                    t.counts.calls,
+                    t.counts.dispatches,
+                    t.counts.first_call_input,
+                ),
             )
         })
         .collect()
@@ -223,6 +228,15 @@ fn claude_requests_are_counted_once_and_inherited_requests_stay_with_their_first
 #[test]
 fn ticket_comes_from_description_first_and_only_from_configured_keys() {
     let keys = keys();
+    let shared = TrackerKeys::new([
+        ("SWM".to_owned(), "TOOLS".to_owned()),
+        ("SWM".to_owned(), "SWM".to_owned()),
+    ]);
+    assert_eq!(
+        shared.first_ticket("for SWM-3"),
+        Some(("SWM-3".to_owned(), "TOOLS".to_owned())),
+        "the first program configured with a shared key names it"
+    );
     let attribution = subagent_attribution(
         &keys,
         "Review QSL-77",
@@ -259,7 +273,11 @@ fn role_follows_the_first_matching_rule() {
         ("Your role is `/reviewer`", Role::Reviewer),
         ("Your role is `/coder` (dev-team plugin)", Role::Coder),
         ("/code-lead SWM", Role::Lead),
-        ("You are the QSL minder", Role::Coordinator),
+        ("Follow the `dev-team:coder` skill", Role::Coder),
+        ("Load Skill `dev-team:reviewer` first", Role::Reviewer),
+        ("Run /qsl-minder for the check-in", Role::Coordinator),
+        // A role word that is only the subject of the work does not name the role.
+        ("Rewrite the minder-only fleet tick docs", Role::Unknown),
         ("/program-manager QSL", Role::Coordinator),
         ("Audit the checker", Role::Unknown),
     ] {
@@ -480,4 +498,165 @@ fn restart_counts_lines_written_while_stopped_once_and_first_run_counts_none() {
     writeln!(file, "{tail}").unwrap();
     collector.pass(now()).unwrap();
     assert_eq!(series(&collector)[&lead].0, usage(1110, 0, 0, 3));
+}
+
+fn at(mut line: serde_json::Value, timestamp: &str) -> serde_json::Value {
+    line["timestamp"] = json!(timestamp);
+    line
+}
+
+fn epoch(text: &str) -> f64 {
+    crate::drift::timestamp_epoch(text).unwrap()
+}
+
+fn listing(dir: &Path) -> Vec<(PathBuf, u64)> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_owned()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let len = std::fs::metadata(&path).unwrap().len();
+                out.push((path, len));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+#[trace("FR-065-AC-11")]
+#[test]
+fn local_read_counts_only_calls_inside_the_window_and_writes_nothing() {
+    let rig = Rig::new();
+    let main = rig.claude.join("proj").join("S1.jsonl");
+    append(
+        &main,
+        &[
+            user("/code-lead for the SWM-0 lane"),
+            at(
+                assistant("A", "claude-opus-5-5", [1, 0, 0, 1]),
+                "2026-12-01T10:00:00.000Z",
+            ),
+            at(
+                assistant("B", "claude-opus-5-5", [10, 0, 0, 1]),
+                "2026-12-02T10:00:00.000Z",
+            ),
+        ],
+    );
+    let coder = rig
+        .claude
+        .join("proj")
+        .join("S1")
+        .join("subagents")
+        .join("agent-x.jsonl");
+    meta(&coder, "Coder for SWM-12", 1);
+    append(
+        &coder,
+        &[
+            user("Your role is /coder."),
+            at(
+                assistant("C", "claude-sonnet-5-5", [5, 100, 0, 2]),
+                "2026-12-01T23:00:00Z",
+            ),
+            at(
+                assistant("C", "claude-sonnet-5-5", [5, 100, 0, 2]),
+                "2026-12-01T23:00:00Z",
+            ),
+            at(
+                assistant("D", "claude-sonnet-5-5", [7, 0, 100, 3]),
+                "2026-12-02T01:00:00Z",
+            ),
+        ],
+    );
+    let day = rig.codex.join("2026").join("12").join("14");
+    append(
+        &day.join("rollout-a.jsonl"),
+        &[
+            codex_meta("T1", json!("cli")),
+            codex_model("gpt-6.1-sol"),
+            codex_user("/code-lead for QSL-1"),
+            at(token_count(Some([100, 40, 0, 10])), "2026-12-01T12:00:00Z"),
+            at(token_count(Some([300, 40, 0, 20])), "2026-12-03T12:00:00Z"),
+        ],
+    );
+    let before = listing(rig._dir.path());
+    let roots = LocalRoots {
+        claude_projects: Some(rig.claude.clone()),
+        codex_sessions: Some(rig.codex.clone()),
+    };
+    let local = read_local(
+        &roots,
+        &keys(),
+        epoch("2026-12-01T12:00:00Z"),
+        epoch("2026-12-02T12:00:00Z"),
+    );
+    assert_eq!(
+        listing(rig._dir.path()),
+        before,
+        "the local read writes nothing"
+    );
+    assert!(!rig.state.exists());
+    assert!(local.sources.values().all(|(_, result)| result.is_ok()));
+    let got: BTreeMap<_, _> = local
+        .series
+        .iter()
+        .map(|(k, c)| {
+            (
+                (k.program.clone(), k.ticket.clone(), k.role, k.harness),
+                (c.usage, c.calls, c.dispatches),
+            )
+        })
+        .collect();
+    assert_eq!(
+        got,
+        BTreeMap::from([
+            (
+                ("SWM".to_owned(), String::new(), Role::Lead, Harness::Claude),
+                (usage(10, 0, 0, 1), 1, 0)
+            ),
+            (
+                (
+                    "SWM".to_owned(),
+                    "SWM-12".to_owned(),
+                    Role::Coder,
+                    Harness::Claude
+                ),
+                (usage(12, 100, 100, 5), 2, 1)
+            ),
+            (
+                ("QSL".to_owned(), String::new(), Role::Lead, Harness::Codex),
+                (usage(60, 0, 40, 10), 1, 1)
+            ),
+        ])
+    );
+}
+
+#[trace("FR-065-AC-11")]
+#[test]
+fn local_read_marks_a_source_incomplete_for_an_undated_call_or_an_unreadable_directory() {
+    let rig = Rig::new();
+    append(
+        &rig.claude.join("proj").join("S1.jsonl"),
+        &[user("hello"), assistant("A", "m", [1, 0, 0, 1])],
+    );
+    let plain = rig.state.with_file_name("plain-file");
+    std::fs::create_dir_all(plain.parent().unwrap()).unwrap();
+    std::fs::write(&plain, "x").unwrap();
+    let usage = read_local(
+        &LocalRoots {
+            claude_projects: Some(rig.claude.clone()),
+            codex_sessions: Some(plain),
+        },
+        &keys(),
+        0.0,
+        f64::MAX,
+    );
+    assert_eq!(
+        usage.sources[&Harness::Claude].1,
+        Err("a model call has no readable timestamp".to_owned())
+    );
+    assert!(usage.sources[&Harness::Codex].1.is_err());
 }

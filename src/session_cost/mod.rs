@@ -10,11 +10,13 @@
 mod claude;
 mod codex;
 mod collector;
+mod local;
 
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 pub use collector::{Collector, SessionCostConfig, SessionCostError};
+pub use local::{LocalRoots, LocalUsage, read_local};
 
 /// Counter of tokens by kind.
 pub const TOKENS_METRIC: &str = "ix_session_tokens_total";
@@ -214,6 +216,47 @@ pub(crate) struct Call {
     pub(crate) key: SeriesKey,
     pub(crate) usage: Usage,
     pub(crate) first_of_dispatch: bool,
+    /// Unix seconds of the line, when it carries a readable `timestamp`.
+    pub(crate) at: Option<f64>,
+}
+
+/// Counts accumulated for one label set.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Counts {
+    /// Tokens by kind.
+    pub usage: Usage,
+    /// Model calls.
+    pub calls: u64,
+    /// Dispatches whose first call was counted.
+    pub dispatches: u64,
+    /// Context tokens of the counted first calls.
+    pub first_call_input: u64,
+}
+
+impl Counts {
+    fn add(&mut self, call: &Call) {
+        self.usage.add(&call.usage);
+        self.calls = self.calls.saturating_add(1);
+        if call.first_of_dispatch {
+            self.dispatches = self.dispatches.saturating_add(1);
+            self.first_call_input = self.first_call_input.saturating_add(call.usage.context());
+        }
+    }
+}
+
+/// Unix seconds of a transcript line's `timestamp`.
+fn line_time(timestamp: Option<&str>) -> Option<f64> {
+    crate::drift::timestamp_epoch(timestamp?).ok()
+}
+
+/// The session directory of a harness under `$HOME`.
+fn default_root(harness: Harness) -> Option<std::path::PathBuf> {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    Some(match harness {
+        Harness::Claude => home.join(".claude").join("projects"),
+        Harness::Codex => home.join(".codex").join("sessions"),
+    })
 }
 
 /// Tracker keys of the configured programs: `(key, program)`.
@@ -224,13 +267,13 @@ pub struct TrackerKeys {
 
 impl TrackerKeys {
     /// Keys from `(tracker key, program name)` pairs, such as each program's Linear team key.
+    /// When programs share a key, the first pair names the program.
     pub fn new(pairs: impl IntoIterator<Item = (String, String)>) -> Self {
-        let mut keys: Vec<(String, String)> = pairs
+        let mut seen = std::collections::HashSet::new();
+        let keys: Vec<(String, String)> = pairs
             .into_iter()
-            .filter(|(key, _)| !key.is_empty())
+            .filter(|(key, _)| !key.is_empty() && seen.insert(key.clone()))
             .collect();
-        keys.sort();
-        keys.dedup_by(|a, b| a.0 == b.0);
         Self { keys }
     }
 
@@ -266,30 +309,36 @@ impl TrackerKeys {
     }
 }
 
-/// The role a dispatch text names; the first matching rule wins.
+/// The role a dispatch text names; the first matching rule wins. A skill counts when it is
+/// invoked as `/<skill>` or named with its plugin as `<plugin>:<skill>`.
 #[implements("FR-065-AC-4")]
 pub fn role_from_text(text: &str) -> Role {
     let lower = text.to_lowercase();
-    let rules: [(&[&str], Role); 6] = [
-        (&["fix round", "fix-round"], Role::FixRound),
-        (&["disposition"], Role::Disposition),
-        (&["/reviewer"], Role::Reviewer),
-        (&["/coder"], Role::Coder),
-        (&["/code-lead"], Role::Lead),
-        (
-            &[
-                "/program-manager",
-                "/team-minder",
-                "/fleet-orchestrator",
-                "minder",
-            ],
-            Role::Coordinator,
-        ),
-    ];
-    rules
-        .iter()
-        .find(|(needles, _)| needles.iter().any(|needle| lower.contains(needle)))
-        .map_or(Role::Unknown, |(_, role)| *role)
+    let skill = |names: &[&str]| {
+        names
+            .iter()
+            .any(|name| lower.contains(&format!("/{name}")) || lower.contains(&format!(":{name}")))
+    };
+    if lower.contains("fix round") || lower.contains("fix-round") {
+        Role::FixRound
+    } else if lower.contains("disposition") {
+        Role::Disposition
+    } else if skill(&["reviewer"]) {
+        Role::Reviewer
+    } else if skill(&["coder"]) {
+        Role::Coder
+    } else if skill(&["code-lead"]) {
+        Role::Lead
+    } else if skill(&[
+        "program-manager",
+        "team-minder",
+        "fleet-orchestrator",
+        "qsl-minder",
+    ]) {
+        Role::Coordinator
+    } else {
+        Role::Unknown
+    }
 }
 
 /// Largest dispatch text kept while waiting for a file's first own call.

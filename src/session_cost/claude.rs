@@ -24,6 +24,7 @@ struct Line {
     #[serde(rename = "requestId")]
     request_id: Option<String>,
     message: Option<Message>,
+    timestamp: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -301,6 +302,7 @@ impl ClaudeSession {
                         output: usage.output_tokens,
                     },
                     first_of_dispatch,
+                    at: super::line_time(parsed.timestamp.as_deref()),
                 });
             }
             _ => {}

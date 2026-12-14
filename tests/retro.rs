@@ -4297,4 +4297,154 @@ mod cost_family {
             "Prometheus URL is not configured"
         );
     }
+
+    fn local_usage(sources_ok: bool) -> ix_board::session_cost::LocalUsage {
+        use ix_board::session_cost::{Counts, LocalUsage, SeriesKey, Usage};
+        let key = |program: &str, ticket: &str, role: Role, model: &str| SeriesKey {
+            program: program.to_owned(),
+            ticket: ticket.to_owned(),
+            role,
+            model: model.to_owned(),
+            harness: Harness::Claude,
+        };
+        let counts = |input: u64, output: u64, calls: u64, dispatches: u64, first: u64| Counts {
+            usage: Usage {
+                input,
+                cache_write: 0,
+                cache_read: 0,
+                output,
+            },
+            calls,
+            dispatches,
+            first_call_input: first,
+        };
+        let result = if sources_ok {
+            Ok(())
+        } else {
+            Err("permission denied".to_owned())
+        };
+        LocalUsage {
+            series: BTreeMap::from([
+                (
+                    key("SWM", "SWM-7", Role::Coder, "claude-opus-5-5"),
+                    counts(1_000_000, 100_000, 4, 1, 400_000),
+                ),
+                (
+                    key("SWM", "SWM-9", Role::Reviewer, "claude-opus-5-5"),
+                    counts(500_000, 0, 2, 1, 250_000),
+                ),
+                (
+                    key("SWM", "", Role::Lead, "claude-opus-5-5"),
+                    counts(2_000_000, 0, 10, 1, 1),
+                ),
+                (
+                    key("QSL", "QSL-1", Role::Coder, "claude-opus-5-5"),
+                    counts(9, 9, 1, 1, 9),
+                ),
+            ]),
+            sources: BTreeMap::from([
+                (Harness::Claude, (Some(PathBuf::from("/c")), result)),
+                (Harness::Codex, (Some(PathBuf::from("/x")), Ok(()))),
+            ]),
+        }
+    }
+
+    #[trace("FR-065-AC-12")]
+    #[test]
+    fn local_report_joins_merged_pull_requests_and_states_its_coverage() {
+        let rig = merged_rig();
+        let report = ix_board::retro::cost::local_report(
+            &config(),
+            NOW - DAY as f64,
+            NOW,
+            &local_usage(true),
+            &rig,
+            &rig,
+        );
+        assert_eq!(report.status, Status::Ok);
+        assert!(report.coverage.starts_with("this host only"));
+        assert!(report.coverage.contains(&report.since) && report.coverage.contains(&report.until));
+        assert_eq!(report.pull_request_join, Status::Ok);
+        let tickets: Vec<_> = report
+            .tickets
+            .iter()
+            .map(|t| (t.ticket.as_str(), t.pull_requests.clone()))
+            .collect();
+        assert_eq!(
+            tickets,
+            [
+                ("SWM-7", vec!["agent-ix/x#201".to_owned()]),
+                ("SWM-9", Vec::new())
+            ],
+            "only SWM tickets; SWM-9 has usage and no merged pull request"
+        );
+        let coder = &report.tickets[0];
+        assert!((coder.cost_usd.unwrap() - 6.0).abs() < 1e-9);
+        assert_eq!(coder.breakdown[0].first_call_input_mean, Some(400_000.0));
+        assert_eq!(coder.breakdown[0].context_per_call_mean, Some(250_000.0));
+        assert_eq!(report.overhead.len(), 1);
+        assert_eq!(report.overhead[0].tokens_per_day, Some(2_000_000.0));
+        let text = ix_board::retro::cost::render_local_text(&report);
+        assert!(text.starts_with("coverage: this host only"));
+        assert!(text.contains("cost SWM-7 prs=agent-ix/x#201 tokens=1100000 cost_usd=6.00"));
+    }
+
+    #[trace("FR-065-AC-12")]
+    #[test]
+    fn local_report_keeps_tickets_when_the_pull_request_join_is_unavailable() {
+        let rig = Rig {
+            prs: Some(Err("rate limited".to_owned())),
+            ..merged_rig()
+        };
+        let report = ix_board::retro::cost::local_report(
+            &config(),
+            NOW - DAY as f64,
+            NOW,
+            &local_usage(true),
+            &rig,
+            &rig,
+        );
+        assert_eq!(report.status, Status::Ok);
+        assert_eq!(report.pull_request_join, Status::Unavailable);
+        assert!(
+            report
+                .pull_request_join_reason
+                .as_deref()
+                .unwrap()
+                .contains("GitHub unavailable")
+        );
+        let tickets: Vec<_> = report.tickets.iter().map(|t| t.ticket.as_str()).collect();
+        assert_eq!(tickets, ["SWM-7", "SWM-9"]);
+        assert!(report.tickets.iter().all(|t| t.pull_requests.is_empty()));
+        assert!(
+            ix_board::retro::cost::render_local_text(&report)
+                .contains("pull request join unavailable: GitHub unavailable")
+        );
+    }
+
+    #[trace("FR-065-AC-11")]
+    #[test]
+    fn local_report_is_unavailable_when_a_source_was_not_read_and_bounds_parse() {
+        let rig = merged_rig();
+        let report = ix_board::retro::cost::local_report(
+            &config(),
+            NOW - DAY as f64,
+            NOW,
+            &local_usage(false),
+            &rig,
+            &rig,
+        );
+        assert_eq!(report.status, Status::Unavailable);
+        assert!(report.tickets.is_empty() && report.overhead.is_empty());
+        assert!(report.reason.unwrap().contains("permission denied"));
+
+        use ix_board::retro::cost::parse_bound;
+        assert_eq!(parse_bound("7d", NOW).unwrap(), NOW - 7.0 * DAY as f64);
+        assert_eq!(parse_bound("2026-11-07", NOW).unwrap(), NOW - 12.0 * HOUR);
+        assert_eq!(
+            parse_bound("2026-11-07T11:00:00Z", NOW).unwrap(),
+            NOW - HOUR
+        );
+        assert!(parse_bound("yesterday", NOW).is_err());
+    }
 }

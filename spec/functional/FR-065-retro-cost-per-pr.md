@@ -22,6 +22,8 @@ counters from the configured Prometheus and report a `cost` family: tokens and
 notional cost per merged pull request by role, model and harness, per-dispatch
 context measures, and lead overhead that names no ticket. `retro snapshot` SHALL report a source that cannot be read, or a window the
 collector did not cover, as unavailable, never as zero.
+`ix-board retro cost-local` SHALL report the same rows from this host's session
+files for a stated window, without Prometheus or collector state.
 
 ## Behavior
 
@@ -57,8 +59,9 @@ collector did not cover, as unavailable, never as zero.
   is the first tracker id in the dispatch description, otherwise the first in
   the dispatch text. Tracker ids match `<KEY>-<number>`, where the keys are the
   `linear_team` keys of the exporter's configured programs; the matching key
-  names the program. A subagent that names no ticket keeps the program of its
-  main session.
+  names the program, and when programs share a key the first configured one
+  names it. A subagent that names no ticket keeps the program of its main
+  session.
 - Main-session usage carries no ticket: it is lead overhead. Its program is the
   program of the first tracker id in the session's first prompt, otherwise
   `unattributed`.
@@ -66,7 +69,10 @@ collector did not cover, as unavailable, never as zero.
   match wins: `fix round` gives `fix_round`; `disposition` gives
   `disposition`; `/reviewer` gives `reviewer`; `/coder` gives `coder`;
   `/code-lead` gives `lead`; `/program-manager`, `/team-minder`,
-  `/fleet-orchestrator` or `minder` gives `coordinator`; otherwise `unknown`.
+  `/fleet-orchestrator` or `/qsl-minder` gives `coordinator`; otherwise
+  `unknown`. A skill matches as `/<skill>` or as `<plugin>:<skill>` (for
+  example `dev-team:coder`). A role word that is only the subject of the work,
+  such as `minder`, gives no role.
 - The exporter serves `ix_session_tokens_total` labelled `program`, `ticket`,
   `role`, `model`, `harness` and `kind` (`input`, `cache_write`,
   `cache_read`, `output`); `ix_session_calls_total`,
@@ -117,13 +123,35 @@ collector did not cover, as unavailable, never as zero.
   one line per ticket row and per overhead row, or the reason the family is
   unavailable.
 
+### Local report
+
+- `ix-board retro cost-local --program <p> | --config <file> --since <bound>
+  [--until <bound>] [--claude-projects <dir>] [--codex-sessions <dir>] [--json]`
+  reads this host's session files directly for the window `[since, until)`. A bound
+  is a duration back from now (`7d`), a UTC date or a UTC timestamp; `--until`
+  defaults to now. It reads no Prometheus and no collector state, writes no file
+  and changes no exported counter.
+- It uses the collector's readers, attribution and de-duplication, reading each
+  session file changed at or after `since` from its start; a call counts when its
+  line `timestamp` is inside the window. Tracker keys are the reported
+  program's `linear_team` key, which names that program, then the other
+  registered programs' keys. A call without a readable timestamp, or a source
+  that cannot be read, makes the report unavailable with a reason and no rows.
+- Rows have the shape of the snapshot family, priced from the same table: one
+  per ticket of the program with usage in the window or a pull request merged in
+  it, and overhead rows with tokens per day. Tickets are joined to pull requests
+  merged in the window by the snapshot's rule. When Linear or GitHub cannot be
+  read, the tickets are still reported and `pull_request_join` is `unavailable`
+  with the reason.
+- The output states that it covers this host only and the window given.
+
 ## Acceptance Criteria
 
 | ID | Criteria | Verification |
 |---|---|---|
 | FR-065-AC-1 | Given a synthetic Claude session whose main file and subagent files repeat requests on several lines and whose fork repeats inherited requests, each request is counted once in the four token kinds, inherited requests stay with the main session or lower-depth subagent, and `<synthetic>` lines add nothing. | Test |
 | FR-065-AC-2 | Given a synthetic Codex rollout with cumulative `token_count` events, repeated totals and events without `info`, the counted usage is the sum of positive deltas with fresh input excluding cached input, and the model is the latest `turn_context` model. | Test |
-| FR-065-AC-3 | The ticket comes from the dispatch description before the dispatch text, matches only configured tracker keys, gives the program of its key, and a fork's ticket comes from its own directive rather than the inherited prompt; main-session usage carries no ticket. | Test |
+| FR-065-AC-3 | The ticket comes from the dispatch description before the dispatch text, matches only configured tracker keys, gives the program of its key (the first configured program when programs share a key), and a fork's ticket comes from its own directive rather than the inherited prompt; main-session usage carries no ticket. | Test |
 | FR-065-AC-4 | Role is `fix_round`, `disposition`, `reviewer`, `coder`, `lead`, `coordinator` or `unknown` by the first matching rule. | Test |
 | FR-065-AC-5 | Exported series carry only the `program`, `ticket`, `role`, `model`, `harness` and `kind` labels; an unreadable source sets `ix_session_cost_source_up` to 0; a missing directory sets it to 1 with no usage; exceeding `max_series` sets it to 0 without adding series. | Test |
 | FR-065-AC-6 | After a restart from the persisted state, lines appended while the collector was stopped are counted once and earlier lines are not counted again; on a first run existing lines are not counted, and a partial trailing line is counted only after it is completed. | Test |
@@ -131,6 +159,8 @@ collector did not cover, as unavailable, never as zero.
 | FR-065-AC-8 | `cost.prices` replaces the default price table and `cost.lookback` sets the usage range; an absent `cost` uses the stated defaults. | Test |
 | FR-065-AC-9 | A failed query, a harness source below 1 or absent in the lookback, a counting start after the lookback start, or an unreadable pull-request or attachment source makes the family unavailable with a reason and no rows, never zero. | Test |
 | FR-065-AC-10 | Usage with no ticket is reported in `overhead` rows by role, model and harness with tokens per day, and is not added to any pull-request row. | Test |
+| FR-065-AC-11 | `retro cost-local` over synthetic session files counts only calls whose line time is inside `[since, until)` with the collector's attribution and de-duplication, writes no collector state, accepts duration, date and timestamp bounds, and makes the report unavailable with no rows when a source cannot be read or a call has no timestamp. | Test |
+| FR-065-AC-12 | The local report states that it covers this host only and its window; with Linear and GitHub readable it lists each ticket's pull requests merged in the window, and with either unreadable it still reports every ticket with usage and marks `pull_request_join` unavailable with the reason. | Test |
 
 ## Dependencies
 

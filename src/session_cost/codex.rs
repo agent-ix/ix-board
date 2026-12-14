@@ -21,6 +21,7 @@ struct Line {
     #[serde(rename = "type")]
     kind: Option<String>,
     payload: Option<serde_json::Value>,
+    timestamp: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
@@ -112,6 +113,7 @@ impl CodexFile {
         let Ok(Line {
             kind: Some(kind),
             payload: Some(payload),
+            timestamp,
         }) = serde_json::from_str::<Line>(line)
         else {
             return;
@@ -146,7 +148,14 @@ impl CodexFile {
                 else {
                     return;
                 };
-                self.count(keys, programs, start, total, calls);
+                self.count(
+                    keys,
+                    programs,
+                    start,
+                    total,
+                    super::line_time(timestamp.as_deref()),
+                    calls,
+                );
             }
             _ => {}
         }
@@ -184,6 +193,7 @@ impl CodexFile {
         programs: &mut HashMap<String, String>,
         start: u64,
         total: Totals,
+        at: Option<f64>,
         calls: &mut Vec<Call>,
     ) {
         // A smaller total than the last one starts a new cumulative series.
@@ -245,6 +255,7 @@ impl CodexFile {
             },
             usage,
             first_of_dispatch,
+            at,
         });
     }
 }

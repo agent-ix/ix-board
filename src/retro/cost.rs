@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::catalog::Status;
 use super::config::{RetroConfig, format_window};
 use super::metrics::{Frame, pull_request_ref};
-use super::sources::Sources;
+use super::sources::{GithubSource, LinearSource, Sources};
 use crate::session_cost::{
     CALLS_METRIC, COUNTING_SINCE_METRIC, DISPATCHES_METRIC, FIRST_CALL_METRIC, Harness, Role,
     SOURCE_UP_METRIC, TOKENS_METRIC, TokenKind, Usage,
@@ -336,29 +336,43 @@ fn compute(
     let window = format_window(frame.window_secs);
     let now = frame.now;
     coverage(cost, now, lookback_secs, &lookback)?;
-    let merged = merged_tickets(config, frame, sources)?;
+    let merged = merged_tickets(config, frame, sources.linear, sources.github)?;
     let program = format!("(?i){}", regex_escape(&config.team));
     let ticket_usage = usage(cost, now, &program, "ticket!=\"\"", &lookback, true)?;
     let overhead_usage = usage(cost, now, &program, "ticket=\"\"", &window, false)?;
     let days = frame.window_secs as f64 / 86_400.0;
-    let overhead = overhead_usage
+    Ok((
+        ticket_rows(merged, &ticket_usage, &config.cost.prices),
+        overhead_rows(overhead_usage, days, &config.cost.prices),
+    ))
+}
+
+/// Overhead rows with tokens per day over a window of `days`.
+fn overhead_rows(usage: UsageMap, days: f64, prices: &BTreeMap<String, Price>) -> Vec<Breakdown> {
+    usage
         .into_values()
-        .next()
-        .unwrap_or_default()
-        .into_iter()
+        .flat_map(BTreeMap::into_iter)
         .map(|(key, acc)| {
-            let mut row = breakdown(key, acc, &config.cost.prices);
-            row.tokens_per_day = Some(total_tokens(&row.tokens) as f64 / days);
+            let mut row = breakdown(key, acc, prices);
+            row.tokens_per_day = (days > 0.0).then(|| total_tokens(&row.tokens) as f64 / days);
             row
         })
-        .collect();
-    let mut tickets = Vec::new();
-    for (ticket, pull_requests) in merged {
-        let rows: Vec<Breakdown> = ticket_usage
+        .collect()
+}
+
+/// One row per ticket of `tickets`, with its pull requests and its usage priced.
+fn ticket_rows(
+    tickets: BTreeMap<String, BTreeSet<String>>,
+    usage: &UsageMap,
+    prices: &BTreeMap<String, Price>,
+) -> Vec<TicketCost> {
+    let mut out = Vec::new();
+    for (ticket, pull_requests) in tickets {
+        let rows: Vec<Breakdown> = usage
             .get(&ticket.to_uppercase())
             .into_iter()
             .flatten()
-            .map(|(key, acc)| breakdown(key.clone(), acc.clone_totals(), &config.cost.prices))
+            .map(|(key, acc)| breakdown(key.clone(), acc.clone_totals(), prices))
             .collect();
         let mut tokens = Usage::default();
         for row in &rows {
@@ -380,7 +394,7 @@ fn compute(
                 )),
             )
         };
-        tickets.push(TicketCost {
+        out.push(TicketCost {
             ticket,
             pull_requests: pull_requests.into_iter().collect(),
             tokens,
@@ -389,7 +403,7 @@ fn compute(
             breakdown: rows,
         });
     }
-    Ok((tickets, overhead))
+    out
 }
 
 impl Accumulated {
@@ -583,13 +597,13 @@ fn regex_escape(text: &str) -> String {
 fn merged_tickets(
     config: &RetroConfig,
     frame: Frame,
-    sources: &Sources<'_>,
+    linear: &dyn LinearSource,
+    github: &dyn GithubSource,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let start = frame.now - frame.window_secs as f64;
     let mut merged = BTreeSet::new();
     for repo in &config.repos {
-        for pr in sources
-            .github
+        for pr in github
             .pull_requests(repo, start)
             .map_err(|error| format!("GitHub unavailable: {repo}: {error}"))?
         {
@@ -598,8 +612,7 @@ fn merged_tickets(
             }
         }
     }
-    let snapshot = sources
-        .linear
+    let snapshot = linear
         .workspace(start)
         .map_err(|error| format!("Linear unavailable: {error}"))?;
     let mut tickets: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -673,4 +686,239 @@ pub fn render_text(report: &CostReport) -> String {
         ));
     }
     lines.join("\n")
+}
+
+/// One harness source of a local report.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalSourceStatus {
+    /// Harness.
+    pub harness: Harness,
+    /// Directory read.
+    pub path: Option<String>,
+    /// `ok`, or `unavailable` with a reason.
+    pub status: Status,
+    /// Why the source was not read completely.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `retro cost-local`: usage read directly from this host's session files for a stated window
+/// (FR-065). It writes no collector state and changes no exported counter.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LocalCostReport {
+    /// Plain statement of what the report covers.
+    pub coverage: String,
+    /// Program whose usage is reported.
+    pub program: String,
+    /// Window start, UTC.
+    pub since: String,
+    /// Window end (exclusive), UTC.
+    pub until: String,
+    /// `ok`, or `unavailable` with a reason and no rows when a session source was not read
+    /// completely.
+    pub status: Status,
+    /// Why the report is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The session sources read.
+    pub sources: Vec<LocalSourceStatus>,
+    /// `ok` when tickets were joined to pull requests merged in the window.
+    pub pull_request_join: Status,
+    /// Why the join is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pull_request_join_reason: Option<String>,
+    /// One row per ticket with usage in the window or a pull request merged in it.
+    pub tickets: Vec<TicketCost>,
+    /// Usage that names no ticket, with tokens per day over the window.
+    pub overhead: Vec<Breakdown>,
+}
+
+/// Builds the local report from usage read by [`crate::session_cost::read_local`]. The join
+/// to merged pull requests uses the same rule as the snapshot family; when it cannot be read
+/// the tickets are still reported and the join is `unavailable`.
+#[implements("FR-065-AC-11", "FR-065-AC-12")]
+pub fn local_report(
+    config: &RetroConfig,
+    since: f64,
+    until: f64,
+    usage: &crate::session_cost::LocalUsage,
+    linear: &dyn LinearSource,
+    github: &dyn GithubSource,
+) -> LocalCostReport {
+    let sources: Vec<LocalSourceStatus> = usage
+        .sources
+        .iter()
+        .map(|(harness, (path, result))| LocalSourceStatus {
+            harness: *harness,
+            path: path.as_ref().map(|p| p.display().to_string()),
+            status: if result.is_ok() {
+                Status::Ok
+            } else {
+                Status::Unavailable
+            },
+            reason: result.as_ref().err().cloned(),
+        })
+        .collect();
+    let since_text = crate::drift::format_timestamp(since);
+    let until_text = crate::drift::format_timestamp(until);
+    let mut report = LocalCostReport {
+        coverage: format!(
+            "this host only: session files on this machine, calls from {since_text} up to {until_text}; other hosts and other windows are not included"
+        ),
+        program: config.team.clone(),
+        since: since_text,
+        until: until_text,
+        status: Status::Ok,
+        reason: None,
+        sources,
+        pull_request_join: Status::Unavailable,
+        pull_request_join_reason: None,
+        tickets: Vec::new(),
+        overhead: Vec::new(),
+    };
+    if let Some(failed) = report
+        .sources
+        .iter()
+        .find(|s| s.status == Status::Unavailable)
+    {
+        report.status = Status::Unavailable;
+        report.reason = Some(format!(
+            "the {} session source was not read completely: {}",
+            failed.harness.as_str(),
+            failed.reason.as_deref().unwrap_or("no reason recorded")
+        ));
+        return report;
+    }
+    let mut tickets = UsageMap::new();
+    let mut overhead = UsageMap::new();
+    for (key, counts) in &usage.series {
+        if !key.program.eq_ignore_ascii_case(&config.team) {
+            continue;
+        }
+        let target = if key.ticket.is_empty() {
+            &mut overhead
+        } else {
+            &mut tickets
+        };
+        let acc = target
+            .entry(key.ticket.to_uppercase())
+            .or_default()
+            .entry((key.role, key.model.clone(), key.harness))
+            .or_default();
+        acc.tokens = add(acc.tokens, &counts.usage);
+        acc.calls += counts.calls;
+        acc.dispatches += counts.dispatches;
+        acc.first_call_input += counts.first_call_input;
+    }
+    let window_secs = (until - since).max(0.0);
+    let frame = Frame {
+        now: until,
+        window_secs: window_secs as u64,
+        end_exclusive: true,
+    };
+    let mut rows: BTreeMap<String, BTreeSet<String>> = tickets
+        .keys()
+        .map(|t| (t.clone(), BTreeSet::new()))
+        .collect();
+    match merged_tickets(config, frame, linear, github) {
+        Ok(merged) => {
+            report.pull_request_join = Status::Ok;
+            for (ticket, prs) in merged {
+                rows.entry(ticket).or_default().extend(prs);
+            }
+        }
+        Err(reason) => report.pull_request_join_reason = Some(reason),
+    }
+    report.tickets = ticket_rows(rows, &tickets, &config.cost.prices);
+    report.overhead = overhead_rows(overhead, window_secs / 86_400.0, &config.cost.prices);
+    report
+}
+
+/// Text lines of the local report.
+pub fn render_local_text(report: &LocalCostReport) -> String {
+    let mut lines = vec![
+        format!("coverage: {}", report.coverage),
+        format!("program: {}", report.program),
+    ];
+    for source in &report.sources {
+        lines.push(format!(
+            "source {} {} {}",
+            source.harness.as_str(),
+            source.path.as_deref().unwrap_or("-"),
+            source.reason.as_deref().unwrap_or("ok")
+        ));
+    }
+    if report.status == Status::Unavailable {
+        lines.push(format!(
+            "cost unavailable {}",
+            report.reason.as_deref().unwrap_or("no reason recorded")
+        ));
+        return lines.join("\n");
+    }
+    if report.pull_request_join == Status::Unavailable {
+        lines.push(format!(
+            "pull request join unavailable: {}",
+            report
+                .pull_request_join_reason
+                .as_deref()
+                .unwrap_or("no reason recorded")
+        ));
+    }
+    let usd = |value: Option<f64>, reason: &Option<String>| match value {
+        Some(value) => format!("{value:.2}"),
+        None => format!("unavailable ({})", reason.as_deref().unwrap_or("no price")),
+    };
+    for row in &report.tickets {
+        let prs = if row.pull_requests.is_empty() {
+            "-".to_owned()
+        } else {
+            row.pull_requests.join(",")
+        };
+        lines.push(format!(
+            "cost {} prs={prs} tokens={} cost_usd={}",
+            row.ticket,
+            total_tokens(&row.tokens),
+            usd(row.cost_usd, &row.cost_reason)
+        ));
+        for part in &row.breakdown {
+            lines.push(format!(
+                "  role={} model={} harness={} tokens={} calls={} dispatches={} first_call_input_mean={} context_per_call_mean={} cost_usd={}",
+                part.role.as_str(),
+                part.model,
+                part.harness.as_str(),
+                total_tokens(&part.tokens),
+                part.calls,
+                part.dispatches,
+                part.first_call_input_mean.map_or("-".to_owned(), |v| format!("{v:.0}")),
+                part.context_per_call_mean.map_or("-".to_owned(), |v| format!("{v:.0}")),
+                usd(part.cost_usd, &part.cost_reason)
+            ));
+        }
+    }
+    for row in &report.overhead {
+        lines.push(format!(
+            "cost overhead role={} model={} harness={} tokens_per_day={:.0} cost_usd={}",
+            row.role.as_str(),
+            row.model,
+            row.harness.as_str(),
+            row.tokens_per_day.unwrap_or_default(),
+            usd(row.cost_usd, &row.cost_reason)
+        ));
+    }
+    lines.join("\n")
+}
+
+/// A local-report window bound: a duration back from `now` (`7d`), a UTC date (`2026-12-01`)
+/// or a UTC timestamp (`2026-12-01T06:00:00Z`).
+#[implements("FR-065-AC-11")]
+pub fn parse_bound(text: &str, now: f64) -> Result<f64, super::RetroError> {
+    if let Ok(seconds) = super::parse_window(text) {
+        return Ok(now - seconds as f64);
+    }
+    if text.len() == 10 {
+        return super::parse_day(text);
+    }
+    crate::drift::timestamp_epoch(text).map_err(|_| super::RetroError::Date(text.to_owned()))
 }

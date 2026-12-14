@@ -16,8 +16,8 @@ use thiserror::Error as ThisError;
 use super::claude::{ClaudeSession, list_sessions};
 use super::codex::{CodexFile, list_rollouts};
 use super::{
-    CALLS_METRIC, COUNTING_SINCE_METRIC, Call, DISPATCHES_METRIC, FIRST_CALL_METRIC, Harness,
-    SOURCE_UP_METRIC, SeriesKey, TOKENS_METRIC, TokenKind, TrackerKeys, Usage,
+    CALLS_METRIC, COUNTING_SINCE_METRIC, Call, Counts, DISPATCHES_METRIC, FIRST_CALL_METRIC,
+    Harness, SOURCE_UP_METRIC, SeriesKey, TOKENS_METRIC, TokenKind, TrackerKeys,
 };
 
 /// Version of the persisted collector state.
@@ -50,13 +50,7 @@ impl SessionCostConfig {
             Harness::Claude => &self.claude_projects,
             Harness::Codex => &self.codex_sessions,
         };
-        configured.clone().or_else(|| {
-            let home = PathBuf::from(std::env::var_os("HOME")?);
-            Some(match harness {
-                Harness::Claude => home.join(".claude").join("projects"),
-                Harness::Codex => home.join(".codex").join("sessions"),
-            })
-        })
+        configured.clone().or_else(|| super::default_root(harness))
     }
 }
 
@@ -95,10 +89,7 @@ pub enum SessionCostError {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Totals {
-    pub(super) usage: Usage,
-    pub(super) calls: u64,
-    pub(super) dispatches: u64,
-    pub(super) first_call_input: u64,
+    pub(super) counts: Counts,
     grew_at: i64,
 }
 
@@ -240,13 +231,8 @@ impl Collector {
         if !self.series.contains_key(&call.key) && self.series.len() >= self.config.max_series {
             return false;
         }
-        let totals = self.series.entry(call.key).or_default();
-        totals.usage.add(&call.usage);
-        totals.calls = totals.calls.saturating_add(1);
-        if call.first_of_dispatch {
-            totals.dispatches = totals.dispatches.saturating_add(1);
-            totals.first_call_input = totals.first_call_input.saturating_add(call.usage.context());
-        }
+        let totals = self.series.entry(call.key.clone()).or_default();
+        totals.counts.add(&call);
         totals.grew_at = now;
         true
     }
@@ -399,14 +385,17 @@ impl Collector {
                     "{TOKENS_METRIC}{{{},kind=\"{}\"}} {}",
                     label_set(key),
                     kind.as_str(),
-                    totals.usage.get(kind)
+                    totals.counts.usage.get(kind)
                 );
             }
         }
         for (name, value) in [
-            (CALLS_METRIC, (|t: &Totals| t.calls) as fn(&Totals) -> u64),
-            (DISPATCHES_METRIC, |t: &Totals| t.dispatches),
-            (FIRST_CALL_METRIC, |t: &Totals| t.first_call_input),
+            (
+                CALLS_METRIC,
+                (|t: &Totals| t.counts.calls) as fn(&Totals) -> u64,
+            ),
+            (DISPATCHES_METRIC, |t: &Totals| t.counts.dispatches),
+            (FIRST_CALL_METRIC, |t: &Totals| t.counts.first_call_input),
         ] {
             let _ = writeln!(text, "# TYPE {name} counter");
             for (key, totals) in &self.series {
@@ -438,7 +427,7 @@ fn escape(value: &str) -> String {
 }
 
 /// Length and modification time in Unix seconds.
-fn stat(path: &Path) -> Option<(u64, i64)> {
+pub(super) fn stat(path: &Path) -> Option<(u64, i64)> {
     let meta = std::fs::metadata(path).ok()?;
     let modified = meta
         .modified()

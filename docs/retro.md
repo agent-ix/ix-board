@@ -137,7 +137,8 @@ How usage is attributed:
 - Main-session usage carries no ticket and is reported as overhead.
 - The role is `fix_round`, `disposition`, `reviewer`, `coder`, `lead`, `coordinator` or
   `unknown`, read from the dispatch text (`fix round`, `disposition`, `/reviewer`, `/coder`,
-  `/code-lead`, a coordinator skill or `minder`).
+  `/code-lead`, or a coordinator skill: `/program-manager`, `/team-minder`, `/fleet-orchestrator`,
+  `/qsl-minder`). A skill also matches as `<plugin>:<skill>`, such as `dev-team:coder`.
 
 The collector saves its counters and file offsets to `state_path`, so a restart neither loses nor
 recounts lines. Its first run counts only lines written after it starts. A state file of another
@@ -184,6 +185,39 @@ The family is `unavailable` with a `reason` and no rows when the Prometheus URL 
 or a query fails, when a harness source was absent or down within the lookback, when a collector
 started counting inside the lookback, or when the pull requests or Linear attachments cannot be
 read completely.
+
+### Local report
+
+`retro cost-local` measures a period from the session files already on this host, for example
+the time before the exporter ran. It reads the Claude and Codex directories directly with the
+collector's parsing and attribution, and reads no Prometheus and no collector state. It writes
+nothing and does not change any exported counter.
+
+```bash
+ix-board retro cost-local --program SWM --since 7d
+ix-board retro cost-local --program SWM --since 2026-12-01 --until 2026-12-08 --json
+```
+
+`--since` and `--until` take a duration back from now (`7d`), a UTC date or a UTC timestamp;
+`--until` defaults to now. `--claude-projects` and `--codex-sessions` replace the `$HOME`
+defaults. A call counts when its line time is inside `[since, until)`. Rows have the snapshot's
+shape and prices: one per ticket of the program with usage in the window or a pull request
+merged in it, plus overhead with `tokens_per_day`. The first line states that the report covers
+this host and the given window only.
+
+```text
+coverage: this host only: session files on this machine, calls from 2026-12-07T00:00:00Z up to 2026-12-14T00:00:00Z; other hosts and other windows are not included
+program: SWM
+source claude /home/me/.claude/projects ok
+source codex /home/me/.codex/sessions ok
+cost SWM-7 prs=agent-ix/x#201 tokens=1100000 cost_usd=6.00
+  role=coder model=claude-opus-5-5 harness=claude tokens=1100000 calls=4 dispatches=1 first_call_input_mean=400000 context_per_call_mean=250000 cost_usd=6.00
+cost overhead role=lead model=claude-opus-5-5 harness=claude tokens_per_day=285714 cost_usd=8.00
+```
+
+When Linear or GitHub cannot be read, the tickets are still listed and the output says
+`pull request join unavailable` with the reason. A session directory that cannot be read, or a
+model call with no readable time, makes the report `unavailable` with no rows.
 
 ## Delta
 
