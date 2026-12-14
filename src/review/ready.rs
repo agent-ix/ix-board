@@ -46,21 +46,12 @@ pub enum Reason {
         /// What is wrong.
         detail: String,
     },
-    /// Another reviewer record on the ticket carries the SR id of one of this PR's reviews.
-    SrIdCollision {
-        /// The shared SR id.
-        sr: String,
-        /// Every reviewer record carrying it.
-        comment_ids: Vec<String>,
-    },
-    /// A dispositions record with one of this PR's SR ids binds to no single review.
+    /// A dispositions record naming this pull request binds to no live review.
     UnboundDispositions {
         /// The SR id it names.
         sr: String,
         /// The dispositions comment.
         comment_id: String,
-        /// How many reviewer records it could belong to.
-        candidates: usize,
     },
     /// An artifact with findings has no dispositions record.
     ArtifactWithoutDispositions {
@@ -253,31 +244,11 @@ pub(crate) fn evaluate(
             });
         }
     }
-    for (repo, sr) in &artifacts {
-        let sharing: Vec<String> = records
-            .reviews
-            .iter()
-            .filter(|r| &r.repo == repo && r.sr == *sr)
-            .map(|r| r.stamp.comment_id.clone())
-            .collect();
-        if sharing.len() > 1 {
-            reasons.push(Reason::SrIdCollision {
-                sr: sr_id(*sr),
-                comment_ids: sharing,
-            });
-        }
-    }
     for d in &records.dispositions {
-        if !artifacts.contains(&(d.repo.clone(), d.sr)) && d.pr.as_deref() != Some(pr.as_str()) {
-            continue;
-        }
-        let candidates = record::candidates(records, d);
-        let ours = candidates.iter().any(|r| r.pr == pr);
-        if candidates.len() != 1 && (ours || d.pr.as_deref() == Some(pr.as_str())) {
+        if d.pr.as_deref() == Some(pr.as_str()) && record::candidates(records, d).is_empty() {
             reasons.push(Reason::UnboundDispositions {
                 sr: sr_id(d.sr),
                 comment_id: d.stamp.comment_id.clone(),
-                candidates: candidates.len(),
             });
         }
     }

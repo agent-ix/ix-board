@@ -166,12 +166,14 @@ the disposition round reads the same id. `--visibility`, `--quoin` and
 `--module` default to `gh repo view`, `quoin --version` and
 `quoin module list`.
 
-After posting, the command reads the ticket again. If another reviewer record
-took the same SR id at the same time, the outcome is `sr_id_collision`
-(exit 6). The later record of the two is superseded; `collision.repost` says
-whether that is yours. Post the review again with
-`--supersedes <collision.supersede_comment_id>`: it takes the next free id and
-readers ignore the old comment. Until then `merge-ready` is not ready.
+For one repository on one ticket, an SR id belongs to the earliest reviewer
+record that carries it. A later reviewer record with the same repository and SR
+id is a collision loser, and every reader ignores it. After posting, the
+command reads the ticket again. If its record lost, the outcome is
+`sr_id_collision` (exit 6) with `collision.winner_comment_id` and
+`collision.loser_comment_id`. Run the same command again: it allocates the next
+free id, or is refused as a duplicate when the winner already records this pull
+request, method and head.
 
 Output is one JSON object with `outcome`, `sr_id`, `comment_id`, `label`,
 `read_back` and `sr_file_id_updated`. A refusal or failure prints
@@ -201,9 +203,7 @@ The result is not ready, with each reason named, when the ticket has:
 - no reviewer record for the pull request (`no_review_record`);
 - no reviewer record for a `--method` (`method_not_reviewed`);
 - an incomplete record for the pull request (`invalid_record`);
-- another reviewer record with the SR id of one of the pull request's reviews
-  (`sr_id_collision`);
-- a dispositions record with one of its SR ids that binds to no single review
+- a dispositions record naming the pull request that binds to no live review
   (`unbound_dispositions`);
 - an artifact with findings and no dispositions record
   (`artifact_without_dispositions`);
@@ -211,8 +211,11 @@ The result is not ready, with each reason named, when the ticket has:
   `final-fix` lead record on the covering chain names it (`finding_open`);
 - a head that is not covered from the reviewed head (`head_not_covered`).
 
-A dispositions record belongs to the one reviewer record with the same
-repository, SR id and pull request. The reviewed head is the `head` of the
+Collision losers are ignored, so a pull request whose only review record lost
+its SR id is not reviewed until the review is posted again. A dispositions
+record belongs to the live review with the same repository, SR id and pull
+request; one without `pr=` binds when exactly one live review has that
+repository and SR id. The reviewed head is the `head` of the
 latest reviewer or bound dispositions record of the pull request. It covers the
 merge head directly, or through a chain of `rebase` lead records with `exit=0`
 and `final-fix` lead records whose diff, measured with `git diff --numstat` in

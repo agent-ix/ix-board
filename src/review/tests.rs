@@ -45,7 +45,6 @@ fn review_request(method: &str, at: char) -> PostRequest {
         first_id: None,
         round: None,
         mergeable: None,
-        supersedes: None,
     }
 }
 
@@ -868,7 +867,7 @@ fn post_help_names_inputs_sections_refusals_and_output() {
         "sr_id",
         "comment_id",
         "read_back",
-        "--supersedes",
+        "earliest reviewer record",
         "6  post: posted, SR id collision",
         "7  post: posted, SR file id not written",
         "3  post: invalid input, nothing posted",
@@ -893,7 +892,7 @@ fn merge_ready_help_names_inputs_rule_reasons_and_exits() {
         "artifact_without_dispositions",
         "finding_open",
         "head_not_covered",
-        "sr_id_collision",
+        "collision loser",
         "unbound_dispositions",
         "step of the chain that covers --head",
         "exit=0",
@@ -1158,187 +1157,177 @@ fn other_pr_review(method: &str) -> String {
 }
 
 #[test]
-#[trace("FR-066-AC-9")]
-fn a_colliding_sr_id_is_reported_and_the_later_record_is_superseded() {
+#[trace("FR-066-AC-9", "FR-067-AC-7")]
+fn the_first_record_owns_an_sr_id_and_a_same_method_loser_is_ignored() {
     let fake = Fake::default();
-    // Another reviewer posts SR-001 for #43 just before this post lands.
-    *fake.race.borrow_mut() = Some((0, other_pr_review("code-review")));
-    let first = posted(&fake, &review_request("code-review", 'a'), &clean("SR-999"));
-    assert_eq!(first.outcome, super::PostOutcome::SrIdCollision);
-    assert_eq!(first.sr_id, "SR-001");
-    let collision = first.collision.clone().unwrap();
-    assert_eq!(collision.other_comment_id, "race");
-    assert_eq!(collision.supersede_comment_id, first.comment_id);
-    assert!(collision.repost);
-    assert!(
-        first.sr_file_text.is_none(),
-        "the loser keeps the old SR file id"
-    );
-
-    refused(
-        post(
-            &round_request("code-review", 'b', 1, true),
-            &clean("SR-001"),
-            &fake,
-        ),
-        Code::Invalid,
-        "--supersedes",
-    );
-    let mut wrong = review_request("code-review", 'a');
-    wrong.supersedes = Some("race".into());
-    refused(
-        post(&wrong, &clean("SR-002"), &fake),
-        Code::Invalid,
-        "names no colliding",
-    );
-
-    let mut again = review_request("code-review", 'a');
-    again.supersedes = Some(first.comment_id.clone());
-    let second = posted(&fake, &again, &clean("SR-001"));
+    // The same PR and method, posted concurrently at the same head, took SR-001 first.
+    let winner = plan(
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+        &[],
+    )
+    .unwrap()
+    .body;
+    *fake.race.borrow_mut() = Some((0, winner));
+    let lost = posted(&fake, &review_request("code-review", 'a'), &clean("SR-999"));
+    assert_eq!(lost.outcome, super::PostOutcome::SrIdCollision);
+    assert_eq!(lost.sr_id, "SR-001");
     assert_eq!(
-        (second.outcome, second.sr_id.as_str()),
-        (super::PostOutcome::Posted, "SR-002")
+        lost.collision,
+        Some(super::Collision {
+            winner_comment_id: "race".into(),
+            loser_comment_id: lost.comment_id.clone(),
+        })
     );
     assert!(
-        fake.comments
-            .borrow()
-            .last()
-            .unwrap()
-            .body
-            .lines()
-            .next()
-            .unwrap()
-            .ends_with(&format!("supersedes={} -->", first.comment_id))
+        lost.sr_file_text.is_none(),
+        "a loser keeps the SR file's old id"
     );
     let records = record::read(&fake.comments.borrow());
-    assert!(records.superseded.contains(&first.comment_id));
-    assert_eq!(records.reviews.len(), 2);
+    assert_eq!(records.reviews.len(), 1);
+    assert_eq!(records.reviews[0].stamp.comment_id, "race");
+    assert_eq!(
+        records.losers.get(&lost.comment_id).map(String::as_str),
+        Some("race")
+    );
+    // Running the post again meets the winner: that review already exists.
+    refused(
+        post(&review_request("code-review", 'a'), &clean("SR-001"), &fake),
+        Code::Duplicate,
+        "SR-001 already records code-review",
+    );
+    // merge-ready reads the winner (with findings), not the clean loser.
+    let result = judge(&fake, &ready_request('a', &["code-review"]), &no_diff());
+    assert_eq!(result.artifacts.len(), 1);
+    assert_eq!(result.artifacts[0].comment_id, "race");
+    assert_eq!(
+        result.reasons[0],
+        Reason::ArtifactWithoutDispositions {
+            sr: "SR-001".into()
+        }
+    );
+    assert_eq!(result.reasons.len(), 3, "FND-001 and FND-002 open");
 
-    // The earlier record is the winner: it is told of the collision but keeps its id.
-    let winner = Fake::default();
-    *winner.race.borrow_mut() = Some((59, other_pr_review("code-review")));
+    // The earlier record is told nothing: a later record with its id is the loser.
+    let first = Fake::default();
+    *first.race.borrow_mut() = Some((59, other_pr_review("code-review")));
     let kept = posted(
-        &winner,
+        &first,
         &review_request("code-review", 'a'),
         &clean("SR-999"),
     );
-    let collision = kept.collision.unwrap();
-    assert!(!collision.repost);
-    assert_eq!(collision.supersede_comment_id, "race");
+    assert_eq!(kept.outcome, super::PostOutcome::Posted);
+    assert!(kept.collision.is_none());
     assert!(kept.sr_file_text.is_some());
 }
 
 #[test]
-#[trace("FR-067-AC-7")]
-fn colliding_ids_and_unbound_dispositions_are_never_ready() {
-    // Two PRs on one ticket hold SR-001.
+#[trace("FR-066-AC-9", "FR-067-AC-7")]
+fn a_loser_of_another_pr_reposts_under_the_next_id_and_each_pr_binds_its_own() {
     let fake = Fake::default();
     *fake.race.borrow_mut() = Some((0, other_pr_review("code-review")));
-    let ours = posted(
-        &fake,
-        &review_request("code-review", 'a'),
-        &with_findings("SR-001", two_findings()),
+    let file = with_findings("SR-001", two_findings());
+    let lost = posted(&fake, &review_request("code-review", 'a'), &file);
+    assert_eq!(lost.outcome, super::PostOutcome::SrIdCollision);
+    // Until the re-post, PR 42 is simply not reviewed.
+    let result = judge(&fake, &ready_request('a', &["code-review"]), &no_diff());
+    assert_eq!(
+        result.reasons,
+        [
+            Reason::NoReviewRecord,
+            Reason::MethodNotReviewed {
+                method: "code-review".into()
+            }
+        ]
     );
-    for pr in ["example-repo#42", "example-repo#43"] {
-        let mut request = ready_request('a', &[]);
-        request.pr = pr.into();
-        let result = judge(&fake, &request, &no_diff());
-        assert!(
-            result.reasons.contains(&Reason::SrIdCollision {
-                sr: "SR-001".into(),
-                comment_ids: vec!["race".into(), ours.comment_id.clone()],
-            }),
-            "{pr}: {:?}",
-            result.reasons
-        );
-    }
-    // A dispositions record without pr= cannot be bound to either review.
-    let legacy = format!(
-        "<!-- reviewer-dispositions repo=example-org/example-repo id=SR-001 round=1 head={} mergeable=yes run=r -->\n\n```yaml\ndispositions:\n- fnd: FND-001\n  outcome: fixed\n  after_excerpt: x\n- fnd: FND-002\n  outcome: fixed\n  after_excerpt: x\n```",
-        head('b')
+    let again = posted(&fake, &review_request("code-review", 'a'), &file);
+    assert_eq!(
+        (again.outcome, again.sr_id.as_str()),
+        (super::PostOutcome::Posted, "SR-002")
     );
-    fake.comments
-        .borrow_mut()
-        .push(comment("legacy", 40, &legacy));
-    let result = judge(&fake, &ready_request('a', &[]), &no_diff());
-    assert!(result.reasons.contains(&Reason::UnboundDispositions {
-        sr: "SR-001".into(),
-        comment_id: "legacy".into(),
-        candidates: 2,
-    }));
-    assert!(
-        result
-            .reasons
-            .iter()
-            .any(|r| matches!(r, Reason::FindingOpen { fnd, .. } if fnd == "FND-001"))
-    );
-
-    // #43's own dispositions (pr=) bind to #43 only and never close #42's findings.
-    let other = Fake::default();
-    posted(
-        &other,
-        &review_request("code-review", 'a'),
-        &with_findings("SR-001", two_findings()),
-    );
-    let mut theirs = review_request("code-review", 'a');
-    theirs.pr = "example-repo#43".into();
-    theirs.first_id = Some(1);
-    let sibling = plan(&theirs, &with_findings("SR-001", two_findings()), &[])
-        .unwrap()
-        .body;
-    other
-        .comments
-        .borrow_mut()
-        .push(comment("sibling", 30, &sibling));
     let round = DispositionData {
         dispositions: vec![fixed("FND-001"), fixed("FND-002")],
         new_findings: vec![],
     };
-    let mut round_43 = round_request("code-review", 'b', 1, true);
-    round_43.pr = "example-repo#43".into();
-    refused(
-        post(&round_43, &dispositions_sr("SR-001", 1, &round, ""), &other),
-        Code::Invalid,
-        "collision",
-    );
-    let body = plan(
+    posted(
+        &fake,
         &round_request("code-review", 'b', 1, true),
-        &dispositions_sr("SR-001", 1, &round, ""),
-        &[comment("only", 1, &sibling)],
-    )
-    .unwrap_err();
-    assert_eq!(body.code, Code::NoReview);
-    let result = judge(&other, &ready_request('a', &[]), &no_diff());
-    assert!(
-        result
-            .reasons
-            .iter()
-            .any(|r| matches!(r, Reason::SrIdCollision { .. }))
+        &dispositions_sr("SR-002", 1, &round, ""),
     );
+    let mut theirs = round_request("code-review", 'b', 1, true);
+    theirs.pr = "example-repo#43".into();
+    posted(&fake, &theirs, &dispositions_sr("SR-001", 1, &round, ""));
+    for pr in ["example-repo#42", "example-repo#43"] {
+        let mut request = ready_request('b', &["code-review"]);
+        request.pr = pr.into();
+        let result = judge(&fake, &request, &no_diff());
+        assert!(result.ready, "{pr}: {:?}", result.reasons);
+        assert_eq!(result.artifacts[0].rounds, [1]);
+    }
+}
 
-    // One PR with two reviewer records sharing an id.
-    let same = Fake::default();
-    let mut dup = review_request("gap-analysis", 'a');
-    dup.first_id = Some(1);
-    let a = plan(&review_request("code-review", 'a'), &clean("SR-001"), &[])
-        .unwrap()
-        .body;
-    let b = plan(&dup, &clean("SR-001"), &[]).unwrap().body;
-    same.comments
+#[test]
+#[trace("FR-067-AC-7")]
+fn a_dispositions_record_without_pr_binds_once_and_never_moves() {
+    let fake = Fake::default();
+    *fake.race.borrow_mut() = Some((0, other_pr_review("code-review")));
+    let file = with_findings("SR-001", two_findings());
+    posted(&fake, &review_request("code-review", 'a'), &file);
+    let handwritten = |id: &str, pr: &str, minute: u32| {
+        comment(
+            id,
+            minute,
+            &format!(
+                "<!-- reviewer-dispositions repo=example-org/example-repo id=SR-001 {pr}round=1 head={} mergeable=yes run=r -->\n\n```yaml\ndispositions:\n- fnd: FND-001\n  outcome: fixed\n  after_excerpt: x\n- fnd: FND-002\n  outcome: fixed\n  after_excerpt: x\n```",
+                head('b')
+            ),
+        )
+    };
+    fake.comments
         .borrow_mut()
-        .extend([comment("one", 1, &a), comment("two", 2, &b)]);
-    let result = judge(
-        &same,
-        &ready_request('a', &["code-review", "gap-analysis"]),
-        &no_diff(),
-    );
+        .push(handwritten("plain", "", 10));
+    let bound_to = |fake: &Fake| {
+        let records = record::read(&fake.comments.borrow());
+        records
+            .dispositions
+            .iter()
+            .find(|d| d.stamp.comment_id == "plain")
+            .map(|d| {
+                record::candidates(&records, d)
+                    .iter()
+                    .map(|r| r.stamp.comment_id.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+    };
+    assert_eq!(bound_to(&fake), ["race"]);
+    posted(&fake, &review_request("code-review", 'a'), &file);
     assert_eq!(
-        result.reasons,
-        [Reason::SrIdCollision {
-            sr: "SR-001".into(),
-            comment_ids: vec!["one".into(), "two".into()],
-        }]
+        bound_to(&fake),
+        ["race"],
+        "the re-post does not move the binding"
     );
+    let mut theirs = ready_request('b', &[]);
+    theirs.pr = "example-repo#43".into();
+    assert!(judge(&fake, &theirs, &no_diff()).ready);
+    // PR 42's review (now SR-002) is not closed by it.
+    let ours = judge(&fake, &ready_request('a', &[]), &no_diff());
+    assert_eq!(
+        ours.reasons[0],
+        Reason::ArtifactWithoutDispositions {
+            sr: "SR-002".into()
+        }
+    );
+    assert_eq!(ours.reasons.len(), 3, "FND-001 and FND-002 open");
+    // A dispositions record naming PR 42 with an id no live review of PR 42 has is unbound.
+    fake.comments
+        .borrow_mut()
+        .push(handwritten("stray", "pr=example-repo#42 ", 40));
+    let ours = judge(&fake, &ready_request('a', &[]), &no_diff());
+    assert!(ours.reasons.contains(&Reason::UnboundDispositions {
+        sr: "SR-001".into(),
+        comment_id: "stray".into(),
+    }));
 }
 
 struct Refuse;

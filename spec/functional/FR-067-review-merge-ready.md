@@ -14,11 +14,11 @@ relationships:
 
 ## Records read
 
-- `reviewer` markers whose `pr` names the pull request, less those superseded under FR-066;
+- `reviewer` markers whose `pr` names the pull request, less collision losers under the SR identifier ownership rule of FR-066;
 - `reviewer-dispositions` markers bound to one of those reviews;
 - `lead-record` markers with `kind=rebase` or `kind=final-fix` whose `pr` names the pull request.
 
-A dispositions record is bound to a review when exactly one `reviewer` record on the ticket has the same repository and SR identifier, and the same pull request when the dispositions marker names one. With none or several such records it is unbound. A dispositions record is never matched by SR identifier alone.
+A dispositions record is bound to the live review with its repository, SR identifier and pull request. A dispositions record without `pr` binds only when exactly one live review has its repository and SR identifier; since the live review for an SR identifier never changes once its owner exists, that binding cannot move later. A dispositions record bound to no live review closes no finding. A dispositions record is never matched by SR identifier alone.
 
 ## Coverage rule
 
@@ -40,15 +40,15 @@ The reviewed head is the `head` of the latest-created `reviewer` or bound `revie
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-067-AC-1 | With no `reviewer` record for the pull request the result is not ready with `no_review_record`. Each `--method` with no `reviewer` record for the pull request is named as `method_not_reviewed`. A record for the pull request whose marker or data block is incomplete is named as `invalid_record` with its comment id. Records of other pull requests on the ticket are ignored unless they share an SR identifier with this pull request (AC-7). | Test |
+| FR-067-AC-1 | With no `reviewer` record for the pull request the result is not ready with `no_review_record`. Each `--method` with no `reviewer` record for the pull request is named as `method_not_reviewed`. A record for the pull request whose marker or data block is incomplete is named as `invalid_record` with its comment id. Records of other pull requests on the ticket are ignored. | Test |
 | FR-067-AC-2 | An artifact whose review has findings and no bound `reviewer-dispositions` record is named as `artifact_without_dispositions`. A clean artifact needs no dispositions record. | Test |
 | FR-067-AC-3 | Every finding of an artifact, from its review and from each bound round's `new_findings`, is judged by its row in the highest bound round that has one. A finding whose latest outcome is `still-open` or missing is named as `finding_open` with that outcome, unless a `final-fix` record on the chain that covers the head names it as `SR-NNN/FND-NNN`. A final-fix record off that chain closes nothing. An earlier `still-open` superseded by a later closing outcome is closed. | Test |
 | FR-067-AC-4 | A head that is not covered from the reviewed head under the coverage rule is named as `head_not_covered` with both heads. A passing rebase record and a one-line final fix extend coverage; a failed rebase check, a two-line fix, a fix whose diff cannot be computed and a broken chain do not. A lead record with an option-shaped or short commit value is `invalid_record` and git is never run with it. | Test |
 | FR-067-AC-5 | The command prints one JSON object with `ready`, the ticket, pull request, head, reviewed head, the artifacts read and `reasons`. Exit statuses follow the exit-status table: 0 ready, 1 not ready, 2 a GitHub target refused before any tracker call, 3 an invalid input, including a ticket the tracker resolves to another identifier, 4 an unreadable tracker. | Test |
-| FR-067-AC-6 | `ix-board review merge-ready --help` names every input, the binding and coverage rules, every reason and the exit-status table. | Test |
-| FR-067-AC-7 | When another `reviewer` record on the ticket, of this or another pull request, carries the repository and SR identifier of one of this pull request's reviews, the result is not ready with `sr_id_collision` naming every such record. A dispositions record with one of this pull request's SR identifiers, or naming this pull request, that cannot be bound to exactly one review is named as `unbound_dispositions` and closes no finding. The dispositions of another pull request never close this pull request's findings. | Test |
+| FR-067-AC-6 | `ix-board review merge-ready --help` names every input, the live-record, binding and coverage rules, every reason and the exit-status table. | Test |
+| FR-067-AC-7 | A collision loser is ignored: a pull request whose only reviewer record for a method is a loser is `no_review_record` or `method_not_reviewed` until the review is posted again, and the winner is judged as the artifact. A dispositions record binds to the live review with its repository, SR identifier and pull request; one without `pr` binds to the single live review with its repository and SR identifier, and a later re-post of a loser does not move it. A dispositions record naming this pull request that binds to no live review is named as `unbound_dispositions` and closes no finding. | Test |
 
 ## Dependencies
 
-- [FR-066](FR-066-review-post.md), the producer of the review records and the collision procedure.
+- [FR-066](FR-066-review-post.md), the producer of the review records and the SR identifier ownership rule.
 - dev-team FR-017, the definitions of findings, latest outcome and coverage.

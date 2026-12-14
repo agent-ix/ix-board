@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 //! Attributed dev-team review findings from native tracker comments, never prose inference.
+use ix_trace_rs::implements;
+
 use crate::{
-    MarkerComment,
+    MarkerComment, TicketComment,
     retro::metrics::{first_line, marker_fields},
+    review::{Carrier, sr_id_losers},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -103,8 +106,10 @@ pub(crate) fn yaml<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, Stri
 
 /// Measures only PRs with explicit review records created in the selected day.
 /// Unresolved findings are pending; dispositions distinguish confirmed from rejected.
+/// A reviewer record that lost its SR id to an earlier one on its ticket is ignored.
+#[implements("FR-033-AC-10", "FR-066-AC-9")]
 pub(crate) fn calculate(
-    comments: &[MarkerComment],
+    comments: &[TicketComment],
     allowed: &BTreeSet<String>,
     created: &BTreeMap<String, f64>,
     now: f64,
@@ -114,7 +119,21 @@ pub(crate) fn calculate(
     let mut seen = BTreeSet::new();
     // Resolve attributed review artifacts before their dispositions, regardless
     // of source ordering. Unrelated artifacts cannot invalidate this scope.
-    let mut ordered: Vec<_> = comments.iter().collect();
+    let losers = sr_id_losers(comments.iter().filter_map(|c| {
+        Some(Carrier {
+            ticket: &c.ticket,
+            at_ms: chrono::DateTime::parse_from_rfc3339(c.comment.created_at.as_deref()?)
+                .ok()?
+                .timestamp_millis(),
+            comment_id: c.comment.id.as_deref()?,
+            body: &c.comment.body,
+        })
+    }));
+    let mut ordered: Vec<&MarkerComment> = comments
+        .iter()
+        .map(|c| &c.comment)
+        .filter(|c| c.id.as_deref().is_none_or(|id| !losers.contains_key(id)))
+        .collect();
     ordered.sort_by_key(|c| {
         marker_fields(first_line(&c.body)).is_none_or(|(kind, _)| kind != "reviewer")
     });
@@ -306,17 +325,20 @@ pub(crate) fn calculate(
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
-    fn comment(id: &str, seconds: f64, marker: &str, data: &str) -> MarkerComment {
-        MarkerComment {
-            id: Some(id.into()),
-            created_at: Some(crate::drift::format_timestamp(seconds)),
-            body: format!("{marker}\n\n```yaml\n{data}\n```\n"),
+    fn comment(id: &str, seconds: f64, marker: &str, data: &str) -> TicketComment {
+        TicketComment {
+            ticket: "issue-1".into(),
+            comment: MarkerComment {
+                id: Some(id.into()),
+                created_at: Some(crate::drift::format_timestamp(seconds)),
+                body: format!("{marker}\n\n```yaml\n{data}\n```\n"),
+            },
         }
     }
     fn allowed() -> BTreeSet<String> {
         BTreeSet::from(["owner/repo#1".into()])
     }
-    fn review() -> MarkerComment {
+    fn review() -> TicketComment {
         comment(
             "review",
             99000.0,
@@ -388,7 +410,7 @@ mod tests {
     #[test]
     fn missing_or_contradictory_structured_evidence_is_unavailable() {
         let mut r = review();
-        r.body =
+        r.comment.body =
             "<!-- reviewer repo=owner/repo id=SR-1 pr=repo#1 -->\nHigh severity defect in prose"
                 .into();
         assert!(calculate(&[r], &allowed(), &BTreeMap::new(), 100000.0).is_err());
@@ -399,5 +421,22 @@ mod tests {
             "clean: true\nfindings:\n  - fnd: FND-1\n    severity: high",
         );
         assert!(calculate(&[bad], &allowed(), &BTreeMap::new(), 100000.0).is_err());
+    }
+    #[trace("FR-066-AC-9")]
+    #[test]
+    fn a_reviewer_record_that_lost_its_sr_id_is_ignored() {
+        // A concurrent post for PR 2 took SR-1 after PR 1's review: it loses.
+        let loser = comment(
+            "loser",
+            99050.0,
+            "<!-- reviewer repo=owner/repo id=SR-1 pr=repo#2 method=rust-review run=z -->",
+            "clean: true\nfindings: []",
+        );
+        let allowed = BTreeSet::from(["owner/repo#1".into(), "owner/repo#2".into()]);
+        let v = calculate(&[loser, review()], &allowed, &BTreeMap::new(), 100000.0)
+            .unwrap()
+            .values;
+        assert_eq!(v["review_recorded_prs_24h"], 1.0);
+        assert_eq!(v["review_findings_pending_24h"], 1.0);
     }
 }

@@ -249,8 +249,6 @@ pub(crate) enum MarkerKind<'a> {
         method: &'a str,
         lang: &'a str,
         pr: &'a str,
-        /// The comment id of a colliding record this one replaces.
-        supersedes: Option<&'a str>,
     },
     Dispositions {
         pr: &'a str,
@@ -305,9 +303,7 @@ pub(crate) fn marker(
         ("id", id.to_owned()),
     ];
     match kind {
-        MarkerKind::Review {
-            method, lang, pr, ..
-        } => fields.extend([
+        MarkerKind::Review { method, lang, pr } => fields.extend([
             ("method", (*method).to_owned()),
             ("lang", (*lang).to_owned()),
             ("pr", (*pr).to_owned()),
@@ -328,13 +324,6 @@ pub(crate) fn marker(
         ]),
     }
     fields.extend([("model", p.model.clone()), ("run", p.run.clone())]);
-    if let MarkerKind::Review {
-        supersedes: Some(comment),
-        ..
-    } = kind
-    {
-        fields.push(("supersedes", (*comment).to_owned()));
-    }
     for (key, value) in &fields {
         if value.is_empty()
             || value.contains(char::is_whitespace)
@@ -521,8 +510,6 @@ pub(crate) struct ReviewRecord {
     pub pr: String,
     pub head: String,
     pub data: ReviewData,
-    /// The colliding record this one replaces.
-    pub supersedes: Option<String>,
 }
 
 /// A parsed `reviewer-dispositions` record.
@@ -576,8 +563,9 @@ pub(crate) struct Records {
     pub invalid: Vec<Invalid>,
     /// Highest SR number named by any `reviewer` or `reviewer-dispositions` marker.
     pub max_sr: Option<u64>,
-    /// Comment ids of reviewer records replaced through `supersedes`.
-    pub superseded: BTreeSet<String>,
+    /// Reviewer records that lost their SR id to an earlier record: loser comment id to
+    /// winner comment id. Every other field of `Records` leaves them out.
+    pub losers: BTreeMap<String, String>,
 }
 
 fn lead_fields(line: &str) -> Option<BTreeMap<&str, &str>> {
@@ -618,10 +606,30 @@ pub(crate) fn data_block<T: serde::de::DeserializeOwned>(body: &str) -> Result<T
 }
 
 /// Read every review and lead record from a ticket's comments.
-#[implements("FR-066-AC-2", "FR-066-AC-4", "FR-067-AC-1")]
+#[implements("FR-066-AC-2", "FR-066-AC-4", "FR-066-AC-9", "FR-067-AC-1")]
 pub(crate) fn read(comments: &[MarkerComment]) -> Records {
+    let stamped: Vec<(Stamp, &MarkerComment)> = comments
+        .iter()
+        .filter_map(|c| stamp(c).ok().map(|s| (s, c)))
+        .collect();
+    let losers: BTreeMap<String, String> = sr_id_losers(stamped.iter().map(|(s, c)| Carrier {
+        ticket: "",
+        at_ms: s.at_ms,
+        comment_id: &s.comment_id,
+        body: &c.body,
+    }))
+    .into_iter()
+    .map(|(l, w)| (l.to_owned(), w.to_owned()))
+    .collect();
     let mut records = Records::default();
     for comment in comments {
+        if comment
+            .id
+            .as_ref()
+            .is_some_and(|id| losers.contains_key(id))
+        {
+            continue;
+        }
         let line = first_line(&comment.body);
         if let Some((kind, fields)) = marker_fields(line) {
             let number = fields.get("id").and_then(|id| sr_number(id));
@@ -650,7 +658,6 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
                         pr,
                         head,
                         data,
-                        supersedes: fields.get("supersedes").map(|s| (*s).to_owned()),
                     }))
                 } else {
                     let round = field(&fields, "round")?
@@ -737,7 +744,7 @@ pub(crate) fn read(comments: &[MarkerComment]) -> Records {
             }
         }
     }
-    supersede(&mut records);
+    records.losers = losers;
     records
 }
 
@@ -746,51 +753,64 @@ enum Parsed {
     Dispositions(DispositionRecord),
 }
 
-/// Drop each reviewer record that a record of the same repository, pull request
-/// and method names in `supersedes`.
-#[implements("FR-066-AC-9")]
-fn supersede(records: &mut Records) {
-    let replaced: BTreeSet<String> = records
-        .reviews
-        .iter()
-        .filter_map(|r| {
-            let target = r.supersedes.as_deref()?;
-            records
-                .reviews
-                .iter()
-                .find(|s| {
-                    s.stamp.comment_id == target
-                        && s.repo == r.repo
-                        && s.pr == r.pr
-                        && s.method == r.method
-                        && s.stamp.comment_id != r.stamp.comment_id
-                })
-                .map(|s| s.stamp.comment_id.clone())
-        })
-        .collect();
-    records
-        .reviews
-        .retain(|r| !replaced.contains(&r.stamp.comment_id));
-    records.superseded = replaced;
+/// One comment as the SR id ownership rule reads it.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Carrier<'a> {
+    /// The ticket the comment is on. A caller reading one ticket may pass `""`.
+    pub ticket: &'a str,
+    /// Creation time in milliseconds.
+    pub at_ms: i64,
+    /// The tracker comment id.
+    pub comment_id: &'a str,
+    /// The comment body; only its first line is read.
+    pub body: &'a str,
 }
 
-/// Other reviewer records on the ticket that carry this record's repository and SR id.
+/// The SR id ownership rule every reader of reviewer records applies. For one
+/// repository on one ticket, an SR id belongs to the earliest `reviewer` marker
+/// that carries it (creation time, then comment id). Every later `reviewer` marker
+/// with the same repository and SR id is a collision loser, which readers ignore.
+/// The rule reads only the marker line, so readers that validate records
+/// differently still agree on the owner. Returns loser comment id to winner comment id.
 #[implements("FR-066-AC-9", "FR-067-AC-7")]
-pub(crate) fn same_id<'a>(records: &'a Records, review: &ReviewRecord) -> Vec<&'a ReviewRecord> {
-    records
-        .reviews
-        .iter()
-        .filter(|r| {
-            r.repo == review.repo
-                && r.sr == review.sr
-                && r.stamp.comment_id != review.stamp.comment_id
-        })
-        .collect()
+pub(crate) fn sr_id_losers<'a>(
+    comments: impl IntoIterator<Item = Carrier<'a>>,
+) -> BTreeMap<&'a str, &'a str> {
+    // (ticket, repository, SR number) to (creation time, comment id) of each carrier.
+    type Key<'k> = (&'k str, &'k str, u64);
+    let mut carriers: BTreeMap<Key<'a>, Vec<(i64, &'a str)>> = BTreeMap::new();
+    for c in comments {
+        let Some(("reviewer", fields)) = marker_fields(first_line(c.body)) else {
+            continue;
+        };
+        let (Some(repo), Some(sr)) = (
+            fields.get("repo"),
+            fields.get("id").and_then(|i| sr_number(i)),
+        ) else {
+            continue;
+        };
+        carriers
+            .entry((c.ticket, repo, sr))
+            .or_default()
+            .push((c.at_ms, c.comment_id));
+    }
+    let mut losers = BTreeMap::new();
+    for mut list in carriers.into_values() {
+        list.sort_unstable();
+        let (_, winner) = list[0];
+        for (_, loser) in &list[1..] {
+            if *loser != winner {
+                losers.insert(*loser, winner);
+            }
+        }
+    }
+    losers
 }
 
-/// The reviewer records a dispositions record could belong to: same repository
-/// and SR id, and the same pull request when the marker names one. Exactly one
-/// candidate binds it; none or several leave it unbound.
+/// The live reviewer records a dispositions record could belong to: same
+/// repository and SR id, and the same pull request when the marker names one.
+/// Live records hold each SR id once, so there is at most one; a record with none
+/// is unbound and closes no finding.
 #[implements("FR-067-AC-7")]
 pub(crate) fn candidates<'a>(records: &'a Records, d: &DispositionRecord) -> Vec<&'a ReviewRecord> {
     records

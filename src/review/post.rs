@@ -40,8 +40,6 @@ pub struct PostRequest {
     pub round: Option<u64>,
     /// Whole-PR mergeability after a disposition round.
     pub mergeable: Option<bool>,
-    /// Comment id of this method's colliding reviewer record that this review replaces.
-    pub supersedes: Option<String>,
 }
 
 /// The kind of record posted.
@@ -60,7 +58,7 @@ pub enum Kind {
 pub enum PostOutcome {
     /// Posted, verified, SR id unique, SR file id written. Exit 0.
     Posted,
-    /// Posted, but another reviewer record carries the same SR id. Exit 6.
+    /// Posted, but an earlier reviewer record owns the SR id, so readers ignore this one. Exit 6.
     SrIdCollision,
     /// Posted and verified, but the allocated id could not be written to the SR file. Exit 7.
     SrFileNotUpdated,
@@ -106,7 +104,7 @@ pub struct Posted {
     /// Why the SR file id could not be written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sr_file_error: Option<String>,
-    /// Another reviewer record with the same SR id, when one was found.
+    /// The earlier record that owns this record's SR id, when this record lost it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collision: Option<Collision>,
     /// The SR file text to write back when its id changed.
@@ -289,35 +287,10 @@ pub(crate) fn plan(
     let (pr, number) = request_pr(request)?;
     let records = record::read(comments);
     let repo = &request.provenance.repo;
-    let supersedes = request.supersedes.as_deref();
-    if let Some(target) = supersedes {
-        if request.round.is_some() {
-            return Err(invalid(
-                "--supersedes applies to a review, not a disposition round",
-            ));
-        }
-        if !records.reviews.iter().any(|r| {
-            r.stamp.comment_id == target
-                && r.pr == pr
-                && r.method == request.method
-                && &r.repo == repo
-                && !record::same_id(&records, r).is_empty()
-        }) {
-            return Err(invalid(format!(
-                "--supersedes {target} names no colliding reviewer record for {} on {pr}",
-                request.method
-            )));
-        }
-    }
     let reviewed: Vec<_> = records
         .reviews
         .iter()
-        .filter(|r| {
-            r.pr == pr
-                && r.method == request.method
-                && &r.repo == repo
-                && Some(r.stamp.comment_id.as_str()) != supersedes
-        })
+        .filter(|r| r.pr == pr && r.method == request.method && &r.repo == repo)
         .collect();
     let Some(round) = request.round else {
         if let Some(existing) = reviewed.first() {
@@ -370,7 +343,6 @@ pub(crate) fn plan(
                 method: &request.method,
                 lang,
                 pr: &pr,
-                supersedes,
             },
         )
         .map_err(invalid)?;
@@ -423,16 +395,6 @@ pub(crate) fn plan(
             "SR file id {} is not the ticket's {id} for {} on {pr}",
             sr.id, request.method
         )));
-    }
-    if let Some(other) = record::same_id(&records, review).first() {
-        let mut error = invalid(format!(
-            "{id} is also carried by reviewer record {}; resolve the collision with --supersedes first",
-            other.stamp.comment_id
-        ));
-        error.sr_id = Some(id);
-        error.comment_id = Some(review.stamp.comment_id.clone());
-        error.other_comment_id = Some(other.stamp.comment_id.clone());
-        return Err(error);
     }
     let earlier = record::bound(&records, review);
     if let Some(existing) = earlier.iter().find(|d| d.round == round) {
@@ -561,39 +523,27 @@ pub(crate) fn verify(comment_id: &str, sent: &str, returned: &str) -> Result<(),
     Ok(())
 }
 
-/// After posting, another reviewer record carrying the same repository and SR id
-/// is a collision. The later record (by creation time, then comment id) is the
-/// one to supersede: its poster re-posts with `--supersedes <its comment id>`.
+/// After posting, the posted reviewer record is a collision loser when an
+/// earlier reviewer record on the ticket carries the same repository and SR id.
+/// Readers ignore a loser; its poster runs `review post` again, which allocates
+/// the next free id.
 #[implements("FR-066-AC-9")]
 pub(crate) fn collision(comment_id: &str, comments: &[MarkerComment]) -> Option<Collision> {
     let records = record::read(comments);
-    let ours = records
-        .reviews
-        .iter()
-        .find(|r| r.stamp.comment_id == comment_id)?;
-    let others = record::same_id(&records, ours);
-    let other = others.first()?;
-    let loser = std::iter::once(ours)
-        .chain(others.iter().copied())
-        .max_by(|a, b| {
-            (a.stamp.at_ms, &a.stamp.comment_id).cmp(&(b.stamp.at_ms, &b.stamp.comment_id))
-        })?;
+    let winner = records.losers.get(comment_id)?;
     Some(Collision {
-        other_comment_id: other.stamp.comment_id.clone(),
-        supersede_comment_id: loser.stamp.comment_id.clone(),
-        repost: loser.stamp.comment_id == comment_id,
+        winner_comment_id: winner.clone(),
+        loser_comment_id: comment_id.to_owned(),
     })
 }
 
-/// Another reviewer record took the same SR id.
+/// An earlier reviewer record owns the SR id this record was posted with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Collision {
-    /// A colliding record's comment id.
-    pub other_comment_id: String,
-    /// The later record, the one to re-post with `--supersedes`.
-    pub supersede_comment_id: String,
-    /// True when the record to re-post is this one.
-    pub repost: bool,
+    /// The earlier record that owns the SR id.
+    pub winner_comment_id: String,
+    /// This record, which every reader ignores.
+    pub loser_comment_id: String,
 }
 
 /// Post one record: refuse, plan, post, label, read back, check the SR id is unique.
@@ -638,7 +588,7 @@ pub(crate) fn post(
     } else {
         None
     };
-    let repost = found.as_ref().is_some_and(|c| c.repost);
+    let lost = found.is_some();
     Ok(Posted {
         outcome: if found.is_some() {
             PostOutcome::SrIdCollision
@@ -657,8 +607,8 @@ pub(crate) fn post(
         read_back: "passed",
         sr_file_id_updated: false,
         sr_file_error: None,
-        // A record that must be re-posted keeps the SR file's old id; the re-post sets it.
-        sr_file_text: plan.sr_file_text.filter(|_| !repost),
+        // A loser keeps the SR file's old id; the re-post sets the new one.
+        sr_file_text: plan.sr_file_text.filter(|_| !lost),
     })
 }
 

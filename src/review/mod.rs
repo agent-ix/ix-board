@@ -23,6 +23,7 @@ use serde::Serialize;
 pub use post::{Collision, Kind, PostOutcome, PostRequest, Posted};
 pub use ready::{Artifact, Readiness, ReadyRequest, Reason};
 pub use record::Provenance;
+pub(crate) use record::{Carrier, sr_id_losers};
 pub use tracker::{Diff, GitDiff, GraphQl, LabelChange, LinearTracker, Ticket, Tracker};
 
 /// Why a review command stopped before or while writing.
@@ -78,9 +79,6 @@ pub struct ReviewError {
     /// The comment concerned, when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comment_id: Option<String>,
-    /// A second comment concerned, such as a record sharing the SR id.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub other_comment_id: Option<String>,
 }
 
 impl ReviewError {
@@ -90,7 +88,6 @@ impl ReviewError {
             message: message.into(),
             sr_id: None,
             comment_id: None,
-            other_comment_id: None,
         }
     }
 }
@@ -122,15 +119,18 @@ the ticket plus one, or --first-id if higher; three digits at least), builds the
 `<!-- reviewer ... -->` marker, the `**SR-NNN · #N · PASS|FAIL**` heading, the
 findings table and the `+++ [reviewer data]` yaml block, posts it, adds the
 has-review label, reads the comment back and checks it, re-reads the ticket to
-check that no other reviewer record carries the same SR id, then writes the
+check that no earlier reviewer record owns the same SR id, then writes the
 allocated id into the SR file's frontmatter.
 
-SR id collision (exit 6): two reviewers allocated the same id at once. The later
-record (by creation time, then comment id) is superseded: its reviewer posts the
-review again with --supersedes <that comment id>, which takes the next free id
-and marks the old comment as replaced. 'collision.repost' says whether that is
-this record. Readers ignore a superseded record; until the re-post exists,
-merge-ready is not ready for the PRs concerned.
+SR id ownership: for one repository on one ticket, an SR id belongs to the
+earliest reviewer record that carries it (creation time, then comment id). A
+later reviewer record with the same repository and SR id is a collision loser
+and every reader ignores it; nothing is deleted. Allocation and the duplicate
+check read live records only.
+
+SR id collision (exit 6): this record lost its id to a concurrent post. Run the
+same review post again: it allocates the next free id, or is refused as a
+duplicate when the winner already records this PR, method and head.
 
 Disposition round (--round N --mergeable yes|no): the SR id is the one the
 ticket's reviewer record for this PR and method carries, and the SR file's id
@@ -159,16 +159,15 @@ required field, a severity other than high or medium, a trace finding without
 test_id/claimed_ac/correct_ac, an excerpt over 600 characters, a disposition set
 other than the open findings, fixed without after_excerpt, another outcome
 without reason, --mergeable yes while a finding stays still-open or a new one is
-added, a round on an artifact whose SR id collides); prose with a bare --- line,
+added); prose with a bare --- line,
 a +++ line or a yaml fence; a malformed input.
 
 Output: one JSON object
   {\"outcome\":\"posted|sr_id_collision|sr_file_not_updated\",\"ticket\",\"kind\",
    \"sr_id\",\"round\",\"comment_id\",\"pr\",\"head\",\"label\":\"present|added\",
    \"read_back\":\"passed\",\"sr_file_id_updated\",\"sr_file_error\"?,
-   \"collision\"?:{\"other_comment_id\",\"supersede_comment_id\",\"repost\"}}
-On a refusal or failure: {\"error\":<code>,\"message\",\"sr_id\"?,\"comment_id\"?,
-\"other_comment_id\"?}.
+   \"collision\"?:{\"winner_comment_id\",\"loser_comment_id\"}}
+On a refusal or failure: {\"error\":<code>,\"message\",\"sr_id\"?,\"comment_id\"?}.
 
 ",
     exit_table!()
@@ -185,19 +184,21 @@ Reasons (each named in 'reasons'):
   no_review_record              no reviewer record names this PR
   method_not_reviewed           a --method has no reviewer record for this PR
   invalid_record                a record for this PR is incomplete or unparseable
-  sr_id_collision               another reviewer record on the ticket carries the
-                                SR id of one of this PR's reviews
-  unbound_dispositions          a dispositions record with one of this PR's SR ids
-                                cannot be bound to exactly one review
+  unbound_dispositions          a dispositions record naming this PR binds to no
+                                live review
   artifact_without_dispositions an artifact with findings has no dispositions record
   finding_open                  a finding's latest outcome (highest round) is
                                 still-open or missing, and no final-fix record on
                                 the covered chain names it as SR-NNN/FND-NNN
   head_not_covered              --head is not covered from the reviewed head
 
-Binding: a dispositions record belongs to the one reviewer record with the same
-repository and SR id, and the same PR when the marker names one. None or several
-candidates leave it unbound.
+Live records: a reviewer record that lost its SR id to an earlier reviewer record
+of the same repository (a collision loser) is ignored; a PR whose only record
+lost is not reviewed until the review is posted again.
+
+Binding: a dispositions record belongs to the live review with the same
+repository, SR id and PR; without pr= it binds when exactly one live review has
+that repository and SR id. One that binds to nothing closes no finding.
 
 Coverage: the reviewed head is the head= of the latest-created reviewer or bound
 reviewer-dispositions record of this PR. A head is covered when it is the
@@ -286,9 +287,6 @@ pub struct PostArgs {
     /// First SR id of the brief's range, such as SR-040.
     #[arg(long)]
     pub first_id: Option<String>,
-    /// Comment id of this method's colliding reviewer record to replace (after exit 6).
-    #[arg(long)]
-    pub supersedes: Option<String>,
     /// public or private; read with `gh repo view` when omitted.
     #[arg(long)]
     pub visibility: Option<String>,
@@ -443,7 +441,6 @@ fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
         first_id,
         round: args.round,
         mergeable: args.mergeable.map(|m| matches!(m, YesNo::Yes)),
-        supersedes: args.supersedes.clone(),
     };
     let tracker = (env.tracker)()?;
     let mut posted = post::post(&request, &sr, tracker.as_ref())?;
