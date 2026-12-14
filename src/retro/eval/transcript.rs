@@ -1651,9 +1651,14 @@ fn command_has(command: &str, pattern: &str) -> bool {
 }
 
 /// A reviewer records a review pass with the tracker comment command or with
-/// `ix-board review post`.
+/// `ix-board review post`. A command with a `--help` or `-h` token is a help
+/// call, not a post.
 fn is_review_post(command: &str) -> bool {
-    command_has(command, "linear issue comment add") || command_has(command, "ix-board review post")
+    !command
+        .split_whitespace()
+        .any(|token| token == "--help" || token == "-h")
+        && (command_has(command, "linear issue comment add")
+            || command_has(command, "ix-board review post"))
 }
 
 fn is_non_markdown(path: &str) -> bool {
@@ -2351,14 +2356,26 @@ mod tests {
         );
     }
 
-    fn late_review_value(command: &str) -> f64 {
-        let line = format!(
-            r#"{{"type":"assistant","timestamp":"2023-11-14T22:13:20Z","sessionId":"claude-1","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":{command:?}}}}}]}}}}"#
-        );
+    /// Every command but the last runs a minute after dispatch; the last is late.
+    fn late_review_value(commands: &[&str]) -> f64 {
+        let lines = commands
+            .iter()
+            .enumerate()
+            .map(|(index, command)| {
+                let timestamp = if index + 1 == commands.len() {
+                    "2023-11-14T22:13:20Z"
+                } else {
+                    "2023-11-14T20:14:20Z"
+                };
+                format!(
+                    r#"{{"type":"assistant","timestamp":"{timestamp}","sessionId":"claude-1","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":{command:?}}}}}]}}}}"#
+                )
+            })
+            .collect::<Vec<_>>();
         let session = parse_lines(
             HarnessFormat::Claude,
             binding("claude-1", "reviewer"),
-            &[line.as_bytes()],
+            &lines.iter().map(String::as_bytes).collect::<Vec<_>>(),
             4096,
             2048,
         );
@@ -2407,12 +2424,26 @@ mod tests {
     #[test]
     #[trace("FR-047-AC-5")]
     fn review_post_counts_as_a_review_pass_like_the_tracker_comment() {
-        let tracker = late_review_value("linear issue comment add SWM-1 --body x");
-        let posted = late_review_value(
+        let tracker = late_review_value(&["linear issue comment add SWM-1 --body x"]);
+        let posted = late_review_value(&[
             "ix-board review post --ticket SWM-1 --pr repo#2 --method code-review --head abc --file sr.md",
-        );
+        ]);
         assert_eq!(tracker, 1.0);
         assert_eq!(posted, tracker);
-        assert_eq!(late_review_value("ls"), 0.0);
+        assert_eq!(late_review_value(&["ls"]), 0.0);
+        let real = "ix-board review post --ticket SWM-1 --head abc";
+        for help in [
+            "ix-board review post --help",
+            "ix-board review post -h",
+            "linear issue comment add --help",
+            "linear issue comment add -h",
+        ] {
+            assert_eq!(late_review_value(&[help]), 0.0, "{help}");
+            assert_eq!(late_review_value(&[help, real]), 1.0, "{help}");
+        }
+        assert_eq!(
+            late_review_value(&["ix-board review post --ticket SWM-1 --note -hello"]),
+            1.0
+        );
     }
 }
