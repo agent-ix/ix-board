@@ -125,7 +125,10 @@ mod tests {
     fn informational_defect_is_a_notice_and_does_not_fail_a_determined_report() {
         let mut report = finish(
             1_000,
-            vec![lane_row(ClassKind::Idle, Some("turn_closed_no_running_tasks"))],
+            vec![lane_row(
+                ClassKind::Idle,
+                Some("turn_closed_no_running_tasks"),
+            )],
             vec![defect(
                 DefectKind::RelayMetricsUnavailable,
                 "relay.metrics",
