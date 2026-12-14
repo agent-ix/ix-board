@@ -581,7 +581,7 @@ fn store_in(dir: &TempDir) -> Store {
 
 fn snapshot_with(rig: &Rig, config: &RetroConfig, window: u64) -> (Record, TempDir) {
     let dir = tempfile::tempdir().unwrap();
-    let record = run_snapshot(config, window, NOW, &rig.sources(), &store_in(&dir)).unwrap();
+    let record = run_snapshot(config, window, NOW, &rig.sources(), None, &store_in(&dir)).unwrap();
     (record, dir)
 }
 
@@ -637,7 +637,7 @@ fn snapshot_appends_one_record_with_every_catalog_id() {
     let rig = base_rig();
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     assert_eq!(lines(store.path()).len(), 1);
     let ids: Vec<_> = record.metrics.keys().cloned().collect();
     let mut expected: Vec<_> = CATALOG.iter().map(|m| m.id.to_owned()).collect();
@@ -979,7 +979,7 @@ fn local_metrics_read_a_real_directory_with_a_prunable_worktree() {
         repo.to_str().unwrap()
     ));
     let store_dir = tempfile::tempdir().unwrap();
-    let record = run_snapshot(&cfg, DAY, NOW, &sources, &store_in(&store_dir)).unwrap();
+    let record = run_snapshot(&cfg, DAY, NOW, &sources, None, &store_in(&store_dir)).unwrap();
     assert_eq!(value(&record, "worktrees_prunable"), Some(1.0));
     assert!(value(&record, "disk_bytes").unwrap() >= 100.0);
 
@@ -1373,7 +1373,7 @@ fn a_snapshot_only_reads_and_leaves_a_repository_untouched() {
         repo.path().to_str().unwrap()
     ));
     let store_dir = tempfile::tempdir().unwrap();
-    run_snapshot(&cfg, DAY, NOW, &sources, &store_in(&store_dir)).unwrap();
+    run_snapshot(&cfg, DAY, NOW, &sources, None, &store_in(&store_dir)).unwrap();
     assert_eq!(listing(repo.path()), before, "no repository write");
     // The sources expose reads only; the recorded calls are exactly those reads.
     const READS: [&str; 13] = [
@@ -1888,9 +1888,9 @@ fn consecutive_snapshots_append_and_leave_the_first_line_untouched() {
     let rig = base_rig();
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     let first = std::fs::read(store.path()).unwrap();
-    run_snapshot(&config(), DAY, NOW + 60.0, &rig.sources(), &store).unwrap();
+    run_snapshot(&config(), DAY, NOW + 60.0, &rig.sources(), None, &store).unwrap();
     let both = std::fs::read(store.path()).unwrap();
     assert!(both.starts_with(&first));
     assert_eq!(lines(store.path()).len(), 2);
@@ -1904,7 +1904,7 @@ fn a_store_inside_a_git_work_tree_is_refused_and_nothing_is_created() {
     git_init(repo.path());
     let root = repo.path().join("state");
     let store = Store::resolve("SWM", Some(root.clone().into()), None).unwrap();
-    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap_err();
+    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap_err();
     assert!(
         error.to_string().contains(root.to_str().unwrap()) || error.to_string().contains("state")
     );
@@ -1923,7 +1923,7 @@ fn a_store_inside_a_git_work_tree_is_refused_and_nothing_is_created() {
     let link = outside.path().join("link");
     std::os::unix::fs::symlink(repo.path(), &link).unwrap();
     let store = Store::resolve("SWM", Some(link.clone().into()), None).unwrap();
-    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap_err();
+    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap_err();
     assert!(matches!(
         error,
         ix_board::retro::RetroError::Store(StoreError::InsideGit { .. })
@@ -1952,6 +1952,7 @@ fn write_record_in(store: &Store, taken_at: &str, version: u32, window: &str) {
         DAY,
         NOW,
         &rig.sources(),
+        None,
         &store_in(&tempfile::tempdir().unwrap()),
     )
     .unwrap();
@@ -1999,7 +2000,7 @@ fn every_record_carries_its_fields_and_no_credential() {
     rig.workspace = Some(Ok(data));
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     let line = &lines(store.path())[0];
     let json: serde_json::Value = serde_json::from_str(line).unwrap();
     for field in [
@@ -2035,7 +2036,7 @@ fn an_unparsable_line_names_its_number_and_a_missing_final_newline_blocks_append
     bytes.pop();
     std::fs::write(store.path(), &bytes).unwrap();
     let rig = base_rig();
-    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap_err();
+    let error = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap_err();
     assert!(matches!(
         error,
         ix_board::retro::RetroError::Store(StoreError::MissingFinalNewline(_))
@@ -2164,7 +2165,7 @@ fn unavailable_metrics_still_append_a_record_and_are_listed_for_stderr() {
     rig.prs = Some(Err("down".to_owned()));
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     assert_eq!(lines(store.path()).len(), 1);
     let notice = unavailable_notice(&record).unwrap();
     assert!(notice.contains("prs_open") && notice.contains("main_red_incidents"));
@@ -2226,6 +2227,7 @@ fn stored(id: &str, value: Option<f64>, query: &str) -> Metric {
 fn record(kind: RecordKind, taken_at: &str, metrics: &[(&str, Option<f64>, &str)]) -> Record {
     Record {
         department: None,
+        cost: None,
         schema_version: 1,
         kind,
         taken_at: taken_at.to_owned(),
@@ -3189,7 +3191,7 @@ fn backfill_queries_carry_the_window_and_differ_from_a_snapshot_of_another_windo
         );
     }
     for (index, now) in [NOW, NOW + HOUR].into_iter().enumerate() {
-        let record = run_snapshot(&config(), DAY, now, &rig.sources(), &store).unwrap();
+        let record = run_snapshot(&config(), DAY, now, &rig.sources(), None, &store).unwrap();
         assert!(
             record.metrics["prs_merged_per_hour"]
                 .query
@@ -3418,7 +3420,7 @@ fn read_only_collection_uses_operational_exports_and_writer_appends_exactly_once
             .iter()
             .any(|r| r.event_id == "host:sample:1")
     );
-    let persisted = run_snapshot(&c, DAY, NOW, &rig.sources(), &store).unwrap();
+    let persisted = run_snapshot(&c, DAY, NOW, &rig.sources(), None, &store).unwrap();
     assert_eq!(persisted, record);
     assert_eq!(store.read_all().unwrap().len(), 1);
 }
@@ -3431,8 +3433,8 @@ fn saved_json_jsonl_and_delta_share_version_validation_without_sources_or_writes
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
     let c = department_config();
-    let first = run_snapshot(&c, DAY, NOW, &rig.sources(), &store).unwrap();
-    let second = run_snapshot(&c, DAY, NOW + 1.0, &rig.sources(), &store).unwrap();
+    let first = run_snapshot(&c, DAY, NOW, &rig.sources(), None, &store).unwrap();
+    let second = run_snapshot(&c, DAY, NOW + 1.0, &rig.sources(), None, &store).unwrap();
     let bytes = std::fs::read(store.path()).unwrap();
     let expected = run_delta(&c, &store).unwrap();
     rig.calls.borrow_mut().clear();
@@ -3489,7 +3491,7 @@ fn department_snapshot_appends_v2_preserves_v1_bytes_and_delta_reads_no_collecto
     let rig = base_rig();
     let dir = tempfile::tempdir().unwrap();
     let store = store_in(&dir);
-    let legacy = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let legacy = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     let original = std::fs::read(store.path()).unwrap();
     assert!(
         !serde_json::to_value(&legacy)
@@ -3499,7 +3501,7 @@ fn department_snapshot_appends_v2_preserves_v1_bytes_and_delta_reads_no_collecto
             .contains_key("department")
     );
     let config = department_config();
-    let current = run_snapshot(&config, DAY, NOW + 1.0, &rig.sources(), &store).unwrap();
+    let current = run_snapshot(&config, DAY, NOW + 1.0, &rig.sources(), None, &store).unwrap();
     assert_eq!(legacy.metrics, current.metrics);
     assert_eq!(current.schema_version, 2);
     assert_eq!(current.department.as_ref().unwrap().version, 1);
@@ -3530,11 +3532,11 @@ fn invalid_department_config_or_store_versions_refuse_before_reads_and_appends()
     let store = store_in(&dir);
     let mut c = department_config();
     c.department.as_mut().unwrap().version = 99;
-    let error = run_snapshot(&c, DAY, NOW, &rig.sources(), &store).unwrap_err();
+    let error = run_snapshot(&c, DAY, NOW, &rig.sources(), None, &store).unwrap_err();
     assert!(error.to_string().contains("department.version"));
     assert!(rig.calls.borrow().is_empty());
     assert!(!store.path().exists());
-    let valid = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let valid = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     let before = std::fs::read(store.path()).unwrap();
     let mut invalid = valid.clone();
     invalid.schema_version = 99;
@@ -3808,7 +3810,7 @@ fn configured_native_http_and_export_file_flow_through_snapshot_store_and_missin
         ..rig.sources()
     };
     let store = Store::resolve("QSL", Some(root.path().join("store").into()), None).unwrap();
-    let record = run_snapshot(&c, DAY, 1_800_000_000.0, &sources, &store).unwrap();
+    let record = run_snapshot(&c, DAY, 1_800_000_000.0, &sources, None, &store).unwrap();
     assert_eq!(record.schema_version, 2);
     let report = record.department.as_ref().unwrap();
     for (id, n) in [
@@ -3836,7 +3838,7 @@ fn configured_native_http_and_export_file_flow_through_snapshot_store_and_missin
     assert_eq!(report.loops["tag_repin_loop"].findings.len(), 1);
     assert_eq!(store.read_all().unwrap(), vec![record.clone()]);
     std::fs::remove_file(path).unwrap();
-    let unavailable = run_snapshot(&c, DAY, 1_800_000_000.0, &sources, &store)
+    let unavailable = run_snapshot(&c, DAY, 1_800_000_000.0, &sources, None, &store)
         .unwrap()
         .department
         .unwrap();
@@ -3880,7 +3882,7 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
         .insert("host-a".to_owned(), source.to_string());
     let directory = tempfile::tempdir().unwrap();
     let store = store_in(&directory);
-    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), &store).unwrap();
+    let record = run_snapshot(&config(), DAY, NOW, &rig.sources(), None, &store).unwrap();
     assert_eq!(value(&record, "build_kill_rate_host-a"), Some(2.0 / 3.0));
     assert_eq!(value(&record, "build_oom_count_host-a"), Some(1.0));
     assert_eq!(
@@ -3929,4 +3931,921 @@ fn stability_retro_collects_additive_host_metrics_once_and_routes_rises_as_exist
             .iter()
             .all(|defect| defect.class == "retro_metric_rising" && defect.previous == Some(0.0))
     );
+}
+
+mod cost_family {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    use ix_board::retro::cost::{
+        CostInput, CostSettings, CostSource, KeyOwners, Sample, default_prices,
+    };
+    use ix_board::session_cost::{Harness, Role};
+
+    type Answer = Box<dyn Fn(&str) -> Option<Result<Vec<Sample>, String>>>;
+
+    /// One counter or gauge series as Prometheus holds it: labels and `(time, value)` samples.
+    struct Series {
+        labels: BTreeMap<String, String>,
+        points: Vec<(f64, f64)>,
+    }
+
+    /// Prometheus double. Aggregating coverage queries are answered by the first matching
+    /// rule; plain selectors and `last_over_time(name[range])` are evaluated against `series`
+    /// at the query time, so the family is tested against sample series.
+    struct FakeCost {
+        answers: Vec<Answer>,
+        series: Vec<Series>,
+        queries: RefCell<Vec<(String, f64)>>,
+    }
+
+    impl FakeCost {
+        fn new(answers: Vec<Answer>, series: Vec<Series>) -> Self {
+            Self {
+                answers,
+                series,
+                queries: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    /// `name="v"`, `name!="v"` and `name=~"a|b"` (literal alternatives) against a label set.
+    fn matches(selector: &str, labels: &BTreeMap<String, String>) -> bool {
+        selector
+            .split(',')
+            .filter(|m| !m.is_empty())
+            .all(|matcher| {
+                let (name, op, value) = ["=~", "!=", "="]
+                    .iter()
+                    .find_map(|op| {
+                        matcher
+                            .split_once(op)
+                            .map(|(name, value)| (name, *op, value.trim_matches('"')))
+                    })
+                    .unwrap();
+                let actual = labels.get(name).map(String::as_str).unwrap_or("");
+                match op {
+                    "=" => actual == value,
+                    "!=" => actual != value,
+                    _ => value
+                        .split('|')
+                        .any(|alternative| alternative.replace('\\', "") == actual),
+                }
+            })
+    }
+
+    impl CostSource for FakeCost {
+        fn query(&self, expression: &str, at: f64) -> Result<Vec<Sample>, String> {
+            self.queries.borrow_mut().push((expression.to_owned(), at));
+            if let Some(inner) = expression
+                .strip_prefix("last_over_time(")
+                .and_then(|rest| rest.strip_suffix("])"))
+            {
+                let (name, range) = inner.split_once('[').unwrap();
+                let from = at - window_secs(range);
+                return Ok(self
+                    .series
+                    .iter()
+                    .filter(|series| series.labels["__name__"] == name)
+                    .filter(|series| served(series, from, at))
+                    .map(|series| Sample {
+                        labels: series.labels.clone(),
+                        value: series.points.last().unwrap().1,
+                    })
+                    .collect());
+            }
+            if expression.contains('(') {
+                return self
+                    .answers
+                    .iter()
+                    .find_map(|answer| answer(expression))
+                    .unwrap_or_else(|| Ok(Vec::new()));
+            }
+            let (name, selector) = expression
+                .split_once('{')
+                .map_or((expression, ""), |(name, rest)| {
+                    (name, rest.trim_end_matches('}'))
+                });
+            Ok(self
+                .series
+                .iter()
+                .filter(|series| series.labels["__name__"] == name)
+                .filter(|series| matches(selector, &series.labels))
+                .filter_map(|series| {
+                    // Scraped continuously from its first to its last point; stale five
+                    // minutes after the last.
+                    let last = series.points.last()?.0;
+                    if at > last + 300.0 {
+                        return None;
+                    }
+                    let value = series.points.iter().rfind(|(t, _)| *t <= at)?.1;
+                    Some(Sample {
+                        labels: series.labels.clone(),
+                        value,
+                    })
+                })
+                .collect())
+        }
+    }
+
+    /// Seconds in a window such as `7d` or `36h`.
+    fn window_secs(range: &str) -> f64 {
+        let (number, unit) = range.split_at(range.len() - 1);
+        let number: f64 = number.parse().unwrap();
+        number
+            * match unit {
+                "d" => DAY as f64,
+                "h" => HOUR,
+                "m" => 60.0,
+                _ => 1.0,
+            }
+    }
+
+    /// Whether a series was scraped at any time in `[from, to]`: from its first point to five
+    /// minutes after its last.
+    fn served(series: &Series, from: f64, to: f64) -> bool {
+        match (series.points.first(), series.points.last()) {
+            (Some(first), Some(last)) => first.0 <= to && last.0 + 300.0 >= from,
+            _ => false,
+        }
+    }
+
+    fn sample(labels: &[(&str, &str)], value: f64) -> Sample {
+        Sample {
+            labels: labels
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            value,
+        }
+    }
+
+    fn on(needle: &'static str, samples: Vec<Sample>) -> Answer {
+        Box::new(move |expression| expression.contains(needle).then(|| Ok(samples.clone())))
+    }
+
+    const LOOKBACK_START: f64 = NOW - 7.0 * DAY as f64;
+    const WINDOW_START: f64 = NOW - DAY as f64;
+
+    /// A series from exporter `h1` with the given labels and samples.
+    fn series(metric: &str, labels: &[(&str, &str)], points: &[(f64, f64)]) -> Series {
+        series_on("h1", metric, labels, points)
+    }
+
+    fn series_on(
+        instance: &str,
+        metric: &str,
+        labels: &[(&str, &str)],
+        points: &[(f64, f64)],
+    ) -> Series {
+        let mut all: BTreeMap<String, String> = labels
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        all.insert("__name__".to_owned(), metric.to_owned());
+        all.insert("instance".to_owned(), instance.to_owned());
+        Series {
+            labels: all,
+            points: points.to_vec(),
+        }
+    }
+
+    fn labels<'a>(
+        key: &'a str,
+        ticket: &'a str,
+        role: &'a str,
+        model: &'a str,
+        harness: &'a str,
+    ) -> Vec<(&'a str, &'a str)> {
+        vec![
+            ("key", key),
+            ("ticket", ticket),
+            ("role", role),
+            ("model", model),
+            ("harness", harness),
+        ]
+    }
+
+    /// Token series of one label set: `kind -> points`.
+    fn tokens(base: &[(&str, &str)], kinds: &[(&str, &[(f64, f64)])]) -> Vec<Series> {
+        kinds
+            .iter()
+            .map(|(kind, points)| {
+                let mut all = base.to_vec();
+                all.push(("kind", kind));
+                series("ix_session_tokens_total", &all, points)
+            })
+            .collect()
+    }
+
+    const SERVED: [(f64, f64); 3] = [(LOOKBACK_START, 1.0), (WINDOW_START, 1.0), (NOW, 1.0)];
+
+    /// Exporter `h1` served both harness gauges and a thirty-day series retention at the window
+    /// starts and now.
+    fn serving() -> Vec<Series> {
+        serving_with(30.0 * DAY as f64)
+    }
+
+    fn serving_with(retention: f64) -> Vec<Series> {
+        let mut all: Vec<Series> = ["claude", "codex"]
+            .into_iter()
+            .map(|harness| {
+                series(
+                    "ix_session_cost_source_up",
+                    &[("harness", harness)],
+                    &SERVED,
+                )
+            })
+            .collect();
+        all.push(series(
+            "ix_session_cost_retention_seconds",
+            &[],
+            &SERVED.map(|(t, _)| (t, retention)),
+        ));
+        all
+    }
+
+    fn coverage_answers(up: Vec<Sample>, since: f64) -> Vec<Answer> {
+        vec![
+            on("min_over_time", up),
+            on(
+                "max(ix_session_cost_counting_since_seconds)",
+                vec![sample(&[], since)],
+            ),
+        ]
+    }
+
+    fn both_up() -> Vec<Sample> {
+        vec![
+            sample(&[("harness", "claude")], 1.0),
+            sample(&[("harness", "codex")], 1.0),
+        ]
+    }
+
+    /// SWM-7's coder series was born inside the lookback, so its whole value is its growth;
+    /// the reviewer series existed at the lookback start.
+    fn healthy_series() -> Vec<Series> {
+        let coder = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        let reviewer = labels("SWM", "SWM-7", "reviewer", "gpt-6.1-sol", "codex");
+        let lead = labels("SWM", "", "lead", "claude-opus-5-5", "claude");
+        let mut all = serving();
+        all.extend(tokens(
+            &coder,
+            &[
+                ("input", &[(NOW - HOUR, 600.0), (NOW, 1000.0)]),
+                ("cache_write", &[(NOW, 2000.0)]),
+                ("cache_read", &[(NOW, 1_000_000.0)]),
+                ("output", &[(NOW, 500.0)]),
+            ],
+        ));
+        all.extend(tokens(
+            &reviewer,
+            &[
+                ("input", &[(LOOKBACK_START, 50.0), (NOW, 150.0)]),
+                ("output", &[(NOW, 10.0)]),
+            ],
+        ));
+        all.extend(tokens(
+            &lead,
+            &[
+                ("input", &[(WINDOW_START, 10_000.0), (NOW, 50_000.0)]),
+                ("output", &[(WINDOW_START, 2_000.0), (NOW, 10_000.0)]),
+            ],
+        ));
+        for (metric, coder_value, reviewer_points) in [
+            (
+                "ix_session_calls_total",
+                10.0,
+                [(LOOKBACK_START, 1.0), (NOW, 3.0)],
+            ),
+            (
+                "ix_session_dispatches_total",
+                1.0,
+                [(LOOKBACK_START, 0.0), (NOW, 1.0)],
+            ),
+            (
+                "ix_session_first_call_input_tokens_total",
+                3000.0,
+                [(LOOKBACK_START, 0.0), (NOW, 100.0)],
+            ),
+        ] {
+            all.push(series(metric, &coder, &[(NOW, coder_value)]));
+            all.push(series(metric, &reviewer, &reviewer_points));
+        }
+        all
+    }
+
+    fn healthy() -> FakeCost {
+        FakeCost::new(
+            coverage_answers(both_up(), NOW - 30.0 * DAY as f64),
+            healthy_series(),
+        )
+    }
+
+    fn merged_rig() -> Rig {
+        Rig {
+            workspace: Some(Ok(WorkspaceSnapshot {
+                projects: vec![project("p1", "Alpha")],
+                issues: vec![
+                    attached(issue("SWM-7", S::Completed, Some("p1"), 30.0, 1.0), 201),
+                    attached(issue("SWM-8", S::Started, Some("p1"), 30.0, 1.0), 9),
+                    attached(issue("SWM-10", S::Completed, Some("p1"), 30.0, 1.0), 202),
+                ],
+                fetched_at: 0,
+            })),
+            prs: Some(Ok(vec![
+                merged_pr(201, 5.0, 2.0),
+                merged_pr(202, 5.0, 3.0),
+                merged_pr(9, 5.0, 48.0),
+                pr(12, true),
+            ])),
+            ..base_rig()
+        }
+    }
+
+    fn owners(shared: bool) -> KeyOwners {
+        let mut programs = BTreeSet::from(["SWM".to_owned()]);
+        if shared {
+            programs.insert("TOOLING".to_owned());
+        }
+        Ok(BTreeMap::from([("SWM".to_owned(), programs)]))
+    }
+
+    fn snapshot_with(
+        rig: &Rig,
+        config: &RetroConfig,
+        cost: &dyn CostSource,
+        key_owners: &KeyOwners,
+    ) -> Record {
+        let dir = tempfile::tempdir().unwrap();
+        let input = CostInput {
+            source: cost,
+            key_owners,
+        };
+        run_snapshot(
+            config,
+            DAY,
+            NOW,
+            &rig.sources(),
+            Some(&input),
+            &store_in(&dir),
+        )
+        .unwrap()
+    }
+
+    fn snapshot_cost(rig: &Rig, config: &RetroConfig, cost: &dyn CostSource) -> Record {
+        snapshot_with(rig, config, cost, &owners(false))
+    }
+
+    #[trace("FR-065-AC-7")]
+    #[test]
+    fn a_merged_pull_request_gets_tokens_and_cost_by_role_model_and_harness() {
+        let fake = healthy();
+        let record = snapshot_cost(&merged_rig(), &config(), &fake);
+        let cost = record.cost.as_ref().unwrap();
+        assert_eq!(cost.status, Status::Ok, "{:?}", cost.reason);
+        let tickets: Vec<&str> = cost.tickets.iter().map(|t| t.ticket.as_str()).collect();
+        assert_eq!(
+            tickets,
+            ["SWM-10", "SWM-7"],
+            "only pull requests merged in the window"
+        );
+        let row = &cost.tickets[1];
+        assert_eq!(row.pull_requests, ["agent-ix/x#201"]);
+        let total = row.tokens.unwrap();
+        assert_eq!(
+            (
+                total.input,
+                total.cache_write,
+                total.cache_read,
+                total.output
+            ),
+            (1100, 2000, 1_000_000, 510),
+            "a series born inside the lookback counts its whole value"
+        );
+        let coder = row
+            .breakdown
+            .iter()
+            .find(|b| b.role == Role::Coder)
+            .unwrap();
+        assert_eq!(
+            (coder.model.as_str(), coder.harness),
+            ("claude-opus-5-5", Harness::Claude)
+        );
+        assert_eq!((coder.calls, coder.dispatches), (10, 1));
+        assert_eq!(coder.first_call_input_mean, Some(3000.0));
+        assert_eq!(coder.context_per_call_mean, Some(100_300.0));
+        let usd = coder.cost_usd.unwrap();
+        assert!((usd - 0.224).abs() < 1e-9, "{usd}");
+        let reviewer = row
+            .breakdown
+            .iter()
+            .find(|b| b.role == Role::Reviewer)
+            .unwrap();
+        assert_eq!(reviewer.harness, Harness::Codex);
+        assert_eq!((reviewer.tokens.input, reviewer.tokens.output), (100, 10));
+        assert_eq!((reviewer.calls, reviewer.dispatches), (2, 1));
+        assert_eq!(reviewer.cost_usd, None);
+        assert_eq!(
+            reviewer.cost_reason.as_deref(),
+            Some("no price for model gpt-6.1-sol")
+        );
+        assert_eq!(row.cost_usd, None);
+        assert_eq!(
+            row.reason.as_deref(),
+            Some("no price for model gpt-6.1-sol")
+        );
+        // A merged ticket with no usage series is unavailable, never zero.
+        let quiet = &cost.tickets[0];
+        assert_eq!((quiet.tokens, quiet.cost_usd), (None, None));
+        assert_eq!(
+            quiet.reason.as_deref(),
+            Some("no usage recorded on the hosts that report")
+        );
+        assert!(
+            fake.queries
+                .borrow()
+                .iter()
+                .all(|(query, _)| !query.contains("increase(")),
+            "counters are read as values at two times"
+        );
+        let json = serde_json::to_value(&record).unwrap();
+        assert_eq!(json["cost"]["tickets"][1]["ticket"], "SWM-7");
+        let text = ix_board::retro::render_text(&record);
+        assert!(text.contains("cost SWM-7 prs=agent-ix/x#201 tokens=1003610 cost_usd=unavailable"));
+        assert!(text.contains(
+            "cost SWM-10 prs=agent-ix/x#202 tokens=unavailable cost_usd=unavailable (no usage recorded on the hosts that report)"
+        ));
+    }
+
+    #[trace("FR-065-AC-7", "FR-065-AC-9")]
+    #[test]
+    fn a_counter_that_cannot_be_read_exactly_makes_its_row_unavailable() {
+        let coder = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        let other = labels("SWM", "SWM-10", "coder", "claude-opus-5-5", "claude");
+        let lead = labels("SWM", "", "lead", "claude-opus-5-5", "claude");
+        let cases: Vec<(&str, Vec<Series>)> = vec![(
+            "went down inside the window",
+            tokens(
+                &coder,
+                &[("input", &[(LOOKBACK_START, 900.0), (NOW, 100.0)])],
+            ),
+        )];
+        for (reason, broken) in cases {
+            let mut all = serving();
+            all.extend(broken);
+            all.extend(tokens(&other, &[("input", &[(NOW, 5.0)])]));
+            all.extend(tokens(
+                &lead,
+                &[("input", &[(WINDOW_START, 10.0), (NOW, 4.0)])],
+            ));
+            let fake = FakeCost::new(coverage_answers(both_up(), 0.0), all);
+            let record = snapshot_cost(&merged_rig(), &config(), &fake);
+            let cost = record.cost.unwrap();
+            assert_eq!(cost.status, Status::Ok);
+            let row = cost.tickets.iter().find(|t| t.ticket == "SWM-7").unwrap();
+            assert_eq!((row.tokens, row.cost_usd), (None, None), "{reason}");
+            assert!(row.reason.as_deref().unwrap().contains(reason), "{row:?}");
+            assert!(row.breakdown.is_empty());
+            let fine = cost.tickets.iter().find(|t| t.ticket == "SWM-10").unwrap();
+            assert_eq!(fine.tokens.unwrap().input, 5, "other rows are unaffected");
+            assert!(cost.overhead.is_empty());
+            assert!(
+                cost.overhead_reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("went down inside the window")
+            );
+        }
+
+        // A series from an exporter that was not served at the window start has no known
+        // starting value.
+        let mut all: Vec<Series> = serving()
+            .into_iter()
+            .map(|mut s| {
+                s.points.retain(|(t, _)| *t == NOW);
+                s
+            })
+            .collect();
+        all.extend(tokens(&coder, &[("input", &[(NOW, 100.0)])]));
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), all);
+        let record = snapshot_cost(&merged_rig(), &config(), &fake);
+        let row = record
+            .cost
+            .unwrap()
+            .tickets
+            .into_iter()
+            .find(|t| t.ticket == "SWM-7")
+            .unwrap();
+        assert_eq!(row.tokens, None);
+        assert!(row.reason.unwrap().contains("not served then"));
+    }
+
+    #[trace("FR-065-AC-7")]
+    #[test]
+    fn a_series_dropped_after_its_retention_and_counted_again_is_counted_exactly() {
+        // The first life of SWM-7's coder series stopped growing before the lookback and was
+        // dropped three days ago; the ticket was worked again and a new series was born.
+        let mut first = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        first.push(("born", "100"));
+        let mut second = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        second.push(("born", "200"));
+        let mut all = serving();
+        all.extend(tokens(
+            &first,
+            &[(
+                "input",
+                &[
+                    (LOOKBACK_START - DAY as f64, 2_000_000.0),
+                    (NOW - 3.0 * DAY as f64, 2_000_000.0),
+                ],
+            )],
+        ));
+        all.extend(tokens(
+            &second,
+            &[("input", &[(NOW - DAY as f64, 1.0), (NOW, 2_500_000.0)])],
+        ));
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), all);
+        let record = snapshot_cost(&merged_rig(), &config(), &fake);
+        let cost = record.cost.unwrap();
+        assert_eq!(cost.status, Status::Ok, "{:?}", cost.reason);
+        let row = cost.tickets.iter().find(|t| t.ticket == "SWM-7").unwrap();
+        assert_eq!(
+            row.tokens.map(|t| t.input),
+            Some(2_500_000),
+            "the dropped life grew by zero and the new one counts its whole value: {row:?}"
+        );
+    }
+
+    #[trace("FR-065-AC-9")]
+    #[test]
+    fn an_exporter_seen_in_the_lookback_and_gone_at_the_snapshot_makes_the_family_unavailable() {
+        let gone = &[(LOOKBACK_START, 1.0), (NOW - 2.0 * DAY as f64, 1.0)];
+        let mut all = healthy_series();
+        for harness in ["claude", "codex"] {
+            all.push(series_on(
+                "h2",
+                "ix_session_cost_source_up",
+                &[("harness", harness)],
+                gone,
+            ));
+        }
+        let coder = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        let mut with_kind = coder.clone();
+        with_kind.push(("kind", "input"));
+        all.push(series_on(
+            "h2",
+            "ix_session_tokens_total",
+            &with_kind,
+            &[
+                (NOW - 3.0 * DAY as f64, 10.0),
+                (NOW - 2.0 * DAY as f64, 900.0),
+            ],
+        ));
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), all);
+        let reason = unavailable_reason(&merged_rig(), &fake);
+        assert!(reason.contains("1 exporter instance(s)"), "{reason}");
+        assert!(reason.contains("instance=h2"), "{reason}");
+    }
+
+    #[trace("FR-065-AC-9")]
+    #[test]
+    fn a_lookback_not_below_the_series_retention_makes_the_family_unavailable() {
+        let mut short = serving_with(7.5 * DAY as f64);
+        short.extend(healthy_series().into_iter().skip(serving().len()));
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), short);
+        let reason = unavailable_reason(&merged_rig(), &fake);
+        assert!(reason.contains("one-day margin is not below"), "{reason}");
+
+        let mut absent: Vec<Series> = healthy_series();
+        absent.retain(|s| s.labels["__name__"] != "ix_session_cost_retention_seconds");
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), absent);
+        assert!(
+            unavailable_reason(&merged_rig(), &fake)
+                .contains("no ix_session_cost_retention_seconds series")
+        );
+    }
+
+    #[trace("FR-065-AC-10")]
+    #[test]
+    fn ticketless_usage_is_overhead_per_key_per_day_and_not_in_any_pull_request() {
+        let record = snapshot_with(&merged_rig(), &config(), &healthy(), &owners(true));
+        let cost = record.cost.unwrap();
+        assert_eq!(cost.overhead.len(), 1);
+        let lead = &cost.overhead[0];
+        assert_eq!(lead.key.as_deref(), Some("SWM"));
+        assert_eq!((lead.role, lead.harness), (Role::Lead, Harness::Claude));
+        assert_eq!(lead.tokens_per_day, Some(48_000.0));
+        assert!((lead.cost_usd.unwrap() - 0.32).abs() < 1e-9);
+        assert!(
+            cost.tickets
+                .iter()
+                .flat_map(|t| &t.breakdown)
+                .all(|b| b.role != Role::Lead)
+        );
+        assert_eq!(cost.shared_keys.len(), 1);
+        assert_eq!(cost.shared_keys[0].key, "SWM");
+        assert_eq!(cost.shared_keys[0].programs, ["SWM", "TOOLING"]);
+        let text = ix_board::retro::cost::render_text(&cost);
+        assert!(text.contains("cost overhead key=SWM role=lead"));
+        assert!(text.contains("shared key SWM: programs SWM, TOOLING"));
+
+        let unknown = snapshot_with(
+            &merged_rig(),
+            &config(),
+            &healthy(),
+            &Err("relay down".to_owned()),
+        );
+        let cost = unknown.cost.unwrap();
+        assert_eq!(
+            cost.status,
+            Status::Ok,
+            "the rows do not depend on the registry"
+        );
+        assert!(cost.shared_keys_reason.unwrap().contains("relay down"));
+    }
+
+    #[trace("FR-065-AC-8")]
+    #[test]
+    fn cost_settings_default_and_configured() {
+        let defaults = config().cost;
+        assert_eq!(defaults, CostSettings::default());
+        assert_eq!(defaults.lookback_secs, 7 * DAY);
+        assert_eq!(defaults.prices, default_prices());
+        assert_eq!(defaults.prices["claude-opus-5-5"].output, 20.0);
+        let configured = config_with(
+            r#"{"cost": {"lookback": "3d", "prices": {"gpt-6.1-sol":
+                {"input": 1.0, "cache_write": 0.0, "cache_read": 0.1, "output": 8.0}}}}"#,
+        );
+        assert_eq!(configured.cost.lookback_secs, 3 * DAY);
+        assert_eq!(
+            configured.cost.prices.keys().collect::<Vec<_>>(),
+            ["gpt-6.1-sol"]
+        );
+        let fake = FakeCost::new(
+            coverage_answers(both_up(), NOW - 30.0 * DAY as f64),
+            healthy_series(),
+        );
+        let record = snapshot_cost(&merged_rig(), &configured, &fake);
+        let row = record
+            .cost
+            .as_ref()
+            .unwrap()
+            .tickets
+            .iter()
+            .find(|t| t.ticket == "SWM-7")
+            .unwrap()
+            .clone();
+        let coder = row
+            .breakdown
+            .iter()
+            .find(|b| b.role == Role::Coder)
+            .unwrap();
+        assert_eq!(
+            coder.cost_usd, None,
+            "the configured table replaces the default"
+        );
+        assert!(
+            fake.queries
+                .borrow()
+                .iter()
+                .any(|(query, at)| query.contains("ticket=~") && *at == NOW - 3.0 * DAY as f64),
+            "ticket usage starts at the configured lookback"
+        );
+    }
+
+    fn unavailable_reason(rig: &Rig, cost: &dyn CostSource) -> String {
+        let record = snapshot_cost(rig, &config(), cost);
+        let report = record.cost.unwrap();
+        assert_eq!(report.status, Status::Unavailable);
+        assert!(report.tickets.is_empty() && report.overhead.is_empty());
+        report.reason.unwrap()
+    }
+
+    #[trace("FR-065-AC-9")]
+    #[test]
+    fn uncovered_or_unreadable_sources_make_the_family_unavailable() {
+        let failing = FakeCost::new(
+            vec![Box::new(|_| {
+                Some(Err("Prometheus query request failed".to_owned()))
+            })],
+            Vec::new(),
+        );
+        assert!(unavailable_reason(&merged_rig(), &failing).contains("request failed"));
+
+        let down = FakeCost::new(
+            coverage_answers(
+                vec![
+                    sample(&[("harness", "claude")], 0.0),
+                    sample(&[("harness", "codex")], 1.0),
+                ],
+                0.0,
+            ),
+            healthy_series(),
+        );
+        assert!(
+            unavailable_reason(&merged_rig(), &down).contains("claude session source was down")
+        );
+
+        let missing = FakeCost::new(
+            coverage_answers(vec![sample(&[("harness", "claude")], 1.0)], 0.0),
+            healthy_series(),
+        );
+        assert!(unavailable_reason(&merged_rig(), &missing).contains("harness codex"));
+
+        let late = FakeCost::new(coverage_answers(both_up(), NOW - 3600.0), healthy_series());
+        assert!(unavailable_reason(&merged_rig(), &late).contains("started counting"));
+
+        let github = Rig {
+            prs: Some(Err("rate limited".to_owned())),
+            ..merged_rig()
+        };
+        assert!(unavailable_reason(&github, &healthy()).contains("GitHub unavailable"));
+
+        let mut incomplete = merged_rig();
+        if let Some(Ok(snapshot)) = &mut incomplete.workspace {
+            snapshot.issues[0].attachments_complete = false;
+        }
+        assert!(unavailable_reason(&incomplete, &healthy()).contains("attachments of SWM-7"));
+
+        let unconfigured =
+            ix_board::retro::cost::UnavailableCost("Prometheus URL is not configured".to_owned());
+        assert_eq!(
+            unavailable_reason(&merged_rig(), &unconfigured),
+            "Prometheus URL is not configured"
+        );
+    }
+
+    fn local_usage(sources_ok: bool) -> ix_board::session_cost::LocalUsage {
+        use ix_board::session_cost::{Counts, LocalUsage, SeriesKey, Usage};
+        let key = |tracker: &str, ticket: &str, role: Role, model: &str| SeriesKey {
+            key: tracker.to_owned(),
+            ticket: ticket.to_owned(),
+            role,
+            model: model.to_owned(),
+            harness: Harness::Claude,
+        };
+        let counts = |input: u64, output: u64, calls: u64, dispatches: u64, first: u64| Counts {
+            usage: Usage {
+                input,
+                cache_write: 0,
+                cache_read: 0,
+                output,
+            },
+            calls,
+            dispatches,
+            first_call_input: first,
+        };
+        let result = if sources_ok {
+            Ok(())
+        } else {
+            Err("permission denied".to_owned())
+        };
+        LocalUsage {
+            series: BTreeMap::from([
+                (
+                    key("SWM", "SWM-7", Role::Coder, "claude-opus-5-5"),
+                    counts(1_000_000, 100_000, 4, 1, 400_000),
+                ),
+                (
+                    key("SWM", "SWM-9", Role::Reviewer, "claude-opus-5-5"),
+                    counts(500_000, 0, 2, 1, 250_000),
+                ),
+                (
+                    key("SWM", "", Role::Lead, "claude-opus-5-5"),
+                    counts(2_000_000, 0, 10, 1, 1),
+                ),
+                (
+                    key("QSL", "QSL-1", Role::Coder, "claude-opus-5-5"),
+                    counts(9, 9, 1, 1, 9),
+                ),
+                (
+                    key("QSL", "", Role::Lead, "claude-opus-5-5"),
+                    counts(9, 9, 1, 1, 9),
+                ),
+            ]),
+            sources: BTreeMap::from([
+                (Harness::Claude, (Some(PathBuf::from("/c")), result)),
+                (Harness::Codex, (Some(PathBuf::from("/x")), Ok(()))),
+            ]),
+        }
+    }
+
+    fn local(
+        rig: &Rig,
+        usage: &ix_board::session_cost::LocalUsage,
+        key_owners: &KeyOwners,
+    ) -> ix_board::retro::cost::LocalCostReport {
+        ix_board::retro::cost::local_report(
+            &config(),
+            (NOW - DAY as f64, NOW),
+            usage,
+            (rig, rig),
+            key_owners,
+        )
+    }
+
+    #[trace("FR-065-AC-12")]
+    #[test]
+    fn local_report_joins_merged_pull_requests_and_states_its_coverage() {
+        let report = local(&merged_rig(), &local_usage(true), &owners(true));
+        assert_eq!(report.status, Status::Ok);
+        assert!(report.coverage.starts_with("this host only"));
+        assert!(report.coverage.contains(&report.since) && report.coverage.contains(&report.until));
+        assert_eq!(report.pull_request_join, Status::Ok);
+        let tickets: Vec<_> = report
+            .tickets
+            .iter()
+            .map(|t| (t.ticket.as_str(), t.pull_requests.clone()))
+            .collect();
+        assert_eq!(
+            tickets,
+            [
+                ("SWM-10", vec!["agent-ix/x#202".to_owned()]),
+                ("SWM-7", vec!["agent-ix/x#201".to_owned()]),
+                ("SWM-9", Vec::new())
+            ],
+            "the program's keys only; SWM-9 has usage and no merged pull request"
+        );
+        let quiet = &report.tickets[0];
+        assert_eq!(quiet.tokens, None);
+        assert_eq!(
+            quiet.reason.as_deref(),
+            Some("no usage recorded on this host in the window")
+        );
+        let coder = &report.tickets[1];
+        assert!((coder.cost_usd.unwrap() - 6.0).abs() < 1e-9);
+        assert_eq!(coder.breakdown[0].first_call_input_mean, Some(400_000.0));
+        assert_eq!(coder.breakdown[0].context_per_call_mean, Some(250_000.0));
+        assert_eq!(
+            report.overhead.len(),
+            1,
+            "QSL overhead is not this program's"
+        );
+        assert_eq!(report.overhead[0].key.as_deref(), Some("SWM"));
+        assert_eq!(report.overhead[0].tokens_per_day, Some(2_000_000.0));
+        assert_eq!(report.shared_keys[0].programs, ["SWM", "TOOLING"]);
+        let text = ix_board::retro::cost::render_local_text(&report);
+        assert!(text.starts_with("coverage: this host only"));
+        assert!(text.contains("cost SWM-7 prs=agent-ix/x#201 tokens=1100000 cost_usd=6.00"));
+        assert!(text.contains("shared key SWM: programs SWM, TOOLING"));
+    }
+
+    #[trace("FR-065-AC-12")]
+    #[test]
+    fn local_report_keeps_tickets_when_the_pull_request_join_is_unavailable() {
+        let rig = Rig {
+            prs: Some(Err("rate limited".to_owned())),
+            ..merged_rig()
+        };
+        let report = local(&rig, &local_usage(true), &owners(false));
+        assert_eq!(report.status, Status::Ok);
+        assert_eq!(report.pull_request_join, Status::Unavailable);
+        assert!(
+            report
+                .pull_request_join_reason
+                .as_deref()
+                .unwrap()
+                .contains("GitHub unavailable")
+        );
+        let tickets: Vec<_> = report.tickets.iter().map(|t| t.ticket.as_str()).collect();
+        assert_eq!(tickets, ["SWM-7", "SWM-9"]);
+        assert!(report.tickets.iter().all(|t| t.pull_requests.is_empty()));
+        assert!(
+            ix_board::retro::cost::render_local_text(&report)
+                .contains("pull request join unavailable: GitHub unavailable")
+        );
+    }
+
+    #[trace("FR-065-AC-11")]
+    #[test]
+    fn local_report_is_unavailable_when_a_source_or_the_registry_was_not_read() {
+        let report = local(&merged_rig(), &local_usage(false), &owners(false));
+        assert_eq!(report.status, Status::Unavailable);
+        assert!(report.tickets.is_empty() && report.overhead.is_empty());
+        assert!(report.reason.unwrap().contains("permission denied"));
+
+        let report = local(
+            &merged_rig(),
+            &local_usage(true),
+            &Err("relay down".to_owned()),
+        );
+        assert_eq!(report.status, Status::Unavailable);
+        assert!(report.tickets.is_empty() && report.overhead.is_empty());
+        assert!(
+            report
+                .reason
+                .unwrap()
+                .contains("program registry unreadable")
+        );
+
+        use ix_board::retro::cost::parse_bound;
+        assert_eq!(parse_bound("7d", NOW).unwrap(), NOW - 7.0 * DAY as f64);
+        assert_eq!(parse_bound("2026-11-07", NOW).unwrap(), NOW - 12.0 * HOUR);
+        assert_eq!(
+            parse_bound("2026-11-07T11:00:00Z", NOW).unwrap(),
+            NOW - HOUR
+        );
+        assert!(parse_bound("yesterday", NOW).is_err());
+    }
 }

@@ -20,6 +20,7 @@ fn config(path: &std::path::Path) -> Config {
         github_interval_seconds: 3600,
         fleet_ledger: None,
         fleet_tick_interval_seconds: 300,
+        session_cost: None,
         scopes: vec![ScopeConfig {
             team_id: "factory".into(),
             scope_id: "completion".into(),
@@ -425,6 +426,7 @@ fn windowed_metrics_are_gauges_and_expired_sources_lose_values() {
             },
         )]),
         department: None,
+        cost: None,
     });
     let text = render(&config, &state, 1234, 1000).unwrap();
     assert!(text.contains("# TYPE ix_team_path_closed_24h gauge"));
@@ -1074,4 +1076,25 @@ fn scope_team_leads_and_workspace_come_from_the_program_and_old_keys_are_refused
     );
     let message = Config::load_from(&path, &settings).unwrap_err().to_string();
     assert!(message.contains("\"SWM\" does not exist"), "{message}");
+}
+
+#[trace("FR-065-AC-5")]
+#[test]
+fn the_exporter_configuration_refuses_a_short_session_cost_retention() {
+    let dir = tempfile::tempdir().unwrap();
+    let with_retention = |retention_seconds| {
+        let mut cfg = config(dir.path());
+        cfg.session_cost = Some(crate::session_cost::SessionCostConfig {
+            state_path: dir.path().join("session-cost.json"),
+            claude_projects: None,
+            codex_sessions: None,
+            max_series: 4_000,
+            down_hold_secs: 900,
+            retention_seconds,
+        });
+        cfg
+    };
+    let minimum = crate::session_cost::MIN_RETENTION_SECS;
+    assert!(with_retention(minimum).validate().is_ok());
+    assert!(with_retention(minimum - 1).validate().is_err());
 }

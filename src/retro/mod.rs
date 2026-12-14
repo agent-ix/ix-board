@@ -10,6 +10,7 @@
 pub mod backfill;
 pub mod catalog;
 pub mod config;
+pub mod cost;
 pub mod delta;
 pub mod department;
 pub mod eval;
@@ -73,12 +74,14 @@ pub enum RetroError {
 /// Computes the catalog at `now` and appends one `snapshot` record to the store.
 ///
 /// The store path is checked before any source is read, so a refused path costs no reads and
-/// creates nothing.
+/// creates nothing. With a `cost` source the record also carries the `cost` family (FR-065).
+#[implements("FR-065-AC-7")]
 pub fn run_snapshot(
     config: &RetroConfig,
     window_secs: u64,
     now: f64,
     sources: &Sources<'_>,
+    cost: Option<&cost::CostInput<'_>>,
     store: &Store,
 ) -> Result<Record, RetroError> {
     config.validate_department()?;
@@ -100,7 +103,8 @@ pub fn run_snapshot(
         .and_then(|at| stored.iter().find(|r| &r.taken_at == at))
         .or_else(|| stored.first())
         .and_then(|r| r.department.as_ref());
-    let record = collect_snapshot(config, frame, sources, previous, baseline)?;
+    let mut record = collect_snapshot(config, frame, sources, previous, baseline)?;
+    record.cost = cost.map(|input| cost::collect(config, frame, sources, input));
     store.append(&record)?;
     Ok(record)
 }
@@ -133,6 +137,7 @@ pub fn collect_snapshot(
         window: format_window(window_secs),
         metrics,
         department,
+        cost: None,
     };
     Ok(record)
 }
@@ -223,6 +228,10 @@ pub fn render_text(record: &Record) -> String {
                 class.summary.severity, class.summary.complete, class.route, class.summary.missing
             ));
         }
+    }
+    if let Some(report) = &record.cost {
+        text.push('\n');
+        text.push_str(&cost::render_text(report));
     }
     text
 }

@@ -41,7 +41,7 @@ impl Frame {
         self.now - self.window_secs as f64
     }
 
-    fn contains(self, at: f64) -> bool {
+    pub(crate) fn contains(self, at: f64) -> bool {
         if self.end_exclusive {
             at >= self.start() && at < self.now
         } else {

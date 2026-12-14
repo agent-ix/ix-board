@@ -151,6 +151,8 @@ struct RetroFile {
     baseline_taken_at: Option<String>,
     #[serde(default)]
     review_round_limit: Option<u64>,
+    #[serde(default)]
+    cost: Option<super::cost::CostFile>,
 }
 
 /// The resolved retro configuration: the file's own settings plus the program's team, projects,
@@ -194,6 +196,8 @@ pub struct RetroConfig {
     pub baseline_taken_at: Option<String>,
     /// Optional reviewer-round policy limit for additive churn metrics.
     pub review_round_limit: Option<u64>,
+    /// Usage range and price table of the `cost` family.
+    pub cost: super::cost::CostSettings,
 }
 
 impl RetroConfig {
@@ -271,6 +275,13 @@ impl RetroConfig {
         config.decision_label = file.decision_label;
         config.baseline_taken_at = file.baseline_taken_at;
         config.review_round_limit = file.review_round_limit;
+        config.cost = super::cost::CostSettings::from_file(file.cost).map_err(|error| {
+            ConfigError::BadValue {
+                path: path.to_owned(),
+                field: "cost",
+                message: error.to_string(),
+            }
+        })?;
         if let Some(gate_log) = file.gate_log {
             config.gate_log = Some(gate_log);
         }
@@ -315,6 +326,7 @@ impl RetroConfig {
             decision_label: None,
             baseline_taken_at: None,
             review_round_limit: None,
+            cost: super::cost::CostSettings::default(),
             team,
         })
     }

@@ -38,6 +38,7 @@ pub mod retro;
 pub mod review;
 mod scope;
 mod scope_activity;
+pub mod session_cost;
 mod settings;
 pub mod skills_check;
 mod state_path;

@@ -539,6 +539,29 @@ enum RetroCommand {
         #[arg(long, default_value = retro::DEFAULT_WINDOW)]
         window: String,
     },
+    /// Report tokens and notional cost per ticket from this host's session files for a window,
+    /// read-only: no Prometheus, no collector state.
+    CostLocal {
+        /// JSON retro configuration file.
+        #[arg(long, required_unless_present = "program", conflicts_with = "program")]
+        config: Option<PathBuf>,
+        /// Registered program, read with no retro file from the program registry.
+        #[arg(long, required_unless_present = "config")]
+        program: Option<String>,
+        /// Window start: a duration back from now (7d, 12h), a UTC date (YYYY-MM-DD) or a UTC
+        /// timestamp (YYYY-MM-DDTHH:MM:SSZ).
+        #[arg(long)]
+        since: String,
+        /// Window end, exclusive: a UTC date or timestamp; defaults to now.
+        #[arg(long)]
+        until: Option<String>,
+        /// Claude projects directory; defaults to $HOME/.claude/projects.
+        #[arg(long)]
+        claude_projects: Option<PathBuf>,
+        /// Codex sessions directory; defaults to $HOME/.codex/sessions.
+        #[arg(long)]
+        codex_sessions: Option<PathBuf>,
+    },
     /// Evaluate configured role rules over an event-time window.
     Eval {
         /// JSON retro configuration file.
@@ -679,6 +702,7 @@ enum Output {
     ),
     RetroDelta(retro::DeltaReport),
     RetroBackfill(retro::BackfillReport),
+    RetroCostLocal(Box<retro::cost::LocalCostReport>),
     RetroEval(retro::eval::EvalReport),
     ProjectStatusUpdated {
         project: String,
@@ -1216,6 +1240,27 @@ fn run(command: Command) -> Result<Output, Error> {
                 },
         } => run_retro_backfill(&config, &since, until.as_deref(), &window)
             .map(Output::RetroBackfill),
+        Command::Retro {
+            command:
+                RetroCommand::CostLocal {
+                    config,
+                    program,
+                    since,
+                    until,
+                    claude_projects,
+                    codex_sessions,
+                },
+        } => run_retro_cost_local(
+            config.as_deref(),
+            program.as_deref(),
+            &since,
+            until.as_deref(),
+            ix_board::session_cost::LocalRoots {
+                claude_projects,
+                codex_sessions,
+            },
+        )
+        .map(|report| Output::RetroCostLocal(Box::new(report))),
         Command::Retro {
             command:
                 RetroCommand::Eval {
@@ -2000,6 +2045,88 @@ fn retro_config(
     }
 }
 
+/// `retro cost-local`: reads this host's session files for the window; Linear and GitHub only
+/// for the pull-request join. Writes nothing.
+#[implements("FR-065-AC-11", "FR-065-AC-12")]
+fn run_retro_cost_local(
+    config_path: Option<&std::path::Path>,
+    program: Option<&str>,
+    since: &str,
+    until: Option<&str>,
+    roots: ix_board::session_cost::LocalRoots,
+) -> Result<retro::cost::LocalCostReport, Error> {
+    let config = retro_config(config_path, program)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs() as f64);
+    let since = retro::cost::parse_bound(since, now)?;
+    let until = until
+        .map(|text| retro::cost::parse_bound(text, now))
+        .transpose()?
+        .unwrap_or(now);
+    if until <= since {
+        return Err(retro::RetroError::EmptyRange.into());
+    }
+    let key_owners = registered_key_owners();
+    // Every registered program's key and this program's own, so a ticket of another program
+    // is recognised as a ticket and not read as overhead.
+    let keys = ix_board::session_cost::TrackerKeys::new(
+        config.linear_teams.iter().cloned().chain(
+            key_owners
+                .as_ref()
+                .map(|owners| owners.keys().cloned().collect::<Vec<_>>())
+                .unwrap_or_default(),
+        ),
+    );
+    let usage = ix_board::session_cost::read_local(&roots, &keys, since, until);
+    let linear = retro::live::linear_or_unreadable();
+    Ok(retro::cost::local_report(
+        &config,
+        (since, until),
+        &usage,
+        (linear.as_ref(), &retro::live::LiveGithub),
+        &key_owners,
+    ))
+}
+
+/// Registered programs by Linear team key; a key in more than one program is shared.
+#[implements("FR-065-AC-10", "FR-065-AC-11")]
+fn registered_key_owners() -> retro::cost::KeyOwners {
+    let programs = ix_board::program_registry::Programs::load().map_err(|e| e.to_string())?;
+    let mut owners: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for record in programs.records() {
+        let definition = ix_board::program_registry::resolve(&programs, &record.name)
+            .map_err(|e| format!("{}: {e}", record.name))?;
+        // A program with no Linear team has no tracker key.
+        if let Ok(team) = definition.linear_team("retro cost") {
+            owners
+                .entry(team.to_owned())
+                .or_default()
+                .insert(definition.name().to_owned());
+        }
+    }
+    Ok(owners)
+}
+
+/// The Prometheus the `cost` family reads (`IX_PROMETHEUS_URL` or `[fleet].prometheus_url`).
+#[implements("FR-065-AC-9")]
+fn retro_cost_source() -> Box<dyn retro::cost::CostSource> {
+    let settings = ix_board::settings_value().ok().flatten();
+    let url = ix_board::fleet::FleetConfig::from_toml(
+        settings.as_ref(),
+        std::env::var("IX_PROMETHEUS_URL").ok(),
+    )
+    .ok()
+    .and_then(|config| config.prometheus_url);
+    match url {
+        Some(url) => Box::new(retro::cost::PrometheusCost { url }),
+        None => Box::new(retro::cost::UnavailableCost(
+            "Prometheus URL is not configured".to_owned(),
+        )),
+    }
+}
+
 #[implements("FR-024-AC-24")]
 fn run_retro_snapshot(
     config_path: Option<&std::path::Path>,
@@ -2024,7 +2151,13 @@ fn run_retro_snapshot(
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64());
-    let record = retro::run_snapshot(&config, window_secs, now, &sources, &store)?;
+    let cost = retro_cost_source();
+    let key_owners = registered_key_owners();
+    let input = retro::cost::CostInput {
+        source: cost.as_ref(),
+        key_owners: &key_owners,
+    };
+    let record = retro::run_snapshot(&config, window_secs, now, &sources, Some(&input), &store)?;
     if let Some(notice) = retro::unavailable_notice(&record) {
         eprintln!("{notice}");
     }
@@ -3231,6 +3364,7 @@ fn collect_eval_retro_record(
         window: retro::format_window(window_secs),
         metrics,
         department,
+        cost: None,
     })
 }
 
@@ -4417,6 +4551,7 @@ fn render_human(output: &Output) -> String {
         ),
         Output::RetroDelta(report) => retro::render_delta_text(report),
         Output::RetroBackfill(report) => retro::render_backfill_text(report),
+        Output::RetroCostLocal(report) => retro::cost::render_local_text(report),
         Output::RetroEval(report) => retro::eval::render_text(report),
         Output::ProgramLanes(list) => scope_cli::render_lanes(list),
         Output::ProgramShow(show) => scope_cli::render_program(show),

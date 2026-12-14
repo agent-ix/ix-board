@@ -60,6 +60,9 @@ pub struct Config {
     /// The configured `fleet tick` interval; a tick older than twice this is not served.
     #[serde(default = "tick_interval")]
     pub fleet_tick_interval_seconds: u64,
+    /// Per-ticket token usage read from local session files (FR-065); unset reads none.
+    #[serde(default)]
+    pub session_cost: Option<crate::session_cost::SessionCostConfig>,
     /// At most four explicitly monitored scopes within the initial 1,000-series budget, each
     /// resolved from its file entry and the program registry when the file is loaded.
     #[serde(skip)]
@@ -271,6 +274,14 @@ impl Config {
         {
             return Err(Error::Invalid(
                 "invalid retention, storage budget or polling interval",
+            ));
+        }
+        const _: () = assert!(crate::session_cost::MIN_RETENTION_SECS == 1_209_600);
+        if let Some(session_cost) = &self.session_cost
+            && session_cost.validate().is_err()
+        {
+            return Err(Error::Invalid(
+                "session_cost.retention_seconds is below the minimum of 1209600 (14 days)",
             ));
         }
         let mut keys = BTreeSet::new();

@@ -43,6 +43,7 @@ planner are the relay addresses read for undelivered messages. A file that still
 | `message_stale_minutes` | Age in minutes after which a pending message to a program role counts as undelivered. `messages_undelivered` needs it. |
 | `decision_label` | Linear label marking issues that wait on an owner decision. |
 | `baseline_taken_at` | UTC time naming the baseline record. |
+| `cost` | Usage range and price table of the `cost` family; see [Cost per pull request](#cost-per-pull-request). |
 
 A metric that needs an absent field is `unavailable` with reason `not configured`.
 
@@ -90,6 +91,164 @@ Speed: the Linear workspace comes from the shared read cache (five-minute TTL) o
 are read only for issues updated inside the window and concurrently, reviewer markers are read
 per pull request, and the herdr read runs alongside the others with a 25-second limit, after
 which the agent metrics are `unavailable`.
+
+## Cost per pull request
+
+`retro snapshot` adds a `cost` object to the record: tokens and notional cost per merged pull
+request, by role, model and harness, for Claude Code and Codex lanes. It reads the counters
+`ix-team-exporter` serves from the session files on each host, through the Prometheus named by
+`IX_PROMETHEUS_URL` or `[fleet].prometheus_url`.
+
+### Exporter
+
+Add a `session_cost` object to the exporter configuration:
+
+```json
+"session_cost": {
+  "state_path": "/var/lib/ix-team-exporter/session-cost.json",
+  "claude_projects": "/home/agent/.claude/projects",
+  "codex_sessions": "/home/agent/.codex/sessions",
+  "max_series": 4000,
+  "down_hold_secs": 900,
+  "retention_seconds": 2592000
+}
+```
+
+Only `state_path` is required. The directories default to `$HOME/.claude/projects` and
+`$HOME/.codex/sessions`; `max_series` defaults to 4,000 and `down_hold_secs` to 900.
+`retention_seconds` defaults to 30 days and must be at least 14 days: a series that has not
+grown, and a request id not seen, for that long is dropped. Keep it above the retro `lookback`
+plus one day, or the retro reports the family unavailable.
+
+| Series | Labels | Meaning |
+|---|---|---|
+| `ix_session_tokens_total` | `key`, `ticket`, `role`, `model`, `harness`, `born`, `kind` | Tokens by kind: `input` (fresh), `cache_write`, `cache_read`, `output`. |
+| `ix_session_calls_total` | `key`, `ticket`, `role`, `model`, `harness`, `born` | Model calls. |
+| `ix_session_dispatches_total` | same | Dispatches whose first call was read. |
+| `ix_session_first_call_input_tokens_total` | same | Context tokens of each dispatch's first call. |
+| `ix_session_cost_source_up` | `harness` | 0 for `down_hold_secs` after a pass that could not count every call, otherwise 1. |
+| `ix_session_cost_counting_since_seconds` | none | Unix second from which usage has been counted. |
+| `ix_session_cost_retention_seconds` | none | The collector's `retention_seconds`. |
+
+`key` is the tracker key of the ticket (`SWM` for `SWM-7`), or of the session for usage that
+names no ticket, or `unattributed`. The exporter does not choose a program, because several
+programs may share a key; the retro selects ticket series by ticket id. `born` is the Unix second
+the series began counting: a series dropped after the retention and counted again later is a new
+series.
+
+How usage is attributed:
+
+- A Claude request is counted once on the host, in the file that shows it first. A fork repeats
+  the calls it inherited and a resumed session repeats earlier requests; neither is counted
+  again. A call whose own timestamp is older than `retention_seconds` is never counted, because
+  its id may have been dropped.
+- A Codex thread counts the increase between its cumulative `token_count` totals. A fork rollout
+  is named by its own first `session_meta`; its own items start at the first `agent_message`
+  addressed to its agent path. The parent history it copies, including messages other agents
+  sent to the parent, is not counted or read for a ticket or role.
+- The ticket is the first tracker id in a subagent's dispatch description, otherwise in its
+  dispatch text. Tracker ids use the `linear_team` keys of the exporter's programs. A subagent
+  naming no ticket keeps the key of its session or parent thread.
+- Main-session usage carries no ticket and is reported as overhead.
+- The role comes from the first role skill the dispatch names: `/reviewer`, `/coder`,
+  `/code-lead`, or a coordinator skill (`/coordinator`, `/program-manager`, `/team-minder`,
+  `/fleet-orchestrator`, `/qsl-minder`). A skill also matches as `dev-team:<skill>`. `fix round`
+  or `disposition` in the first 300 characters make the role `fix_round` or `disposition`.
+  Anything else is `unknown`.
+
+The collector saves its counters, each file's read position, the request ids it has seen and any
+held source event to `state_path`, so a restart neither loses nor recounts lines. A file keeps
+its read position while it exists, so a file that changes again after a long idle time is
+counted only from where it was left. A file that becomes shorter, or is replaced, is counted from
+its new end and holds the source down. The first run reads existing files for their request ids and counts only lines written after it
+starts.
+A state file of another version is refused; delete it to start again.
+
+### Retro configuration
+
+The optional `cost` field sets the usage range and the price table:
+
+```json
+"cost": {
+  "lookback": "7d",
+  "prices": {
+    "claude-opus-5-5": {"input": 4, "cache_write": 5, "cache_read": 0.2, "output": 20}
+  }
+}
+```
+
+`lookback` defaults to `7d`. `prices` gives USD per million tokens and replaces the default
+table:
+
+| Model | Input | Cache write | Cache read | Output |
+|---|---|---|---|---|
+| `claude-fable-5-2` | 8 | 10 | 0.20 | 40 |
+| `claude-opus-5-5` | 4 | 5 | 0.20 | 20 |
+| `claude-sonnet-5-5` | 2 | 2.5 | 0.10 | 10 |
+
+A model with no price reports its tokens with `cost_usd` null and a `cost_reason`.
+
+### Output
+
+`cost.tickets` has one row per ticket whose Linear attachments link a pull request of the
+program's repositories merged inside the window. Each row has the merged pull requests, the
+tokens and notional cost over `lookback`, and a `breakdown` by role, model and harness with
+`calls`, `dispatches`, `first_call_input_mean` and `context_per_call_mean`. Usage is each
+counter's value at the end of the range minus its value at the start; a series dropped inside the
+range after the retention had not grown. `cost.overhead` has the
+usage that names no ticket over the window, by tracker key, with `tokens_per_day`.
+`cost.shared_keys` lists the program's tracker keys that another registered program also uses.
+
+```text
+cost SWM-7 prs=agent-ix/x#201 tokens=1003610 cost_usd=0.22
+cost SWM-10 prs=agent-ix/x#202 tokens=unavailable cost_usd=unavailable (no usage recorded on the hosts that report)
+cost overhead key=SWM role=lead model=claude-opus-5-5 harness=claude tokens_per_day=48000 cost_usd=0.32
+shared key SWM: programs SWM, TOOLING; its tickets and overhead are not this program's alone
+```
+
+A row has `tokens` and `cost_usd` null with a `reason` when the ticket has no usage series, or
+when one of its counters went down, stopped being served or has no starting value. The family is
+`unavailable` with a `reason` and no rows when the Prometheus URL is not configured or a query
+fails, when a harness source was absent or down within the lookback, when an exporter instance that
+served within the lookback has no sample at the snapshot, when the lookback plus one day is not
+below the served `ix_session_cost_retention_seconds` (or none is served), when a collector started
+counting inside the lookback, or when the pull requests or Linear attachments cannot be read
+completely.
+
+### Local report
+
+`retro cost-local` measures a period from the session files already on this host, for example
+the time before the exporter ran. It reads the Claude and Codex directories directly with the
+collector's parsing and attribution, and reads no Prometheus and no collector state. It writes
+nothing and does not change any exported counter.
+
+```bash
+ix-board retro cost-local --program SWM --since 7d
+ix-board retro cost-local --program SWM --since 2026-12-01 --until 2026-12-08 --json
+```
+
+`--since` and `--until` take a duration back from now (`7d`), a UTC date or a UTC timestamp;
+`--until` defaults to now. `--claude-projects` and `--codex-sessions` replace the `$HOME`
+defaults. A call counts when its line time is inside `[since, until)`. Rows have the snapshot's
+shape and prices: one per ticket of the program's tracker keys with usage in the window, and one
+per ticket with a pull request of the program merged in it, plus overhead by key with
+`tokens_per_day`. The first line states that the report covers this host and the given window
+only.
+
+```text
+coverage: this host only: session files on this machine, calls from 2026-12-07T00:00:00Z up to 2026-12-14T00:00:00Z; other hosts and other windows are not included
+program: SWM
+source claude /home/me/.claude/projects ok
+source codex /home/me/.codex/sessions ok
+cost SWM-7 prs=agent-ix/x#201 tokens=1100000 cost_usd=6.00
+  role=coder model=claude-opus-5-5 harness=claude tokens=1100000 calls=4 dispatches=1 first_call_input_mean=400000 context_per_call_mean=250000 cost_usd=6.00
+cost overhead key=SWM role=lead model=claude-opus-5-5 harness=claude tokens_per_day=285714 cost_usd=8.00
+```
+
+When Linear or GitHub cannot be read, the tickets are still listed and the output says
+`pull request join unavailable` with the reason. A session directory that cannot be read, a
+model call with no readable time, or a program registry that cannot be read makes the report
+`unavailable` with no rows.
 
 ## Delta
 
