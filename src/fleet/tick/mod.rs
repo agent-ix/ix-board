@@ -16,7 +16,7 @@ mod pr;
 mod settings;
 
 pub use crate::lead::recovery::{RecoveryMode, RecoveryRow};
-pub use caller::{TickAuthority, authorize};
+pub use caller::{Admission, TickAuthority, admit};
 pub use live::{TickInputs, commit_with_sends, run, run_with_recovery, run_with_timeout};
 pub use plan::{Capacity, OpenAction, PlanInput, plan};
 pub use settings::TickSettings;

@@ -420,6 +420,14 @@ fn a_new_ledger_is_built_at_the_current_version_and_every_other_version_is_refus
             Ledger::open(&path, &FleetConfig::default()),
             Err(LedgerError::UnsupportedVersion { found: refused, .. }) if refused == found
         ));
+        let message = Ledger::open(&path, &FleetConfig::default())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            message.contains(&format!("delete {} to reset it", path.display())),
+            "{message}"
+        );
         assert!(check_compatible(&path).is_err(), "version {found}");
         assert_eq!(std::fs::read(&path).unwrap(), before, "version {found}");
     }

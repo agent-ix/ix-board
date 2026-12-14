@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Who may run `fleet tick` (FR-038): it commits actions and escalation rungs, so only the
-//! program's coordinator (the minder) or orchestrator runs it, or a scheduled run that has no
-//! session at all and says so with `--scheduled`.
+//! program's minder runs it, or a run with no session that names a `fleet_tick` job of the
+//! program's cadence manifest.
 
 use super::TickSettings;
 use crate::fleet::FleetError;
@@ -12,48 +12,106 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 
 /// Why a tick was allowed to run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TickAuthority {
-    /// The verified caller is the program's coordinator.
+    /// The verified caller is the program's minder (its coordinator).
     Minder,
-    /// The verified caller is the program's orchestrator.
-    Orchestrator,
-    /// A caller with no session (a timer, cron or ssh run) that passed `--scheduled`.
-    Scheduled,
+    /// A caller with no session that named this `fleet_tick` job of the cadence manifest.
+    Scheduled {
+        /// The cadence job id.
+        job: String,
+    },
 }
 
-/// Checks the caller of a tick against the program's roles before anything is read or written.
+/// A caller the tick admitted, and the session address the tick records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Admission {
+    /// Why the tick runs.
+    pub authority: TickAuthority,
+    /// The `--session` value, else the verified caller address; none for a scheduled run.
+    pub session: Option<String>,
+}
+
+/// Checks the caller of a tick against the program's minder and its cadence manifest before any
+/// source is read or the ledger is opened, and names the session the tick records.
+///
+/// `tick_jobs` holds the ids of the program's `fleet_tick` cadence jobs, or why the manifest
+/// could not be read.
 ///
 /// # Errors
 ///
-/// [`FleetError::NotCoordinator`] for a verified caller bound to neither role;
-/// [`FleetError::CallerUnresolved`] for an unverified Herdr session, or a caller with no session
-/// that did not pass `--scheduled`.
-#[implements("FR-038-AC-31", "FR-038-AC-32")]
-pub fn authorize(
+/// [`FleetError::NotCoordinator`] for a verified caller that is not the program's minder, whatever
+/// it passes; [`FleetError::CallerUnresolved`] for an unverified Herdr session, or a caller with
+/// no session that names no job, or a job the manifest does not list as a `fleet_tick` job of the
+/// program.
+#[implements("FR-038-AC-31", "FR-038-AC-32", "FR-039-AC-14")]
+pub fn admit(
     settings: &TickSettings,
     caller: &CallerIdentity,
-    scheduled: bool,
+    session: Option<&str>,
+    scheduled_job: Option<&str>,
+    tick_jobs: &Result<Vec<String>, String>,
+) -> Result<Admission, FleetError> {
+    let authority = authorize(settings, caller, scheduled_job, tick_jobs)?;
+    let verified = match caller {
+        CallerIdentity::Session(address) => Some(address.to_string()),
+        CallerIdentity::NoSession | CallerIdentity::Unverified(_) => None,
+    };
+    Ok(Admission {
+        authority,
+        session: session.map(str::to_owned).or(verified),
+    })
+}
+
+#[implements("FR-038-AC-31", "FR-038-AC-32")]
+fn authorize(
+    settings: &TickSettings,
+    caller: &CallerIdentity,
+    scheduled_job: Option<&str>,
+    tick_jobs: &Result<Vec<String>, String>,
 ) -> Result<TickAuthority, FleetError> {
     match caller {
-        CallerIdentity::Session(address) => match settings.role_of(&address.to_string()) {
-            "minder" => Ok(TickAuthority::Minder),
-            "orchestrator" => Ok(TickAuthority::Orchestrator),
-            _ => Err(FleetError::NotCoordinator(format!(
-                "{address} is neither the program's coordinator ({}) nor its orchestrator ({}); \
-                 fleet tick commits actions and escalation rungs, so only they run it",
-                settings.minder.as_deref().unwrap_or("unset"),
-                settings.orchestrator.as_deref().unwrap_or("unset"),
-            ))),
-        },
-        CallerIdentity::NoSession if scheduled => Ok(TickAuthority::Scheduled),
-        CallerIdentity::NoSession => Err(FleetError::CallerUnresolved(
-            "no session identity; a timer or cron run passes --scheduled".into(),
-        )),
+        CallerIdentity::Session(address) => {
+            let address = address.to_string();
+            let is_minder = settings
+                .minder
+                .as_deref()
+                .is_some_and(|minder| minder.eq_ignore_ascii_case(&address));
+            if is_minder {
+                Ok(TickAuthority::Minder)
+            } else {
+                Err(FleetError::NotCoordinator(format!(
+                    "{address} is not the program's minder ({}); fleet tick commits actions and \
+                     escalation rungs, so only the minder runs it",
+                    settings.minder.as_deref().unwrap_or("unset"),
+                )))
+            }
+        }
+        CallerIdentity::NoSession => {
+            let Some(job) = scheduled_job else {
+                return Err(FleetError::CallerUnresolved(
+                    "no session identity; a scheduled run names its cadence job with \
+                     --scheduled-job <job-id>"
+                        .into(),
+                ));
+            };
+            match tick_jobs {
+                Ok(jobs) if jobs.iter().any(|id| id == job) => Ok(TickAuthority::Scheduled {
+                    job: job.to_owned(),
+                }),
+                Ok(_) => Err(FleetError::CallerUnresolved(format!(
+                    "cadence job {job} is not a fleet_tick job of the program's cadence manifest"
+                ))),
+                Err(reason) => Err(FleetError::CallerUnresolved(format!(
+                    "cadence job {job} cannot be checked: the cadence manifest is unreadable \
+                     ({reason})"
+                ))),
+            }
+        }
         CallerIdentity::Unverified(why) => Err(FleetError::CallerUnresolved(format!(
-            "the caller's identity could not be verified ({why}); --scheduled does not apply to a \
-             Herdr session"
+            "the caller's identity could not be verified ({why}); a Herdr session is never a \
+             scheduled run"
         ))),
     }
 }
@@ -77,32 +135,60 @@ mod tests {
         CallerIdentity::Session(address.parse().expect("address"))
     }
 
+    fn jobs() -> Result<Vec<String>, String> {
+        Ok(vec!["tick".to_owned()])
+    }
+
     #[test]
     #[trace("FR-038-AC-31")]
-    fn only_the_programs_minder_or_orchestrator_may_tick() {
+    fn only_the_programs_minder_may_tick_whatever_it_passes() {
         let settings = settings();
-        for scheduled in [false, true] {
+        for job in [None, Some("tick")] {
             assert_eq!(
-                authorize(&settings, &session("HOST-A:prog:minder"), scheduled).unwrap(),
+                admit(
+                    &settings,
+                    &session("HOST-A:prog:minder"),
+                    None,
+                    job,
+                    &jobs()
+                )
+                .unwrap()
+                .authority,
                 TickAuthority::Minder
             );
-            assert_eq!(
-                authorize(&settings, &session("host-a:prog:orch"), scheduled).unwrap(),
-                TickAuthority::Orchestrator
-            );
-            let Err(FleetError::NotCoordinator(message)) =
-                authorize(&settings, &session("host-b:prog:lane-1"), scheduled)
-            else {
-                panic!("a lane must be refused");
-            };
-            assert!(
-                message.contains("host-b:prog:lane-1") && message.contains("host-a:prog:minder"),
-                "{message}"
-            );
+            for other in ["host-a:prog:orch", "host-b:prog:lane-1"] {
+                let Err(FleetError::NotCoordinator(message)) =
+                    admit(&settings, &session(other), None, job, &jobs())
+                else {
+                    panic!("{other} must be refused");
+                };
+                assert!(
+                    message.contains(other) && message.contains("host-a:prog:minder"),
+                    "{message}"
+                );
+            }
         }
+        // A coordinator that also holds the orchestrator role passes as the minder.
+        let both = TickSettings {
+            minder: Some("host-a:prog:lead".into()),
+            orchestrator: Some("host-a:prog:lead".into()),
+            ..TickSettings::default()
+        };
+        assert_eq!(
+            admit(&both, &session("host-a:prog:lead"), None, None, &jobs())
+                .unwrap()
+                .authority,
+            TickAuthority::Minder
+        );
         let unbound = TickSettings::default();
         assert!(matches!(
-            authorize(&unbound, &session("host-a:prog:minder"), false),
+            admit(
+                &unbound,
+                &session("host-a:prog:minder"),
+                None,
+                None,
+                &jobs()
+            ),
             Err(FleetError::NotCoordinator(_))
         ));
         assert_eq!(
@@ -116,28 +202,76 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-32")]
-    fn a_caller_with_no_session_ticks_only_with_scheduled_and_an_unverified_one_never() {
+    fn a_caller_with_no_session_ticks_only_as_a_manifest_tick_job_and_an_unverified_one_never() {
         let settings = settings();
         assert_eq!(
-            authorize(&settings, &CallerIdentity::NoSession, true).unwrap(),
-            TickAuthority::Scheduled
+            admit(
+                &settings,
+                &CallerIdentity::NoSession,
+                None,
+                Some("tick"),
+                &jobs()
+            )
+            .unwrap()
+            .authority,
+            TickAuthority::Scheduled { job: "tick".into() }
         );
-        let Err(FleetError::CallerUnresolved(message)) =
-            authorize(&settings, &CallerIdentity::NoSession, false)
-        else {
-            panic!("an unscheduled caller with no session must be refused");
+        let refused = |job: Option<&str>, jobs: &Result<Vec<String>, String>| {
+            let Err(FleetError::CallerUnresolved(message)) =
+                admit(&settings, &CallerIdentity::NoSession, None, job, jobs)
+            else {
+                panic!("{job:?} must be refused");
+            };
+            message
         };
-        assert!(message.contains("--scheduled"), "{message}");
-        for scheduled in [false, true] {
+        assert!(refused(None, &jobs()).contains("--scheduled-job"));
+        assert!(refused(Some("retro"), &jobs()).contains("not a fleet_tick job"));
+        assert!(refused(Some("tick"), &Err("missing".into())).contains("unreadable"));
+        for job in [None, Some("tick")] {
             assert!(matches!(
-                authorize(
+                admit(
                     &settings,
                     &CallerIdentity::Unverified("stale".into()),
-                    scheduled
+                    None,
+                    job,
+                    &jobs()
                 ),
                 Err(FleetError::CallerUnresolved(_))
             ));
         }
+    }
+
+    #[test]
+    #[trace("FR-039-AC-14")]
+    fn the_tick_records_the_session_flag_else_the_verified_caller_and_a_scheduled_run_none() {
+        let settings = settings();
+        let minder = session("host-a:prog:minder");
+        assert_eq!(
+            admit(&settings, &minder, None, None, &jobs())
+                .unwrap()
+                .session
+                .as_deref(),
+            Some("host-a:prog:minder")
+        );
+        assert_eq!(
+            admit(&settings, &minder, Some("host-a:prog:other"), None, &jobs())
+                .unwrap()
+                .session
+                .as_deref(),
+            Some("host-a:prog:other")
+        );
+        assert_eq!(
+            admit(
+                &settings,
+                &CallerIdentity::NoSession,
+                None,
+                Some("tick"),
+                &jobs()
+            )
+            .unwrap()
+            .session,
+            None
+        );
     }
 
     fn registration(pane: &str, verified_at_ms: i64) -> relay_core::Registration {
@@ -151,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-038-AC-31", "FR-039-AC-14")]
+    #[trace("FR-038-AC-31")]
     fn the_caller_is_the_verified_native_identity_of_this_pane_on_this_machine() {
         let machine: relay_core::MachineName = "host-a".parse().expect("machine");
         let lead = || {

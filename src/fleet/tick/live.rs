@@ -456,7 +456,7 @@ fn host_now_ms() -> i64 {
 /// The `(team, job id)` pairs of the current cadence manifest for `program` (every job when no
 /// program is configured). A manifest that does not exist has no jobs.
 #[implements("FR-038-AC-28")]
-fn cadence_jobs(program: Option<&str>) -> Result<Vec<(String, String)>, String> {
+fn cadence_jobs(program: Option<&str>) -> Result<Vec<crate::cadence::Job>, String> {
     let path = crate::cadence::manifest_path(None).map_err(|error| error.to_string())?;
     if !path.exists() {
         return Ok(Vec::new());
@@ -468,7 +468,6 @@ fn cadence_jobs(program: Option<&str>) -> Result<Vec<(String, String)>, String> 
         .jobs
         .into_iter()
         .filter(|job| program.is_none_or(|program| job.program.eq_ignore_ascii_case(program)))
-        .map(|job| (job.team, job.id))
         .collect())
 }
 
@@ -655,24 +654,24 @@ pub fn run_with_timeout(
     program: Option<&str>,
     timeout: Duration,
 ) -> Result<TickOutput, FleetError> {
-    run_with_recovery(file, session, program, timeout, None, false)
+    run_with_recovery(file, session, program, timeout, None, None)
 }
 
 /// Run the regular tick, optionally reconciling idle leads in an explicit program.
 ///
 /// # Errors
 /// Returns a tick error for missing program, invalid configuration or failure to commit, and
-/// refuses a caller that is not the program's coordinator or orchestrator (see
-/// [`super::authorize`]) before anything is read or written.
+/// refuses a caller that is not the program's minder or a `fleet_tick` cadence job (see
+/// [`super::admit`]) before any source is read or the ledger is opened.
 #[implements("FR-038-AC-25", "FR-038-AC-26", "FR-058-AC-3")]
-#[implements("FR-038-AC-31", "FR-038-AC-32")]
+#[implements("FR-038-AC-31", "FR-038-AC-32", "FR-039-AC-14")]
 pub fn run_with_recovery(
     file: Option<&toml::Value>,
     session: Option<&str>,
     program: Option<&str>,
     timeout: Duration,
     recovery: Option<super::RecoveryMode>,
-    scheduled: bool,
+    scheduled_job: Option<&str>,
 ) -> Result<TickOutput, FleetError> {
     if recovery.is_some() && program.is_none() {
         return Err(FleetError::Config(
@@ -686,7 +685,18 @@ pub fn run_with_recovery(
         program,
         crate::fleet::WhenRelayUnreachable::Refuse,
     )?;
-    config.cadence_jobs = cadence_jobs(config.program.as_deref());
+    let jobs = cadence_jobs(config.program.as_deref());
+    config.cadence_jobs = jobs.as_ref().map_err(Clone::clone).map(|jobs| {
+        jobs.iter()
+            .map(|job| (job.team.clone(), job.id.clone()))
+            .collect()
+    });
+    let tick_jobs = jobs.map(|jobs| {
+        jobs.into_iter()
+            .filter(|job| job.kind == crate::cadence::JobKind::FleetTick)
+            .map(|job| job.id)
+            .collect::<Vec<_>>()
+    });
     let budget = TickBudget {
         started,
         timeout,
@@ -704,7 +714,7 @@ pub fn run_with_recovery(
             relay_core::machine_name().map_err(|error| FleetError::Tick(error.to_string()))?;
         live::caller_identity(&mut relay, &machine)
     };
-    super::caller::authorize(&settings, &caller, scheduled)?;
+    let admission = super::caller::admit(&settings, &caller, session, scheduled_job, &tick_jobs)?;
     let series: Option<Arc<dyn SeriesSource>> = config.prometheus_url.as_ref().map(|url| {
         match live::PromHttp::new(url, config.host_timeout) {
             Ok(query) => Arc::new(live::PrometheusSeries { query }) as Arc<dyn SeriesSource>,
@@ -773,11 +783,7 @@ pub fn run_with_recovery(
     config.host_timeout = budget.commit(Instant::now());
     let orders = StandingOrders::load(settings.standing_orders_path.as_deref());
     let mut bus = connect(config.host_timeout).map_err(FleetError::Tick)?;
-    let verified = match &caller {
-        live::CallerIdentity::Session(address) => Some(address.to_string()),
-        live::CallerIdentity::NoSession | live::CallerIdentity::Unverified(_) => None,
-    };
-    let session = session.or(verified.as_deref());
+    let session = admission.session.as_deref();
     let mut output = commit_with_sends(
         &config,
         &mut report,

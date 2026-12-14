@@ -55,8 +55,8 @@ pub struct ProblemReport {
     pub expected: String,
     /// The actual result.
     pub actual: String,
-    /// A short stable phrase for the problem; the first line of `actual` when absent.
-    pub symptom: Option<String>,
+    /// A short stable phrase for the problem, chosen by the caller; the dedup key.
+    pub symptom: String,
     /// Verified address of the reporting session, when it has one.
     pub reporter: Option<String>,
 }
@@ -162,17 +162,10 @@ fn collapse(text: &str) -> String {
 }
 
 impl ProblemReport {
-    /// The symptom the dedup key reads: the given phrase or the first non-empty line of the
-    /// actual result, whitespace collapsed.
+    /// The symptom the dedup key reads, whitespace collapsed.
     #[must_use]
     pub fn symptom(&self) -> String {
-        let raw = self.symptom.as_deref().unwrap_or_else(|| {
-            self.actual
-                .lines()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or_default()
-        });
-        collapse(raw)
+        collapse(&self.symptom)
     }
 
     /// The dedup key: the first 16 hex digits of SHA-256 over the kind, the tool and the symptom,
@@ -210,9 +203,7 @@ impl ProblemReport {
             self.invocation.trim(),
             self.expected.trim(),
             self.actual.trim(),
-            self.reporter
-                .as_deref()
-                .unwrap_or("a caller with no session"),
+            self.reporter.as_deref().unwrap_or("an unverified caller"),
         )
     }
 
@@ -318,13 +309,16 @@ query ProblemProject($name: String!) {
 }"#;
 
 const OPEN_ISSUE_FIND: &str = r#"
-query ProblemOpenIssue($project: ID!, $marker: String!) {
-  issues(first: 5, filter: {
+query ProblemOpenIssue($project: ID!, $marker: String!, $after: String) {
+  issues(first: 50, after: $after, filter: {
     project: { id: { eq: $project } }
     state: { type: { nin: ["completed", "canceled"] } }
     description: { contains: $marker }
-  }) { nodes { id identifier url createdAt } }
+  }) { nodes { id identifier url createdAt } pageInfo { hasNextPage endCursor } }
 }"#;
+
+/// The most pages of open duplicates the dedup search reads.
+const OPEN_ISSUE_PAGES: usize = 20;
 
 const ISSUE_CREATE: &str = r#"
 mutation ProblemIssueCreate($teamId: String!, $projectId: String!, $title: String!, $description: String!) {
@@ -362,8 +356,20 @@ struct IssueNode {
     created_at: Option<String>,
 }
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct IssuePage {
+    nodes: Vec<IssueNode>,
+    page_info: PageInfo,
+}
+#[derive(Deserialize)]
 struct IssueData {
-    issues: Nodes<IssueNode>,
+    issues: IssuePage,
 }
 #[derive(Deserialize)]
 struct Created {
@@ -410,11 +416,22 @@ impl<G: GraphQl> FeedbackTracker for LinearTracker<G> {
     }
 
     fn open_issue_with(&self, project_id: &str, marker: &str) -> Result<Option<IssueRef>, String> {
-        let data: IssueData = decode(self.0.call(
-            OPEN_ISSUE_FIND,
-            json!({"project": project_id, "marker": marker}),
-        )?)?;
-        let mut nodes = data.issues.nodes;
+        let mut nodes = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..OPEN_ISSUE_PAGES {
+            let data: IssueData = decode(self.0.call(
+                OPEN_ISSUE_FIND,
+                json!({"project": project_id, "marker": marker, "after": after}),
+            )?)?;
+            nodes.extend(data.issues.nodes);
+            match data.issues.page_info {
+                PageInfo {
+                    has_next_page: true,
+                    end_cursor: Some(cursor),
+                } => after = Some(cursor),
+                PageInfo { .. } => break,
+            }
+        }
         // The oldest open ticket is the one every later occurrence links to.
         nodes.sort_by(|a, b| {
             (a.created_at.as_deref(), a.identifier.as_str())
@@ -519,6 +536,10 @@ pub enum Command {
     /// `problem_report` row in the fleet ledger (`fleet ledger query note_rows --kind
     /// problem_report`). It sends no relay message.
     ///
+    /// The invocation, expected and actual results go into the ticket and the ledger as given:
+    /// never paste a credential value, token or key. For --kind credential name the credential
+    /// and where it is configured, not its value.
+    ///
     /// Exit status: 0 filed or linked; 2 the program sets no feedback project; 3 invalid input
     /// or no team for the ticket; 4 tracker failure, nothing filed; 5 filed or linked but the
     /// ledger row was not written (the message names the ticket).
@@ -534,19 +555,20 @@ pub struct ReportArgs {
     /// The tool, credential or host, such as ix-build or a host name.
     #[arg(long)]
     pub tool: String,
-    /// The exact invocation that showed the problem.
+    /// The exact invocation that showed the problem, with no credential value in it.
     #[arg(long)]
     pub invocation: String,
     /// The expected result.
     #[arg(long)]
     pub expected: String,
-    /// The actual result.
+    /// The actual result, with no credential value in it.
     #[arg(long)]
     pub actual: String,
-    /// A short stable phrase for the problem; the first line of --actual by default. The dedup
-    /// key is the kind, the tool and this phrase, without case.
+    /// A short stable phrase for the problem, with no timestamp, id or path that changes between
+    /// occurrences. The dedup key is the kind, the tool and this phrase, without case or extra
+    /// spaces.
     #[arg(long)]
-    pub symptom: Option<String>,
+    pub symptom: String,
     /// Registered program; the caller's program by default.
     #[arg(long)]
     pub program: Option<String>,
@@ -636,12 +658,34 @@ fn report_live(args: ReportArgs) -> Result<ProblemReportOutcome, ProblemError> {
     };
     let source = crate::LinearGraphQlSource::from_env()
         .map_err(|e| ProblemError::new(ProblemCode::Tracker, e.to_string()))?;
-    let mut outcome = file(
+    let outcome = file(
         &LinearTracker(source),
         project,
         scope.linear_team.as_deref(),
         &report,
     )?;
+    let at_ms = relay
+        .map(|(at_ms, _)| at_ms)
+        .map_err(|e| format!("relay time unavailable: {e}"));
+    let path = crate::fleet::ledger::resolve_path(&config).map_err(|e| e.to_string());
+    record(outcome, &report, at_ms, path, &config)
+}
+
+/// Appends the report's `problem_report` row to the ledger at `path` once its ticket is filed or
+/// linked.
+///
+/// # Errors
+///
+/// [`ProblemCode::Ledger`] naming the ticket when the relay time is unavailable or the ledger
+/// cannot be opened or written; the ticket stays filed or linked.
+#[implements("FR-068-AC-4", "FR-068-AC-5")]
+pub fn record(
+    mut outcome: ProblemReportOutcome,
+    report: &ProblemReport,
+    at_ms: Result<i64, String>,
+    path: Result<std::path::PathBuf, String>,
+    config: &crate::fleet::FleetConfig,
+) -> Result<ProblemReportOutcome, ProblemError> {
     let unrecorded = |why: String| {
         ProblemError::new(
             ProblemCode::Ledger,
@@ -655,10 +699,10 @@ fn report_live(args: ReportArgs) -> Result<ProblemReportOutcome, ProblemError> {
             ),
         )
     };
-    let (at_ms, _) = relay.map_err(|e| unrecorded(format!("relay time unavailable: {e}")))?;
+    let at_ms = at_ms.map_err(unrecorded)?;
+    let path = path.map_err(unrecorded)?;
     let note = report.note(&outcome, at_ms);
-    let note_id = crate::fleet::ledger::resolve_path(&config)
-        .and_then(|path| crate::fleet::ledger::Ledger::open(&path, &config))
+    let note_id = crate::fleet::ledger::Ledger::open(&path, config)
         .and_then(|mut ledger| ledger.record_note(&note))
         .map_err(|e| unrecorded(e.to_string()))?;
     outcome.note_id = Some(note_id);
@@ -671,16 +715,25 @@ mod tests {
     use crate::review::tests::Script;
     use ix_trace_rs::trace;
 
-    fn report(actual: &str) -> ProblemReport {
+    fn report(symptom: &str) -> ProblemReport {
+        report_with(symptom, &format!("{symptom}\nat 12:00:01, run 7"))
+    }
+
+    fn report_with(symptom: &str, actual: &str) -> ProblemReport {
         ProblemReport {
             kind: ProblemKind::Tool,
             tool: "ix-build".into(),
             invocation: "ix-build run -- cargo check".into(),
             expected: "the build is admitted".into(),
             actual: actual.into(),
-            symptom: None,
+            symptom: symptom.into(),
             reporter: Some("host-b:prog:lane-1".into()),
         }
+    }
+
+    fn issues(nodes: serde_json::Value, next: Option<&str>) -> serde_json::Value {
+        json!({"issues": {"nodes": nodes,
+            "pageInfo": {"hasNextPage": next.is_some(), "endCursor": next}}})
     }
 
     fn project_reply() -> serde_json::Value {
@@ -693,7 +746,7 @@ mod tests {
     fn a_new_problem_files_one_ticket_in_the_feedback_project_on_the_programs_team() {
         let tracker = LinearTracker(Script::new(vec![
             project_reply(),
-            json!({"issues": {"nodes": []}}),
+            issues(json!([]), None),
             json!({"issueCreate": {"success": true,
                 "issue": {"id": "issue-9", "identifier": "EX-9", "url": "https://tracker.example/EX-9"}}}),
         ]));
@@ -701,7 +754,7 @@ mod tests {
             &tracker,
             "feedback",
             Some("ex"),
-            &report("queue paused\nmore"),
+            &report_with("queue paused", "queue paused\nmore"),
         )
         .unwrap();
         assert_eq!(outcome.filing, Filing::Filed);
@@ -738,10 +791,8 @@ mod tests {
         // No program team among the project's teams, or several teams and no program team:
         // nothing is created.
         for key in [Some("ZZ"), None] {
-            let tracker = LinearTracker(Script::new(vec![
-                project_reply(),
-                json!({"issues": {"nodes": []}}),
-            ]));
+            let tracker =
+                LinearTracker(Script::new(vec![project_reply(), issues(json!([]), None)]));
             let error = file(&tracker, "feedback", key, &report("queue paused")).unwrap_err();
             assert_eq!(error.code, ProblemCode::Invalid, "{}", error.message);
             assert_eq!(
@@ -756,6 +807,14 @@ mod tests {
         empty.expected = "  ".into();
         assert_eq!(
             file(&tracker, "feedback", Some("EX"), &empty)
+                .unwrap_err()
+                .code,
+            ProblemCode::Invalid
+        );
+        let mut no_symptom = report("queue paused");
+        no_symptom.symptom = " ".into();
+        assert_eq!(
+            file(&tracker, "feedback", Some("EX"), &no_symptom)
                 .unwrap_err()
                 .code,
             ProblemCode::Invalid
@@ -776,8 +835,9 @@ mod tests {
     #[trace("FR-068-AC-3")]
     fn the_same_tool_and_symptom_links_the_open_ticket_instead_of_filing_another() {
         let first = report("queue paused");
-        // Case and spacing do not change the symptom; the rest of the output does not count.
-        let mut again = report("Queue   PAUSED\nat 12:01");
+        // Case and spacing do not change the symptom; the actual result and the invocation do
+        // not count, so a timestamp in the output files no new ticket.
+        let mut again = report_with("Queue   PAUSED", "queue paused at 12:07:44, run 9");
         again.invocation = "ix-build run -- cargo test".into();
         assert_eq!(first.fingerprint(), again.fingerprint());
         let mut other_symptom = report("lease lost");
@@ -785,15 +845,19 @@ mod tests {
         other_symptom = report("queue paused");
         other_symptom.tool = "agent-msg".into();
         assert_ne!(first.fingerprint(), other_symptom.fingerprint());
-        let mut named = report("anything else");
-        named.symptom = Some("queue paused".into());
-        assert_eq!(first.fingerprint(), named.fingerprint());
 
         let tracker = LinearTracker(Script::new(vec![
             project_reply(),
-            json!({"issues": {"nodes": [
-                {"id": "issue-12", "identifier": "EX-12", "url": null, "createdAt": "2026-01-02T00:00:00Z"},
-                {"id": "issue-4", "identifier": "EX-4", "url": null, "createdAt": "2026-01-01T00:00:00Z"}]}}),
+            issues(
+                json!([
+                {"id": "issue-12", "identifier": "EX-12", "url": null, "createdAt": "2026-01-02T00:00:00Z"}]),
+                Some("page-2"),
+            ),
+            issues(
+                json!([
+                {"id": "issue-4", "identifier": "EX-4", "url": null, "createdAt": "2026-01-01T00:00:00Z"}]),
+                None,
+            ),
             json!({"commentCreate": {"success": true, "comment": {"id": "c1"}}}),
         ]));
         let outcome = file(&tracker, "feedback", Some("EX"), &again).unwrap();
@@ -801,12 +865,19 @@ mod tests {
         assert_eq!(outcome.ticket, "EX-4", "the oldest open ticket");
         assert_eq!(
             tracker.0.operations(),
-            ["ProblemProject", "ProblemOpenIssue", "ReviewComment"]
+            [
+                "ProblemProject",
+                "ProblemOpenIssue",
+                "ProblemOpenIssue",
+                "ReviewComment"
+            ]
         );
         let sent = tracker.0.sent.borrow();
-        assert_eq!(sent[2].1["issueId"], "issue-4");
+        assert_eq!(sent[1].1["after"], serde_json::Value::Null);
+        assert_eq!(sent[2].1["after"], "page-2", "the search reads every page");
+        assert_eq!(sent[3].1["issueId"], "issue-4");
         assert!(
-            sent[2].1["body"]
+            sent[3].1["body"]
                 .as_str()
                 .unwrap()
                 .contains("ix-build run -- cargo test")
@@ -834,6 +905,129 @@ mod tests {
         assert_eq!(detail["filing"], "linked");
         assert_eq!(detail["fingerprint"], report.fingerprint());
         assert_eq!(detail["invocation"], "ix-build run -- cargo check");
+    }
+
+    fn filed(report: &ProblemReport) -> ProblemReportOutcome {
+        ProblemReportOutcome {
+            filing: Filing::Filed,
+            ticket: "EX-9".into(),
+            url: None,
+            project: "Feedback".into(),
+            fingerprint: report.fingerprint(),
+            note_id: None,
+        }
+    }
+
+    #[test]
+    #[trace("FR-068-AC-4")]
+    fn a_report_writes_one_problem_report_row_read_back_through_note_rows() {
+        use crate::fleet::ledger::{RowFilter, query, query_filtered};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("ledger.sqlite3");
+        let config = crate::fleet::FleetConfig::default();
+        let report = report("queue paused");
+        let outcome = record(
+            filed(&report),
+            &report,
+            Ok(7_000),
+            Ok(path.clone()),
+            &config,
+        )
+        .unwrap();
+        assert!(outcome.note_id.is_some());
+        let by_kind = |kind: &str| {
+            query_filtered(
+                &path,
+                "note_rows",
+                None,
+                &RowFilter {
+                    kind: Some(kind.into()),
+                    ..RowFilter::default()
+                },
+            )
+            .unwrap()
+            .rows
+        };
+        let rows = by_kind("problem_report");
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row["ticket"], "EX-9");
+        assert_eq!(row["at_ms"], 7_000);
+        assert_eq!(row["author_addr"], "host-b:prog:lane-1");
+        assert_eq!(row["text"], "tool problem: ix-build: queue paused");
+        let detail: serde_json::Value =
+            serde_json::from_str(row["detail"].as_str().unwrap()).unwrap();
+        assert_eq!(detail["fingerprint"], report.fingerprint());
+        assert_eq!(detail["filing"], "filed");
+        assert!(by_kind("note").is_empty());
+        assert!(query(&path, "action_rows", None).unwrap().rows.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-068-AC-5")]
+    fn a_filed_report_whose_ledger_row_cannot_be_written_exits_5_naming_the_ticket() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, "not a ledger, not sqlite").unwrap();
+        let config = crate::fleet::FleetConfig::default();
+        let report = report("queue paused");
+        for (at_ms, path) in [
+            (Ok(7_000), Ok(blocker.join("ledger.sqlite3"))),
+            (Ok(7_000), Ok(blocker.clone())),
+            (
+                Err("relay down".to_owned()),
+                Ok(dir.path().join("ledger.sqlite3")),
+            ),
+            (Ok(7_000), Err("no ledger path".to_owned())),
+        ] {
+            let error = record(filed(&report), &report, at_ms, path, &config).unwrap_err();
+            assert_eq!(error.code, ProblemCode::Ledger);
+            assert_eq!(error.code.exit(), 5);
+            assert!(
+                error
+                    .message
+                    .starts_with("ticket EX-9 filed; the ledger row was not written"),
+                "{}",
+                error.message
+            );
+        }
+        assert!(!dir.path().join("ledger.sqlite3").exists());
+    }
+
+    #[test]
+    #[trace("FR-068-AC-6")]
+    fn no_credential_of_the_tool_reaches_the_tracker_the_ticket_or_an_error() {
+        let tracker = LinearTracker(Script::new(vec![
+            project_reply(),
+            issues(json!([]), None),
+            json!({"issueCreate": {"success": true,
+                "issue": {"id": "issue-9", "identifier": "EX-9", "url": null}}}),
+        ]));
+        let mut credential = report("linear key refused");
+        credential.kind = ProblemKind::Credential;
+        credential.tool = "linear-api-key".into();
+        file(&tracker, "feedback", Some("EX"), &credential).unwrap();
+        for (_, variables) in tracker.0.sent.borrow().iter() {
+            let text = variables.to_string().to_ascii_lowercase();
+            assert!(
+                !text.contains("authorization") && !text.contains("bearer"),
+                "{text}"
+            );
+        }
+
+        // The real client against a closed port: neither its error nor the report error names
+        // any part of the key.
+        let secret = "lin_api_DO_NOT_PRINT_0123456789";
+        let source =
+            crate::LinearGraphQlSource::with_endpoint(secret, "http://127.0.0.1:1").unwrap();
+        let error = file(&LinearTracker(source), "feedback", Some("EX"), &credential).unwrap_err();
+        assert_eq!(error.code, ProblemCode::Tracker);
+        assert!(!error.to_string().contains("DO_NOT_PRINT"), "{error}");
+        assert!(
+            !serde_json::to_string(&error)
+                .unwrap()
+                .contains("DO_NOT_PRINT")
+        );
     }
 
     fn program(extra: &str) -> crate::program_registry::ProgramDefinition {
@@ -901,6 +1095,7 @@ mod tests {
             "0 filed or linked",
             "2 the program sets no feedback project",
             "5 filed or linked but the",
+            "never paste a credential value",
         ] {
             assert!(help.contains(part), "{part}: {help}");
         }

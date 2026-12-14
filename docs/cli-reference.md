@@ -234,15 +234,15 @@ The JSON is on stdout whether ready or not. Exit status follows the table under
 ```text
 Report a broken tool, credential or host, or tool output that contradicts an artifact
 
-Usage: ix-board problem report [OPTIONS] --kind <KIND> --tool <TOOL> --invocation <INVOCATION> --expected <EXPECTED> --actual <ACTUAL>
+Usage: ix-board problem report [OPTIONS] --kind <KIND> --tool <TOOL> --invocation <INVOCATION> --expected <EXPECTED> --actual <ACTUAL> --symptom <SYMPTOM>
 
 Options:
       --kind <KIND>              What is broken [possible values: tool, credential, host, contradiction]
       --tool <TOOL>              The tool, credential or host, such as ix-build or a host name
-      --invocation <INVOCATION>  The exact invocation that showed the problem
+      --invocation <INVOCATION>  The exact invocation that showed the problem, with no credential value in it
       --expected <EXPECTED>      The expected result
-      --actual <ACTUAL>          The actual result
-      --symptom <SYMPTOM>        A short stable phrase for the problem; the first line of --actual by default
+      --actual <ACTUAL>          The actual result, with no credential value in it
+      --symptom <SYMPTOM>        A short stable phrase for the problem, with no timestamp, id or path that changes between occurrences
       --program <PROGRAM>        Registered program; the caller's program by default
       --json                     Emit machine-readable JSON on stdout instead of human-readable text
   -h, --help                     Print help (see more with '--help')
@@ -254,17 +254,23 @@ contradicts a ticket, PR, spec or file:
 ```bash
 ix-board problem report --kind tool --tool ix-build \
   --invocation "ix-build run -- cargo check" \
-  --expected "the build is admitted" --actual "queue paused"
+  --expected "the build is admitted" \
+  --actual "queue paused at 12:00:01 (request 7)" --symptom "queue paused"
 ```
 
 The ticket goes to the program's feedback project, set with
 `ix-board program set P --feedback-project <name>`, on the project's team whose
 key is the program's `linear_team`. The dedup key is the kind, the tool and the
-symptom, without case or extra spaces. While a ticket with that key is open,
+symptom, without case or extra spaces; the actual result does not count, so pick a
+symptom that stays the same from one occurrence to the next. While a ticket with that key is open,
 a report adds a comment to the oldest one (`linked`) instead of filing another
 (`filed`). Each report then appends a `problem_report` row to the fleet ledger,
 read with `fleet ledger query note_rows --kind problem_report`. The command
 sends no relay message.
+
+The invocation, expected and actual results go into the ticket and the ledger as
+given. Never paste a credential value, token or key; for `--kind credential` name
+the credential and where it is configured, not its value.
 
 | Exit | Meaning |
 |------|---------|
@@ -1498,28 +1504,29 @@ Options:
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --session <SESSION>            Address of the session running the tick, recorded with it
       --program <PROGRAM>            Registered program; the caller's program by default
-      --scheduled                    Run from a timer or cron with no session. A Herdr session is never scheduled: it must be the program's coordinator or orchestrator
-  -h, --help                         Print help
+      --scheduled-job <JOB_ID>       The fleet_tick cadence job this run with no session is, by its manifest id. A caller with a session is never scheduled, whatever it passes: it must be the minder
+  -h, --help                         Print help (see more with '--help')
 ```
 
 ### Who may run a tick
 
-A tick commits actions and escalation rungs, so only the program's coordinator
-(the minder) or orchestrator runs it. Before it reads anything, the tick resolves
-its caller from `agent-msg whoami`, checked against one fresh verified relay
-registration on this machine and this Herdr pane:
+A tick commits actions and escalation rungs, so only the program's minder (its
+`coordinator`) runs it. Before it reads any source or opens the ledger, the tick
+resolves its caller from `agent-msg whoami`, checked against one fresh verified
+relay registration on this machine and this Herdr pane:
 
 | Caller | Result |
 |--------|--------|
-| the program's `coordinator` or `orchestrator` | runs |
-| any other verified session | refused, `not_coordinator` |
-| no session (timer, cron, ssh), with `--scheduled` | runs |
-| no session, without `--scheduled` | refused, `caller_unresolved` |
-| a Herdr session that cannot be verified | refused, `caller_unresolved`, with or without `--scheduled` |
+| the program's `coordinator`, also when it holds the orchestrator role | runs |
+| any other verified session, the orchestrator included | refused, `not_coordinator` |
+| no session, with `--scheduled-job <id>` naming a `fleet_tick` job of the program's cadence manifest | runs, records no session |
+| no session, with no job, an unknown job or a job of another kind | refused, `caller_unresolved` |
+| a Herdr session that cannot be verified | refused, `caller_unresolved`, whatever it passes |
 
-A refused tick reads no source, writes no ledger row and exits 2; with `--json`
-it prints `{"error": "<code>", "message": ...}`. `cadence run` adds
-`--scheduled` to every `fleet_tick` job, so cadence timers need no change.
+A refused tick exits 2; with `--json` it prints `{"error": "<code>", "message": ...}`.
+`cadence run` passes `--scheduled-job` with the job's own id to every `fleet_tick`
+job, so cadence timers need no change. A timer, cron or ssh run outside cadence
+names a `fleet_tick` job of the manifest the same way.
 
 `fleet tick --json` reads `fleet status` internally and prints a deterministic, ordered action list (FR-038): `push_next_ticket`, `answer_dialog`, `escalate_block`, `escalate_stuck`, `add_lane`, `escalate_stale_pr`, `investigate_lane`, `ladder_rung`, `escalate_drain`, `fix_source`, `route_dead_lane`, `route_idle_lane` and `need_ready_tickets`, each with `id`, `target`, `reason`, `severity`, `due_by`, `condition_started_at`, evidence and kind-specific `detail`, sorted by severity, subject and kind. An action id stays the same while its condition persists. Each tick commits one `tick` row, one `lane_tick` row per lane (source `tick`) and the `action` rows to the ledger; it makes no relay, Linear or GitHub write. A tick that cannot evaluate (the relay cannot be read) prints an error, exits 4 and commits nothing; a tick with source defects exits 1 after printing the list.
 

@@ -483,12 +483,13 @@ fn classify_due(interval_secs: u64, last_run: Option<&CadenceRun>, now_ms: i64) 
 #[implements("FR-049-AC-9")]
 pub fn run_job(
     manifest: &Manifest,
+    manifest_path: &Path,
     open_ledger: impl FnMut() -> Result<Ledger, CadenceError>,
     job_id: &str,
     now_ms: i64,
 ) -> Result<JobRunReport, CadenceError> {
     run_job_with_executor(manifest, open_ledger, job_id, now_ms, |job| {
-        execute(job).map(|status| RunOutcome {
+        execute(job, manifest_path).map(|status| RunOutcome {
             succeeded: status.success(),
             exit_status: status.code(),
         })
@@ -560,9 +561,13 @@ fn run_job_with_executor(
 }
 
 #[implements("FR-049-AC-7")]
-fn execute(job: &Job) -> Result<std::process::ExitStatus, std::io::Error> {
+/// Runs a job. The child reads the same manifest, so a `fleet_tick` job finds itself there.
+fn execute(job: &Job, manifest_path: &Path) -> Result<std::process::ExitStatus, std::io::Error> {
     let executable = std::env::current_exe()?;
-    let status = Command::new(&executable).args(job_args(job)).status()?;
+    let status = Command::new(&executable)
+        .args(job_args(job))
+        .env("IX_BOARD_CADENCE_MANIFEST", manifest_path)
+        .status()?;
     if status.success()
         && let Some(after_success) = &job.after_success
     {
@@ -571,14 +576,25 @@ fn execute(job: &Job) -> Result<std::process::ExitStatus, std::io::Error> {
     Ok(status)
 }
 
-/// The arguments a job runs with. A cadence run has no session, so a `fleet_tick` job runs with
-/// `--scheduled`, the caller class `fleet tick` admits without a session (FR-038).
+/// The arguments a job runs with. A cadence run has no session, so a `fleet_tick` job names itself
+/// with `--scheduled-job <id>`, the only way `fleet tick` admits a caller without a session
+/// (FR-038). A `--scheduled-job` already in the command is replaced, so a job never runs as
+/// another.
 #[implements("FR-038-AC-33")]
 fn job_args(job: &Job) -> Vec<String> {
-    let mut args = job.command.clone();
-    if job.kind == JobKind::FleetTick && !args.iter().any(|arg| arg == "--scheduled") {
-        args.push("--scheduled".to_owned());
+    if job.kind != JobKind::FleetTick {
+        return job.command.clone();
     }
+    let mut args = Vec::with_capacity(job.command.len() + 2);
+    let mut rest = job.command.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--scheduled-job" {
+            rest.next();
+        } else if !arg.starts_with("--scheduled-job=") {
+            args.push(arg.clone());
+        }
+    }
+    args.extend(["--scheduled-job".to_owned(), job.id.clone()]);
     args
 }
 
@@ -656,7 +672,7 @@ mod tests {
 
     #[test]
     #[trace("FR-038-AC-33")]
-    fn a_cadence_fleet_tick_job_runs_as_the_scheduled_caller_class() {
+    fn a_cadence_fleet_tick_job_runs_as_its_own_scheduled_job() {
         let tick = |command: &[&str]| Job {
             kind: JobKind::FleetTick,
             command: command.iter().map(|arg| (*arg).to_owned()).collect(),
@@ -664,12 +680,24 @@ mod tests {
         };
         assert_eq!(
             job_args(&tick(&["fleet", "tick", "--program", "QSL"])),
-            ["fleet", "tick", "--program", "QSL", "--scheduled"]
+            [
+                "fleet",
+                "tick",
+                "--program",
+                "QSL",
+                "--scheduled-job",
+                "tick"
+            ]
         );
-        assert_eq!(
-            job_args(&tick(&["fleet", "tick", "--scheduled"])),
-            ["fleet", "tick", "--scheduled"]
-        );
+        for command in [
+            &["fleet", "tick", "--scheduled-job", "other"][..],
+            &["fleet", "tick", "--scheduled-job=other"][..],
+        ] {
+            assert_eq!(
+                job_args(&tick(command)),
+                ["fleet", "tick", "--scheduled-job", "tick"]
+            );
+        }
         assert_eq!(job_args(&job("retro")), job("retro").command);
     }
 

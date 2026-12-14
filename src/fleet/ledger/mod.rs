@@ -55,7 +55,10 @@ pub enum LedgerError {
         git: PathBuf,
     },
     /// The ledger has a schema version this build does not understand.
-    #[error("{path}: unsupported ledger schema version {found}; this build writes {VERSION}")]
+    #[error(
+        "{path}: unsupported ledger schema version {found}; this build writes {VERSION}. The \
+         ledger has no migration: delete {path} to reset it"
+    )]
     UnsupportedVersion {
         /// Ledger file.
         path: PathBuf,

@@ -1671,3 +1671,108 @@ fn only_a_failed_run_of_a_current_manifest_job_of_this_program_is_a_fix_source_a
         "a failed cadence run is not a lane reading gap"
     );
 }
+
+#[path = "support/relay.rs"]
+mod relay_support;
+
+/// Runs `fleet tick --program DEMO` as a caller with no agent-msg, against a throwaway relay,
+/// a temporary ledger and a manifest with a `fleet_tick` job `tick` and a retro job `retro`.
+fn guarded_tick(pane: Option<&str>, args: &[&str]) -> (std::process::Output, PathBuf) {
+    let relay = relay_support::TestRelay::shared(|| {
+        let mut demo = ix_board::program_review::ProgramScope::new("DEMO");
+        demo.coordinator = Some("host-a:demo:lead".to_owned());
+        demo.orchestrator = Some("host-a:demo:orch".to_owned());
+        demo.linear_team = Some("DM".to_owned());
+        vec![demo]
+    });
+    let dir = tempfile::tempdir().unwrap().keep();
+    let config = dir.join("config.toml");
+    std::fs::write(&config, "[fleet]\nhost_timeout_secs = 2\n").unwrap();
+    let manifest = dir.join("cadence.json");
+    std::fs::write(
+        &manifest,
+        serde_json::json!({"jobs": [
+            {"program": "DEMO", "id": "tick", "interval_secs": 300, "kind": "fleet_tick",
+             "command": ["fleet", "tick", "--program", "DEMO"], "owner_role": "minder"},
+            {"program": "DEMO", "id": "retro", "interval_secs": 300, "kind": "retro_snapshot",
+             "command": ["retro", "snapshot"], "owner_role": "minder"}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let ledger = dir.join("ledger.sqlite3");
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ix-board"));
+    relay.env(&mut command);
+    command
+        .env("IX_BOARD_CONFIG_PATH", &config)
+        .env("IX_BOARD_LEDGER_PATH", &ledger)
+        .env("IX_BOARD_CADENCE_MANIFEST", &manifest)
+        .env("XDG_CACHE_HOME", dir.join("cache"))
+        .env("XDG_STATE_HOME", dir.join("state"))
+        .env("PATH", "/nonexistent")
+        .env_remove("IX_PROMETHEUS_URL")
+        .env_remove("HERDR_PANE_ID")
+        .env_remove("HERDR_ENV")
+        .args([
+            "--json",
+            "fleet",
+            "tick",
+            "--program",
+            "DEMO",
+            "--timeout",
+            "20s",
+        ])
+        .args(args);
+    if let Some(pane) = pane {
+        command.env("HERDR_PANE_ID", pane);
+    }
+    (command.output().unwrap(), ledger)
+}
+
+fn ticks(ledger: &std::path::Path) -> Vec<Option<String>> {
+    if !ledger.exists() {
+        return Vec::new();
+    }
+    let db = Connection::open(ledger).unwrap();
+    let mut statement = db.prepare("SELECT session_addr FROM tick").unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[trace("FR-038-AC-32")]
+#[test]
+fn the_tick_command_refuses_an_unscheduled_or_unverified_caller_before_the_ledger_is_opened() {
+    for (pane, args) in [
+        (None, &[][..]),
+        (None, &["--scheduled-job", "retro"][..]),
+        (None, &["--scheduled-job", "missing"][..]),
+        (Some("w1:p1"), &["--scheduled-job", "tick"][..]),
+    ] {
+        let (out, ledger) = guarded_tick(pane, args);
+        assert_eq!(out.status.code(), Some(2), "{pane:?} {args:?}: {out:?}");
+        let body: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(body["error"], "caller_unresolved", "{body}");
+        assert!(!ledger.exists(), "a refused tick opened the ledger");
+    }
+}
+
+#[trace("FR-038-AC-32")]
+#[test]
+fn the_tick_command_admits_a_manifest_tick_job_past_the_guard() {
+    // The throwaway relay has no lane activity, so the admitted tick gets as far as evaluating
+    // the fleet and stops there (exit 4), well past the caller guard.
+    let (out, ledger) = guarded_tick(None, &["--scheduled-job", "tick"]);
+    assert_eq!(out.status.code(), Some(4), "{out:?}");
+    assert!(
+        !String::from_utf8_lossy(&out.stdout).contains("caller_unresolved"),
+        "{out:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("could not evaluate"),
+        "{out:?}"
+    );
+    assert!(ticks(&ledger).is_empty());
+}

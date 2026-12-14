@@ -332,10 +332,10 @@ enum FleetCommand {
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     ///
-    /// Only the program's coordinator (minder) or orchestrator runs it: any other verified caller
-    /// is refused with not_coordinator, and an unverified Herdr session with caller_unresolved,
-    /// before anything is read or written. A timer or cron run with no session passes
-    /// --scheduled; `cadence run` adds it to fleet_tick jobs.
+    /// Only the program's minder (its coordinator) runs it: any other verified caller is refused
+    /// with not_coordinator, and an unverified Herdr session with caller_unresolved, before any
+    /// source is read or the ledger is opened. A run with no session ticks only as a fleet_tick job
+    /// of the program's cadence manifest, named with --scheduled-job; `cadence run` passes it.
     Tick {
         /// Reconcile idle lead duties after commit. Only wake mode can enqueue reminders.
         #[arg(long, requires = "program", value_enum)]
@@ -352,10 +352,10 @@ enum FleetCommand {
         /// Registered program; the caller's program by default.
         #[arg(long)]
         program: Option<String>,
-        /// Run from a timer or cron with no session. A Herdr session is never scheduled: it must
-        /// be the program's coordinator or orchestrator.
-        #[arg(long)]
-        scheduled: bool,
+        /// The fleet_tick cadence job this run with no session is, by its manifest id. A caller
+        /// with a session is never scheduled, whatever it passes: it must be the minder.
+        #[arg(long, value_name = "JOB_ID")]
+        scheduled_job: Option<String>,
     },
     /// Read live supply, duty and ready-buffer deficit for configured projects.
     Saturation {
@@ -1177,7 +1177,7 @@ fn run(command: Command) -> Result<Output, Error> {
                     timeout,
                     program,
                     recovery,
-                    scheduled,
+                    scheduled_job,
                     ..
                 },
         } => ix_board::fleet::tick::run_with_recovery(
@@ -1186,7 +1186,7 @@ fn run(command: Command) -> Result<Output, Error> {
             program.as_deref(),
             std::time::Duration::from_secs(timeout),
             recovery,
-            scheduled,
+            scheduled_job.as_deref(),
         )
         .map(Output::FleetTick)
         .map_err(Error::Fleet),
@@ -3601,6 +3601,7 @@ fn run_cadence(command: CadenceCommand) -> Result<Output, Error> {
         CadenceCommand::Run { job, .. } => {
             let report = ix_board::cadence::run_job(
                 &manifest,
+                &path,
                 || ix_board::cadence::open_ledger(settings.as_ref()),
                 &job,
                 cadence_now_ms(),
@@ -5675,16 +5676,18 @@ mod tests {
         assert!(
             super::caller_refusal(&super::Error::Fleet(FleetError::Tick("x".into()))).is_none()
         );
-        let cli = Cli::try_parse_from(["ix-board", "fleet", "tick", "--scheduled"]).unwrap();
+        let cli =
+            Cli::try_parse_from(["ix-board", "fleet", "tick", "--scheduled-job", "tick"]).unwrap();
         assert!(matches!(
             cli.command,
             Command::Fleet {
                 command: crate::FleetCommand::Tick {
-                    scheduled: true,
+                    scheduled_job: Some(job),
                     ..
                 }
-            }
+            } if job == "tick"
         ));
+        assert!(Cli::try_parse_from(["ix-board", "fleet", "tick", "--scheduled"]).is_err());
     }
 
     #[trace("FR-034-AC-15", "FR-034-AC-17", "FR-034-AC-38")]
