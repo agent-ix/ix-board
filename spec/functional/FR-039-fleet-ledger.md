@@ -27,7 +27,7 @@ a director count idle minutes and time-to-action from stored facts.
 
 ### Schema version
 
-The ledger schema version is 13. A new ledger is built at version 13 in one transaction
+The ledger schema version is 15. A new ledger is built at version 15 in one transaction
 under the writer lock. A ledger of any other version is refused with `UnsupportedVersion`
 and left unchanged. There are no migrations: the user resets the ledger by deleting the file.
 
@@ -70,6 +70,21 @@ created on the first assignment write and pruned with its history row),
   and a path inside a git work tree is refused unless the enclosing root is the resolved `HOME` directory and the resolved path is untracked and under the XDG state or data directory. The directories default to `~/.local/state` and `~/.local/share`, with absolute `XDG_STATE_HOME` and `XDG_DATA_HOME` overrides. Tracked paths (even when missing from the working tree) and nested project work trees are always refused. A documented read-only `fleet ledger query`
   command and direct SQLite read serve the evaluator. Retention is configurable and prunes by age.
 
+### Own actions and notes
+
+Any role SHALL be able to read its own work from the ledger without writing it. `fleet ledger query <view>` takes row filters, each on one view column:
+
+| Flag | Column | Keeps |
+|------|--------|-------|
+| `--target <addr>` | `target_addr` | rows addressed to that `server:workspace:tab`, without case |
+| `--role <role>` | `target_role` | rows addressed to that role (`lane`, `lead`, `orchestrator`, `planner`, `host`, `minder`) |
+| `--kind <kind>` | `kind` | rows of that kind |
+| `--open` / `--closed` | `resolved_at` | rows with no `resolved_at` / with one |
+
+Filters combine with each other and with `--since`. A filter on a view without its column is refused with `NoFilterColumn` naming the flag. The view `action_rows` holds every `action` row (id, tick, kind, lane, project, requested count, severity, rung, target role and address, parent, `condition_started_at`, `emitted_at`, `due_by`, `executed_at`, `resolved_at`, and `at_ms` = `emitted_at`), so a lead reads its open actions with `query action_rows --target <its address> --open`.
+
+`fleet ledger note <text> [--ticket T] [--lane L]` SHALL append one row of its own kind to the `note` table: relay time, the verified caller address (none for a caller with no session, [FR-038](./FR-038-fleet-tick.md) caller guard), the optional lane and ticket and the text. A note is never an action, an escalation rung, a defect or a send, and no view of actions counts it. Empty text, an empty ticket and a lane that is not `server:workspace:tab` are refused. The view `note_rows` reads notes and problem reports ([FR-068](./FR-068-problem-report.md)) with `kind`, `at_ms`, `author_addr`, `lane`, `ticket`, `text`, `detail`, and the lane again as `target_addr` with `target_role` `lane`, so the same `--target` and `--kind` filters apply; it has no `resolved_at` and refuses `--open` and `--closed`. Retention prunes notes by `at_ms`.
+
 ### Evidence for the role specs
 
 The dev-team orchestrator and minder role specs evaluate their rules by query references
@@ -108,6 +123,7 @@ successful measurement and its lane-attributed output commit before the open hol
 | `cycle_missed` | `session_addr`, `last_ended_at`, `expected_by`, `detected_at` | `fleet tick` (below). **Deferred to SWM-255**: not written yet |
 | `defect` | `defect_id`, `source`, `host`, `lane`, `kind`, `first_seen_at`, `closed_at`, `routed_ticket`, `routed_at`; `first_seen_at` is relay time and is empty for a defect first seen in a run without relay time, whose host clock is kept in `first_seen_host_ms` | `fleet status` and `fleet tick` |
 | `dialog_answer` | see [FR-044](./FR-044-fleet-cycle-and-dialog-answer-log.md) | `fleet answer-log record` |
+| `note` | id, `kind` (`note` or `problem_report`), `at_ms` (relay time), `author_addr`, `lane`, `ticket`, `text`, `detail` (JSON) | `fleet ledger note` and `problem report` ([FR-068](./FR-068-problem-report.md)) |
 | `host_build_pause_interval` | host, `start_ms`, `end_ms` | no producer yet |
 | `capacity_run`, `capacity_window`, `capacity_step`, `capacity_step_lane_output`, `capacity_level`, `capacity_event`, `host_output_sample`, `saturation_sample`, `capacity_throttle_sample`, `capacity_overload_state` | see [FR-041](./FR-041-fleet-saturation.md) | `fleet capacity`, `fleet saturation collect` and `fleet tick` |
 
@@ -178,7 +194,7 @@ UTC day. `--since` filters each view by its UTC day or event `at_ms`.
   order of `emitted_at` then rung, oldest action first, so one message cannot
   mark both a rung 0 action and a later rung sent. A run records a send once.
 - **Session attribution.** `fleet tick` records the address of the session that ran
-  it (the `--session` value, else the relay-resolved caller address) and the role
+  it (the `--session` value, else the verified caller address of the FR-038 caller guard; none for a scheduled run) and the role
   configured for that address (`minder`, `orchestrator` or `other`). A run from an
   address with no configured role records role `other`.
 
@@ -234,10 +250,12 @@ in [FR-041](./FR-041-fleet-saturation.md); `answer_dialog_latency_max` and
 | FR-039-AC-16 | With the orchestrator session writing no `cycle_event.ended_at` for more than twice `interval_s`, `fleet tick` writes one `cycle_missed` row for the span and not a second on the next tick; a session that ends cycles on time writes none. | Test |
 | FR-039-AC-11 | `lane_tick` holds one row per lane per committed `fleet status` or `fleet tick` run with its `source`, class and `ready_work_available` (true exactly when the lane has a remaining ticket or an unowned ready ticket in one of the lane's eligible teams or projects exists, written by `fleet tick`; empty on a `status` row); a status row and a tick row at the same relay time count once in the views, the tick row winning; `idle_lane_with_ready_work_ticks` and `idle_lane_episode_with_ready_work_max` equal the hand-computed values on a fixture. | Test |
 | FR-039-AC-13 | A relay send from the configured minder address to an action's target after `emitted_at` produces one `action_send` row, a repeated run does not add a second, and a send before `emitted_at`, from another sender or to another recipient produces none, and one receipt never satisfies two open actions to the same recipient (the older action takes it). | Test |
-| FR-039-AC-14 | A tick run with `--session` records that address and its configured role; without it the relay-resolved caller address is recorded; an unconfigured address records role `other`; a minder `session_turn` with no tick within one interval appears in `minder_turns_without_committed_tick`. | Test |
+| FR-039-AC-14 | A tick run with `--session` records that address and its configured role; without it the verified caller address of the caller guard ([FR-038](./FR-038-fleet-tick.md)) is recorded and a scheduled run records none; an unconfigured address records role `other`; a minder `session_turn` with no tick within one interval appears in `minder_turns_without_committed_tick`. | Test |
 | FR-039-AC-15 | Every view in the role-spec view tables exists in a fresh ledger under the name `<name>`, is readable through `fleet ledger query`, and returns the hand-computed value on its fixture. | Test |
 | FR-039-AC-20 | Routing an open probe defect to a ticket stores `routed_ticket` and a relay-millisecond `routed_at`; a duplicate, absent, already-routed, closed or non-probe defect is refused, and the defect leaves `probe_failure_without_routed_defect`. | Test |
-| FR-039-AC-21 | A new ledger is built at schema version 13. A ledger at any other version, older or newer, is refused with `UnsupportedVersion` and left byte-for-byte unchanged; no migration runs, and the user resets it by deleting the file. | Test |
+| FR-039-AC-21 | A new ledger is built at schema version 15. A ledger at any other version, older or newer, is refused with `UnsupportedVersion` and left byte-for-byte unchanged; no migration runs, and the user resets it by deleting the file. | Test |
+| FR-039-AC-22 | `fleet ledger query action_rows` with `--target`, `--role`, `--kind`, `--open` or `--closed` returns exactly the action rows matching every given filter (address and role without case), combined with `--since`, without writing; a filter whose column the view lacks is refused with `NoFilterColumn` naming the flag. | Test |
+| FR-039-AC-23 | `fleet ledger note` appends one `note` row with relay time, author address, optional lane and ticket and the text, and no `action`, `action_send`, `defect`, `tick` or `run` row; empty text, an empty ticket and a lane that is not `server:workspace:tab` are refused; `note_rows` returns the note through `--target` (its lane) and `--kind`, and refuses `--open`. | Test |
 
 ## Dependencies
 

@@ -16,6 +16,13 @@ security_critical: false
 
 ## Purpose
 
+[FR-068](./functional/FR-068-problem-report.md) lets any lane report a broken
+tool, credential or host to the program's feedback project in one call. The
+coordination tools check their own boundaries: `fleet tick` runs only for the
+program's coordinator ([FR-038](./functional/FR-038-fleet-tick.md)), and any
+role reads its own open actions and notes from the ledger
+([FR-039](./functional/FR-039-fleet-ledger.md)).
+
 [FR-065](./functional/FR-065-retro-cost-per-pr.md) reports tokens and notional
 cost per merged pull request from session transcripts.
 

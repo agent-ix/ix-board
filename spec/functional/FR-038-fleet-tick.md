@@ -60,6 +60,18 @@ duplicate or stale ratio records a host-scoped `prometheus.host_busy` defect;
 the tick keeps other hosts' valid ratios and status evidence. It reuses the
 status read and does not issue another Prometheus query for busy ratios.
 
+### Caller guard
+
+`fleet tick` commits actions and escalation rungs, so only the program's coordinator runs it. Before it reads a source or opens the ledger, the tick SHALL resolve its caller from the shared native identity (`agent-msg whoami`), revalidated against the fresh relay registry: one verified registration of that address, on this machine, for this Herdr pane. That is the same identity `fleet assign` and the coordinator guard read ([FR-054](./FR-054-coordinator-guard.md)). The caller is then one of three classes:
+
+| Caller | Rule |
+|--------|------|
+| Verified session | Runs only when its address is the selected program's `coordinator` (the minder) or `orchestrator`; any other address is refused with `not_coordinator`. A program with neither role set refuses every session. |
+| No session (not under Herdr and not a placed lead: a timer, cron or ssh run) | Runs only with `--scheduled`; without it the tick is refused with `caller_unresolved`. `cadence run` adds `--scheduled` to every `fleet_tick` job ([FR-049](./FR-049-cadence.md)), so cadence timers keep working. |
+| Unverified session (a Herdr session whose identity cannot be verified: not a placed lead, no verified address, a stale or foreign registration, or an unreadable registry or `agent-msg`) | Refused with `caller_unresolved`, with or without `--scheduled`. |
+
+A refused tick reads nothing, writes no ledger row and exits 2 with the error code and a message naming the caller and the program's coordinator and orchestrator; with `--json` it prints `{"error": "<code>", "message": ...}`. `--scheduled` is a caller class, not a bypass: it never admits a session. The tick records the verified address as its session when `--session` is not given; a scheduled run records none.
+
 ### Undetermined lanes
 
 A lane whose own evidence is missing, defective or contradictory is a per-lane condition, distinct from a host-wide one. A host whose registry lease is stale keeps its lanes `UNREACHABLE` ([FR-034](./FR-034-fleet-lane-status.md)) and is handled through `fix_source`; it never produces `investigate_lane`. For a reachable host, a lane that is `UNKNOWN`, or that has a lane-scoped defect, gets one `investigate_lane` action. The minder looks at the lane's pane and reports what it sees; it never treats the lane as idle. Its expected state, for `executed_at` ([FR-039](./FR-039-fleet-ledger.md)), is a determined class with the defect cleared. The action resolves when the lane has a determined class and no lane-scoped defect.
@@ -124,6 +136,9 @@ The public tick command SHALL default to a 45-second total wall-clock deadline, 
 | FR-038-AC-28 | A cadence job whose latest run failed (`cadence_job_run` outcome `failed`) adds a `cadence_failed` defect with source `cadence:<program>/<team>/<job>` and one `fix_source` action to the orchestrator, and does not make the report partial; a job whose latest run succeeded, a job the current cadence manifest no longer has, and a job of another program add neither. | Test |
 | FR-038-AC-29 | The tick bounds a host's free lane slots by `[fleet.capacity_limits.<host>].lane_capacity`, the setting saturation reads; a `[fleet_tick].lane_capacity` key is refused at configuration load with a message naming the replacement. | Test |
 | FR-038-AC-30 | Count every open assignment, including blocked work. Existing Started duties remain actionable. New starts require unstarted Specced work in a Started project with all recursive prerequisites proven completed under FR-001. Backlog, Specify, paused projects and missing or unresolved blockers supply no new starts. The next fresh tick after a prerequisite completes emits one push for the first eligible assignment in original order. Partial assignment evidence emits no duplicate push. | Test |
+| FR-038-AC-31 | A verified caller whose address is the program's coordinator or orchestrator (case-insensitive) runs the tick; any other verified address, and every address of a program with neither role set, is refused with `not_coordinator` naming the caller and both role addresses, with or without `--scheduled`. The caller is verified only when its native identity, a single fresh verified registration, this machine and this Herdr pane agree; another pane, a stale registration, another machine or an unreadable registry leaves it unverified. | Test |
+| FR-038-AC-32 | A caller with no session runs the tick only with `--scheduled`; without it the tick is refused with `caller_unresolved` naming `--scheduled`. An unverified Herdr session is refused with `caller_unresolved` with or without `--scheduled`. A refusal exits 2 and, with `--json`, prints a JSON object with `error` and `message`. | Test |
+| FR-038-AC-33 | `cadence run` runs a `fleet_tick` job with `--scheduled` appended unless its command already has it, and runs every other job kind with its command unchanged. | Test |
 
 ## Dependencies
 
