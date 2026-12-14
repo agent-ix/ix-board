@@ -30,7 +30,7 @@ pub struct Args {
 const APPEND: &str = include_str!("append.lua");
 
 #[implements("FR-062-AC-3", "FR-062-AC-4")]
-fn connect() -> Option<(String, redis::Connection)> {
+pub(in crate::lead) fn connect() -> Option<(String, redis::Connection)> {
     let settings = relay_core::config::load_core(Default::default()).ok()?;
     let timeout = Duration::from_millis(350);
     let conn = redis::Client::open(settings.url.value.as_str())
@@ -288,6 +288,15 @@ fn read(args: &Args) -> Result<Value, &'static str> {
         json!({"program":roster.program,"invalidations":scan("coord-events",false)?,
         "observations":scan(&format!("board:lead:events:v1:{}",roster.program),true)?}),
     )
+}
+
+#[implements("FR-063-AC-4")]
+pub(crate) fn recent(program: &str) -> Result<Value, &'static str> {
+    read(&Args {
+        program: program.into(),
+        lane: None,
+        limit: 100,
+    })
 }
 
 #[implements("FR-062-AC-4")]

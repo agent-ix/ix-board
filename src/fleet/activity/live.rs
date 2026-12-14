@@ -1612,7 +1612,7 @@ mod tests {
     #[test]
     #[trace("FR-034-AC-17", "FR-034-AC-38")]
     fn final_enriched_idle_and_contradiction_drive_defects_and_completeness() {
-        let mut idle = state_report(ClassKind::Idle, Some("turn_closed_no_owned_work"));
+        let mut idle = state_report(ClassKind::Idle, Some("turn_closed_no_running_tasks"));
         enrich(&mut idle, &FleetConfig::default(), BTreeMap::new());
         assert!(idle.complete);
         assert!(idle.defects.is_empty());

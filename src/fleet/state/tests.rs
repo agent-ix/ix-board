@@ -194,7 +194,7 @@ fn every_state_class_has_one_precedence_and_one_reason() {
 
     let mut idle = evidence();
     idle.turn = turn(Some(false), Some(1999), Some(Vec::new()));
-    cases.push((idle, ClassKind::Idle, "turn_closed_no_owned_work"));
+    cases.push((idle, ClassKind::Idle, "turn_closed_no_running_tasks"));
 
     for (input, expected_class, expected_reason) in cases {
         let state = lane_state(&input, &thresholds(), NOW);

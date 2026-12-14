@@ -13,8 +13,10 @@ use serde_json::{Value, json};
 mod duty;
 mod epochs;
 mod evidence;
+pub mod list;
 pub(crate) mod native;
 pub(crate) mod recovery;
+mod reviews;
 pub(crate) mod sources;
 pub mod workers;
 use std::collections::BTreeSet;
@@ -35,6 +37,8 @@ fn fresh_ms(now: i64, at: i64, limit: i64) -> bool {
 /// Lead checks are scoped by explicit program and lane.
 #[derive(Debug, clap::Subcommand)]
 pub enum Command {
+    /// Show the leads and assigned tickets in one program.
+    List(list::Args),
     /// Report cached assignment progress and the next authorized duty as JSON.
     Check(Target),
     /// Reconcile scoped obligations after the turn ends.
@@ -155,7 +159,7 @@ pub(crate) fn evaluate(
     evaluate_with_workers(lane, program, work, snapshot, now, None)
 }
 
-#[implements("FR-057-AC-1", "FR-057-AC-2", "FR-057-AC-9")]
+#[implements("FR-057-AC-1", "FR-057-AC-2", "FR-057-AC-9", "FR-064-AC-4")]
 pub(crate) fn evaluate_with_workers(
     lane: &str,
     program: &ProgramScope,
@@ -164,13 +168,15 @@ pub(crate) fn evaluate_with_workers(
     now: i64,
     native: Option<&native::Evidence>,
 ) -> Result<Report, &'static str> {
+    let pulls = evidence::read(program, work, snapshot, now, false, native);
+    let records = reviews::read(None, program, work, snapshot, native, &pulls, now);
     decide_with_workers(
         lane,
         program,
         work,
         snapshot,
         now,
-        &evidence::read(program, work, snapshot, now, false, native),
+        (&pulls, &records),
         native,
     )
 }
@@ -184,7 +190,15 @@ fn decide(
     now: i64,
     pulls: &evidence::Pulls,
 ) -> Result<Report, &'static str> {
-    decide_with_workers(lane, program, work, snapshot, now, pulls, None)
+    decide_with_workers(
+        lane,
+        program,
+        work,
+        snapshot,
+        now,
+        (pulls, &reviews::Records::default()),
+        None,
+    )
 }
 
 #[implements(
@@ -198,7 +212,8 @@ fn decide(
     "FR-057-AC-13",
     "FR-057-AC-14",
     "FR-062-AC-1",
-    "FR-062-AC-2"
+    "FR-062-AC-2",
+    "FR-064-AC-3"
 )]
 fn decide_with_workers(
     lane: &str,
@@ -206,7 +221,7 @@ fn decide_with_workers(
     work: &Snapshot,
     snapshot: &WorkspaceSnapshot,
     now: i64,
-    pulls: &evidence::Pulls,
+    evidence: (&evidence::Pulls, &reviews::Records),
     native: Option<&native::Evidence>,
 ) -> Result<Report, &'static str> {
     let mut roster = program
@@ -348,7 +363,15 @@ fn decide_with_workers(
             sources::protect(&report, &mut executing, &mut active);
         }
     }
-    duty::collect(&mut report, entry, work, snapshot, &executing, pulls, now);
+    duty::collect(
+        &mut report,
+        entry,
+        work,
+        snapshot,
+        &executing,
+        evidence,
+        now,
+    );
     if !reconciled.uncertain && entry.binding.is_none() && report.occupied < slots as usize {
         let ready = crate::ready_queue_for(snapshot, |issue| {
             ids.contains(&issue.identifier.to_ascii_uppercase())
@@ -485,6 +508,8 @@ pub(crate) fn inspect(target: &Target, stop: bool) -> Result<Report, &'static st
     "FR-057-AC-12",
     "FR-057-AC-13",
     "FR-057-AC-16",
+    "FR-064-AC-1",
+    "FR-064-AC-3",
     "FR-062-AC-2"
 )]
 pub(super) fn inspect_with_native(
@@ -555,13 +580,22 @@ pub(super) fn inspect_with_native(
         evaluate_with_workers(&target.lane, program.scope(), &work, &snapshot, now, native)?
     } else {
         let pulls = evidence::read(program.scope(), &work, &snapshot, now, true, native);
+        let records = reviews::read(
+            Some(&service.source),
+            program.scope(),
+            &work,
+            &snapshot,
+            native,
+            &pulls,
+            now,
+        );
         decide_with_workers(
             &target.lane,
             program.scope(),
             &work,
             &snapshot,
             now,
-            &pulls,
+            (&pulls, &records),
             native,
         )?
     };
@@ -587,6 +621,7 @@ fn response(report: &mut Report, enforce: bool) -> Value {
 )]
 pub fn run(command: Command) -> ExitCode {
     let (target, stop, enforce) = match command {
+        Command::List(args) => return list::run(args),
         Command::Recover(args) => return recovery::run(args),
         Command::Events(args) => return sources::events(&args),
         Command::Check(target) => (target, false, false),

@@ -16,6 +16,12 @@ security_critical: false
 
 ## Purpose
 
+[FR-064](./functional/FR-064-linear-duty-recovery.md) covers reviews and
+merge train handoffs recorded on Linear tickets.
+
+[FR-063](./functional/FR-063-lead-list.md) separates each lead's session
+activity from its assigned tickets, responsibility and need for attention.
+
 [FR-062](./functional/FR-062-coordination-evidence.md) covers worker occupancy,
 build duties and recent evidence for coordination decisions.
 

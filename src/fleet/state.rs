@@ -239,7 +239,8 @@ impl LaneEvidence {
     "FR-034-AC-36",
     "FR-034-AC-37",
     "FR-034-AC-43",
-    "FR-034-AC-46"
+    "FR-034-AC-46",
+    "FR-063-AC-2"
 )]
 pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
     let mut evidence = Vec::new();
@@ -390,7 +391,7 @@ pub fn lane_state(e: &LaneEvidence, t: &Thresholds, now_ms: i64) -> LaneState {
                 && open_calls.is_some_and(|calls| calls.is_empty())
             {
                 class = ClassKind::Idle;
-                reason = Some("turn_closed_no_owned_work".into());
+                reason = Some("turn_closed_no_running_tasks".into());
             } else {
                 class = ClassKind::Unknown;
                 reason = Some(unknown_source(&[

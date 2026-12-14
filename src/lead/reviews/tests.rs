@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use super::super::{
+    decide_with_workers,
+    tests::{LANE, NOW, pr_fixture},
+};
+use super::*;
+use ix_trace_rs::trace;
+
+fn initial() -> String {
+    format!(
+        "<!-- reviewer repo=agent-ix/example id=SR-001 method=code-review pr=example#5769 head={} -->\n\n**SR-001 · Package contract ownership · FAIL**",
+        "a".repeat(40)
+    )
+}
+
+#[test]
+#[trace("FR-064-AC-1")]
+fn real_review_and_disposition_layout_supersede_on_the_same_head_only() {
+    let (_, _, data, mut pulls) = pr_fixture(5769);
+    let i = &data.issues[1];
+    let first = initial();
+    let passed = format!(
+        "<!-- reviewer-dispositions repo=agent-ix/example id=SR-001 round=4 head={} mergeable=yes -->\n\n**#5769 · SR-001 round 4 · PASS**",
+        "a".repeat(40)
+    );
+    assert_eq!(review(i, &[(1, &first)], &pulls, NOW), Some(true));
+    assert_eq!(
+        review(i, &[(1, &first), (2, &passed)], &pulls, NOW),
+        Some(false)
+    );
+    assert_eq!(review(i, &[(1, &first), (1, &passed)], &pulls, NOW), None);
+    for body in [
+        passed.replace("mergeable=yes", "mergeable=no"),
+        first.replace("#5769", "#5770"),
+        first.replace("agent-ix", "elsewhere"),
+        first.replace("FAIL", "PASS · FAIL"),
+        "FAIL #5769".into(),
+    ] {
+        assert_eq!(review(i, &[(1, &body)], &pulls, NOW), None);
+    }
+    pulls.values_mut().next().unwrap().head = "b".repeat(40);
+    assert_eq!(review(i, &[(1, &first)], &pulls, NOW), None);
+}
+
+#[test]
+#[trace("FR-064-AC-2")]
+fn returned_and_landed_cancel_ready_and_reposts_get_distinct_epochs() {
+    let sha = "a".repeat(40);
+    let row = format!("READY #42 {sha} risk=normal tests=parser");
+    let mut records = vec![(1, row.as_str()), (2, row.as_str())];
+    assert_eq!(queue_rows(&records), vec![(42, sha.clone(), 1)]);
+    records.push((3, "RETURNED #42 old head"));
+    assert!(queue_rows(&records).is_empty());
+    records.push((4, &row));
+    assert_eq!(queue_rows(&records), vec![(42, sha, 4)]);
+    records.push((5, "LANDED train 1: #41 ff, #42 0123"));
+    assert!(queue_rows(&records).is_empty());
+    assert!(
+        queue_rows(&[
+            (1, "READY #42 aaaaaaa risk=normal tests=x"),
+            (1, "prose\nREADY #42")
+        ])
+        .is_empty()
+    );
+}
+
+#[test]
+#[trace("FR-064-AC-2", "FR-064-AC-3")]
+fn train_requires_explicit_queue_current_open_head_and_no_negative_checks() {
+    let (mut p, _, _, mut pulls) = pr_fixture(42);
+    let lane = &mut p.lanes[0];
+    assert!(queue(lane).is_none());
+    lane.binding=Some(serde_json::from_value(json!({"role":"integrator","domain":"agent-ix/example","request":{"ticket":"QSL-2","id":"train-queue","scope_set_at_ms":42}})).unwrap());
+    let b = queue(lane).unwrap();
+    let r = b.request.as_ref().unwrap();
+    let rows = vec![(42, "a".repeat(40), 100)];
+    let check = |pulls: &evidence::Pulls| ready_tasks(r, &b.domain, &rows, pulls, NOW);
+    assert_eq!(check(&pulls).unwrap().0[0].action, "RESUME_BATCH");
+    pulls.values_mut().next().unwrap().draft = true;
+    assert!(check(&pulls).is_err());
+    pulls.values_mut().next().unwrap().draft = false;
+    pulls.values_mut().next().unwrap().checks = Some("FAILURE".into());
+    assert!(check(&pulls).is_err());
+    pulls.values_mut().next().unwrap().checks = None;
+    pulls.values_mut().next().unwrap().head = "b".repeat(40);
+    assert!(check(&pulls).is_err());
+    lane.binding.as_mut().unwrap().request.as_mut().unwrap().pr = Some(42);
+    assert!(queue(lane).is_none());
+}
+
+#[test]
+#[trace("FR-064-AC-1", "FR-064-AC-3", "FR-064-AC-4")]
+fn verdict_is_assignment_scoped_expires_and_does_not_override_running_work() {
+    let (p, mut w, data, pulls) = pr_fixture(5769);
+    let i = &data.issues[1];
+    let at = NOW - 1;
+    let c = Comment {
+        id: "1".into(),
+        created_at: chrono::DateTime::from_timestamp_millis(at)
+            .unwrap()
+            .to_rfc3339(),
+        issue: Ticket {
+            id: i.id.0.clone(),
+            identifier: i.identifier.clone(),
+        },
+        body: initial(),
+    };
+    assert!(signals(std::slice::from_ref(&c), &[(i, NOW)], false, &pulls, NOW).is_empty());
+    let entries = signals(&[c], &[(i, 42)], false, &pulls, NOW);
+    let Signal::Review {
+        url, head, failed, ..
+    } = &entries["QSL-2"]
+    else {
+        panic!()
+    };
+    let pr = &i.pull_requests[0];
+    assert!(review_label(pr, &pulls, head, *failed, NOW).is_some());
+    assert!(review_label(pr, &pulls, head, *failed, NOW + 60_000).is_none());
+    assert!(review_label(pr, &pulls, &"b".repeat(40), *failed, NOW).is_none());
+    let mut records = Records::default();
+    records.duties.insert(
+        i.identifier.clone(),
+        Ok(vec![Task {
+            ticket: i.identifier.clone(),
+            action: "RESOLVE_FINDINGS",
+            subject: format!("{url}@{head}"),
+        }]),
+    );
+    let decide = |w: &Snapshot| {
+        decide_with_workers(LANE, &p, w, &data, NOW, (&pulls, &records), None).unwrap()
+    };
+    assert_eq!(decide(&w).action, Some("RESOLVE_FINDINGS"));
+    w.assignments.push(serde_json::from_value(json!({"agent_id":"c","name":"coder","ticket":"QSL-2","role":"coder","status":"running","reported_at_ms":NOW})).unwrap());
+    assert_eq!(decide(&w).status, "FULL");
+    assert_eq!(decide(&w).action, None);
+}
+
+#[test]
+#[trace("FR-064-AC-1", "FR-064-AC-3")]
+fn spent_review_preserves_merge_and_worker_duties_without_double_counting_findings() {
+    use super::super::recovery::{fingerprint, project};
+    let (p, mut w, data, mut pulls) = pr_fixture(5769);
+    let subject = format!("{}@{}", data.issues[1].pull_requests[0].url, "a".repeat(40));
+    let mut records = Records::default();
+    let duty = |action| Task {
+        ticket: "QSL-2".into(),
+        action,
+        subject: subject.clone(),
+    };
+    records
+        .duties
+        .insert("QSL-2".into(), Ok(vec![duty("CHECK_REVIEW")]));
+    pulls.values_mut().next().unwrap().review = Some("APPROVED".into());
+    w.assignments.push(serde_json::from_value(json!({"agent_id":"c","name":"coder","ticket":"QSL-2","role":"coder","status":"done","reported_at_ms":NOW})).unwrap());
+    let mut report =
+        decide_with_workers(LANE, &p, &w, &data, NOW, (&pulls, &records), None).unwrap();
+    assert_eq!(report.action, Some("CHECK_REVIEW"));
+    let spent = fingerprint(&report).unwrap();
+    project(&mut report, Some(vec![spent.clone()]));
+    assert_eq!(report.action, Some("CHECK_MERGE"));
+    let merge = fingerprint(&report).unwrap();
+    let mut report =
+        decide_with_workers(LANE, &p, &w, &data, NOW, (&pulls, &records), None).unwrap();
+    project(&mut report, Some(vec![spent, merge]));
+    assert_eq!(report.action, Some("CHECK_WORK"));
+    records
+        .duties
+        .insert("QSL-2".into(), Ok(vec![duty("RESOLVE_FINDINGS")]));
+    pulls.values_mut().next().unwrap().review = Some("CHANGES_REQUESTED".into());
+    let mut report =
+        decide_with_workers(LANE, &p, &w, &data, NOW, (&pulls, &records), None).unwrap();
+    assert_eq!(report.action, Some("RESOLVE_FINDINGS"));
+    assert!(report.advance());
+    assert_eq!(report.action, Some("CHECK_WORK"));
+}
+
+#[test]
+#[trace("FR-064-AC-2", "FR-064-AC-3")]
+fn spent_first_ready_advances_past_blocked_pr_to_next_verified_head() {
+    use super::super::recovery::{fingerprint, project};
+    let (mut p, w, mut data, mut pulls) = pr_fixture(42);
+    p.lanes[0].binding=Some(serde_json::from_value(json!({"role":"integrator","domain":"agent-ix/example","request":{"ticket":"QSL-2","id":"train-queue","scope_set_at_ms":42}})).unwrap());
+    let b = queue(&p.lanes[0]).unwrap();
+    let r = b.request.as_ref().unwrap();
+    for (n, idx) in [(43, 2), (44, 0)] {
+        let (_, _, mut next, extra) = pr_fixture(n);
+        data.issues[idx].state_type = WorkflowStateType::Started;
+        data.issues[idx]
+            .pull_requests
+            .append(&mut next.issues[1].pull_requests);
+        pulls.extend(extra);
+    }
+    let blocker = data.issues[0].id.clone();
+    data.issues[2].blocked_by.push(blocker);
+    let rows = vec![
+        (42, "a".repeat(40), 100),
+        (43, "a".repeat(40), 101),
+        (44, "a".repeat(40), 102),
+    ];
+    let members = p.scope.as_ref().unwrap().members(&data);
+    let links = train_links(&b.domain, &rows, &data, &members);
+    assert_eq!(
+        links.iter().map(|(_, pr)| pr.number).collect::<Vec<_>>(),
+        vec![42, 44]
+    );
+    pulls.retain(|url, _| links.iter().any(|(_, pr)| pr.url == *url));
+    let (tasks, label) = ready_tasks(r, &b.domain, &rows, &pulls, NOW).unwrap();
+    assert_eq!(label, "2 READY (#42)");
+    let mut records = Records::default();
+    records.duties.insert("QSL-2".into(), Ok(tasks));
+    let mut report =
+        decide_with_workers(LANE, &p, &w, &data, NOW, (&pulls, &records), None).unwrap();
+    assert!(report.subject.as_ref().unwrap().contains("/42@"));
+    let spent = fingerprint(&report).unwrap();
+    project(&mut report, Some(vec![spent]));
+    assert!(report.subject.as_ref().unwrap().contains("/44@"));
+    assert_eq!(report.candidates.len(), 2);
+}
