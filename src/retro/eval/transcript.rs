@@ -1254,10 +1254,9 @@ fn event_hits_query(query: &str, event: &TranscriptEvent, context: &AdapterConte
             .command
             .as_deref()
             .is_some_and(|command| command_has(command, "git push")),
-        "transcript.review_passes_over_age_limit" => event
-            .command
-            .as_deref()
-            .is_some_and(|command| command_has(command, "linear issue comment add")),
+        "transcript.review_passes_over_age_limit" => {
+            event.command.as_deref().is_some_and(is_review_post)
+        }
         "transcript.planner_code_or_merge_actions" => {
             event.path.as_deref().is_some_and(is_non_markdown)
                 || event
@@ -1406,7 +1405,7 @@ fn review_passes_over_limit(
                 .iter()
                 .filter(|event| event.at_ms >= **dispatch_at && event.at_ms < next_dispatch)
                 .filter_map(|event| event.command.as_deref().map(|command| (event, command)))
-                .find(|(_, command)| command_has(command, "linear issue comment add"))
+                .find(|(_, command)| is_review_post(command))
                 .is_some_and(|(event, _)| event.at_ms > **dispatch_at + age_limit_ms)
         })
         .count()
@@ -1649,6 +1648,12 @@ fn command_starts_with_tokens(command: &str, tokens: &[String]) -> bool {
 
 fn command_has(command: &str, pattern: &str) -> bool {
     command.contains(pattern)
+}
+
+/// A reviewer records a review pass with the tracker comment command or with
+/// `ix-board review post`.
+fn is_review_post(command: &str) -> bool {
+    command_has(command, "linear issue comment add") || command_has(command, "ix-board review post")
 }
 
 fn is_non_markdown(path: &str) -> bool {
@@ -2344,5 +2349,70 @@ mod tests {
                 .values()
                 .all(|session| session.bytes_read == 0)
         );
+    }
+
+    fn late_review_value(command: &str) -> f64 {
+        let line = format!(
+            r#"{{"type":"assistant","timestamp":"2023-11-14T22:13:20Z","sessionId":"claude-1","message":{{"content":[{{"type":"tool_use","name":"Bash","input":{{"command":{command:?}}}}}]}}}}"#
+        );
+        let session = parse_lines(
+            HarnessFormat::Claude,
+            binding("claude-1", "reviewer"),
+            &[line.as_bytes()],
+            4096,
+            2048,
+        );
+        assert!(session.complete);
+        let spec = RoleSpec {
+            role: "reviewer".to_owned(),
+            metrics: Vec::new(),
+            rules: vec![rule("transcript.review_passes_over_age_limit")],
+        };
+        let dispatcher = "test:workspace:lead".to_owned();
+        let context = AdapterContext {
+            dispatcher_addresses: Some(BTreeSet::from([dispatcher.clone()])),
+            relay_messages: Some(vec![RelayMessage {
+                at_ms: 1_700_000_000_000 - 7_200_000,
+                sender: dispatcher,
+                recipient: "test:workspace:coder".to_owned(),
+                body: String::new(),
+                kind: Some("handoff".to_owned()),
+                session_addr: None,
+                lane: None,
+                action_id: None,
+                is_coder_report: false,
+                is_dialog_answer: false,
+                has_action_reference: false,
+                has_status_evidence: false,
+                is_etiquette_reply: None,
+            }]),
+            review_age_limit_hours: 1,
+            ..AdapterContext::default()
+        };
+        let values = adapters(
+            &spec,
+            &session,
+            &EvalWindow {
+                start_ms: 1_600_000_000_000,
+                end_ms: 1_900_000_000_000,
+            },
+            &context,
+        );
+        match values["transcript.review_passes_over_age_limit"] {
+            QueryValue::Value { value, .. } => value,
+            ref other => panic!("expected a value, got {other:?}"),
+        }
+    }
+
+    #[test]
+    #[trace("FR-047-AC-5")]
+    fn review_post_counts_as_a_review_pass_like_the_tracker_comment() {
+        let tracker = late_review_value("linear issue comment add SWM-1 --body x");
+        let posted = late_review_value(
+            "ix-board review post --ticket SWM-1 --pr repo#2 --method code-review --head abc --file sr.md",
+        );
+        assert_eq!(tracker, 1.0);
+        assert_eq!(posted, tracker);
+        assert_eq!(late_review_value("ls"), 0.0);
     }
 }
