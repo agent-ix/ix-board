@@ -441,7 +441,7 @@ impl LinearGraphQlSource {
         Self::with_endpoint(api_key, ENDPOINT)
     }
 
-    fn with_endpoint(
+    pub(crate) fn with_endpoint(
         api_key: impl Into<String>,
         endpoint: impl Into<String>,
     ) -> Result<Self, Error> {
@@ -1221,6 +1221,61 @@ impl LinearGraphQlSource {
                 .map_err(|error| error.to_string())?;
             Ok(crate::retro::sources::Page {
                 items: data.comments.nodes,
+                has_next: data.comments.page_info.has_next_page,
+                cursor: data.comments.page_info.end_cursor,
+            })
+        })
+    }
+
+    /// Like `fetch_marker_comments`, with the ticket each comment is on, for
+    /// readers that apply the per-ticket SR id ownership rule.
+    #[implements("FR-033-AC-10")]
+    pub(crate) fn fetch_ticket_marker_comments(
+        &self,
+        prefix: &str,
+        needle: &str,
+        since: f64,
+    ) -> Result<Vec<TicketComment>, String> {
+        let query = MARKER_COMMENTS_QUERY
+            .replace(
+                "$needle: String!)",
+                "$needle: String!, $since: DateTimeOrDuration!)",
+            )
+            .replace(
+                "{ body: { contains: $needle } }]",
+                "{ body: { contains: $needle } }, {createdAt: {gte: $since}}]",
+            )
+            .replace(
+                "nodes { id createdAt body }",
+                "nodes { id createdAt body issue { id } }",
+            );
+        crate::retro::sources::read_all_pages(|after| {
+            let data: TicketCommentData = self
+                .request(
+                    &query,
+                    MarkerVariables {
+                        first: ISSUE_PAGE_SIZE,
+                        after: after.map(str::to_owned),
+                        prefix: prefix.to_owned(),
+                        needle: needle.to_owned(),
+                        since: Some(crate::drift::format_timestamp(since)),
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(crate::retro::sources::Page {
+                items: data
+                    .comments
+                    .nodes
+                    .into_iter()
+                    .map(|c| TicketComment {
+                        ticket: c.issue.id,
+                        comment: MarkerComment {
+                            id: c.id,
+                            created_at: c.created_at,
+                            body: c.body,
+                        },
+                    })
+                    .collect(),
                 has_next: data.comments.page_info.has_next_page,
                 cursor: data.comments.page_info.end_cursor,
             })
@@ -2575,6 +2630,38 @@ struct LabelVariables {
     first: i32,
     after: Option<String>,
     label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TicketCommentData {
+    comments: Connection<RawTicketComment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTicketComment {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default, rename = "createdAt")]
+    created_at: Option<String>,
+    body: String,
+    issue: RawIssueRef,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIssueRef {
+    id: String,
+}
+
+/// A marker comment with the native id of the ticket it is on.
+#[derive(Clone, Debug)]
+pub struct TicketComment {
+    /// Native issue id.
+    pub ticket: String,
+    /// The comment.
+    pub comment: MarkerComment,
 }
 
 #[derive(Deserialize)]

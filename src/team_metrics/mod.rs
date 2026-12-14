@@ -10,7 +10,7 @@ mod journal;
 mod pr_stats;
 mod quota_frontier;
 mod render;
-mod reviews;
+pub(crate) mod reviews;
 mod timeline;
 pub(crate) use github::guarded_graphql;
 pub(crate) use relay_work_wire as wire;

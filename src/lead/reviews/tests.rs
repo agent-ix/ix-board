@@ -218,3 +218,33 @@ fn spent_first_ready_advances_past_blocked_pr_to_next_verified_head() {
     assert!(report.subject.as_ref().unwrap().contains("/44@"));
     assert_eq!(report.candidates.len(), 2);
 }
+
+#[test]
+#[trace("FR-066-AC-9")]
+fn a_reviewer_record_that_lost_its_sr_id_is_ignored() {
+    let (_, _, data, pulls) = pr_fixture(5769);
+    let i = &data.issues[1];
+    let comment = |id: &str, at: i64, body: String| Comment {
+        id: id.into(),
+        created_at: chrono::DateTime::from_timestamp_millis(at)
+            .unwrap()
+            .to_rfc3339(),
+        issue: Ticket {
+            id: i.id.0.clone(),
+            identifier: i.identifier.clone(),
+        },
+        body,
+    };
+    let winner = || comment("w", NOW - 2_000, initial());
+    // A concurrent post that took the same SR id: later, so it loses and is ignored.
+    let loser = || comment("l", NOW - 1_000, initial().replace("FAIL", "PASS"));
+    let failed = |comments: &[Comment]| match &signals(comments, &[(i, 42)], false, &pulls, NOW)["QSL-2"]
+    {
+        Signal::Review { failed, .. } => *failed,
+        Signal::Train(_) => panic!(),
+    };
+    assert!(failed(&[winner(), loser()]));
+    assert!(failed(&[loser(), winner()]));
+    let alone = comment("p", NOW - 1_000, initial().replace("FAIL", "PASS"));
+    assert!(!failed(&[alone]));
+}

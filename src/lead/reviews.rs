@@ -415,7 +415,7 @@ fn fetch(
     Some(data.comments.nodes)
 }
 
-#[implements("FR-064-AC-1", "FR-064-AC-2", "FR-064-AC-3")]
+#[implements("FR-064-AC-1", "FR-064-AC-2", "FR-064-AC-3", "FR-066-AC-9")]
 fn signals(
     comments: &[Comment],
     targets: &[(&Issue, i64)],
@@ -425,9 +425,24 @@ fn signals(
 ) -> BTreeMap<String, Signal> {
     let mut entries = BTreeMap::new();
     for &(issue, since) in targets {
-        let mut lines: Vec<_> = comments
+        let on_ticket: Vec<_> = comments
             .iter()
             .filter(|c| c.issue.id == issue.id.0)
+            .collect();
+        // A reviewer record that lost its SR id to an earlier one is ignored.
+        let losers = crate::review::sr_id_losers(on_ticket.iter().filter_map(|c| {
+            Some(crate::review::Carrier {
+                ticket: "",
+                at_ms: chrono::DateTime::parse_from_rfc3339(&c.created_at)
+                    .ok()?
+                    .timestamp_millis(),
+                comment_id: &c.id,
+                body: &c.body,
+            })
+        }));
+        let mut lines: Vec<_> = on_ticket
+            .iter()
+            .filter(|c| !losers.contains_key(c.id.as_str()))
             .filter_map(|c| {
                 let at = chrono::DateTime::parse_from_rfc3339(&c.created_at)
                     .ok()?
