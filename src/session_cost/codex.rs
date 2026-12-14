@@ -58,8 +58,8 @@ pub(super) struct CodexFile {
     pub(super) count_from: u64,
     thread: Option<String>,
     origin: Origin,
-    /// A spawned thread's own items start at its first `agent_message`; what comes before is
-    /// the parent's history it inherited.
+    /// A spawned thread's own items start at its first `agent_message` addressed to its own
+    /// agent path; what comes before is the parent's history it inherited.
     own_started: bool,
     model: String,
     last: Totals,
@@ -173,17 +173,26 @@ impl CodexFile {
     }
 
     /// Dispatch text: a main thread's user messages; a spawned thread's `agent_message` items
-    /// and the user messages after the first of them.
+    /// addressed to it and the user messages after the first of them.
     fn dispatch_text(&mut self, payload: &serde_json::Value) {
         let kind = payload.get("type").and_then(|t| t.as_str());
         let role = payload.get("role").and_then(|r| r.as_str());
-        let spawned = matches!(self.origin, Origin::Spawned { .. });
+        let own_path = match &self.origin {
+            Origin::Spawned { path, .. } => Some(path.as_str()),
+            _ => None,
+        };
         let own = match kind {
-            Some("agent_message") => {
-                self.own_started = true;
-                true
-            }
-            Some("message") if role == Some("user") => !spawned || self.own_started,
+            // A fork's copied history holds messages other agents sent to its parent; only a
+            // message addressed to this thread's own agent path is its own.
+            Some("agent_message") => match own_path {
+                Some(path) => {
+                    let to_me = payload.get("recipient").and_then(|r| r.as_str()) == Some(path);
+                    self.own_started |= to_me;
+                    to_me
+                }
+                None => true,
+            },
+            Some("message") if role == Some("user") => own_path.is_none() || self.own_started,
             _ => false,
         };
         if !own {

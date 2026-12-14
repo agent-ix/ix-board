@@ -16,8 +16,9 @@ use thiserror::Error as ThisError;
 use super::claude::{ClaudeSession, list_sessions};
 use super::codex::{CodexFile, list_rollouts};
 use super::{
-    CALLS_METRIC, COUNTING_SINCE_METRIC, Call, Counts, DISPATCHES_METRIC, FIRST_CALL_METRIC,
-    Harness, SOURCE_UP_METRIC, Seen, SeenRequest, SeriesKey, TOKENS_METRIC, TokenKind, TrackerKeys,
+    BORN_LABEL, CALLS_METRIC, COUNTING_SINCE_METRIC, Call, Counts, DISPATCHES_METRIC,
+    FIRST_CALL_METRIC, Harness, MIN_RETENTION_SECS, RETENTION_METRIC, SOURCE_UP_METRIC, Seen,
+    SeenRequest, SeriesKey, TOKENS_METRIC, TokenKind, TrackerKeys,
 };
 
 /// Version of the persisted collector state.
@@ -29,6 +30,10 @@ fn default_max_series() -> usize {
 
 fn default_down_hold_secs() -> u64 {
     900
+}
+
+fn default_retention_seconds() -> u64 {
+    30 * 86_400
 }
 
 /// The exporter's `session_cost` object (FR-065).
@@ -50,9 +55,29 @@ pub struct SessionCostConfig {
     /// sees it.
     #[serde(default = "default_down_hold_secs")]
     pub down_hold_secs: u64,
+    /// Seconds a series that stopped growing, and a request id no longer seen, are kept; at
+    /// least [`MIN_RETENTION_SECS`], and above any retro `cost.lookback` plus one day.
+    #[serde(default = "default_retention_seconds")]
+    pub retention_seconds: u64,
 }
 
 impl SessionCostConfig {
+    /// Rejects a retention below [`MIN_RETENTION_SECS`]: a shorter one could drop a series a
+    /// retro still reads.
+    ///
+    /// # Errors
+    ///
+    /// `retention_seconds` is below the minimum.
+    #[implements("FR-065-AC-7")]
+    pub fn validate(&self) -> Result<(), SessionCostError> {
+        if self.retention_seconds < MIN_RETENTION_SECS {
+            return Err(SessionCostError::Retention {
+                found: self.retention_seconds,
+            });
+        }
+        Ok(())
+    }
+
     fn root(&self, harness: Harness) -> Option<PathBuf> {
         let configured = match harness {
             Harness::Claude => &self.claude_projects,
@@ -81,6 +106,14 @@ pub enum SessionCostError {
         /// Decoder error.
         source: serde_json::Error,
     },
+    /// The series retention is below the minimum.
+    #[error(
+        "session_cost.retention_seconds is {found}; it must be at least {MIN_RETENTION_SECS} so a series a retro reads is never dropped inside its range"
+    )]
+    Retention {
+        /// Configured retention.
+        found: u64,
+    },
     /// The state file has another version; it is refused unchanged.
     #[error(
         "session cost state {path} has version {found}; this exporter reads version {STATE_VERSION} only: delete the file to reset it"
@@ -99,6 +132,8 @@ pub enum SessionCostError {
 pub(super) struct Totals {
     pub(super) counts: Counts,
     grew_at: i64,
+    /// When this series began counting; exported as the `born` label.
+    born: i64,
 }
 
 /// Read position of one session file. It is kept while the file exists, whatever its age, so
@@ -149,6 +184,9 @@ enum Change {
     Grew { count_from: u64 },
     /// Not seen before and created after the collector started counting.
     New,
+    /// Found by the first run, with no saved state: read for its request ids and thread keys,
+    /// and nothing in it is counted.
+    Baseline { len: u64 },
     /// Shorter than its mark, or replaced: nothing in it is counted, and the harness is held
     /// down because calls may have been lost.
     Reset { len: u64 },
@@ -178,14 +216,15 @@ impl Collector {
     ///
     /// # Errors
     ///
-    /// The state file exists but cannot be read, is invalid, or has another version.
+    /// The retention is below the minimum, or the state file exists but cannot be read, is
+    /// invalid, or has another version.
     #[implements("FR-065-AC-6")]
     pub fn open(
         config: SessionCostConfig,
         keys: TrackerKeys,
-        retention_secs: u64,
         now: i64,
     ) -> Result<Self, SessionCostError> {
+        config.validate()?;
         let path = config.state_path.clone();
         let saved = match std::fs::read(&path) {
             Ok(bytes) => {
@@ -211,9 +250,9 @@ impl Collector {
             Err(source) => return Err(SessionCostError::Io { path, source }),
         };
         let mut collector = Self {
+            retention_secs: i64::try_from(config.retention_seconds).unwrap_or(i64::MAX),
             config,
             keys,
-            retention_secs: i64::try_from(retention_secs).unwrap_or(i64::MAX),
             counting_since: now,
             saved_at: None,
             passes: 0,
@@ -289,14 +328,20 @@ impl Collector {
         if !self.series.contains_key(&call.key) && self.series.len() >= self.config.max_series {
             return false;
         }
-        let totals = self.series.entry(call.key.clone()).or_default();
+        let totals = self
+            .series
+            .entry(call.key.clone())
+            .or_insert_with(|| Totals {
+                born: now,
+                ..Totals::default()
+            });
         totals.counts.add(&call);
         totals.grew_at = now;
         true
     }
 
-    /// How `path` changed since its mark. On the first run, with no saved state, a file is
-    /// marked at its end and not counted.
+    /// How `path` changed since its mark. On the first run, with no saved state, a file is a
+    /// baseline: read to its end and not counted.
     fn change(&mut self, path: &Path, len: u64, id: u64) -> Change {
         match self.marks.get(path) {
             Some(mark) if mark.id != id || len < mark.offset => Change::Reset { len },
@@ -310,6 +355,8 @@ impl Collector {
             // only the first run, with no state, starts the files it finds at their end.
             None if self.passes > 0 || self.saved_at.is_some() => Change::New,
             None => {
+                // Marked at its end first, so a baseline read that fails never leaves the file
+                // to be counted from its start later.
                 self.marks.insert(
                     path.to_owned(),
                     Mark {
@@ -318,7 +365,7 @@ impl Collector {
                         thread_key: None,
                     },
                 );
-                Change::Unchanged { offset: len }
+                Change::Baseline { len }
             }
         }
     }
@@ -374,7 +421,9 @@ impl Collector {
             let mut session = session.unwrap_or_default();
             for (path, main, _, change) in &changes {
                 match *change {
-                    Change::Reset { len } => session.track(path, *main, len),
+                    Change::Reset { len } | Change::Baseline { len } => {
+                        session.track(path, *main, len);
+                    }
                     _ if session.tracks(path) => {}
                     Change::New => session.track(path, *main, 0),
                     Change::Grew { count_from } => session.track(path, *main, count_from),
@@ -382,7 +431,7 @@ impl Collector {
                 }
             }
             if session
-                .read(&self.keys, &mut self.seen, now, calls)
+                .read(&self.keys, &mut self.seen, (now, oldest), calls)
                 .is_err()
             {
                 // The marks stay where they were and the session is replayed next pass; the
@@ -442,6 +491,7 @@ impl Collector {
                 }
                 Change::Grew { count_from } => file.unwrap_or_else(|| CodexFile::new(count_from)),
                 Change::New => file.unwrap_or_else(|| CodexFile::new(0)),
+                Change::Baseline { len } => CodexFile::new(len),
             };
             if file
                 .read(&path, &self.keys, &mut self.thread_keys, calls)
@@ -508,14 +558,15 @@ impl Collector {
     #[implements("FR-065-AC-5")]
     pub fn render(&self) -> String {
         let mut text = String::new();
-        let label_set = |key: &SeriesKey| {
+        let label_set = |key: &SeriesKey, totals: &Totals| {
             format!(
-                "key=\"{}\",ticket=\"{}\",role=\"{}\",model=\"{}\",harness=\"{}\"",
+                "key=\"{}\",ticket=\"{}\",role=\"{}\",model=\"{}\",harness=\"{}\",{BORN_LABEL}=\"{}\"",
                 escape(&key.key),
                 escape(&key.ticket),
                 key.role.as_str(),
                 escape(&key.model),
-                key.harness.as_str()
+                key.harness.as_str(),
+                totals.born
             )
         };
         let _ = writeln!(text, "# TYPE {TOKENS_METRIC} counter");
@@ -524,7 +575,7 @@ impl Collector {
                 let _ = writeln!(
                     text,
                     "{TOKENS_METRIC}{{{},kind=\"{}\"}} {}",
-                    label_set(key),
+                    label_set(key, totals),
                     kind.as_str(),
                     totals.counts.usage.get(kind)
                 );
@@ -540,7 +591,12 @@ impl Collector {
         ] {
             let _ = writeln!(text, "# TYPE {name} counter");
             for (key, totals) in &self.series {
-                let _ = writeln!(text, "{name}{{{}}} {}", label_set(key), value(totals));
+                let _ = writeln!(
+                    text,
+                    "{name}{{{}}} {}",
+                    label_set(key, totals),
+                    value(totals)
+                );
             }
         }
         if !self.up.is_empty() {
@@ -555,6 +611,8 @@ impl Collector {
             }
             let _ = writeln!(text, "# TYPE {COUNTING_SINCE_METRIC} gauge");
             let _ = writeln!(text, "{COUNTING_SINCE_METRIC} {}", self.counting_since);
+            let _ = writeln!(text, "# TYPE {RETENTION_METRIC} gauge");
+            let _ = writeln!(text, "{RETENTION_METRIC} {}", self.retention_secs);
         }
         text
     }

@@ -3951,8 +3951,8 @@ mod cost_family {
     }
 
     /// Prometheus double. Aggregating coverage queries are answered by the first matching
-    /// rule; plain selectors are evaluated against `series` at the query time, so the family
-    /// is tested against sample series.
+    /// rule; plain selectors and `last_over_time(name[range])` are evaluated against `series`
+    /// at the query time, so the family is tested against sample series.
     struct FakeCost {
         answers: Vec<Answer>,
         series: Vec<Series>,
@@ -3997,6 +3997,23 @@ mod cost_family {
     impl CostSource for FakeCost {
         fn query(&self, expression: &str, at: f64) -> Result<Vec<Sample>, String> {
             self.queries.borrow_mut().push((expression.to_owned(), at));
+            if let Some(inner) = expression
+                .strip_prefix("last_over_time(")
+                .and_then(|rest| rest.strip_suffix("])"))
+            {
+                let (name, range) = inner.split_once('[').unwrap();
+                let from = at - window_secs(range);
+                return Ok(self
+                    .series
+                    .iter()
+                    .filter(|series| series.labels["__name__"] == name)
+                    .filter(|series| served(series, from, at))
+                    .map(|series| Sample {
+                        labels: series.labels.clone(),
+                        value: series.points.last().unwrap().1,
+                    })
+                    .collect());
+            }
             if expression.contains('(') {
                 return self
                     .answers
@@ -4031,6 +4048,28 @@ mod cost_family {
         }
     }
 
+    /// Seconds in a window such as `7d` or `36h`.
+    fn window_secs(range: &str) -> f64 {
+        let (number, unit) = range.split_at(range.len() - 1);
+        let number: f64 = number.parse().unwrap();
+        number
+            * match unit {
+                "d" => DAY as f64,
+                "h" => HOUR,
+                "m" => 60.0,
+                _ => 1.0,
+            }
+    }
+
+    /// Whether a series was scraped at any time in `[from, to]`: from its first point to five
+    /// minutes after its last.
+    fn served(series: &Series, from: f64, to: f64) -> bool {
+        match (series.points.first(), series.points.last()) {
+            (Some(first), Some(last)) => first.0 <= to && last.0 + 300.0 >= from,
+            _ => false,
+        }
+    }
+
     fn sample(labels: &[(&str, &str)], value: f64) -> Sample {
         Sample {
             labels: labels
@@ -4050,12 +4089,21 @@ mod cost_family {
 
     /// A series from exporter `h1` with the given labels and samples.
     fn series(metric: &str, labels: &[(&str, &str)], points: &[(f64, f64)]) -> Series {
+        series_on("h1", metric, labels, points)
+    }
+
+    fn series_on(
+        instance: &str,
+        metric: &str,
+        labels: &[(&str, &str)],
+        points: &[(f64, f64)],
+    ) -> Series {
         let mut all: BTreeMap<String, String> = labels
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         all.insert("__name__".to_owned(), metric.to_owned());
-        all.insert("instance".to_owned(), "h1".to_owned());
+        all.insert("instance".to_owned(), instance.to_owned());
         Series {
             labels: all,
             points: points.to_vec(),
@@ -4090,18 +4138,31 @@ mod cost_family {
             .collect()
     }
 
-    /// Exporter `h1` served both harness gauges at the window starts and now.
+    const SERVED: [(f64, f64); 3] = [(LOOKBACK_START, 1.0), (WINDOW_START, 1.0), (NOW, 1.0)];
+
+    /// Exporter `h1` served both harness gauges and a thirty-day series retention at the window
+    /// starts and now.
     fn serving() -> Vec<Series> {
-        ["claude", "codex"]
+        serving_with(30.0 * DAY as f64)
+    }
+
+    fn serving_with(retention: f64) -> Vec<Series> {
+        let mut all: Vec<Series> = ["claude", "codex"]
             .into_iter()
             .map(|harness| {
                 series(
                     "ix_session_cost_source_up",
                     &[("harness", harness)],
-                    &[(LOOKBACK_START, 1.0), (WINDOW_START, 1.0), (NOW, 1.0)],
+                    &SERVED,
                 )
             })
-            .collect()
+            .collect();
+        all.push(series(
+            "ix_session_cost_retention_seconds",
+            &[],
+            &SERVED.map(|(t, _)| (t, retention)),
+        ));
+        all
     }
 
     fn coverage_answers(up: Vec<Sample>, since: f64) -> Vec<Answer> {
@@ -4323,19 +4384,13 @@ mod cost_family {
         let coder = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
         let other = labels("SWM", "SWM-10", "coder", "claude-opus-5-5", "claude");
         let lead = labels("SWM", "", "lead", "claude-opus-5-5", "claude");
-        let cases: Vec<(&str, Vec<Series>)> = vec![
-            (
-                "went down inside the window",
-                tokens(
-                    &coder,
-                    &[("input", &[(LOOKBACK_START, 900.0), (NOW, 100.0)])],
-                ),
+        let cases: Vec<(&str, Vec<Series>)> = vec![(
+            "went down inside the window",
+            tokens(
+                &coder,
+                &[("input", &[(LOOKBACK_START, 900.0), (NOW, 100.0)])],
             ),
-            (
-                "stopped being served inside the window",
-                tokens(&coder, &[("input", &[(LOOKBACK_START, 900.0)])]),
-            ),
-        ];
+        )];
         for (reason, broken) in cases {
             let mut all = serving();
             all.extend(broken);
@@ -4384,6 +4439,91 @@ mod cost_family {
             .unwrap();
         assert_eq!(row.tokens, None);
         assert!(row.reason.unwrap().contains("not served then"));
+    }
+
+    #[trace("FR-065-AC-7")]
+    #[test]
+    fn a_series_dropped_after_its_retention_and_counted_again_is_counted_exactly() {
+        // The first life of SWM-7's coder series stopped growing before the lookback and was
+        // dropped three days ago; the ticket was worked again and a new series was born.
+        let mut first = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        first.push(("born", "100"));
+        let mut second = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        second.push(("born", "200"));
+        let mut all = serving();
+        all.extend(tokens(
+            &first,
+            &[(
+                "input",
+                &[
+                    (LOOKBACK_START - DAY as f64, 2_000_000.0),
+                    (NOW - 3.0 * DAY as f64, 2_000_000.0),
+                ],
+            )],
+        ));
+        all.extend(tokens(
+            &second,
+            &[("input", &[(NOW - DAY as f64, 1.0), (NOW, 2_500_000.0)])],
+        ));
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), all);
+        let record = snapshot_cost(&merged_rig(), &config(), &fake);
+        let cost = record.cost.unwrap();
+        assert_eq!(cost.status, Status::Ok, "{:?}", cost.reason);
+        let row = cost.tickets.iter().find(|t| t.ticket == "SWM-7").unwrap();
+        assert_eq!(
+            row.tokens.map(|t| t.input),
+            Some(2_500_000),
+            "the dropped life grew by zero and the new one counts its whole value: {row:?}"
+        );
+    }
+
+    #[trace("FR-065-AC-9")]
+    #[test]
+    fn an_exporter_seen_in_the_lookback_and_gone_at_the_snapshot_makes_the_family_unavailable() {
+        let gone = &[(LOOKBACK_START, 1.0), (NOW - 2.0 * DAY as f64, 1.0)];
+        let mut all = healthy_series();
+        for harness in ["claude", "codex"] {
+            all.push(series_on(
+                "h2",
+                "ix_session_cost_source_up",
+                &[("harness", harness)],
+                gone,
+            ));
+        }
+        let coder = labels("SWM", "SWM-7", "coder", "claude-opus-5-5", "claude");
+        let mut with_kind = coder.clone();
+        with_kind.push(("kind", "input"));
+        all.push(series_on(
+            "h2",
+            "ix_session_tokens_total",
+            &with_kind,
+            &[
+                (NOW - 3.0 * DAY as f64, 10.0),
+                (NOW - 2.0 * DAY as f64, 900.0),
+            ],
+        ));
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), all);
+        let reason = unavailable_reason(&merged_rig(), &fake);
+        assert!(reason.contains("1 exporter instance(s)"), "{reason}");
+        assert!(reason.contains("instance=h2"), "{reason}");
+    }
+
+    #[trace("FR-065-AC-9")]
+    #[test]
+    fn a_lookback_not_below_the_series_retention_makes_the_family_unavailable() {
+        let mut short = serving_with(7.5 * DAY as f64);
+        short.extend(healthy_series().into_iter().skip(serving().len()));
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), short);
+        let reason = unavailable_reason(&merged_rig(), &fake);
+        assert!(reason.contains("one-day margin is not below"), "{reason}");
+
+        let mut absent: Vec<Series> = healthy_series();
+        absent.retain(|s| s.labels["__name__"] != "ix_session_cost_retention_seconds");
+        let fake = FakeCost::new(coverage_answers(both_up(), 0.0), absent);
+        assert!(
+            unavailable_reason(&merged_rig(), &fake)
+                .contains("no ix_session_cost_retention_seconds series")
+        );
     }
 
     #[trace("FR-065-AC-10")]

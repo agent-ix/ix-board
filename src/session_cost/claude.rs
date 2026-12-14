@@ -191,13 +191,15 @@ impl ClaudeSession {
 
     /// Reads every tracked file from its offset: the main file first, then subagents in
     /// ascending spawn depth, so a fork's inherited requests stay with their first owner.
-    /// `seen` is the host-wide request identity; `now` refreshes the sightings.
+    /// `seen` is the host-wide request identity; `now` refreshes the sightings, and a call whose
+    /// own timestamp is before `oldest` (the id retention) is never counted, because its id may
+    /// have expired from `seen`.
     #[implements("FR-065-AC-1", "FR-065-AC-3")]
     pub(super) fn read(
         &mut self,
         keys: &TrackerKeys,
         seen: &mut Seen,
-        now: i64,
+        (now, oldest): (i64, i64),
         calls: &mut Vec<Call>,
     ) -> std::io::Result<()> {
         let mut order: Vec<(bool, u32, PathBuf)> = self
@@ -220,6 +222,7 @@ impl ClaudeSession {
                 keys,
                 seen: &mut *seen,
                 now,
+                oldest,
                 calls: &mut *calls,
             };
             let result = super::collector::for_each_line(&path, file.offset, |start, line| {
@@ -246,13 +249,14 @@ struct Pass<'a> {
     keys: &'a TrackerKeys,
     seen: &'a mut Seen,
     now: i64,
+    oldest: i64,
     calls: &'a mut Vec<Call>,
 }
 
 /// One transcript line. A request id counts once on the host, in the file that shows it first;
 /// the same id in another file is an inherited or copied request and closes that file's
 /// dispatch prefix. Lines before `count_from` are replayed: they set attribution and identity
-/// but are not counted.
+/// but are not counted, and so are calls whose own timestamp is before the id retention.
 fn line_of(
     pass: &mut Pass<'_>,
     file: &mut ClaudeFile,
@@ -264,9 +268,11 @@ fn line_of(
         keys,
         seen,
         now,
+        oldest,
         calls,
     } = pass;
     let now = *now;
+    let oldest = *oldest;
     let pending_open = file.attribution.is_none();
     if !pending_open && !line.contains("\"requestId\"") {
         return;
@@ -289,7 +295,9 @@ fn line_of(
             let Some(id) = parsed.request_id.or(message.id) else {
                 return;
             };
-            let replay = start < file.count_from;
+            let at = super::line_time(parsed.timestamp.as_deref());
+            let expired = at.is_some_and(|at| at < oldest as f64);
+            let replay = start < file.count_from || expired;
             match seen.get_mut(&id) {
                 Some(request) if request.owner != file.tag => {
                     // Shown first by another file: a fork's inherited call, whose own dispatch
@@ -348,7 +356,7 @@ fn line_of(
                     output: usage.output_tokens,
                 },
                 first_of_dispatch,
-                at: super::line_time(parsed.timestamp.as_deref()),
+                at,
             });
         }
         _ => {}

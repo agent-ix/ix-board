@@ -109,7 +109,7 @@ fn read_claude(
         }
         if any {
             session
-                .read(keys, &mut seen, 0, calls)
+                .read(keys, &mut seen, (0, i64::MIN), calls)
                 .map_err(|e| format!("{}: {e}", root.display()))?;
         }
     }

@@ -10,8 +10,6 @@ use serde_json::json;
 
 use super::*;
 
-const WEEK: u64 = 7 * 86_400;
-
 fn now() -> i64 {
     i64::try_from(
         std::time::SystemTime::now()
@@ -56,11 +54,12 @@ impl Rig {
             codex_sessions: Some(self.codex.clone()),
             max_series,
             down_hold_secs: 900,
+            retention_seconds: 30 * 86_400,
         }
     }
 
     fn open(&self) -> Collector {
-        Collector::open(self.config(4_000), keys(), WEEK, now()).unwrap()
+        Collector::open(self.config(4_000), keys(), now()).unwrap()
     }
 }
 
@@ -349,9 +348,9 @@ fn codex_model(model: &str) -> serde_json::Value {
     json!({"type": "turn_context", "payload": {"model": model}})
 }
 
-fn codex_agent_message(text: &str) -> serde_json::Value {
+fn codex_agent_message(to: &str, text: &str) -> serde_json::Value {
     json!({"type": "response_item", "payload": {
-        "type": "agent_message",
+        "type": "agent_message", "author": "/root", "recipient": to,
         "content": [{"type": "input_text", "text": text}, {"type": "encrypted_content"}]
     }})
 }
@@ -388,7 +387,7 @@ fn codex_usage_is_the_sum_of_positive_cumulative_deltas() {
         &[
             spawned("T2", "T1", "/root/coder"),
             codex_model("gpt-6.1-sol"),
-            codex_agent_message("Your role is /coder. Ticket SWM-12."),
+            codex_agent_message("/root/coder", "Your role is /coder. Ticket SWM-12."),
             token_count(Some([500, 400, 0, 5])),
         ],
     );
@@ -441,24 +440,32 @@ fn a_codex_fork_is_named_by_its_own_first_session_meta_and_its_inherited_items_a
             token_count(Some([100, 0, 0, 10])),
         ],
     );
-    // A fork carries its parent's session_meta, prompt and totals after its own meta.
+    // A fork carries its parent's session_meta, prompt, totals and the messages other agents
+    // sent to the parent after its own meta.
     let inherited = [
         codex_meta("T1", json!("cli")),
         codex_model("gpt-6.1-sol"),
         codex_user("/code-lead for QSL-1 lane; the reviewer is on SWM-77"),
+        codex_agent_message("/root", "/coder report: SWM-88 is done"),
         token_count(Some([100, 0, 0, 10])),
     ];
     let mut with_ticket = vec![spawned("T2", "T1", "/root/review")];
     with_ticket.extend(inherited.iter().cloned());
     with_ticket.extend([
-        codex_agent_message("Message Type: NEW_TASK\nTask name: /root/review SWM-12 /reviewer"),
+        codex_agent_message(
+            "/root/review",
+            "Message Type: NEW_TASK\nTask name: /root/review SWM-12 /reviewer",
+        ),
         token_count(Some([400, 200, 0, 30])),
     ]);
     append(&day.join("rollout-b-fork.jsonl"), &with_ticket);
     let mut without_ticket = vec![spawned("T4", "T1", "/root/explore")];
     without_ticket.extend(inherited.iter().cloned());
     without_ticket.extend([
-        codex_agent_message("Message Type: NEW_TASK\nTask name: /root/explore"),
+        codex_agent_message(
+            "/root/explore",
+            "Message Type: NEW_TASK\nTask name: /root/explore",
+        ),
         token_count(Some([50, 0, 0, 5])),
     ]);
     append(&day.join("rollout-c-fork.jsonl"), &without_ticket);
@@ -533,7 +540,8 @@ fn exported_series_carry_only_bounded_labels() {
     collector.pass(now()).unwrap();
     write_claude_session(&rig);
     collector.pass(now()).unwrap();
-    let allowed: BTreeSet<&str> = ["key", "ticket", "role", "model", "harness", "kind"].into();
+    let allowed: BTreeSet<&str> =
+        ["key", "ticket", "role", "model", "harness", "kind", "born"].into();
     let rows = rendered(&collector);
     assert!(rows.iter().any(|(name, _, _)| name == TOKENS_METRIC));
     for (name, labels, _) in &rows {
@@ -541,11 +549,16 @@ fn exported_series_carry_only_bounded_labels() {
             assert!(allowed.contains(label.as_str()), "{name} has label {label}");
         }
         if name == TOKENS_METRIC {
-            assert_eq!(labels.len(), 6);
+            assert_eq!(labels.len(), 7);
         }
     }
     assert_eq!(source_up(&collector, "claude"), Some(1.0));
     assert_eq!(source_up(&collector, "codex"), Some(1.0));
+    assert!(
+        rows.iter()
+            .any(|(name, _, value)| name == RETENTION_METRIC && *value == 30.0 * 86_400.0),
+        "the series retention is exported for readers"
+    );
 }
 
 #[trace("FR-065-AC-5")]
@@ -558,7 +571,7 @@ fn unreadable_missing_and_overfull_sources_are_reported_by_the_up_gauge() {
     let mut config = rig.config(4_000);
     config.claude_projects = Some(not_a_directory);
     config.codex_sessions = Some(rig.codex.join("absent"));
-    let mut collector = Collector::open(config, keys(), WEEK, now()).unwrap();
+    let mut collector = Collector::open(config, keys(), now()).unwrap();
     assert_eq!(source_up(&collector, "claude"), None);
     collector.pass(now()).unwrap();
     assert_eq!(source_up(&collector, "claude"), Some(0.0));
@@ -566,7 +579,7 @@ fn unreadable_missing_and_overfull_sources_are_reported_by_the_up_gauge() {
     assert!(collector.series.is_empty());
 
     let rig = Rig::new();
-    let mut collector = Collector::open(rig.config(1), keys(), WEEK, now()).unwrap();
+    let mut collector = Collector::open(rig.config(1), keys(), now()).unwrap();
     collector.pass(now()).unwrap();
     write_claude_session(&rig);
     let overflow = now();
@@ -671,13 +684,82 @@ fn a_resumed_session_that_copies_requests_does_not_count_them_again() {
     assert_eq!(series(&collector)[&lead].0, usage(1111, 0, 0, 4));
 }
 
+#[trace("FR-065-AC-1", "FR-065-AC-6")]
+#[test]
+fn the_first_run_learns_existing_request_ids_and_an_expired_call_is_never_counted() {
+    let rig = Rig::new();
+    let project = rig.claude.join("proj");
+    append(
+        &project.join("S1.jsonl"),
+        &[
+            user("/code-lead SWM-0"),
+            assistant("A", "m", [1, 0, 0, 1]),
+            assistant("B", "m", [10, 0, 0, 1]),
+        ],
+    );
+    let mut collector = rig.open();
+    collector.pass(now()).unwrap();
+    assert!(collector.series.is_empty(), "the first run counts nothing");
+
+    // A session resumed from one that existed before the first run repeats its requests.
+    append(
+        &project.join("S2.jsonl"),
+        &[
+            user("/code-lead SWM-0"),
+            assistant("A", "m", [1, 0, 0, 1]),
+            assistant("B", "m", [10, 0, 0, 1]),
+            user("continue"),
+            assistant("C", "m", [100, 0, 0, 1]),
+        ],
+    );
+    collector.pass(now()).unwrap();
+    let lead = key("SWM", "", Role::Lead, "m", Harness::Claude);
+    assert_eq!(series(&collector)[&lead].0, usage(100, 0, 0, 1));
+
+    // A copied call older than the id retention may have lost its id, so it is never counted;
+    // a recent call and one with no readable timestamp are.
+    let expired = chrono::DateTime::from_timestamp(now() - 31 * 86_400, 0)
+        .unwrap()
+        .to_rfc3339();
+    let recent = chrono::DateTime::from_timestamp(now() - 60, 0)
+        .unwrap()
+        .to_rfc3339();
+    append(
+        &project.join("S3.jsonl"),
+        &[
+            user("/code-lead SWM-0"),
+            at(assistant("OLD", "m", [1000, 0, 0, 1]), &expired),
+            at(assistant("NEW", "m", [10_000, 0, 0, 1]), &recent),
+            assistant("UNDATED", "m", [100_000, 0, 0, 1]),
+        ],
+    );
+    collector.pass(now()).unwrap();
+    assert_eq!(series(&collector)[&lead].0, usage(110_100, 0, 0, 3));
+}
+
+#[trace("FR-065-AC-5")]
+#[test]
+fn a_series_retention_below_the_minimum_is_refused() {
+    let rig = Rig::new();
+    let mut config = rig.config(4_000);
+    config.retention_seconds = MIN_RETENTION_SECS - 1;
+    let error = Collector::open(config, keys(), now()).err().unwrap();
+    assert!(
+        matches!(error, SessionCostError::Retention { .. }),
+        "{error}"
+    );
+}
+
 #[trace("FR-065-AC-5", "FR-065-AC-6")]
 #[test]
 fn an_idle_file_reads_on_from_its_mark_and_a_shrunk_file_is_a_held_reset() {
     let rig = Rig::new();
     let main = rig.claude.join("proj").join("S1.jsonl");
     let start = now();
-    let mut collector = Collector::open(rig.config(4_000), keys(), 60, start).unwrap();
+    let mut config = rig.config(4_000);
+    config.retention_seconds = MIN_RETENTION_SECS;
+    let retention = MIN_RETENTION_SECS as i64;
+    let mut collector = Collector::open(config.clone(), keys(), start).unwrap();
     collector.pass(start).unwrap();
     append(
         &main,
@@ -687,9 +769,8 @@ fn an_idle_file_reads_on_from_its_mark_and_a_shrunk_file_is_a_held_reset() {
     let lead = key("SWM", "", Role::Lead, "m", Harness::Claude);
     assert_eq!(series(&collector)[&lead].0, usage(1, 0, 0, 1));
 
-    // An hour later the file is past the 60-second retention: its series and request ids
-    // leave, its read position stays.
-    let later = start + 3_600;
+    // Past the retention the file's series and request ids leave; its read position stays.
+    let later = start + retention + 3_600;
     collector.pass(later).unwrap();
     assert!(collector.series.is_empty());
     append(
@@ -724,7 +805,7 @@ fn an_idle_file_reads_on_from_its_mark_and_a_shrunk_file_is_a_held_reset() {
     collector.pass(later + 60).unwrap();
     assert_eq!(source_up(&collector, "claude"), Some(0.0), "held");
     drop(collector);
-    let mut collector = Collector::open(rig.config(4_000), keys(), 60, later).unwrap();
+    let mut collector = Collector::open(config, keys(), later).unwrap();
     collector.pass(later + 120).unwrap();
     assert_eq!(
         source_up(&collector, "claude"),

@@ -30,6 +30,15 @@ pub const FIRST_CALL_METRIC: &str = "ix_session_first_call_input_tokens_total";
 pub const SOURCE_UP_METRIC: &str = "ix_session_cost_source_up";
 /// Gauge, the Unix second from which the collector has counted usage.
 pub const COUNTING_SINCE_METRIC: &str = "ix_session_cost_counting_since_seconds";
+/// Gauge, the seconds a series and a request id are kept without growing or being seen.
+pub const RETENTION_METRIC: &str = "ix_session_cost_retention_seconds";
+/// Smallest series retention the exporter accepts: two weeks, so the default seven-day
+/// lookback plus the reader's margin stays below it.
+pub const MIN_RETENTION_SECS: u64 = 14 * 86_400;
+/// `born` label: the Unix second a series' counting began. A series dropped after its
+/// retention and counted again later is another series, so a reader never subtracts one
+/// life's value from another's.
+pub const BORN_LABEL: &str = "born";
 
 /// `key` label of usage whose session names no configured tracker key.
 pub const UNATTRIBUTED_KEY: &str = "unattributed";

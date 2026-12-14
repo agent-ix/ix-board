@@ -17,12 +17,16 @@ use super::config::{RetroConfig, format_window};
 use super::metrics::{Frame, pull_request_ref};
 use super::sources::{GithubSource, LinearSource, Sources};
 use crate::session_cost::{
-    CALLS_METRIC, COUNTING_SINCE_METRIC, DISPATCHES_METRIC, FIRST_CALL_METRIC, Harness, Role,
-    SOURCE_UP_METRIC, TOKENS_METRIC, TokenKind, UNATTRIBUTED_KEY, Usage,
+    BORN_LABEL, CALLS_METRIC, COUNTING_SINCE_METRIC, DISPATCHES_METRIC, FIRST_CALL_METRIC, Harness,
+    RETENTION_METRIC, Role, SOURCE_UP_METRIC, TOKENS_METRIC, TokenKind, UNATTRIBUTED_KEY, Usage,
 };
 
 /// Default usage range for a merged pull request's ticket.
 pub const DEFAULT_LOOKBACK_SECS: u64 = 7 * 86_400;
+
+/// How far the lookback must stay below the collector's series retention: a day covers the
+/// pass interval, scrape staleness and clock skew between hosts.
+pub const RETENTION_MARGIN_SECS: u64 = 86_400;
 
 /// USD per million tokens of each kind.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
@@ -571,8 +575,11 @@ fn breakdown(key: BreakdownKey, acc: Accumulated, prices: &BTreeMap<String, Pric
     }
 }
 
-/// Fails unless every harness source was up for the whole lookback and every exporter has
-/// counted since before the lookback started.
+/// Fails unless every harness source was up for the whole lookback, every exporter that served
+/// session series inside the lookback is still served at its end, every exporter has counted
+/// since before the lookback started, and the lookback plus [`RETENTION_MARGIN_SECS`] is below
+/// every collector's series retention, so no series a reader needs was dropped inside the range.
+#[implements("FR-065-AC-9")]
 fn coverage(
     cost: &dyn CostSource,
     now: f64,
@@ -604,6 +611,8 @@ fn coverage(
             }
         }
     }
+    absent_exporters(cost, now, lookback)?;
+    retention(cost, now, lookback_secs, lookback)?;
     let since = cost.query(&format!("max({COUNTING_SINCE_METRIC})"), now)?;
     let start = now - lookback_secs as f64;
     match since.first() {
@@ -615,9 +624,59 @@ fn coverage(
     }
 }
 
+/// Every exporter that served [`SOURCE_UP_METRIC`] at any time in the lookback must have a sample
+/// at its end: the series of one that is gone have no value at either end and would drop out of
+/// the sums unseen, and which rows they belong to cannot be told.
+fn absent_exporters(cost: &dyn CostSource, now: f64, lookback: &str) -> Result<(), String> {
+    let exporters = |samples: Vec<Sample>| -> BTreeSet<String> {
+        samples
+            .iter()
+            .map(|sample| exporter(&sample.labels))
+            .collect()
+    };
+    let in_range = exporters(cost.query(
+        &format!("last_over_time({SOURCE_UP_METRIC}[{lookback}])"),
+        now,
+    )?);
+    let at_end = exporters(cost.query(SOURCE_UP_METRIC, now)?);
+    let missing: Vec<String> = in_range.difference(&at_end).cloned().collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{} exporter instance(s) served session series within the last {lookback} but have no sample at the snapshot ({}), so their usage cannot be read",
+        missing.len(),
+        missing.join("; ")
+    ))
+}
+
+/// The lookback plus [`RETENTION_MARGIN_SECS`] must be below every collector's series
+/// retention. A series is dropped only after the retention without growth, so a series a reader
+/// sees at the range start and not at its end did not grow inside the range, and a series counted
+/// again after being dropped is a new series with its own `born` label.
+fn retention(
+    cost: &dyn CostSource,
+    now: f64,
+    lookback_secs: u64,
+    lookback: &str,
+) -> Result<(), String> {
+    let shortest = cost
+        .query(RETENTION_METRIC, now)?
+        .iter()
+        .map(|sample| sample.value)
+        .reduce(f64::min)
+        .ok_or_else(|| format!("no {RETENTION_METRIC} series"))?;
+    if ((lookback_secs + RETENTION_MARGIN_SECS) as f64) < shortest {
+        return Ok(());
+    }
+    Err(format!(
+        "the lookback {lookback} plus a one-day margin is not below the collector series retention of {shortest} seconds, so a series could be dropped and counted again inside the range"
+    ))
+}
+
 /// Labels a session series sets itself; the rest name the exporter that served it.
-const SERIES_LABELS: [&str; 7] = [
-    "__name__", "key", "ticket", "role", "model", "harness", "kind",
+const SERIES_LABELS: [&str; 8] = [
+    "__name__", "key", "ticket", "role", "model", "harness", "kind", BORN_LABEL,
 ];
 
 /// The exporter a sample came from: its labels other than the series' own.
@@ -638,8 +697,11 @@ fn count(value: f64) -> Option<u64> {
 /// How much each series matching `selector` grew from `start` to `end`: the counter value at
 /// `end` minus the value at `start`. The collector keeps its counters across restarts, so a
 /// series absent at `start` from an exporter that was serving then had not been born and
-/// started at zero. A counter that went down, a series that stopped being served, or a series
-/// from an exporter not served at `start` makes its ticket or key unreadable instead.
+/// started at zero. A series present at `start` and absent at `end` from an exporter served at
+/// `end` was dropped after the series retention without growth, which [`retention`] puts
+/// before `start`, so it grew by zero. A counter that went down, a series whose exporter stopped
+/// being served, or a series from an exporter not served at `start` makes its ticket or key
+/// unreadable instead.
 #[implements("FR-065-AC-7", "FR-065-AC-9")]
 fn growth(
     cost: &dyn CostSource,
@@ -650,6 +712,11 @@ fn growth(
 ) -> Result<Grown, String> {
     let serving: BTreeSet<String> = cost
         .query(SOURCE_UP_METRIC, start)?
+        .iter()
+        .map(|sample| exporter(&sample.labels))
+        .collect();
+    let serving_at_end: BTreeSet<String> = cost
+        .query(SOURCE_UP_METRIC, end)?
         .iter()
         .map(|sample| exporter(&sample.labels))
         .collect();
@@ -704,6 +771,9 @@ fn growth(
                     "{} has no value at the window start because its exporter was not served then",
                     described()
                 )),
+                (None, Some(first)) if serving_at_end.contains(&exporter(labels)) => count(first)
+                    .map(|_| 0)
+                    .ok_or_else(|| format!("{} is not a whole count", described())),
                 (None, _) => Err(format!(
                     "{} stopped being served inside the window",
                     described()

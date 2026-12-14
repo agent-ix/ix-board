@@ -276,6 +276,14 @@ impl Config {
                 "invalid retention, storage budget or polling interval",
             ));
         }
+        const _: () = assert!(crate::session_cost::MIN_RETENTION_SECS == 1_209_600);
+        if let Some(session_cost) = &self.session_cost
+            && session_cost.validate().is_err()
+        {
+            return Err(Error::Invalid(
+                "session_cost.retention_seconds is below the minimum of 1209600 (14 days)",
+            ));
+        }
         let mut keys = BTreeSet::new();
         for scope in &self.scopes {
             for id in [&scope.team_id, &scope.scope_id] {

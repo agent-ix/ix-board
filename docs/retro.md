@@ -109,33 +109,43 @@ Add a `session_cost` object to the exporter configuration:
   "claude_projects": "/home/agent/.claude/projects",
   "codex_sessions": "/home/agent/.codex/sessions",
   "max_series": 4000,
-  "down_hold_secs": 900
+  "down_hold_secs": 900,
+  "retention_seconds": 2592000
 }
 ```
 
 Only `state_path` is required. The directories default to `$HOME/.claude/projects` and
 `$HOME/.codex/sessions`; `max_series` defaults to 4,000 and `down_hold_secs` to 900.
+`retention_seconds` defaults to 30 days and must be at least 14 days: a series that has not
+grown, and a request id not seen, for that long is dropped. Keep it above the retro `lookback`
+plus one day, or the retro reports the family unavailable.
 
 | Series | Labels | Meaning |
 |---|---|---|
-| `ix_session_tokens_total` | `key`, `ticket`, `role`, `model`, `harness`, `kind` | Tokens by kind: `input` (fresh), `cache_write`, `cache_read`, `output`. |
-| `ix_session_calls_total` | `key`, `ticket`, `role`, `model`, `harness` | Model calls. |
+| `ix_session_tokens_total` | `key`, `ticket`, `role`, `model`, `harness`, `born`, `kind` | Tokens by kind: `input` (fresh), `cache_write`, `cache_read`, `output`. |
+| `ix_session_calls_total` | `key`, `ticket`, `role`, `model`, `harness`, `born` | Model calls. |
 | `ix_session_dispatches_total` | same | Dispatches whose first call was read. |
 | `ix_session_first_call_input_tokens_total` | same | Context tokens of each dispatch's first call. |
 | `ix_session_cost_source_up` | `harness` | 0 for `down_hold_secs` after a pass that could not count every call, otherwise 1. |
 | `ix_session_cost_counting_since_seconds` | none | Unix second from which usage has been counted. |
+| `ix_session_cost_retention_seconds` | none | The collector's `retention_seconds`. |
 
 `key` is the tracker key of the ticket (`SWM` for `SWM-7`), or of the session for usage that
 names no ticket, or `unattributed`. The exporter does not choose a program, because several
-programs may share a key; the retro selects ticket series by ticket id.
+programs may share a key; the retro selects ticket series by ticket id. `born` is the Unix second
+the series began counting: a series dropped after the retention and counted again later is a new
+series.
 
 How usage is attributed:
 
 - A Claude request is counted once on the host, in the file that shows it first. A fork repeats
   the calls it inherited and a resumed session repeats earlier requests; neither is counted
-  again.
+  again. A call whose own timestamp is older than `retention_seconds` is never counted, because
+  its id may have been dropped.
 - A Codex thread counts the increase between its cumulative `token_count` totals. A fork rollout
-  is named by its own first `session_meta`; the parent history it copies is not counted.
+  is named by its own first `session_meta`; its own items start at the first `agent_message`
+  addressed to its agent path. The parent history it copies, including messages other agents
+  sent to the parent, is not counted or read for a ticket or role.
 - The ticket is the first tracker id in a subagent's dispatch description, otherwise in its
   dispatch text. Tracker ids use the `linear_team` keys of the exporter's programs. A subagent
   naming no ticket keeps the key of its session or parent thread.
@@ -150,7 +160,8 @@ The collector saves its counters, each file's read position, the request ids it 
 held source event to `state_path`, so a restart neither loses nor recounts lines. A file keeps
 its read position while it exists, so a file that changes again after a long idle time is
 counted only from where it was left. A file that becomes shorter, or is replaced, is counted from
-its new end and holds the source down. The first run counts only lines written after it starts.
+its new end and holds the source down. The first run reads existing files for their request ids and counts only lines written after it
+starts.
 A state file of another version is refused; delete it to start again.
 
 ### Retro configuration
@@ -183,7 +194,8 @@ A model with no price reports its tokens with `cost_usd` null and a `cost_reason
 program's repositories merged inside the window. Each row has the merged pull requests, the
 tokens and notional cost over `lookback`, and a `breakdown` by role, model and harness with
 `calls`, `dispatches`, `first_call_input_mean` and `context_per_call_mean`. Usage is each
-counter's value at the end of the range minus its value at the start. `cost.overhead` has the
+counter's value at the end of the range minus its value at the start; a series dropped inside the
+range after the retention had not grown. `cost.overhead` has the
 usage that names no ticket over the window, by tracker key, with `tokens_per_day`.
 `cost.shared_keys` lists the program's tracker keys that another registered program also uses.
 
@@ -197,7 +209,9 @@ shared key SWM: programs SWM, TOOLING; its tickets and overhead are not this pro
 A row has `tokens` and `cost_usd` null with a `reason` when the ticket has no usage series, or
 when one of its counters went down, stopped being served or has no starting value. The family is
 `unavailable` with a `reason` and no rows when the Prometheus URL is not configured or a query
-fails, when a harness source was absent or down within the lookback, when a collector started
+fails, when a harness source was absent or down within the lookback, when an exporter instance that
+served within the lookback has no sample at the snapshot, when the lookback plus one day is not
+below the served `ix_session_cost_retention_seconds` (or none is served), when a collector started
 counting inside the lookback, or when the pull requests or Linear attachments cannot be read
 completely.
 

@@ -141,13 +141,8 @@ fn spawn_session_cost(
             .iter()
             .filter_map(|scope| scope.selectors.team.clone()),
     );
-    let mut collector = SessionCost::open(
-        session_cost,
-        keys,
-        config.retention_seconds,
-        now_ms()? / 1000,
-    )
-    .map_err(|error| Error::Source(error.to_string()))?;
+    let mut collector = SessionCost::open(session_cost, keys, now_ms()? / 1000)
+        .map_err(|error| Error::Source(error.to_string()))?;
     let interval = Duration::from_secs(config.activity_interval_seconds);
     thread::spawn(move || {
         loop {
