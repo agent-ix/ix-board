@@ -19,6 +19,11 @@ security_critical: false
 [FR-065](./functional/FR-065-retro-cost-per-pr.md) reports tokens and notional
 cost per merged pull request from session transcripts.
 
+[FR-066](./functional/FR-066-review-post.md) records a review or a
+disposition round on the ticket in one command, and
+[FR-067](./functional/FR-067-review-merge-ready.md) tells a code lead whether
+a pull request's review record allows a merge.
+
 [FR-064](./functional/FR-064-linear-duty-recovery.md) covers reviews and
 merge train handoffs recorded on Linear tickets.
 

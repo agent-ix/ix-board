@@ -35,6 +35,7 @@ mod reference_warnings;
 mod relay_address;
 mod relay_identity;
 pub mod retro;
+pub mod review;
 mod scope;
 mod scope_activity;
 pub mod session_cost;
@@ -81,7 +82,7 @@ pub use hygiene::{
     ScopeBaseline, ScopeBaselineIssue, ScopeChange, ScopeHygieneReport, ScopeMembershipChange,
     StaleIssueFinding, TITLE_PAIR_LIMIT,
 };
-pub use linear::{LinearGraphQlSource, MarkerComment};
+pub use linear::{LinearGraphQlSource, MarkerComment, TicketComment};
 pub use model::{
     ChunkIssue, Initiative, Issue, IssueBatch, IssueId, Milestone, NextStep, Project, ProjectChunk,
     ProjectCompletion, ProjectId, ProjectPriority, ProjectRunStatus, ProjectStatusCategory,

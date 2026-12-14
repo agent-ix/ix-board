@@ -67,6 +67,11 @@ enum Command {
         #[command(subcommand)]
         command: ix_board::lead::Command,
     },
+    /// Record a review on the tracker ticket, or check whether a PR's review allows a merge.
+    Review {
+        #[command(subcommand)]
+        command: ix_board::review::Command,
+    },
     /// Check scoped coordinator obligations and bounded Claude Stop reminders.
     Coordinator {
         #[command(subcommand)]
@@ -791,6 +796,7 @@ fn main() -> std::process::ExitCode {
     }
     match cli.command {
         Command::Lead { command } => return ix_board::lead::run(command),
+        Command::Review { command } => return ix_board::review::run(command),
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
@@ -3476,7 +3482,7 @@ fn run_linear(command: Command) -> Result<Output, Error> {
     let source = LinearGraphQlSource::from_env()?;
     let mut service = ReadService::open_default(source)?;
     let result = match command {
-        Command::Coordinator { .. } | Command::Lead { .. } => {
+        Command::Coordinator { .. } | Command::Lead { .. } | Command::Review { .. } => {
             unreachable!("guards are handled before network dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),

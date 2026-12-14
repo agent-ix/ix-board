@@ -540,16 +540,19 @@ impl Collector {
                             .map(|p| (format!("{}#{}", p.repo, p.number), p.created_at))
                             .collect();
                         let mut comments = Vec::new();
+                        // Reviewer markers from one hour before the window, so the owner of
+                        // an SR id posted just before the window still outranks its loser.
+                        let window = now as f64 / 1000.0 - 86400.0;
                         for repo in &cfg.repos {
-                            comments.extend(client.fetch_marker_comments(
+                            comments.extend(client.fetch_ticket_marker_comments(
                                 "<!-- reviewer ",
                                 &format!("repo={repo} "),
-                                Some(now as f64 / 1000.0 - 86400.0),
+                                window - 3600.0,
                             )?);
-                            comments.extend(client.fetch_marker_comments(
+                            comments.extend(client.fetch_ticket_marker_comments(
                                 "<!-- reviewer-dispositions ",
                                 &format!("repo={repo} "),
-                                Some(now as f64 / 1000.0 - 86400.0),
+                                window,
                             )?);
                         }
                         super::reviews::calculate(
