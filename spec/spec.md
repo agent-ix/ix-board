@@ -16,6 +16,9 @@ security_critical: false
 
 ## Purpose
 
+[FR-065](./functional/FR-065-retro-cost-per-pr.md) reports tokens and notional
+cost per merged pull request from session transcripts.
+
 [FR-064](./functional/FR-064-linear-duty-recovery.md) covers reviews and
 merge train handoffs recorded on Linear tickets.
 
