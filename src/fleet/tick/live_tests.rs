@@ -728,3 +728,36 @@ fn fleet_signals_tick_respects_selected_duty_and_message_backlog() {
         }
     }
 }
+
+#[trace("FR-038-AC-34")]
+#[test]
+fn outside_the_ready_queue_the_need_read_is_complete_and_empty_without_projects() {
+    for mode in [
+        crate::program_review::AssignmentMode::Blocks,
+        crate::program_review::AssignmentMode::Chunks,
+    ] {
+        let sources = LiveSources {
+            timeout: Duration::from_secs(1),
+            config: FleetConfig {
+                assignment: mode,
+                ..FleetConfig::default()
+            },
+            report: Arc::new(empty_report()),
+            leases: None,
+            settings: TickSettings::default(),
+            host_busy: BTreeMap::new(),
+            lanes: Vec::new(),
+            classes: BTreeMap::new(),
+            host_lane_counts: BTreeMap::new(),
+            github: Arc::new(crate::fleet::github::PullRequestReads::new(
+                "http://127.0.0.1:9/graphql",
+                None,
+                Duration::from_secs(1),
+            )),
+        };
+        let read = sources.need_ready_tickets().unwrap();
+        assert!(read.projects.is_empty());
+        assert!(read.complete);
+        assert!(read.unavailable.is_empty());
+    }
+}

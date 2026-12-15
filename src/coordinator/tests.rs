@@ -84,6 +84,7 @@ fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observat
             unavailable: Vec::new(),
         },
         faults: BTreeMap::new(),
+        assignment: Default::default(),
     }
 }
 
@@ -1980,4 +1981,86 @@ fn fleet_signals_coordinator_respects_duty_request_and_relay_backlog() {
     let result = observe(at + 2 * MINUTE, worker);
     assert_eq!(result.findings[0].ticket.as_deref(), Some("QSL-4462"));
     assert!(result.findings[0].action.contains("REVIEW"));
+}
+
+fn blocks_lane(class: ClassKind, ticket: Option<&str>) -> LaneObservation {
+    LaneObservation {
+        lane: "host-a:prog:lane-1".into(),
+        ..lane(class, ticket)
+    }
+}
+
+fn blocks_observation(at: i64, lane: LaneObservation) -> Observation {
+    Observation {
+        assignment: crate::program_review::AssignmentMode::Blocks,
+        ..observation(at, vec![lane], &[])
+    }
+}
+
+#[test]
+#[trace("FR-054-AC-23")]
+fn blocks_mode_staffs_an_idle_unassigned_lane_without_a_ready_queue() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let mut report = None;
+    for at in [START, START + 5 * MINUTE, START + 10 * MINUTE] {
+        report = Some(
+            store
+                .observe(
+                    PROGRAM,
+                    &entry(true),
+                    blocks_observation(at, blocks_lane(ClassKind::Idle, None)),
+                )
+                .expect("blocks observation"),
+        );
+    }
+    let report = report.expect("observed");
+    assert_ne!(report.result, ResultKind::NoReadyWork);
+    let finding = report
+        .findings
+        .iter()
+        .find(|finding| finding.kind == ConditionKind::NeedsAssignment)
+        .expect("an idle unassigned lane needs a Block");
+    assert!(finding.eligible, "suppressed: {:?}", finding.suppressed);
+    assert!(finding.action.contains("--block"), "{}", finding.action);
+    assert!(!finding.action.contains("ready candidates"));
+    let prompt = claim(&mut store, PROGRAM, START + 10 * MINUTE)
+        .expect("the staffing finding is delivered with an empty ready queue");
+    assert!(prompt.contains("host-a:prog:lane-1"), "{prompt}");
+
+    let assigned = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            blocks_observation(
+                START + 15 * MINUTE,
+                blocks_lane(ClassKind::Idle, Some("PROG-1")),
+            ),
+        )
+        .expect("assigned observation");
+    assert!(
+        assigned
+            .findings
+            .iter()
+            .all(|finding| finding.kind != ConditionKind::NeedsAssignment),
+        "a lane holding a scope no longer needs assignment"
+    );
+}
+
+#[test]
+#[trace("FR-054-AC-23")]
+fn ready_queue_mode_keeps_no_ready_work_for_the_same_lane() {
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store =
+        open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
+    let report = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(START, vec![blocks_lane(ClassKind::Idle, None)], &[]),
+        )
+        .expect("ready queue observation");
+    assert_eq!(report.result, ResultKind::NoReadyWork);
+    assert!(report.findings.is_empty());
 }

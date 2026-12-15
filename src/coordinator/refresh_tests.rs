@@ -81,6 +81,7 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
             unavailable: vec!["worker source unavailable".into()],
         },
         faults: BTreeMap::from([("worker_source".into(), "worker evidence unavailable".into())]),
+        assignment: Default::default(),
     }
 }
 

@@ -1174,4 +1174,52 @@ mod tests {
         }));
         assert!(result.resolved.is_empty());
     }
+
+    #[trace("FR-038-AC-34")]
+    #[test]
+    fn a_complete_empty_need_read_emits_nothing_and_resolves_open_requests() {
+        let report = FleetReport {
+            schema_version: 1,
+            complete: true,
+            run_ms: 2_000,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        let settings = TickSettings::default();
+        let facts = TickFacts {
+            need_ready_tickets: Some(Vec::new()),
+            need_ready_tickets_complete: Some(true),
+            ..TickFacts::default()
+        };
+        let open = [OpenAction {
+            id: 9,
+            kind: ActionKind::NeedReadyTickets,
+            subject: "PROG".to_owned(),
+            started_at: 1_000,
+            due_by: 2_000,
+            rung: None,
+            parent: None,
+        }];
+        let result = plan(&PlanInput {
+            report: &report,
+            first_seen: &[],
+            settings: &settings,
+            interval_ms: 300_000,
+            facts: &facts,
+            capacity: &Capacity::default(),
+            orders: &StandingOrders::Missing,
+            open: &open,
+        });
+        assert!(
+            result
+                .actions
+                .iter()
+                .all(|action| action.action.kind != ActionKind::NeedReadyTickets)
+        );
+        assert_eq!(result.resolved.len(), 1);
+    }
 }

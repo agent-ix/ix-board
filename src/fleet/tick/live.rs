@@ -119,8 +119,17 @@ impl TickSources for LiveSources {
     }
 
     #[implements("FR-041-AC-5")]
-    #[implements("FR-041-AC-24")]
+    #[implements("FR-041-AC-24", "FR-038-AC-34")]
     fn need_ready_tickets(&self) -> Result<super::NeedReadyTicketsRead, Unread> {
+        // Outside the ready queue nobody asks a planner for tickets. A complete empty read also
+        // resolves any open request left from an earlier mode.
+        if !self.config.assignment.is_ready_queue() {
+            return Ok(super::NeedReadyTicketsRead {
+                projects: Vec::new(),
+                complete: true,
+                unavailable: Vec::new(),
+            });
+        }
         if self.config.saturation_projects.is_empty() {
             return Err(Unread::Failed(SourceError(
                 "fleet.saturation_projects is empty".to_owned(),

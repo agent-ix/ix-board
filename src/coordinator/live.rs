@@ -293,6 +293,7 @@ pub(super) fn collect(
         lanes,
         inventory,
         faults,
+        assignment: scope.assignment,
     })
 }
 
@@ -774,6 +775,7 @@ mod tests {
                 unavailable: Vec::new(),
             },
             faults: BTreeMap::new(),
+            assignment: Default::default(),
         }
     }
 
@@ -813,6 +815,7 @@ mod tests {
         };
         let scope = ProgramScope {
             automation: Default::default(),
+            assignment: Default::default(),
             version: crate::program_review::PROGRAM_SCHEMA_VERSION,
             program: "qsl".into(),
             enforce: false,

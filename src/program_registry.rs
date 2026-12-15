@@ -1132,6 +1132,8 @@ pub struct ProgramFields {
     pub feedback_project: Option<String>,
     /// Whether the coordinator guard enforces.
     pub enforce: Option<bool>,
+    /// How the program's lanes get work.
+    pub assignment: Option<crate::program_review::AssignmentMode>,
 }
 
 /// Rewrites the given fields of a program and returns it as written.
@@ -1140,7 +1142,7 @@ pub struct ProgramFields {
 ///
 /// No field is given, an address is not `server:workspace:tab`, a value is empty, or the edit
 /// fails.
-#[implements("FR-055-AC-17", "FR-061-AC-6", "FR-068-AC-1")]
+#[implements("FR-055-AC-17", "FR-061-AC-6", "FR-068-AC-1", "FR-055-AC-24")]
 pub fn set_fields(
     store: &mut dyn ProgramStore,
     program: &str,
@@ -1172,10 +1174,14 @@ pub fn set_fields(
         }
         changes.push((key, value));
     }
-    if changes.is_empty() && fields.enforce.is_none() && !fields.clear_coordinator {
+    if changes.is_empty()
+        && fields.enforce.is_none()
+        && fields.assignment.is_none()
+        && !fields.clear_coordinator
+    {
         return Err(entry(
             "pass at least one of --coordinator, --clear-coordinator, --orchestrator, --planner, --workspace, \
-             --linear-team, --feedback-project, --enforce"
+             --linear-team, --feedback-project, --enforce, --assignment"
                 .to_owned(),
         ));
     }
@@ -1193,6 +1199,9 @@ pub fn set_fields(
         }
         if let Some(enforce) = fields.enforce {
             scope.enforce = enforce;
+        }
+        if let Some(assignment) = fields.assignment {
+            scope.assignment = assignment;
         }
         if fields.clear_coordinator {
             if scope.enforce || changes.iter().any(|(key, _)| *key == "coordinator") {
@@ -1761,6 +1770,35 @@ mod tests {
             set_fields(&mut store, "EXAMPLE", "x", on)
                 .unwrap()
                 .enforce()
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-24")]
+    fn program_set_changes_the_assignment_mode_alone() {
+        use crate::program_review::AssignmentMode;
+        let mut store = store();
+        assert_eq!(
+            reread(&mut store).scope().assignment,
+            AssignmentMode::ReadyQueue
+        );
+        let blocks = ProgramFields {
+            assignment: Some(AssignmentMode::Blocks),
+            ..ProgramFields::default()
+        };
+        let edited = set_fields(&mut store, "EXAMPLE", "x", blocks).unwrap();
+        assert_eq!(edited.scope().assignment, AssignmentMode::Blocks);
+        let program = reread(&mut store);
+        assert_eq!(program.scope().assignment, AssignmentMode::Blocks);
+        assert_eq!(program.scope().linear_team.as_deref(), Some("EX"));
+        let back = ProgramFields {
+            assignment: Some(AssignmentMode::ReadyQueue),
+            ..ProgramFields::default()
+        };
+        set_fields(&mut store, "EXAMPLE", "x", back).unwrap();
+        assert_eq!(
+            reread(&mut store).scope().assignment,
+            AssignmentMode::ReadyQueue
         );
     }
 

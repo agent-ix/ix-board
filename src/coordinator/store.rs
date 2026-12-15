@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ix_trace_rs::implements;
+
+use crate::program_review::AssignmentMode;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 
@@ -218,6 +220,7 @@ impl Store {
         "FR-054-AC-16",
         "FR-054-AC-17",
         "FR-054-AC-22",
+        "FR-054-AC-23",
         "FR-059-AC-5"
     )]
     fn observe_inner(
@@ -329,6 +332,7 @@ impl Store {
             transaction.execute("INSERT INTO guard_binding_hints(coordinator,program,binding) VALUES(?1,?2,?3) ON CONFLICT(coordinator,program) DO UPDATE SET binding=excluded.binding", params![entry.coordinator, program, encoded]).map_err(error)?;
         }
         let mut stored = read_conditions(&transaction, &entry.coordinator, program)?;
+        let ready_queue = observation.assignment.is_ready_queue();
         let mut findings = BTreeMap::new();
         for lane in &observation.lanes {
             let old_lane = previous
@@ -406,7 +410,9 @@ impl Store {
                 } else {
                     sampled_since
                 };
-                if first_ticket.is_some() || !observation.inventory.ready.is_empty() {
+                // Outside the ready queue an idle unassigned lane needs work whatever the queue holds.
+                if first_ticket.is_some() || !ready_queue || !observation.inventory.ready.is_empty()
+                {
                     let mut finding = prior.cloned().unwrap_or_else(|| Finding {
                         id: id.clone(),
                         lane: lane.lane.clone(),
@@ -429,6 +435,10 @@ impl Store {
                         format!(
                             "Resume assigned ticket {ticket}, the first actionable item in the lane's assignment list"
                         )
+                    } else if observation.assignment == AssignmentMode::Blocks {
+                        "Assign the next Block: `ix-board fleet assign <lane> --block <slug> <tickets>` (no ready queue in blocks mode)".to_owned()
+                    } else if observation.assignment == AssignmentMode::Chunks {
+                        "Assign the next plan chunk (`ix-board scope plan`); no ready queue in chunks mode".to_owned()
                     } else {
                         format!(
                             "Assign the next eligible scoped ticket; ready candidates: {}",
@@ -446,9 +456,12 @@ impl Store {
                         finding.action.push_str("; ");
                         finding.action.push_str(check);
                     }
-                    finding.suppressed = if assignments.is_none()
-                        || (kind == ConditionKind::NeedsAssignment
-                            && observation.inventory.ready.is_empty())
+                    finding.suppressed = if !ready_queue && assignments.is_none() {
+                        Some("ownership_unknown".into())
+                    } else if ready_queue
+                        && (assignments.is_none()
+                            || (kind == ConditionKind::NeedsAssignment
+                                && observation.inventory.ready.is_empty()))
                     {
                         Some("ownership_or_readiness_unknown".into())
                     } else if observation.observed_ms.saturating_sub(since) < IDLE_AFTER_MS {
@@ -524,6 +537,14 @@ impl Store {
                         && observation.inventory.complete
                         && observation.binding.is_some()
                 }
+                ConditionKind::NeedsAssignment if !ready_queue => row.is_some_and(|lane| {
+                    lane.unavailable.is_none()
+                        && (matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
+                            || lane
+                                .assignments
+                                .as_ref()
+                                .is_some_and(|held| !held.is_empty()))
+                }),
                 ConditionKind::NeedsAssignment => row.is_some_and(|lane| {
                     lane.unavailable.is_none()
                         && (matches!(lane.class, ClassKind::Working | ClassKind::Waiting)
@@ -584,7 +605,8 @@ impl Store {
             ResultKind::Unknown
         } else if waiting {
             ResultKind::Waiting
-        } else if observation.inventory.ready.is_empty()
+        } else if ready_queue
+            && observation.inventory.ready.is_empty()
             && observation
                 .lanes
                 .iter()
@@ -607,6 +629,7 @@ impl Store {
             scope_revision: observation.scope_revision,
             observed_ms: observation.observed_ms,
             complete,
+            assignment: observation.assignment,
             result,
             binding: observation.binding,
             lanes: observation.lanes,
@@ -619,7 +642,13 @@ impl Store {
         Ok(report)
     }
 
-    #[implements("FR-054-AC-5", "FR-054-AC-6", "FR-054-AC-7", "FR-054-AC-22")]
+    #[implements(
+        "FR-054-AC-5",
+        "FR-054-AC-6",
+        "FR-054-AC-7",
+        "FR-054-AC-22",
+        "FR-054-AC-23"
+    )]
     pub(super) fn claim(
         &mut self,
         program: &str,
@@ -682,7 +711,9 @@ impl Store {
                     .actionable_tickets
                     .contains(&ticket.to_ascii_uppercase())
             };
+            // Outside the ready queue staffing does not draw on ready tickets.
             if finding.kind == ConditionKind::NeedsAssignment
+                && report.assignment.is_ready_queue()
                 && (staffing_claims >= report.inventory.ready.len()
                     || !report
                         .inventory
@@ -1219,6 +1250,7 @@ mod generation_race_tests {
                         unavailable: Vec::new(),
                     },
                     faults: BTreeMap::new(),
+                    assignment: Default::default(),
                 },
                 &first,
             )
@@ -1236,6 +1268,7 @@ mod generation_race_tests {
             scope_revision: "newer".into(),
             observed_ms: 2_000,
             complete: false,
+            assignment: Default::default(),
             result: ResultKind::Unknown,
             binding: None,
             lanes: Vec::new(),

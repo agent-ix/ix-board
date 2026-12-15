@@ -192,6 +192,9 @@ pub enum ProgramCommand {
         /// Whether the coordinator guard blocks turns and spends reminders.
         #[arg(long)]
         enforce: Option<bool>,
+        /// How the program's lanes get work: blocks, chunks or ready_queue.
+        #[arg(long, value_enum)]
+        assignment: Option<ix_board::program_review::AssignmentMode>,
     },
     /// Edit or list a program's lane roster.
     Lane {
@@ -339,6 +342,8 @@ pub struct ProgramShow {
     pub revision: u64,
     /// Whether the coordinator guard enforces.
     pub enforce: bool,
+    /// How the program's lanes get work.
+    pub assignment: ix_board::program_review::AssignmentMode,
 }
 
 impl ProgramShow {
@@ -359,6 +364,7 @@ impl ProgramShow {
             scope: file.scope.clone(),
             revision: program.revision(),
             enforce: program.enforce(),
+            assignment: file.assignment,
         }
     }
 }
@@ -686,6 +692,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             linear_team,
             feedback_project,
             enforce,
+            assignment,
         } => {
             let fields = program_registry::ProgramFields {
                 coordinator,
@@ -696,6 +703,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 linear_team,
                 feedback_project,
                 enforce,
+                assignment,
             };
             let edited =
                 program_registry::set_fields(&mut programs_store()?, &program, &setter(), fields)
@@ -970,6 +978,7 @@ pub fn render_program(show: &ProgramShow) -> String {
         }
     }
     lines.push(format!("enforce: {}", show.enforce));
+    lines.push(format!("assignment: {}", show.assignment.as_str()));
     for q in &show.automation.queues {
         lines.push(format!(
             "queue {} (target {} per lane) {} → {}",

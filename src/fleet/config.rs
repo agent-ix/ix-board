@@ -157,6 +157,8 @@ pub struct FleetConfig {
     /// The cached Linear snapshot lane scopes with project or initiative references are decided
     /// against; filled at run time, never read from the configuration file.
     pub membership: Option<std::sync::Arc<crate::WorkspaceSnapshot>>,
+    /// The selected program's assignment mode; `ready_queue` without a program.
+    pub assignment: crate::program_review::AssignmentMode,
 }
 
 impl Default for FleetConfig {
@@ -191,6 +193,7 @@ impl Default for FleetConfig {
             saturation_projects: Vec::new(),
             github_repositories: Vec::new(),
             membership: None,
+            assignment: crate::program_review::AssignmentMode::ReadyQueue,
         }
     }
 }
@@ -213,7 +216,7 @@ impl FleetConfig {
     /// # Errors
     ///
     /// The program's repositories are not at most 20 unique owner/repository names.
-    #[implements("FR-055-AC-9", "FR-041-AC-26")]
+    #[implements("FR-055-AC-9", "FR-041-AC-26", "FR-041-AC-27")]
     pub fn apply_program(
         &mut self,
         program: &crate::program_registry::ProgramDefinition,
@@ -223,6 +226,7 @@ impl FleetConfig {
         self.saturation_projects = program.scope_selectors();
         self.github_repositories = program.repositories();
         self.scope_lanes = Some(program.lane_addresses());
+        self.assignment = program.scope().assignment;
         let mut unique_repositories = self.github_repositories.clone();
         unique_repositories.sort();
         unique_repositories.dedup();

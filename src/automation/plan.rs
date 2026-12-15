@@ -243,11 +243,11 @@ fn unclaimed(p: &ProgramScope, data: &WorkspaceSnapshot, id: &str) -> bool {
         })
 }
 
-#[implements("FR-061-AC-3")]
+#[implements("FR-061-AC-3", "FR-069-AC-3")]
 pub(super) fn append(current: Option<&Scope>, additions: &[String], actor: &str) -> Scope {
     let mut next = Scope::new(
         current.map(|s| s.refs.clone()).unwrap_or_default(),
-        current.and_then(|s| s.description.clone()),
+        crate::block::stripped(current.and_then(|s| s.description.as_deref())),
         actor,
     );
     next.refs.extend(additions.iter().map(|id| ScopeRef {

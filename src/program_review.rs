@@ -17,6 +17,38 @@ use thiserror::Error as ThisError;
 /// The only program-document schema version this build reads and writes.
 pub const PROGRAM_SCHEMA_VERSION: i64 = 1;
 
+/// How a program's lanes get work (FR-019-AC-10).
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignmentMode {
+    /// The orchestrator assigns Blocks of tickets ([`crate::block`]).
+    Blocks,
+    /// The orchestrator assigns plan chunks.
+    Chunks,
+    /// Lanes take the next ready tickets the planner supplies.
+    #[default]
+    ReadyQueue,
+}
+
+impl AssignmentMode {
+    /// Whether this is the default mode, which the program document never writes.
+    #[must_use]
+    #[implements("FR-019-AC-10")]
+    pub const fn is_ready_queue(&self) -> bool {
+        matches!(self, Self::ReadyQueue)
+    }
+
+    /// The mode's document spelling.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Blocks => "blocks",
+            Self::Chunks => "chunks",
+            Self::ReadyQueue => "ready_queue",
+        }
+    }
+}
+
 /// One program's definition: scope, lanes, Linear team and roles (FR-019, FR-055).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +59,10 @@ pub struct ProgramScope {
     /// Whether the coordinator guard blocks turns and spends reminders for this program.
     #[serde(default)]
     pub enforce: bool,
+    /// How lanes get work: Blocks, plan chunks or ready-queue tickets. Never written when it is
+    /// the default, `ready_queue`, so documents without the key stay byte-identical.
+    #[serde(default, skip_serializing_if = "AssignmentMode::is_ready_queue")]
+    pub assignment: AssignmentMode,
     /// Linear team key of the program's tickets, such as `QSL`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear_team: Option<String>,
@@ -326,6 +362,7 @@ impl ProgramScope {
             version: PROGRAM_SCHEMA_VERSION,
             program: program.to_owned(),
             enforce: false,
+            assignment: AssignmentMode::ReadyQueue,
             linear_team: None,
             herdr_workspace: None,
             coordinator: None,
@@ -1385,6 +1422,31 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    #[trace("FR-019-AC-10")]
+    fn ready_queue_is_never_written_and_other_modes_are() {
+        let text = r#"{"version":1,"program":"QSL","enforce":false,"repos":[],"lanes":[]}"#;
+        let body: serde_json::Value = serde_json::from_str(text).unwrap();
+        let mut doc = ProgramScope::from_body("QSL", &body).unwrap();
+        assert_eq!(doc.assignment, AssignmentMode::ReadyQueue);
+        doc.assignment = AssignmentMode::ReadyQueue;
+        let written = serde_json::to_string(&doc).unwrap();
+        assert_eq!(doc.to_body().unwrap(), body);
+        assert_eq!(written, text, "an explicit ready_queue writes no key");
+        for (mode, spelled) in [
+            (AssignmentMode::Blocks, "blocks"),
+            (AssignmentMode::Chunks, "chunks"),
+        ] {
+            doc.assignment = mode;
+            let body = doc.to_body().unwrap();
+            assert_eq!(body["assignment"], spelled);
+            assert_eq!(
+                ProgramScope::from_body("QSL", &body).unwrap().assignment,
+                mode
+            );
+        }
     }
 
     #[test]

@@ -212,6 +212,7 @@ fn failure_observation(reason: &str) -> Observation {
             unavailable: vec![reason.to_owned()],
         },
         faults: BTreeMap::from([("check_deadline_or_source".into(), reason.to_owned())]),
+        assignment: Default::default(),
     }
 }
 
@@ -242,6 +243,7 @@ fn failure_report(program: &str, reason: &str) -> Report {
         observed_ms: observation.observed_ms,
         complete: false,
         result: ResultKind::Unknown,
+        assignment: observation.assignment,
         binding: None,
         lanes: Vec::new(),
         inventory: observation.inventory,

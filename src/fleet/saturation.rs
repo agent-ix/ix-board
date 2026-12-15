@@ -162,6 +162,8 @@ pub struct SaturationReport {
     pub target_ready: Evidence<u32>,
     /// Total shortage; null if required inputs are unavailable.
     pub ready_buffer_deficit: Evidence<u32>,
+    /// The program's assignment mode; only `ready_queue` has a deficit.
+    pub assignment: crate::program_review::AssignmentMode,
 }
 
 /// Input for deterministic saturation evaluation.
@@ -1019,6 +1021,7 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
         ready_buffer,
         target_ready,
         ready_buffer_deficit,
+        assignment: crate::program_review::AssignmentMode::ReadyQueue,
     }
 }
 
@@ -1434,7 +1437,7 @@ pub fn read_with_report(
             no_engaged_lanes,
         });
     }
-    Ok(evaluate(SaturationInput {
+    let mut report = evaluate(SaturationInput {
         observed_at_ms: now,
         window_secs: window,
         queue_depth: config.saturation_queue_depth,
@@ -1443,7 +1446,30 @@ pub fn read_with_report(
         queued_behind_first: Some(u32::try_from(queued_behind_first.len()).unwrap_or(u32::MAX)),
         planners,
         project_lanes,
-    }))
+    });
+    without_ready_queue_deficit(&mut report, config.assignment);
+    Ok(report)
+}
+
+/// Outside the ready queue lanes are assigned work by the orchestrator, so no planner owes
+/// tickets: every deficit is a known zero.
+#[implements("FR-041-AC-27")]
+pub fn without_ready_queue_deficit(
+    report: &mut SaturationReport,
+    mode: crate::program_review::AssignmentMode,
+) {
+    report.assignment = mode;
+    if mode.is_ready_queue() {
+        return;
+    }
+    let zero = || Evidence::available(0, "program.assignment", 1.0);
+    report.ready_buffer_deficit = zero();
+    for host in &mut report.hosts {
+        host.ready_buffer_deficit = zero();
+    }
+    for project in &mut report.projects {
+        project.need = 0;
+    }
 }
 
 fn now_ms() -> i64 {
@@ -1458,6 +1484,7 @@ fn now_ms() -> i64 {
 mod tests {
     use super::*;
     use crate::fleet::SourceError;
+    use crate::program_review::AssignmentMode;
     use ix_trace_rs::trace;
 
     #[test]
@@ -1587,7 +1614,7 @@ mod tests {
         );
     }
 
-    #[trace("FR-041-AC-1")]
+    #[trace("FR-041-AC-1", "FR-041-AC-27")]
     #[test]
     fn absent_operator_lane_capacity_does_not_block_demand_or_deficit() {
         let report = evaluate(SaturationInput {
@@ -1621,6 +1648,19 @@ mod tests {
         assert_eq!(report.hosts[0].lanes_needed.value, Some(4));
         assert_eq!(report.hosts[0].target_ready.value, Some(8));
         assert_eq!(report.hosts[0].ready_buffer_deficit.value, Some(6));
+        assert_eq!(report.assignment, AssignmentMode::ReadyQueue);
+
+        let mut ready_queue = report.clone();
+        without_ready_queue_deficit(&mut ready_queue, AssignmentMode::ReadyQueue);
+        assert_eq!(ready_queue, report, "the ready queue keeps its deficit");
+        for mode in [AssignmentMode::Blocks, AssignmentMode::Chunks] {
+            let mut assigned = report.clone();
+            without_ready_queue_deficit(&mut assigned, mode);
+            assert_eq!(assigned.assignment, mode);
+            assert_eq!(assigned.ready_buffer_deficit.value, Some(0));
+            assert_eq!(assigned.hosts[0].ready_buffer_deficit.value, Some(0));
+            assert!(assigned.projects.iter().all(|project| project.need == 0));
+        }
     }
 
     #[trace("FR-041-AC-2")]
