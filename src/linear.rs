@@ -28,6 +28,10 @@ const INITIATIVE_PAGE_SIZE: i32 = 50;
 const RELATION_PAGE_SIZE: i32 = 50;
 const INITIAL_RELATION_PAGE_SIZE: i32 = 10;
 const PAGE_LIMIT: usize = 1_000;
+/// Attachments per follow-up page of one issue (Linear allows at most 250).
+const ATTACHMENT_PAGE_SIZE: i32 = 250;
+/// Follow-up attachment pages read per issue; an issue with more stays incomplete.
+const ATTACHMENT_PAGE_LIMIT: usize = 4;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 // Full catalog partitions exclude snapshots produced by the old null lower-bound query.
 const CACHE_MODEL_VERSION: &str = "v16";
@@ -79,10 +83,20 @@ query WorkspaceIssues($first: Int!, $relationFirst: Int!, $after: String, $filte
       }
       attachments(first: 50) {
         nodes { url sourceType metadata }
-        pageInfo { hasNextPage }
+        pageInfo { hasNextPage endCursor }
       }
     }
     pageInfo { hasNextPage endCursor }
+  }
+}"#;
+
+const ISSUE_ATTACHMENTS_QUERY: &str = r#"
+query IssueAttachments($id: String!, $first: Int!, $after: String) {
+  issue(id: $id) {
+    attachments(first: $first, after: $after) {
+      nodes { url sourceType metadata }
+      pageInfo { hasNextPage endCursor }
+    }
   }
 }"#;
 
@@ -1498,6 +1512,45 @@ impl LinearGraphQlSource {
         }
     }
 
+    /// Reads the remaining attachment pages of one issue, at most [`ATTACHMENT_PAGE_LIMIT`].
+    /// A list still reporting a next page after the limit, or one without a usable cursor,
+    /// keeps that next page, so the issue's attachments stay incomplete.
+    #[implements("FR-021-AC-2", "FR-021-AC-5")]
+    fn complete_attachments(
+        &self,
+        deadline: Option<&Deadline<'_>>,
+        issue_id: &str,
+        connection: &mut Connection<RawAttachment>,
+    ) -> Result<(), Error> {
+        let mut cursors = HashSet::new();
+        for _ in 0..ATTACHMENT_PAGE_LIMIT {
+            if !connection.page_info.has_next_page {
+                break;
+            }
+            let Some(cursor) = connection
+                .page_info
+                .end_cursor
+                .clone()
+                .filter(|cursor| !cursor.trim().is_empty() && cursors.insert(cursor.clone()))
+            else {
+                break;
+            };
+            let data: IssueAttachmentsData = self.request_within(
+                deadline,
+                ISSUE_ATTACHMENTS_QUERY,
+                IssueHistoryVariables {
+                    id: issue_id.to_owned(),
+                    first: ATTACHMENT_PAGE_SIZE,
+                    after: Some(cursor),
+                },
+            )?;
+            let page = data.issue.ok_or(Error::MissingWorkspaceData)?.attachments;
+            connection.nodes.extend(page.nodes);
+            connection.page_info = page.page_info;
+        }
+        Ok(())
+    }
+
     fn query<T: DeserializeOwned>(
         &self,
         query: &'static str,
@@ -1891,6 +1944,9 @@ impl LinearGraphQlSource {
                 }
                 self.complete_relations(deadline, &raw.id, &mut raw.relations, false)?;
                 self.complete_relations(deadline, &raw.id, &mut raw.inverse_relations, true)?;
+                if let Some(attachments) = raw.attachments.as_mut() {
+                    self.complete_attachments(deadline, &raw.id, attachments)?;
+                }
                 raw_issues.push(raw);
             }
             if !connection.page_info.has_next_page {
@@ -2753,6 +2809,18 @@ struct IssueData {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct IssueAttachmentsData {
+    issue: Option<RawIssueAttachments>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawIssueAttachments {
+    attachments: Connection<RawAttachment>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct IssueRelationsData {
     issue: Option<RawIssueRelations>,
 }
@@ -3047,10 +3115,11 @@ struct RawRelationIssue {
 #[cfg(test)]
 mod tests {
     use super::{
-        CACHE_MODEL_VERSION, INITIATIVE_PAGE_SIZE, ISSUE_PAGE_SIZE, IssueData, LinearGraphQlSource,
-        LinearRequestBudget, PROJECT_PAGE_SIZE, PROJECT_UPDATE_MUTATION, ProjectData,
-        ProjectUpdateInput, RawProjectStatusOption, canonical_project_status, collect_blocked_by,
-        resolve_project_status_id, should_fetch_issue_history,
+        ATTACHMENT_PAGE_LIMIT, CACHE_MODEL_VERSION, INITIATIVE_PAGE_SIZE, ISSUE_PAGE_SIZE,
+        IssueData, LinearGraphQlSource, LinearRequestBudget, PROJECT_PAGE_SIZE,
+        PROJECT_UPDATE_MUTATION, ProjectData, ProjectUpdateInput, RawProjectStatusOption,
+        canonical_project_status, collect_blocked_by, resolve_project_status_id,
+        should_fetch_issue_history,
     };
     use crate::Error;
     use crate::PullRequestStatus;
@@ -4263,7 +4332,13 @@ mod tests {
             "../tests/fixtures/reconcile/linear-oversubscribed-issue-attachments.json"
         ))
         .expect("decode Linear response with more than 50 attachments");
-        let (endpoint, server) = mock_linear(vec![project_response, issue_response]);
+        // Every follow-up page still reports another, so the list stops at the page limit.
+        let mut responses = vec![project_response, issue_response];
+        responses.extend((0..ATTACHMENT_PAGE_LIMIT).map(|page| {
+            serde_json::json!({"data": {"issue": {"attachments": {"nodes": [],
+                "pageInfo": {"hasNextPage": true, "endCursor": format!("empty-{page}")}}}}})
+        }));
+        let (endpoint, server) = mock_linear(responses);
         let source = LinearGraphQlSource::with_endpoint("test-key", endpoint)
             .expect("source with local endpoint");
         let snapshot = source.fetch_workspace().expect("fetch fixture workspace");
@@ -4295,6 +4370,102 @@ mod tests {
             warning.contains("incomplete attachment data")
                 && warning.contains("all-linked-PRs-merged")
         }));
+    }
+
+    fn attachment_page(first: usize, count: usize, has_next: bool, cursor: Value) -> Value {
+        let nodes: Vec<Value> = (first..first + count)
+            .map(|n| {
+                serde_json::json!({"url": format!("https://github.com/agent-ix/demo/pull/{n}"),
+                    "sourceType": "github", "metadata": null})
+            })
+            .collect();
+        serde_json::json!({"nodes": nodes,
+            "pageInfo": {"hasNextPage": has_next, "endCursor": cursor}})
+    }
+
+    /// One project, then one issue whose first attachment page holds 50 URLs and reports a
+    /// next page at `attachment-50`, then `follow_ups` as the issue's attachment pages.
+    fn fetch_paged_attachments(follow_ups: Vec<Value>) -> (Issue, JoinHandle<Vec<Value>>) {
+        let project = serde_json::json!({
+            "id": "project-paged", "identifier": "SWM", "name": "Paged",
+            "updatedAt": null, "description": "", "content": null, "priority": 0,
+            "sortOrder": 0.0, "targetDate": null,
+            "status": {"name": "Started", "type": "started"},
+            "teams": connection(serde_json::json!([{"key": "SWM"}])),
+            "projectMilestones": connection(serde_json::json!([])),
+            "initiatives": connection(serde_json::json!([]))
+        });
+        let issue = serde_json::json!({
+            "id": "issue-paged", "identifier": "SWM-1", "title": "Many attachments",
+            "description": null, "priority": 0.0, "sortOrder": 0.0,
+            "createdAt": "2026-11-20T00:00:00Z", "updatedAt": "2026-11-24T12:00:00Z",
+            "state": {"name": "Done", "type": "completed"}, "team": {"key": "SWM"},
+            "assignee": null, "project": {"id": "project-paged"}, "projectMilestone": null,
+            "parent": null,
+            "relations": connection(serde_json::json!([])),
+            "inverseRelations": connection(serde_json::json!([])),
+            "attachments": attachment_page(0, 50, true, serde_json::json!("attachment-50"))
+        });
+        let mut responses = vec![
+            serde_json::json!({"data": {"projects": connection(serde_json::json!([project]))}}),
+            serde_json::json!({"data": {"issues": connection(serde_json::json!([issue]))}}),
+        ];
+        responses.extend(
+            follow_ups
+                .into_iter()
+                .map(|page| serde_json::json!({"data": {"issue": {"attachments": page}}})),
+        );
+        let (endpoint, server) = mock_linear(responses);
+        let source = LinearGraphQlSource::with_endpoint("test-key", endpoint)
+            .expect("source with local endpoint");
+        let snapshot = source.fetch_workspace().expect("fetch paged workspace");
+        (snapshot.issues[0].clone(), server)
+    }
+
+    #[trace("FR-021-AC-5")]
+    #[test]
+    fn an_issue_attachment_list_with_a_next_page_is_read_to_its_last_page() {
+        let (issue, server) = fetch_paged_attachments(vec![
+            attachment_page(50, 250, true, serde_json::json!("attachment-300")),
+            attachment_page(300, 20, false, Value::Null),
+        ]);
+        assert!(issue.attachments_complete);
+        let requests = server.join().expect("mock server");
+        assert_eq!(issue.attachment_urls.len(), 320);
+        assert_eq!(issue.pull_requests.len(), 320);
+        assert_eq!(requests.len(), 4);
+        for (request, after) in requests[2..]
+            .iter()
+            .zip(["attachment-50", "attachment-300"])
+        {
+            assert_eq!(request["variables"]["id"], "issue-paged");
+            assert_eq!(request["variables"]["first"], 250);
+            assert_eq!(request["variables"]["after"], after);
+        }
+    }
+
+    #[trace("FR-021-AC-5")]
+    #[test]
+    fn an_issue_attachment_list_past_the_page_limit_stays_incomplete() {
+        let pages = (0..ATTACHMENT_PAGE_LIMIT)
+            .map(|page| {
+                let first = 50 + page * 250;
+                attachment_page(
+                    first,
+                    250,
+                    true,
+                    serde_json::json!(format!("attachment-{}", first + 250)),
+                )
+            })
+            .collect();
+        let (issue, server) = fetch_paged_attachments(pages);
+        assert!(!issue.attachments_complete);
+        let requests = server.join().expect("mock server");
+        assert_eq!(
+            issue.attachment_urls.len(),
+            50 + ATTACHMENT_PAGE_LIMIT * 250
+        );
+        assert_eq!(requests.len(), 2 + ATTACHMENT_PAGE_LIMIT);
     }
 
     /// Trace: FR-045-AC-7, FR-045-AC-8, FR-045-AC-9

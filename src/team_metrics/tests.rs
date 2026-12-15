@@ -20,7 +20,10 @@ fn config(path: &std::path::Path) -> Config {
         github_interval_seconds: 3600,
         fleet_ledger: None,
         fleet_tick_interval_seconds: 300,
+        max_series: None,
         session_cost: None,
+        programs: Vec::new(),
+        program_keys: Vec::new(),
         scopes: vec![ScopeConfig {
             team_id: "factory".into(),
             scope_id: "completion".into(),
@@ -1097,4 +1100,273 @@ fn the_exporter_configuration_refuses_a_short_session_cost_retention() {
     let minimum = crate::session_cost::MIN_RETENTION_SECS;
     assert!(with_retention(minimum).validate().is_ok());
     assert!(with_retention(minimum - 1).validate().is_err());
+}
+
+fn registry() -> crate::program_registry::Programs {
+    crate::program_registry::Programs::of([
+        toml::from_str(
+            "version = 1\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n\
+             coordinator = \"host-a:QSL:arch\"\n",
+        )
+        .unwrap(),
+        toml::from_str("version = 1\nprogram = \"Docs\"\nlinear_team = \"SWM\"\n").unwrap(),
+        toml::from_str("version = 1\nprogram = \"Bare\"\n").unwrap(),
+    ])
+}
+
+fn load_json(dir: &std::path::Path, value: &serde_json::Value) -> Result<Config, Error> {
+    let path = dir.join("exporter.json");
+    std::fs::write(&path, value.to_string()).unwrap();
+    Config::load_from(&path, &registry())
+}
+
+#[trace("FR-065-AC-13")]
+#[test]
+fn a_cost_only_configuration_takes_its_tracker_keys_from_the_named_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut value = serde_json::json!({"version":1,"listen":"127.0.0.1:0",
+        "activity_interval_seconds":60,"programs":["QSL","Docs"],
+        "session_cost":{"state_path":dir.path().join("session-cost.json")}});
+    let config = load_json(dir.path(), &value).unwrap();
+    assert!(config.cost_only());
+    assert_eq!(config.program_keys, ["QSL", "SWM"]);
+    let keys = config.tracker_keys();
+    assert_eq!(
+        keys.first_ticket("work SWM-12 then QSL-3"),
+        Some(("SWM-12".into(), "SWM".into()))
+    );
+    assert_eq!(keys.first_ticket("ABC-1"), None);
+    value["scopes"] = serde_json::json!([]);
+    assert!(load_json(dir.path(), &value).unwrap().cost_only());
+}
+
+#[trace("FR-065-AC-14")]
+#[test]
+fn a_configuration_without_scopes_or_cost_only_shape_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let session_cost = serde_json::json!({"state_path":dir.path().join("session-cost.json")});
+    let scope = serde_json::json!({"team_id":"example","scope_id":"main","program":"QSL",
+        "retro_config":"/x/retro.json"});
+    let state_path = dir.path().join("state.sqlite");
+    for (value, expected) in [
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0"}),
+            "set scopes, or session_cost with programs for cost-only mode",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","programs":["QSL"]}),
+            "set scopes, or session_cost with programs for cost-only mode",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost}),
+            "set scopes, or session_cost with programs for cost-only mode",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["QSL","QSL"]}),
+            "programs must not repeat a program",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["QSL"],"state_path":state_path}),
+            "cost-only mode (no scopes) reads only",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["QSL"],"fleet_ledger":"/x/ledger"}),
+            "cost-only mode (no scopes) reads only",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["Nope"]}),
+            "\"Nope\" does not exist",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["Bare"]}),
+            "linear_team",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":state_path,
+                "programs":["QSL"],"scopes":[scope]}),
+            "programs is for cost-only mode",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","scopes":[scope]}),
+            "state_path is required with scopes",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","scopes":{}}),
+            "scopes must be an array",
+        ),
+    ] {
+        let message = load_json(dir.path(), &value).unwrap_err().to_string();
+        assert!(message.contains(expected), "{expected}: {message}");
+    }
+    let full = serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":state_path,
+        "session_cost":session_cost,"scopes":[scope]});
+    let config = load_json(dir.path(), &full).unwrap();
+    assert!(!config.cost_only());
+    assert_eq!(
+        config.tracker_keys().first_ticket("QSL-4"),
+        Some(("QSL-4".into(), "QSL".into()))
+    );
+}
+
+/// Seventeen registered programs, `P0`..`P16`, each with its own `linear_team`.
+fn seventeen_programs() -> crate::program_registry::Programs {
+    crate::program_registry::Programs::of((0..17).map(|n| {
+        toml::from_str(&format!(
+            "version = 1\nprogram = \"P{n}\"\nlinear_team = \"K{n}\"\n\
+             coordinator = \"host-a:P{n}:arch\"\n"
+        ))
+        .unwrap()
+    }))
+}
+
+#[trace("FR-065-AC-13")]
+#[test]
+fn a_cost_only_configuration_loads_more_than_sixteen_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exporter.json");
+    let names: Vec<String> = (0..17).map(|n| format!("P{n}")).collect();
+    std::fs::write(
+        &path,
+        serde_json::json!({"version":1,"listen":"127.0.0.1:0","programs":names,
+            "session_cost":{"state_path":dir.path().join("session-cost.json")}})
+        .to_string(),
+    )
+    .unwrap();
+    let config = Config::load_from(&path, &seventeen_programs()).unwrap();
+    assert!(config.cost_only());
+    assert_eq!(config.program_keys.len(), 17);
+    assert_eq!(
+        config.tracker_keys().first_ticket("K16-3"),
+        Some(("K16-3".into(), "K16".into()))
+    );
+}
+
+#[trace("FR-033-AC-18")]
+#[test]
+fn a_full_configuration_loads_five_or_more_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exporter.json");
+    let scopes: Vec<serde_json::Value> = (0..6)
+        .map(|n| {
+            serde_json::json!({"team_id":format!("team-{n}"),"scope_id":"main",
+                "program":format!("P{n}"),"retro_config":"/x/retro.json"})
+        })
+        .collect();
+    std::fs::write(
+        &path,
+        serde_json::json!({"version":1,"listen":"127.0.0.1:0",
+            "state_path":dir.path().join("state.sqlite"),"scopes":scopes})
+        .to_string(),
+    )
+    .unwrap();
+    let config = Config::load_from(&path, &seventeen_programs()).unwrap();
+    assert_eq!(config.scopes.len(), 6);
+    assert_eq!(config.scopes[5].selectors.team.as_deref(), Some("K5"));
+    std::fs::write(
+        &path,
+        serde_json::json!({"version":1,"listen":"127.0.0.1:0",
+            "state_path":dir.path().join("state.sqlite"),"scopes":[]})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(Config::load_from(&path, &seventeen_programs()).is_err());
+}
+
+/// `scopes` copies of the fixture scope, each with a fresh tracker read and every legacy
+/// metric present, the way a live scope renders.
+fn rendered_scopes(scopes: usize, max_series: Option<usize>) -> (Config, State) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config(dir.path());
+    let template = config.scopes[0].clone();
+    config.scopes = (0..scopes)
+        .map(|n| ScopeConfig {
+            team_id: format!("team-{n}"),
+            ..template.clone()
+        })
+        .collect();
+    config.max_series = max_series;
+    let mut state = State::default();
+    state.configure(&config);
+    let metrics: BTreeMap<String, crate::retro::Metric> = super::render::LEGACY_IDS
+        .iter()
+        .map(|id| {
+            (
+                (*id).to_owned(),
+                crate::retro::Metric {
+                    id: (*id).to_owned(),
+                    status: crate::retro::Status::Ok,
+                    value: Some(1.0),
+                    unit: "count".into(),
+                    direction: crate::retro::Direction::Up,
+                    source: "linear".into(),
+                    query: "fixture".into(),
+                    reason: None,
+                },
+            )
+        })
+        .collect();
+    for scope in state.scopes.values_mut() {
+        scope.tracker_ok = true;
+        scope.tracker_at_ms = 1000;
+        scope.lifecycle_ok = true;
+        scope.lifecycle_success_at_ms = 1000;
+        scope.record = Some(crate::retro::Record {
+            schema_version: 1,
+            kind: crate::retro::RecordKind::Snapshot,
+            taken_at: "1970-01-01T00:00:01Z".into(),
+            team: "factory".into(),
+            window: "24h".into(),
+            metrics: metrics.clone(),
+            department: None,
+            cost: None,
+        });
+    }
+    (config, state)
+}
+
+fn series(text: &str) -> usize {
+    text.lines().filter(|line| !line.starts_with('#')).count()
+}
+
+#[trace("FR-033-AC-19")]
+#[test]
+fn ten_live_scopes_render_under_the_derived_series_budget() {
+    let (one, state) = rendered_scopes(1, None);
+    let one_scope = series(&render(&one, &state, 1000, 1000).unwrap());
+    let (config, state) = rendered_scopes(10, None);
+    assert_eq!(config.series_budget(), 2500);
+    let text = render(&config, &state, 1000, 1000).unwrap();
+    // A live scope serves about 103 series.
+    assert!((series(&text) - one_scope) / 9 >= 103);
+    assert!(
+        series(&text) > 1000,
+        "ten scopes exceed the old fixed budget"
+    );
+    assert!(series(&text) <= 2500);
+}
+
+#[trace("FR-033-AC-19")]
+#[test]
+fn a_render_above_max_series_fails_naming_the_setting() {
+    let (config, state) = rendered_scopes(2, None);
+    let count = series(&render(&config, &state, 1000, 1000).unwrap());
+    let (config, state) = rendered_scopes(2, Some(count - 1));
+    let message = render(&config, &state, 1000, 1000).unwrap_err().to_string();
+    assert!(
+        message.contains("max_series")
+            && message.contains(&format!("serve {count} series"))
+            && message.contains(&format!("budget of {}", count - 1)),
+        "{message}"
+    );
+    let (config, state) = rendered_scopes(2, Some(count));
+    assert_eq!(series(&render(&config, &state, 1000, 1000).unwrap()), count);
+    let (mut config, _) = rendered_scopes(1, Some(0));
+    assert!(config.validate().is_err());
+    config.max_series = Some(1);
+    assert!(config.validate().is_ok());
 }

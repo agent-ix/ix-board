@@ -115,7 +115,10 @@ Add a `session_cost` object to the exporter configuration:
 ```
 
 Only `state_path` is required. The directories default to `$HOME/.claude/projects` and
-`$HOME/.codex/sessions`; `max_series` defaults to 4,000 and `down_hold_secs` to 900.
+`$HOME/.codex/sessions`; `session_cost.max_series` (the session series kept) defaults to 4,000
+and `down_hold_secs` to 900. It is separate from the top-level `max_series` of a configuration
+with scopes, which caps the team series one render serves (default: the larger of 1,000 and 250
+per scope); a render above it fails with an error naming `max_series`.
 `retention_seconds` defaults to 30 days and must be at least 14 days: a series that has not
 grown, and a request id not seen, for that long is dropped. Keep it above the retro `lookback`
 plus one day, or the retro reports the family unavailable.
@@ -163,6 +166,51 @@ counted only from where it was left. A file that becomes shorter, or is replaced
 its new end and holds the source down. The first run reads existing files for their request ids and counts only lines written after it
 starts.
 A state file of another version is refused; delete it to start again.
+
+### Cost-only exporter
+
+Each host that runs lanes needs a session collector, but only one exporter should read the tracker
+and GitHub. On the other hosts, run the exporter in cost-only mode: leave out `scopes` and name
+the programs whose `linear_team` keys are the tracker keys.
+
+```json
+{
+  "version": 1,
+  "listen": "127.0.0.1:9464",
+  "activity_interval_seconds": 60,
+  "programs": ["QSL"],
+  "session_cost": {
+    "state_path": "/home/agent/.local/state/ix-team-exporter/session-cost.json"
+  }
+}
+```
+
+`programs` lists one or more registered programs, read from the program registry like a scope's
+program. A cost-only configuration may set only `version`, `listen`, `activity_interval_seconds`
+(the collector's pass interval), `programs` and `session_cost`. A configuration with neither
+`scopes` nor `session_cost` is refused, as is one that sets `programs` together with `scopes`.
+
+In cost-only mode the exporter reads the program documents from the relay once, at start, and
+nothing else from the relay. It opens no team journal and makes no tracker, GitHub, relay
+registration or Herdr request. `/metrics` serves only the `ix_session_*` series above, and
+`/healthz` and `/readyz` work as in the full exporter. `listen` on loopback serves only this
+host; for a Prometheus on another host, listen on the host's private network address.
+
+On Linux, install the systemd user unit from `deploy/systemd-user/` with the configuration at
+`~/.config/ix-team-exporter/config.json` and the binary at `~/.local/bin/ix-team-exporter`:
+
+```bash
+mkdir -p ~/.config/ix-team-exporter ~/.config/systemd/user ~/.local/state/ix-team-exporter
+cp deploy/systemd-user/ix-team-exporter.service ~/.config/systemd/user/
+ix-team-exporter --config ~/.config/ix-team-exporter/config.json --check-config
+systemctl --user daemon-reload
+systemctl --user enable --now ix-team-exporter.service
+loginctl enable-linger "$USER"
+```
+
+`--check-config` prints `team metrics configuration valid (cost-only)` for a cost-only
+configuration. `loginctl enable-linger` keeps the service running when no session is logged in.
+The unit restarts the exporter 30 seconds after a failure.
 
 ### Retro configuration
 

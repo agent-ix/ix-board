@@ -54,6 +54,16 @@ pub enum Error {
         /// Version this exporter reads.
         expected: i64,
     },
+    /// The render would serve more series than the configured or derived budget.
+    #[error(
+        "team exporter would serve {count} series, above its budget of {budget}: raise `max_series` in the exporter configuration"
+    )]
+    SeriesBudget {
+        /// Series the render produced.
+        count: usize,
+        /// The budget: `max_series`, or the larger of 1,000 and 250 per scope.
+        budget: usize,
+    },
     /// A source command failed, timed out or exceeded its output bound.
     #[error("team metrics source failed: {0}")]
     Source(String),

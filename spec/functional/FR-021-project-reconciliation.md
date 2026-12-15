@@ -22,8 +22,11 @@ draft pull requests attached to terminal tickets. A program adds
 repositories to the branch search; repositories found in structured
 pull-request attachments are also searched.
 
-An issue's Linear attachment list is complete only when its attachments
-connection reports no next page. Reconciliation SHALL warn when attachment
+The Linear reader SHALL read every page of an issue's attachments: after the
+first page of 50 it reads the issue's next pages of up to 250 by cursor, at most
+four more pages. An issue's Linear attachment list is complete only when the
+last page read reports no next page; a list that still reports one after four
+more pages, or whose next page has no usable cursor, is incomplete. Reconciliation SHALL warn when attachment
 data is incomplete. Reconciliation SHALL omit absence-of-PR findings.
 Reconciliation SHALL NOT claim that all linked pull requests are merged from
 an incomplete attachment list.
@@ -37,9 +40,10 @@ to 14. It SHALL perform read-only Linear and GitHub operations.
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-021-AC-1 | Given structured Linear issues, pull requests, and branches for a project, reconciliation emits the applicable five finding groups deterministically and resolves project identity without substituting an unknown or ambiguous project. | Test |
-| FR-021-AC-2 | When the Linear attachment connection has another page after its 50 returned URLs, the issue is marked incomplete, a warning is emitted, and no all-linked-pull-requests-merged conclusion is emitted; the fixture includes 50 attached merged PRs and an unseen open PR. | Test |
+| FR-021-AC-2 | When the Linear attachment connection still reports another page after the reader's page limit, with 50 returned URLs, the issue is marked incomplete, a warning is emitted, and no all-linked-pull-requests-merged conclusion is emitted; the fixture includes 50 attached merged PRs and an unseen open PR. | Test |
 | FR-021-AC-3 | The CLI accepts the project selector, optional scope, and positive stale-day threshold; terminal and JSON output expose the same five finding groups. | Test |
 | FR-021-AC-4 | A project's UUID, slug/identifier and exact name resolve to the same canonical project and identical reconciliation findings, without case sensitivity. UUID or slug matches take precedence over colliding names, using the same resolver as explicit project scope; unknown selectors and ambiguous names still fail. | Test |
+| FR-021-AC-5 | When an issue's first attachment page reports a next page, the reader requests the issue's following pages by issue id and cursor, 250 at a time, until a page reports none, and the issue lists every attachment with its list complete; a list still reporting a next page after four follow-up pages stays incomplete with the attachments read. | Test |
 
 ## Dependencies
 

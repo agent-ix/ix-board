@@ -37,7 +37,8 @@ pub struct Config {
     pub version: u32,
     /// Metrics listener; use loopback outside a private cluster network.
     pub listen: SocketAddr,
-    /// SQLite event/cursor state on a persistent local filesystem.
+    /// SQLite event/cursor state on a persistent local filesystem; required with scopes.
+    #[serde(default)]
     pub state_path: PathBuf,
     /// Maximum SQLite file size, including indices and cached state.
     #[serde(default = "budget")]
@@ -63,7 +64,19 @@ pub struct Config {
     /// Per-ticket token usage read from local session files (FR-065); unset reads none.
     #[serde(default)]
     pub session_cost: Option<crate::session_cost::SessionCostConfig>,
-    /// At most four explicitly monitored scopes within the initial 1,000-series budget, each
+    /// Cost-only mode (no scopes): the registered programs whose `linear_team` keys are the
+    /// session cost tracker keys.
+    #[serde(default)]
+    pub programs: Vec<String>,
+    /// The `linear_team` keys of `programs`, resolved from the program registry when the file is
+    /// loaded.
+    #[serde(skip)]
+    pub program_keys: Vec<String>,
+    /// Largest number of team series one render may serve; absent, the larger of 1,000 and 250
+    /// per scope.
+    #[serde(default)]
+    pub max_series: Option<usize>,
+    /// Explicitly monitored scopes, any number within the series budget, each
     /// resolved from its file entry and the program registry when the file is loaded.
     #[serde(skip)]
     pub scopes: Vec<ScopeConfig>,
@@ -207,7 +220,41 @@ impl ScopeConfig {
         })
     }
 }
+/// The only keys a cost-only configuration (no scopes) may set.
+const COST_ONLY_KEYS: [&str; 5] = [
+    "version",
+    "listen",
+    "activity_interval_seconds",
+    "session_cost",
+    "programs",
+];
+
 impl Config {
+    /// Cost-only mode: no scopes, so the exporter serves only the session cost series and reads
+    /// no tracker, GitHub, relay registration or Herdr source.
+    pub fn cost_only(&self) -> bool {
+        self.scopes.is_empty()
+    }
+
+    /// Tracker keys for session cost: each scope's Linear team, or in cost-only mode each
+    /// program's `linear_team`.
+    #[implements("FR-065-AC-3", "FR-065-AC-13")]
+    pub fn tracker_keys(&self) -> crate::session_cost::TrackerKeys {
+        crate::session_cost::TrackerKeys::new(
+            self.scopes
+                .iter()
+                .filter_map(|scope| scope.selectors.team.clone())
+                .chain(self.program_keys.iter().cloned()),
+        )
+    }
+
+    /// The team render's series budget: `max_series`, or the larger of 1,000 and 250 per scope.
+    #[implements("FR-033-AC-19")]
+    pub fn series_budget(&self) -> usize {
+        self.max_series
+            .unwrap_or_else(|| self.scopes.len().saturating_mul(250).max(1000))
+    }
+
     /// Reads and validates configuration before binding sockets or reading sources, resolving
     /// each scope's program from the relay.
     pub fn load(path: &Path) -> Result<Self, Error> {
@@ -217,18 +264,40 @@ impl Config {
     }
 
     /// Reads and validates configuration against the given programs.
-    #[implements("FR-033-AC-12", "FR-033-AC-16")]
+    #[implements("FR-033-AC-12", "FR-033-AC-16", "FR-065-AC-13", "FR-065-AC-14")]
     pub fn load_from(
         path: &Path,
         programs: &crate::program_registry::Programs,
     ) -> Result<Self, Error> {
         let mut value: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
-        let scopes = value
+        let object = value
             .as_object_mut()
-            .and_then(|object| object.remove("scopes"))
-            .ok_or(Error::Invalid("scopes must contain 1..4 entries"))?;
+            .ok_or(Error::Invalid("configuration must be a JSON object"))?;
+        let scopes = match object.remove("scopes") {
+            None => Vec::new(),
+            Some(serde_json::Value::Array(scopes)) => scopes,
+            Some(_) => return Err(Error::Invalid("scopes must be an array")),
+        };
+        if scopes.is_empty()
+            && object
+                .keys()
+                .any(|key| !COST_ONLY_KEYS.contains(&key.as_str()))
+        {
+            return Err(Error::Invalid(
+                "cost-only mode (no scopes) reads only version, listen, \
+                 activity_interval_seconds, session_cost and programs",
+            ));
+        }
         let mut config: Self = serde_json::from_value(value)?;
-        for scope in scopes.as_array().into_iter().flatten() {
+        for name in &config.programs {
+            let program = crate::program_registry::resolve(programs, name)
+                .map_err(|error| Error::Program(error.to_string()))?;
+            let team = program
+                .linear_team("the team metrics exporter")
+                .map_err(|error| Error::Program(error.to_string()))?;
+            config.program_keys.push(team.to_owned());
+        }
+        for scope in scopes {
             if let Some(object) = scope.as_object() {
                 crate::program_registry::refuse_moved(
                     object.keys().map(String::as_str),
@@ -248,7 +317,7 @@ impl Config {
                     .map_err(Error::Program)?;
                 }
             }
-            let file: ScopeFile = serde_json::from_value(scope.clone())?;
+            let file: ScopeFile = serde_json::from_value(scope)?;
             let program = crate::program_registry::resolve(programs, &file.program)
                 .map_err(|error| Error::Program(error.to_string()))?;
             config.scopes.push(ScopeConfig::resolve(file, &program)?);
@@ -257,12 +326,36 @@ impl Config {
         Ok(config)
     }
     /// Rejects unbounded state, unsafe label values and ambiguous monitored identities.
-    #[implements("FR-033-AC-12")]
+    #[implements(
+        "FR-033-AC-12",
+        "FR-033-AC-18",
+        "FR-033-AC-19",
+        "FR-065-AC-13",
+        "FR-065-AC-14"
+    )]
     pub fn validate(&self) -> Result<(), Error> {
-        if self.version != 1 || self.scopes.len() > 4 || self.scopes.is_empty() {
+        if self.version != 1 {
+            return Err(Error::Invalid("version must be one"));
+        }
+        if self.max_series == Some(0) {
+            return Err(Error::Invalid("max_series must be at least one"));
+        }
+        if self.cost_only() {
+            if self.session_cost.is_none() || self.programs.is_empty() {
+                return Err(Error::Invalid(
+                    "set scopes, or session_cost with programs for cost-only mode",
+                ));
+            }
+            let unique: BTreeSet<&String> = self.programs.iter().collect();
+            if unique.len() != self.programs.len() {
+                return Err(Error::Invalid("programs must not repeat a program"));
+            }
+        } else if !self.programs.is_empty() {
             return Err(Error::Invalid(
-                "version must be one and scopes must contain 1..4 entries",
+                "programs is for cost-only mode; each scope names its own program",
             ));
+        } else if self.state_path.as_os_str().is_empty() {
+            return Err(Error::Invalid("state_path is required with scopes"));
         }
         if !(1024 * 1024..=64 * 1024 * 1024).contains(&self.max_bytes)
             || self.retention_seconds == 0

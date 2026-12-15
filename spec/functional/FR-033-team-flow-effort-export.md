@@ -27,6 +27,8 @@ Linear selectors and verified lead addresses. The scope names its program in the
 registry ([FR-019](FR-019-program-scope-check.md)), which supplies its Linear team, leads and
 Herdr workspace. The exporter SHALL preserve
 unavailable evidence and independent assignment, execution and pause facts.
+A configuration without scopes runs the exporter in the cost-only mode of
+[FR-065](./FR-065-retro-cost-per-pr.md), which exports none of these measurements.
 
 ## Behavior
 
@@ -53,7 +55,11 @@ Workers share the default coordinated Linear cache and persisted quota gate.
 Stale back-off fallback snapshots cannot certify a fresh tracker population;
 last-success timestamps retain the actual successful source-sync time.
 The exporter surface also serves the bounded fleet gauges defined by [FR-038](./FR-038-fleet-tick.md) and [FR-041](./FR-041-fleet-saturation.md) (`ix_fleet_tick_timestamp_seconds`, `ix_fleet_tick_actions{kind}`, `ix_fleet_ready_buffer_deficit`), omitting a value whose source is unavailable.
-The initial configuration permits four scopes and 1,000 output series. Individual
+A full configuration names at least one scope and any number of them; the
+exporter renders at most `max_series` team series (top-level, optional, at least
+one); when it is absent the budget is the larger of 1,000 and 250 per scope. A
+render that would exceed the budget fails rather than serving part of the series,
+with an error naming `max_series`, the series count and the budget. Individual
 evidence is retained for at most seven days within a 64 MiB SQLite file limit.
 
 ## Acceptance Criteria
@@ -77,6 +83,8 @@ evidence is retained for at most seven days within a 64 MiB SQLite file limit.
 | FR-033-AC-15 | The exporter decodes only version-3 work snapshots and refuses an older snapshot with `scope`. A lead's orchestration counts as scope effort only when a reference of its snapshot lane scope is a ticket among the selected tickets or the scope population, or a selected project or initiative; no lane scope, or one outside the team scope, leaves it unattributed. A snapshot `paused` object in force at its observation time marks the lead paused and an absent or ended one marks it not paused. A change of lane scope within one session counts one `scope_revisions` change. | Test |
 | FR-033-AC-16 | Each exporter scope names a registered `program`. Its Linear team selector is the program's `linear_team`, its leads are the program's coordinator, orchestrator and planner, and its Herdr workspace is the program's `herdr_workspace` (or the program name); `selectors` may narrow it by initiatives, projects and tickets only. A scope with `leads`, `herdr_teams` or `selectors.team`, an unregistered program, or a program without `linear_team` is refused before the exporter binds or reads a source. | Test |
 | FR-033-AC-17 | A version-1 journal (earlier state field names) is refused unchanged with a message naming the journal file and telling the operator to delete it; a new journal is created at version 2. A lane scoped to a project inside a selected initiative is scope effort. | Test |
+| FR-033-AC-18 | A configuration with five or more scopes loads with each scope resolved from its program; a configuration with an empty `scopes` list is not a full configuration. | Test |
+| FR-033-AC-19 | Without `max_series` the team series budget is the larger of 1,000 and 250 per scope, so ten scopes of about 103 series each render; a render above a configured `max_series` fails with an error naming `max_series`, the series count and the budget, a render at the budget succeeds, and `max_series` of zero is refused. | Test |
 
 ## Dependencies
 

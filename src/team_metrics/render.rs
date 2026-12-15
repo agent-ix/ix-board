@@ -16,9 +16,6 @@ impl Text {
             return Err(Error::Invalid("non-finite metric"));
         }
         self.count += 1;
-        if self.count > 1000 {
-            return Err(Error::Invalid("team exporter series budget exceeded"));
-        }
         if self.types.insert(name.into()) {
             let _ = writeln!(
                 self.text,
@@ -62,6 +59,16 @@ const LEGACY: &[(&str, &str, f64)] = &[
     ("decision_oldest_hours", "decision_oldest_seconds", 3600.0),
     ("build_lock_wait_minutes", "build_queue_seconds_24h", 60.0),
 ];
+#[cfg(test)]
+pub(crate) const LEGACY_IDS: [&str; LEGACY.len()] = {
+    let mut ids = [""; LEGACY.len()];
+    let mut i = 0;
+    while i < LEGACY.len() {
+        ids[i] = LEGACY[i].0;
+        i += 1;
+    }
+    ids
+};
 const DEPARTMENT: &[(&str, &str, f64)] = &[
     ("wip_active", "wip_active", 1.0),
     ("claims_without_movement", "claims_without_movement", 1.0),
@@ -81,6 +88,7 @@ const DEPARTMENT: &[(&str, &str, f64)] = &[
 /// availability=0 and omits its numeric value, never substitutes zero.
 #[implements("FR-033-AC-5")]
 #[implements("FR-033-AC-13")]
+#[implements("FR-033-AC-19")]
 pub fn render(
     config: &Config,
     state: &State,
@@ -513,6 +521,10 @@ pub fn render(
         }
     }
     let count = out.count + 1;
+    let budget = config.series_budget();
+    if count > budget {
+        return Err(Error::SeriesBudget { count, budget });
+    }
     out.metric("ix_team_exporter_series", "", count as f64, false)?;
     Ok(out.text)
 }
