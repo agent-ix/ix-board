@@ -34,7 +34,7 @@ const ATTACHMENT_PAGE_SIZE: i32 = 250;
 const ATTACHMENT_PAGE_LIMIT: usize = 4;
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 // Full catalog partitions exclude snapshots produced by the old null lower-bound query.
-const CACHE_MODEL_VERSION: &str = "v16";
+const CACHE_MODEL_VERSION: &str = "v17";
 const ENDPOINT: &str = "https://api.linear.app/graphql";
 
 const PROJECT_QUERY: &str = r#"
@@ -79,6 +79,10 @@ query WorkspaceIssues($first: Int!, $relationFirst: Int!, $after: String, $filte
       }
       inverseRelations(first: $relationFirst) {
         nodes { type issue { id } relatedIssue { id } }
+        pageInfo { hasNextPage endCursor }
+      }
+      labels(first: 50) {
+        nodes { name }
         pageInfo { hasNextPage endCursor }
       }
       attachments(first: 50) {
@@ -2006,6 +2010,16 @@ impl LinearGraphQlSource {
                     started_at: raw.started_at,
                     completed_at: raw.completed_at,
                     pull_requests: pull_request_facts(raw.attachments.as_ref()),
+                    labels_complete: raw
+                        .labels
+                        .as_ref()
+                        .is_some_and(|labels| !labels.page_info.has_next_page),
+                    labels: raw
+                        .labels
+                        .into_iter()
+                        .flat_map(|labels| labels.nodes)
+                        .map(|label| label.name)
+                        .collect(),
                     attachments_complete: raw
                         .attachments
                         .as_ref()
@@ -2885,6 +2899,14 @@ struct RawIssue {
     relations: Connection<RawRelation>,
     inverse_relations: Connection<RawRelation>,
     attachments: Option<Connection<RawAttachment>>,
+    labels: Option<Connection<RawLabel>>,
+}
+
+/// An issue label name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawLabel {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -4078,6 +4100,8 @@ mod tests {
                     updated_at: None,
                     attachment_urls: Vec::new(),
                     attachments_complete: true,
+                    labels: Vec::new(),
+                    labels_complete: true,
                     started_at: None,
                     completed_at: None,
                     pull_requests: Vec::new(),
@@ -4104,6 +4128,8 @@ mod tests {
                     updated_at: None,
                     attachment_urls: Vec::new(),
                     attachments_complete: true,
+                    labels: Vec::new(),
+                    labels_complete: true,
                     started_at: None,
                     completed_at: None,
                     pull_requests: Vec::new(),
@@ -4420,6 +4446,72 @@ mod tests {
             .expect("source with local endpoint");
         let snapshot = source.fetch_workspace().expect("fetch paged workspace");
         (snapshot.issues[0].clone(), server)
+    }
+
+    #[trace("FR-030-AC-8")]
+    #[test]
+    fn issue_labels_are_read_with_their_completeness_under_a_new_cache_key() {
+        assert_eq!(CACHE_MODEL_VERSION, "v17");
+        assert!(super::ISSUE_QUERY.contains("labels(first: 50)"));
+        let project = serde_json::json!({
+            "id": "project-labels", "identifier": "SWM", "name": "Labels",
+            "updatedAt": null, "description": "", "content": null, "priority": 0,
+            "sortOrder": 0.0, "targetDate": null,
+            "status": {"name": "Started", "type": "started"},
+            "teams": connection(serde_json::json!([{"key": "SWM"}])),
+            "projectMilestones": connection(serde_json::json!([])),
+            "initiatives": connection(serde_json::json!([]))
+        });
+        let issue = |identifier: &str, labels: Value| {
+            let mut issue = serde_json::json!({
+                "id": format!("id-{identifier}"), "identifier": identifier, "title": "t",
+                "description": null, "priority": 0.0, "sortOrder": 0.0,
+                "createdAt": "2026-11-20T00:00:00Z", "updatedAt": "2026-11-24T12:00:00Z",
+                "state": {"name": "Todo", "type": "unstarted"}, "team": {"key": "SWM"},
+                "assignee": null, "project": {"id": "project-labels"}, "projectMilestone": null,
+                "parent": null,
+                "relations": connection(serde_json::json!([])),
+                "inverseRelations": connection(serde_json::json!([]))
+            });
+            if !labels.is_null() {
+                issue["labels"] = labels;
+            }
+            issue
+        };
+        let names = serde_json::json!([{"name": "block/limits"}, {"name": "Bug"}]);
+        let issues = serde_json::json!([
+            issue("SWM-1", connection(names.clone())),
+            issue(
+                "SWM-2",
+                relation_page(
+                    names.as_array().unwrap().clone(),
+                    true,
+                    serde_json::json!("c")
+                )
+            ),
+            issue("SWM-3", Value::Null),
+        ]);
+        let (endpoint, server) = mock_linear(vec![
+            serde_json::json!({"data": {"projects": connection(serde_json::json!([project]))}}),
+            serde_json::json!({"data": {"issues": connection(issues)}}),
+        ]);
+        let source = LinearGraphQlSource::with_endpoint("test-key", endpoint)
+            .expect("source with local endpoint");
+        let snapshot = source.fetch_workspace().expect("fetch labelled workspace");
+        server.join().expect("mock server");
+        let by_id = |identifier: &str| {
+            snapshot
+                .issues
+                .iter()
+                .find(|issue| issue.identifier == identifier)
+                .expect("issue read")
+        };
+        assert_eq!(by_id("SWM-1").labels, ["block/limits", "Bug"]);
+        assert!(by_id("SWM-1").labels_complete);
+        assert_eq!(by_id("SWM-2").labels.len(), 2);
+        assert!(!by_id("SWM-2").labels_complete);
+        assert!(by_id("SWM-3").labels.is_empty());
+        assert!(!by_id("SWM-3").labels_complete);
     }
 
     #[trace("FR-021-AC-5")]

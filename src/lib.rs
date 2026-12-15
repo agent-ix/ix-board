@@ -2052,6 +2052,8 @@ fn make_scope_plan_chunk(
                         .map(|values| values.iter().cloned().collect())
                         .unwrap_or_default(),
                     acceptance_criteria: acceptance_criteria_excerpt(issue.description.as_deref()),
+                    block: crate::block::single_block(&issue.labels, issue.labels_complete)
+                        .map(|slug| slug.as_str().to_owned()),
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;

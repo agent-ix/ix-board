@@ -182,6 +182,20 @@ pub fn slugs_of_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> Vec<Blo
     slugs
 }
 
+/// The one Block a ticket belongs to: its only `block/<slug>` label, when its label list is
+/// complete. None for no Block label, several, or an incomplete list.
+#[must_use]
+#[implements("FR-014-AC-12")]
+pub fn single_block(labels: &[String], complete: bool) -> Option<BlockSlug> {
+    if !complete {
+        return None;
+    }
+    match slugs_of_labels(labels.iter().map(String::as_str)).as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ix_trace_rs::trace;
@@ -299,5 +313,24 @@ mod tests {
             slugs,
             vec![BlockSlug::new("b").unwrap(), BlockSlug::new("a").unwrap()]
         );
+    }
+
+    #[test]
+    #[trace("FR-014-AC-12")]
+    fn a_ticket_names_a_block_only_for_one_label_in_a_complete_list() {
+        let labels = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect::<Vec<_>>()
+        };
+        let one = labels(&["bug", "block/limits", "block/limits"]);
+        assert_eq!(
+            single_block(&one, true),
+            Some(BlockSlug::new("limits").unwrap())
+        );
+        assert_eq!(single_block(&one, false), None);
+        assert_eq!(single_block(&labels(&["bug"]), true), None);
+        assert_eq!(single_block(&labels(&["block/a", "block/b"]), true), None);
     }
 }

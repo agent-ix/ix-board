@@ -865,6 +865,8 @@ mod tests {
             updated_at: None,
             attachment_urls: vec!["https://github.com/agent-ix/ix-board/pull/102".to_owned()],
             attachments_complete: true,
+            labels: Vec::new(),
+            labels_complete: true,
             started_at: None,
             completed_at: None,
             pull_requests: vec![crate::PullRequestFact {
@@ -981,6 +983,8 @@ mod tests {
             updated_at: None,
             attachment_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
             attachments_complete: true,
+            labels: Vec::new(),
+            labels_complete: true,
             started_at: None,
             completed_at: None,
             pull_requests: urls

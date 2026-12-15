@@ -5258,6 +5258,9 @@ fn render_scope_plan_chunk(chunk: &ScopePlanChunk) -> String {
             "  {} [layer {}] — {} ({milestone}; ready: {})",
             issue.identifier, issue.dependency_layer, issue.title, issue.ready
         ));
+        if let Some(block) = &issue.block {
+            lines.push(format!("    block: {block}"));
+        }
         lines.push(format!("    reasons: {}", issue.reasons.join("; ")));
         lines.push(format!("    unblocks: {}", issue.unblocks.join(", ")));
         if let Some(excerpt) = &issue.acceptance_criteria {
