@@ -5,6 +5,8 @@
 
 pub mod agents;
 pub mod automation;
+pub mod block;
+pub mod blocks_report;
 pub mod build_input;
 pub mod build_stability;
 mod cache;
@@ -45,6 +47,7 @@ pub mod skills_check;
 mod state_path;
 mod summary_cache;
 pub mod team_metrics;
+pub mod tracker;
 pub mod work_scope;
 
 /// The parsed ix-board configuration file, if one exists.
@@ -2051,6 +2054,8 @@ fn make_scope_plan_chunk(
                         .map(|values| values.iter().cloned().collect())
                         .unwrap_or_default(),
                     acceptance_criteria: acceptance_criteria_excerpt(issue.description.as_deref()),
+                    block: crate::block::single_block(&issue.labels, issue.labels_complete)
+                        .map(|slug| slug.as_str().to_owned()),
                 })
             })
             .collect::<Result<Vec<_>, Error>>()?;

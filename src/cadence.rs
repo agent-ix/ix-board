@@ -631,6 +631,103 @@ fn state_name(state: DueState) -> &'static str {
     }
 }
 
+/// The local cadence job that runs host cleanup, as `hygiene check` reports it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
+pub struct CleanupJob {
+    /// Whether a job of kind `hygiene` is in the local manifest.
+    pub configured: bool,
+    /// Its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its interval in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub interval_secs: Option<u64>,
+    /// When its last recorded run finished, or started when it has not finished.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_run_ms: Option<i64>,
+    /// The outcome of that run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<String>,
+    /// No recorded run, or the last one is older than twice the interval.
+    pub overdue: bool,
+    /// Why the manifest or ledger could not be read, when it could not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+}
+
+/// The cleanup job of `manifest` with its last run: the hygiene job run most recently, or the
+/// first by id when none has run.
+///
+/// # Errors
+///
+/// The ledger could not be read.
+#[implements("FR-048-AC-25")]
+pub fn cleanup_job(
+    manifest: &Manifest,
+    ledger: &Ledger,
+    now_ms: i64,
+) -> Result<CleanupJob, CadenceError> {
+    let mut jobs: Vec<_> = manifest
+        .jobs
+        .iter()
+        .filter(|job| job.kind == JobKind::Hygiene)
+        .collect();
+    jobs.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut chosen: Option<(&Job, Option<CadenceRun>)> = None;
+    for job in jobs {
+        let run = ledger.cadence_last_run(&job.program, &job.team, &job.id)?;
+        let at = |run: &Option<CadenceRun>| {
+            run.as_ref()
+                .map(|run| run.finished_at_ms.unwrap_or(run.started_at_ms))
+        };
+        if chosen.as_ref().is_none_or(|(_, held)| at(&run) > at(held)) {
+            chosen = Some((job, run));
+        }
+    }
+    let Some((job, run)) = chosen else {
+        return Ok(CleanupJob {
+            overdue: true,
+            ..CleanupJob::default()
+        });
+    };
+    Ok(CleanupJob {
+        configured: true,
+        id: Some(job.id.clone()),
+        interval_secs: Some(job.interval_secs),
+        last_run_ms: run
+            .as_ref()
+            .map(|run| run.finished_at_ms.unwrap_or(run.started_at_ms)),
+        last_outcome: run.as_ref().map(|run| run.outcome.clone()),
+        overdue: run.is_none()
+            || classify_due(job.interval_secs, run.as_ref(), now_ms) == DueState::Overdue,
+        unavailable: None,
+    })
+}
+
+/// [`cleanup_job`] over the local manifest and ledger; an unreadable source is reported, not
+/// raised.
+#[must_use]
+#[implements("FR-048-AC-25")]
+pub fn local_cleanup_job() -> CleanupJob {
+    let read = || -> Result<CleanupJob, String> {
+        let path = manifest_path(None).map_err(|e| e.to_string())?;
+        if !path.exists() {
+            return Ok(CleanupJob {
+                overdue: true,
+                ..CleanupJob::default()
+            });
+        }
+        let manifest = load_manifest(&path).map_err(|e| e.to_string())?;
+        let settings = crate::settings_value().map_err(|e| e.to_string())?;
+        let ledger = open_ledger(settings.as_ref()).map_err(|e| e.to_string())?;
+        cleanup_job(&manifest, &ledger, crate::coordinator::now_ms()).map_err(|e| e.to_string())
+    };
+    read().unwrap_or_else(|reason| CleanupJob {
+        unavailable: Some(reason),
+        ..CleanupJob::default()
+    })
+}
+
 /// Opens the fleet ledger at its configured path or the default state path.
 pub fn open_ledger(settings: Option<&toml::Value>) -> Result<Ledger, CadenceError> {
     let config = FleetConfig::from_toml(settings, std::env::var("IX_PROMETHEUS_URL").ok())
@@ -651,6 +748,36 @@ mod tests {
     use crate::fleet::FleetConfig;
     use crate::fleet::ledger::Ledger;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-048-AC-25")]
+    fn the_cleanup_job_reports_its_last_run_and_is_overdue_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger =
+            Ledger::open(&dir.path().join("ledger.sqlite"), &FleetConfig::default()).unwrap();
+        let none = super::cleanup_job(
+            &Manifest {
+                jobs: vec![job("tick")],
+            },
+            &ledger,
+            0,
+        )
+        .unwrap();
+        assert!(!none.configured);
+        assert!(none.overdue);
+        let mut hygiene = job("hygiene-check");
+        hygiene.kind = JobKind::Hygiene;
+        hygiene.command = vec!["hygiene".into(), "clean".into(), "--apply".into()];
+        let manifest = Manifest {
+            jobs: vec![job("tick"), hygiene],
+        };
+        let never = super::cleanup_job(&manifest, &ledger, 0).unwrap();
+        assert!(never.configured);
+        assert_eq!(never.id.as_deref(), Some("hygiene-check"));
+        assert_eq!(never.interval_secs, Some(1800));
+        assert!(never.overdue, "no recorded run");
+        assert_eq!(never.last_run_ms, None);
+    }
 
     fn job(id: &str) -> Job {
         Job {

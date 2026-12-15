@@ -100,6 +100,8 @@ fn issue(number: usize, completed_hours_ago: Option<f64>) -> Issue {
         updated_at: None,
         attachment_urls: Vec::new(),
         attachments_complete: true,
+        labels: Vec::new(),
+        labels_complete: true,
         started_at: Some(rfc3339(100.0)),
         completed_at: completed_hours_ago.map(rfc3339),
         pull_requests: Vec::new(),

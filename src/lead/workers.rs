@@ -34,6 +34,41 @@ pub(super) struct Projection {
     pub uncertain: bool,
     pub extra_slots: usize,
     pub unbound: bool,
+    /// Active workers bound to the lane's Block; each occupies one slot.
+    pub block_workers: usize,
+    /// Executing tickets marked only by Block-bound workers, which occupy no slot of their own.
+    pub block_only: BTreeSet<String>,
+}
+
+impl Projection {
+    /// Slots in use: one per executing ticket not covered only by a Block worker, one per
+    /// Block worker, and the extra workers on a ticket already counted.
+    #[implements("FR-057-AC-17")]
+    pub(super) fn occupied(&self) -> usize {
+        self.executing.len() - self.block_only.len() + self.block_workers + self.extra_slots
+    }
+}
+
+/// Whether an active worker is bound to the lane's Block: its branch is the Block's branch
+/// (B1), or its directory ticket and branch ticket are both tickets of the lane's scope (B2).
+#[implements("FR-057-AC-12")]
+fn block_bound(worker: &WorkerObservation, work: &Snapshot, ids: &BTreeSet<String>) -> bool {
+    let Some(slug) = work
+        .scope
+        .as_ref()
+        .and_then(|scope| scope.description.as_deref())
+        .and_then(crate::block::BlockSlug::from_description)
+    else {
+        return false;
+    };
+    let value = |key: &str| {
+        let mut found = worker.provenance.iter().filter_map(|p| p.strip_prefix(key));
+        found.next().filter(|_| found.next().is_none())
+    };
+    let b1 = value("worktree_block:") == Some(slug.as_str());
+    let in_scope = |key| value(key).is_some_and(|ticket| ids.contains(ticket));
+    let b2 = in_scope("worktree_dir_ticket:") && in_scope("worktree_branch_ticket:");
+    b1 || b2
 }
 
 #[implements("FR-057-AC-12")]
@@ -77,12 +112,13 @@ fn transition(worker: &WorkerObservation, work: &Snapshot, now: i64, since: i64)
 }
 
 impl Projection {
-    #[implements("FR-057-AC-12", "FR-057-AC-11")]
+    #[implements("FR-057-AC-12", "FR-057-AC-11", "FR-057-AC-17")]
     fn observe(
         &mut self,
         sample: &Evidence,
         now: i64,
         ids: &BTreeSet<String>,
+        open: &BTreeSet<String>,
         reported: &BTreeSet<&str>,
     ) {
         let session = self.work.binding.session.clone();
@@ -93,71 +129,90 @@ impl Projection {
         {
             let direct = child(&worker.id.0, &session, sample).is_ok();
             let ticket = attributed(worker).unwrap_or_default().to_ascii_uppercase();
-            let (outcome, reason) = if worker.state.is_active() {
-                // A nested worker may outlive a completed direct child. Do not infer
-                // its ownership from the parent's current generation.
-                if !direct || ticket.is_empty() || !ids.contains(&ticket) {
-                    self.unbound = true;
-                    self.extra_slots += 1;
-                    self.gaps.push(format!(
-                        "{}: active worker lacks a unique in-scope binding",
-                        digest(&worker.id.0)
-                    ));
-                } else if !self.executing.insert(ticket.clone()) {
-                    self.extra_slots += 1;
-                }
-                (
-                    if worker.state == WorkerState::Waiting {
-                        "waiting"
-                    } else {
-                        "running"
-                    },
-                    if ticket.is_empty() {
-                        "unattributed native activity"
-                    } else {
-                        "native worktree"
-                    },
-                )
-            } else if direct
-                && !reported.contains(worker.id.0.as_str())
-                && ids.contains(&ticket)
-                && matches!(worker.state, WorkerState::Completed | WorkerState::Stopped)
-                && let Some(scope) = self.work.scope.as_ref()
-                && let Some(at) = transition(
-                    worker,
-                    &self.work,
-                    now,
-                    sample.epochs.since(&ticket, scope.set_at_ms),
-                )
-            {
-                let done = worker.state == WorkerState::Completed;
-                let reviewer = worker
-                    .provenance
-                    .iter()
-                    .any(|p| p == "native_role:reviewer");
-                // Generation-specific identity distinguishes a later result from a
-                // previous one on the same resumed child. Raw IDs never leave this view.
-                self.work.assignments.push(Assignment {
-                    agent_id: format!("{}-{at}", digest(&worker.id.0)),
-                    name: String::new(),
-                    ticket: ticket.clone(),
-                    role: if reviewer { "reviewer" } else { "worker" }.into(),
-                    status: if done {
-                        AssignmentStatus::Done
-                    } else {
-                        AssignmentStatus::Canceled
-                    },
-                    pane: None,
-                    session: None,
-                    reported_at_ms: at,
-                });
-                (
-                    if done { "completed" } else { "stopped" },
-                    "native worktree",
-                )
-            } else {
-                continue;
-            };
+            let (outcome, reason) =
+                if worker.state.is_active() && direct && block_bound(worker, &self.work, ids) {
+                    // One slot for the Block, whichever of its open tickets the worker is on.
+                    self.block_workers += 1;
+                    for ticket in open {
+                        if self.executing.insert(ticket.clone()) {
+                            self.block_only.insert(ticket.clone());
+                        }
+                    }
+                    (
+                        if worker.state == WorkerState::Waiting {
+                            "waiting"
+                        } else {
+                            "running"
+                        },
+                        "native Block worktree",
+                    )
+                } else if worker.state.is_active() {
+                    // A nested worker may outlive a completed direct child. Do not infer
+                    // its ownership from the parent's current generation.
+                    if !direct || ticket.is_empty() || !ids.contains(&ticket) {
+                        self.unbound = true;
+                        self.extra_slots += 1;
+                        self.gaps.push(format!(
+                            "{}: active worker lacks a unique in-scope binding",
+                            digest(&worker.id.0)
+                        ));
+                    } else if self.block_only.remove(&ticket) {
+                        // The ticket has its own worker now; the Block worker keeps its slot.
+                    } else if !self.executing.insert(ticket.clone()) {
+                        self.extra_slots += 1;
+                    }
+                    (
+                        if worker.state == WorkerState::Waiting {
+                            "waiting"
+                        } else {
+                            "running"
+                        },
+                        if ticket.is_empty() {
+                            "unattributed native activity"
+                        } else {
+                            "native worktree"
+                        },
+                    )
+                } else if direct
+                    && !reported.contains(worker.id.0.as_str())
+                    && ids.contains(&ticket)
+                    && matches!(worker.state, WorkerState::Completed | WorkerState::Stopped)
+                    && let Some(scope) = self.work.scope.as_ref()
+                    && let Some(at) = transition(
+                        worker,
+                        &self.work,
+                        now,
+                        sample.epochs.since(&ticket, scope.set_at_ms),
+                    )
+                {
+                    let done = worker.state == WorkerState::Completed;
+                    let reviewer = worker
+                        .provenance
+                        .iter()
+                        .any(|p| p == "native_role:reviewer");
+                    // Generation-specific identity distinguishes a later result from a
+                    // previous one on the same resumed child. Raw IDs never leave this view.
+                    self.work.assignments.push(Assignment {
+                        agent_id: format!("{}-{at}", digest(&worker.id.0)),
+                        name: String::new(),
+                        ticket: ticket.clone(),
+                        role: if reviewer { "reviewer" } else { "worker" }.into(),
+                        status: if done {
+                            AssignmentStatus::Done
+                        } else {
+                            AssignmentStatus::Canceled
+                        },
+                        pane: None,
+                        session: None,
+                        reported_at_ms: at,
+                    });
+                    (
+                        if done { "completed" } else { "stopped" },
+                        "native worktree",
+                    )
+                } else {
+                    continue;
+                };
             self.diagnostics.push(Reconciliation {
                 ticket,
                 worker: digest(&worker.id.0),
@@ -458,9 +513,20 @@ pub(super) fn reconcile(
         gaps: gaps.into_iter().collect(),
         unbound: unavailable,
         extra_slots: 0,
+        block_workers: 0,
+        block_only: BTreeSet::new(),
     };
     if let Some(sample) = native.filter(|_| !unavailable) {
-        projection.observe(sample, now, ids, &reported);
+        let open = ids
+            .iter()
+            .filter(|id| {
+                snapshot.issues.iter().any(|i| {
+                    i.identifier.eq_ignore_ascii_case(id) && crate::model::issue_is_open(i)
+                })
+            })
+            .cloned()
+            .collect();
+        projection.observe(sample, now, ids, &open, &reported);
         for ticket in projection.executing.intersection(ids) {
             if !snapshot.issues.iter().any(|i| {
                 i.identifier.eq_ignore_ascii_case(ticket) && crate::model::issue_is_open(i)
@@ -653,6 +719,58 @@ mod tests {
         assert_eq!(full.status, "IN_FLIGHT");
         assert!(full.next.is_none());
         assert!(work.assignments.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-057-AC-12", "FR-057-AC-17")]
+    fn a_block_worktree_worker_binds_by_branch_or_scope_tickets_and_takes_one_slot() {
+        let (mut program, mut work, data) = fixture();
+        program.lanes[0].slots = Some(2);
+        work.scope.as_mut().unwrap().description = Some("block/limits: finish".into());
+        let ids = BTreeSet::from(["QSL-1".to_owned(), "QSL-2".to_owned(), "QSL-3".to_owned()]);
+        let mut worker = observation();
+        worker.state = WorkerState::Running;
+        for provenance in [
+            vec!["worktree_block:limits".to_owned()],
+            vec![
+                "worktree_dir_ticket:QSL-2".to_owned(),
+                "worktree_branch_ticket:QSL-3".to_owned(),
+            ],
+        ] {
+            worker.provenance = provenance;
+            let native = native::fixture(&work, vec![worker.clone()]);
+            let projected = reconcile(&work, Some(&native), NOW, &ids, &data);
+            // QSL-1 is closed: only the open Block tickets execute.
+            assert_eq!(
+                projected.executing,
+                BTreeSet::from(["QSL-2".to_owned(), "QSL-3".to_owned()])
+            );
+            assert!(!projected.unbound);
+            assert_eq!(projected.occupied(), 1);
+            let report =
+                evaluate_with_workers(LANE, &program, &work, &data, NOW, Some(&native)).unwrap();
+            assert_eq!(report.occupied, 1);
+            assert!(
+                report.next.is_none(),
+                "every open Block ticket is executing"
+            );
+        }
+        for provenance in [
+            vec!["worktree_block:other".to_owned()],
+            vec![
+                "worktree_dir_ticket:QSL-2".to_owned(),
+                "worktree_branch_ticket:QSL-9".to_owned(),
+            ],
+        ] {
+            worker.provenance = provenance;
+            let native = native::fixture(&work, vec![worker.clone()]);
+            let projected = reconcile(&work, Some(&native), NOW, &ids, &data);
+            assert!(projected.unbound, "no binding without B1 or B2");
+        }
+        work.scope.as_mut().unwrap().description = Some("no block".into());
+        worker.provenance = vec!["worktree_block:limits".to_owned()];
+        let native = native::fixture(&work, vec![worker]);
+        assert!(reconcile(&work, Some(&native), NOW, &ids, &data).unbound);
     }
 
     #[test]

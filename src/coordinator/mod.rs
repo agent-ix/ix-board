@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 /// Guard schema version shared by the producer, cache and hook.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 const CACHE_MAX_AGE_MS: i64 = 120_000;
 const MAX_GAP_MS: i64 = 600_000;
 const IDLE_AFTER_MS: i64 = 600_000;
@@ -175,7 +175,7 @@ pub struct Inventory {
     /// Explicit native terminal states; absence never proves completion.
     pub terminal_tickets: BTreeMap<String, crate::WorkflowStateType>,
     /// Whether scope, blocker references, PRs, branches and assignments were all readable.
-    pub complete: bool,
+    pub evidence_complete: bool,
     /// Bounded named reasons completeness could not be established.
     pub unavailable: Vec<String>,
 }
@@ -197,6 +197,8 @@ pub struct Observation {
     pub inventory: Inventory,
     /// Scoped source faults, keyed by stable producer identity.
     pub faults: BTreeMap<String, String>,
+    /// The program's assignment mode, which decides how idle lanes are staffed.
+    pub assignment: crate::program_review::AssignmentMode,
 }
 
 /// Versioned report cached atomically by check and read without remote calls by hook.
@@ -217,7 +219,9 @@ pub struct Report {
     /// UTC time the collection completed.
     pub observed_ms: i64,
     /// Required source coverage, independent from positive findings.
-    pub complete: bool,
+    pub evidence_complete: bool,
+    /// The program's assignment mode the findings were judged under.
+    pub assignment: crate::program_review::AssignmentMode,
     /// Overall current disposition.
     pub result: ResultKind,
     /// Binding used by the hook, absent rather than guessed.

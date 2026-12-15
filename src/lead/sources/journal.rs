@@ -112,7 +112,7 @@ pub(crate) fn record(
             .map(|pr| ("", pr))
             .collect(),
         crate::coordinator::now_ms(),
-        false,
+        evidence::Freshness::Decision,
     );
     let mut writes = redis::pipe();
     let stream = format!("{prefix}board:lead:events:v1:{program}");

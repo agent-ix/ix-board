@@ -4,7 +4,8 @@
 //! Live lane-to-ticket pull-request evidence for stale-PR actions (SWM-282).
 
 use super::LanePr;
-use crate::fleet::github::PullRequestReads;
+use crate::fleet::github::{OpenPullRequest, PullRequestReads};
+use crate::fleet::pr_identity::{BlockIdentity, block_identity, contains_ticket};
 use crate::{LinearGraphQlSource, PullRequestStatus, ReadService};
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
@@ -15,10 +16,8 @@ trait PullRequestFacts {
     fn issues(&mut self, tickets: &[String]) -> Result<Vec<crate::Issue>, String>;
     /// Activity for every URL, read together; a URL absent from the answer is unavailable.
     fn activities(&self, urls: &[&str]) -> BTreeMap<String, Result<PullRequestActivity, String>>;
-    fn search_open_pull_requests(
-        &self,
-        _tickets: &[String],
-    ) -> Result<Vec<(String, String)>, String> {
+    /// Every open pull request of the program repositories, one scan per tick.
+    fn scan_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>, String> {
         Ok(Vec::new())
     }
 }
@@ -87,6 +86,8 @@ struct WorkEventAgent {
 struct LivePullRequestFacts<'a> {
     repositories: Vec<String>,
     reads: &'a PullRequestReads,
+    /// The scan this tick made, kept for the open-PR record.
+    scanned: std::cell::RefCell<Option<Vec<OpenPullRequest>>>,
 }
 
 impl PullRequestFacts for LivePullRequestFacts<'_> {
@@ -128,43 +129,14 @@ impl PullRequestFacts for LivePullRequestFacts<'_> {
     }
 
     #[implements("FR-041-AC-25")]
-    fn search_open_pull_requests(
-        &self,
-        tickets: &[String],
-    ) -> Result<Vec<(String, String)>, String> {
+    fn scan_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>, String> {
         if self.repositories.is_empty() {
             return Err("github_repository_scope_unconfigured".to_owned());
         }
-        let mut matches = BTreeMap::<(String, String), ()>::new();
-        for pull_request in self.reads.open_pull_requests(&self.repositories)? {
-            for ticket in tickets {
-                if contains_ticket(&pull_request.title, ticket)
-                    || contains_ticket(&pull_request.head_ref_name, ticket)
-                {
-                    matches.insert((ticket_key(ticket), pull_request.url.clone()), ());
-                }
-            }
-        }
-        Ok(matches.into_keys().collect())
+        let scan = self.reads.open_pull_requests(&self.repositories)?;
+        *self.scanned.borrow_mut() = Some(scan.clone());
+        Ok(scan)
     }
-}
-
-#[implements("FR-041-AC-25")]
-fn contains_ticket(text: &str, identifier: &str) -> bool {
-    let upper = text.to_ascii_uppercase();
-    let identifier = ticket_key(identifier);
-    upper.match_indices(&identifier).any(|(start, matched)| {
-        let end = start + matched.len();
-        let before_ok = upper[..start]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !ch.is_ascii_alphanumeric());
-        let after_ok = upper[end..]
-            .chars()
-            .next()
-            .is_none_or(|ch| !ch.is_ascii_alphanumeric());
-        before_ok && after_ok
-    })
 }
 
 #[implements("FR-041-AC-25")]
@@ -327,9 +299,13 @@ fn collect_work_events(
     Err(format!("agent-msg work events exceeded {MAX_PAGES} pages"))
 }
 
-#[implements("FR-041-AC-25")]
+/// The open PRs of each lane. A lane holding a Block owns the PRs whose title or branch names
+/// that Block; a PR with a Block identity (or a title/branch mismatch) is never attributed
+/// through a ticket, so the ticket routes apply only to PRs without one.
+#[implements("FR-041-AC-25", "FR-069-AC-4")]
 fn read_lane_prs(
     assignments: &BTreeMap<String, Vec<String>>,
+    block_lanes: &BTreeMap<String, Vec<String>>,
     facts: &mut dyn PullRequestFacts,
 ) -> Result<PrRead, String> {
     let mut ticket_lanes = assignments.clone();
@@ -446,9 +422,39 @@ fn read_lane_prs(
             linked.push((issue.identifier.as_str(), lanes, pull_request.url.as_str()));
         }
     }
-    let searched = facts.search_open_pull_requests(&tickets);
+    let scanned = facts.scan_open_pull_requests();
+    let mut block_prs = Vec::<(&Vec<String>, String)>::new();
+    let mut with_identity = std::collections::BTreeSet::<String>::new();
+    let searched = scanned.map(|pull_requests| {
+        let mut matches = std::collections::BTreeSet::<(String, String)>::new();
+        for pull_request in pull_requests {
+            match block_identity(&pull_request.title, &pull_request.head_ref_name) {
+                BlockIdentity::None => {
+                    for ticket in &tickets {
+                        if contains_ticket(&pull_request.title, ticket)
+                            || contains_ticket(&pull_request.head_ref_name, ticket)
+                        {
+                            matches.insert((ticket_key(ticket), pull_request.url.clone()));
+                        }
+                    }
+                }
+                BlockIdentity::Block { slug, .. } => {
+                    if let Some(lanes) = block_lanes.get(slug.as_str()) {
+                        block_prs.push((lanes, pull_request.url.clone()));
+                    }
+                    with_identity.insert(pull_request.url);
+                }
+                BlockIdentity::Mismatch { .. } => {
+                    with_identity.insert(pull_request.url);
+                }
+            }
+        }
+        matches.into_iter().collect::<Vec<_>>()
+    });
+    linked.retain(|(_, _, url)| !with_identity.contains(*url));
     // Every PR this tick needs, attached or found by the scan, is read in one batched pass.
     let mut urls = linked.iter().map(|(_, _, url)| *url).collect::<Vec<_>>();
+    urls.extend(block_prs.iter().map(|(_, url)| url.as_str()));
     if let Ok(pull_requests) = &searched {
         urls.extend(
             pull_requests
@@ -466,6 +472,31 @@ fn read_lane_prs(
             .cloned()
             .unwrap_or_else(|| Err("GitHub batched read omitted the pull request".to_owned()))
     };
+    for (lanes, url) in &block_prs {
+        match activity(url) {
+            Ok(activity) if !activity.open => {}
+            Ok(activity) => {
+                for lane in *lanes {
+                    result.items.push(LanePr {
+                        lane: lane.clone(),
+                        pr: url.clone(),
+                        last_activity_ms: activity.last_activity_ms,
+                    });
+                }
+            }
+            Err(error) => {
+                for lane in *lanes {
+                    result.unavailable.push(PrUnavailable {
+                        lane: Some(lane.clone()),
+                        ticket: None,
+                        pr: Some(url.clone()),
+                        source_basis: "github_block_title_branch_scan".to_owned(),
+                        reason: error.clone(),
+                    });
+                }
+            }
+        }
+    }
     for (ticket, lanes, url) in linked {
         let activity = match activity(url) {
             Ok(activity) => activity,
@@ -559,7 +590,9 @@ fn read_lane_prs(
     Ok(result)
 }
 
-#[implements("FR-041-AC-25")]
+/// The live lane PR read. With a selected program it also stores the tick's open-PR scan as the
+/// program's open-PR record.
+#[implements("FR-041-AC-25", "FR-038-AC-35", "FR-069-AC-5")]
 pub(super) fn read_live(
     timeout: Duration,
     config: &crate::fleet::FleetConfig,
@@ -567,8 +600,28 @@ pub(super) fn read_live(
     reads: &PullRequestReads,
 ) -> Result<PrRead, String> {
     let mut source_unavailable = Vec::new();
+    let mut block_lanes = BTreeMap::<String, Vec<String>>::new();
     let assignments = match read_current_assignments(timeout) {
-        Ok(assignments) => assignments,
+        Ok(scopes) => {
+            let mut lists = BTreeMap::new();
+            for (lane, scope) in scopes
+                .into_iter()
+                .filter(|(lane, _)| config.on_roster(lane))
+            {
+                if let Some(slug) = scope
+                    .description
+                    .as_deref()
+                    .and_then(crate::block::BlockSlug::from_description)
+                {
+                    block_lanes
+                        .entry(slug.as_str().to_owned())
+                        .or_default()
+                        .push(lane.clone());
+                }
+                lists.insert(lane, scope.tickets());
+            }
+            lists
+        }
         Err(error) => {
             source_unavailable.push(PrUnavailable {
                 lane: None,
@@ -581,7 +634,11 @@ pub(super) fn read_live(
         }
     };
     let mut assignment_map = BTreeMap::<String, Vec<String>>::new();
-    for (lane, tickets) in assignments {
+    // Only roster lanes own PRs here; a retired lane's leftover scope or history is ignored.
+    for (lane, tickets) in assignments
+        .into_iter()
+        .filter(|(lane, _)| config.on_roster(lane))
+    {
         for ticket in tickets {
             assignment_map
                 .entry(ticket_key(&ticket))
@@ -592,7 +649,10 @@ pub(super) fn read_live(
     match crate::fleet::ledger::resolve_path(config) {
         Ok(path) => match ledger_assignments(&path) {
             Ok(history) => {
-                for (lane, ticket) in history {
+                for (lane, ticket) in history
+                    .into_iter()
+                    .filter(|(lane, _)| config.on_roster(lane))
+                {
                     assignment_map.entry(ticket).or_default().push(lane);
                 }
             }
@@ -624,7 +684,7 @@ pub(super) fn read_live(
         Ok((events, available_from)) => {
             available_from_ms = Some(available_from);
             for (lane, ticket) in events {
-                if current_lanes.contains(&lane.to_lowercase()) {
+                if current_lanes.contains(&lane.to_lowercase()) && config.on_roster(&lane) {
                     assignment_map.entry(ticket).or_default().push(lane);
                 }
             }
@@ -637,22 +697,41 @@ pub(super) fn read_live(
             reason: error,
         }),
     }
-    let mut read = read_lane_prs(
-        &assignment_map,
-        &mut LivePullRequestFacts {
+    let mut facts = LivePullRequestFacts {
+        repositories: config.github_repositories.clone(),
+        reads,
+        scanned: std::cell::RefCell::new(None),
+    };
+    let mut read = read_lane_prs(&assignment_map, &block_lanes, &mut facts)?;
+    if let (Some(program), Some(prs)) = (&config.program, facts.scanned.into_inner()) {
+        let record = crate::fleet::open_prs::OpenPrRecord {
+            at_ms: crate::work_scope::now_ms(),
             repositories: config.github_repositories.clone(),
-            reads,
-        },
-    )?;
+            complete: true,
+            prs: prs.into_iter().map(Into::into).collect(),
+        };
+        let bound = crate::fleet::open_prs::record_bound(config);
+        if let Err(error) = crate::fleet::open_prs::write(program, &record, bound) {
+            read.unavailable.push(PrUnavailable {
+                lane: None,
+                ticket: None,
+                pr: None,
+                source_basis: "open_pr_record_write".to_owned(),
+                reason: error,
+            });
+        }
+    }
     read.unavailable.extend(source_unavailable);
     read.available_from_ms = available_from_ms;
     Ok(read)
 }
 
 #[implements("FR-041-AC-25")]
-fn read_current_assignments(timeout: Duration) -> Result<BTreeMap<String, Vec<String>>, String> {
+fn read_current_assignments(
+    timeout: Duration,
+) -> Result<BTreeMap<String, crate::work_scope::Scope>, String> {
     let mut relay = crate::fleet::lane_scope::connect(timeout)?;
-    crate::fleet::lane_scope::read_ticket_lists(&mut relay)
+    crate::fleet::lane_scope::read_all(&mut relay)
 }
 
 #[cfg(test)]
@@ -734,7 +813,7 @@ mod tests {
             BTreeMap::new()
         }
 
-        fn search_open_pull_requests(&self, _: &[String]) -> Result<Vec<(String, String)>, String> {
+        fn scan_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>, String> {
             Err("GitHub pull request scan failed".to_owned())
         }
     }
@@ -742,7 +821,8 @@ mod tests {
     #[trace("FR-041-AC-25")]
     #[test]
     fn missing_lane_ticket_mapping_remains_unavailable() {
-        let result = read_lane_prs(&BTreeMap::new(), &mut Facts(Vec::new())).unwrap();
+        let result =
+            read_lane_prs(&BTreeMap::new(), &BTreeMap::new(), &mut Facts(Vec::new())).unwrap();
         assert!(result.items.is_empty());
         assert_eq!(result.unavailable.len(), 1);
         assert!(result.unavailable[0].lane.is_none());
@@ -754,7 +834,12 @@ mod tests {
     fn repository_scope_failure_is_attached_to_each_mapped_lane() {
         let assignments =
             BTreeMap::from([("QSL-1".to_owned(), vec!["host-a:QSL:builder".to_owned()])]);
-        let read = read_lane_prs(&assignments, &mut RepositoryScanUnavailable).unwrap();
+        let read = read_lane_prs(
+            &assignments,
+            &BTreeMap::new(),
+            &mut RepositoryScanUnavailable,
+        )
+        .unwrap();
         assert!(read.unavailable.iter().any(|unavailable| {
             unavailable.lane.as_deref() == Some("host-a:QSL:builder")
                 && unavailable.pr.is_none()
@@ -802,10 +887,23 @@ mod tests {
         let facts = LivePullRequestFacts {
             repositories: vec!["agent-ix/ix-board".to_owned(), "agent-ix/quire".to_owned()],
             reads: &reads,
+            scanned: std::cell::RefCell::new(None),
         };
-        let matches = facts
-            .search_open_pull_requests(&["SWM-252".to_owned(), "SWM-253".to_owned()])
-            .unwrap();
+        let scanned = facts.scan_open_pull_requests().unwrap();
+        assert_eq!(
+            facts.scanned.borrow().as_ref(),
+            Some(&scanned),
+            "the scan is kept for the open-PR record"
+        );
+        let mut matches = Vec::new();
+        for ticket in ["SWM-252", "SWM-253"] {
+            for pr in &scanned {
+                if contains_ticket(&pr.title, ticket) || contains_ticket(&pr.head_ref_name, ticket)
+                {
+                    matches.push((ticket.to_owned(), pr.url.clone()));
+                }
+            }
+        }
         assert_eq!(
             matches,
             vec![
@@ -858,6 +956,8 @@ mod tests {
             updated_at: None,
             attachment_urls: vec!["https://github.com/agent-ix/ix-board/pull/102".to_owned()],
             attachments_complete: true,
+            labels: Vec::new(),
+            labels_complete: true,
             started_at: None,
             completed_at: None,
             pull_requests: vec![crate::PullRequestFact {
@@ -889,7 +989,7 @@ mod tests {
                 vec!["host-c:workspace:build".to_owned()],
             ),
         ]);
-        let prs = read_lane_prs(&assignments, &mut Facts(vec![issue])).unwrap();
+        let prs = read_lane_prs(&assignments, &BTreeMap::new(), &mut Facts(vec![issue])).unwrap();
         assert_eq!(prs.items.len(), 1);
         assert_eq!(prs.items[0].lane, "host-a:workspace:build");
         assert_eq!(prs.items[0].last_activity_ms, 12_345);
@@ -918,7 +1018,7 @@ mod tests {
             "SWM-253".to_owned(),
             vec!["host-a:workspace:build".to_owned()],
         )]);
-        let prs = read_lane_prs(&assignments, &mut Facts(vec![issue])).unwrap();
+        let prs = read_lane_prs(&assignments, &BTreeMap::new(), &mut Facts(vec![issue])).unwrap();
         assert_eq!(
             prs.items
                 .iter()
@@ -944,11 +1044,8 @@ mod tests {
         ) -> BTreeMap<String, Result<PullRequestActivity, String>> {
             self.live.activities(urls)
         }
-        fn search_open_pull_requests(
-            &self,
-            tickets: &[String],
-        ) -> Result<Vec<(String, String)>, String> {
-            self.live.search_open_pull_requests(tickets)
+        fn scan_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>, String> {
+            self.live.scan_open_pull_requests()
         }
     }
 
@@ -974,6 +1071,8 @@ mod tests {
             updated_at: None,
             attachment_urls: urls.iter().map(|url| (*url).to_owned()).collect(),
             attachments_complete: true,
+            labels: Vec::new(),
+            labels_complete: true,
             started_at: None,
             completed_at: None,
             pull_requests: urls
@@ -1045,13 +1144,14 @@ mod tests {
             live: LivePullRequestFacts {
                 repositories: vec!["agent-ix/ix-board".to_owned()],
                 reads: &reads,
+                scanned: std::cell::RefCell::new(None),
             },
         };
         let assignments = BTreeMap::from([
             ("SWM-252".to_owned(), vec!["host-a:qsl:build".to_owned()]),
             ("SWM-253".to_owned(), vec!["host-a:qsl:review".to_owned()]),
         ]);
-        let read = read_lane_prs(&assignments, &mut facts).unwrap();
+        let read = read_lane_prs(&assignments, &BTreeMap::new(), &mut facts).unwrap();
         let requests = server.join().unwrap();
         assert_eq!(requests.len(), 2, "one scan query and one activity query");
         assert!(requests[1].contains("pullRequest(number: 102)"));
@@ -1118,11 +1218,12 @@ mod tests {
             live: LivePullRequestFacts {
                 repositories: vec!["agent-ix/ix-board".to_owned()],
                 reads: &reads,
+                scanned: std::cell::RefCell::new(None),
             },
         };
         let assignments =
             BTreeMap::from([("SWM-254".to_owned(), vec!["host-a:qsl:build".to_owned()])]);
-        let read = read_lane_prs(&assignments, &mut facts).unwrap();
+        let read = read_lane_prs(&assignments, &BTreeMap::new(), &mut facts).unwrap();
         server.join().unwrap();
         assert!(read.items.is_empty());
         assert!(read.unavailable.is_empty(), "{:?}", read.unavailable);
@@ -1211,5 +1312,57 @@ mod tests {
         })
         .unwrap();
         assert!(old.is_empty());
+    }
+
+    struct ScanFacts(Vec<Issue>, Vec<OpenPullRequest>);
+
+    impl PullRequestFacts for ScanFacts {
+        fn issues(&mut self, _: &[String]) -> Result<Vec<Issue>, String> {
+            Ok(self.0.clone())
+        }
+        fn activities(
+            &self,
+            urls: &[&str],
+        ) -> BTreeMap<String, Result<PullRequestActivity, String>> {
+            urls.iter()
+                .map(|url| {
+                    let activity = PullRequestActivity {
+                        last_activity_ms: 7,
+                        open: true,
+                    };
+                    ((*url).to_owned(), Ok(activity))
+                })
+                .collect()
+        }
+        fn scan_open_pull_requests(&self) -> Result<Vec<OpenPullRequest>, String> {
+            Ok(self.1.clone())
+        }
+    }
+
+    #[trace("FR-069-AC-4")]
+    #[test]
+    fn a_block_pr_belongs_to_the_block_lane_and_never_to_a_ticket_lane() {
+        let pr = |n: u32, title: &str, branch: &str| OpenPullRequest {
+            url: format!("https://github.com/example-org/example/pull/{n}"),
+            title: title.to_owned(),
+            head_ref_name: branch.to_owned(),
+        };
+        let scan = vec![
+            pr(1, "[block/x] finish PROG-1", "block/x"),
+            pr(2, "PROG-1 follow-up", "prog-1-follow-up"),
+            pr(3, "[block/x] PROG-1 again", "block/y"),
+        ];
+        let assignments =
+            BTreeMap::from([("PROG-1".to_owned(), vec!["host-a:p:ticket".to_owned()])]);
+        let block_lanes = BTreeMap::from([("x".to_owned(), vec!["host-a:p:block".to_owned()])]);
+        let mut facts = ScanFacts(vec![open_issue("PROG-1", &[])], scan);
+        let read = read_lane_prs(&assignments, &block_lanes, &mut facts).unwrap();
+        let mut owned = read
+            .items
+            .iter()
+            .map(|item| (item.lane.as_str(), item.pr.rsplit('/').next().unwrap()))
+            .collect::<Vec<_>>();
+        owned.sort_unstable();
+        assert_eq!(owned, [("host-a:p:block", "1"), ("host-a:p:ticket", "2")]);
     }
 }

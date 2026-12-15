@@ -851,7 +851,7 @@ pub fn action_sends(
     bus: &mut impl crate::fleet::assign::AssignBus,
 ) {
     if let Err(error) = assign_rows::record_action_sends(config, settings, bus) {
-        report.add_unreadable_source("relay:action_sends", error);
+        report.add_unreadable_source(crate::fleet::UnscopedSource::RelayActionSends, error);
     }
 }
 

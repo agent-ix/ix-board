@@ -1909,6 +1909,8 @@ mod selected_tests {
                 "https://github.com/agent-ix/ix-board/pull/{number}"
             )],
             attachments_complete: true,
+            labels: Vec::new(),
+            labels_complete: true,
             started_at: None,
             completed_at: None,
             pull_requests: Vec::new(),

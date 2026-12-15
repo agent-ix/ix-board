@@ -83,10 +83,13 @@ impl LiveSources {
 }
 
 impl TickSources for LiveSources {
+    #[implements("FR-038-AC-35")]
     fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
         let failed = |e: String| Unread::Failed(SourceError(e));
         let mut relay = connect(self.timeout).map_err(failed)?;
-        crate::fleet::lane_scope::read_ticket_lists(&mut relay).map_err(failed)
+        let mut lists = crate::fleet::lane_scope::read_ticket_lists(&mut relay).map_err(failed)?;
+        lists.retain(|lane, _| self.config.on_roster(lane));
+        Ok(lists)
     }
 
     fn host_busy(&self) -> Result<BTreeMap<String, f64>, Unread> {
@@ -119,8 +122,17 @@ impl TickSources for LiveSources {
     }
 
     #[implements("FR-041-AC-5")]
-    #[implements("FR-041-AC-24")]
+    #[implements("FR-041-AC-24", "FR-038-AC-34")]
     fn need_ready_tickets(&self) -> Result<super::NeedReadyTicketsRead, Unread> {
+        // Outside the ready queue nobody asks a planner for tickets. A complete empty read also
+        // resolves any open request left from an earlier mode.
+        if !self.config.assignment.is_ready_queue() {
+            return Ok(super::NeedReadyTicketsRead {
+                projects: Vec::new(),
+                complete: true,
+                unavailable: Vec::new(),
+            });
+        }
         if self.config.saturation_projects.is_empty() {
             return Err(Unread::Failed(SourceError(
                 "fleet.saturation_projects is empty".to_owned(),
@@ -569,7 +581,34 @@ fn assignment_states(
     Ok(states)
 }
 
-#[implements("FR-038-AC-26", "FR-059-AC-3")]
+/// The cached tracker snapshot, refreshed once within the tick's budget (at most 7 s) when it
+/// is absent or older than the cache TTL. A failed refresh keeps the cached one, which the
+/// decision then refuses as stale.
+#[implements("FR-038-AC-26")]
+fn refreshed_snapshot(
+    service: &mut crate::ReadService<crate::LinearGraphQlSource>,
+    now_ms: i64,
+    budget: Duration,
+) -> Result<crate::WorkspaceSnapshot, String> {
+    let cached = service
+        .cached_workspace_snapshot()
+        .map_err(|error| error.to_string())
+        .and_then(|snapshot| snapshot.ok_or_else(|| "no cached assignment snapshot".to_owned()));
+    let current = cached.as_ref().is_ok_and(|snapshot| {
+        (0..=crate::CACHE_TTL_SECONDS)
+            .contains(&(now_ms / 1000).saturating_sub(snapshot.fetched_at))
+    });
+    if current || budget.is_zero() {
+        return cached;
+    }
+    let policy = crate::ReadPolicy {
+        max_age: Duration::from_secs(u64::try_from(crate::CACHE_TTL_SECONDS).unwrap_or(300)),
+        deadline: budget.min(Duration::from_secs(7)),
+    };
+    service.workspace_snapshot_bounded(&policy).or(cached)
+}
+
+#[implements("FR-038-AC-26", "FR-059-AC-3", "FR-059-AC-6")]
 fn cached_assignment_states(
     scope: Option<&crate::program_review::ProgramScope>,
     now_ms: i64,
@@ -579,10 +618,19 @@ fn cached_assignment_states(
     let scope = scope.ok_or("program scope unavailable")?;
     let snapshot = crate::LinearGraphQlSource::from_env()
         .and_then(crate::ReadService::open_default)
-        .and_then(|service| service.cached_workspace_snapshot())
         .map_err(|error| error.to_string())
-        .and_then(|snapshot| snapshot.ok_or_else(|| "no cached assignment snapshot".to_owned()));
-    crate::fleet::signals::annotate(report, scope, snapshot.as_ref().ok(), budget);
+        .and_then(|mut service| refreshed_snapshot(&mut service, now_ms, budget));
+    // The tick refreshes the PR head records its decisions read, before deciding.
+    if let Ok(snapshot) = snapshot.as_ref() {
+        crate::lead::prefetch_program(scope, snapshot, now_ms, Instant::now() + budget);
+    }
+    crate::fleet::signals::annotate(
+        report,
+        scope,
+        snapshot.as_ref().ok(),
+        budget,
+        crate::lead::Freshness::Decision,
+    );
     let snapshot = snapshot?;
     assignment_states(
         scope.scope.as_ref().ok_or("program scope unavailable")?,
@@ -797,7 +845,7 @@ pub fn run_with_recovery(
     )?;
     if let (Some(mode), Some(program)) = (recovery, program) {
         output.recovery = crate::lead::recovery::recover_rows(&report, program, None, mode);
-        output.complete &= output.recovery.iter().all(|r| r.outcome != "UNKNOWN");
+        output.evidence_complete &= output.recovery.iter().all(|r| r.outcome != "UNKNOWN");
     }
     Ok(output)
 }
@@ -843,7 +891,7 @@ pub fn commit_with_sends(
     ) {
         Ok(observed) => observed,
         Err(error) => {
-            report.add_unreadable_source("relay:activity", error);
+            report.add_unreadable_source(crate::fleet::UnscopedSource::RelayActivityRead, error);
             BTreeMap::new()
         }
     };

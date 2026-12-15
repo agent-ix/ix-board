@@ -297,6 +297,13 @@ pub struct Issue {
     /// GitHub pull-request facts from Linear attachments.
     #[serde(default)]
     pub pull_requests: Vec<PullRequestFact>,
+    /// Label names on the issue, as Linear returned them.
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// Whether Linear returned every label of the issue. A Block decision refuses an issue
+    /// whose label list is incomplete.
+    #[serde(default)]
+    pub labels_complete: bool,
 }
 
 /// Lifecycle state of a linked GitHub pull request.
@@ -548,6 +555,9 @@ pub struct ScopePlanIssue {
     pub unblocks: Vec<String>,
     /// Bounded Acceptance Criteria section excerpt from the structured description.
     pub acceptance_criteria: Option<String>,
+    /// The Block slug when the issue carries exactly one `block/<slug>` label and its label
+    /// list is complete; null for none, several or an incomplete list.
+    pub block: Option<String>,
 }
 
 /// Status summary for one selected Linear project.

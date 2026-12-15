@@ -200,6 +200,8 @@ fn issue(
         updated_at: None,
         attachment_urls: vec![],
         attachments_complete: true,
+        labels: Vec::new(),
+        labels_complete: true,
         started_at: None,
         completed_at: None,
         pull_requests: Vec::new(),
@@ -2294,4 +2296,54 @@ fn drift_cli_emits_stable_typed_json_and_one_line_per_lead() {
     assert!(text.status.success());
     assert_eq!(String::from_utf8_lossy(&text.stdout).lines().count(), 1);
     assert!(String::from_utf8_lossy(&text.stdout).contains("lead-a on_track"));
+}
+
+#[trace("FR-014-AC-12")]
+#[test]
+fn scope_plan_rows_name_the_block_of_a_ticket_with_one_block_label() {
+    let directory = TempDir::new().expect("temporary directory");
+    let labelled = |id: &str, identifier: &str, order: f64, labels: &[&str], complete: bool| {
+        let mut row = issue(id, identifier, Some("p1"), "Specced", 1.0, order, None, &[]);
+        row.labels = labels.iter().map(|label| (*label).to_owned()).collect();
+        row.labels_complete = complete;
+        row
+    };
+    let snapshot = WorkspaceSnapshot {
+        fetched_at: 50,
+        projects: vec![project("p1", "IR-P1", "Started", 1, 1.0)],
+        issues: vec![
+            labelled("i1", "IR-ONE", 1.0, &["bug", "block/limits"], true),
+            labelled("i2", "IR-TWO", 2.0, &["block/a", "block/b"], true),
+            labelled("i3", "IR-PARTIAL", 3.0, &["block/limits"], false),
+            labelled("i4", "IR-NONE", 4.0, &["bug"], true),
+        ],
+    };
+    let mut reads = service(
+        FixtureSource::new(snapshot),
+        ManualClock::new(9_000),
+        &directory,
+    );
+    let chunk = reads
+        .scope_plan_chunk(
+            &ix_board::ScopeSelectors {
+                projects: vec!["IR-P1".to_owned()],
+                ..Default::default()
+            },
+            None,
+        )
+        .expect("plan chunk");
+    let blocks = chunk
+        .issues
+        .iter()
+        .map(|row| (row.identifier.as_str(), row.block.as_deref()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        blocks,
+        std::collections::BTreeMap::from([
+            ("IR-ONE", Some("limits")),
+            ("IR-TWO", None),
+            ("IR-PARTIAL", None),
+            ("IR-NONE", None),
+        ])
+    );
 }

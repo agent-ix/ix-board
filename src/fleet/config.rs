@@ -157,6 +157,10 @@ pub struct FleetConfig {
     /// The cached Linear snapshot lane scopes with project or initiative references are decided
     /// against; filled at run time, never read from the configuration file.
     pub membership: Option<std::sync::Arc<crate::WorkspaceSnapshot>>,
+    /// The selected program's assignment mode; `ready_queue` without a program.
+    pub assignment: crate::program_review::AssignmentMode,
+    /// The PRs the selected program's roster bindings request, per lane.
+    pub requested_prs: Vec<super::open_prs::RequestedPr>,
 }
 
 impl Default for FleetConfig {
@@ -191,6 +195,8 @@ impl Default for FleetConfig {
             saturation_projects: Vec::new(),
             github_repositories: Vec::new(),
             membership: None,
+            assignment: crate::program_review::AssignmentMode::ReadyQueue,
+            requested_prs: Vec::new(),
         }
     }
 }
@@ -208,12 +214,22 @@ fn secs(table: &toml::Table, key: &str, into: &mut Duration) -> Result<(), Fleet
 }
 
 impl FleetConfig {
+    /// Whether `lane` is on the selected program's roster. Without a selected program every lane
+    /// is.
+    #[must_use]
+    #[implements("FR-038-AC-35")]
+    pub fn on_roster(&self, lane: &str) -> bool {
+        self.scope_lanes
+            .as_ref()
+            .is_none_or(|lanes| lanes.iter().any(|listed| listed.eq_ignore_ascii_case(lane)))
+    }
+
     /// Serves `program`: its Linear team, scope, repositories and lane roster.
     ///
     /// # Errors
     ///
     /// The program's repositories are not at most 20 unique owner/repository names.
-    #[implements("FR-055-AC-9", "FR-041-AC-26")]
+    #[implements("FR-055-AC-9", "FR-041-AC-26", "FR-041-AC-27")]
     pub fn apply_program(
         &mut self,
         program: &crate::program_registry::ProgramDefinition,
@@ -223,6 +239,20 @@ impl FleetConfig {
         self.saturation_projects = program.scope_selectors();
         self.github_repositories = program.repositories();
         self.scope_lanes = Some(program.lane_addresses());
+        self.assignment = program.scope().assignment;
+        self.requested_prs = program
+            .scope()
+            .lanes
+            .iter()
+            .filter_map(|lane| {
+                let binding = lane.binding.as_ref()?;
+                Some(super::open_prs::RequestedPr {
+                    lane: lane.address.clone(),
+                    repository: binding.domain.clone(),
+                    number: binding.request.as_ref()?.pr?,
+                })
+            })
+            .collect();
         let mut unique_repositories = self.github_repositories.clone();
         unique_repositories.sort();
         unique_repositories.dedup();
@@ -553,6 +583,18 @@ impl FleetConfig {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-038-AC-35")]
+    fn only_a_selected_program_limits_lanes_to_its_roster() {
+        let mut config = FleetConfig::default();
+        assert!(config.on_roster("host-a:other:lane"));
+        config.scope_lanes = Some(vec!["Host-A:Prog:Lane-1".to_owned()]);
+        assert!(config.on_roster("host-a:prog:lane-1"));
+        assert!(!config.on_roster("host-a:prog:retired"));
+        config.scope_lanes = Some(Vec::new());
+        assert!(!config.on_roster("host-a:prog:lane-1"));
+    }
 
     #[test]
     #[trace("FR-034-AC-29")]

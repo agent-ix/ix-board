@@ -1,15 +1,43 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! A bounded, disposable GitHub projection. Hooks and fleet displays only
-//! read it. The scheduled reconciliation and explicit checks fill misses.
+//! A bounded, disposable GitHub projection. The tick, `coordinator check`, the non-Stop
+//! `lead check` and its train read prefetch it; hooks, status, `lead list` and signal
+//! annotation only read it.
 use super::*;
 use crate::PullRequestFact;
 use ix_trace_rs::implements;
 use std::collections::BTreeMap;
 
+/// A record younger than this is fresh enough to decide on, and is never fetched again.
 const TTL_MS: i64 = 60_000;
+/// PRs per GitHub request: a page size, not a bound on lanes or PRs.
 const MAX_PULLS: usize = 32;
+
+/// Which records a read accepts: decisions need one younger than 60 s; displays accept any
+/// record within its lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freshness {
+    /// The lead decision rule: younger than 60 s.
+    Decision,
+    /// A display: any record within this lifetime.
+    Display(Duration),
+}
+
+impl Freshness {
+    fn accept_ms(self) -> i64 {
+        match self {
+            Self::Decision => TTL_MS,
+            Self::Display(bound) => i64::try_from(bound.as_millis())
+                .unwrap_or(i64::MAX)
+                .max(TTL_MS),
+        }
+    }
+}
+
+fn decision_ms() -> i64 {
+    TTL_MS
+}
 
 pub(super) type Pulls = BTreeMap<String, Pull>;
 
@@ -22,12 +50,15 @@ pub(super) struct Pull {
     pub(super) review: Option<String>,
     pub(super) checks: Option<String>,
     pub(super) mergeable: String,
+    /// The age this read accepts; set by the read, never stored.
+    #[serde(skip, default = "decision_ms")]
+    accept_ms: i64,
 }
 
 impl Pull {
     #[implements("FR-057-AC-6")]
     pub(super) fn fresh(&self, now: i64) -> bool {
-        fresh_ms(now, self.at, TTL_MS - 1)
+        fresh_ms(now, self.at, self.accept_ms - 1)
             && self.head.len() == 40
             && self.head.bytes().all(|c| c.is_ascii_hexdigit())
     }
@@ -64,12 +95,13 @@ pub(super) fn parse_node(node: &Value, url: &str, now: i64) -> Option<Pull> {
             .as_str()
             .map(str::to_owned),
         mergeable: node["mergeable"].as_str()?.into(),
+        accept_ms: TTL_MS,
     };
     pull.fresh(now).then_some(pull)
 }
 
 #[implements("FR-057-AC-6")]
-fn fetch_missing(missing: &[(&str, &PullRequestFact)], now: i64) -> Pulls {
+fn fetch_missing(missing: &[(&str, &PullRequestFact)], now: i64, timeout: Duration) -> Pulls {
     use std::fmt::Write;
     let mut query = String::from("query {");
     for (index, (repo, pr)) in missing.iter().enumerate() {
@@ -93,14 +125,11 @@ fn fetch_missing(missing: &[(&str, &PullRequestFact)], now: i64) -> Pulls {
         "-f",
         &format!("query={query}"),
     ]);
-    let Some(result) = crate::agents::run_with_output_limit(
-        &mut command,
-        None,
-        Duration::from_secs(3),
-        256 * 1024,
-    )
-    .ok()
-    .and_then(|s| serde_json::from_str::<Value>(&s).ok()) else {
+    let Some(result) =
+        crate::agents::run_with_output_limit(&mut command, None, timeout, 256 * 1024)
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+    else {
         return Pulls::new();
     };
     if !result["errors"].is_null() {
@@ -151,16 +180,16 @@ pub(super) fn relevant(issue: &crate::Issue, assigned: i64, now: i64) -> bool {
         })
 }
 
-#[implements("FR-057-AC-6", "FR-057-AC-13", "FR-062-AC-3")]
-pub(super) fn read(
-    program: &ProgramScope,
+/// The PRs one lane's decision depends on.
+#[implements("FR-057-AC-6", "FR-057-AC-13")]
+pub(super) fn candidates<'a>(
+    program: &'a ProgramScope,
     work: &Snapshot,
-    snapshot: &WorkspaceSnapshot,
+    snapshot: &'a WorkspaceSnapshot,
     now: i64,
-    refresh: bool,
     native: Option<&native::Evidence>,
-) -> Pulls {
-    let facts = Pulls::new();
+) -> Vec<(&'a str, &'a PullRequestFact)> {
+    let facts = Vec::new();
     let Some(scope) = &work.scope else {
         return facts;
     };
@@ -214,47 +243,107 @@ pub(super) fn read(
                     b.domain.eq_ignore_ascii_case(repo)
                         && b.request.as_ref().and_then(|r| r.pr) == Some(pr.number)
                 })
-                && pulls.len() < MAX_PULLS
             {
                 pulls.push((repo, pr));
             }
         }
     }
-    batch(pulls, now, refresh)
+    pulls
 }
 
-#[implements("FR-057-AC-6", "FR-062-AC-3")]
-pub(super) fn batch(pulls: Vec<(&str, &PullRequestFact)>, now: i64, refresh: bool) -> Pulls {
-    let mut facts = Pulls::new();
-    if pulls.is_empty() {
-        return facts;
-    }
-    let Some((prefix, mut conn)) = cache() else {
-        return facts;
+/// The PRs any roster lane's decision can depend on: every registered PR of a started member
+/// ticket or of a member ticket merged within the report window, and each bound lane's
+/// requested PR. A superset of every lane's [`candidates`], read without any lane scope.
+#[implements("FR-059-AC-6")]
+pub(crate) fn program_candidates<'a>(
+    program: &'a ProgramScope,
+    snapshot: &'a WorkspaceSnapshot,
+    now: i64,
+) -> Vec<(&'a str, &'a PullRequestFact)> {
+    let Some(scope) = &program.scope else {
+        return Vec::new();
     };
-    let keys: Vec<_> = pulls
+    let members = scope.members(snapshot);
+    let requested: BTreeSet<(String, u64)> = program
+        .lanes
         .iter()
-        .map(|(_, pr)| format!("{prefix}{}", pr.url))
+        .filter_map(|lane| {
+            let binding = lane.binding.as_ref()?;
+            let pr = binding.request.as_ref()?.pr?;
+            Some((binding.domain.to_ascii_lowercase(), pr))
+        })
         .collect();
-    let Ok(records) = redis::cmd("MGET")
-        .arg(&keys)
-        .query::<Vec<Option<String>>>(&mut conn)
-    else {
-        return facts;
-    };
-    let mut missing = Vec::new();
-    for ((repo, pr), record) in pulls.into_iter().zip(records) {
-        if let Some(pull) = record
-            .and_then(|s| serde_json::from_str::<Pull>(&s).ok())
-            .filter(|p| p.fresh(now))
-        {
-            facts.insert(pr.url.clone(), pull);
-        } else if refresh {
-            missing.push((repo, pr));
+    let mut pulls: Vec<(&str, &PullRequestFact)> = Vec::new();
+    for issue in &snapshot.issues {
+        if !issue.attachments_complete {
+            continue;
+        }
+        let member = members.contains(&issue.identifier.to_ascii_uppercase());
+        for pr in &issue.pull_requests {
+            let Some(repo) = registered(program, pr) else {
+                continue;
+            };
+            let wanted = (member && relevant(issue, 0, now))
+                || requested.contains(&(repo.to_ascii_lowercase(), pr.number));
+            if wanted && !pulls.iter().any(|(_, known)| known.url == pr.url) {
+                pulls.push((repo, pr));
+            }
         }
     }
-    if !missing.is_empty() {
-        let updates = fetch_missing(&missing, now);
+    pulls
+}
+
+/// The lifetime of a written head record: twice the tick interval, so one missed tick
+/// leaves displays their records.
+#[implements("FR-059-AC-6")]
+pub(crate) fn record_bound() -> Duration {
+    let config = crate::settings_value()
+        .ok()
+        .and_then(|value| crate::fleet::FleetConfig::from_toml(value.as_ref(), None).ok())
+        .unwrap_or_default();
+    crate::fleet::open_prs::record_bound(&config)
+}
+
+/// What a prefetch did: PRs fetched and stored, and PRs left without a fresh record because
+/// their chunk failed or the deadline passed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Prefetch {
+    pub(crate) fetched: usize,
+    pub(crate) missed: usize,
+}
+
+/// Fetches every PR whose record is absent or older than 60 s, in chunks of at most
+/// [`MAX_PULLS`], one after another until `deadline`, and stores each with lifetime `bound`,
+/// replacing an older record. A failed chunk leaves only its own PRs without fresh records.
+#[implements("FR-059-AC-6", "FR-062-AC-3")]
+pub(crate) fn prefetch(
+    pulls: &[(&str, &PullRequestFact)],
+    now: i64,
+    bound: Duration,
+    deadline: std::time::Instant,
+) -> Prefetch {
+    let mut outcome = Prefetch::default();
+    if pulls.is_empty() {
+        return outcome;
+    }
+    let Some((prefix, mut conn)) = cache() else {
+        outcome.missed = pulls.len();
+        return outcome;
+    };
+    let held = batch_with(&prefix, &mut conn, pulls.to_vec(), now, Freshness::Decision);
+    let stale: Vec<_> = pulls
+        .iter()
+        .filter(|(_, pr)| !held.contains_key(&pr.url))
+        .copied()
+        .collect();
+    let bound_ms = u64::try_from(bound.as_millis()).unwrap_or(u64::MAX).max(1);
+    for chunk in stale.chunks(MAX_PULLS) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            outcome.missed += chunk.len();
+            continue;
+        }
+        let updates = fetch_missing(chunk, now, left.min(Duration::from_secs(3)));
         let mut writes = redis::pipe();
         for (url, pull) in &updates {
             writes
@@ -262,12 +351,73 @@ pub(super) fn batch(pulls: Vec<(&str, &PullRequestFact)>, now: i64, refresh: boo
                 .arg(format!("{prefix}{url}"))
                 .arg(json!(pull).to_string())
                 .arg("PX")
-                .arg(TTL_MS)
-                .arg("NX")
+                .arg(bound_ms)
                 .ignore();
         }
         if !updates.is_empty() && writes.query::<()>(&mut conn).is_ok() {
-            facts.extend(updates)
+            outcome.fetched += updates.len();
+            outcome.missed += chunk.len() - updates.len();
+        } else {
+            outcome.missed += chunk.len();
+        }
+    }
+    outcome
+}
+
+/// Prefetches every PR a roster lane's decision can depend on, for the tick and
+/// `coordinator check`, before they decide.
+#[implements("FR-059-AC-6")]
+pub fn prefetch_program(
+    program: &ProgramScope,
+    snapshot: &WorkspaceSnapshot,
+    now: i64,
+    deadline: std::time::Instant,
+) {
+    let pulls = program_candidates(program, snapshot, now);
+    prefetch(&pulls, now, record_bound(), deadline);
+}
+
+/// A stored head record, when `freshness` accepts its age at `now`.
+#[implements("FR-059-AC-3")]
+pub(super) fn accepted(stored: &str, now: i64, freshness: Freshness) -> Option<Pull> {
+    let mut pull = serde_json::from_str::<Pull>(stored).ok()?;
+    pull.accept_ms = freshness.accept_ms();
+    pull.fresh(now).then_some(pull)
+}
+
+/// The stored head records of `pulls` that `freshness` accepts. Never fetches.
+#[implements("FR-057-AC-6", "FR-062-AC-3", "FR-059-AC-3")]
+pub(super) fn batch(pulls: Vec<(&str, &PullRequestFact)>, now: i64, freshness: Freshness) -> Pulls {
+    if pulls.is_empty() {
+        return Pulls::new();
+    }
+    let Some((prefix, mut conn)) = cache() else {
+        return Pulls::new();
+    };
+    batch_with(&prefix, &mut conn, pulls, now, freshness)
+}
+
+fn batch_with(
+    prefix: &str,
+    conn: &mut redis::Connection,
+    pulls: Vec<(&str, &PullRequestFact)>,
+    now: i64,
+    freshness: Freshness,
+) -> Pulls {
+    let mut facts = Pulls::new();
+    let keys: Vec<_> = pulls
+        .iter()
+        .map(|(_, pr)| format!("{prefix}{}", pr.url))
+        .collect();
+    let Ok(records) = redis::cmd("MGET")
+        .arg(&keys)
+        .query::<Vec<Option<String>>>(conn)
+    else {
+        return facts;
+    };
+    for ((_, pr), record) in pulls.into_iter().zip(records) {
+        if let Some(pull) = record.and_then(|s| accepted(&s, now, freshness)) {
+            facts.insert(pr.url.clone(), pull);
         }
     }
     facts

@@ -5,7 +5,7 @@
 
 use crate::fleet::FleetError;
 use ix_trace_rs::implements;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -68,6 +68,9 @@ pub struct TickSettings {
     pub lane_capacity: BTreeMap<String, u32>,
     /// The planner session of every project of the program scope.
     pub planner: Option<String>,
+    /// The selected program's roster (lower case); `None` for a run without a program. No
+    /// action, rung or condition targets a lane outside it.
+    pub roster: Option<BTreeSet<String>>,
 }
 
 impl Default for TickSettings {
@@ -84,6 +87,7 @@ impl Default for TickSettings {
             busy_targets: BTreeMap::new(),
             lane_capacity: BTreeMap::new(),
             planner: None,
+            roster: None,
         }
     }
 }
@@ -207,7 +211,7 @@ impl TickSettings {
     }
 
     /// Fills the roles, leads and planner from the program.
-    #[implements("FR-038-AC-27", "FR-055-AC-9")]
+    #[implements("FR-038-AC-27", "FR-055-AC-9", "FR-038-AC-35")]
     pub fn apply_program(&mut self, program: &crate::program_registry::ProgramDefinition) {
         let scope = program.scope();
         self.orchestrator.clone_from(&scope.orchestrator);
@@ -220,6 +224,13 @@ impl TickSettings {
             }
         }
         self.planner.clone_from(&scope.planner);
+        self.roster = Some(
+            scope
+                .lanes
+                .iter()
+                .map(|lane| lane.address.to_lowercase())
+                .collect(),
+        );
     }
 
     /// The role configured for a session address.

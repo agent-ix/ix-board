@@ -65,6 +65,10 @@ pub enum ScopeCommand {
         /// Plain-language description of the work; without it the current one is kept, and "" clears it.
         #[arg(long)]
         description: Option<String>,
+        /// Seed a lane already working a Block: label the tickets `block/<SLUG>` and lead the
+        /// description with `block/<SLUG>: `, with no message. Needs `--lane`.
+        #[arg(long, requires = "lane")]
+        block: Option<String>,
     },
     /// Resolve names or refs to scope references without writing anything.
     Resolve {
@@ -111,6 +115,12 @@ pub enum ScopeCommand {
         /// Stale threshold in positive whole days.
         #[arg(long, default_value_t = 30, value_parser = parse_positive_days)]
         stale_days: u32,
+    },
+    /// Report each Block of a program: tickets, holding lanes, open PRs and findings.
+    Blocks {
+        /// The program; without it, the caller's program.
+        #[arg(long)]
+        program: Option<String>,
     },
     /// Expand a scope into its issues and prerequisite layers.
     Expand {
@@ -192,6 +202,9 @@ pub enum ProgramCommand {
         /// Whether the coordinator guard blocks turns and spends reminders.
         #[arg(long)]
         enforce: Option<bool>,
+        /// How the program's lanes get work: blocks, chunks or ready_queue.
+        #[arg(long, value_enum, hide_possible_values = true)]
+        assignment: Option<ix_board::program_review::AssignmentMode>,
     },
     /// Edit or list a program's lane roster.
     Lane {
@@ -339,6 +352,8 @@ pub struct ProgramShow {
     pub revision: u64,
     /// Whether the coordinator guard enforces.
     pub enforce: bool,
+    /// How the program's lanes get work.
+    pub assignment: ix_board::program_review::AssignmentMode,
 }
 
 impl ProgramShow {
@@ -359,6 +374,7 @@ impl ProgramShow {
             scope: file.scope.clone(),
             revision: program.revision(),
             enforce: program.enforce(),
+            assignment: file.assignment,
         }
     }
 }
@@ -462,6 +478,8 @@ impl Owner {
                         scope.description =
                             ix_board::work_scope::kept_description(previous.as_ref());
                     }
+                    // Only a Block writer keeps a Block token.
+                    scope.description = ix_board::block::stripped(scope.description.as_deref());
                 }
                 match scope {
                     Some(scope) => {
@@ -591,6 +609,22 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
             owner,
             refs,
             description,
+            block: Some(block),
+        } => {
+            let lane = owner.lane.clone().ok_or_else(|| Error::ScopeRef {
+                message: "--block needs --lane".into(),
+            })?;
+            let stored = crate::seed_lane_block(lane.clone(), &refs, description, &block)?;
+            Ok(Output::ScopeShow(ScopeShow {
+                owner: Owner::Lane(lane).owner(),
+                scope: Some(stored),
+            }))
+        }
+        ScopeCommand::Set {
+            owner,
+            refs,
+            description,
+            block: None,
         } => {
             let owner = Owner::resolve(&owner)?;
             let refs = resolve_refs(&snapshot()?, &refs)?;
@@ -686,6 +720,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
             linear_team,
             feedback_project,
             enforce,
+            assignment,
         } => {
             let fields = program_registry::ProgramFields {
                 coordinator,
@@ -696,6 +731,7 @@ pub fn run_program(command: ProgramCommand) -> Result<Output, Error> {
                 linear_team,
                 feedback_project,
                 enforce,
+                assignment,
             };
             let edited =
                 program_registry::set_fields(&mut programs_store()?, &program, &setter(), fields)
@@ -783,11 +819,37 @@ fn bind_lane(program: &str, address: &str, binding: Option<DutyBinding>) -> Resu
     Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
 }
 
+/// `program lane add|remove`. A removed lane that no other program lists also loses its relay
+/// scope, so a retired lane holds no tickets; a failed clear is an error naming the lane, and
+/// the roster edit stands.
+#[implements("FR-055-AC-25")]
 fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result<Output, Error> {
-    let edited =
-        program_registry::edit_roster(&mut programs_store()?, program, &setter(), address, add)
-            .map_err(review)?;
+    let mut store = programs_store()?;
+    let edited = program_registry::edit_roster(&mut store, program, &setter(), address, add)
+        .map_err(review)?;
+    if add.is_none() {
+        let programs = Programs::read(&mut store).map_err(Error::from)?;
+        if !program_registry::listed_elsewhere(&programs, edited.name(), address) {
+            clear_retired_lane(address).map_err(|reason| {
+                relay_error(format!(
+                    "lane {address} was removed from {}, but its relay scope was not cleared \
+                     ({reason}); run `ix-board scope clear --lane {address}`",
+                    edited.name()
+                ))
+            })?;
+        }
+    }
     Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
+}
+
+/// Clears `lane`'s relay scope at the revision read, when it holds one.
+fn clear_retired_lane(lane: &str) -> Result<(), String> {
+    let mut relay = ix_board::fleet::lane_scope::connect(std::time::Duration::from_secs(10))?;
+    let (held, revision) = ix_board::fleet::lane_scope::read_versioned(&mut relay, lane)?;
+    if held.is_some() {
+        ix_board::fleet::lane_scope::clear(&mut relay, lane, revision)?;
+    }
+    Ok(())
 }
 
 /// `program list [--mine]`.
@@ -970,6 +1032,7 @@ pub fn render_program(show: &ProgramShow) -> String {
         }
     }
     lines.push(format!("enforce: {}", show.enforce));
+    lines.push(format!("assignment: {}", show.assignment.as_str()));
     for q in &show.automation.queues {
         lines.push(format!(
             "queue {} (target {} per lane) {} → {}",

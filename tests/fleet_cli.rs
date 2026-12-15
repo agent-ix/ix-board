@@ -33,7 +33,7 @@ fn json_and_text_report_an_unreadable_relay_with_the_partial_error_code() {
     let json = fleet_status(true);
     assert_eq!(json.status.code(), Some(1));
     let value: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(value["complete"], false);
+    assert_eq!(value["evidence_complete"], false);
     assert_eq!(value["rows"].as_array().unwrap().len(), 0);
     assert_eq!(value["defects"][0]["kind"], "unreadable_source");
     assert_eq!(value["defects"][0]["source"], "relay");
@@ -42,7 +42,7 @@ fn json_and_text_report_an_unreadable_relay_with_the_partial_error_code() {
     assert_eq!(text.status.code(), Some(1));
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(text.contains("defect: unreadable_source source=relay"));
-    assert!(text.ends_with("complete: false\n") || text.ends_with("complete: false"));
+    assert!(text.trim_end().ends_with("evidence_complete: false"));
 }
 
 #[cfg(unix)]
@@ -160,7 +160,7 @@ fn registration_notice_and_source_defects_keep_cli_stdout_as_json() {
     );
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(report["complete"], false);
+    assert_eq!(report["evidence_complete"], false);
     assert_eq!(report["rows"][0]["lane"], "fixture:team:lane");
     assert!(!report["defects"].as_array().unwrap().is_empty());
 }
@@ -217,7 +217,7 @@ fn status_with_an_unwritable_ledger_reports_ledger_unwritable() {
     std::fs::create_dir(&ledger).unwrap();
     let out = fleet_status_with(true, &ledger);
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(value["complete"], false);
+    assert_eq!(value["evidence_complete"], false);
     let kinds: Vec<&str> = value["defects"]
         .as_array()
         .unwrap()
@@ -244,7 +244,7 @@ fn tick_clock_overflow_refuses_with_json_before_reading_any_source() {
         .unwrap();
     assert_eq!(out.status.code(), Some(1));
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(value["complete"], false);
+    assert_eq!(value["evidence_complete"], false);
     assert_eq!(value["tick_id"], 0);
     assert!(
         value["unavailable"][0]["reason"]

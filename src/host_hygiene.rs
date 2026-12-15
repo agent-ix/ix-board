@@ -150,6 +150,11 @@ pub struct HostPolicyConfig {
     pub free_floor_gb: Option<u64>,
 }
 
+/// Default deadline for target discovery.
+pub const DISCOVERY_TIMEOUT_SECS: u64 = 60;
+/// Default bound on the path bytes target discovery retains.
+pub const DISCOVERY_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 /// The `[hygiene]` policy table from ix-board settings.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +169,10 @@ pub struct HygieneConfig {
     pub mtime_scan_entries: Option<usize>,
     /// Maximum duration in milliseconds spent deriving target idle age.
     pub mtime_scan_duration_ms: Option<u64>,
+    /// Deadline in seconds for target discovery.
+    pub discovery_timeout_secs: Option<u64>,
+    /// Bound on the path bytes discovery retains at once.
+    pub discovery_max_bytes: Option<u64>,
     /// Policy values keyed by Herdr host label.
     #[serde(default)]
     pub hosts: BTreeMap<String, HostPolicyConfig>,
@@ -178,6 +187,8 @@ impl Default for HygieneConfig {
             default_free_floor_gb: Some(100),
             mtime_scan_entries: Some(100_000),
             mtime_scan_duration_ms: Some(2_000),
+            discovery_timeout_secs: Some(DISCOVERY_TIMEOUT_SECS),
+            discovery_max_bytes: Some(DISCOVERY_MAX_BYTES),
             hosts: BTreeMap::new(),
         }
     }
@@ -213,6 +224,10 @@ impl HygieneConfig {
             default_free_floor_gb: overrides.default_free_floor_gb.or(Some(100)),
             mtime_scan_entries: overrides.mtime_scan_entries.or(Some(100_000)),
             mtime_scan_duration_ms: overrides.mtime_scan_duration_ms.or(Some(2_000)),
+            discovery_timeout_secs: overrides
+                .discovery_timeout_secs
+                .or(Some(DISCOVERY_TIMEOUT_SECS)),
+            discovery_max_bytes: overrides.discovery_max_bytes.or(Some(DISCOVERY_MAX_BYTES)),
             hosts: Self::default().hosts,
         };
         for (host, policy) in overrides.hosts {
@@ -246,6 +261,9 @@ impl HygieneConfig {
         }
         if config.mtime_scan_entries == Some(0) || config.mtime_scan_duration_ms == Some(0) {
             return Err("hygiene mtime scan limits must be positive".to_owned());
+        }
+        if config.discovery_timeout_secs == Some(0) || config.discovery_max_bytes == Some(0) {
+            return Err("hygiene discovery bounds must be positive".to_owned());
         }
         Ok(config)
     }
@@ -310,6 +328,13 @@ pub struct HygieneReport {
     pub mount_table_complete: bool,
     /// Unsupported host OS/platform condition.
     pub unsupported: bool,
+    /// The discovery bound a run hit, `discovery_timeout_secs` or `discovery_max_bytes`; the
+    /// targets are then a partial list and `clean --apply` removes nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovery_incomplete: Option<String>,
+    /// The local cadence job that runs cleanup, for `hygiene check`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_job: Option<crate::cadence::CleanupJob>,
 }
 
 impl HygieneReport {
@@ -320,6 +345,7 @@ impl HygieneReport {
             return 3;
         }
         if self.free_bytes.is_none()
+            || self.discovery_incomplete.is_some()
             || !self.process_table_complete
             || !self.mount_table_complete
             || self
@@ -1206,14 +1232,44 @@ pub fn canonicalize_worktree_root(root: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(root)
 }
 
+/// The bounds of one target discovery: a deadline and the path bytes it may retain.
+#[derive(Clone, Copy, Debug)]
+pub struct DiscoveryBounds {
+    /// When discovery stops.
+    pub deadline: std::time::Instant,
+    /// Path bytes retained in the pending and found lists at most.
+    pub max_bytes: u64,
+}
+
+/// Targets found, and the bound that stopped discovery early, if one did.
+#[derive(Debug, Default)]
+pub struct Discovery {
+    /// `(target, owning checkout)` pairs, sorted.
+    pub targets: Vec<(PathBuf, PathBuf)>,
+    /// `discovery_timeout_secs` or `discovery_max_bytes` when a bound was hit.
+    pub incomplete: Option<String>,
+}
+
+fn path_bytes(path: &Path) -> u64 {
+    u64::try_from(path.as_os_str().len()).unwrap_or(u64::MAX)
+}
+
 /// Discovers targets at depth at most three, retaining the containing Git checkout.
-/// Symlinks, backups and unexpected filesystems are never traversed.
-#[implements("FR-048-AC-11", "FR-048-AC-13")]
-pub fn discover_targets(root: &Path, mounts: &[MountEntry]) -> io::Result<Vec<(PathBuf, PathBuf)>> {
+/// Symlinks, backups and unexpected filesystems are never traversed. Discovery is bounded by
+/// a deadline and by the path bytes it retains, never by an entry count; hitting a bound
+/// returns what was found with the bound named.
+#[implements("FR-048-AC-11", "FR-048-AC-13", "FR-048-AC-24")]
+pub fn discover_targets(
+    root: &Path,
+    mounts: &[MountEntry],
+    bounds: DiscoveryBounds,
+) -> io::Result<Discovery> {
     let mut pending = vec![(root.to_owned(), 0_u8, None::<PathBuf>)];
     let mut targets = Vec::new();
-    let mut scanned = 0_usize;
-    while let Some((directory, depth, owner)) = pending.pop() {
+    let mut retained = path_bytes(root);
+    let mut incomplete = None;
+    'walk: while let Some((directory, depth, owner)) = pending.pop() {
+        retained = retained.saturating_sub(path_bytes(&directory));
         let owner = if directory.join(".git").exists() {
             Some(directory.clone())
         } else {
@@ -1221,11 +1277,13 @@ pub fn discover_targets(root: &Path, mounts: &[MountEntry]) -> io::Result<Vec<(P
         };
         for entry in std::fs::read_dir(&directory)? {
             let entry = entry?;
-            scanned += 1;
-            if scanned > 100_000 {
-                return Err(io::Error::other(
-                    "worktree discovery exceeded 100000 entries",
-                ));
+            if std::time::Instant::now() >= bounds.deadline {
+                incomplete = Some("discovery_timeout_secs".to_owned());
+                break 'walk;
+            }
+            if retained > bounds.max_bytes {
+                incomplete = Some("discovery_max_bytes".to_owned());
+                break 'walk;
             }
             let kind = entry.file_type()?;
             if !kind.is_dir()
@@ -1243,15 +1301,20 @@ pub fn discover_targets(root: &Path, mounts: &[MountEntry]) -> io::Result<Vec<(P
             }
             if entry.file_name() == "target" {
                 if let Some(owner) = &owner {
+                    retained = retained.saturating_add(path_bytes(&path) + path_bytes(owner));
                     targets.push((path, owner.clone()));
                 }
             } else if depth + 1 < 3 && owner.is_none() {
+                retained = retained.saturating_add(path_bytes(&path));
                 pending.push((path, depth + 1, owner.clone()));
             }
         }
     }
     targets.sort();
-    Ok(targets)
+    Ok(Discovery {
+        targets,
+        incomplete,
+    })
 }
 
 /// Owner-scoped process evidence only authorizes deletion of this user's output.
@@ -1710,6 +1773,51 @@ pub fn eligibility_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unbounded() -> DiscoveryBounds {
+        DiscoveryBounds {
+            deadline: std::time::Instant::now() + Duration::from_secs(60),
+            max_bytes: DISCOVERY_MAX_BYTES,
+        }
+    }
+
+    #[test]
+    #[trace("FR-048-AC-24")]
+    fn discovery_stops_at_its_deadline_or_byte_bound_and_names_it() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            let checkout = root.path().join(name);
+            std::fs::create_dir_all(checkout.join(".git")).unwrap();
+            std::fs::create_dir_all(checkout.join("target")).unwrap();
+        }
+        let root_path = std::fs::canonicalize(root.path()).unwrap();
+        let mounts = vec![MountEntry {
+            source: "root".into(),
+            mount_point: root_path.clone(),
+            fs_type: "fixture".into(),
+        }];
+        let full = discover_targets(&root_path, &mounts, unbounded()).unwrap();
+        assert_eq!(full.targets.len(), 3);
+        assert_eq!(full.incomplete, None);
+        let late = DiscoveryBounds {
+            deadline: std::time::Instant::now(),
+            max_bytes: DISCOVERY_MAX_BYTES,
+        };
+        let stopped = discover_targets(&root_path, &mounts, late).unwrap();
+        assert_eq!(
+            stopped.incomplete.as_deref(),
+            Some("discovery_timeout_secs")
+        );
+        let small = DiscoveryBounds {
+            deadline: std::time::Instant::now() + Duration::from_secs(60),
+            max_bytes: 1,
+        };
+        let stopped = discover_targets(&root_path, &mounts, small).unwrap();
+        assert_eq!(stopped.incomplete.as_deref(), Some("discovery_max_bytes"));
+        let config = HygieneConfig::from_settings(None).unwrap();
+        assert_eq!(config.discovery_timeout_secs, Some(60));
+        assert_eq!(config.discovery_max_bytes, Some(64 * 1024 * 1024));
+    }
     use ix_trace_rs::trace;
 
     #[test]
@@ -2060,7 +2168,9 @@ mod tests {
                 fs_type: "fixture".into(),
             },
         ];
-        let found = discover_targets(&root, &mounts).unwrap();
+        let found = discover_targets(&root, &mounts, unbounded())
+            .unwrap()
+            .targets;
         assert_eq!(
             found,
             vec![
@@ -2141,7 +2251,9 @@ mod tests {
             mount_point: root.clone(),
             fs_type: "fixture".into(),
         }];
-        let found = discover_targets(&root, &mounts).unwrap();
+        let found = discover_targets(&root, &mounts, unbounded())
+            .unwrap()
+            .targets;
         assert_eq!(found, vec![(target.clone(), worktree.clone())]);
         assert!(cleanup_owned_by_current_user(&target, &worktree));
         assert!(!cleanup_owned_by_current_user(
@@ -3049,6 +3161,8 @@ mod tests {
             process_evidence_scope: ProcessEvidenceScope::CurrentUser,
             mount_table_complete: true,
             unsupported: false,
+            discovery_incomplete: None,
+            cleanup_job: None,
         };
         assert_eq!(report(Some(99)).exit_code(), 1);
         assert_eq!(report(Some(100)).exit_code(), 0);

@@ -245,8 +245,9 @@ mod tests {
 
     fn report(at_ms: i64, lanes: &[(&str, ClassKind)]) -> FleetReport {
         FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms: at_ms,
             rows: lanes
                 .iter()
@@ -267,11 +268,13 @@ mod tests {
                     scope: None,
                     pause: None,
                     thresholds_defaulted: false,
+                    evidence_complete: true,
                     schema_version: 1,
                 })
                 .collect(),
             hosts: vec![HostSummary {
                 host: "mac".to_owned(),
+                evidence_complete: true,
                 lanes: lanes.len(),
                 working: lanes
                     .iter()

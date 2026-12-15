@@ -636,3 +636,145 @@ fn host_skew_does_not_hide_stale_or_future_work() {
         );
     }
 }
+
+#[test]
+#[trace("FR-059-AC-3", "FR-059-AC-6")]
+fn a_display_accepts_a_record_within_its_lifetime_and_a_decision_only_a_fresh_one() {
+    let (_, _, _, pulls) = pr_fixture(7);
+    let stored = serde_json::to_string(pulls.values().next().unwrap()).unwrap();
+    let record: evidence::Pull = serde_json::from_str(&stored).unwrap();
+    let five_minutes = NOW + 300_000;
+    assert!(record.fresh(NOW));
+    assert!(
+        !record.fresh(five_minutes),
+        "a decision needs a record under 60 s"
+    );
+    let display = evidence::Freshness::Display(Duration::from_secs(600));
+    assert!(evidence::accepted(&stored, five_minutes, display).is_some());
+    assert!(evidence::accepted(&stored, NOW + 600_000, display).is_none());
+    assert!(evidence::accepted(&stored, five_minutes, evidence::Freshness::Decision).is_none());
+    assert!(
+        !stored.contains("accept"),
+        "the accepted age is never stored"
+    );
+}
+
+#[test]
+#[trace("FR-059-AC-6")]
+fn the_program_prefetch_covers_every_lane_candidate_without_reading_a_lane_scope() {
+    let (mut program, work, mut data, _) = pr_fixture(7);
+    let lane_view = evidence::candidates(&program, &work, &data, NOW, None)
+        .into_iter()
+        .map(|(_, pr)| pr.url.clone())
+        .collect::<BTreeSet<_>>();
+    let union = |program: &ProgramScope, data: &WorkspaceSnapshot| {
+        evidence::program_candidates(program, data, NOW)
+            .into_iter()
+            .map(|(_, pr)| pr.url.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    assert!(union(&program, &data).is_superset(&lane_view));
+    assert_eq!(union(&program, &data).len(), 1);
+    // An unstarted ticket's PR is no candidate unless a bound lane requested it.
+    data.issues[1].state_type = WorkflowStateType::Unstarted;
+    assert!(union(&program, &data).is_empty());
+    program.lanes[0].binding = Some(
+        from_value(json!({"role":"integrator","domain":"agent-ix/example",
+            "request":{"id":"r1","ticket":"QSL-2","scope_set_at_ms":42,"pr":7}}))
+        .unwrap(),
+    );
+    assert_eq!(union(&program, &data).len(), 1);
+}
+
+/// A tracker source that counts reads and can fail.
+struct CountingSource {
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fail: bool,
+}
+
+impl crate::WorkspaceSource for CountingSource {
+    fn fetch_workspace(&self) -> Result<WorkspaceSnapshot, crate::Error> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail {
+            return Err(crate::Error::GraphQl {
+                messages: "fixture failure".into(),
+            });
+        }
+        Ok(WorkspaceSnapshot::default())
+    }
+
+    fn supports_bounded_read(&self) -> bool {
+        true
+    }
+
+    fn fetch_workspace_bounded(
+        &self,
+        deadline: &crate::Deadline<'_>,
+    ) -> Result<WorkspaceSnapshot, crate::Error> {
+        deadline.remaining()?;
+        self.fetch_workspace()
+    }
+}
+
+struct FixedClock(i64);
+
+impl crate::Clock for FixedClock {
+    fn now_epoch_seconds(&self) -> i64 {
+        self.0
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-16")]
+fn only_a_non_stop_check_refreshes_a_stale_snapshot_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = 10_000;
+    let service = |fail| {
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let service = crate::ReadService::with_clock(
+            CountingSource {
+                reads: reads.clone(),
+                fail,
+            },
+            &dir.path().join(format!("cache-{fail}.sqlite")),
+            FixedClock(now),
+        )
+        .unwrap();
+        (service, reads)
+    };
+    let stale = WorkspaceSnapshot {
+        fetched_at: now - crate::CACHE_TTL_SECONDS - 1,
+        ..WorkspaceSnapshot::default()
+    };
+    let current = WorkspaceSnapshot {
+        fetched_at: now - 10,
+        ..WorkspaceSnapshot::default()
+    };
+    let reads = |r: &std::sync::Arc<std::sync::atomic::AtomicUsize>| {
+        r.load(std::sync::atomic::Ordering::SeqCst)
+    };
+
+    let (mut s, r) = service(false);
+    let kept = fresh_snapshot(&mut s, Ok(stale.clone()), true, now).unwrap();
+    assert_eq!(
+        (kept.fetched_at, reads(&r)),
+        (stale.fetched_at, 0),
+        "Stop never reads"
+    );
+    let kept = fresh_snapshot(&mut s, Ok(current.clone()), false, now).unwrap();
+    assert_eq!((kept.fetched_at, reads(&r)), (current.fetched_at, 0));
+    let fresh = fresh_snapshot(&mut s, Ok(stale.clone()), false, now).unwrap();
+    assert_eq!(
+        (fresh.fetched_at, reads(&r)),
+        (now, 1),
+        "one bounded refresh"
+    );
+
+    let (mut s, r) = service(true);
+    let kept = fresh_snapshot(&mut s, Ok(stale.clone()), false, now).unwrap();
+    assert_eq!(
+        kept.fetched_at, stale.fetched_at,
+        "a failed refresh keeps the stale one"
+    );
+    assert_eq!(reads(&r), 1);
+}

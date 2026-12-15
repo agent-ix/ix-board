@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Tracker and repository access for review records, behind seams tests replace.
+//! Tracker access (tickets, comments and labels) behind a seam tests replace. Review records
+//! and Block assignments use it.
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use ix_trace_rs::implements;
 
-use super::record::is_full_hash;
 use crate::{LinearGraphQlSource, MarkerComment};
 
 /// One tracker ticket with its comments.
@@ -26,7 +26,7 @@ pub struct Ticket {
     pub comments: Vec<MarkerComment>,
 }
 
-/// Whether the review label was already on the ticket.
+/// Whether a label was already on the ticket.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LabelChange {
@@ -36,7 +36,7 @@ pub enum LabelChange {
     Added,
 }
 
-/// The tracker operations review records need.
+/// The tracker operations review records and Block assignments need.
 pub trait Tracker {
     /// The ticket with every comment.
     fn ticket(&self, key: &str) -> Result<Ticket, String>;
@@ -46,50 +46,8 @@ pub trait Tracker {
     fn comment_body(&self, comment_id: &str) -> Result<String, String>;
     /// Put a label on the ticket, reusing a workspace or team label of that name.
     fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String>;
-}
-
-/// Line counts between two commits of the local repository.
-pub trait Diff {
-    /// Lines added and deleted from `from` to `to`.
-    fn numstat(&self, from: &str, to: &str) -> Result<(u64, u64), String>;
-}
-
-/// `git diff --numstat` in one directory.
-pub struct GitDiff(pub std::path::PathBuf);
-
-impl Diff for GitDiff {
-    #[implements("FR-067-AC-4")]
-    fn numstat(&self, from: &str, to: &str) -> Result<(u64, u64), String> {
-        if !is_full_hash(from) || !is_full_hash(to) {
-            return Err("final-fix commits must be full commit hashes".into());
-        }
-        let output = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&self.0)
-            .args(["diff", "--numstat", "--end-of-options", from, to, "--"])
-            .output()
-            .map_err(|e| format!("git diff: {e}"))?;
-        if !output.status.success() {
-            return Err(format!(
-                "git diff {from} {to} failed; are both commits in {}?",
-                self.0.display()
-            ));
-        }
-        let mut added = 0u64;
-        let mut deleted = 0u64;
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            let mut parts = line.split('\t');
-            let (Some(a), Some(d)) = (parts.next(), parts.next()) else {
-                continue;
-            };
-            let (Ok(a), Ok(d)) = (a.parse::<u64>(), d.parse::<u64>()) else {
-                return Err("git diff has a binary change".into());
-            };
-            added = added.saturating_add(a);
-            deleted = deleted.saturating_add(d);
-        }
-        Ok((added, deleted))
-    }
+    /// Take a label off the ticket; a label the ticket does not carry is left alone.
+    fn remove_label(&self, ticket: &Ticket, name: &str) -> Result<(), String>;
 }
 
 const TICKET_QUERY: &str = r#"
@@ -125,6 +83,11 @@ mutation ReviewLabelCreate($name: String!, $teamId: String!) {
 const LABEL_ADD: &str = r#"
 mutation ReviewLabelAdd($id: String!, $labelId: String!) {
   issueAddLabel(id: $id, labelId: $labelId) { success }
+}"#;
+
+const LABEL_REMOVE: &str = r#"
+mutation LabelRemove($id: String!, $labelId: String!) {
+  issueRemoveLabel(id: $id, labelId: $labelId) { success }
 }"#;
 
 #[derive(Deserialize)]
@@ -211,6 +174,11 @@ struct Success {
 #[serde(rename_all = "camelCase")]
 struct LabelAddData {
     issue_add_label: Success,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LabelRemoveData {
+    issue_remove_label: Success,
 }
 
 const PAGE_LIMIT: usize = 50;
@@ -328,6 +296,26 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
             Ok(LabelChange::Added)
         } else {
             Err(format!("tracker did not add label {name}"))
+        }
+    }
+
+    #[implements("FR-035-AC-20")]
+    fn remove_label(&self, ticket: &Ticket, name: &str) -> Result<(), String> {
+        let found: LabelData = self.call(LABEL_FIND, json!({"name": name}))?;
+        let Some(label) = found
+            .issue_labels
+            .nodes
+            .into_iter()
+            .find(|l| l.team.as_ref().is_none_or(|t| t.id == ticket.team_id))
+        else {
+            return Ok(());
+        };
+        let removed: LabelRemoveData =
+            self.call(LABEL_REMOVE, json!({"id": ticket.id, "labelId": label.id}))?;
+        if removed.issue_remove_label.success {
+            Ok(())
+        } else {
+            Err(format!("tracker did not remove label {name}"))
         }
     }
 }

@@ -819,39 +819,69 @@ impl AgentSource for LiveAgents {
         })?
     }
 
-    #[implements("FR-024-AC-25", "FR-034-AC-17")]
+    #[implements("FR-024-AC-25", "FR-034-AC-17", "FR-034-AC-49")]
     fn wait_activity(&self, teams: &[String]) -> Result<Vec<WaitActivity>, String> {
         let config = crate::agents::team_fleet_config(teams)?;
-        let report = crate::fleet::live_status_report(&config);
-        if !report.complete {
-            return Err(format!(
-                "fleet report is incomplete: {}",
-                report
-                    .defects
-                    .iter()
-                    .map(|defect| format!("{}: {}", defect.source, defect.reason))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ));
-        }
-        Ok(report
-            .rows
-            .into_iter()
-            .filter(|row| {
-                let workspace = row.lane.split(':').nth(1).unwrap_or_default();
-                teams
-                    .iter()
-                    .any(|team| team.eq_ignore_ascii_case(workspace))
-            })
-            .map(|row| WaitActivity {
-                lane: row.lane,
-                age_secs: row.state_age_secs,
-                wait_loop: row.class == crate::fleet::ClassKind::Loop
-                    && row.reason.as_deref() == Some("wait_loop"),
-                named_wait: false,
-            })
-            .collect())
+        team_wait_activity(crate::fleet::live_status_report(&config), teams)
     }
+}
+
+/// The wait activity of the team's lanes from one fleet report. Refused when the relay could not
+/// be read, a defect voids every lane, no team lane has a row, or a team row is not
+/// `evidence_complete`; a defect on an unrelated host or lane leaves the team's rows alone.
+#[implements("FR-024-AC-25", "FR-034-AC-49")]
+fn team_wait_activity(
+    report: crate::fleet::FleetReport,
+    teams: &[String],
+) -> Result<Vec<WaitActivity>, String> {
+    if report.relay_unavailable {
+        return Err("fleet evidence is incomplete: the relay could not be read".to_owned());
+    }
+    if let Some(defect) = report
+        .defects
+        .iter()
+        .find(|defect| defect.scope() == crate::fleet::DefectScope::Fleet)
+    {
+        return Err(format!(
+            "fleet evidence is incomplete: {} {}",
+            defect.source, defect.reason
+        ));
+    }
+    let team_rows: Vec<_> = report
+        .rows
+        .into_iter()
+        .filter(|row| {
+            let workspace = row.lane.split(':').nth(1).unwrap_or_default();
+            teams
+                .iter()
+                .any(|team| team.eq_ignore_ascii_case(workspace))
+        })
+        .collect();
+    // Only the team's own rows count: a defect on an unrelated host leaves them alone.
+    if team_rows.is_empty() {
+        return Err("fleet evidence is incomplete: no team lane has a fleet row".to_owned());
+    }
+    let incomplete: Vec<_> = team_rows
+        .iter()
+        .filter(|row| !row.evidence_complete)
+        .map(|row| row.lane.as_str())
+        .collect();
+    if !incomplete.is_empty() {
+        return Err(format!(
+            "fleet evidence is incomplete for lanes {}",
+            incomplete.join(", ")
+        ));
+    }
+    Ok(team_rows
+        .into_iter()
+        .map(|row| WaitActivity {
+            lane: row.lane,
+            age_secs: row.state_age_secs,
+            wait_loop: row.class == crate::fleet::ClassKind::Loop
+                && row.reason.as_deref() == Some("wait_loop"),
+            named_wait: false,
+        })
+        .collect())
 }
 
 /// The team gate script's JSONL log.
@@ -1097,5 +1127,77 @@ pub fn linear_or_unreadable() -> Box<dyn LinearSource> {
     match LiveLinear::from_env() {
         Ok(linear) => Box::new(linear),
         Err(error) => Box::new(UnreadableLinear(error.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod wait_activity_tests {
+    use ix_trace_rs::trace;
+
+    use super::team_wait_activity;
+    use crate::fleet::{ClassKind, FleetReport, LaneRow, SCHEMA_VERSION, UnscopedSource};
+
+    fn row(lane: &str) -> LaneRow {
+        LaneRow {
+            activity: None,
+            lane: lane.into(),
+            session_id: None,
+            state_evidence: None,
+            host: lane.split(':').next().unwrap_or_default().into(),
+            class: ClassKind::Loop,
+            reason: Some("wait_loop".into()),
+            contradictions: Vec::new(),
+            state_age_secs: Some(120),
+            last_event_ms: None,
+            evidence: Vec::new(),
+            compile_seconds: None,
+            observed: None,
+            scope: None,
+            pause: None,
+            thresholds_defaulted: false,
+            evidence_complete: true,
+            schema_version: SCHEMA_VERSION,
+        }
+    }
+
+    fn report(rows: Vec<LaneRow>) -> FleetReport {
+        FleetReport {
+            schema_version: SCHEMA_VERSION,
+            evidence_complete: true,
+            run_ms: 1_000_000,
+            rows,
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            notices: Vec::new(),
+            open_prs_observed_ms: None,
+            host_busy: std::collections::BTreeMap::new(),
+            relay_unavailable: false,
+        }
+    }
+
+    #[test]
+    #[trace("FR-024-AC-25")]
+    fn wait_activity_is_unavailable_without_relay_evidence_or_team_rows() {
+        let teams = ["team".to_owned()];
+        let measured = team_wait_activity(report(vec![row("host-a:team:code")]), &teams).unwrap();
+        assert!(measured[0].wait_loop);
+
+        let mut unreadable = report(Vec::new());
+        unreadable.relay_unavailable = true;
+        assert!(team_wait_activity(unreadable, &teams).is_err());
+
+        let mut fleet_defect = report(vec![row("host-a:team:code")]);
+        fleet_defect.add_unreadable_source(UnscopedSource::Relay, "timeout".into());
+        assert!(team_wait_activity(fleet_defect, &teams).is_err());
+
+        let other_team = report(vec![row("host-a:other:code")]);
+        assert!(
+            team_wait_activity(other_team, &teams).is_err(),
+            "no team row"
+        );
+
+        let mut unrelated = report(vec![row("host-a:team:code"), row("host-b:other:code")]);
+        unrelated.add_unreadable_lane_source("probe:turn", "host-b:other:code", "gone".into());
+        assert_eq!(team_wait_activity(unrelated, &teams).unwrap().len(), 1);
     }
 }

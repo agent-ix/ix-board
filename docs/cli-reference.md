@@ -303,8 +303,9 @@ finish records activity regardless of its outcome.
 `state_since_ms` tracks the current session turn or its close.
 `progress_at_ms` dates the milestone named by `progress_source`.
 A missing clock stays null. A long build alone does not make a lead overdue.
-If `complete` is false, inspect the affected leads and their evidence gaps
-before making decisions. The display retains a row even for a missing session.
+If `evidence_complete` is false, inspect the leads whose own `evidence_complete`
+is false and their evidence gaps before making decisions. Only this program's
+lanes count. The display retains a row even for a missing session.
 
 Recovery rechecks Linear comments on eligible lead checks and idle watcher
 reconciliation. A comment alone does not trigger a push. Stop and fleet reads
@@ -604,11 +605,41 @@ Options:
       --lane <LANE>                  Lane address server:workspace:tab; the caller's own lane when neither flag is given
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --description <DESCRIPTION>    Plain-language description of the work; without it the current one is kept, and "" clears it
+      --block <BLOCK>                Seed a lane already working a Block: label the tickets `block/<SLUG>` and lead the description with `block/<SLUG>: `, with no message. Needs `--lane`
   -h, --help                         Print help
 ```
 
 Without `--description` the current description is kept; `--description ""` clears it; other
 text replaces it. The output shows the resulting description.
+
+With `--lane L --block SLUG`, the lane is one already working a Block when its program moves to
+`blocks` mode: the tickets get the label `block/SLUG`, the description is led by `block/SLUG: `,
+and no message is sent. A plain `scope set --lane` removes that lead token.
+
+## ix-board scope blocks
+
+```text
+Report each Block of a program: tickets, holding lanes, open PRs and findings
+
+Usage: ix-board scope blocks [OPTIONS]
+
+Options:
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --program <PROGRAM>            The program; without it, the caller's program
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+  -h, --help                         Print help
+```
+
+Groups the program's open tickets by their `block/<slug>` label and shows, for each Block, its
+tickets, the lanes whose description token names it, and its open pull requests. The pull
+requests come from the tick-written open-PR record while it is current and complete (`prs_source`
+`tick_record` with its age), otherwise from one live scan of the program repositories (`live`).
+Per-Block flags: `several_blocks`, `several_prs_in_repo`, `label_without_pr`,
+`lane_spans_blocks` and `title_branch_slug_mismatch`. The report also lists tickets in several
+Blocks, open PRs without Block identity that name an unlabelled program ticket, lanes spanning
+Blocks and title/branch slug mismatches. A source it could not read is listed under
+`unavailable` (`open_pr_record`, `github_open_pull_requests`, `linear_labels`).
 
 ## ix-board scope resolve
 
@@ -986,19 +1017,36 @@ Arguments:
   <PROGRAM>  Program
 
 Options:
-      --coordinator <COORDINATOR>            Coordinator address server:workspace:tab
-      --json                                 Emit machine-readable JSON on stdout instead of human-readable text
-      --clear-coordinator                    Remove the coordinator only when enforcement is off
-      --diagnostics-format <FORMAT>          Diagnostic stream format on stderr [default: human]
-      --color <WHEN>                         Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
-      --orchestrator <ORCHESTRATOR>          Orchestrator address server:workspace:tab
-      --planner <PLANNER>                    Planner address server:workspace:tab
-      --workspace <WORKSPACE>                Herdr workspace of the program's sessions
-      --linear-team <LINEAR_TEAM>            Linear team key of the program's tickets
-      --feedback-project <FEEDBACK_PROJECT>  Linear project name `problem report` files and links tickets in
-      --enforce <ENFORCE>                    Whether the coordinator guard blocks turns and spends reminders [possible values: true, false]
-  -h, --help                                 Print help
+      --coordinator <COORDINATOR>
+          Coordinator address server:workspace:tab
+      --json
+          Emit machine-readable JSON on stdout instead of human-readable text
+      --clear-coordinator
+          Remove the coordinator only when enforcement is off
+      --diagnostics-format <FORMAT>
+          Diagnostic stream format on stderr [default: human]
+      --color <WHEN>
+          Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+      --orchestrator <ORCHESTRATOR>
+          Orchestrator address server:workspace:tab
+      --planner <PLANNER>
+          Planner address server:workspace:tab
+      --workspace <WORKSPACE>
+          Herdr workspace of the program's sessions
+      --linear-team <LINEAR_TEAM>
+          Linear team key of the program's tickets
+      --feedback-project <FEEDBACK_PROJECT>
+          Linear project name `problem report` files and links tickets in
+      --enforce <ENFORCE>
+          Whether the coordinator guard blocks turns and spends reminders [possible values: true, false]
+      --assignment <ASSIGNMENT>
+          How the program's lanes get work: blocks, chunks or ready_queue
+  -h, --help
+          Print help
 ```
+
+`--assignment` sets how the program's lanes get work: `blocks`, `chunks` or `ready_queue` (the
+default, which is not written to the document).
 
 Rewrites only the given keys of the program document (checking its relay revision and
 retrying when another writer changed it first) and prints the program as `program show`
@@ -1291,6 +1339,14 @@ account that runs the builds, in a worktree root reserved for that account.
 Other users' processes fall outside this evidence scope. Cleanup rechecks ownership,
 process references and modification times before removal; incomplete evidence preserves the target.
 
+Target discovery stops at `[hygiene] discovery_timeout_secs` (default 60) or when the
+paths it holds exceed `discovery_max_bytes` (default 64 MiB). The report then names the
+bound in `discovery_incomplete`, exits 2, and `--apply` removes nothing.
+
+`hygiene check --json` adds `cleanup_job`: whether a local cadence job of kind `hygiene` is
+configured, its `id` and `interval_secs`, `last_run_ms` and `last_outcome`, and `overdue`,
+true when no run is recorded or the last is older than twice the interval.
+
 Example policy:
 
 ```toml
@@ -1382,7 +1438,7 @@ Emits one row per evaluated lane with one class: `WORKING`, `WAITING`, `IDLE`, `
 
 BLOCKED comes from hook events only. A newest `blocked` hook gives `BLOCKED(dialog)`. A newest `stop` hook whose last class is a question gives `BLOCKED(question)`. A session record newer than that hook clears the block. Pane text is never read; `herdr agent list` gives host reachability and pane presence only. A lane with no live agent, or with more than one, has an unknown turn.
 
-Exit status is 0 when the relay is readable and at least one lane row was produced, including reports with defects. Defects set `complete` to false and name the affected sources and lanes. An unreadable relay or failed report with no rows exits 1. A refused `[fleet]` configuration exits 3.
+Exit status is 0 when the relay is readable and at least one lane row was produced, including reports with defects. Defects set `evidence_complete` to false and name the affected sources and lanes. An unreadable relay or failed report with no rows exits 1. A refused `[fleet]` configuration exits 3.
 
 A lane is `PAUSED` while an operator pause set with `agent-msg work pause --lane` is in force. The pause decides the class whatever the other evidence says. The row shows when the pause ends, who set it and why: `PAUSED  paused until_ms=1764990000000 by=host-a:team:plan: quota resets at 18:00`. Its evidence names the class the other evidence gave. An expired pause is not read. `fleet saturation` counts a `PAUSED` lane as capacity no more than a `DEAD` or `UNREACHABLE` lane.
 
@@ -1424,24 +1480,37 @@ older probes refuse the unknown field explicitly.
 
 ### Fleet status JSON
 
-The top-level keys are `schema_version`, `complete`, `run_ms`, `rows`, `hosts`
+The top-level keys are `schema_version`, `evidence_complete`, `run_ms`, `rows`, `hosts`
 and `defects`. Lane records are `.rows[]`; there is no top-level `lanes` key.
 `.hosts[].lanes` counts lanes on that host.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | Report format version |
-| `complete` | boolean | All required sources available |
+| `evidence_complete` | boolean | All required sources available and every lane classified |
 | `run_ms` | integer | Relay-clock Unix milliseconds |
 | `rows` | array | Lane records |
-| `hosts` | array | Host, lanes, working and not_working counts |
+| `hosts` | array | Host, lanes, working and not_working counts, and the host's `evidence_complete` |
 | `defects` | array | Source failures with reasons and scope |
+| `open_prs_observed_ms` | integer, optional | Time of the tick-written open-PR record the rows were read with |
+
+With a selected program, a lane that would be IDLE because its turn was not read and it owns no
+running work (`turn_unknown_no_owned_work`) is checked against the tick-written open-PR record:
+it is `WAITING(open_pr)` when the record shows an open PR of the lane (a PR of the lane's Block,
+the PR its roster binding requests, or a PR without Block identity that belongs to no other Block
+and is attached to or names a ticket of the lane scope, read from the cached tracker snapshot), stays IDLE when it shows none, and stays IDLE
+with `evidence_complete` false when the record is absent, partial or older than two tick
+intervals. `fleet status` makes no GitHub request.
 
 Each lane row contains `lane`, `host`, `class`, nullable `reason`, nullable
 `state_age_secs`, nullable `last_event_ms`, `evidence`, nullable
 `compile_seconds`, nullable `observed` (from the branch), nullable `scope` (the relay lane scope),
 nullable `current`, nullable `pause` (`lane`, `until_ms`,
-`reason`, `by`, `at_ms`), `thresholds_defaulted` and `schema_version`. `state_age_secs` measures age of the newest relay event.
+`reason`, `by`, `at_ms`), `thresholds_defaulted`, `evidence_complete` and `schema_version`.
+A row's `evidence_complete` is false when its class is UNKNOWN or UNREACHABLE, a
+defect names the lane or its host, a lane-less defect voids every lane, or a PR
+head record its decision needs is absent or older than twice the tick interval.
+A host's is false when a defect names the host or voids every lane. `state_age_secs` measures age of the newest relay event.
 Evidence items have `source`, `item` and nullable
 `ts_ms`. Defects carry `kind`, `source`, `reason`, nullable `host` and `lane`,
 `observed_ms` and optional `first_seen_ms`. Newer reports also carry lane
@@ -1452,17 +1521,17 @@ and this shape. Arrays are trimmed; labels are anonymized:
 
 ```json
 {
-  "schema_version": 1,
-  "complete": false,
+  "schema_version": 5,
+  "evidence_complete": false,
   "run_ms": 1795910325676,
   "rows": [{
     "lane": "host-a:project:code", "host": "host-a", "class": "IDLE",
     "reason": null, "state_age_secs": 1960, "last_event_ms": 1795908365673,
     "evidence": [{"source": "relay.activity", "item": "post_tool", "ts_ms": 1795908365673}],
     "compile_seconds": 190.0, "observed": null, "scope": null, "current": null,
-    "thresholds_defaulted": false, "schema_version": 1
+    "thresholds_defaulted": false, "evidence_complete": false, "schema_version": 5
   }],
-  "hosts": [{"host": "host-a", "lanes": 19, "working": 11, "not_working": 8}],
+  "hosts": [{"host": "host-a", "lanes": 19, "working": 11, "not_working": 8, "evidence_complete": true}],
   "defects": [{
     "host": "host-a", "lane": "host-a:project:code", "kind": "no_events",
     "source": "relay.activity",
@@ -1479,7 +1548,7 @@ ix-board fleet status --json | jq -r '.rows[] | [.lane, .class, (.reason // "-")
 ```
 
 The historical capture predates the current exit policy. Current reports can
-exit 0 with `complete:false`; inspect `complete`, `defects` and `notices` alongside
+exit 0 with `evidence_complete:false`; inspect `evidence_complete`, `defects` and `notices` alongside
 the rows. An unreadable relay produces `rows:[]` with source defects and exits 1.
 
 JSON is written to stdout. Diagnostics, including closed-registration summaries,
@@ -1487,7 +1556,7 @@ are written to stderr. Capture the streams separately before parsing:
 
 ```bash
 ix-board fleet status --json > fleet-status.json 2> fleet-status.stderr
-jq '{complete, lanes: (.rows | length), defects}' fleet-status.json
+jq '{evidence_complete, lanes: (.rows | length), defects}' fleet-status.json
 ```
 
 ## ix-board fleet tick
@@ -1538,6 +1607,8 @@ Sources: the ticket references of the lane scopes are read through relay-core; a
 
 Tick defaults to a 45-second total deadline; `--timeout 1m` changes it. The fleet engine runs with the configured host budget (`host_timeout`, default 20 seconds), as `fleet status` does. The fact sources then run concurrently under one shared deadline: the time left after the engine, less 5 seconds kept for the commit, capped at the host budget. Completed facts survive another source timing out. Incomplete sources appear in `unavailable` and generate source defects. Deadline and partial results exit 1; early failures preserve their defined error code and return JSON when requested. A deadline cancels the tick process group. `tick_id=0` means no result was acknowledged; inspect the ledger for a transaction committed before cancellation.
 
+The tick JSON carries the status report's `evidence_complete`, and `incomplete_lanes` and `incomplete_hosts` name the lanes and hosts whose own evidence is incomplete.
+
 Status and tick use the same class rules and retain source failures alongside activity evidence.
 
 | Class | Evidence | Minder response |
@@ -1568,8 +1639,10 @@ Arguments:
 Options:
       --description <DESCRIPTION>    Plain-language description of the work; without it the current one is kept, and "" clears it
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --block <BLOCK>                Assign these tickets as one Block: label them `block/<SLUG>` and lead the lane description with `block/<SLUG>: `. The program must be in blocks mode
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+      --program <PROGRAM>            The program whose roster lists the lane; refused when it is another program
   -h, --help                         Print help
 ```
 
@@ -1580,6 +1653,12 @@ Exactly one program roster must list the lane and the caller must be its `orches
 The report carries `lane`, `tickets`, `scope`, `sent_at_ms`, `sender_role`, `sender_addr`, `scope_set_at_ms`, `previous_tickets` and `defects`. The `assignment_history` row holds `lane`, `ticket`, `assigned_at`, `replaced_at`, `sender_role` and `sender_addr`.
 
 The command exits 0 after a successful assignment, 3 for a local refusal and 4 for a relay or ledger failure. A rejected relay transaction changes no scope and queues no message. If the relay reply is lost, inspect the current scope and receipts before retrying. Repeating the same current order for the same recipient session and unchanged content reuses the original assignment. The message `queued, ledger_unwritable` means enqueue succeeded but the local ledger write failed. Check receipts for delivery and acknowledgement before taking further action. The ledger identifies retries by the relay timestamp and a digest of the session, sender, lane, ordered scope, description and message. Distinct assignments can share a timestamp.
+
+With `--block SLUG` the program must be in `blocks` mode and the tickets are assigned as exactly
+one Block: each gets the label `block/SLUG`, the lane description is led by `block/SLUG: `, and
+the message carries the order sentence. A run whose ordered references and final description equal
+the lane's held scope is a rerun: it sends nothing new and reports `resumed`. A refusal after the
+labels were added removes them again. The report adds `block`, `resumed` and `labels_added`.
 
 ## ix-board fleet ledger query
 
@@ -1769,12 +1848,17 @@ Options:
       --program <PROGRAM>            Registered program, read with no retro file from the program registry
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --window <WINDOW>              Trailing window for window metrics: seconds, minutes, hours or days (90s, 20m, 4h, 2d) [default: 24h]
+      --timeout <TIMEOUT>            Bound the whole run (90s, 5m): collection runs in a supervised process stopped at the deadline, and a stopped run commits nothing
   -h, --help                         Print help
 ```
 
 The command exits zero when it appends a record, even if some metrics are unavailable; their
 ids are listed on stderr. It exits non-zero and appends nothing when the configuration is
 invalid or the store path is refused.
+
+With `--timeout`, collection runs in a supervised child process that is stopped at the deadline.
+The record is written last, so a stopped run commits nothing; it names the stages that did not
+finish and exits 1.
 
 ## ix-board retro delta
 

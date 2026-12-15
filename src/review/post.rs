@@ -15,9 +15,9 @@ use super::{
         check_review, data_block, latest_outcomes, marker, pr_key, sr_id,
     },
     sr_file::{self, SrFile, is_placeholder},
-    tracker::{LabelChange, Ticket, Tracker},
 };
 use crate::MarkerComment;
+use crate::tracker::{LabelChange, Ticket, Tracker};
 
 /// One `review post` invocation.
 #[derive(Clone, Debug)]

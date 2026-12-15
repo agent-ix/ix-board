@@ -296,6 +296,7 @@ pub(super) fn labels(
     scope_ms: i64,
     now_ms: i64,
     session: Option<&str>,
+    freshness: evidence::Freshness,
 ) -> BTreeMap<String, String> {
     let Some(c) = cached(program, &lane.address, scope_ms, now_ms)
         .filter(|c| Some(c.session.as_str()) == session && c.binding == json!(lane.binding))
@@ -305,7 +306,7 @@ pub(super) fn labels(
     let pulls = evidence::batch(
         c.links.iter().map(|p| (p.repo.as_str(), p)).collect(),
         now_ms,
-        false,
+        freshness,
     );
     c.entries
         .iter()
@@ -489,7 +490,15 @@ fn train_tasks(
     let repo = binding.domain.as_str();
     let links = train_links(repo, rows, snapshot, members);
     attached.extend(links.iter().map(|(_, pr)| (*pr).clone()));
-    let facts = evidence::batch(links, now, refresh);
+    if refresh {
+        evidence::prefetch(
+            &links,
+            now,
+            evidence::record_bound(),
+            std::time::Instant::now() + std::time::Duration::from_secs(3),
+        );
+    }
+    let facts = evidence::batch(links, now, evidence::Freshness::Decision);
     ready_tasks(requested, repo, rows, &facts, now).map(|(tasks, _)| tasks)
 }
 

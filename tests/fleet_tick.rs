@@ -10,6 +10,7 @@ use ix_board::fleet::tick::{
 };
 use ix_board::fleet::{
     ClassKind, Defect, DefectKind, FleetConfig, FleetReport, HostSummary, LaneRow, SourceError,
+    UnscopedSource,
 };
 use ix_trace_rs::trace;
 use rusqlite::Connection;
@@ -42,6 +43,7 @@ fn row(lane: &str, class: ClassKind, reason: Option<&str>) -> LaneRow {
         scope: None,
         pause: None,
         thresholds_defaulted: false,
+        evidence_complete: true,
         schema_version: 1,
     }
 }
@@ -58,8 +60,9 @@ fn report(now: i64, rows: Vec<LaneRow>, defects: Vec<Defect>) -> FleetReport {
         e.1 += usize::from(r.class == ClassKind::Working);
     }
     FleetReport {
+        open_prs_observed_ms: None,
         schema_version: 1,
-        complete: defects.is_empty(),
+        evidence_complete: defects.is_empty(),
         run_ms: now,
         rows,
         hosts: hosts
@@ -69,6 +72,7 @@ fn report(now: i64, rows: Vec<LaneRow>, defects: Vec<Defect>) -> FleetReport {
                 lanes,
                 working,
                 not_working: lanes - working,
+                evidence_complete: true,
             })
             .collect(),
         defects,
@@ -79,14 +83,12 @@ fn report(now: i64, rows: Vec<LaneRow>, defects: Vec<Defect>) -> FleetReport {
 }
 
 fn defect(kind: DefectKind, host: Option<&str>, lane: Option<&str>, now: i64) -> Defect {
-    Defect {
-        kind,
-        source: "relay".to_owned(),
-        host: host.map(str::to_owned),
-        lane: lane.map(str::to_owned),
-        reason: format!("{kind:?}"),
-        observed_ms: now,
-        first_seen_ms: None,
+    let reason = format!("{kind:?}");
+    match (host, lane) {
+        (Some(host), Some(lane)) => Defect::for_lane(kind, "relay", host, lane, reason, now),
+        (Some(host), None) => Defect::for_host(kind, "relay", host, reason, now),
+        (None, Some(lane)) => Defect::notice(kind, "relay", None, Some(lane.into()), reason, now),
+        (None, None) => Defect::unscoped(kind, UnscopedSource::Relay, reason, now),
     }
 }
 
@@ -975,7 +977,7 @@ fn the_tick_reads_each_source_once_writes_only_the_ledger_and_names_an_unread_so
     let out = rig.tick(&report(T0, vec![idle(LANE)], vec![]));
     assert_eq!(out.unavailable.len(), 2);
     // Only the failed read is a source defect, routed to the orchestrator in this tick.
-    assert!(!out.complete);
+    assert!(!out.evidence_complete);
     let fixes = of(&out, ActionKind::FixSource);
     assert_eq!(fixes.len(), 1);
     assert_eq!(fixes[0].detail["source"], "tick.host_busy");
@@ -1327,7 +1329,10 @@ fn a_failed_source_read_is_a_defect_routed_in_its_tick_and_a_named_seam_is_not()
     let mut rig = Rig::new(300);
     rig.facts = TickFacts::read(&FailingAssignments, 1_000, 300);
     let out = rig.tick(&report(T0, vec![idle(LANE)], vec![]));
-    assert!(!out.complete, "a failed read is a defect, not a clean tick");
+    assert!(
+        !out.evidence_complete,
+        "a failed read is a defect, not a clean tick"
+    );
     let fixes = of(&out, ActionKind::FixSource);
     assert_eq!(fixes.len(), 1, "the remaining named seams raise nothing");
     assert_eq!(fixes[0].detail["source"], "tick.assignments");
@@ -1667,7 +1672,7 @@ fn only_a_failed_run_of_a_current_manifest_job_of_this_program_is_a_fix_source_a
     assert_eq!(fixes[0].detail["source"], "cadence:prog/team/retro");
     assert_eq!(fixes[0].detail["defect"], "CadenceFailed");
     assert!(
-        status.complete,
+        status.evidence_complete,
         "a failed cadence run is not a lane reading gap"
     );
 }

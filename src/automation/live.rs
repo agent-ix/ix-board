@@ -177,6 +177,10 @@ impl Allocation<'_> {
         row: &LaneRow,
         spent: &[String],
     ) -> Result<(Value, bool), String> {
+        // Replenishment is how a ready queue feeds lanes; other modes assign work explicitly.
+        if !p.program.assignment.is_ready_queue() {
+            return Err("assignment_mode".into());
+        }
         let lane = &row.lane;
         plan::unique_owner(&self.programs, &p.doc.name, lane)?;
         let prior = self.held.get(&lane.to_lowercase());

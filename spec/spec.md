@@ -16,6 +16,12 @@ security_critical: false
 
 ## Purpose
 
+[FR-069](./functional/FR-069-blocks.md) gives a Block of tickets one identity
+across tracker labels, the lane scope and pull requests, and audits it with
+`scope blocks`. A program's assignment mode
+([FR-019](./functional/FR-019-program-scope-check.md)) says whether its lanes
+get Blocks, plan chunks or ready-queue tickets.
+
 [FR-068](./functional/FR-068-problem-report.md) lets any lane report a broken
 tool, credential or host to the program's feedback project in one call. The
 coordination tools check their own boundaries: `fleet tick` runs only for the

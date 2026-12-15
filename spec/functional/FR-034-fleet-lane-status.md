@@ -168,9 +168,13 @@ does not change any row's trust: `stale_registration`, retained closed-pane hist
 `unattributed` builds and producer versions with no contract fixture. Notices never set a
 non-zero exit. A defect stays on the rows it affects: a failed host, lane or source never fails
 the run. The command exits 0 whenever it produced at least one row and exits 1 only when the
-relay is unreadable or no row could be produced. The `complete` field is `false` whenever any
-lane-reading defect exists. A failed cadence run (`cadence_failed`,
-[FR-038](./FR-038-fleet-tick.md)) is a defect that leaves `complete` unchanged.
+relay is unreadable or no row could be produced. The report's `evidence_complete` field is
+`false` whenever any lane-reading defect exists. A failed cadence run (`cadence_failed`,
+[FR-038](./FR-038-fleet-tick.md)) is a defect that leaves `evidence_complete` unchanged.
+Each row and each host summary also carries its own `evidence_complete`, so a defect on one host
+or lane does not void the evidence of the others. Each defect has exactly one scope, decided
+from its kind, source, host and lane: not lane evidence, one lane, one host, or the whole fleet.
+Notices never affect `evidence_complete`.
 
 ### Source defects
 
@@ -193,7 +197,7 @@ any host), a registration with no resolvable address or that does not decode (an
 `max_clock_skew`) and `unreadable_source` and `stale_host_registry`. When the relay thresholds cannot
 be read, the command SHALL class lanes with the documented relay defaults, mark each such row
 `thresholds_defaulted` and add a defect. An expired host lane list SHALL remain a source defect even when current work evidence establishes activity. A report with any defect SHALL NOT
-state that all hosts or lanes are in target, and its JSON carries `complete: false`.
+state that all hosts or lanes are in target, and its JSON carries `evidence_complete: false`.
 
 The report carries per-host capacity figures: lanes total, `working` and `not_working`
 (including `UNREACHABLE`). A failing host SHALL NOT remove the rows of other hosts.
@@ -217,7 +221,7 @@ ix-board classification is authoritative for fleet decisions.
 | FR-034-AC-12 | Boundary fixtures at exactly and one second beyond the working window, relay-configured `max_tool_runtime` and `dead_after` classify as specified; configured values override the defaults of the ix-board-owned thresholds (`loop_stops`, `dead_after`, `max_clock_skew`) only, and the relay-owned values (working window, `max_tool_runtime`, `no_events_after`) are read from the relay and cannot be overridden. | Test |
 | FR-034-AC-13 | A relay-to-ix-board clock difference above `max_clock_skew` raises `clock_skew`; a session record up to that skew ahead of report time has age zero, while a farther-future record yields UNKNOWN(clock_skew), never STUCK or IDLE. Hook ages use relay server time, and host-local timestamps never enter hook ages. | Test |
 | FR-034-AC-14 | One host timing out leaves other hosts' rows unchanged and adds an `unreadable_source` defect within the per-host bound. | Test |
-| FR-034-AC-15 | Text and `--json` carry the same rows, defects and `complete`; two runs on identical evidence give identical JSON once run-time-dependent fields (run timestamp and state ages) are masked. | Test |
+| FR-034-AC-15 | Text and `--json` carry the same rows, defects and `evidence_complete`; two runs on identical evidence give identical JSON once run-time-dependent fields (run timestamp and state ages) are masked. | Test |
 | FR-034-AC-17 | A missing activity stream, a missing lane registry, an unresolved live registration or one that does not decode, and a watcher series absent on every host each add a run-level defect naming the source. A complete host topology read proving both stored pane and session absent classifies a decodable unplaced registration as informational retained history, summarized without a fleet defect. A live pane or an unreadable topology retains `stale_registration`; undecodable registrations remain `unreadable_source`. | Test |
 | FR-034-AC-18 | The report carries per-host lanes total, working and not working, with `UNREACHABLE` lanes counted as not working. | Test |
 | FR-034-AC-19 | Unreadable Prometheus retains hook evidence using marked documented defaults; a lapsed registration alone yields UNKNOWN, never UNREACHABLE. | Test |
@@ -237,7 +241,7 @@ ix-board classification is authoritative for fleet decisions.
 | FR-034-AC-37 | Herdr `working` status never contradicts IDLE or STUCK. IDLE or STUCK with a matching unattributed build or a `prompt`, `pre_tool` or `post_tool` hook newer than the known turn close and younger than `contradiction_window` becomes UNKNOWN(contradiction); `stop` and `session_end` never contradict. | Test |
 | FR-034-AC-42 | A relay metrics-health read retries once after a deadline cut; a repeated failure or truncated/undecodable scan is reported as the `relay_metrics_unavailable` notice and does not change lane classifications. | Test |
 | FR-034-AC-43 | With known turn/build/child facts, unavailable relay activity or registration reads leave each lane's class determined by turn facts; the run has one relay source defect and no per-lane UNKNOWN solely from the outage. An IDLE row lists missing hook corroboration in evidence. | Test |
-| FR-034-AC-38 | `stale_registration`, retained closed-pane history, unattributed builds and unlisted producer versions appear under `notices` and give exit 0 with `complete` true; an unreadable primary source, an UNKNOWN row or a contradiction appears under `defects` with `complete` false and exit 0 while any row was produced; a run with an unreadable relay or no row exits 1. | Test |
+| FR-034-AC-38 | `stale_registration`, retained closed-pane history, unattributed builds and unlisted producer versions appear under `notices` and give exit 0 with `evidence_complete` true; an unreadable primary source, an UNKNOWN row or a contradiction appears under `defects` with `evidence_complete` false and exit 0 while any row was produced; a run with an unreadable relay or no row exits 1. | Test |
 | FR-034-AC-39 | Owners `user@host-a:qsl-gate` and `user@Host-A:qsl-gate` match lane `host-a:QSL:qsl-gate`; `user@node:APP:node-codex-0` matches tab `node-codex-0` on host `node` by its final segment; a repository-name label matches no lane and is listed as unattributed; a configured owner list maps a lane to each listed owner; an owner without `@` or `:` is an `ixbuild_owner_shape` violation that keeps the raw string and makes that host's build facts unknown. | Test |
 | FR-034-AC-40 | A lane binds to its session by the Herdr agent session id, then by the relay registration `session_id`; with neither, every turn fact is unknown with reason `session_unbound` and the row is never IDLE. | Test |
 | FR-034-AC-41 | A contract violation from any source adapter makes the facts that output would have produced unknown with reason `contract_violation` naming source and rule, and adds a row defect naming the same source and rule; it never produces a false or zero fact. | Test |
@@ -246,6 +250,11 @@ ix-board classification is authoritative for fleet decisions.
 | FR-034-AC-46 | BLOCKED comes from hook events only: a newest `blocked` hook yields BLOCKED(dialog), a newest `stop` with `last_class=question` yields BLOCKED(question), and a session record newer than that hook clears the block so the turn rules decide; a newest plain `stop` on a closed turn with no owned work is IDLE. | Test |
 | FR-034-AC-47 | With a selected program, only the program's `lanes` are evaluated: a registered lane outside it has no row; a scope lane missing from the registry is DEAD(not_registered), with an operator pause still applied; a scope lane missing from the registry that a fresh host probe finds live is UNKNOWN(discovered by fresh host probe; registry missing). Without a selected program every registered lane is evaluated. A `[fleet]` `lanes` or `hosts` key is refused as unknown. | Test |
 | FR-034-AC-48 | An IDLE row carries the engine's idle proof (epoch and `proven_since`); any unknown turn, worker or build fact gives no idle proof, and consumers take idleness only from that proof. | Test |
+| FR-034-AC-49 | A row's `evidence_complete` is false exactly when its class is UNKNOWN or UNREACHABLE, a lane-scoped defect names the row, a host-scoped defect names its host, any fleet-scoped defect exists, or a tick-written record the row depends on is absent or older than twice the tick interval. A defect on another host leaves the row `evidence_complete`. | Test |
+| FR-034-AC-50 | A host summary's `evidence_complete` is false exactly when a host-scoped defect names the host or any fleet-scoped defect exists; the report's `evidence_complete` is false whenever any lane-reading defect exists. | Test |
+| FR-034-AC-51 | A defect's scope is decided in this order: a kind that is not lane evidence (ledger unwritable, cadence failed, scope overlap, stale registration, relay metrics unavailable, closed-pane history, out of scope) is not lane evidence; a defect naming a lane is lane-scoped; one naming a host is host-scoped; otherwise its source decides from a closed list (tick sources are not lane evidence, the rest fleet-scoped), and an unlisted source is fleet-scoped. Notices are never counted. | Test |
+| FR-034-AC-52 | A lane whose turn is unknown and which owns no running work is WAITING(open_pr) when the tick-written open-PR record shows an open PR of the lane by the lane rule of [FR-069](./FR-069-blocks.md#lane-pull-requests), IDLE when the record shows none, and IDLE but not `evidence_complete` when the record is absent or older than twice the tick interval. | Test |
+| FR-034-AC-53 | Fleet status makes no GitHub request: PR heads and open PRs come only from records the tick and decision paths wrote, shown with their observation time. | Test |
 
 Herdr agent status and titles are not work evidence: they never yield `WAITING` and never
 contradict `IDLE` or `STUCK`. Historical prose does not prove work either.
@@ -292,7 +301,7 @@ Unavailable git, GitHub or Linear reads SHALL retain explicit unknown reasons.
 
 Ignored producer fields SHALL appear only in structured build diagnostics, counted by record type and deduplicated field shape (array indices do not multiply counts), never in lane reasons or human activity phrases.
 
-Activity source failures SHALL create fleet.activity defects only when they prevent the emitted class. Unconfigured optional sources, confirmed not_a_repo directories, unknown/finished children, partial discovery and ignored producer fields SHALL remain structured row diagnostics, never defect reasons or human activity phrases. Positive owned work SHALL remain sufficient when an unrelated source fails. IDLE requires known turn, build and child facts; optional GitHub and Linear reads SHALL NOT block it.
+Activity source failures SHALL create fleet.activity defects only when they prevent the emitted class. Unconfigured optional sources, confirmed not_a_repo directories, unknown/finished children, partial discovery and ignored producer fields SHALL remain structured row diagnostics, never defect reasons or human activity phrases. Positive owned work SHALL remain sufficient when an unrelated source fails. IDLE requires known turn, build and child facts; optional GitHub and Linear reads SHALL NOT block it. For a lane whose turn is unknown and which owns no running work, a known open PR of the lane by the lane rule of [FR-069](./FR-069-blocks.md#lane-pull-requests), taken from the open-PR record the tick writes, SHALL give WAITING(open_pr); an absent or expired record SHALL keep the class and mark the row not `evidence_complete`. Fleet status SHALL make no GitHub request.
 
 The local worker probe SHALL return named `collection_timeout` partial coverage
 before its parent's hard timeout. Partial worker coverage SHALL never prove IDLE.

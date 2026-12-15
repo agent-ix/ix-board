@@ -18,7 +18,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 /// Version of the JSON evidence schema.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// One relay registration, reduced to what classification reads.
 #[derive(Clone, Debug)]
@@ -68,6 +68,7 @@ mod tests {
             lanes,
             working: 0,
             not_working: lanes,
+            evidence_complete: true,
         };
         let mut report = finish(1, Vec::new(), Vec::new());
         report.hosts = vec![host("host-a", 2), host("host-c", 1)];
@@ -93,20 +94,270 @@ mod tests {
             scope: None,
             pause: None,
             thresholds_defaulted: false,
+            evidence_complete: true,
             schema_version: SCHEMA_VERSION,
         }
     }
 
     fn defect(kind: DefectKind, source: &str, lane: Option<&str>, reason: &str) -> Defect {
-        Defect {
-            kind,
-            source: source.to_owned(),
-            host: Some("host-a".to_owned()),
-            lane: lane.map(str::to_owned),
-            reason: reason.to_owned(),
-            observed_ms: 1_000,
-            first_seen_ms: None,
+        match lane {
+            Some(lane) => Defect::for_lane(kind, source, "host-a", lane, reason, 1_000),
+            None => Defect::for_host(kind, source, "host-a", reason, 1_000),
         }
+    }
+
+    const KINDS: [DefectKind; 20] = [
+        DefectKind::NoEvents,
+        DefectKind::RelayActivityAbsent,
+        DefectKind::LaneRegistryAbsent,
+        DefectKind::SeriesAbsent,
+        DefectKind::SeriesNamingUnverified,
+        DefectKind::HostLaneListAbsent,
+        DefectKind::HostHookEventsAbsent,
+        DefectKind::StaleSource,
+        DefectKind::ClockSkew,
+        DefectKind::UnreadableSource,
+        DefectKind::RelayMetricsUnavailable,
+        DefectKind::StaleRegistration,
+        DefectKind::StaleHostRegistry,
+        DefectKind::LedgerUnwritable,
+        DefectKind::UnknownLane,
+        DefectKind::Contradiction,
+        DefectKind::ClosedPaneHistory,
+        DefectKind::OutOfScope,
+        DefectKind::ScopeOverlap,
+        DefectKind::CadenceFailed,
+    ];
+
+    #[trace("FR-034-AC-51")]
+    #[test]
+    fn every_unscoped_source_has_a_class_and_round_trips() {
+        for source in UnscopedSource::ALL {
+            let parsed = UnscopedSource::parse(source.as_str()).unwrap();
+            // The clock shares the relay's string and class.
+            assert_eq!(parsed.voids_every_lane(), source.voids_every_lane());
+            assert_eq!(parsed.as_str(), source.as_str());
+        }
+        assert_eq!(
+            UnscopedSource::parse("tick.need"),
+            Some(UnscopedSource::Tick)
+        );
+        assert_eq!(
+            UnscopedSource::parse("cadence:retro"),
+            Some(UnscopedSource::Cadence)
+        );
+        let old = Defect::notice(
+            DefectKind::UnreadableSource,
+            "relay.future",
+            None,
+            None,
+            "x",
+            1,
+        );
+        assert_eq!(
+            old.scope(),
+            DefectScope::Fleet,
+            "an unlisted source voids every lane"
+        );
+        let tick = Defect::unscoped_named(
+            DefectKind::UnreadableSource,
+            UnscopedSource::Tick,
+            "need",
+            "x",
+            1,
+        );
+        assert_eq!(tick.source, "tick.need");
+        assert_eq!(tick.scope(), DefectScope::NotLaneEvidence);
+    }
+
+    #[trace("FR-034-AC-51", "FR-038-AC-10")]
+    #[test]
+    fn lane_evidence_routing_is_unchanged_for_every_kind_and_scope() {
+        let lane = "host-a:team:lane";
+        for kind in KINDS {
+            for defect in [
+                Defect::for_lane(kind, "relay", "host-a", lane, "x", 1),
+                Defect::for_lane(kind, "relay", "host-a", "host-a:team:other", "x", 1),
+                Defect::for_host(kind, "relay", "host-a", "x", 1),
+                Defect::unscoped(kind, UnscopedSource::Relay, "x", 1),
+            ] {
+                let before = kind.is_lane_evidence()
+                    && defect
+                        .lane
+                        .as_deref()
+                        .is_some_and(|named| named.eq_ignore_ascii_case(lane));
+                assert_eq!(
+                    defect.is_lane_evidence_for(lane),
+                    before,
+                    "{kind:?} {defect:?}"
+                );
+                assert_eq!(defect.is_lane_evidence_for(&lane.to_uppercase()), before);
+            }
+        }
+    }
+
+    #[trace("FR-034-AC-49", "FR-034-AC-50", "FR-034-AC-51")]
+    #[test]
+    fn a_defect_voids_only_its_lane_its_host_or_every_lane() {
+        let mut report = finish(
+            1_000,
+            vec![
+                lane_row(ClassKind::Idle, None),
+                lane_row(ClassKind::Working, None),
+            ],
+            Vec::new(),
+        );
+        report.rows[1].lane = "host-b:team:lane".into();
+        report.rows[1].host = "host-b".into();
+        report.hosts = ["host-a", "host-b"]
+            .into_iter()
+            .map(|host| HostSummary {
+                host: host.into(),
+                lanes: 1,
+                working: 0,
+                not_working: 1,
+                evidence_complete: true,
+            })
+            .collect();
+        let flags = |report: &FleetReport| {
+            (
+                report
+                    .rows
+                    .iter()
+                    .map(|r| r.evidence_complete)
+                    .collect::<Vec<_>>(),
+                report
+                    .hosts
+                    .iter()
+                    .map(|h| h.evidence_complete)
+                    .collect::<Vec<_>>(),
+            )
+        };
+        report.settle_evidence();
+        assert_eq!(flags(&report), (vec![true, true], vec![true, true]));
+        assert!(report.evidence_complete);
+
+        report.defects = vec![Defect::for_host(
+            DefectKind::StaleSource,
+            "prometheus",
+            "host-b",
+            "x",
+            1,
+        )];
+        report.settle_evidence();
+        assert_eq!(flags(&report), (vec![true, false], vec![true, false]));
+        assert!(
+            !report.evidence_complete,
+            "the report keeps its global meaning"
+        );
+
+        report.defects = vec![Defect::for_lane(
+            DefectKind::NoEvents,
+            "relay.activity",
+            "host-a",
+            "HOST-A:team:lane",
+            "x",
+            1,
+        )];
+        report.settle_evidence();
+        assert_eq!(flags(&report), (vec![false, true], vec![true, true]));
+
+        report.defects = vec![Defect::unscoped(
+            DefectKind::LedgerUnwritable,
+            UnscopedSource::Ledger,
+            "x",
+            1,
+        )];
+        report.settle_evidence();
+        assert_eq!(flags(&report), (vec![true, true], vec![true, true]));
+
+        report.defects = vec![Defect::unscoped(
+            DefectKind::UnreadableSource,
+            UnscopedSource::Relay,
+            "x",
+            1,
+        )];
+        report.settle_evidence();
+        assert_eq!(flags(&report), (vec![false, false], vec![false, false]));
+
+        report.defects.clear();
+        report.rows[0].class = ClassKind::Unknown;
+        report.settle_evidence();
+        assert_eq!(flags(&report), (vec![false, true], vec![true, true]));
+    }
+
+    #[trace("FR-034-AC-49", "FR-034-AC-50", "FR-038-AC-22")]
+    #[test]
+    fn a_defect_added_after_settling_voids_its_rows_and_hosts_and_keeps_earlier_marks() {
+        let settled = || {
+            let mut report = finish(
+                1_000,
+                vec![
+                    lane_row(ClassKind::Idle, None),
+                    lane_row(ClassKind::Working, None),
+                    lane_row(ClassKind::Working, None),
+                ],
+                Vec::new(),
+            );
+            report.rows[1].lane = "host-b:team:lane".into();
+            report.rows[1].host = "host-b".into();
+            report.rows[2].lane = "host-b:team:other".into();
+            report.rows[2].host = "host-b".into();
+            report.hosts = ["host-a", "host-b"]
+                .into_iter()
+                .map(|host| HostSummary {
+                    host: host.into(),
+                    lanes: 1,
+                    working: 0,
+                    not_working: 1,
+                    evidence_complete: true,
+                })
+                .collect();
+            report.settle_evidence();
+            // A row marked incomplete for a missing tick-written record.
+            report.rows[2].evidence_complete = false;
+            report
+        };
+        let flags = |report: &FleetReport| {
+            (
+                report
+                    .rows
+                    .iter()
+                    .map(|r| r.evidence_complete)
+                    .collect::<Vec<_>>(),
+                report
+                    .hosts
+                    .iter()
+                    .map(|h| h.evidence_complete)
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let mut lane = settled();
+        lane.add_unreadable_lane_source("tick.assignment_states", "host-a:team:lane", "x".into());
+        assert_eq!(flags(&lane), (vec![false, true, false], vec![true, true]));
+
+        let mut fleet = settled();
+        fleet.add_unreadable_source(UnscopedSource::RelayActivityRead, "x".into());
+        assert_eq!(
+            flags(&fleet),
+            (vec![false, false, false], vec![false, false])
+        );
+        let incomplete_lanes: Vec<_> = fleet
+            .rows
+            .iter()
+            .filter(|row| !row.evidence_complete)
+            .map(|row| row.lane.as_str())
+            .collect();
+        assert_eq!(
+            incomplete_lanes.len(),
+            3,
+            "the tick lists every voided lane"
+        );
+
+        let mut ledger = settled();
+        ledger.add_ledger_defect("x".into());
+        assert_eq!(flags(&ledger), (vec![true, true, false], vec![true, true]));
     }
 
     #[trace("FR-034-AC-37")]
@@ -138,7 +389,7 @@ mod tests {
         );
         crate::fleet::activity::refresh_state_defects(&mut report);
 
-        assert!(report.complete);
+        assert!(report.evidence_complete);
         assert_eq!(report.coverage(), Coverage::Complete);
         assert!(report.defects.is_empty());
         assert_eq!(report.notices.len(), 1);
@@ -160,7 +411,7 @@ mod tests {
         );
         crate::fleet::activity::refresh_state_defects(&mut report);
 
-        assert!(!report.complete);
+        assert!(!report.evidence_complete);
         assert_eq!(report.coverage(), Coverage::Partial);
         assert!(report.defects.iter().any(|item| {
             item.kind == DefectKind::UnreadableSource
@@ -188,7 +439,7 @@ mod tests {
                 .reason
                 .contains("turn_unknown_no_owned_work")
         );
-        assert!(!report.complete);
+        assert!(!report.evidence_complete);
     }
 
     #[trace("FR-034-AC-17", "FR-034-AC-38")]
@@ -203,7 +454,7 @@ mod tests {
         let mut report = finish(1_000, vec![row], Vec::new());
         crate::fleet::activity::refresh_state_defects(&mut report);
 
-        assert!(!report.complete);
+        assert!(!report.evidence_complete);
         assert_eq!(report.coverage(), Coverage::Partial);
         assert_eq!(report.defects.len(), 1);
         assert_eq!(report.defects[0].kind, DefectKind::Contradiction);
@@ -414,6 +665,10 @@ impl DefectKind {
 
 /// A source-defect row.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[expect(
+    clippy::manual_non_exhaustive,
+    reason = "the private field keeps other modules of this crate on the constructors; non_exhaustive binds only other crates"
+)]
 pub struct Defect {
     /// Defect kind.
     pub kind: DefectKind,
@@ -431,18 +686,286 @@ pub struct Defect {
     /// ledger could not be written.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_seen_ms: Option<i64>,
+    /// Defects are built only through the constructors, so a lane-less one always names a
+    /// source of the closed [`UnscopedSource`] list.
+    #[serde(skip)]
+    sealed: (),
+}
+
+/// What a defect leaves without evidence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefectScope {
+    /// The defect is about the report or its writers, not about any lane's evidence.
+    NotLaneEvidence,
+    /// One lane, in lower case.
+    Lane(String),
+    /// Every lane of one host.
+    Host(String),
+    /// Every lane.
+    Fleet,
+}
+
+/// The closed list of sources a defect may name without a host or lane. Each has a class; a
+/// new source without one does not compile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnscopedSource {
+    /// The relay snapshot read.
+    Relay,
+    /// The relay activity stream.
+    RelayActivity,
+    /// The relay activity stream as the tick reads it.
+    RelayActivityRead,
+    /// The host lane lists.
+    RelayRegistry,
+    /// The stored lane registrations.
+    RelayRegistrations,
+    /// The lane turn records.
+    RelaySessionTurn,
+    /// The action send records.
+    RelayActionSends,
+    /// Global relay coverage.
+    RelayCoverage,
+    /// Optional relay watcher health.
+    RelayMetricsUnavailable,
+    /// The Prometheus series and their naming.
+    Prometheus,
+    /// The clock comparison with the relay.
+    Clock,
+    /// The `[fleet_tick]` configuration.
+    ConfigFleetTick,
+    /// The fleet ledger.
+    Ledger,
+    /// A tick read, `tick.<read>`.
+    Tick,
+    /// A cadence job, `cadence:<job>`.
+    Cadence,
+}
+
+impl UnscopedSource {
+    /// Every source; the length is the variant count.
+    pub const ALL: [Self; 15] = [
+        Self::Relay,
+        Self::RelayActivity,
+        Self::RelayActivityRead,
+        Self::RelayRegistry,
+        Self::RelayRegistrations,
+        Self::RelaySessionTurn,
+        Self::RelayActionSends,
+        Self::RelayCoverage,
+        Self::RelayMetricsUnavailable,
+        Self::Prometheus,
+        Self::Clock,
+        Self::ConfigFleetTick,
+        Self::Ledger,
+        Self::Tick,
+        Self::Cadence,
+    ];
+
+    /// The source string on the wire; for [`Self::Tick`] and [`Self::Cadence`] the prefix of
+    /// a named source.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Relay | Self::Clock => "relay",
+            Self::RelayActivity => "relay.activity",
+            Self::RelayActivityRead => "relay:activity",
+            Self::RelayRegistry => "relay.registry",
+            Self::RelayRegistrations => "relay.registrations",
+            Self::RelaySessionTurn => "relay:session_turn",
+            Self::RelayActionSends => "relay:action_sends",
+            Self::RelayCoverage => "relay.coverage",
+            Self::RelayMetricsUnavailable => "relay.metrics_unavailable",
+            Self::Prometheus => "prometheus",
+            Self::ConfigFleetTick => "config:fleet_tick",
+            Self::Ledger => "ledger",
+            Self::Tick => "tick.",
+            Self::Cadence => "cadence:",
+        }
+    }
+
+    /// The source a wire string names, if it is on the list. The clock shares the relay
+    /// string and its class.
+    #[must_use]
+    pub fn parse(source: &str) -> Option<Self> {
+        if source.starts_with(Self::Tick.as_str()) {
+            return Some(Self::Tick);
+        }
+        if source.starts_with(Self::Cadence.as_str()) {
+            return Some(Self::Cadence);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|candidate| candidate.as_str() == source)
+    }
+
+    /// Whether a lane-less defect of this source leaves every lane without evidence.
+    #[must_use]
+    #[implements("FR-034-AC-51")]
+    pub const fn voids_every_lane(self) -> bool {
+        match self {
+            Self::Relay
+            | Self::RelayActivity
+            | Self::RelayActivityRead
+            | Self::RelayRegistry
+            | Self::RelayRegistrations
+            | Self::RelaySessionTurn
+            | Self::RelayActionSends
+            | Self::RelayCoverage
+            | Self::Prometheus
+            | Self::Clock
+            | Self::ConfigFleetTick => true,
+            Self::RelayMetricsUnavailable | Self::Ledger | Self::Tick | Self::Cadence => false,
+        }
+    }
 }
 
 impl Defect {
+    fn new(
+        kind: DefectKind,
+        source: String,
+        host: Option<String>,
+        lane: Option<String>,
+        reason: String,
+        observed_ms: i64,
+    ) -> Self {
+        Self {
+            kind,
+            source,
+            host,
+            lane,
+            reason,
+            observed_ms,
+            first_seen_ms: None,
+            sealed: (),
+        }
+    }
+
+    /// A defect naming one lane of `host`.
+    #[must_use]
+    pub fn for_lane(
+        kind: DefectKind,
+        source: impl Into<String>,
+        host: &str,
+        lane: &str,
+        reason: impl Into<String>,
+        observed_ms: i64,
+    ) -> Self {
+        Self::new(
+            kind,
+            source.into(),
+            Some(host.to_owned()),
+            Some(lane.to_owned()),
+            reason.into(),
+            observed_ms,
+        )
+    }
+
+    /// A defect naming one host.
+    #[must_use]
+    pub fn for_host(
+        kind: DefectKind,
+        source: impl Into<String>,
+        host: &str,
+        reason: impl Into<String>,
+        observed_ms: i64,
+    ) -> Self {
+        Self::new(
+            kind,
+            source.into(),
+            Some(host.to_owned()),
+            None,
+            reason.into(),
+            observed_ms,
+        )
+    }
+
+    /// A defect naming neither host nor lane, from the closed source list.
+    #[must_use]
+    #[implements("FR-034-AC-51")]
+    pub fn unscoped(
+        kind: DefectKind,
+        source: UnscopedSource,
+        reason: impl Into<String>,
+        observed_ms: i64,
+    ) -> Self {
+        Self::new(
+            kind,
+            source.as_str().to_owned(),
+            None,
+            None,
+            reason.into(),
+            observed_ms,
+        )
+    }
+
+    /// A lane-less defect of a named tick read or cadence job: `tick.<name>`, `cadence:<name>`.
+    #[must_use]
+    #[implements("FR-034-AC-51")]
+    pub fn unscoped_named(
+        kind: DefectKind,
+        source: UnscopedSource,
+        name: &str,
+        reason: impl Into<String>,
+        observed_ms: i64,
+    ) -> Self {
+        Self::new(
+            kind,
+            format!("{}{name}", source.as_str()),
+            None,
+            None,
+            reason.into(),
+            observed_ms,
+        )
+    }
+
+    /// A notice: it never counts toward completeness, so its host and lane are optional.
+    #[must_use]
+    pub fn notice(
+        kind: DefectKind,
+        source: impl Into<String>,
+        host: Option<String>,
+        lane: Option<String>,
+        reason: impl Into<String>,
+        observed_ms: i64,
+    ) -> Self {
+        Self::new(kind, source.into(), host, lane, reason.into(), observed_ms)
+    }
+
+    /// What this defect leaves without evidence. First match wins: a report-level kind,
+    /// then the lane, then the host, then the lane-less source's class (a source not on the
+    /// list, as from an older report, voids every lane).
+    #[must_use]
+    #[implements("FR-034-AC-51")]
+    pub fn scope(&self) -> DefectScope {
+        if matches!(
+            self.kind,
+            DefectKind::LedgerUnwritable
+                | DefectKind::CadenceFailed
+                | DefectKind::ScopeOverlap
+                | DefectKind::StaleRegistration
+                | DefectKind::RelayMetricsUnavailable
+                | DefectKind::ClosedPaneHistory
+                | DefectKind::OutOfScope
+        ) {
+            return DefectScope::NotLaneEvidence;
+        }
+        if let Some(lane) = &self.lane {
+            return DefectScope::Lane(lane.to_lowercase());
+        }
+        if let Some(host) = &self.host {
+            return DefectScope::Host(host.to_lowercase());
+        }
+        match UnscopedSource::parse(&self.source) {
+            Some(source) if !source.voids_every_lane() => DefectScope::NotLaneEvidence,
+            _ => DefectScope::Fleet,
+        }
+    }
+
     /// Whether this is a lane-scoped evidence defect naming `lane` (case-insensitive).
     #[must_use]
     #[implements("FR-038-AC-10")]
     pub fn is_lane_evidence_for(&self, lane: &str) -> bool {
-        self.kind.is_lane_evidence()
-            && self
-                .lane
-                .as_deref()
-                .is_some_and(|named| named.eq_ignore_ascii_case(lane))
+        self.kind.is_lane_evidence() && self.scope() == DefectScope::Lane(lane.to_lowercase())
     }
 }
 
@@ -483,6 +1006,9 @@ pub struct LaneRow {
     pub pause: Option<relay_work_wire::LanePauseRecord>,
     /// The class used the documented relay defaults because the relay thresholds were not read.
     pub thresholds_defaulted: bool,
+    /// `false` when the class is UNKNOWN or UNREACHABLE, a defect names the lane or its host,
+    /// a defect voids every lane, or a record the row was read from is missing or expired.
+    pub evidence_complete: bool,
     /// Evidence schema version.
     pub schema_version: u32,
 }
@@ -499,6 +1025,8 @@ pub struct HostSummary {
     pub working: usize,
     /// Every other lane, including UNREACHABLE.
     pub not_working: usize,
+    /// `false` when a defect names the host or voids every lane.
+    pub evidence_complete: bool,
 }
 
 /// How completely a run read the fleet.
@@ -518,7 +1046,7 @@ pub struct FleetReport {
     /// Evidence schema version.
     pub schema_version: u32,
     /// `true` when every lane has a determined class and no required source failed.
-    pub complete: bool,
+    pub evidence_complete: bool,
     /// Relay server time of the run, Unix milliseconds.
     pub run_ms: i64,
     /// One row per registered lane.
@@ -529,6 +1057,9 @@ pub struct FleetReport {
     pub defects: Vec<Defect>,
     /// Classified permanent or informational conditions that do not make lane state untrustworthy.
     pub notices: Vec<Defect>,
+    /// The time of the tick-written open-PR record the rows were read with, when one was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_prs_observed_ms: Option<i64>,
     /// Usable per-host busy ratios retained from the same bounded read as the status report.
     #[serde(skip)]
     pub host_busy: BTreeMap<String, f64>,
@@ -539,6 +1070,54 @@ pub struct FleetReport {
 }
 
 impl FleetReport {
+    /// Sets every row's, every host's and the report's `evidence_complete` from the classes
+    /// and the defects' [`Defect::scope`]. A row is incomplete when its class is UNKNOWN or
+    /// UNREACHABLE or a defect names it, its host or every lane; a host when a defect names it
+    /// or every lane; the report when any defect or undetermined row exists.
+    #[implements("FR-034-AC-49", "FR-034-AC-50", "FR-034-AC-15")]
+    pub fn settle_evidence(&mut self) {
+        let scopes: Vec<DefectScope> = self.defects.iter().map(Defect::scope).collect();
+        let fleet = scopes.contains(&DefectScope::Fleet);
+        let host_void =
+            |host: &str| fleet || scopes.contains(&DefectScope::Host(host.to_lowercase()));
+        for row in &mut self.rows {
+            row.evidence_complete =
+                !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable)
+                    && !host_void(&row.host)
+                    && !scopes.contains(&DefectScope::Lane(row.lane.to_lowercase()));
+        }
+        for host in &mut self.hosts {
+            host.evidence_complete = !host_void(&host.host);
+        }
+        self.evidence_complete = self.defects.is_empty()
+            && self
+                .rows
+                .iter()
+                .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable));
+    }
+
+    /// Clears the `evidence_complete` of every row and host the defects void, after a defect
+    /// was added to a settled report. It never sets a flag, so a row already marked incomplete
+    /// for another reason, such as a missing tick-written record, stays incomplete.
+    #[implements("FR-034-AC-49", "FR-034-AC-50")]
+    fn void_by_defects(&mut self) {
+        let scopes: Vec<DefectScope> = self.defects.iter().map(Defect::scope).collect();
+        let fleet = scopes.contains(&DefectScope::Fleet);
+        let host_void =
+            |host: &str| fleet || scopes.contains(&DefectScope::Host(host.to_lowercase()));
+        for row in &mut self.rows {
+            if host_void(&row.host) || scopes.contains(&DefectScope::Lane(row.lane.to_lowercase()))
+            {
+                row.evidence_complete = false;
+            }
+        }
+        for host in &mut self.hosts {
+            if host_void(&host.host) {
+                host.evidence_complete = false;
+            }
+        }
+    }
+
     /// Records an informational condition without changing coverage or the exit status.
     #[implements("FR-034-AC-17")]
     pub fn add_notice(
@@ -549,84 +1128,77 @@ impl FleetReport {
         lane: Option<String>,
         reason: String,
     ) {
-        self.notices.push(Defect {
+        self.notices.push(Defect::notice(
             kind,
-            source: source.to_owned(),
+            source,
             host,
             lane,
             reason,
-            observed_ms: self.run_ms,
-            first_seen_ms: None,
-        });
+            self.run_ms,
+        ));
         self.notices.sort();
     }
 
     /// Records a source defect without misclassifying it as a ledger write failure.
-    pub fn add_unreadable_source(&mut self, source: &str, reason: String) {
-        self.defects.push(Defect {
-            kind: DefectKind::UnreadableSource,
-            source: source.to_owned(),
-            host: None,
-            lane: None,
+    pub fn add_unreadable_source(&mut self, source: UnscopedSource, reason: String) {
+        self.defects.push(Defect::unscoped(
+            DefectKind::UnreadableSource,
+            source,
             reason,
-            observed_ms: self.run_ms,
-            first_seen_ms: None,
-        });
+            self.run_ms,
+        ));
         self.defects.sort();
-        self.complete = false;
+        self.evidence_complete = false;
+        self.void_by_defects();
     }
 
     /// Keep a source failure attributable to its observed lane for scoped consumers.
     #[implements("FR-034-AC-24", "FR-054-AC-2")]
     pub fn add_unreadable_lane_source(&mut self, source: &str, lane: &str, reason: String) {
-        self.defects.push(Defect {
-            kind: DefectKind::UnreadableSource,
-            source: source.to_owned(),
-            host: lane.split(':').next().map(str::to_owned),
-            lane: Some(lane.to_owned()),
+        self.defects.push(Defect::for_lane(
+            DefectKind::UnreadableSource,
+            source,
+            lane.split(':').next().unwrap_or(lane),
+            lane,
             reason,
-            observed_ms: self.run_ms,
-            first_seen_ms: None,
-        });
+            self.run_ms,
+        ));
         self.defects.sort();
-        self.complete = false;
+        self.evidence_complete = false;
+        self.void_by_defects();
     }
 
     /// Records a failed cadence job run. It names a broken source of scheduled work, not a lane
     /// reading gap, so the report's completeness is unchanged.
     #[implements("FR-038-AC-28")]
     pub fn add_cadence_failure(&mut self, job: &str, reason: String) {
-        self.defects.push(Defect {
-            kind: DefectKind::CadenceFailed,
-            source: format!("cadence:{job}"),
-            host: None,
-            lane: None,
+        self.defects.push(Defect::unscoped_named(
+            DefectKind::CadenceFailed,
+            UnscopedSource::Cadence,
+            job,
             reason,
-            observed_ms: self.run_ms,
-            first_seen_ms: None,
-        });
+            self.run_ms,
+        ));
         self.defects.sort();
     }
 
     /// Adds the `ledger_unwritable` defect for a run whose ledger write failed.
     pub fn add_ledger_defect(&mut self, reason: String) {
-        self.defects.push(Defect {
-            kind: DefectKind::LedgerUnwritable,
-            source: "ledger".to_owned(),
-            host: None,
-            lane: None,
+        self.defects.push(Defect::unscoped(
+            DefectKind::LedgerUnwritable,
+            UnscopedSource::Ledger,
             reason,
-            observed_ms: self.run_ms,
-            first_seen_ms: None,
-        });
+            self.run_ms,
+        ));
         self.defects.sort();
-        self.complete = false;
+        self.evidence_complete = false;
+        self.void_by_defects();
     }
 
     /// The coverage that sets the exit status.
     #[implements("FR-034-AC-17")]
     pub fn coverage(&self) -> Coverage {
-        if self.complete
+        if self.evidence_complete
             && self.defects.is_empty()
             && self
                 .rows
@@ -731,57 +1303,63 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn defect(
+    fn host(&mut self, kind: DefectKind, source: &str, host: &str, reason: impl Into<String>) {
+        self.defects
+            .push(Defect::for_host(kind, source, host, reason, self.now_ms));
+    }
+
+    fn lane(
         &mut self,
         kind: DefectKind,
         source: &str,
-        host: Option<&str>,
-        lane: Option<&str>,
+        host: &str,
+        lane: &str,
         reason: impl Into<String>,
     ) {
-        self.defects.push(Defect {
+        self.defects.push(Defect::for_lane(
             kind,
-            source: source.to_owned(),
-            host: host.map(str::to_owned),
-            lane: lane.map(str::to_owned),
-            reason: reason.into(),
-            observed_ms: self.now_ms,
-            first_seen_ms: None,
-        });
+            source,
+            host,
+            lane,
+            reason,
+            self.now_ms,
+        ));
+    }
+
+    fn fleet(&mut self, kind: DefectKind, source: UnscopedSource, reason: impl Into<String>) {
+        self.defects
+            .push(Defect::unscoped(kind, source, reason, self.now_ms));
     }
 }
 
 #[implements("FR-034-AC-9")]
 fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceError>) {
     match read {
-        Err(error) => ctx.defect(
+        Err(error) => ctx.host(
             DefectKind::UnreadableSource,
             "prometheus",
-            Some(host),
-            None,
+            host,
             error.0.clone(),
         ),
         Ok(series) => {
             let stale_after = host_series_stale_after(ctx.cfg);
             match series.sample_age {
-                None => ctx.defect(
+                None => ctx.host(
                     DefectKind::StaleSource,
                     "prometheus",
-                    Some(host),
-                    None,
+                    host,
                     "no series pushed within the lookback",
                 ),
-                Some(sample_age) if sample_age > stale_after => ctx.defect(
+                Some(sample_age) if sample_age > stale_after => ctx.host(
                     DefectKind::StaleSource,
                     "prometheus",
-                    Some(host),
-                    None,
+                    host,
                     format!("newest sample is {}s old", sample_age.as_secs()),
                 ),
                 Some(_) => {}
             }
             if let Err((kind, reason)) = usable_busy_ratio(series, ctx.cfg) {
-                ctx.defect(kind, "prometheus.host_busy", Some(host), None, reason);
+                ctx.host(kind, "prometheus.host_busy", host, reason);
             }
             probe_defects(ctx, host, series);
             let c = series.config;
@@ -789,11 +1367,10 @@ fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceE
                 || c.max_tool_runtime.is_none()
                 || c.no_events_after.is_none()
             {
-                ctx.defect(
+                ctx.host(
                     DefectKind::UnreadableSource,
                     "prometheus",
-                    Some(host),
-                    None,
+                    host,
                     "relay thresholds (ix.fleet.config) not reported; documented defaults used",
                 );
             }
@@ -804,11 +1381,10 @@ fn host_defects(ctx: &mut Ctx<'_>, host: &str, read: &Result<HostSeries, SourceE
 #[implements("FR-034-AC-9", "FR-034-AC-19")]
 fn probe_defects(ctx: &mut Ctx<'_>, host: &str, series: &HostSeries) {
     for probe in series.probes.iter().filter(|probe| !probe.ok) {
-        ctx.defect(
+        ctx.host(
             DefectKind::UnreadableSource,
             &format!("probe:{}", probe.source),
-            Some(host),
-            None,
+            host,
             probe
                 .failure
                 .as_deref()
@@ -821,11 +1397,9 @@ fn probe_defects(ctx: &mut Ctx<'_>, host: &str, series: &HostSeries) {
 #[implements("FR-034-AC-17", "FR-034-AC-42", "FR-034-AC-43")]
 fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) {
     if let Some(reason) = &relay.metrics_health_error {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::RelayMetricsUnavailable,
-            "relay.metrics_unavailable",
-            None,
-            None,
+            UnscopedSource::RelayMetricsUnavailable,
             reason.clone(),
         );
     }
@@ -836,41 +1410,33 @@ fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) 
             .map(|(source, reason)| format!("{source}: {reason}"))
             .collect::<Vec<_>>()
             .join("; ");
-        ctx.defect(DefectKind::UnreadableSource, "relay", None, None, reason);
+        ctx.fleet(DefectKind::UnreadableSource, UnscopedSource::Relay, reason);
     }
     if relay.lane_registry_absent {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::LaneRegistryAbsent,
-            "relay.registry",
-            None,
-            None,
+            UnscopedSource::RelayRegistry,
             "no host lane list exists; no watcher has published its lanes",
         );
     }
     if relay.activity_absent {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::RelayActivityAbsent,
-            "relay.activity",
-            None,
-            None,
+            UnscopedSource::RelayActivity,
             "the activity stream is absent or empty; no lane has hook evidence",
         );
     }
     for reason in &relay.registration_defects {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::UnreadableSource,
-            "relay.registrations",
-            None,
-            None,
+            UnscopedSource::RelayRegistrations,
             reason.clone(),
         );
     }
     for reason in &relay.stale_registrations {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::StaleRegistration,
-            "relay.registrations",
-            None,
-            None,
+            UnscopedSource::RelayRegistrations,
             reason.clone(),
         );
     }
@@ -884,11 +1450,9 @@ fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) 
     let missing = |name: &str| read.iter().all(|s| s.absent.iter().any(|a| a == name));
     let naming_unverified = always.iter().all(|name| missing(name));
     if naming_unverified {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::SeriesNamingUnverified,
-            "prometheus",
-            None,
-            None,
+            UnscopedSource::Prometheus,
             format!(
                 "Prometheus is readable but none of {} exists; the assumed OTLP translation of \
                  the series names may be wrong",
@@ -905,11 +1469,9 @@ fn absence_defects(ctx: &mut Ctx<'_>, relay: &RelaySnapshot, reads: &HostReads) 
             continue;
         }
         if read.iter().all(|series| series.absent.contains(name)) {
-            ctx.defect(
+            ctx.fleet(
                 DefectKind::SeriesAbsent,
-                "prometheus",
-                None,
-                None,
+                UnscopedSource::Prometheus,
                 format!("series {name} returned nothing on any host"),
             );
         }
@@ -984,11 +1546,9 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
                 defects: Vec::new(),
                 cfg,
             };
-            ctx.defect(
+            ctx.fleet(
                 DefectKind::UnreadableSource,
-                "relay",
-                None,
-                None,
+                UnscopedSource::Relay,
                 error.0.clone(),
             );
             let mut report = finish(local_now_ms, Vec::new(), ctx.defects);
@@ -1003,29 +1563,23 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
     };
     let skew = relay.now_ms.abs_diff(local_now_ms);
     if skew > u64::try_from(cfg.max_clock_skew.as_millis()).unwrap_or(u64::MAX) {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::ClockSkew,
-            "relay",
-            None,
-            None,
+            UnscopedSource::Clock,
             format!("relay and local clocks differ by {skew}ms"),
         );
     }
     if relay.unreadable_lists > 0 {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::UnreadableSource,
-            "relay.registry",
-            None,
-            None,
+            UnscopedSource::RelayRegistry,
             format!("{} host lane lists did not decode", relay.unreadable_lists),
         );
     }
     if relay.unreadable_events > 0 {
-        ctx.defect(
+        ctx.fleet(
             DefectKind::UnreadableSource,
-            "relay.activity",
-            None,
-            None,
+            UnscopedSource::RelayActivity,
             format!("{} stored events did not parse", relay.unreadable_events),
         );
     }
@@ -1047,11 +1601,9 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
     let mut reads = match &sources.series {
         Some(series) => read_hosts(series, &hosts, cfg.host_timeout),
         None => {
-            ctx.defect(
+            ctx.fleet(
                 DefectKind::UnreadableSource,
-                "prometheus",
-                None,
-                None,
+                UnscopedSource::Prometheus,
                 "set IX_PROMETHEUS_URL or [fleet] prometheus_url; documented relay defaults used",
             );
             HostReads::new()
@@ -1059,11 +1611,10 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
     };
     for (host, read) in &reads {
         if let Some(reason) = relay.metrics_failures.get(host) {
-            ctx.defect(
+            ctx.host(
                 DefectKind::UnreadableSource,
                 "relay.metrics",
-                Some(host),
-                None,
+                host,
                 reason.clone(),
             );
             match read {
@@ -1098,11 +1649,10 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
         .collect();
     let no_list_hosts: BTreeSet<String> = lane_hosts.difference(&published).cloned().collect();
     for host in &no_list_hosts {
-        ctx.defect(
+        ctx.host(
             DefectKind::HostLaneListAbsent,
             "relay.registry",
-            Some(host),
-            None,
+            host,
             "the host never published a lane list; registry source unavailable",
         );
     }
@@ -1110,11 +1660,10 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
         let hosts_with_events: BTreeSet<String> =
             relay.events.iter().map(|raw| host_of(&raw.addr)).collect();
         for host in lane_hosts.difference(&hosts_with_events) {
-            ctx.defect(
+            ctx.host(
                 DefectKind::HostHookEventsAbsent,
                 "relay.activity",
-                Some(host),
-                None,
+                host,
                 "no hook event from any lane of the host; hooks are not installed or failing",
             );
         }
@@ -1151,11 +1700,11 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
         let evidence = state.evidence.clone();
         let last = input.events.last().copied();
         if lapsed {
-            ctx.defect(
+            ctx.lane(
                 DefectKind::StaleHostRegistry,
                 "relay.registry",
-                Some(&host),
-                Some(&lane.address),
+                &host,
+                &lane.address,
                 "host registry lease expired",
             );
         }
@@ -1175,11 +1724,11 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
                 .no_events_after
                 .is_some_and(|limit| last.is_some_and(|e| age(relay.now_ms, e.server_ms) > limit))
         {
-            ctx.defect(
+            ctx.lane(
                 DefectKind::NoEvents,
                 "relay.activity",
-                Some(&host),
-                Some(&lane.address),
+                &host,
+                &lane.address,
                 format!(
                     "lane={}; last_event_ms={}; hook_silence_secs={}; no_events_after_secs={}; last state was not quiet",
                     lane.address,
@@ -1213,6 +1762,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
             scope: relay.lane_scopes.get(&key).cloned(),
             pause: relay.lane_pauses.get(&key).cloned(),
             thresholds_defaulted: defaulted,
+            evidence_complete: true,
             schema_version: SCHEMA_VERSION,
         };
         apply_pause(&mut row);
@@ -1244,6 +1794,7 @@ pub fn build_report(cfg: &FleetConfig, sources: &Sources, local_now_ms: i64) -> 
             scope: relay.lane_scopes.get(&key).cloned(),
             pause: relay.lane_pauses.get(&key).cloned(),
             thresholds_defaulted: false,
+            evidence_complete: true,
             schema_version: SCHEMA_VERSION,
         };
         apply_pause(&mut row);
@@ -1318,11 +1869,11 @@ fn observed_check(ctx: &mut Ctx<'_>, row: &mut LaneRow, events: &[super::observe
             .iter()
             .map(crate::work_scope::ScopeRef::key)
             .collect();
-        ctx.defect(
+        ctx.lane(
             DefectKind::OutOfScope,
             "relay.lane_scope",
-            Some(&host),
-            Some(&lane),
+            &host,
+            &lane,
             format!(
                 "out_of_scope: observed ticket {observed} is outside the lane scope {}",
                 shown.join(",")
@@ -1346,11 +1897,11 @@ fn overlap_check(ctx: &mut Ctx<'_>, rows: &[LaneRow]) {
                 continue;
             }
             let shown: Vec<String> = shared.iter().map(ToString::to_string).collect();
-            ctx.defect(
+            ctx.lane(
                 DefectKind::ScopeOverlap,
                 "relay.lane_scope",
-                Some(&left.host),
-                Some(&left.lane),
+                &left.host,
+                &left.lane,
                 format!(
                     "scope_overlap: lanes {} and {} share {}",
                     left.lane,
@@ -1370,6 +1921,7 @@ fn summarize(rows: &[LaneRow]) -> Vec<HostSummary> {
             lanes: 0,
             working: 0,
             not_working: 0,
+            evidence_complete: true,
         });
         entry.lanes += 1;
         if row.class == ClassKind::Working {
@@ -1401,9 +1953,10 @@ fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> Flee
     defects.sort();
     notices.sort();
     FleetReport {
+        open_prs_observed_ms: None,
         schema_version: SCHEMA_VERSION,
         // Classification defects are derived once the host evidence enriches these rows.
-        complete: false,
+        evidence_complete: false,
         run_ms,
         hosts: summarize(&rows),
         rows,

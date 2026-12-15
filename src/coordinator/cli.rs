@@ -208,10 +208,11 @@ fn failure_observation(reason: &str) -> Observation {
             open_tickets: BTreeMap::new(),
             actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
-            complete: false,
+            evidence_complete: false,
             unavailable: vec![reason.to_owned()],
         },
         faults: BTreeMap::from([("check_deadline_or_source".into(), reason.to_owned())]),
+        assignment: Default::default(),
     }
 }
 
@@ -240,8 +241,9 @@ fn failure_report(program: &str, reason: &str) -> Report {
         coordinator: String::new(),
         scope_revision: observation.scope_revision,
         observed_ms: observation.observed_ms,
-        complete: false,
+        evidence_complete: false,
         result: ResultKind::Unknown,
+        assignment: observation.assignment,
         binding: None,
         lanes: Vec::new(),
         inventory: observation.inventory,
@@ -257,8 +259,8 @@ fn emit_report(report: &Report, json: bool) {
         println!();
     } else {
         println!(
-            "{}: {:?} (complete={})",
-            report.program, report.result, report.complete
+            "{}: {:?} (evidence_complete={})",
+            report.program, report.result, report.evidence_complete
         );
         for finding in &report.findings {
             println!(

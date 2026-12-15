@@ -121,6 +121,7 @@ or partial evidence and SHALL NOT write to source systems.
 | FR-047-AC-8 | Evaluation is read-only: a run does not modify retro snapshots, the fleet ledger, tracker, GitHub, relay, hook events or transcripts. | Test |
 | FR-047-AC-9 | Evaluation reuses stored retro records across windows, reports attempted Linear/GitHub/Prometheus request counts in JSON, and writes stage timings to stderr while preserving partial results when a source is unavailable. | Test |
 | FR-047-AC-10 | The evaluator reads ledger schema versions 3 through 10 without migrating them and refuses versions outside that range. | Test |
+| FR-047-AC-11 | A `fleet status` probe in a transcript counts as complete only when its output carries `evidence_complete: true`. A claim preceded only by probes whose output has no `evidence_complete` field makes the rule not evaluable for that session; such a probe is never counted as incomplete. | Test |
 
 ## Dependencies
 

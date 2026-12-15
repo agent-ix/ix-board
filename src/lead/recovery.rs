@@ -376,7 +376,7 @@ fn recover_one(
         program: program.into(),
         lane: lane.clone(),
     };
-    let result = inspect_with_native(&target, false, Some(row))
+    let result = inspect_with_native(&target, false, Some(row), &mut None)
         .and_then(|r| reconcile(&candidate, r, mode, request));
     result.unwrap_or_else(|why| RecoveryRow::state(lane, "UNKNOWN", Some(why)))
 }

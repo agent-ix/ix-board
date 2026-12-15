@@ -4,11 +4,11 @@
 //! Review records on the tracker ticket: `review post` writes one,
 //! `review merge-ready` reads them for a merge decision.
 
+mod diff;
 mod post;
 mod ready;
 mod record;
 mod sr_file;
-mod tracker;
 
 use std::{
     io::Write,
@@ -20,11 +20,13 @@ use clap::{Args, Subcommand, ValueEnum};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
+use crate::tracker::{LinearTracker, Tracker};
+
+pub use diff::{Diff, GitDiff};
 pub use post::{Collision, Kind, PostOutcome, PostRequest, Posted};
 pub use ready::{Artifact, Readiness, ReadyRequest, Reason};
 pub use record::Provenance;
 pub(crate) use record::{Carrier, sr_id_losers};
-pub use tracker::{Diff, GitDiff, GraphQl, LabelChange, LinearTracker, Ticket, Tracker};
 
 /// Why a review command stopped before or while writing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

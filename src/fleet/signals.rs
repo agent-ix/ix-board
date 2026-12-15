@@ -59,6 +59,13 @@ pub struct Continuation {
     pub subject: Option<String>,
     /// Missing evidence. An unknown result does not imply completion.
     pub gaps: Vec<String>,
+    /// The time of the oldest PR head record the decision used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_observed_ms: Option<i64>,
+    /// PRs the decision depends on with no head record the read accepted: the row's evidence
+    /// is incomplete.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub missing_pr_records: usize,
 }
 
 /// Session, transport, artifact and work signals for a single observation.
@@ -257,6 +264,7 @@ fn decision(
     program: &ProgramScope,
     snapshot: Option<&WorkspaceSnapshot>,
     budget: Duration,
+    freshness: lead::Freshness,
     diagnostics: &mut Vec<lead::workers::Reconciliation>,
 ) -> Result<lead::Report, &'static str> {
     let snapshot = snapshot.ok_or("tracker unavailable")?;
@@ -292,22 +300,30 @@ fn decision(
         return Err("verified native lifecycle unavailable");
     }
     let now = crate::coordinator::now_ms();
-    let mut decision =
-        lead::evaluate_with_workers(&row.lane, program, &work, snapshot, now, native.as_ref())
-            .inspect_err(|_| {
-                if native.as_ref().is_some_and(|e| e.matches(&work, now)) {
-                    *diagnostics =
-                        lead::workers::diagnostics(&work, native.as_ref(), now, snapshot);
-                }
-            })?;
+    let mut decision = lead::evaluate_with_freshness(
+        &row.lane,
+        program,
+        &work,
+        snapshot,
+        now,
+        native.as_ref(),
+        freshness,
+    )
+    .inspect_err(|_| {
+        if native.as_ref().is_some_and(|e| e.matches(&work, now)) {
+            *diagnostics = lead::workers::diagnostics(&work, native.as_ref(), now, snapshot);
+        }
+    })?;
     lead::recovery::annotate(&mut decision);
     Ok(decision)
 }
 
 /// Enrich a program's report with the shared read-only decision. A bounded number of
-/// simultaneous reads share a deadline. No claims, delivery or tracker refreshes occur here.
+/// simultaneous reads share a deadline. No claims, delivery, tracker refreshes or GitHub
+/// requests occur here: PR head records are read as stored, accepted by `freshness`.
 #[implements(
     "FR-059-AC-3",
+    "FR-059-AC-6",
     "FR-057-AC-9",
     "FR-057-AC-10",
     "FR-057-AC-11",
@@ -319,6 +335,7 @@ pub fn annotate(
     program: &ProgramScope,
     snapshot: Option<&WorkspaceSnapshot>,
     timeout: Duration,
+    freshness: lead::Freshness,
 ) {
     let start = Instant::now();
     // Remote agent-msg snapshots verify the foreground process and can take several
@@ -339,12 +356,16 @@ pub fn annotate(
                         budget
                             .saturating_sub(start.elapsed())
                             .min(Duration::from_secs(10)),
+                        freshness,
                         &mut diagnostics,
                     );
                     if let Some(activity) = row.activity.as_mut() {
                         activity.signals.request_only = program.lanes.iter().any(|lane| {
                             lane.address.eq_ignore_ascii_case(&row.lane) && lane.binding.is_some()
                         });
+                        if result.as_ref().is_ok_and(|r| r.missing_pr_records > 0) {
+                            row.evidence_complete = false;
+                        }
                         activity.signals.continuation = Some(match result {
                             Ok(r) => Continuation {
                                 native_complete: r.native_complete,
@@ -357,6 +378,8 @@ pub fn annotate(
                                 ticket: r.next,
                                 subject: r.subject,
                                 gaps: r.gaps,
+                                evidence_observed_ms: r.evidence_observed_ms,
+                                missing_pr_records: r.missing_pr_records,
                             },
                             Err(reason) => Continuation {
                                 worker_reconciliation: diagnostics,
@@ -373,6 +396,11 @@ pub fn annotate(
             });
         }
     });
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// Retain the existing evidence array type for historical ledger consumers.

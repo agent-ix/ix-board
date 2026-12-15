@@ -159,18 +159,19 @@ host-a:project:review	WORKING	-	5
 ```
 
 `state_age_secs` is the age of the newest relay event; null means unknown.
-It is not time spent in the displayed class. Keep `complete` and `defects`
-alongside the summary. Current reports exit 0 when the relay is readable and
-lane rows were produced, even with `complete:false`. An unreadable relay or a
+It is not time spent in the displayed class. Keep `evidence_complete` and
+`defects` alongside the summary; each row and host has its own
+`evidence_complete`. Reports exit 0 when the relay is readable and lane rows
+were produced, even with `evidence_complete:false`. An unreadable relay or a
 failed report with no rows exits 1. Capture stdout and stderr separately:
 
 ```bash
 ix-board fleet status --json > fleet-status.json 2> fleet-status.stderr
-jq '{complete, lanes: (.rows | length), defects}' fleet-status.json
+jq '{evidence_complete, lanes: (.rows | length), defects}' fleet-status.json
 ```
 
 Keep diagnostics out of the JSON file; `2>&1` combines the streams and can make
-the file unparseable. Read `complete` and `defects` before trusting a lane summary.
+the file unparseable. Read a row's `evidence_complete` and the `defects` before trusting it.
 See [fleet JSON fields and exit codes](../../../docs/cli-reference.md#fleet-status-json)
 for the full envelope and an anonymized capture.
 

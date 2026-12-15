@@ -31,7 +31,7 @@ fn check_and_hook_have_distinct_exit_and_json_protocols_without_configuration() 
         .clone();
     let report: Report = serde_json::from_slice(&output).expect("one versioned report");
     assert_eq!(report.result, ResultKind::Unknown);
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert!(report.binding.is_none());
     let output = command(&config)
         .args(["coordinator", "hook", "--program", "missing"])
@@ -100,7 +100,7 @@ fn failed_live_source_persists_unknown_and_refresh_attempt_without_consuming_fle
         .clone();
     let report: Report = serde_json::from_slice(&output).expect("supervised report");
     assert_eq!(report.result, ResultKind::Unknown);
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert!(report.binding.is_none());
     assert!(state.exists());
     assert!(

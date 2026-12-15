@@ -329,6 +329,13 @@ enum FleetCommand {
         /// Plain-language description of the work; without it the current one is kept, and "" clears it.
         #[arg(long)]
         description: Option<String>,
+        /// Assign these tickets as one Block: label them `block/<SLUG>` and lead the lane
+        /// description with `block/<SLUG>: `. The program must be in blocks mode.
+        #[arg(long)]
+        block: Option<String>,
+        /// The program whose roster lists the lane; refused when it is another program.
+        #[arg(long)]
+        program: Option<String>,
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     ///
@@ -562,6 +569,13 @@ enum RetroCommand {
         /// Trailing window for window metrics: seconds, minutes, hours or days (90s, 20m, 4h, 2d).
         #[arg(long, default_value = retro::DEFAULT_WINDOW)]
         window: String,
+        /// Bound the whole run (90s, 5m): collection runs in a supervised process stopped at the
+        /// deadline, and a stopped run commits nothing.
+        #[arg(long, value_parser = parse_duration)]
+        timeout: Option<u64>,
+        /// Internal process supervised by `--timeout`.
+        #[arg(long, hide = true)]
+        deadline_worker: bool,
     },
     /// Compare the latest snapshot with the previous one and the baseline, reading only the store.
     Delta {
@@ -713,6 +727,7 @@ enum Output {
     Expansion(ScopeExpansion),
     ScopeStatus(ScopeStatus),
     ScopePlanChunk(ScopePlanChunk),
+    ScopeBlocks(Box<ix_board::blocks_report::BlocksReport>),
     ScopeHygiene(Box<ScopeHygieneReport>),
     Search(Vec<SearchResult>),
     Issues(IssueBatch),
@@ -848,6 +863,20 @@ fn main() -> std::process::ExitCode {
     } = &cli.command
     {
         return tick_supervisor::run(std::time::Duration::from_secs(*timeout), cli.json);
+    }
+    if let Command::Retro {
+        command:
+            RetroCommand::Snapshot {
+                timeout: Some(timeout),
+                deadline_worker: false,
+                ..
+            },
+    } = &cli.command
+    {
+        return tick_supervisor::run_retro_snapshot(
+            std::time::Duration::from_secs(*timeout),
+            cli.json,
+        );
     }
     match cli.command {
         Command::Lead { command } => return ix_board::lead::run(command),
@@ -1081,6 +1110,7 @@ fn output_outcome(output: &Output) -> Outcome {
         }
         Output::ProgramScopeCheck(report) if !report.is_valid() => Outcome::Partial,
         Output::SkillsCheck(report) if !report.findings.is_empty() => Outcome::Invalid,
+        Output::ScopeBlocks(report) if report.has_findings() => Outcome::Partial,
         Output::ScopeUnresolved(_) => Outcome::Invalid,
         _ => Outcome::Ok,
     }
@@ -1148,7 +1178,10 @@ fn run(command: Command) -> Result<Output, Error> {
             lease_metrics_url,
         } => run_agents(&teams, lease_metrics_url.as_deref()).map(Output::Agents),
         Command::Hygiene { command } => match command {
-            HygieneCommand::Check(args) => run_hygiene(&args, false).map(Output::Hygiene),
+            HygieneCommand::Check(args) => run_hygiene(&args, false).map(|mut report| {
+                report.cleanup_job = Some(ix_board::cadence::local_cleanup_job());
+                Output::Hygiene(report)
+            }),
             HygieneCommand::Clean { args, apply } => run_hygiene(&args, apply).map(Output::Hygiene),
         },
         Command::Host {
@@ -1204,8 +1237,17 @@ fn run(command: Command) -> Result<Output, Error> {
                     lane,
                     refs,
                     description,
+                    block,
+                    program,
                 },
-        } => run_fleet_assign(lane, &refs, description).map(Output::FleetAssign),
+        } => run_fleet_assign(
+            lane,
+            &refs,
+            description,
+            block.as_deref(),
+            program.as_deref(),
+        )
+        .map(Output::FleetAssign),
         Command::Fleet {
             command:
                 FleetCommand::Ledger {
@@ -1331,8 +1373,15 @@ fn run(command: Command) -> Result<Output, Error> {
                     config,
                     program,
                     window,
+                    deadline_worker,
+                    ..
                 },
-        } => run_retro_snapshot(config.as_deref(), program.as_deref(), &window),
+        } => run_retro_snapshot(
+            config.as_deref(),
+            program.as_deref(),
+            &window,
+            deadline_worker,
+        ),
         Command::Retro {
             command: RetroCommand::Delta { config, program },
         } => run_retro_delta(config.as_deref(), program.as_deref()).map(Output::RetroDelta),
@@ -1565,19 +1614,28 @@ fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetRepor
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
-    let mut report = ix_board::fleet::status_report(&config, &sources, local_now_ms);
+    let mut report = ix_board::fleet::program_status_report(
+        &config,
+        &sources,
+        local_now_ms,
+        &ix_board::fleet::RelayOpenPrRecords,
+    );
     if let Some(program) = definition.as_ref() {
         ix_board::fleet::signals::annotate(
             &mut report,
             program.scope(),
             config.membership.as_deref(),
             config.host_timeout,
+            ix_board::lead::Freshness::Display(ix_board::fleet::open_prs::record_bound(&config)),
         );
     }
     let tick_settings = match ix_board::fleet::tick::TickSettings::from_toml(settings.as_ref()) {
         Ok(settings) => settings,
         Err(error) => {
-            report.add_unreadable_source("config:fleet_tick", error.to_string());
+            report.add_unreadable_source(
+                ix_board::fleet::UnscopedSource::ConfigFleetTick,
+                error.to_string(),
+            );
             ix_board::fleet::tick::TickSettings::default()
         }
     };
@@ -2041,26 +2099,46 @@ fn run_fleet_capacity_window(
         .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))
 }
 
-#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17")]
-fn run_fleet_assign(
+/// Everything a lane assignment is checked against: the program owning the lane, a live read
+/// of the tickets and the caller.
+struct AssignInputs {
+    request: ix_board::fleet::assign::AssignRequest,
+    batch: ix_board::IssueBatch,
+    writer: ix_board::fleet::assign::AssignCaller,
+    relay: relay_core::Relay,
+    fleet: ix_board::fleet::FleetConfig,
+}
+
+/// Reads and checks what `fleet assign` and `scope set --lane --block` need: the roster program
+/// first (a `--program` naming another program is refused before any ticket read), then one
+/// live tracker read and the requested references, then the caller.
+#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17", "FR-035-AC-23")]
+fn assign_inputs(
     lane: String,
     refs: &[String],
     description: Option<String>,
-) -> Result<ix_board::fleet::assign::AssignReport, Error> {
+    block: Option<&str>,
+    named_program: Option<&str>,
+) -> Result<AssignInputs, Error> {
     use ix_board::fleet::{assign, live};
     let config_error = |e: String| Error::Fleet(ix_board::fleet::FleetError::Config(e));
     let settings = relay_core::config::load_core(relay_core::config::CoreFlags::default())
         .map_err(|e| config_error(e.to_string()))?;
     let board = ix_board::settings_value()?;
     let fleet = ix_board::fleet::FleetConfig::from_toml(board.as_ref(), None)?;
-    let source = LinearGraphQlSource::from_env()?;
-    let mut service = ReadService::open_default(source)?;
-    let snapshot = service.workspace_snapshot()?;
-    let resolved = ix_board::work_scope::resolve_refs(&snapshot, refs)?;
     let programs =
         ix_board::program_registry::Programs::load().map_err(|e| config_error(e.to_string()))?;
     let definition = ix_board::program_registry::assignment_program(&programs, &lane)
         .map_err(|e| assign::AssignError::Refused(e.to_string()))?;
+    assign::check_named_program(&lane, definition.name(), named_program)?;
+    let block = block
+        .map(ix_board::block::BlockSlug::new)
+        .transpose()
+        .map_err(|e| assign::AssignError::Refused(e.to_string()))?;
+    let source = LinearGraphQlSource::from_env()?;
+    let mut service = ReadService::open_default(source)?;
+    let snapshot = service.force_refresh_workspace()?;
+    let resolved = ix_board::work_scope::resolve_refs(&snapshot, refs)?;
     let program = definition.scope();
     let batch = assign::assignment_batch(
         program.scope.as_ref(),
@@ -2079,11 +2157,68 @@ fn run_fleet_assign(
     let caller = live::caller_lane(&mut relay, &settings.machine.value);
     let writer = assign::AssignCaller::new(&settings.machine.value, caller);
     let set_by = writer.name.clone();
-    let request = assign::AssignRequest::new(lane, resolved, description, &set_by, orchestrator);
+    let mut request =
+        assign::AssignRequest::new(lane, resolved, description, &set_by, orchestrator);
+    request.roster_lanes = Some(ix_board::program_registry::roster_lanes(&programs));
+    request.block = block;
+    request.assignment = program.assignment;
+    Ok(AssignInputs {
+        request,
+        batch,
+        writer,
+        relay,
+        fleet,
+    })
+}
+
+#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17", "FR-035-AC-19")]
+fn run_fleet_assign(
+    lane: String,
+    refs: &[String],
+    description: Option<String>,
+    block: Option<&str>,
+    program: Option<&str>,
+) -> Result<ix_board::fleet::assign::AssignReport, Error> {
+    use ix_board::fleet::assign;
+    let AssignInputs {
+        request,
+        batch,
+        writer,
+        mut relay,
+        fleet,
+    } = assign_inputs(lane, refs, description, block, program)?;
     let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
         .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
+    if request.block.is_some() {
+        let tracker = ix_board::tracker::LinearTracker(LinearGraphQlSource::from_env()?);
+        return Ok(assign::block::assign_block(
+            &mut relay, &mut sink, &tracker, &request, &batch, &writer,
+        )?);
+    }
     Ok(assign::assign(
         &mut relay, &mut sink, &request, &batch, &writer,
+    )?)
+}
+
+/// `scope set --lane <lane> --block <slug> <refs>`: label the tickets and write the lane scope
+/// led by the Block token, with no message, ledger row or comment.
+#[implements("FR-055-AC-26")]
+pub(crate) fn seed_lane_block(
+    lane: String,
+    refs: &[String],
+    description: Option<String>,
+    block: &str,
+) -> Result<ix_board::work_scope::Scope, Error> {
+    let AssignInputs {
+        request,
+        batch,
+        writer,
+        mut relay,
+        ..
+    } = assign_inputs(lane, refs, description, Some(block), None)?;
+    let tracker = ix_board::tracker::LinearTracker(LinearGraphQlSource::from_env()?);
+    Ok(ix_board::fleet::assign::block::seed_block(
+        &mut relay, &tracker, &request, &batch, &writer,
     )?)
 }
 
@@ -2274,7 +2409,14 @@ fn run_retro_snapshot(
     config_path: Option<&std::path::Path>,
     program: Option<&str>,
     window: &str,
+    deadline_worker: bool,
 ) -> Result<Output, Error> {
+    // A supervised run reports each finished stage so a stopped run can name the rest.
+    let stage = |name: &str| {
+        if deadline_worker {
+            eprintln!("{}{name}", tick_supervisor::STAGE_MARKER);
+        }
+    };
     let config = retro_config(config_path, program)?;
     let window_secs = retro::parse_window(window).map_err(retro::RetroError::from)?;
     let store = retro::Store::from_env(&config.team).map_err(retro::RetroError::from)?;
@@ -2299,7 +2441,15 @@ fn run_retro_snapshot(
         source: cost.as_ref(),
         key_owners: &key_owners,
     };
-    let record = retro::run_snapshot(&config, window_secs, now, &sources, Some(&input), &store)?;
+    let record = retro::run_snapshot_staged(
+        &config,
+        window_secs,
+        now,
+        &sources,
+        Some(&input),
+        &store,
+        &stage,
+    )?;
     if let Some(notice) = retro::unavailable_notice(&record) {
         eprintln!("{notice}");
     }
@@ -3717,6 +3867,10 @@ fn run_linear(command: Command) -> Result<Output, Error> {
             )
             .map(Output::ScopePlanChunk),
         Command::Scope {
+            command: scope_cli::ScopeCommand::Blocks { program },
+        } => scope_blocks(&mut service, program.as_deref())
+            .map(|report| Output::ScopeBlocks(Box::new(report))),
+        Command::Scope {
             command:
                 scope_cli::ScopeCommand::Hygiene {
                     selectors,
@@ -3866,6 +4020,8 @@ fn run_hygiene(
             process_evidence_scope: ProcessEvidenceScope::Unknown,
             mount_table_complete: false,
             unsupported: true,
+            discovery_incomplete: None,
+            cleanup_job: None,
         });
     }
     let settings = ix_board::settings_value()?;
@@ -3949,15 +4105,29 @@ fn run_hygiene(
         free_floor_bytes: floor,
         idle_age_secs: age,
     };
-    let discovered = if root_mount_safety == MountSafety::Safe {
-        discover_targets(&root, mounts.as_deref().unwrap_or_default()).map_err(|error| {
+    let bounds = ix_board::host_hygiene::DiscoveryBounds {
+        deadline: std::time::Instant::now()
+            + Duration::from_secs(
+                config
+                    .discovery_timeout_secs
+                    .unwrap_or(ix_board::host_hygiene::DISCOVERY_TIMEOUT_SECS),
+            ),
+        max_bytes: config
+            .discovery_max_bytes
+            .unwrap_or(ix_board::host_hygiene::DISCOVERY_MAX_BYTES),
+    };
+    let discovery = if root_mount_safety == MountSafety::Safe {
+        discover_targets(&root, mounts.as_deref().unwrap_or_default(), bounds).map_err(|error| {
             Error::ProgramReview {
                 message: format!("cannot discover worktree targets: {error}"),
             }
         })?
     } else {
-        Vec::new()
+        ix_board::host_hygiene::Discovery::default()
     };
+    // A partial target list is never acted on.
+    let apply = apply && discovery.incomplete.is_none();
+    let discovered = discovery.targets;
     let mut targets = Vec::new();
     for (target, worktree) in discovered {
         if !cleanup_owned_by_current_user(&target, &worktree) {
@@ -4026,6 +4196,8 @@ fn run_hygiene(
         process_evidence_scope: ProcessEvidenceScope::CurrentUser,
         mount_table_complete,
         unsupported: false,
+        discovery_incomplete: discovery.incomplete,
+        cleanup_job: None,
     })
 }
 
@@ -4434,6 +4606,7 @@ fn render_human(output: &Output) -> String {
         Output::Expansion(expansion) => render_expansion(expansion),
         Output::ScopeStatus(status) => render_scope_status(status),
         Output::ScopePlanChunk(chunk) => render_scope_plan_chunk(chunk),
+        Output::ScopeBlocks(report) => render_scope_blocks(report),
         Output::ScopeHygiene(report) => render_scope_hygiene(report),
         Output::Search(results) => results
             .iter()
@@ -4506,6 +4679,20 @@ fn render_human(output: &Output) -> String {
                     .map(|pid| format!("\norphan_build_process {pid}"))
                     .collect::<Vec<_>>()
                     .join("")
+                + &report
+                    .discovery_incomplete
+                    .as_ref()
+                    .map_or_else(String::new, |bound| format!("\ndiscovery_incomplete {bound}"))
+                + &report.cleanup_job.as_ref().map_or_else(String::new, |job| {
+                    format!(
+                        "\ncleanup_job configured={} id={} overdue={} last_run_ms={}",
+                        job.configured,
+                        job.id.as_deref().unwrap_or("-"),
+                        job.overdue,
+                        job.last_run_ms
+                            .map_or_else(|| "-".to_owned(), |ms| ms.to_string())
+                    )
+                })
         }
         Output::BuildStatus(rows) => rows
             .iter()
@@ -5235,6 +5422,171 @@ fn render_scope_status(status: &ScopeStatus) -> String {
     join_with_warnings(lines, &status.warnings)
 }
 
+/// `scope blocks`: the program's Blocks from the snapshot labels, the roster lanes' relay
+/// scopes and the open PRs, taken from the tick-written record while it is current and from
+/// one live scan otherwise.
+#[implements("FR-069-AC-5")]
+fn scope_blocks(
+    service: &mut ReadService<LinearGraphQlSource>,
+    program: Option<&str>,
+) -> Result<ix_board::blocks_report::BlocksReport, Error> {
+    use ix_board::blocks_report::{PrsSource, Unavailable};
+    use ix_board::fleet::open_prs;
+    let definition = ix_board::program_registry::select_configured(program).map_err(Error::from)?;
+    let board = ix_board::settings_value()?;
+    let fleet = ix_board::fleet::FleetConfig::from_toml(board.as_ref(), None)?;
+    let snapshot = service.workspace_snapshot()?;
+    let scope = definition.scope();
+    let members = scope
+        .scope
+        .as_ref()
+        .map(|program_scope| program_scope.members(&snapshot))
+        .unwrap_or_default();
+    let mut unavailable = Vec::new();
+    let roster = scope
+        .lanes
+        .iter()
+        .map(|lane| lane.address.to_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    let lane_scopes = match ix_board::fleet::lane_scope::connect(std::time::Duration::from_secs(10))
+        .and_then(|mut relay| ix_board::fleet::lane_scope::read_all(&mut relay))
+    {
+        Ok(all) => all
+            .into_iter()
+            .filter(|(lane, _)| roster.contains(&lane.to_lowercase()))
+            .collect(),
+        Err(reason) => {
+            unavailable.push(Unavailable {
+                source: "relay_lane_scopes".to_owned(),
+                reason,
+            });
+            std::collections::BTreeMap::new()
+        }
+    };
+    let now = ix_board::work_scope::now_ms();
+    let bound = i64::try_from(open_prs::record_bound(&fleet).as_millis()).unwrap_or(i64::MAX);
+    let held = match open_prs::read(definition.name()) {
+        Ok(Some(record)) if record.complete && record.current(now, bound) => Some(record),
+        Ok(_) => None,
+        Err(reason) => {
+            unavailable.push(Unavailable {
+                source: "open_pr_record".to_owned(),
+                reason,
+            });
+            None
+        }
+    };
+    let (prs, prs_source) = if let Some(record) = held {
+        let age_ms = now.saturating_sub(record.at_ms);
+        (Some(record.prs), Some(PrsSource::TickRecord { age_ms }))
+    } else {
+        let reads =
+            ix_board::fleet::github::PullRequestReads::live(std::time::Duration::from_secs(10));
+        match reads.open_pull_requests(&definition.repositories()) {
+            Ok(scan) => (
+                Some(scan.into_iter().map(Into::into).collect::<Vec<_>>()),
+                Some(PrsSource::Live),
+            ),
+            Err(reason) => {
+                unavailable.push(Unavailable {
+                    source: "github_open_pull_requests".to_owned(),
+                    reason,
+                });
+                (None, None)
+            }
+        }
+    };
+    Ok(ix_board::blocks_report::build(
+        ix_board::blocks_report::BlocksInput {
+            program: definition.name(),
+            assignment: scope.assignment,
+            snapshot: &snapshot,
+            members: &members,
+            lane_scopes: &lane_scopes,
+            prs: prs.as_deref(),
+            prs_source,
+            unavailable,
+        },
+    ))
+}
+
+fn render_scope_blocks(report: &ix_board::blocks_report::BlocksReport) -> String {
+    let source = match &report.prs_source {
+        Some(ix_board::blocks_report::PrsSource::TickRecord { age_ms }) => {
+            format!("tick record, {}s old", age_ms / 1000)
+        }
+        Some(ix_board::blocks_report::PrsSource::Live) => "live scan".to_owned(),
+        None => "unavailable".to_owned(),
+    };
+    let mut lines = vec![format!(
+        "Blocks of {} ({} mode; snapshot {}; PRs: {source})",
+        report.program,
+        report.assignment.as_str(),
+        format_snapshot_time(report.snapshot_fetched_at)
+    )];
+    if report.blocks.is_empty() {
+        lines.push("  (no Blocks)".to_owned());
+    }
+    for block in &report.blocks {
+        let open = block.tickets.iter().filter(|ticket| ticket.open).count();
+        lines.push(format!(
+            "  {}: {} tickets ({open} open), lanes [{}], {} open PRs",
+            block.label,
+            block.tickets.len(),
+            block.lanes.join(", "),
+            block.prs.len()
+        ));
+        for pr in &block.prs {
+            lines.push(format!("    PR {} ({:?})", pr.url, pr.via));
+        }
+        if !block.flags.is_empty() {
+            let flags = block
+                .flags
+                .iter()
+                .map(|flag| format!("{flag:?}"))
+                .collect::<Vec<_>>();
+            lines.push(format!("    flags: {}", flags.join(", ")));
+        }
+    }
+    for ticket in &report.tickets_in_several_blocks {
+        lines.push(format!(
+            "  ticket {} carries {}",
+            ticket.ticket,
+            ticket.labels.join(", ")
+        ));
+    }
+    for pr in &report.unlabelled_prs {
+        lines.push(format!(
+            "  unlabelled PR {} names {}",
+            pr.url,
+            pr.tickets.join(", ")
+        ));
+    }
+    for lane in &report.lanes_spanning_blocks {
+        let foreign = lane
+            .foreign
+            .iter()
+            .map(|ticket| ticket.ticket.as_str())
+            .collect::<Vec<_>>();
+        lines.push(format!(
+            "  lane {} ({}) holds tickets of other Blocks: {}",
+            lane.lane,
+            lane.token,
+            foreign.join(", ")
+        ));
+    }
+    for mismatch in &report.slug_mismatches {
+        lines.push(format!(
+            "  PR {} title names block/{}, branch names block/{}",
+            mismatch.url, mismatch.title_slug, mismatch.branch_slug
+        ));
+    }
+    for gap in &report.unavailable {
+        lines.push(format!("  unavailable {}: {}", gap.source, gap.reason));
+    }
+    lines.join("\n")
+}
+
 fn render_scope_plan_chunk(chunk: &ScopePlanChunk) -> String {
     let mut lines = vec![format!(
         "Scope snapshot fetched at {}",
@@ -5256,6 +5608,9 @@ fn render_scope_plan_chunk(chunk: &ScopePlanChunk) -> String {
             "  {} [layer {}] — {} ({milestone}; ready: {})",
             issue.identifier, issue.dependency_layer, issue.title, issue.ready
         ));
+        if let Some(block) = &issue.block {
+            lines.push(format!("    block: {block}"));
+        }
         lines.push(format!("    reasons: {}", issue.reasons.join("; ")));
         lines.push(format!("    unblocks: {}", issue.unblocks.join(", ")));
         if let Some(excerpt) = &issue.acceptance_criteria {
@@ -5694,21 +6049,21 @@ mod tests {
     #[test]
     fn fleet_exit_status_fails_only_when_no_lane_was_read() {
         let base = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 3,
-            complete: true,
+            evidence_complete: true,
             run_ms: 1_000,
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
-            notices: vec![Defect {
-                kind: DefectKind::StaleRegistration,
-                source: "relay.registry".into(),
-                host: None,
-                lane: Some("host-a:team:gone".into()),
-                reason: "registration has no verified place".into(),
-                observed_ms: 1_000,
-                first_seen_ms: None,
-            }],
+            notices: vec![Defect::notice(
+                DefectKind::StaleRegistration,
+                "relay.registry",
+                None,
+                Some("host-a:team:gone".into()),
+                "registration has no verified place",
+                1_000,
+            )],
             host_busy: Default::default(),
             relay_unavailable: false,
         };
@@ -5731,22 +6086,24 @@ mod tests {
             scope: None,
             pause: None,
             thresholds_defaulted: false,
+            evidence_complete: true,
             schema_version: ix_board::fleet::SCHEMA_VERSION,
         };
-        let host_defect = |kind, source: &str| Defect {
-            kind,
-            source: source.into(),
-            host: Some("host-a".into()),
-            lane: Some("host-a:team:lane".into()),
-            reason: "source timed out".into(),
-            observed_ms: 1_000,
-            first_seen_ms: None,
+        let host_defect = |kind, source: &str| {
+            Defect::for_lane(
+                kind,
+                source,
+                "host-a",
+                "host-a:team:lane",
+                "source timed out",
+                1_000,
+            )
         };
 
         // One host's unreadable lane, UNKNOWN row or contradiction stays on its row; the run
         // still exits 0 because other rows were read.
         let mut one_host_failed = base.clone();
-        one_host_failed.complete = false;
+        one_host_failed.evidence_complete = false;
         one_host_failed.rows = vec![
             row(
                 "host-a:team:lane",
@@ -5771,14 +6128,14 @@ mod tests {
         );
         let json = encode_output_json(&Output::Fleet(one_host_failed.clone())).unwrap();
         let report: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(report["complete"], false);
+        assert_eq!(report["evidence_complete"], false);
         assert_eq!(report["rows"].as_array().unwrap().len(), 2);
         assert_eq!(report["notices"][0]["kind"], "stale_registration");
         assert_eq!(report["defects"].as_array().unwrap().len(), 2);
 
         // No row could be read: the run fails.
         let mut no_rows = base.clone();
-        no_rows.complete = false;
+        no_rows.evidence_complete = false;
         no_rows.notices.clear();
         no_rows
             .defects
@@ -5856,7 +6213,9 @@ mod tests {
             schema_version: ix_board::fleet::tick::TICK_SCHEMA_VERSION,
             tick_id: 7,
             relay_ms: 1_000,
-            complete: false,
+            evidence_complete: false,
+            incomplete_lanes: Vec::new(),
+            incomplete_hosts: Vec::new(),
             actions: Vec::new(),
             suppressed: Vec::new(),
             unavailable: Vec::new(),
@@ -7152,6 +7511,9 @@ mod fleet_assign_output {
             delivery_claim: [0; 32],
             previous_tickets: vec![],
             defects: vec![],
+            block: None,
+            resumed: false,
+            labels_added: vec![],
         }
     }
 

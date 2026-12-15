@@ -131,6 +131,7 @@ produce explicit errors and no partial chunk.
 | FR-014-AC-9 | Given unmilestoned and milestone-assigned open scope issues across projects, dependency layer sorts first, FR-001 project priority/manual order/project identifier sorts next, and within each project milestone-assigned rows follow Linear milestone order before its unmilestoned rows; stable issue identifier resolves remaining ties. | Test |
 | FR-014-AC-10 | Given a work-milestone filter, the chunk includes selected open work and open scope-member prerequisites from its blocker closure, excludes unrelated later work, preserves dependency order, and rejects unknown milestones. | Test |
 | FR-014-AC-11 | An open `Todo` issue with a running project and completed blockers remains in the handoff with `ready=false`; its reasons call it open, identify that Todo is outside the Backlog/Specify/Specced new-work states, and never call it eligible. | Test |
+| FR-014-AC-12 | Each ticket row names its Block ([FR-069](./FR-069-blocks.md)) when the ticket carries exactly one `block/<slug>` label, and names no Block when it carries none, several, or an incomplete label list. | Test |
 
 ## Dependencies
 

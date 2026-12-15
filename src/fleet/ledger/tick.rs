@@ -211,7 +211,7 @@ impl Ledger {
             let mut with = commit.report.clone();
             with.defects.extend(failed);
             with.defects.sort();
-            with.complete = false;
+            with.evidence_complete = false;
             merged = with;
             &merged
         };
@@ -477,7 +477,19 @@ impl Ledger {
             schema_version: TICK_SCHEMA_VERSION,
             tick_id,
             relay_ms: run_ms,
-            complete: report.complete,
+            evidence_complete: report.evidence_complete,
+            incomplete_lanes: report
+                .rows
+                .iter()
+                .filter(|row| !row.evidence_complete)
+                .map(|row| row.lane.clone())
+                .collect(),
+            incomplete_hosts: report
+                .hosts
+                .iter()
+                .filter(|host| !host.evidence_complete)
+                .map(|host| host.host.clone())
+                .collect(),
             actions,
             suppressed: planned.suppressed,
             unavailable: facts.unavailable.clone(),
@@ -741,8 +753,9 @@ mod tests {
         let path = directory.path().join("ledger.sqlite3");
         let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
         let report = |run_ms| FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -799,8 +812,9 @@ mod tests {
         let path = directory.path().join("ledger.sqlite3");
         let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
         let report = |run_ms| FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -899,8 +913,9 @@ mod tests {
         let path = directory.path().join("ledger.sqlite3");
         let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms: 40_000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -986,6 +1001,7 @@ mod tests {
                     scope: None,
                     pause: None,
                     thresholds_defaulted: false,
+                    evidence_complete: true,
                     schema_version: 1,
                 })
                 .collect();
@@ -994,8 +1010,9 @@ mod tests {
                 .filter(|(_, class)| *class == ClassKind::Working)
                 .count();
             FleetReport {
+                open_prs_observed_ms: None,
                 schema_version: 1,
-                complete: true,
+                evidence_complete: true,
                 run_ms,
                 rows,
                 hosts: vec![HostSummary {
@@ -1003,6 +1020,7 @@ mod tests {
                     lanes: lanes.len(),
                     working,
                     not_working: lanes.len().saturating_sub(working),
+                    evidence_complete: true,
                 }],
                 defects: Vec::new(),
                 notices: Vec::new(),

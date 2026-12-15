@@ -244,11 +244,22 @@ pub(super) fn collect(
             .map_err(|_| GuardError::Source("inventory worker failed".into()))?;
         Ok::<_, GuardError>((report, inventory))
     })?;
+    let snapshot = inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot);
+    // The check refreshes the PR head records its decisions read, before deciding.
+    if let Some(snapshot) = snapshot {
+        crate::lead::prefetch_program(
+            scope,
+            snapshot,
+            crate::coordinator::now_ms(),
+            started + timeout,
+        );
+    }
     crate::fleet::signals::annotate(
         &mut report,
         scope,
-        inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot),
+        snapshot,
         timeout.saturating_sub(started.elapsed()),
+        crate::lead::Freshness::Decision,
     );
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
     let observed_states = match (assignments.as_ref(), &lane_events) {
@@ -281,7 +292,7 @@ pub(super) fn collect(
             member_tickets: BTreeSet::new(),
             actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
-            complete: false,
+            evidence_complete: false,
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
@@ -293,12 +304,13 @@ pub(super) fn collect(
         lanes,
         inventory,
         faults,
+        assignment: scope.assignment,
     })
 }
 
 /// Fleet defects that concern the scoped lanes. A paused lane is parked: its own defects, and
 /// host defects of a host whose scoped lanes are all paused, are left out.
-#[implements("FR-054-AC-2", "FR-054-AC-10", "FR-054-AC-16")]
+#[implements("FR-054-AC-2", "FR-054-AC-10", "FR-054-AC-16", "FR-054-AC-24")]
 fn scoped_faults(
     report: &FleetReport,
     lanes: &BTreeSet<String>,
@@ -670,7 +682,7 @@ fn evaluate_inventory(
         member_tickets,
         actionable_tickets: delivery.actionable,
         terminal_tickets,
-        complete: unavailable.is_empty(),
+        evidence_complete: unavailable.is_empty(),
         unavailable,
     })
 }
@@ -723,8 +735,9 @@ mod tests {
 
     pub(super) fn lane_report(class: ClassKind, at: i64) -> FleetReport {
         FleetReport {
+            open_prs_observed_ms: None,
             schema_version: crate::fleet::SCHEMA_VERSION,
-            complete: true,
+            evidence_complete: true,
             run_ms: at,
             rows: vec![crate::fleet::LaneRow {
                 activity: None,
@@ -743,6 +756,7 @@ mod tests {
                 scope: None,
                 pause: None,
                 thresholds_defaulted: false,
+                evidence_complete: true,
                 schema_version: crate::fleet::SCHEMA_VERSION,
             }],
             hosts: Vec::new(),
@@ -770,10 +784,11 @@ mod tests {
                 member_tickets: BTreeSet::from(["SWM-101".into()]),
                 actionable_tickets: BTreeSet::from(["SWM-101".into()]),
                 terminal_tickets: BTreeMap::new(),
-                complete: true,
+                evidence_complete: true,
                 unavailable: Vec::new(),
             },
             faults: BTreeMap::new(),
+            assignment: Default::default(),
         }
     }
 
@@ -813,6 +828,7 @@ mod tests {
         };
         let scope = ProgramScope {
             automation: Default::default(),
+            assignment: Default::default(),
             version: crate::program_review::PROGRAM_SCHEMA_VERSION,
             program: "qsl".into(),
             enforce: false,
@@ -917,7 +933,7 @@ mod tests {
             1_000_000,
         )
         .expect("complete inventory");
-        assert!(inventory.complete);
+        assert!(inventory.evidence_complete);
         assert_eq!(inventory.ready, ["SWM-101"]);
     }
 
@@ -938,7 +954,7 @@ mod tests {
         .expect("partial inventory");
         assert!(inventory.ready.is_empty());
         assert!(inventory.actionable_tickets.is_empty());
-        assert!(!inventory.complete);
+        assert!(!inventory.evidence_complete);
         assert!(
             inventory
                 .unavailable
@@ -965,7 +981,7 @@ mod tests {
         )
         .expect("partial inventory");
         assert!(inventory.ready.is_empty());
-        assert!(!inventory.complete);
+        assert!(!inventory.evidence_complete);
         assert!(
             inventory
                 .unavailable
@@ -998,7 +1014,7 @@ mod tests {
             1_000_000,
         )
         .expect("complete multi-team inventory");
-        assert!(inventory.complete);
+        assert!(inventory.evidence_complete);
         assert_eq!(
             inventory.ready,
             ["ZZ-1", "AA-1"],
@@ -1165,6 +1181,14 @@ mod rollout_tests {
     use crate::reconcile::ReconcileEvidence;
     use ix_trace_rs::trace;
 
+    /// Moves the fixture lane to the neutral host `host-a`.
+    fn neutral_hosts(report: &mut FleetReport) {
+        for row in &mut report.rows {
+            row.lane = "host-a:qsl:code".into();
+            row.host = "host-a".into();
+        }
+    }
+
     fn known<T>(value: T) -> FactRead<T> {
         FactRead {
             value: Some(value),
@@ -1291,16 +1315,20 @@ mod rollout_tests {
     }
 
     #[test]
-    #[trace("FR-054-AC-2", "FR-054-AC-10")]
+    #[trace("FR-054-AC-2", "FR-054-AC-10", "FR-054-AC-24")]
     fn unrelated_discovered_lane_defect_is_fenced_without_dropping_true_global_faults() {
         let mut report = tests::lane_report(ClassKind::Working, 1_000_000);
+        neutral_hosts(&mut report);
         report.add_unreadable_lane_source(
             "relay.registry",
-            "titan:ea:code",
+            "host-b:ea:code",
             "unregistered external lane".into(),
         );
-        report.add_unreadable_source("relay.coverage", "global source read incomplete".into());
-        let lanes = BTreeSet::from(["draco:qsl:code".into()]);
+        report.add_unreadable_source(
+            crate::fleet::UnscopedSource::RelayCoverage,
+            "global source read incomplete".into(),
+        );
+        let lanes = BTreeSet::from(["host-a:qsl:code".into()]);
         let faults = scoped_faults(&report, &lanes, &BTreeMap::new());
         assert!(!faults.keys().any(|key| key.contains("ea")));
         assert!(faults.contains_key("relay.coverage:program"));
@@ -1311,7 +1339,7 @@ mod rollout_tests {
             lane: lane.into(),
             until_ms: Some(2_000_000),
             reason: Some("quota resets at 18:00".into()),
-            by: "draco:qsl:plan".into(),
+            by: "host-a:qsl:plan".into(),
             at_ms: 900_000,
         }
     }
@@ -1320,20 +1348,24 @@ mod rollout_tests {
     #[trace("FR-054-AC-16")]
     fn a_paused_lane_raises_no_fault_and_its_host_faults_only_count_for_active_lanes() {
         let mut report = tests::lane_report(ClassKind::Paused, 1_000_000);
-        report.add_unreadable_lane_source("probe:turn", "draco:qsl:code", "no session".into());
-        report.defects.push(crate::fleet::Defect {
-            kind: crate::fleet::DefectKind::StaleSource,
-            source: "prometheus".into(),
-            host: Some("draco".into()),
-            lane: None,
-            reason: "stale".into(),
-            observed_ms: 1_000_000,
-            first_seen_ms: None,
-        });
-        report.add_unreadable_source("relay", "relay lane pauses: timeout".into());
-        let lanes = BTreeSet::from(["draco:qsl:code".to_owned()]);
-        let pauses =
-            BTreeMap::from([("draco:qsl:code".to_owned(), pause_record("draco:qsl:code"))]);
+        neutral_hosts(&mut report);
+        report.add_unreadable_lane_source("probe:turn", "host-a:qsl:code", "no session".into());
+        report.defects.push(crate::fleet::Defect::for_host(
+            crate::fleet::DefectKind::StaleSource,
+            "prometheus",
+            "host-a",
+            "stale",
+            1_000_000,
+        ));
+        report.add_unreadable_source(
+            crate::fleet::UnscopedSource::Relay,
+            "relay lane pauses: timeout".into(),
+        );
+        let lanes = BTreeSet::from(["host-a:qsl:code".to_owned()]);
+        let pauses = BTreeMap::from([(
+            "host-a:qsl:code".to_owned(),
+            pause_record("host-a:qsl:code"),
+        )]);
         let faults = scoped_faults(&report, &lanes, &pauses);
         assert_eq!(
             faults.keys().collect::<Vec<_>>(),
@@ -1341,10 +1373,10 @@ mod rollout_tests {
             "only the global source fault remains"
         );
 
-        let lanes = BTreeSet::from(["draco:qsl:code".to_owned(), "draco:qsl:review".to_owned()]);
+        let lanes = BTreeSet::from(["host-a:qsl:code".to_owned(), "host-a:qsl:review".to_owned()]);
         let faults = scoped_faults(&report, &lanes, &pauses);
-        assert!(faults.contains_key("prometheus:draco"));
-        assert!(!faults.contains_key("probe:turn:draco:qsl:code"));
+        assert!(faults.contains_key("prometheus:host-a"));
+        assert!(!faults.contains_key("probe:turn:host-a:qsl:code"));
     }
 
     #[test]
@@ -1410,7 +1442,7 @@ mod rollout_tests {
         )
         .expect("fresh scoped inventory");
         assert!(
-            inventory.complete,
+            inventory.evidence_complete,
             "irrelevant closed metadata does not fence current ready ownership"
         );
         assert_eq!(inventory.ready, ["SWM-101"]);
@@ -1429,7 +1461,7 @@ mod rollout_tests {
             1_000_000,
         )
         .expect("partial inventory");
-        assert!(!inventory.complete);
+        assert!(!inventory.evidence_complete);
         assert!(inventory.ready.is_empty());
         assert!(
             inventory

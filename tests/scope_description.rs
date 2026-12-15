@@ -63,6 +63,8 @@ fn issue(id: &str) -> Issue {
         updated_at: None,
         attachment_urls: Vec::new(),
         attachments_complete: true,
+        labels: Vec::new(),
+        labels_complete: true,
         started_at: None,
         completed_at: None,
         pull_requests: Vec::new(),

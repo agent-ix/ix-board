@@ -342,3 +342,15 @@ fn automation_project_claim_rechecks_expiry_membership_and_reopened_prerequisite
             .contains("out-of-scope")
     );
 }
+
+#[test]
+#[trace("FR-061-AC-3", "FR-069-AC-3")]
+fn an_append_keeps_the_description_without_a_block_token() {
+    let mut held = plan::append(None, &["PROG-1".into()], "orchestrator");
+    held.description = Some("block/limits: finish the limits table".into());
+    let next = plan::append(Some(&held), &["PROG-2".into()], "orchestrator");
+    assert_eq!(next.description.as_deref(), Some("finish the limits table"));
+    held.description = Some("block/limits was merged".into());
+    let next = plan::append(Some(&held), &["PROG-2".into()], "orchestrator");
+    assert_eq!(next.description.as_deref(), Some("block/limits was merged"));
+}

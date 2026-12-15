@@ -90,10 +90,10 @@ fn final_status_entry_point_enriches_before_reporting_completeness() {
     };
 
     let relay_only = build_report(&config, &sources, NOW);
-    assert!(!relay_only.complete);
+    assert!(!relay_only.evidence_complete);
 
     let final_report = status_report(&config, &sources, NOW);
-    assert!(final_report.complete, "{:?}", final_report.defects);
+    assert!(final_report.evidence_complete, "{:?}", final_report.defects);
 }
 
 #[trace("FR-034-AC-43")]
@@ -157,7 +157,7 @@ fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
 
     assert_eq!(class_of(&report, "h:w:open").0, ClassKind::Working);
     assert_eq!(class_of(&report, "h:w:closed").0, ClassKind::Idle);
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert_eq!(
         report
             .defects
@@ -196,7 +196,7 @@ fn unavailable_metrics_health_is_a_notice_not_a_lane_defect() {
         })),
     };
     let report = status_report(&FleetConfig::default(), &sources, NOW);
-    assert!(report.complete, "{:?}", report.defects);
+    assert!(report.evidence_complete, "{:?}", report.defects);
     assert!(report.defects.is_empty());
     assert_eq!(report.notices.len(), 1);
     assert_eq!(report.notices[0].kind, DefectKind::RelayMetricsUnavailable);
@@ -611,7 +611,7 @@ fn text_and_json_carry_the_same_report_and_identical_evidence_gives_identical_js
         text.lines().filter(|l| l.starts_with("defect:")).count(),
         json["defects"].as_array().unwrap().len()
     );
-    assert!(text.ends_with(&format!("complete: {}", json["complete"])));
+    assert!(text.ends_with(&format!("evidence_complete: {}", json["evidence_complete"])));
     let mask = |mut value: serde_json::Value| {
         value["run_ms"] = serde_json::Value::Null;
         for row in value["rows"].as_array_mut().unwrap() {
@@ -801,7 +801,7 @@ fn a_failed_relay_read_is_a_defect_with_no_rows() {
         })),
     };
     let report = build_report(&FleetConfig::default(), &sources, NOW);
-    assert!(report.rows.is_empty() && !report.complete);
+    assert!(report.rows.is_empty() && !report.evidence_complete);
     assert_eq!(report.coverage(), Coverage::Failed);
 }
 
@@ -889,7 +889,7 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
             && defect.reason.contains("lead-b")
             && defect.kind == DefectKind::UnreadableSource
     }));
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert_eq!(report.coverage(), Coverage::Partial);
 
     // A watcher series absent on every host is one run-level defect; absent on one host is not.
@@ -1341,7 +1341,7 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
     world.series.hosts.insert("h".into(), Ok(read));
     let report = world.run_final();
     assert_eq!(report.rows.len(), 1);
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     let defect = report
         .defects
         .iter()
@@ -1367,7 +1367,7 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
     );
     let recovered = world.run_final();
     assert_eq!(recovered.rows.len(), 1);
-    assert!(recovered.complete, "{:?}", recovered.defects);
+    assert!(recovered.evidence_complete, "{:?}", recovered.defects);
     query.insert("ix_fleet_probe_failure", vector(""));
     // Older watchers remain readable and their missing explanation is explicit.
     query.insert(
@@ -1750,7 +1750,7 @@ fn only_scope_lanes_are_evaluated_and_an_unregistered_one_is_dead_unless_a_live_
         (ClassKind::Dead, Some("not_registered".to_owned()))
     );
     assert_eq!(class_of(&report, "h:w:paused").0, ClassKind::Paused);
-    assert!(report.complete, "{:?}", report.defects);
+    assert!(report.evidence_complete, "{:?}", report.defects);
 
     // A live pane found on its host makes the unregistered lane UNKNOWN with a registry defect.
     let mut report = world.run();
@@ -1773,5 +1773,106 @@ fn only_scope_lanes_are_evaluated_and_an_unregistered_one_is_dead_unless_a_live_
             Some("discovered by fresh host probe; registry missing".to_owned())
         )
     );
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
+}
+
+/// An open-PR record store that counts its reads.
+struct FakeRecords {
+    record: Option<ix_board::fleet::open_prs::OpenPrRecord>,
+    reads: std::sync::Mutex<Vec<String>>,
+}
+
+impl OpenPrRecords for FakeRecords {
+    fn read(
+        &self,
+        program: &str,
+    ) -> Result<Option<ix_board::fleet::open_prs::OpenPrRecord>, String> {
+        self.reads.lock().unwrap().push(program.to_owned());
+        Ok(self.record.clone())
+    }
+}
+
+#[trace("FR-034-AC-52", "FR-034-AC-53")]
+#[test]
+fn the_fleet_status_builder_applies_the_open_pr_fact_from_the_record_only() {
+    use ix_board::fleet::open_prs::{OpenPr, OpenPrRecord};
+    let sources = Sources {
+        relay: Ok(RelaySnapshot {
+            now_ms: NOW,
+            ..RelaySnapshot::default()
+        }),
+        series: Some(Arc::new(FakeSeries {
+            hosts: BTreeMap::new(),
+            slow: None,
+        })),
+    };
+    let config = FleetConfig {
+        program: Some("prog".into()),
+        ..FleetConfig::default()
+    };
+    let records = FakeRecords {
+        record: Some(OpenPrRecord {
+            at_ms: NOW - 1_000,
+            repositories: vec!["o/r".into()],
+            complete: true,
+            prs: vec![OpenPr {
+                url: "https://github.com/o/r/pull/1".into(),
+                title: "SWM-1: fix".into(),
+                head_ref: "dev/swm-1".into(),
+            }],
+        }),
+        reads: std::sync::Mutex::new(Vec::new()),
+    };
+    let mut report = program_status_report(&config, &sources, NOW, &records);
+    assert_eq!(*records.reads.lock().unwrap(), ["prog"]);
+    assert_eq!(report.open_prs_observed_ms, Some(NOW - 1_000));
+
+    // The same builder pass on a lane whose turn was not read and which owns no work.
+    let scope: Scope = serde_json::from_value(serde_json::json!({
+        "refs":[{"kind":"ticket","id":"SWM-1"}],"description":"work",
+        "set_by":"orchestrator","set_at_ms":1
+    }))
+    .unwrap();
+    let mut row = report_row("host-a:prog:code");
+    row.class = ClassKind::Idle;
+    row.reason = Some("turn_unknown_no_owned_work".into());
+    row.scope = Some(scope);
+    report.rows.push(row);
+    apply_program_facts(&mut report, &config, &records);
+    assert_eq!(report.rows[0].class, ClassKind::Waiting);
+    assert_eq!(report.rows[0].reason.as_deref(), Some("open_pr"));
+
+    let without = FakeRecords {
+        record: None,
+        reads: std::sync::Mutex::new(Vec::new()),
+    };
+    report.rows[0].class = ClassKind::Idle;
+    report.rows[0].reason = Some("turn_unknown_no_owned_work".into());
+    report.rows[0].evidence_complete = true;
+    apply_program_facts(&mut report, &config, &without);
+    assert_eq!(report.rows[0].class, ClassKind::Idle);
+    assert!(!report.rows[0].evidence_complete);
+}
+
+fn report_row(lane: &str) -> LaneRow {
+    LaneRow {
+        activity: None,
+        lane: lane.into(),
+        session_id: None,
+        state_evidence: None,
+        host: lane.split(':').next().unwrap_or_default().into(),
+        class: ClassKind::Working,
+        reason: None,
+        contradictions: Vec::new(),
+        state_age_secs: None,
+        last_event_ms: None,
+        evidence: Vec::new(),
+        compile_seconds: None,
+        observed: None,
+        scope: None,
+        pause: None,
+        thresholds_defaulted: false,
+        evidence_complete: true,
+        schema_version: SCHEMA_VERSION,
+    }
 }

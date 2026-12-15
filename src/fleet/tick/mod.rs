@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Version of the JSON action-list schema.
-pub const TICK_SCHEMA_VERSION: u32 = 1;
+pub const TICK_SCHEMA_VERSION: u32 = 2;
 
 /// The kind of one action.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -596,7 +596,11 @@ pub struct TickOutput {
     /// Relay time of the tick, Unix milliseconds.
     pub relay_ms: i64,
     /// `false` when `fleet status` found any defect.
-    pub complete: bool,
+    pub evidence_complete: bool,
+    /// Roster lanes whose row is not `evidence_complete`.
+    pub incomplete_lanes: Vec<String>,
+    /// Hosts that are not `evidence_complete`.
+    pub incomplete_hosts: Vec<String>,
     /// The actions in emission order: severity, subject, kind.
     pub actions: Vec<Action>,
     /// Actions not emitted, with the reason.
@@ -652,7 +656,13 @@ impl TickOutput {
         for u in &self.unavailable {
             let _ = writeln!(out, "unavailable {}: {}", u.source, u.reason);
         }
-        let _ = write!(out, "complete: {}", self.complete);
+        if !self.incomplete_lanes.is_empty() {
+            let _ = writeln!(out, "incomplete lanes: {}", self.incomplete_lanes.join(","));
+        }
+        if !self.incomplete_hosts.is_empty() {
+            let _ = writeln!(out, "incomplete hosts: {}", self.incomplete_hosts.join(","));
+        }
+        let _ = write!(out, "evidence_complete: {}", self.evidence_complete);
         out
     }
 }
@@ -663,14 +673,14 @@ impl TickFacts {
         self.unavailable
             .iter()
             .filter(|u| !u.unwired)
-            .map(|u| super::Defect {
-                kind: super::DefectKind::UnreadableSource,
-                source: format!("tick.{}", u.source),
-                host: None,
-                lane: None,
-                reason: u.reason.clone(),
-                observed_ms: run_ms,
-                first_seen_ms: None,
+            .map(|u| {
+                super::Defect::unscoped_named(
+                    super::DefectKind::UnreadableSource,
+                    super::UnscopedSource::Tick,
+                    &u.source,
+                    u.reason.clone(),
+                    run_ms,
+                )
             })
             .collect()
     }
