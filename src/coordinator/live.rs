@@ -735,6 +735,7 @@ mod tests {
 
     pub(super) fn lane_report(class: ClassKind, at: i64) -> FleetReport {
         FleetReport {
+            open_prs_observed_ms: None,
             schema_version: crate::fleet::SCHEMA_VERSION,
             evidence_complete: true,
             run_ms: at,

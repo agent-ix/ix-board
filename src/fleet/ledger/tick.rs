@@ -753,6 +753,7 @@ mod tests {
         let path = directory.path().join("ledger.sqlite3");
         let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
         let report = |run_ms| FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms,
@@ -811,6 +812,7 @@ mod tests {
         let path = directory.path().join("ledger.sqlite3");
         let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
         let report = |run_ms| FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms,
@@ -911,6 +913,7 @@ mod tests {
         let path = directory.path().join("ledger.sqlite3");
         let mut ledger = Ledger::open(&path, &FleetConfig::default()).unwrap();
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms: 40_000,
@@ -1007,6 +1010,7 @@ mod tests {
                 .filter(|(_, class)| *class == ClassKind::Working)
                 .count();
             FleetReport {
+                open_prs_observed_ms: None,
                 schema_version: 1,
                 evidence_complete: true,
                 run_ms,

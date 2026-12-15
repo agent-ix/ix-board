@@ -85,7 +85,16 @@ fn live_status(config: &FleetConfig, selected: Option<&[String]>) -> FleetReport
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
-    status_report(config, &Sources { relay, series }, now_ms)
+    let mut report = status_report(config, &Sources { relay, series }, now_ms);
+    // The open-PR fact comes only from the tick-written record: status makes no GitHub request.
+    if let Some(program) = config.program.as_deref() {
+        let record = open_prs::read(program).ok().flatten();
+        let bound_ms =
+            i64::try_from(open_prs::record_bound(config).as_millis()).unwrap_or(i64::MAX);
+        let run_ms = report.run_ms;
+        open_prs::apply_open_pr_fact(&mut report, record.as_ref(), run_ms, bound_ms);
+    }
+    report
 }
 
 use thiserror::Error as ThisError;

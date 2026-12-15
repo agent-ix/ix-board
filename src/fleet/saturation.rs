@@ -1931,6 +1931,7 @@ mod tests {
     #[test]
     fn ready_buffer_assembly_uses_only_assignments_on_reachable_report_lanes() {
         let report = crate::fleet::FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms: 1_000,
@@ -2007,6 +2008,7 @@ mod tests {
             schema_version: 1,
         };
         let report = crate::fleet::FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms: 1_000,

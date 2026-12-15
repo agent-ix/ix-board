@@ -685,3 +685,96 @@ fn the_program_prefetch_covers_every_lane_candidate_without_reading_a_lane_scope
     );
     assert_eq!(union(&program, &data).len(), 1);
 }
+
+/// A tracker source that counts reads and can fail.
+struct CountingSource {
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    fail: bool,
+}
+
+impl crate::WorkspaceSource for CountingSource {
+    fn fetch_workspace(&self) -> Result<WorkspaceSnapshot, crate::Error> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.fail {
+            return Err(crate::Error::GraphQl {
+                messages: "fixture failure".into(),
+            });
+        }
+        Ok(WorkspaceSnapshot::default())
+    }
+
+    fn supports_bounded_read(&self) -> bool {
+        true
+    }
+
+    fn fetch_workspace_bounded(
+        &self,
+        deadline: &crate::Deadline<'_>,
+    ) -> Result<WorkspaceSnapshot, crate::Error> {
+        deadline.remaining()?;
+        self.fetch_workspace()
+    }
+}
+
+struct FixedClock(i64);
+
+impl crate::Clock for FixedClock {
+    fn now_epoch_seconds(&self) -> i64 {
+        self.0
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-16")]
+fn only_a_non_stop_check_refreshes_a_stale_snapshot_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = 10_000;
+    let service = |fail| {
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let service = crate::ReadService::with_clock(
+            CountingSource {
+                reads: reads.clone(),
+                fail,
+            },
+            &dir.path().join(format!("cache-{fail}.sqlite")),
+            FixedClock(now),
+        )
+        .unwrap();
+        (service, reads)
+    };
+    let stale = WorkspaceSnapshot {
+        fetched_at: now - crate::CACHE_TTL_SECONDS - 1,
+        ..WorkspaceSnapshot::default()
+    };
+    let current = WorkspaceSnapshot {
+        fetched_at: now - 10,
+        ..WorkspaceSnapshot::default()
+    };
+    let reads = |r: &std::sync::Arc<std::sync::atomic::AtomicUsize>| {
+        r.load(std::sync::atomic::Ordering::SeqCst)
+    };
+
+    let (mut s, r) = service(false);
+    let kept = fresh_snapshot(&mut s, Ok(stale.clone()), true, now).unwrap();
+    assert_eq!(
+        (kept.fetched_at, reads(&r)),
+        (stale.fetched_at, 0),
+        "Stop never reads"
+    );
+    let kept = fresh_snapshot(&mut s, Ok(current.clone()), false, now).unwrap();
+    assert_eq!((kept.fetched_at, reads(&r)), (current.fetched_at, 0));
+    let fresh = fresh_snapshot(&mut s, Ok(stale.clone()), false, now).unwrap();
+    assert_eq!(
+        (fresh.fetched_at, reads(&r)),
+        (now, 1),
+        "one bounded refresh"
+    );
+
+    let (mut s, r) = service(true);
+    let kept = fresh_snapshot(&mut s, Ok(stale.clone()), false, now).unwrap();
+    assert_eq!(
+        kept.fetched_at, stale.fetched_at,
+        "a failed refresh keeps the stale one"
+    );
+    assert_eq!(reads(&r), 1);
+}

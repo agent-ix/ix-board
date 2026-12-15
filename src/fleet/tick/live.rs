@@ -581,6 +581,33 @@ fn assignment_states(
     Ok(states)
 }
 
+/// The cached tracker snapshot, refreshed once within the tick's budget (at most 7 s) when it
+/// is absent or older than the cache TTL. A failed refresh keeps the cached one, which the
+/// decision then refuses as stale.
+#[implements("FR-038-AC-26")]
+fn refreshed_snapshot(
+    service: &mut crate::ReadService<crate::LinearGraphQlSource>,
+    now_ms: i64,
+    budget: Duration,
+) -> Result<crate::WorkspaceSnapshot, String> {
+    let cached = service
+        .cached_workspace_snapshot()
+        .map_err(|error| error.to_string())
+        .and_then(|snapshot| snapshot.ok_or_else(|| "no cached assignment snapshot".to_owned()));
+    let current = cached.as_ref().is_ok_and(|snapshot| {
+        (0..=crate::CACHE_TTL_SECONDS)
+            .contains(&(now_ms / 1000).saturating_sub(snapshot.fetched_at))
+    });
+    if current || budget.is_zero() {
+        return cached;
+    }
+    let policy = crate::ReadPolicy {
+        max_age: Duration::from_secs(u64::try_from(crate::CACHE_TTL_SECONDS).unwrap_or(300)),
+        deadline: budget.min(Duration::from_secs(7)),
+    };
+    service.workspace_snapshot_bounded(&policy).or(cached)
+}
+
 #[implements("FR-038-AC-26", "FR-059-AC-3", "FR-059-AC-6")]
 fn cached_assignment_states(
     scope: Option<&crate::program_review::ProgramScope>,
@@ -591,9 +618,8 @@ fn cached_assignment_states(
     let scope = scope.ok_or("program scope unavailable")?;
     let snapshot = crate::LinearGraphQlSource::from_env()
         .and_then(crate::ReadService::open_default)
-        .and_then(|service| service.cached_workspace_snapshot())
         .map_err(|error| error.to_string())
-        .and_then(|snapshot| snapshot.ok_or_else(|| "no cached assignment snapshot".to_owned()));
+        .and_then(|mut service| refreshed_snapshot(&mut service, now_ms, budget));
     // The tick refreshes the PR head records its decisions read, before deciding.
     if let Ok(snapshot) = snapshot.as_ref() {
         crate::lead::prefetch_program(scope, snapshot, now_ms, Instant::now() + budget);

@@ -6007,6 +6007,7 @@ mod tests {
     #[test]
     fn fleet_exit_status_fails_only_when_no_lane_was_read() {
         let base = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 3,
             evidence_complete: true,
             run_ms: 1_000,

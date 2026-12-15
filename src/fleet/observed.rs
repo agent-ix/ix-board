@@ -236,6 +236,7 @@ mod tests {
 
     fn observed_report(lanes: &[&str], at_ms: i64) -> FleetReport {
         FleetReport {
+            open_prs_observed_ms: None,
             schema_version: super::super::SCHEMA_VERSION,
             evidence_complete: true,
             run_ms: at_ms,

@@ -1567,6 +1567,7 @@ mod tests {
 
     fn state_report(class: ClassKind, reason: Option<&str>) -> FleetReport {
         FleetReport {
+            open_prs_observed_ms: None,
             schema_version: crate::fleet::SCHEMA_VERSION,
             evidence_complete: false,
             run_ms: 1_000,
@@ -2138,6 +2139,7 @@ mod host_tests {
             ..Default::default()
         };
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 3,
             evidence_complete: true,
             run_ms: 100000,
@@ -2228,6 +2230,7 @@ mod host_tests {
             ..Default::default()
         };
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 3,
             evidence_complete: true,
             run_ms: 10000000,
@@ -2410,6 +2413,7 @@ mod host_tests {
         };
         let reader = Fixture(Mutex::new(Vec::new()));
         let mut report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 3,
             evidence_complete: false,
             run_ms: 14 * 3600 * 1000,
@@ -2648,6 +2652,7 @@ mod worker_regression {
     }
     fn report() -> FleetReport {
         FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 3,
             evidence_complete: true,
             run_ms: 1_800_000_000_000,

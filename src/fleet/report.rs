@@ -979,6 +979,9 @@ pub struct FleetReport {
     pub defects: Vec<Defect>,
     /// Classified permanent or informational conditions that do not make lane state untrustworthy.
     pub notices: Vec<Defect>,
+    /// The time of the tick-written open-PR record the rows were read with, when one was read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub open_prs_observed_ms: Option<i64>,
     /// Usable per-host busy ratios retained from the same bounded read as the status report.
     #[serde(skip)]
     pub host_busy: BTreeMap<String, f64>,
@@ -1847,6 +1850,7 @@ fn finish(run_ms: i64, mut rows: Vec<LaneRow>, mut defects: Vec<Defect>) -> Flee
     defects.sort();
     notices.sort();
     FleetReport {
+        open_prs_observed_ms: None,
         schema_version: SCHEMA_VERSION,
         // Classification defects are derived once the host evidence enriches these rows.
         evidence_complete: false,

@@ -495,7 +495,7 @@ fn train_tasks(
             &links,
             now,
             evidence::record_bound(),
-            std::time::Instant::now() + std::time::Duration::from_secs(10),
+            std::time::Instant::now() + std::time::Duration::from_secs(3),
         );
     }
     let facts = evidence::batch(links, now, evidence::Freshness::Decision);

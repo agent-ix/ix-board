@@ -533,9 +533,33 @@ pub(crate) fn read_work_with_timeout(
     Ok(work)
 }
 
-#[implements("FR-057-AC-2", "FR-057-AC-3")]
-pub(crate) fn inspect(target: &Target, stop: bool) -> Result<Report, &'static str> {
-    inspect_with_native(target, stop, None)
+/// How long a non-Stop check may spend refreshing a tracker snapshot older than the cache TTL.
+const TRACKER_REFRESH: Duration = Duration::from_secs(4);
+/// How long an explicit check may spend refreshing PR head records.
+const PR_PREFETCH: Duration = Duration::from_secs(4);
+
+/// The tracker snapshot a check decides on. A non-Stop check outside fleet recovery refreshes
+/// an absent snapshot or one older than the cache TTL once within [`TRACKER_REFRESH`]; Stop
+/// and recovery make no tracker request. A failed refresh keeps the cached snapshot, which the
+/// decision then refuses as stale.
+#[implements("FR-057-AC-16")]
+fn fresh_snapshot<S: crate::WorkspaceSource, C: crate::Clock>(
+    service: &mut ReadService<S, C>,
+    cached: Result<WorkspaceSnapshot, &'static str>,
+    no_request: bool,
+    now: i64,
+) -> Result<WorkspaceSnapshot, &'static str> {
+    let current = cached
+        .as_ref()
+        .is_ok_and(|s| (0..=crate::CACHE_TTL_SECONDS).contains(&now.saturating_sub(s.fetched_at)));
+    if no_request || current {
+        return cached;
+    }
+    let policy = crate::ReadPolicy {
+        max_age: Duration::from_secs(u64::try_from(crate::CACHE_TTL_SECONDS).unwrap_or(300)),
+        deadline: TRACKER_REFRESH,
+    };
+    service.workspace_snapshot_bounded(&policy).or(cached)
 }
 
 #[implements(
@@ -553,6 +577,7 @@ pub(super) fn inspect_with_native(
     target: &Target,
     stop: bool,
     row: Option<&crate::fleet::LaneRow>,
+    snapshot_age_secs: &mut Option<i64>,
 ) -> Result<Report, &'static str> {
     let event = if stop {
         let mut bytes = Vec::new();
@@ -573,7 +598,7 @@ pub(super) fn inspect_with_native(
     };
     let mut relay = connect_within(Duration::from_secs(1)).map_err(|_| "relay unavailable")?;
     let program = fetch(&mut relay, &target.program).map_err(|_| "program unavailable")?;
-    let service = LinearGraphQlSource::from_env()
+    let mut service = LinearGraphQlSource::from_env()
         .and_then(ReadService::open_default)
         .map_err(|_| "tracker cache unavailable")?;
     let snapshot = if row.is_some() {
@@ -587,7 +612,14 @@ pub(super) fn inspect_with_native(
             &crate::temporary_cache_path(),
         )?
     }
-    .ok_or("empty tracker cache")?;
+    .ok_or("empty tracker cache");
+    let clock = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        });
+    let snapshot = fresh_snapshot(&mut service, snapshot, stop || row.is_some(), clock)?;
+    *snapshot_age_secs = Some(clock.saturating_sub(snapshot.fetched_at));
     let work = read_work(target, event.as_ref())?;
     let local = if native::needs_observation(&work) {
         match row {
@@ -622,7 +654,7 @@ pub(super) fn inspect_with_native(
             &candidates,
             now,
             evidence::record_bound(),
-            std::time::Instant::now() + Duration::from_secs(10),
+            std::time::Instant::now() + PR_PREFETCH,
         );
         let pulls = evidence::batch(candidates, now, Freshness::Decision);
         let records = reviews::read(
@@ -675,8 +707,12 @@ pub fn run(command: Command) -> ExitCode {
         Command::Stop { target, enforce } => (target, true, enforce),
     };
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    let (age_sender, age_receiver) = std::sync::mpsc::sync_channel(1);
     std::thread::spawn(move || {
-        let result = inspect(&target, stop).map(|mut report| {
+        let mut age = None;
+        let result = inspect_with_native(&target, stop, None, &mut age);
+        let _ = age_sender.send(age);
+        let result = result.map(|mut report| {
             if !enforce {
                 recovery::annotate(&mut report);
             }
@@ -691,9 +727,12 @@ pub fn run(command: Command) -> ExitCode {
     if stop {
         let mut output = json!({});
         if let Err(reason) = &result {
+            // A stale tracker snapshot is named with its age; Stop never refreshes it.
+            let age = age_receiver.try_recv().ok().flatten();
             eprintln!(
                 "{}",
-                json!({"status":unavailable_status(reason),"reason":reason})
+                json!({"status":unavailable_status(reason),"reason":reason,
+                    "snapshot_age_secs":age})
             );
         }
         if let Ok((report, answer)) = result {

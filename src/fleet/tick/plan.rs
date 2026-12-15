@@ -872,6 +872,7 @@ mod tests {
             schema_version: 3,
         };
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 3,
             evidence_complete: false,
             run_ms: 1_000,
@@ -957,6 +958,7 @@ mod tests {
     #[trace("FR-038-AC-35")]
     fn an_off_roster_condition_is_suppressed_and_never_an_action() {
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 3,
             evidence_complete: true,
             run_ms: 20_000_000,
@@ -1026,6 +1028,7 @@ mod tests {
     #[trace("FR-041-AC-24")]
     fn unattributed_pr_does_not_keep_a_lane_stale_pr_action_open() {
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms: 2_000,
@@ -1124,6 +1127,7 @@ mod tests {
     #[test]
     fn positive_ready_buffer_deficit_routes_to_its_project_planner() {
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms: 1_000,
@@ -1177,6 +1181,7 @@ mod tests {
     #[test]
     fn unavailable_saturation_or_pr_source_does_not_resolve_open_conditions() {
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: false,
             run_ms: 2_000,
@@ -1219,6 +1224,7 @@ mod tests {
     #[test]
     fn partial_saturation_emits_known_need_and_preserves_other_project_condition() {
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: false,
             run_ms: 2_000,
@@ -1270,6 +1276,7 @@ mod tests {
     #[test]
     fn a_complete_empty_need_read_emits_nothing_and_resolves_open_requests() {
         let report = FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms: 2_000,

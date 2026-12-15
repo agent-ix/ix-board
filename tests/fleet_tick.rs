@@ -60,6 +60,7 @@ fn report(now: i64, rows: Vec<LaneRow>, defects: Vec<Defect>) -> FleetReport {
         e.1 += usize::from(r.class == ClassKind::Working);
     }
     FleetReport {
+        open_prs_observed_ms: None,
         schema_version: 1,
         evidence_complete: defects.is_empty(),
         run_ms: now,

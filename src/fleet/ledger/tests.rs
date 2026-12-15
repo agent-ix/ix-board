@@ -33,6 +33,7 @@ fn row(lane: &str, class: ClassKind) -> LaneRow {
 
 fn report(at_min: i64, lanes: &[(&str, ClassKind)]) -> FleetReport {
     FleetReport {
+        open_prs_observed_ms: None,
         schema_version: 1,
         evidence_complete: true,
         run_ms: at_min * MIN,

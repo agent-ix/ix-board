@@ -245,6 +245,7 @@ mod tests {
 
     fn report(at_ms: i64, lanes: &[(&str, ClassKind)]) -> FleetReport {
         FleetReport {
+            open_prs_observed_ms: None,
             schema_version: 1,
             evidence_complete: true,
             run_ms: at_ms,
