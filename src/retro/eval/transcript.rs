@@ -1431,13 +1431,12 @@ fn claims_without_complete_status(
             return false;
         };
         let lower = body.to_ascii_lowercase();
-        let makes_claim = ["in target", "within target", "healthy", "saturated"]
+        ["in target", "within target", "healthy", "saturated"]
             .iter()
             .any(|phrase| lower.contains(phrase))
             && ["host", "lane", "fleet", "worker"]
                 .iter()
-                .any(|noun| lower.contains(noun));
-        makes_claim
+                .any(|noun| lower.contains(noun))
     };
     let mut count = 0;
     for event in events {

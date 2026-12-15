@@ -591,6 +591,10 @@ impl DefectKind {
 
 /// A source-defect row.
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[expect(
+    clippy::manual_non_exhaustive,
+    reason = "the private field keeps other modules of this crate on the constructors; non_exhaustive binds only other crates"
+)]
 pub struct Defect {
     /// Defect kind.
     pub kind: DefectKind,

@@ -205,7 +205,7 @@ mod tests {
     fn generated_slugs() -> Vec<String> {
         const ALPHABET: &[u8] = b"a0z9-";
         let mut slugs = vec!["a".to_owned(), "9".repeat(MAX_SLUG_BYTES)];
-        for first in [b'a', b'0', b'z', b'9'] {
+        for first in *b"a0z9" {
             for len in 1..=4 {
                 for seed in 0..ALPHABET.len().pow(3) {
                     let mut slug = vec![first];
