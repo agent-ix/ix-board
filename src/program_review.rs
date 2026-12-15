@@ -27,6 +27,7 @@ pub enum AssignmentMode {
     Chunks,
     /// Lanes take the next ready tickets the planner supplies.
     #[default]
+    #[value(name = "ready_queue")]
     ReadyQueue,
 }
 

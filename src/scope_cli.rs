@@ -203,7 +203,7 @@ pub enum ProgramCommand {
         #[arg(long)]
         enforce: Option<bool>,
         /// How the program's lanes get work: blocks, chunks or ready_queue.
-        #[arg(long, value_enum)]
+        #[arg(long, value_enum, hide_possible_values = true)]
         assignment: Option<ix_board::program_review::AssignmentMode>,
     },
     /// Edit or list a program's lane roster.

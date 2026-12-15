@@ -605,11 +605,41 @@ Options:
       --lane <LANE>                  Lane address server:workspace:tab; the caller's own lane when neither flag is given
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --description <DESCRIPTION>    Plain-language description of the work; without it the current one is kept, and "" clears it
+      --block <BLOCK>                Seed a lane already working a Block: label the tickets `block/<SLUG>` and lead the description with `block/<SLUG>: `, with no message. Needs `--lane`
   -h, --help                         Print help
 ```
 
 Without `--description` the current description is kept; `--description ""` clears it; other
 text replaces it. The output shows the resulting description.
+
+With `--lane L --block SLUG`, the lane is one already working a Block when its program moves to
+`blocks` mode: the tickets get the label `block/SLUG`, the description is led by `block/SLUG: `,
+and no message is sent. A plain `scope set --lane` removes that lead token.
+
+## ix-board scope blocks
+
+```text
+Report each Block of a program: tickets, holding lanes, open PRs and findings
+
+Usage: ix-board scope blocks [OPTIONS]
+
+Options:
+      --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --program <PROGRAM>            The program; without it, the caller's program
+      --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
+      --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+  -h, --help                         Print help
+```
+
+Groups the program's open tickets by their `block/<slug>` label and shows, for each Block, its
+tickets, the lanes whose description token names it, and its open pull requests. The pull
+requests come from the tick-written open-PR record while it is current and complete (`prs_source`
+`tick_record` with its age), otherwise from one live scan of the program repositories (`live`).
+Per-Block flags: `several_blocks`, `several_prs_in_repo`, `label_without_pr`,
+`lane_spans_blocks` and `title_branch_slug_mismatch`. The report also lists tickets in several
+Blocks, open PRs without Block identity that name an unlabelled program ticket, lanes spanning
+Blocks and title/branch slug mismatches. A source it could not read is listed under
+`unavailable` (`open_pr_record`, `github_open_pull_requests`, `linear_labels`).
 
 ## ix-board scope resolve
 
@@ -987,19 +1017,36 @@ Arguments:
   <PROGRAM>  Program
 
 Options:
-      --coordinator <COORDINATOR>            Coordinator address server:workspace:tab
-      --json                                 Emit machine-readable JSON on stdout instead of human-readable text
-      --clear-coordinator                    Remove the coordinator only when enforcement is off
-      --diagnostics-format <FORMAT>          Diagnostic stream format on stderr [default: human]
-      --color <WHEN>                         Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
-      --orchestrator <ORCHESTRATOR>          Orchestrator address server:workspace:tab
-      --planner <PLANNER>                    Planner address server:workspace:tab
-      --workspace <WORKSPACE>                Herdr workspace of the program's sessions
-      --linear-team <LINEAR_TEAM>            Linear team key of the program's tickets
-      --feedback-project <FEEDBACK_PROJECT>  Linear project name `problem report` files and links tickets in
-      --enforce <ENFORCE>                    Whether the coordinator guard blocks turns and spends reminders [possible values: true, false]
-  -h, --help                                 Print help
+      --coordinator <COORDINATOR>
+          Coordinator address server:workspace:tab
+      --json
+          Emit machine-readable JSON on stdout instead of human-readable text
+      --clear-coordinator
+          Remove the coordinator only when enforcement is off
+      --diagnostics-format <FORMAT>
+          Diagnostic stream format on stderr [default: human]
+      --color <WHEN>
+          Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+      --orchestrator <ORCHESTRATOR>
+          Orchestrator address server:workspace:tab
+      --planner <PLANNER>
+          Planner address server:workspace:tab
+      --workspace <WORKSPACE>
+          Herdr workspace of the program's sessions
+      --linear-team <LINEAR_TEAM>
+          Linear team key of the program's tickets
+      --feedback-project <FEEDBACK_PROJECT>
+          Linear project name `problem report` files and links tickets in
+      --enforce <ENFORCE>
+          Whether the coordinator guard blocks turns and spends reminders [possible values: true, false]
+      --assignment <ASSIGNMENT>
+          How the program's lanes get work: blocks, chunks or ready_queue
+  -h, --help
+          Print help
 ```
+
+`--assignment` sets how the program's lanes get work: `blocks`, `chunks` or `ready_queue` (the
+default, which is not written to the document).
 
 Rewrites only the given keys of the program document (checking its relay revision and
 retrying when another writer changed it first) and prints the program as `program show`
@@ -1445,6 +1492,14 @@ and `defects`. Lane records are `.rows[]`; there is no top-level `lanes` key.
 | `rows` | array | Lane records |
 | `hosts` | array | Host, lanes, working and not_working counts, and the host's `evidence_complete` |
 | `defects` | array | Source failures with reasons and scope |
+| `open_prs_observed_ms` | integer, optional | Time of the tick-written open-PR record the rows were read with |
+
+With a selected program, a lane that would be IDLE because its turn was not read and it owns no
+running work (`turn_unknown_no_owned_work`) is checked against the tick-written open-PR record:
+it is `WAITING(open_pr)` when the record shows an open PR of the lane (a Block PR of the lane's
+Block, or a PR naming a ticket of the lane scope), stays IDLE when it shows none, and stays IDLE
+with `evidence_complete` false when the record is absent, partial or older than two tick
+intervals. `fleet status` makes no GitHub request.
 
 Each lane row contains `lane`, `host`, `class`, nullable `reason`, nullable
 `state_age_secs`, nullable `last_event_ms`, `evidence`, nullable
@@ -1583,8 +1638,10 @@ Arguments:
 Options:
       --description <DESCRIPTION>    Plain-language description of the work; without it the current one is kept, and "" clears it
       --json                         Emit machine-readable JSON on stdout instead of human-readable text
+      --block <BLOCK>                Assign these tickets as one Block: label them `block/<SLUG>` and lead the lane description with `block/<SLUG>: `. The program must be in blocks mode
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
+      --program <PROGRAM>            The program whose roster lists the lane; refused when it is another program
   -h, --help                         Print help
 ```
 
@@ -1595,6 +1652,12 @@ Exactly one program roster must list the lane and the caller must be its `orches
 The report carries `lane`, `tickets`, `scope`, `sent_at_ms`, `sender_role`, `sender_addr`, `scope_set_at_ms`, `previous_tickets` and `defects`. The `assignment_history` row holds `lane`, `ticket`, `assigned_at`, `replaced_at`, `sender_role` and `sender_addr`.
 
 The command exits 0 after a successful assignment, 3 for a local refusal and 4 for a relay or ledger failure. A rejected relay transaction changes no scope and queues no message. If the relay reply is lost, inspect the current scope and receipts before retrying. Repeating the same current order for the same recipient session and unchanged content reuses the original assignment. The message `queued, ledger_unwritable` means enqueue succeeded but the local ledger write failed. Check receipts for delivery and acknowledgement before taking further action. The ledger identifies retries by the relay timestamp and a digest of the session, sender, lane, ordered scope, description and message. Distinct assignments can share a timestamp.
+
+With `--block SLUG` the program must be in `blocks` mode and the tickets are assigned as exactly
+one Block: each gets the label `block/SLUG`, the lane description is led by `block/SLUG: `, and
+the message carries the order sentence. A run whose ordered references and final description equal
+the lane's held scope is a rerun: it sends nothing new and reports `resumed`. A refusal after the
+labels were added removes them again. The report adds `block`, `resumed` and `labels_added`.
 
 ## ix-board fleet ledger query
 
@@ -1784,12 +1847,17 @@ Options:
       --program <PROGRAM>            Registered program, read with no retro file from the program registry
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --window <WINDOW>              Trailing window for window metrics: seconds, minutes, hours or days (90s, 20m, 4h, 2d) [default: 24h]
+      --timeout <TIMEOUT>            Bound the whole run (90s, 5m): collection runs in a supervised process stopped at the deadline, and a stopped run commits nothing
   -h, --help                         Print help
 ```
 
 The command exits zero when it appends a record, even if some metrics are unavailable; their
 ids are listed on stderr. It exits non-zero and appends nothing when the configuration is
 invalid or the store path is refused.
+
+With `--timeout`, collection runs in a supervised child process that is stopped at the deadline.
+The record is written last, so a stopped run commits nothing; it names the stages that did not
+finish and exits 1.
 
 ## ix-board retro delta
 
