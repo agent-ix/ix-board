@@ -1590,6 +1590,7 @@ fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetRepor
             program.scope(),
             config.membership.as_deref(),
             config.host_timeout,
+            ix_board::lead::Freshness::Display(ix_board::fleet::open_prs::record_bound(&config)),
         );
     }
     let tick_settings = match ix_board::fleet::tick::TickSettings::from_toml(settings.as_ref()) {

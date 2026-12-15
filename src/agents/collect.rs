@@ -771,8 +771,8 @@ fn observation(
     budget: &mut Budget,
 ) -> WorkerObservation {
     let mut provenance = vec!["structured_transcript".into()];
-    if let Some(ticket) = worktree::ticket(&life.tool_directories, budget) {
-        provenance.push(format!("worktree_ticket:{ticket}"));
+    if let Some(attribution) = worktree::attribution(&life.tool_directories, budget) {
+        provenance.extend(attribution.provenance());
         if let Some(start) = life.execution_started_at {
             provenance.push(format!("assignment_start:{start}"));
         }

@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 mod duty;
 mod epochs;
 mod evidence;
+pub use evidence::{Freshness, prefetch_program};
 pub mod list;
 pub(crate) mod native;
 pub(crate) mod recovery;
@@ -126,6 +127,9 @@ pub(crate) struct Report {
     pub(crate) pane: String,
     #[serde(skip)]
     pub(crate) process_id: u32,
+    /// The time of the oldest PR head record the decision used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) evidence_observed_ms: Option<i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     candidates: Vec<recovery::CandidateDuty>,
     #[serde(skip)]
@@ -168,9 +172,31 @@ pub(crate) fn evaluate_with_workers(
     now: i64,
     native: Option<&native::Evidence>,
 ) -> Result<Report, &'static str> {
-    let pulls = evidence::read(program, work, snapshot, now, false, native);
+    evaluate_with_freshness(
+        lane,
+        program,
+        work,
+        snapshot,
+        now,
+        native,
+        Freshness::Decision,
+    )
+}
+
+/// The lead decision over the stored PR head records `freshness` accepts. Never fetches.
+#[implements("FR-057-AC-1", "FR-057-AC-9", "FR-059-AC-3", "FR-059-AC-6")]
+pub(crate) fn evaluate_with_freshness(
+    lane: &str,
+    program: &ProgramScope,
+    work: &Snapshot,
+    snapshot: &WorkspaceSnapshot,
+    now: i64,
+    native: Option<&native::Evidence>,
+    freshness: Freshness,
+) -> Result<Report, &'static str> {
+    let pulls = evidence::read(program, work, snapshot, now, freshness, native);
     let records = reviews::read(None, program, work, snapshot, native, &pulls, now);
-    decide_with_workers(
+    let mut report = decide_with_workers(
         lane,
         program,
         work,
@@ -178,7 +204,9 @@ pub(crate) fn evaluate_with_workers(
         now,
         (&pulls, &records),
         native,
-    )
+    )?;
+    report.evidence_observed_ms = pulls.values().map(|pull| pull.at).min();
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -298,6 +326,7 @@ fn decide_with_workers(
         return Err("missing tracker ticket");
     }
     let reconciled = workers::reconcile(work, native, now, &ids, snapshot);
+    let occupied = reconciled.occupied();
     let work = &reconciled.work;
     let mut executing = reconciled.executing;
     active.extend(executing.iter().cloned());
@@ -321,7 +350,7 @@ fn decide_with_workers(
         // Tracker progress prevents duplicate starts but consumes no worker
         // capacity. Retain unresolved relay rows until a safe disposition.
         occupied: if native.is_some() {
-            executing.len() + reconciled.extra_slots
+            occupied
         } else {
             active.len()
         },
@@ -341,6 +370,7 @@ fn decide_with_workers(
         subject: None,
         gaps: reconciled.gaps,
         worker_reconciliation: reconciled.diagnostics,
+        evidence_observed_ms: None,
         candidates: Vec::new(),
         pending: Default::default(),
     };
@@ -579,7 +609,15 @@ pub(super) fn inspect_with_native(
     let mut report = if stop {
         evaluate_with_workers(&target.lane, program.scope(), &work, &snapshot, now, native)?
     } else {
-        let pulls = evidence::read(program.scope(), &work, &snapshot, now, true, native);
+        // An explicit check refreshes what it decides on, then reads it under the decision rule.
+        let candidates = evidence::candidates(program.scope(), &work, &snapshot, now, native);
+        evidence::prefetch(
+            &candidates,
+            now,
+            evidence::record_bound(),
+            std::time::Instant::now() + Duration::from_secs(10),
+        );
+        let pulls = evidence::batch(candidates, now, Freshness::Decision);
         let records = reviews::read(
             Some(&service.source),
             program.scope(),
@@ -589,7 +627,7 @@ pub(super) fn inspect_with_native(
             &pulls,
             now,
         );
-        decide_with_workers(
+        let mut report = decide_with_workers(
             &target.lane,
             program.scope(),
             &work,
@@ -597,7 +635,9 @@ pub(super) fn inspect_with_native(
             now,
             (&pulls, &records),
             native,
-        )?
+        )?;
+        report.evidence_observed_ms = pulls.values().map(|pull| pull.at).min();
+        report
     };
     report.program_revision = program.revision();
     Ok(report)

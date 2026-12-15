@@ -244,11 +244,22 @@ pub(super) fn collect(
             .map_err(|_| GuardError::Source("inventory worker failed".into()))?;
         Ok::<_, GuardError>((report, inventory))
     })?;
+    let snapshot = inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot);
+    // The check refreshes the PR head records its decisions read, before deciding.
+    if let Some(snapshot) = snapshot {
+        crate::lead::prefetch_program(
+            scope,
+            snapshot,
+            crate::coordinator::now_ms(),
+            started + timeout,
+        );
+    }
     crate::fleet::signals::annotate(
         &mut report,
         scope,
-        inventory_result.as_ref().ok().map(|(_, snapshot)| snapshot),
+        snapshot,
         timeout.saturating_sub(started.elapsed()),
+        crate::lead::Freshness::Decision,
     );
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
     let observed_states = match (assignments.as_ref(), &lane_events) {

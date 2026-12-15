@@ -635,6 +635,7 @@ fn fleet_signals_separate_active_turn_from_queued_input_and_quiet_branch() {
         &crate::program_review::ProgramScope::new("qsl"),
         None,
         Duration::ZERO,
+        crate::lead::Freshness::Decision,
     );
     let row = &report.rows[0];
     let info = &row.activity.as_ref().unwrap().signals;

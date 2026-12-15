@@ -437,7 +437,8 @@ fn read(args: &Args) -> Result<Value, &'static str> {
         (0..=crate::CACHE_TTL_SECONDS)
             .contains(&(report.run_ms / 1000).saturating_sub(s.fetched_at))
     });
-    fleet::signals::annotate(&mut report, program, snapshot, config.host_timeout);
+    let display = super::Freshness::Display(fleet::open_prs::record_bound(&config));
+    fleet::signals::annotate(&mut report, program, snapshot, config.host_timeout, display);
     let index = tracker(program, snapshot);
     let events = sources::journal::recent(&program.program).unwrap_or_default();
     let mut lanes: Vec<_> = program.lanes.iter().collect();
@@ -459,6 +460,7 @@ fn read(args: &Args) -> Result<Value, &'static str> {
                         s.set_at_ms,
                         crate::coordinator::now_ms(),
                         r.session_id.as_deref(),
+                        display,
                     )
                 })
                 .unwrap_or_default();

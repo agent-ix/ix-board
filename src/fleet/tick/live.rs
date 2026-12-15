@@ -581,7 +581,7 @@ fn assignment_states(
     Ok(states)
 }
 
-#[implements("FR-038-AC-26", "FR-059-AC-3")]
+#[implements("FR-038-AC-26", "FR-059-AC-3", "FR-059-AC-6")]
 fn cached_assignment_states(
     scope: Option<&crate::program_review::ProgramScope>,
     now_ms: i64,
@@ -594,7 +594,17 @@ fn cached_assignment_states(
         .and_then(|service| service.cached_workspace_snapshot())
         .map_err(|error| error.to_string())
         .and_then(|snapshot| snapshot.ok_or_else(|| "no cached assignment snapshot".to_owned()));
-    crate::fleet::signals::annotate(report, scope, snapshot.as_ref().ok(), budget);
+    // The tick refreshes the PR head records its decisions read, before deciding.
+    if let Ok(snapshot) = snapshot.as_ref() {
+        crate::lead::prefetch_program(scope, snapshot, now_ms, Instant::now() + budget);
+    }
+    crate::fleet::signals::annotate(
+        report,
+        scope,
+        snapshot.as_ref().ok(),
+        budget,
+        crate::lead::Freshness::Decision,
+    );
     let snapshot = snapshot?;
     assignment_states(
         scope.scope.as_ref().ok_or("program scope unavailable")?,
