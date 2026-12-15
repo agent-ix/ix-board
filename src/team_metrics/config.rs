@@ -72,7 +72,11 @@ pub struct Config {
     /// loaded.
     #[serde(skip)]
     pub program_keys: Vec<String>,
-    /// Explicitly monitored scopes, any number within the 1,000-series render budget, each
+    /// Largest number of team series one render may serve; absent, the larger of 1,000 and 250
+    /// per scope.
+    #[serde(default)]
+    pub max_series: Option<usize>,
+    /// Explicitly monitored scopes, any number within the series budget, each
     /// resolved from its file entry and the program registry when the file is loaded.
     #[serde(skip)]
     pub scopes: Vec<ScopeConfig>,
@@ -244,6 +248,13 @@ impl Config {
         )
     }
 
+    /// The team render's series budget: `max_series`, or the larger of 1,000 and 250 per scope.
+    #[implements("FR-033-AC-19")]
+    pub fn series_budget(&self) -> usize {
+        self.max_series
+            .unwrap_or_else(|| self.scopes.len().saturating_mul(250).max(1000))
+    }
+
     /// Reads and validates configuration before binding sockets or reading sources, resolving
     /// each scope's program from the relay.
     pub fn load(path: &Path) -> Result<Self, Error> {
@@ -315,10 +326,19 @@ impl Config {
         Ok(config)
     }
     /// Rejects unbounded state, unsafe label values and ambiguous monitored identities.
-    #[implements("FR-033-AC-12", "FR-033-AC-18", "FR-065-AC-13", "FR-065-AC-14")]
+    #[implements(
+        "FR-033-AC-12",
+        "FR-033-AC-18",
+        "FR-033-AC-19",
+        "FR-065-AC-13",
+        "FR-065-AC-14"
+    )]
     pub fn validate(&self) -> Result<(), Error> {
         if self.version != 1 {
             return Err(Error::Invalid("version must be one"));
+        }
+        if self.max_series == Some(0) {
+            return Err(Error::Invalid("max_series must be at least one"));
         }
         if self.cost_only() {
             if self.session_cost.is_none() || self.programs.is_empty() {

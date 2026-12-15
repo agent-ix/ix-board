@@ -20,6 +20,7 @@ fn config(path: &std::path::Path) -> Config {
         github_interval_seconds: 3600,
         fleet_ledger: None,
         fleet_tick_interval_seconds: 300,
+        max_series: None,
         session_cost: None,
         programs: Vec::new(),
         program_keys: Vec::new(),
@@ -1274,4 +1275,98 @@ fn a_full_configuration_loads_five_or_more_scopes() {
     )
     .unwrap();
     assert!(Config::load_from(&path, &seventeen_programs()).is_err());
+}
+
+/// `scopes` copies of the fixture scope, each with a fresh tracker read and every legacy
+/// metric present, the way a live scope renders.
+fn rendered_scopes(scopes: usize, max_series: Option<usize>) -> (Config, State) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = config(dir.path());
+    let template = config.scopes[0].clone();
+    config.scopes = (0..scopes)
+        .map(|n| ScopeConfig {
+            team_id: format!("team-{n}"),
+            ..template.clone()
+        })
+        .collect();
+    config.max_series = max_series;
+    let mut state = State::default();
+    state.configure(&config);
+    let metrics: BTreeMap<String, crate::retro::Metric> = super::render::LEGACY_IDS
+        .iter()
+        .map(|id| {
+            (
+                (*id).to_owned(),
+                crate::retro::Metric {
+                    id: (*id).to_owned(),
+                    status: crate::retro::Status::Ok,
+                    value: Some(1.0),
+                    unit: "count".into(),
+                    direction: crate::retro::Direction::Up,
+                    source: "linear".into(),
+                    query: "fixture".into(),
+                    reason: None,
+                },
+            )
+        })
+        .collect();
+    for scope in state.scopes.values_mut() {
+        scope.tracker_ok = true;
+        scope.tracker_at_ms = 1000;
+        scope.lifecycle_ok = true;
+        scope.lifecycle_success_at_ms = 1000;
+        scope.record = Some(crate::retro::Record {
+            schema_version: 1,
+            kind: crate::retro::RecordKind::Snapshot,
+            taken_at: "1970-01-01T00:00:01Z".into(),
+            team: "factory".into(),
+            window: "24h".into(),
+            metrics: metrics.clone(),
+            department: None,
+            cost: None,
+        });
+    }
+    (config, state)
+}
+
+fn series(text: &str) -> usize {
+    text.lines().filter(|line| !line.starts_with('#')).count()
+}
+
+#[trace("FR-033-AC-19")]
+#[test]
+fn ten_live_scopes_render_under_the_derived_series_budget() {
+    let (one, state) = rendered_scopes(1, None);
+    let one_scope = series(&render(&one, &state, 1000, 1000).unwrap());
+    let (config, state) = rendered_scopes(10, None);
+    assert_eq!(config.series_budget(), 2500);
+    let text = render(&config, &state, 1000, 1000).unwrap();
+    // A live scope serves about 103 series.
+    assert!((series(&text) - one_scope) / 9 >= 103);
+    assert!(
+        series(&text) > 1000,
+        "ten scopes exceed the old fixed budget"
+    );
+    assert!(series(&text) <= 2500);
+}
+
+#[trace("FR-033-AC-19")]
+#[test]
+fn a_render_above_max_series_fails_naming_the_setting() {
+    let (config, state) = rendered_scopes(2, None);
+    let count = series(&render(&config, &state, 1000, 1000).unwrap());
+    let (config, state) = rendered_scopes(2, Some(count - 1));
+    let message = render(&config, &state, 1000, 1000).unwrap_err().to_string();
+    assert!(
+        message.contains("max_series")
+            && message.contains(&format!("serve {count} series"))
+            && message.contains(&format!("budget of {}", count - 1)),
+        "{message}"
+    );
+    let (config, state) = rendered_scopes(2, Some(count));
+    assert_eq!(series(&render(&config, &state, 1000, 1000).unwrap()), count);
+    let (mut config, _) = rendered_scopes(1, Some(0));
+    assert!(config.validate().is_err());
+    config.max_series = Some(1);
+    assert!(config.validate().is_ok());
 }

@@ -115,7 +115,10 @@ Add a `session_cost` object to the exporter configuration:
 ```
 
 Only `state_path` is required. The directories default to `$HOME/.claude/projects` and
-`$HOME/.codex/sessions`; `max_series` defaults to 4,000 and `down_hold_secs` to 900.
+`$HOME/.codex/sessions`; `session_cost.max_series` (the session series kept) defaults to 4,000
+and `down_hold_secs` to 900. It is separate from the top-level `max_series` of a configuration
+with scopes, which caps the team series one render serves (default: the larger of 1,000 and 250
+per scope); a render above it fails with an error naming `max_series`.
 `retention_seconds` defaults to 30 days and must be at least 14 days: a series that has not
 grown, and a request id not seen, for that long is dropped. Keep it above the retro `lookback`
 plus one day, or the retro reports the family unavailable.
