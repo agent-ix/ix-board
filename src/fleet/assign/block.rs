@@ -247,8 +247,8 @@ pub fn assign_block(
     writer: &AssignCaller,
 ) -> Result<AssignReport, AssignError> {
     let slug = block_of(request)?;
-    let issues = validate_tickets(request, batch)?;
-    check_labels(&issues, slug)?;
+    // The resume check comes first: a ticket that changed state since the committed run must
+    // not refuse its completion.
     let held = bus.lane_scopes().map_err(AssignError::Relay)?;
     let held_entry = held
         .iter()
@@ -261,8 +261,18 @@ pub fn assign_block(
             description.as_deref(),
             &writer.name,
         ) {
+            let known = scope
+                .tickets()
+                .iter()
+                .filter_map(|id| {
+                    batch.issues.iter().find(|issue| {
+                        issue.identifier.eq_ignore_ascii_case(id)
+                            || issue.id.0.eq_ignore_ascii_case(id)
+                    })
+                })
+                .collect::<Vec<_>>();
             let body =
-                super::assignment_text(holder, scope, &issues, Some(slug)).unwrap_or_default();
+                super::assignment_text(holder, scope, &known, Some(slug)).unwrap_or_default();
             return resume(ledger, tracker, writer, holder, scope.clone(), slug, &body);
         }
         let held_slug = scope
@@ -277,6 +287,8 @@ pub fn assign_block(
             )));
         }
     }
+    let issues = validate_tickets(request, batch)?;
+    check_labels(&issues, slug)?;
     let prepared = prepare(bus, request, batch, writer)?;
     let mut labels = Labels::new(tracker, slug);
     labels.ensure(&prepared.ids)?;
@@ -304,8 +316,19 @@ fn commit(
     ) {
         Ok(set_at_ms) => Ok(set_at_ms),
         Err(error) => {
-            // The reply may be lost after a commit: the held scope decides.
-            let committed = bus.lane_scopes().ok().and_then(|held| {
+            // The reply may be lost after a commit: the held scope decides. When it cannot be
+            // read the outcome is unknown, and the labels stay: labels without a lane are a
+            // reported state, a token without its labels is not.
+            let held = match bus.lane_scopes() {
+                Ok(held) => held,
+                Err(read_error) => {
+                    return Err(AssignError::Send(format!(
+                        "{error}; outcome unknown: the held scope could not be read ({read_error}); \
+                         labels kept; rerun the same command to resume or assign"
+                    )));
+                }
+            };
+            let committed = {
                 held.into_iter()
                     .find(|(holder, _)| same_lane(holder, &prepared.lane))
                     .map(|(_, scope)| scope)
@@ -317,7 +340,7 @@ fn commit(
                             &prepared.scope.set_by,
                         )
                     })
-            });
+            };
             match committed {
                 Some(scope) => Ok(scope.set_at_ms),
                 None => {

@@ -2064,3 +2064,68 @@ fn ready_queue_mode_keeps_no_ready_work_for_the_same_lane() {
     assert_eq!(report.result, ResultKind::NoReadyWork);
     assert!(report.findings.is_empty());
 }
+
+#[test]
+#[trace("FR-054-AC-24")]
+fn a_lane_is_judged_on_its_own_evidence_and_unknown_needs_an_unparked_gap_with_nothing_actionable()
+{
+    let directory = tempfile::tempdir().expect("scratch directory");
+    let mut store = open_test_store(&directory.path().join("guard.sqlite3")).expect("store");
+    let at = START + 30 * MINUTE;
+    let other = |class, paused: bool| {
+        let mut other = lane(class, Some("SWM-2"));
+        other.lane = "host-b:qsl:code".into();
+        other.unavailable = Some("host-b probe failed".into());
+        other.pause = paused.then(|| pause("host-b:qsl:code"));
+        other
+    };
+
+    let mut idle = lane(ClassKind::Idle, None);
+    idle.lane = "host-a:qsl:code".into();
+    idle.idle_proven_since_ms = Some(START);
+    let report = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(
+                at,
+                vec![idle, other(ClassKind::Working, false)],
+                &["SWM-99"],
+            ),
+        )
+        .expect("another host's gap");
+    assert_eq!(report.result, ResultKind::ActionRequired);
+    assert!(report.findings.iter().any(|finding| {
+        finding.kind == ConditionKind::NeedsAssignment
+            && finding.eligible
+            && finding.lane == "host-a:qsl:code"
+    }));
+
+    let mut working = lane(ClassKind::Working, Some("SWM-1"));
+    working.lane = "host-a:qsl:code".into();
+    let report = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(
+                at + MINUTE,
+                vec![working.clone(), other(ClassKind::Working, false)],
+                &[],
+            ),
+        )
+        .expect("an unparked gap, nothing actionable");
+    assert_eq!(report.result, ResultKind::Unknown);
+
+    let report = store
+        .observe(
+            PROGRAM,
+            &entry(true),
+            observation(
+                at + 2 * MINUTE,
+                vec![working, other(ClassKind::Working, true)],
+                &[],
+            ),
+        )
+        .expect("a parked gap");
+    assert_ne!(report.result, ResultKind::Unknown);
+}

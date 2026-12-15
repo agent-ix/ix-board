@@ -121,7 +121,11 @@ pub(super) fn run_retro_snapshot(timeout: Duration, json: bool) -> ExitCode {
             let _ = std::io::stderr().write_all(&without_stage_lines(&stderr));
             ExitCode::from(status)
         }
-        Err(stderr) => {
+        Err(Stop::Start(reason)) => {
+            eprintln!("retro snapshot: {reason}");
+            ExitCode::from(4)
+        }
+        Err(Stop::Deadline(stderr)) => {
             let unfinished = unfinished_stages(&stderr);
             let _ = std::io::stderr().write_all(&without_stage_lines(&stderr));
             let report = serde_json::json!({
@@ -157,22 +161,34 @@ fn supervise_command(
     command: Command,
     timeout: Duration,
 ) -> Result<(u8, Vec<u8>, Vec<u8>), String> {
-    supervise_partial(command, timeout).map_err(|_| {
-        format!(
+    supervise_partial(command, timeout).map_err(|stop| match stop {
+        Stop::Start(reason) => format!("tick {reason}"),
+        Stop::Deadline(_) => format!(
             "tick exceeded {}s; sources incomplete; inspect ledger for a transaction committed before cancellation (tick_id=0 means no acknowledged result)",
             timeout.as_secs()
-        )
+        ),
     })
 }
 
+/// Why a supervised run produced no exit status.
+#[derive(Debug)]
+enum Stop {
+    /// The child could not be started or watched.
+    Start(String),
+    /// The deadline passed; the stderr written so far.
+    Deadline(Vec<u8>),
+}
+
 /// Runs `command` in its own process group until it exits or `timeout` passes. On the
-/// deadline the group is killed and the stderr written so far is returned as the error.
+/// deadline the group is killed and the stderr written so far is returned.
 fn supervise_partial(
     mut command: Command,
     timeout: Duration,
-) -> Result<(u8, Vec<u8>, Vec<u8>), Vec<u8>> {
+) -> Result<(u8, Vec<u8>, Vec<u8>), Stop> {
     let Some(deadline) = Instant::now().checked_add(timeout) else {
-        return Err(b"timeout is outside the supported clock range\n".to_vec());
+        return Err(Stop::Start(
+            "timeout is outside the supported clock range".to_owned(),
+        ));
     };
     command
         .stdin(Stdio::null())
@@ -185,18 +201,18 @@ fn supervise_partial(
     }
     let mut child = command
         .spawn()
-        .map_err(|error| format!("{error}\n").into_bytes())?;
+        .map_err(|error| Stop::Start(error.to_string()))?;
     let (Some(out_pipe), Some(err_pipe)) = (child.stdout.take(), child.stderr.take()) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(b"child output unavailable\n".to_vec());
+        return Err(Stop::Start("stdout unavailable".to_owned()));
     };
     let stdout = capture(out_pipe);
     let stderr = capture(err_pipe);
     loop {
         if let Some(status) = child
             .try_wait()
-            .map_err(|error| format!("{error}\n").into_bytes())?
+            .map_err(|error| Stop::Start(error.to_string()))?
         {
             kill_group(child.id());
             let out = stdout.recv_timeout(deadline.saturating_duration_since(Instant::now()));
@@ -219,9 +235,11 @@ fn supervise_partial(
     kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
-    Err(stderr
-        .recv_timeout(Duration::from_secs(1))
-        .unwrap_or_default())
+    Err(Stop::Deadline(
+        stderr
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap_or_default(),
+    ))
 }
 
 fn kill_group(id: u32) {
@@ -257,7 +275,10 @@ mod tests {
             "-c",
             &format!("echo '{STAGE_MARKER}store_read' >&2; echo note >&2; sleep 30"),
         ]);
-        let stderr = supervise_partial(command, Duration::from_millis(300)).unwrap_err();
+        let Err(Stop::Deadline(stderr)) = supervise_partial(command, Duration::from_millis(300))
+        else {
+            panic!("the run must stop at the deadline");
+        };
         let unfinished = unfinished_stages(&stderr);
         assert_eq!(unfinished.len(), ix_board::retro::SNAPSHOT_STAGES.len() - 1);
         assert!(!unfinished.iter().any(|stage| stage == "store_read"));

@@ -203,7 +203,7 @@ mod tests {
         assert_eq!(found.ticket, None);
         assert_eq!(found.provenance(), ["worktree_block:limits"]);
 
-        let both = linked(root.path(), "ix-qsl-11", "peter/qsl-12-next");
+        let both = linked(root.path(), "ix-qsl-11", "dev/qsl-12-next");
         let found = attribution(&BTreeSet::from([both]), &mut budget()).unwrap();
         assert_eq!(found.ticket, None);
         assert_eq!(found.dir_ticket.as_deref(), Some("QSL-11"));

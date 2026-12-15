@@ -221,6 +221,7 @@ impl Store {
         "FR-054-AC-17",
         "FR-054-AC-22",
         "FR-054-AC-23",
+        "FR-054-AC-24",
         "FR-059-AC-5"
     )]
     fn observe_inner(

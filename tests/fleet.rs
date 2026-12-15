@@ -1775,3 +1775,104 @@ fn only_scope_lanes_are_evaluated_and_an_unregistered_one_is_dead_unless_a_live_
     );
     assert!(!report.evidence_complete);
 }
+
+/// An open-PR record store that counts its reads.
+struct FakeRecords {
+    record: Option<ix_board::fleet::open_prs::OpenPrRecord>,
+    reads: std::sync::Mutex<Vec<String>>,
+}
+
+impl OpenPrRecords for FakeRecords {
+    fn read(
+        &self,
+        program: &str,
+    ) -> Result<Option<ix_board::fleet::open_prs::OpenPrRecord>, String> {
+        self.reads.lock().unwrap().push(program.to_owned());
+        Ok(self.record.clone())
+    }
+}
+
+#[trace("FR-034-AC-52", "FR-034-AC-53")]
+#[test]
+fn the_fleet_status_builder_applies_the_open_pr_fact_from_the_record_only() {
+    use ix_board::fleet::open_prs::{OpenPr, OpenPrRecord};
+    let sources = Sources {
+        relay: Ok(RelaySnapshot {
+            now_ms: NOW,
+            ..RelaySnapshot::default()
+        }),
+        series: Some(Arc::new(FakeSeries {
+            hosts: BTreeMap::new(),
+            slow: None,
+        })),
+    };
+    let config = FleetConfig {
+        program: Some("prog".into()),
+        ..FleetConfig::default()
+    };
+    let records = FakeRecords {
+        record: Some(OpenPrRecord {
+            at_ms: NOW - 1_000,
+            repositories: vec!["o/r".into()],
+            complete: true,
+            prs: vec![OpenPr {
+                url: "https://github.com/o/r/pull/1".into(),
+                title: "SWM-1: fix".into(),
+                head_ref: "dev/swm-1".into(),
+            }],
+        }),
+        reads: std::sync::Mutex::new(Vec::new()),
+    };
+    let mut report = program_status_report(&config, &sources, NOW, &records);
+    assert_eq!(*records.reads.lock().unwrap(), ["prog"]);
+    assert_eq!(report.open_prs_observed_ms, Some(NOW - 1_000));
+
+    // The same builder pass on a lane whose turn was not read and which owns no work.
+    let scope: Scope = serde_json::from_value(serde_json::json!({
+        "refs":[{"kind":"ticket","id":"SWM-1"}],"description":"work",
+        "set_by":"orchestrator","set_at_ms":1
+    }))
+    .unwrap();
+    let mut row = report_row("host-a:prog:code");
+    row.class = ClassKind::Idle;
+    row.reason = Some("turn_unknown_no_owned_work".into());
+    row.scope = Some(scope);
+    report.rows.push(row);
+    apply_program_facts(&mut report, &config, &records);
+    assert_eq!(report.rows[0].class, ClassKind::Waiting);
+    assert_eq!(report.rows[0].reason.as_deref(), Some("open_pr"));
+
+    let without = FakeRecords {
+        record: None,
+        reads: std::sync::Mutex::new(Vec::new()),
+    };
+    report.rows[0].class = ClassKind::Idle;
+    report.rows[0].reason = Some("turn_unknown_no_owned_work".into());
+    report.rows[0].evidence_complete = true;
+    apply_program_facts(&mut report, &config, &without);
+    assert_eq!(report.rows[0].class, ClassKind::Idle);
+    assert!(!report.rows[0].evidence_complete);
+}
+
+fn report_row(lane: &str) -> LaneRow {
+    LaneRow {
+        activity: None,
+        lane: lane.into(),
+        session_id: None,
+        state_evidence: None,
+        host: lane.split(':').next().unwrap_or_default().into(),
+        class: ClassKind::Working,
+        reason: None,
+        contradictions: Vec::new(),
+        state_age_secs: None,
+        last_event_ms: None,
+        evidence: Vec::new(),
+        compile_seconds: None,
+        observed: None,
+        scope: None,
+        pause: None,
+        thresholds_defaulted: false,
+        evidence_complete: true,
+        schema_version: SCHEMA_VERSION,
+    }
+}

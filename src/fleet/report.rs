@@ -286,6 +286,80 @@ mod tests {
         assert_eq!(flags(&report), (vec![false, true], vec![true, true]));
     }
 
+    #[trace("FR-034-AC-49", "FR-034-AC-50", "FR-038-AC-22")]
+    #[test]
+    fn a_defect_added_after_settling_voids_its_rows_and_hosts_and_keeps_earlier_marks() {
+        let settled = || {
+            let mut report = finish(
+                1_000,
+                vec![
+                    lane_row(ClassKind::Idle, None),
+                    lane_row(ClassKind::Working, None),
+                    lane_row(ClassKind::Working, None),
+                ],
+                Vec::new(),
+            );
+            report.rows[1].lane = "host-b:team:lane".into();
+            report.rows[1].host = "host-b".into();
+            report.rows[2].lane = "host-b:team:other".into();
+            report.rows[2].host = "host-b".into();
+            report.hosts = ["host-a", "host-b"]
+                .into_iter()
+                .map(|host| HostSummary {
+                    host: host.into(),
+                    lanes: 1,
+                    working: 0,
+                    not_working: 1,
+                    evidence_complete: true,
+                })
+                .collect();
+            report.settle_evidence();
+            // A row marked incomplete for a missing tick-written record.
+            report.rows[2].evidence_complete = false;
+            report
+        };
+        let flags = |report: &FleetReport| {
+            (
+                report
+                    .rows
+                    .iter()
+                    .map(|r| r.evidence_complete)
+                    .collect::<Vec<_>>(),
+                report
+                    .hosts
+                    .iter()
+                    .map(|h| h.evidence_complete)
+                    .collect::<Vec<_>>(),
+            )
+        };
+
+        let mut lane = settled();
+        lane.add_unreadable_lane_source("tick.assignment_states", "host-a:team:lane", "x".into());
+        assert_eq!(flags(&lane), (vec![false, true, false], vec![true, true]));
+
+        let mut fleet = settled();
+        fleet.add_unreadable_source(UnscopedSource::RelayActivityRead, "x".into());
+        assert_eq!(
+            flags(&fleet),
+            (vec![false, false, false], vec![false, false])
+        );
+        let incomplete_lanes: Vec<_> = fleet
+            .rows
+            .iter()
+            .filter(|row| !row.evidence_complete)
+            .map(|row| row.lane.as_str())
+            .collect();
+        assert_eq!(
+            incomplete_lanes.len(),
+            3,
+            "the tick lists every voided lane"
+        );
+
+        let mut ledger = settled();
+        ledger.add_ledger_defect("x".into());
+        assert_eq!(flags(&ledger), (vec![true, true, false], vec![true, true]));
+    }
+
     #[trace("FR-034-AC-37")]
     #[test]
     fn contradiction_window_uses_the_named_default_threshold() {
@@ -1022,6 +1096,28 @@ impl FleetReport {
                 .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable));
     }
 
+    /// Clears the `evidence_complete` of every row and host the defects void, after a defect
+    /// was added to a settled report. It never sets a flag, so a row already marked incomplete
+    /// for another reason, such as a missing tick-written record, stays incomplete.
+    #[implements("FR-034-AC-49", "FR-034-AC-50")]
+    fn void_by_defects(&mut self) {
+        let scopes: Vec<DefectScope> = self.defects.iter().map(Defect::scope).collect();
+        let fleet = scopes.contains(&DefectScope::Fleet);
+        let host_void =
+            |host: &str| fleet || scopes.contains(&DefectScope::Host(host.to_lowercase()));
+        for row in &mut self.rows {
+            if host_void(&row.host) || scopes.contains(&DefectScope::Lane(row.lane.to_lowercase()))
+            {
+                row.evidence_complete = false;
+            }
+        }
+        for host in &mut self.hosts {
+            if host_void(&host.host) {
+                host.evidence_complete = false;
+            }
+        }
+    }
+
     /// Records an informational condition without changing coverage or the exit status.
     #[implements("FR-034-AC-17")]
     pub fn add_notice(
@@ -1053,6 +1149,7 @@ impl FleetReport {
         ));
         self.defects.sort();
         self.evidence_complete = false;
+        self.void_by_defects();
     }
 
     /// Keep a source failure attributable to its observed lane for scoped consumers.
@@ -1068,6 +1165,7 @@ impl FleetReport {
         ));
         self.defects.sort();
         self.evidence_complete = false;
+        self.void_by_defects();
     }
 
     /// Records a failed cadence job run. It names a broken source of scheduled work, not a lane
@@ -1094,6 +1192,7 @@ impl FleetReport {
         ));
         self.defects.sort();
         self.evidence_complete = false;
+        self.void_by_defects();
     }
 
     /// The coverage that sets the exit status.

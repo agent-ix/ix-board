@@ -12,7 +12,7 @@ use serde::Serialize;
 use crate::block::{BlockSlug, slugs_of_labels};
 use crate::fleet::open_prs::OpenPr;
 use crate::fleet::pr_identity::{
-    BlockIdentity, Via, block_identity, block_through_tickets, contains_ticket,
+    BlockIdentity, Via, block_identity, block_through_tickets, matched_tickets,
 };
 use crate::program_review::AssignmentMode;
 use crate::work_scope::Scope;
@@ -384,24 +384,7 @@ pub fn build(input: BlocksInput<'_>) -> BlocksReport {
                 });
             }
             BlockIdentity::None => {
-                let attached = issues
-                    .iter()
-                    .filter(|issue| issue.pull_requests.iter().any(|fact| fact.url == pr.url))
-                    .copied()
-                    .collect::<Vec<_>>();
-                let named = issues
-                    .iter()
-                    .filter(|issue| {
-                        contains_ticket(&pr.title, &issue.identifier)
-                            || contains_ticket(&pr.head_ref, &issue.identifier)
-                    })
-                    .copied()
-                    .collect::<Vec<_>>();
-                let (matched, via) = if attached.is_empty() {
-                    (named, Via::TicketId)
-                } else {
-                    (attached, Via::Attachment)
-                };
+                let (matched, via) = matched_tickets(&pr.url, &pr.title, &pr.head_ref, &issues);
                 if matched.is_empty() {
                     continue;
                 }

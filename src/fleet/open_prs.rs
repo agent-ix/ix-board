@@ -120,29 +120,40 @@ pub fn read(program: &str) -> Result<Option<OpenPrRecord>, String> {
     .transpose()
 }
 
-/// Whether one of `prs` belongs to the lane holding `scope`: a Block PR to the lane holding its
-/// Block's token, any other PR to the lane whose scope names its ticket.
-fn lane_has_open_pr(scope: Option<&crate::work_scope::Scope>, prs: &[OpenPr]) -> bool {
-    use super::pr_identity::{BlockIdentity, block_identity, contains_ticket};
-    let Some(scope) = scope else {
-        return false;
+/// Whether one of `prs` is the lane's by the lane pull-request rule, over the cached tracker
+/// snapshot's attachments and labels.
+fn lane_has_open_pr(
+    lane: &str,
+    scope: Option<&crate::work_scope::Scope>,
+    prs: &[OpenPr],
+    issues: &[&crate::Issue],
+    requested: &[RequestedPr],
+) -> bool {
+    let work = super::pr_identity::LaneWork {
+        block: scope
+            .and_then(|scope| scope.description.as_deref())
+            .and_then(crate::block::BlockSlug::from_description),
+        tickets: scope
+            .map(crate::work_scope::Scope::tickets)
+            .unwrap_or_default(),
+        requested: requested
+            .iter()
+            .find(|request| request.lane.eq_ignore_ascii_case(lane))
+            .map(|request| (request.repository.as_str(), request.number)),
     };
-    let lane_block = scope
-        .description
-        .as_deref()
-        .and_then(crate::block::BlockSlug::from_description);
-    let tickets = scope.tickets();
     prs.iter()
-        .any(|pr| match block_identity(&pr.title, &pr.head_ref) {
-            BlockIdentity::Block { slug, .. } => lane_block.as_ref() == Some(&slug),
-            BlockIdentity::Mismatch { .. } => false,
-            BlockIdentity::None => {
-                lane_block.is_none()
-                    && tickets.iter().any(|ticket| {
-                        contains_ticket(&pr.title, ticket) || contains_ticket(&pr.head_ref, ticket)
-                    })
-            }
-        })
+        .any(|pr| super::pr_identity::lane_owns_pr(&work, &pr.url, &pr.title, &pr.head_ref, issues))
+}
+
+/// A PR a roster lane's binding requests.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RequestedPr {
+    /// The lane address.
+    pub lane: String,
+    /// `owner/name`.
+    pub repository: String,
+    /// The PR number.
+    pub number: u64,
 }
 
 /// The open-PR fact for a lane whose turn was not read and which owns no running work: WAITING
@@ -153,9 +164,12 @@ fn lane_has_open_pr(scope: Option<&crate::work_scope::Scope>, prs: &[OpenPr]) ->
 pub fn apply_open_pr_fact(
     report: &mut super::FleetReport,
     record: Option<&OpenPrRecord>,
+    snapshot: Option<&crate::WorkspaceSnapshot>,
+    requested: &[RequestedPr],
     now_ms: i64,
     bound_ms: i64,
 ) {
+    let issues = snapshot.map_or_else(Vec::new, |snapshot| snapshot.issues.iter().collect());
     report.open_prs_observed_ms = record.map(|record| record.at_ms);
     let usable = record.filter(|record| record.complete && record.current(now_ms, bound_ms));
     for row in &mut report.rows {
@@ -166,7 +180,15 @@ pub fn apply_open_pr_fact(
         }
         match usable {
             None => row.evidence_complete = false,
-            Some(record) if lane_has_open_pr(row.scope.as_ref(), &record.prs) => {
+            Some(record)
+                if lane_has_open_pr(
+                    &row.lane,
+                    row.scope.as_ref(),
+                    &record.prs,
+                    &issues,
+                    requested,
+                ) =>
+            {
                 row.class = super::ClassKind::Waiting;
                 row.reason = Some("open_pr".into());
             }
@@ -209,71 +231,143 @@ mod tests {
         }
     }
 
-    #[test]
-    #[trace("FR-034-AC-52", "FR-034-AC-53")]
-    fn an_idle_lane_with_an_unread_turn_waits_on_its_open_pr_from_the_record_only() {
-        let mut report = super::super::FleetReport {
+    fn report(rows: Vec<super::super::LaneRow>) -> super::super::FleetReport {
+        super::super::FleetReport {
             schema_version: super::super::SCHEMA_VERSION,
             evidence_complete: true,
             run_ms: 1_000_000,
-            rows: vec![
-                idle_row("host-a:team:block", "block/limits: finish", "SWM-1"),
-                idle_row("host-a:team:ticket", "work", "SWM-7"),
-                idle_row("host-a:team:none", "other", "SWM-9"),
-            ],
+            rows,
             hosts: Vec::new(),
             defects: Vec::new(),
             notices: Vec::new(),
             open_prs_observed_ms: None,
             host_busy: std::collections::BTreeMap::new(),
             relay_unavailable: false,
-        };
-        let pr = |title: &str, head_ref: &str| OpenPr {
-            url: format!("https://github.com/o/r/pull/{}", title.len()),
+        }
+    }
+
+    fn pr(number: u64, title: &str, head_ref: &str) -> OpenPr {
+        OpenPr {
+            url: format!("https://github.com/o/r/pull/{number}"),
             title: title.into(),
             head_ref: head_ref.into(),
-        };
-        let record = OpenPrRecord {
-            at_ms: 900_000,
+        }
+    }
+
+    fn record(at_ms: i64, prs: Vec<OpenPr>) -> OpenPrRecord {
+        OpenPrRecord {
+            at_ms,
             repositories: vec!["o/r".into()],
             complete: true,
-            prs: vec![
-                pr("[block/limits] SWM-1: limits", "block/limits"),
-                pr("SWM-7: fix", "peter/swm-7-fix"),
-            ],
-        };
-        let mut stale = report.clone();
-        apply_open_pr_fact(&mut report, Some(&record), 1_000_000, 600_000);
-        let classes: Vec<_> = report
+            prs,
+        }
+    }
+
+    fn classes(report: &super::super::FleetReport) -> Vec<(&str, &str, bool)> {
+        report
             .rows
             .iter()
             .map(|row| {
                 (
-                    row.class,
-                    row.reason.clone().unwrap_or_default(),
+                    row.lane.as_str(),
+                    row.reason.as_deref().unwrap_or_default(),
                     row.evidence_complete,
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    /// The tracker snapshot: SWM-3 carries Block `other`, SWM-5 has PR 5 attached, SWM-4 is in
+    /// Block `z`.
+    fn snapshot() -> crate::WorkspaceSnapshot {
+        use crate::fleet::pr_identity::tests::ticket;
+        let mut attached = ticket("SWM-5", &[]);
+        attached.pull_requests.push(crate::PullRequestFact {
+            url: "https://github.com/o/r/pull/5".into(),
+            repo: "o/r".into(),
+            number: 5,
+            status: crate::PullRequestStatus::Open,
+            draft: false,
+            created_at: None,
+            merged_at: None,
+        });
+        crate::WorkspaceSnapshot {
+            issues: vec![
+                ticket("SWM-1", &["block/limits"]),
+                ticket("SWM-3", &["block/other"]),
+                ticket("SWM-4", &["block/z"]),
+                attached,
+                ticket("SWM-7", &[]),
+                ticket("SWM-8", &[]),
+                ticket("SWM-9", &[]),
+            ],
+            ..crate::WorkspaceSnapshot::default()
+        }
+    }
+
+    #[test]
+    #[trace("FR-034-AC-52", "FR-034-AC-53", "FR-069-AC-12")]
+    fn an_idle_lane_with_an_unread_turn_waits_on_its_open_pr_by_the_lane_rule() {
+        let mut report = report(vec![
+            idle_row("host-a:team:block", "block/limits: finish", "SWM-1"),
+            idle_row("host-a:team:ticket", "work", "SWM-7"),
+            idle_row("host-a:team:none", "other", "SWM-9"),
+            idle_row("host-a:team:route", "block/other: x", "SWM-3"),
+            idle_row("host-a:team:attached", "work", "SWM-5"),
+            idle_row("host-a:team:bound", "work", "SWM-8"),
+            idle_row("host-a:team:foreign", "work", "SWM-4"),
+        ]);
+        let record = record(
+            900_000,
+            vec![
+                pr(1, "[block/limits] SWM-1: limits", "block/limits"),
+                pr(7, "SWM-7: fix", "dev/swm-7-fix"),
+                pr(3, "Tidy the reader", "dev/swm-3"),
+                pr(5, "Tidy", "dev/tidy"),
+                pr(77, "Bump", "dev/bump"),
+                pr(4, "[block/z] SWM-4: z", "block/z"),
+            ],
+        );
+        let requested = [RequestedPr {
+            lane: "host-a:team:bound".into(),
+            repository: "O/R".into(),
+            number: 77,
+        }];
+        let snapshot = snapshot();
+        let mut stale = report.clone();
+        apply_open_pr_fact(
+            &mut report,
+            Some(&record),
+            Some(&snapshot),
+            &requested,
+            1_000_000,
+            600_000,
+        );
         assert_eq!(
-            classes,
+            classes(&report),
             [
-                (super::super::ClassKind::Waiting, "open_pr".to_owned(), true),
-                (super::super::ClassKind::Waiting, "open_pr".to_owned(), true),
-                (
-                    super::super::ClassKind::Idle,
-                    "turn_unknown_no_owned_work".to_owned(),
-                    true
-                ),
+                ("host-a:team:block", "open_pr", true),
+                ("host-a:team:ticket", "open_pr", true),
+                ("host-a:team:none", "turn_unknown_no_owned_work", true),
+                ("host-a:team:route", "open_pr", true),
+                ("host-a:team:attached", "open_pr", true),
+                ("host-a:team:bound", "open_pr", true),
+                ("host-a:team:foreign", "turn_unknown_no_owned_work", true),
             ]
         );
         assert_eq!(report.open_prs_observed_ms, Some(900_000));
-        apply_open_pr_fact(&mut stale, Some(&record), 2_000_000, 600_000);
+        apply_open_pr_fact(
+            &mut stale,
+            Some(&record),
+            Some(&snapshot),
+            &requested,
+            2_000_000,
+            600_000,
+        );
         assert!(
-            stale
-                .rows
-                .iter()
-                .all(|row| row.class == super::super::ClassKind::Idle && !row.evidence_complete)
+            stale.rows.iter().all(|row| {
+                row.class == super::super::ClassKind::Idle && !row.evidence_complete
+            })
         );
     }
 

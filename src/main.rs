@@ -1614,7 +1614,12 @@ fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetRepor
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
-    let mut report = ix_board::fleet::status_report(&config, &sources, local_now_ms);
+    let mut report = ix_board::fleet::program_status_report(
+        &config,
+        &sources,
+        local_now_ms,
+        &ix_board::fleet::RelayOpenPrRecords,
+    );
     if let Some(program) = definition.as_ref() {
         ix_board::fleet::signals::annotate(
             &mut report,
@@ -2125,13 +2130,7 @@ fn assign_inputs(
         ix_board::program_registry::Programs::load().map_err(|e| config_error(e.to_string()))?;
     let definition = ix_board::program_registry::assignment_program(&programs, &lane)
         .map_err(|e| assign::AssignError::Refused(e.to_string()))?;
-    if let Some(named) = named_program.filter(|named| *named != definition.name()) {
-        return Err(assign::AssignError::Refused(format!(
-            "lane {lane} is on the roster of program {}, not {named}",
-            definition.name()
-        ))
-        .into());
-    }
+    assign::check_named_program(&lane, definition.name(), named_program)?;
     let block = block
         .map(ix_board::block::BlockSlug::new)
         .transpose()

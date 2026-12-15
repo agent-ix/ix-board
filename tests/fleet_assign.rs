@@ -126,6 +126,8 @@ struct MemBus {
     fail_write: bool,
     /// Commit, then lose the reply.
     lose_reply: bool,
+    /// After an assign call, fail every held-scope read.
+    fail_scopes_after_assign: bool,
     /// The full scope the last commit stored per lane (lower case).
     stored: BTreeMap<String, Scope>,
     calls: Vec<&'static str>,
@@ -143,6 +145,7 @@ impl MemBus {
             fail_send: false,
             fail_write: false,
             lose_reply: false,
+            fail_scopes_after_assign: false,
             stored: BTreeMap::new(),
             calls: Vec::new(),
         }
@@ -173,6 +176,9 @@ impl AssignBus for MemBus {
     }
     fn lane_scopes(&mut self) -> Result<BTreeMap<String, Scope>, String> {
         self.calls.push("lane_scopes");
+        if self.fail_scopes_after_assign && self.calls.contains(&"assign") {
+            return Err("relay unreachable".into());
+        }
         Ok(self
             .lists
             .iter()
@@ -1075,6 +1081,43 @@ fn a_prepare_refusal_makes_no_tracker_call_and_a_lost_reply_continues_as_committ
     assert_eq!(tracker.labels_of("SWM-211"), ["block/limits"]);
 }
 
+#[trace("FR-035-AC-20")]
+#[test]
+fn a_lost_reply_with_an_unreadable_held_scope_keeps_the_labels_and_asks_for_a_rerun() {
+    let mut bus = MemBus::new();
+    bus.lose_reply = true;
+    bus.fail_scopes_after_assign = true;
+    let tracker = FakeTracker::default();
+    let error = assign_block(
+        &mut bus,
+        &mut NoLedger,
+        &tracker,
+        &block_request(&["SWM-211"], Some("work")),
+        &batch(vec![open("SWM-211")]),
+        &orchestrator(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, AssignError::Send(_)), "{error}");
+    assert!(error.operational(), "an unknown outcome exits 4");
+    let text = error.to_string();
+    assert!(
+        text.contains("outcome unknown") && text.contains("rerun the same command"),
+        "{text}"
+    );
+    assert_eq!(
+        tracker.labels_of("SWM-211"),
+        ["block/limits"],
+        "labels kept"
+    );
+    assert!(
+        !tracker
+            .calls
+            .borrow()
+            .iter()
+            .any(|call| call.starts_with("unlabel"))
+    );
+}
+
 #[trace("FR-035-AC-21", "FR-035-AC-22")]
 #[test]
 fn a_rerun_resumes_without_a_second_message_row_or_comment_even_after_a_state_change() {
@@ -1093,8 +1136,9 @@ fn a_rerun_resumes_without_a_second_message_row_or_comment_even_after_a_state_ch
     .unwrap();
     assert!(!first.resumed);
     let mut moved = open("SWM-212");
-    moved.state = "Review".into();
-    moved.state_name = "Review".into();
+    moved.state = "Done".into();
+    moved.state_name = "Done".into();
+    moved.state_type = WorkflowStateType::Completed;
     let second = assign_block(
         &mut bus,
         &mut ledger.sink(),
@@ -1282,4 +1326,20 @@ fn an_assignment_without_block_drops_a_leading_token() {
     )
     .unwrap();
     assert_eq!(report.scope.description.as_deref(), Some("keep this"));
+}
+
+#[test]
+#[trace("FR-035-AC-23")]
+fn a_program_other_than_the_lanes_roster_program_is_refused_as_exit_3() {
+    use ix_board::fleet::assign::check_named_program;
+    let refused = check_named_program(LANE, "swm", Some("other")).unwrap_err();
+    assert!(matches!(refused, AssignError::Refused(_)), "{refused:?}");
+    assert!(!refused.operational(), "a refusal exits 3, not 4");
+    assert!(
+        refused
+            .to_string()
+            .contains("roster of program swm, not other")
+    );
+    assert!(check_named_program(LANE, "swm", Some("swm")).is_ok());
+    assert!(check_named_program(LANE, "swm", None).is_ok());
 }

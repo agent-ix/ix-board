@@ -108,8 +108,99 @@ pub fn contains_ticket(text: &str, identifier: &str) -> bool {
     })
 }
 
+/// The tickets an open PR without Block identity reaches, and the route: the tickets it is
+/// attached to in the tracker when there are any, else those its title or branch names.
+#[must_use]
+#[implements("FR-069-AC-4", "FR-069-AC-12")]
+pub fn matched_tickets<'a>(
+    url: &str,
+    title: &str,
+    head_ref: &str,
+    issues: &[&'a Issue],
+) -> (Vec<&'a Issue>, Via) {
+    let attached = issues
+        .iter()
+        .filter(|issue| issue.pull_requests.iter().any(|fact| fact.url == url))
+        .copied()
+        .collect::<Vec<_>>();
+    if !attached.is_empty() {
+        return (attached, Via::Attachment);
+    }
+    let named = issues
+        .iter()
+        .filter(|issue| {
+            contains_ticket(title, &issue.identifier)
+                || contains_ticket(head_ref, &issue.identifier)
+        })
+        .copied()
+        .collect::<Vec<_>>();
+    (named, Via::TicketId)
+}
+
+/// The repository (`owner/name`, lower case) and number of a GitHub pull-request URL.
+#[must_use]
+pub fn pull_request_key(url: &str) -> Option<(String, u64)> {
+    let rest = url.strip_prefix("https://github.com/")?;
+    let (repository, number) = rest.split_once("/pull/")?;
+    let number = number.split(['/', '#', '?']).next()?.parse().ok()?;
+    Some((repository.to_ascii_lowercase(), number))
+}
+
+/// The work a lane holds, as the lane pull-request rule reads it.
+#[derive(Clone, Debug, Default)]
+pub struct LaneWork<'a> {
+    /// The Block the lane's token names.
+    pub block: Option<BlockSlug>,
+    /// The ticket identifiers of the lane scope.
+    pub tickets: Vec<String>,
+    /// The PR the lane's roster binding requests: repository (`owner/name`) and number.
+    pub requested: Option<(&'a str, u64)>,
+}
+
+/// Whether an open PR is the lane's: it belongs to the lane's Block, the lane's binding requests
+/// it, or it has no Block identity, belongs to no other Block and reaches a lane scope ticket by
+/// attachment or ticket identifier. `issues` is the tracker snapshot the tickets are read from.
+#[must_use]
+#[implements("FR-069-AC-12", "FR-034-AC-52")]
+pub fn lane_owns_pr(
+    lane: &LaneWork<'_>,
+    url: &str,
+    title: &str,
+    head_ref: &str,
+    issues: &[&Issue],
+) -> bool {
+    match block_identity(title, head_ref) {
+        BlockIdentity::Block { slug, .. } => return lane.block.as_ref() == Some(&slug),
+        BlockIdentity::Mismatch { .. } => return false,
+        BlockIdentity::None => {}
+    }
+    if let (Some((repository, number)), Some(key)) = (lane.requested, pull_request_key(url))
+        && key == (repository.to_ascii_lowercase(), number)
+    {
+        return true;
+    }
+    let (mut matched, _) = matched_tickets(url, title, head_ref, issues);
+    if matched.is_empty() {
+        // A PR naming a lane ticket the snapshot does not hold is still reached by its id.
+        return lane
+            .tickets
+            .iter()
+            .any(|ticket| contains_ticket(title, ticket) || contains_ticket(head_ref, ticket));
+    }
+    let through = block_through_tickets(&matched);
+    if through.is_some() && through == lane.block {
+        return true;
+    }
+    matched.retain(|issue| {
+        lane.tickets
+            .iter()
+            .any(|ticket| ticket.eq_ignore_ascii_case(&issue.identifier))
+    });
+    !matched.is_empty() && through.is_none()
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use ix_trace_rs::trace;
 
     use super::*;

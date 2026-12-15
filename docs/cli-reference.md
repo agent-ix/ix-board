@@ -1496,8 +1496,9 @@ and `defects`. Lane records are `.rows[]`; there is no top-level `lanes` key.
 
 With a selected program, a lane that would be IDLE because its turn was not read and it owns no
 running work (`turn_unknown_no_owned_work`) is checked against the tick-written open-PR record:
-it is `WAITING(open_pr)` when the record shows an open PR of the lane (a Block PR of the lane's
-Block, or a PR naming a ticket of the lane scope), stays IDLE when it shows none, and stays IDLE
+it is `WAITING(open_pr)` when the record shows an open PR of the lane (a PR of the lane's Block,
+the PR its roster binding requests, or a PR without Block identity that belongs to no other Block
+and is attached to or names a ticket of the lane scope, read from the cached tracker snapshot), stays IDLE when it shows none, and stays IDLE
 with `evidence_complete` false when the record is absent, partial or older than two tick
 intervals. `fleet status` makes no GitHub request.
 

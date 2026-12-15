@@ -408,12 +408,32 @@ impl AssignRequest {
     }
 }
 
+/// Refuses `--program` when it names a program other than `roster_program`, the one whose
+/// roster lists `lane`. Callers run it before any ticket read or write.
+///
+/// # Errors
+///
+/// [`AssignError::Refused`] (exit 3) on a mismatch.
+#[implements("FR-035-AC-23")]
+pub fn check_named_program(
+    lane: &str,
+    roster_program: &str,
+    named: Option<&str>,
+) -> Result<(), AssignError> {
+    match named {
+        Some(named) if named != roster_program => Err(AssignError::Refused(format!(
+            "lane {lane} is on the roster of program {roster_program}, not {named}"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The refusal text for a ticket another lane holds.
 #[implements("FR-035-AC-4")]
 fn assigned_elsewhere(ticket: &str, lane: &str, off_roster: bool) -> String {
     if off_roster {
         format!(
-            "ticket {ticket} is already assigned to lane {lane}, which is on no program roster; 
+            "ticket {ticket} is already assigned to lane {lane}, which is on no program roster; \
              free it with `ix-board scope clear --lane {lane}`"
         )
     } else {

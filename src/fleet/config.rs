@@ -159,6 +159,8 @@ pub struct FleetConfig {
     pub membership: Option<std::sync::Arc<crate::WorkspaceSnapshot>>,
     /// The selected program's assignment mode; `ready_queue` without a program.
     pub assignment: crate::program_review::AssignmentMode,
+    /// The PRs the selected program's roster bindings request, per lane.
+    pub requested_prs: Vec<super::open_prs::RequestedPr>,
 }
 
 impl Default for FleetConfig {
@@ -194,6 +196,7 @@ impl Default for FleetConfig {
             github_repositories: Vec::new(),
             membership: None,
             assignment: crate::program_review::AssignmentMode::ReadyQueue,
+            requested_prs: Vec::new(),
         }
     }
 }
@@ -237,6 +240,19 @@ impl FleetConfig {
         self.github_repositories = program.repositories();
         self.scope_lanes = Some(program.lane_addresses());
         self.assignment = program.scope().assignment;
+        self.requested_prs = program
+            .scope()
+            .lanes
+            .iter()
+            .filter_map(|lane| {
+                let binding = lane.binding.as_ref()?;
+                Some(super::open_prs::RequestedPr {
+                    lane: lane.address.clone(),
+                    repository: binding.domain.clone(),
+                    number: binding.request.as_ref()?.pr?,
+                })
+            })
+            .collect();
         let mut unique_repositories = self.github_repositories.clone();
         unique_repositories.sort();
         unique_repositories.dedup();

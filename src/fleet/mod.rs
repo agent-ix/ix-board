@@ -55,6 +55,64 @@ pub fn status_report(config: &FleetConfig, sources: &Sources, now_ms: i64) -> Fl
     report
 }
 
+/// Where the tick-written open-PR record of a program is read from.
+pub trait OpenPrRecords {
+    /// The program's record, `None` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// The store could not be read.
+    fn read(&self, program: &str) -> Result<Option<open_prs::OpenPrRecord>, String>;
+}
+
+/// The record in the relay's Redis.
+pub struct RelayOpenPrRecords;
+
+impl OpenPrRecords for RelayOpenPrRecords {
+    fn read(&self, program: &str) -> Result<Option<open_prs::OpenPrRecord>, String> {
+        open_prs::read(program)
+    }
+}
+
+/// The status report of `fleet status`: [`status_report`], then, for a selected program, the
+/// open-PR fact from the tick-written record and the cached tracker snapshot. It holds no
+/// GitHub reader; an unreadable record counts as absent.
+#[implements("FR-034-AC-52", "FR-034-AC-53")]
+pub fn program_status_report(
+    config: &FleetConfig,
+    sources: &Sources,
+    now_ms: i64,
+    records: &dyn OpenPrRecords,
+) -> FleetReport {
+    let mut report = status_report(config, sources, now_ms);
+    apply_program_facts(&mut report, config, records);
+    report
+}
+
+/// The facts of a selected program on a built report: the open-PR fact from the tick-written
+/// record, the cached tracker snapshot in `config.membership` and the roster's requested PRs.
+#[implements("FR-034-AC-52", "FR-034-AC-53")]
+pub fn apply_program_facts(
+    report: &mut FleetReport,
+    config: &FleetConfig,
+    records: &dyn OpenPrRecords,
+) {
+    if let Some(program) = config.program.as_deref() {
+        let record = records.read(program).ok().flatten();
+        let bound_ms =
+            i64::try_from(open_prs::record_bound(config).as_millis()).unwrap_or(i64::MAX);
+        let run_ms = report.run_ms;
+        open_prs::apply_open_pr_fact(
+            report,
+            record.as_ref(),
+            config.membership.as_deref(),
+            &config.requested_prs,
+            run_ms,
+            bound_ms,
+        );
+    }
+}
+
 /// Runs the engine once against the live relay and the Prometheus series `config` names, at the
 /// local clock.
 #[implements("FR-034-AC-17")]
@@ -85,16 +143,12 @@ fn live_status(config: &FleetConfig, selected: Option<&[String]>) -> FleetReport
         .map_or(0, |elapsed| {
             i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
         });
-    let mut report = status_report(config, &Sources { relay, series }, now_ms);
-    // The open-PR fact comes only from the tick-written record: status makes no GitHub request.
-    if let Some(program) = config.program.as_deref() {
-        let record = open_prs::read(program).ok().flatten();
-        let bound_ms =
-            i64::try_from(open_prs::record_bound(config).as_millis()).unwrap_or(i64::MAX);
-        let run_ms = report.run_ms;
-        open_prs::apply_open_pr_fact(&mut report, record.as_ref(), run_ms, bound_ms);
-    }
-    report
+    program_status_report(
+        config,
+        &Sources { relay, series },
+        now_ms,
+        &RelayOpenPrRecords,
+    )
 }
 
 use thiserror::Error as ThisError;
