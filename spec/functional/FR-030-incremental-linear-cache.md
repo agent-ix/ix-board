@@ -70,6 +70,7 @@ data is requested; a summary-only command SHALL reconcile only summary catalogs.
 | FR-030-AC-5 | Two retro workers sharing a fixture cache reuse the centrally coordinated snapshot/delta without each probing and forcing a full workspace fetch; ticket/history requests remain covered by the shared quota meter. | Test |
 | FR-030-AC-6 | Fixtures independently change source endpoint, workspace, credential-derived authorization identity, cache-model/schema version, and dataset coverage while retaining overlapping stable record IDs; each mismatch (or absent compatibility metadata) requires a full baseline, never merges or returns the old partition as fallback, and a failed/blocked baseline exposes no old-partition records. An exact partition match permits incremental reuse; changing credentials does not reset the shared quota allowance. | Test |
 | FR-030-AC-7 | Given a delta whose changed issue names a milestone created after its project's `updatedAt`, with no project in the delta, the held project gains the milestone, a milestone selector resolves it without warnings, and the refresh sends only the ordinary delta requests. | Test |
+| FR-030-AC-8 | Every cached issue carries its label names and `labels_complete`, read in the main issue query; `labels_complete` is false when the label page has more entries. The cache model version is part of the cache key, so snapshots with labels are held under a new key and a snapshot without labels is never read as one with labels. | Test |
 
 ## Dependencies
 

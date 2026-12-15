@@ -61,7 +61,7 @@ started, attached to an open PR or represented by a live branch is not unowned w
 NO_READY_WORK requires complete scope, lane, assignment, blocker, PR and branch inventory; it is
 scoped absence of unowned ready work, never permission to widen scope.
 
-The coordinator store has schema version 3 and holds only cached state. A store of any other
+The coordinator store and report have schema version 4 and the store holds only cached state. A store of any other
 version is discarded on open: its report, condition, binding-hint and prompt-budget tables are
 dropped and rebuilt empty. Nothing is converted.
 
@@ -114,6 +114,8 @@ When a lane's observed ticket is outside its lane scope, the lane carries an `ou
 | FR-054-AC-20 | The membership revision is a hash of the lower-case `linear_team`, the set of lower-case project names and the set of lower-case repository names; editing lanes, roles, `owns`, slots, the plan or comments leaves it unchanged. A cached report and the idle continuity of its lanes are keyed by both revisions: after a project, repository or `linear_team` edit the Stop hook does not claim from the earlier report, and an idle lane starts a new idle run. | Test |
 | FR-054-AC-21 | A coordinator store of another schema version (an earlier build's cached report with retired field names) is discarded on open and rebuilt empty; refresh then succeeds without a decode error. | Test |
 | FR-054-AC-22 | The guard shares fleet tick delivery eligibility (FR-038-AC-30). It prompts only the first actionable assignment in lane order, including existing started duties. Open blocked assignments reserve the lane even when other work is available. Only authorized new coding starts enter the unowned ready pool. Cached reports without fresh eligibility evidence cannot prompt staffing or continuation. | Test |
+| FR-054-AC-23 | `ready_queue` programs keep the rules above. In `blocks` and `chunks` mode: an idle lane with nothing assigned raises `NeedsAssignment` whatever the ready queue holds; it is suppressed only when ownership is unknown (`ownership_unknown`) or by the idle threshold; its action names `ix-board fleet assign --block <slug>` (blocks) or the next plan chunk (chunks) and lists no ready candidates; delivery applies no ready-count or ready-actionable gate to it; it recovers when the lane works, waits or holds a non-empty scope, and stays open while the lane is idle and unassigned; NO_READY_WORK is never reported. | Test |
+| FR-054-AC-24 | A lane is judged on its own fleet row and its own faults: a defect on another lane or host leaves its findings eligible, the report and inventory carry `evidence_complete` in place of `complete`, and the result is UNKNOWN only when a lane that is not parked lacks evidence and nothing is actionable. | Test |
 ## Operational Limits
 
 The scheduled check is required: Stop cannot wake an already idle coordinator and does not run
