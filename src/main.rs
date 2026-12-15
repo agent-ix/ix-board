@@ -569,6 +569,13 @@ enum RetroCommand {
         /// Trailing window for window metrics: seconds, minutes, hours or days (90s, 20m, 4h, 2d).
         #[arg(long, default_value = retro::DEFAULT_WINDOW)]
         window: String,
+        /// Bound the whole run (90s, 5m): collection runs in a supervised process stopped at the
+        /// deadline, and a stopped run commits nothing.
+        #[arg(long, value_parser = parse_duration)]
+        timeout: Option<u64>,
+        /// Internal process supervised by `--timeout`.
+        #[arg(long, hide = true)]
+        deadline_worker: bool,
     },
     /// Compare the latest snapshot with the previous one and the baseline, reading only the store.
     Delta {
@@ -856,6 +863,20 @@ fn main() -> std::process::ExitCode {
     } = &cli.command
     {
         return tick_supervisor::run(std::time::Duration::from_secs(*timeout), cli.json);
+    }
+    if let Command::Retro {
+        command:
+            RetroCommand::Snapshot {
+                timeout: Some(timeout),
+                deadline_worker: false,
+                ..
+            },
+    } = &cli.command
+    {
+        return tick_supervisor::run_retro_snapshot(
+            std::time::Duration::from_secs(*timeout),
+            cli.json,
+        );
     }
     match cli.command {
         Command::Lead { command } => return ix_board::lead::run(command),
@@ -1352,8 +1373,15 @@ fn run(command: Command) -> Result<Output, Error> {
                     config,
                     program,
                     window,
+                    deadline_worker,
+                    ..
                 },
-        } => run_retro_snapshot(config.as_deref(), program.as_deref(), &window),
+        } => run_retro_snapshot(
+            config.as_deref(),
+            program.as_deref(),
+            &window,
+            deadline_worker,
+        ),
         Command::Retro {
             command: RetroCommand::Delta { config, program },
         } => run_retro_delta(config.as_deref(), program.as_deref()).map(Output::RetroDelta),
@@ -2382,7 +2410,14 @@ fn run_retro_snapshot(
     config_path: Option<&std::path::Path>,
     program: Option<&str>,
     window: &str,
+    deadline_worker: bool,
 ) -> Result<Output, Error> {
+    // A supervised run reports each finished stage so a stopped run can name the rest.
+    let stage = |name: &str| {
+        if deadline_worker {
+            eprintln!("{}{name}", tick_supervisor::STAGE_MARKER);
+        }
+    };
     let config = retro_config(config_path, program)?;
     let window_secs = retro::parse_window(window).map_err(retro::RetroError::from)?;
     let store = retro::Store::from_env(&config.team).map_err(retro::RetroError::from)?;
@@ -2407,7 +2442,15 @@ fn run_retro_snapshot(
         source: cost.as_ref(),
         key_owners: &key_owners,
     };
-    let record = retro::run_snapshot(&config, window_secs, now, &sources, Some(&input), &store)?;
+    let record = retro::run_snapshot_staged(
+        &config,
+        window_secs,
+        now,
+        &sources,
+        Some(&input),
+        &store,
+        &stage,
+    )?;
     if let Some(notice) = retro::unavailable_notice(&record) {
         eprintln!("{notice}");
     }

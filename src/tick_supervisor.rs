@@ -70,6 +70,80 @@ pub(super) fn run(timeout: Duration, json: bool) -> ExitCode {
     }
 }
 
+/// Prefix of the stage lines a supervised retro snapshot writes to stderr.
+pub(super) const STAGE_MARKER: &str = "ix-board-retro-stage-done: ";
+
+/// The stages a stopped snapshot did not finish, from the stage lines it wrote.
+#[implements("FR-024-AC-27")]
+fn unfinished_stages(stderr: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(stderr);
+    let done: Vec<&str> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix(STAGE_MARKER))
+        .collect();
+    ix_board::retro::SNAPSHOT_STAGES
+        .iter()
+        .filter(|stage| !done.contains(stage))
+        .map(|stage| (*stage).to_owned())
+        .collect()
+}
+
+fn without_stage_lines(stderr: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| !line.starts_with(STAGE_MARKER))
+        .map(|line| format!("{line}\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// `retro snapshot --timeout`: runs the snapshot in a supervised child and stops it at the
+/// deadline. A stopped run commits nothing (the record is written last), names the stages that
+/// did not finish and exits 1.
+#[implements("FR-024-AC-27")]
+pub(super) fn run_retro_snapshot(timeout: Duration, json: bool) -> ExitCode {
+    let command = match std::env::current_exe() {
+        Ok(executable) => {
+            let mut command = Command::new(executable);
+            command
+                .args(std::env::args_os().skip(1))
+                .arg("--deadline-worker");
+            command
+        }
+        Err(error) => {
+            eprintln!("retro snapshot: {error}");
+            return ExitCode::from(4);
+        }
+    };
+    match supervise_partial(command, timeout) {
+        Ok((status, stdout, stderr)) => {
+            let _ = std::io::stdout().write_all(&stdout);
+            let _ = std::io::stderr().write_all(&without_stage_lines(&stderr));
+            ExitCode::from(status)
+        }
+        Err(stderr) => {
+            let unfinished = unfinished_stages(&stderr);
+            let _ = std::io::stderr().write_all(&without_stage_lines(&stderr));
+            let report = serde_json::json!({
+                "status": "timeout",
+                "timeout_secs": timeout.as_secs(),
+                "committed": false,
+                "unfinished": unfinished,
+            });
+            if json {
+                println!("{report}");
+            } else {
+                println!(
+                    "retro snapshot stopped after {}s; nothing committed; unfinished: {}",
+                    timeout.as_secs(),
+                    unfinished.join("; ")
+                );
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
 fn supervise(timeout: Duration) -> Result<(u8, Vec<u8>, Vec<u8>), String> {
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let mut command = Command::new(executable);
@@ -80,12 +154,26 @@ fn supervise(timeout: Duration) -> Result<(u8, Vec<u8>, Vec<u8>), String> {
 }
 
 fn supervise_command(
-    mut command: Command,
+    command: Command,
     timeout: Duration,
 ) -> Result<(u8, Vec<u8>, Vec<u8>), String> {
-    let deadline = Instant::now()
-        .checked_add(timeout)
-        .ok_or("tick timeout is outside the supported clock range")?;
+    supervise_partial(command, timeout).map_err(|_| {
+        format!(
+            "tick exceeded {}s; sources incomplete; inspect ledger for a transaction committed before cancellation (tick_id=0 means no acknowledged result)",
+            timeout.as_secs()
+        )
+    })
+}
+
+/// Runs `command` in its own process group until it exits or `timeout` passes. On the
+/// deadline the group is killed and the stderr written so far is returned as the error.
+fn supervise_partial(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<(u8, Vec<u8>, Vec<u8>), Vec<u8>> {
+    let Some(deadline) = Instant::now().checked_add(timeout) else {
+        return Err(b"timeout is outside the supported clock range\n".to_vec());
+    };
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -95,11 +183,21 @@ fn supervise_command(
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
-    let stdout = capture(child.stdout.take().ok_or("tick stdout unavailable")?);
-    let stderr = capture(child.stderr.take().ok_or("tick stderr unavailable")?);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("{error}\n").into_bytes())?;
+    let (Some(out_pipe), Some(err_pipe)) = (child.stdout.take(), child.stderr.take()) else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(b"child output unavailable\n".to_vec());
+    };
+    let stdout = capture(out_pipe);
+    let stderr = capture(err_pipe);
     loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+        if let Some(status) = child
+            .try_wait()
+            .map_err(|error| format!("{error}\n").into_bytes())?
+        {
             kill_group(child.id());
             let out = stdout.recv_timeout(deadline.saturating_duration_since(Instant::now()));
             let err = stderr.recv_timeout(deadline.saturating_duration_since(Instant::now()));
@@ -117,14 +215,13 @@ fn supervise_command(
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    // A source subprocess must not outlive the cancelled tick or retain its output pipes.
+    // A source subprocess must not outlive the cancelled run or retain its output pipes.
     kill_group(child.id());
     let _ = child.kill();
     let _ = child.wait();
-    Err(format!(
-        "tick exceeded {}s; sources incomplete; inspect ledger for a transaction committed before cancellation (tick_id=0 means no acknowledged result)",
-        timeout.as_secs()
-    ))
+    Err(stderr
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap_or_default())
 }
 
 fn kill_group(id: u32) {
@@ -150,6 +247,25 @@ mod tests {
         let reason = result.unwrap_err();
         assert!(reason.contains("sources incomplete"));
         assert!(reason.contains("tick_id=0"));
+    }
+
+    #[test]
+    #[trace("FR-024-AC-27")]
+    fn a_stopped_snapshot_names_the_stages_it_did_not_finish() {
+        let mut command = Command::new("sh");
+        command.args([
+            "-c",
+            &format!("echo '{STAGE_MARKER}store_read' >&2; echo note >&2; sleep 30"),
+        ]);
+        let stderr = supervise_partial(command, Duration::from_millis(300)).unwrap_err();
+        let unfinished = unfinished_stages(&stderr);
+        assert_eq!(unfinished.len(), ix_board::retro::SNAPSHOT_STAGES.len() - 1);
+        assert!(!unfinished.iter().any(|stage| stage == "store_read"));
+        assert!(
+            unfinished.iter().any(|stage| stage == "store_write"),
+            "nothing committed"
+        );
+        assert_eq!(without_stage_lines(&stderr), b"note\n");
     }
 }
 

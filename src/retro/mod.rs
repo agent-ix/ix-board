@@ -84,9 +84,37 @@ pub fn run_snapshot(
     cost: Option<&cost::CostInput<'_>>,
     store: &Store,
 ) -> Result<Record, RetroError> {
+    run_snapshot_staged(config, window_secs, now, sources, cost, store, &|_| {})
+}
+
+/// The stages of a snapshot run, in order. A supervised run reports each one as it finishes.
+pub const SNAPSHOT_STAGES: [&str; 4] = [
+    "store_read",
+    "collection (linear, github, herdr, gate_log, relay, local)",
+    "cost",
+    "store_write",
+];
+
+/// [`run_snapshot`], calling `stage` with each entry of [`SNAPSHOT_STAGES`] as it finishes. The
+/// record is written in the last stage only, so a run stopped earlier commits nothing.
+///
+/// # Errors
+///
+/// As [`run_snapshot`].
+#[implements("FR-024-AC-27")]
+pub fn run_snapshot_staged(
+    config: &RetroConfig,
+    window_secs: u64,
+    now: f64,
+    sources: &Sources<'_>,
+    cost: Option<&cost::CostInput<'_>>,
+    store: &Store,
+    stage: &dyn Fn(&str),
+) -> Result<Record, RetroError> {
     config.validate_department()?;
     store.check_writable()?;
     let stored = store.read_all()?;
+    stage(SNAPSHOT_STAGES[0]);
     let frame = Frame {
         now,
         window_secs,
@@ -104,8 +132,11 @@ pub fn run_snapshot(
         .or_else(|| stored.first())
         .and_then(|r| r.department.as_ref());
     let mut record = collect_snapshot(config, frame, sources, previous, baseline)?;
+    stage(SNAPSHOT_STAGES[1]);
     record.cost = cost.map(|input| cost::collect(config, frame, sources, input));
+    stage(SNAPSHOT_STAGES[2]);
     store.append(&record)?;
+    stage(SNAPSHOT_STAGES[3]);
     Ok(record)
 }
 
