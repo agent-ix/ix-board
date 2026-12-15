@@ -1596,7 +1596,10 @@ fn run_fleet_status(program: Option<&str>) -> Result<ix_board::fleet::FleetRepor
     let tick_settings = match ix_board::fleet::tick::TickSettings::from_toml(settings.as_ref()) {
         Ok(settings) => settings,
         Err(error) => {
-            report.add_unreadable_source("config:fleet_tick", error.to_string());
+            report.add_unreadable_source(
+                ix_board::fleet::UnscopedSource::ConfigFleetTick,
+                error.to_string(),
+            );
             ix_board::fleet::tick::TickSettings::default()
         }
     };
@@ -5970,20 +5973,19 @@ mod tests {
     fn fleet_exit_status_fails_only_when_no_lane_was_read() {
         let base = FleetReport {
             schema_version: 3,
-            complete: true,
+            evidence_complete: true,
             run_ms: 1_000,
             rows: Vec::new(),
             hosts: Vec::new(),
             defects: Vec::new(),
-            notices: vec![Defect {
-                kind: DefectKind::StaleRegistration,
-                source: "relay.registry".into(),
-                host: None,
-                lane: Some("host-a:team:gone".into()),
-                reason: "registration has no verified place".into(),
-                observed_ms: 1_000,
-                first_seen_ms: None,
-            }],
+            notices: vec![Defect::notice(
+                DefectKind::StaleRegistration,
+                "relay.registry",
+                None,
+                Some("host-a:team:gone".into()),
+                "registration has no verified place",
+                1_000,
+            )],
             host_busy: Default::default(),
             relay_unavailable: false,
         };
@@ -6006,22 +6008,24 @@ mod tests {
             scope: None,
             pause: None,
             thresholds_defaulted: false,
+            evidence_complete: true,
             schema_version: ix_board::fleet::SCHEMA_VERSION,
         };
-        let host_defect = |kind, source: &str| Defect {
-            kind,
-            source: source.into(),
-            host: Some("host-a".into()),
-            lane: Some("host-a:team:lane".into()),
-            reason: "source timed out".into(),
-            observed_ms: 1_000,
-            first_seen_ms: None,
+        let host_defect = |kind, source: &str| {
+            Defect::for_lane(
+                kind,
+                source,
+                "host-a",
+                "host-a:team:lane",
+                "source timed out",
+                1_000,
+            )
         };
 
         // One host's unreadable lane, UNKNOWN row or contradiction stays on its row; the run
         // still exits 0 because other rows were read.
         let mut one_host_failed = base.clone();
-        one_host_failed.complete = false;
+        one_host_failed.evidence_complete = false;
         one_host_failed.rows = vec![
             row(
                 "host-a:team:lane",
@@ -6046,14 +6050,14 @@ mod tests {
         );
         let json = encode_output_json(&Output::Fleet(one_host_failed.clone())).unwrap();
         let report: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(report["complete"], false);
+        assert_eq!(report["evidence_complete"], false);
         assert_eq!(report["rows"].as_array().unwrap().len(), 2);
         assert_eq!(report["notices"][0]["kind"], "stale_registration");
         assert_eq!(report["defects"].as_array().unwrap().len(), 2);
 
         // No row could be read: the run fails.
         let mut no_rows = base.clone();
-        no_rows.complete = false;
+        no_rows.evidence_complete = false;
         no_rows.notices.clear();
         no_rows
             .defects
@@ -6131,7 +6135,9 @@ mod tests {
             schema_version: ix_board::fleet::tick::TICK_SCHEMA_VERSION,
             tick_id: 7,
             relay_ms: 1_000,
-            complete: false,
+            evidence_complete: false,
+            incomplete_lanes: Vec::new(),
+            incomplete_hosts: Vec::new(),
             actions: Vec::new(),
             suppressed: Vec::new(),
             unavailable: Vec::new(),

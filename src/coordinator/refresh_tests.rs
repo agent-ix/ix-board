@@ -77,7 +77,7 @@ fn fault_observation(at: i64, binding: Option<Binding>) -> Observation {
             member_tickets: BTreeSet::new(),
             actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
-            complete: false,
+            evidence_complete: false,
             unavailable: vec!["worker source unavailable".into()],
         },
         faults: BTreeMap::from([("worker_source".into(), "worker evidence unavailable".into())]),

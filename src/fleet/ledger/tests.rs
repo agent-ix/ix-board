@@ -26,6 +26,7 @@ fn row(lane: &str, class: ClassKind) -> LaneRow {
         scope: None,
         pause: None,
         thresholds_defaulted: false,
+        evidence_complete: true,
         schema_version: 1,
     }
 }
@@ -33,11 +34,12 @@ fn row(lane: &str, class: ClassKind) -> LaneRow {
 fn report(at_min: i64, lanes: &[(&str, ClassKind)]) -> FleetReport {
     FleetReport {
         schema_version: 1,
-        complete: true,
+        evidence_complete: true,
         run_ms: at_min * MIN,
         rows: lanes.iter().map(|(l, c)| row(l, *c)).collect(),
         hosts: vec![HostSummary {
             host: "mac".to_owned(),
+            evidence_complete: true,
             lanes: lanes.len(),
             working: lanes
                 .iter()
@@ -56,15 +58,14 @@ fn report(at_min: i64, lanes: &[(&str, ClassKind)]) -> FleetReport {
 }
 
 fn defect(source: &str, at_min: i64) -> Defect {
-    Defect {
-        kind: DefectKind::UnreadableSource,
-        source: source.to_owned(),
-        host: None,
-        lane: None,
-        reason: "down".to_owned(),
-        observed_ms: at_min * MIN,
-        first_seen_ms: None,
-    }
+    Defect::notice(
+        DefectKind::UnreadableSource,
+        source,
+        None,
+        None,
+        "down",
+        at_min * MIN,
+    )
 }
 
 fn path() -> (tempfile::TempDir, PathBuf) {
@@ -254,7 +255,7 @@ fn a_ledger_path_inside_a_git_work_tree_is_refused_and_reported() {
     };
     let mut live = report(0, &[("a", ClassKind::Idle)]);
     record_status(&config, &mut live);
-    assert!(!live.complete);
+    assert!(!live.evidence_complete);
     assert_eq!(live.rows.len(), 1);
     let unwritable: Vec<_> = live
         .defects

@@ -80,7 +80,7 @@ fn observation(at: i64, lanes: Vec<LaneObservation>, ready: &[&str]) -> Observat
                 .map(|ticket| ((*ticket).to_owned(), "Coding".into()))
                 .collect(),
             terminal_tickets: BTreeMap::new(),
-            complete: true,
+            evidence_complete: true,
             unavailable: Vec::new(),
         },
         faults: BTreeMap::new(),
@@ -176,7 +176,7 @@ fn missing_or_unknown_observations_break_idle_without_erasing_reminder_history()
         &[],
     );
     unknown.lanes[0].unavailable = Some("owned-worker source unavailable".into());
-    unknown.inventory.complete = false;
+    unknown.inventory.evidence_complete = false;
     unknown.inventory.unavailable.push("worker source".into());
     let report = store
         .observe(PROGRAM, &entry(true), unknown)
@@ -346,7 +346,7 @@ fn partial_empty_inventory_is_unknown_and_does_not_resolve_staffing_condition() 
     let initial = mature(&mut store, PROGRAM, None);
     let id = initial.findings[0].id.clone();
     let mut partial = observation(START + 15 * MINUTE, vec![lane(ClassKind::Idle, None)], &[]);
-    partial.inventory.complete = false;
+    partial.inventory.evidence_complete = false;
     partial
         .inventory
         .unavailable
@@ -354,7 +354,7 @@ fn partial_empty_inventory_is_unknown_and_does_not_resolve_staffing_condition() 
     let report = store
         .observe(PROGRAM, &entry(true), partial)
         .expect("partial observation");
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert!(!matches!(
         report.result,
         ResultKind::Clear | ResultKind::NoReadyWork
@@ -404,7 +404,7 @@ fn three_reminders_escalate_once_and_unknown_or_restart_cannot_reset_budget() {
         &[],
     );
     unknown.lanes[0].unavailable = Some("probe temporarily unreadable".into());
-    unknown.inventory.complete = false;
+    unknown.inventory.evidence_complete = false;
     let report = reopened
         .observe(PROGRAM, &entry(true), unknown)
         .expect("unknown sample");
@@ -616,7 +616,7 @@ fn long_unicode_source_diagnostics_produce_a_bounded_valid_prompt() {
     let mut store =
         open_test_store(&directory.path().join("guard.sqlite3")).expect("scratch store");
     let mut faulty = observation(START, vec![lane(ClassKind::Unknown, None)], &[]);
-    faulty.inventory.complete = false;
+    faulty.inventory.evidence_complete = false;
     for index in 0..4 {
         faulty
             .faults
@@ -897,7 +897,7 @@ fn a_foreign_assignment_head_is_a_source_fault_and_never_an_idle_push() {
     }
     let report = report.expect("foreign head checked through idle threshold");
     assert_eq!(report.result, ResultKind::Unknown);
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert!(
         report
             .findings
@@ -939,7 +939,7 @@ fn nonworking_undetermined_or_stalled_classes_cannot_fall_through_to_settled_no_
             ResultKind::Unknown,
             "{class:?} cannot be reported as settled"
         );
-        assert!(!report.complete);
+        assert!(!report.evidence_complete);
         assert!(
             report
                 .findings
@@ -961,7 +961,7 @@ fn fresh_terminal_evidence_resolves_assigned_work_despite_unrelated_readiness_fa
         vec![lane(ClassKind::Idle, Some("SWM-1"))],
         &[],
     );
-    completed.inventory.complete = false;
+    completed.inventory.evidence_complete = false;
     completed
         .inventory
         .terminal_tickets
@@ -1241,7 +1241,7 @@ fn known_ready_candidate_remains_actionable_when_an_unrelated_candidate_is_unkno
     let mut current = lane(ClassKind::Idle, None);
     current.idle_proven_since_ms = Some(START);
     let mut partial = observation(at, vec![current], &["SWM-99"]);
-    partial.inventory.complete = false;
+    partial.inventory.evidence_complete = false;
     partial.faults.insert(
         "scope_inventory".into(),
         "SWM-OTHER candidate ownership unknown".into(),
@@ -1249,7 +1249,7 @@ fn known_ready_candidate_remains_actionable_when_an_unrelated_candidate_is_unkno
     let report = store
         .observe(PROGRAM, &entry(true), partial)
         .expect("positive and unknown evidence");
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert_eq!(report.result, ResultKind::ActionRequired);
     assert!(
         report
@@ -1319,7 +1319,7 @@ fn dead_lane_observation(at: i64) -> Observation {
     let mut dead = lane(ClassKind::Unknown, None);
     dead.unavailable = Some("pane exited 40 minutes ago".into());
     let mut sample = observation(at, vec![dead], &[]);
-    sample.inventory.complete = false;
+    sample.inventory.evidence_complete = false;
     for (source, reason) in [
         ("lane", "pane exited 40 minutes ago"),
         ("fleet.activity", "activity source unreadable"),
@@ -1507,7 +1507,7 @@ fn conditions_for_lanes_that_left_the_scope_are_pruned() {
         vec![lane(ClassKind::Working, None)],
         &[],
     );
-    after.inventory.complete = false;
+    after.inventory.evidence_complete = false;
     let report = store
         .observe(PROGRAM, &entry(true), after)
         .expect("narrowed scope observation");
@@ -1558,7 +1558,7 @@ fn staffing_conditions_for_an_unrelated_lane_that_left_the_scope_are_pruned() {
         vec![lane(ClassKind::Working, None)],
         &[],
     );
-    after.inventory.complete = false;
+    after.inventory.evidence_complete = false;
     let report = store
         .observe(PROGRAM, &entry(true), after)
         .expect("narrowed scope observation");
@@ -1584,7 +1584,7 @@ fn an_escalated_lane_group_survives_changing_member_sources() {
     assert!(claim(&mut store, PROGRAM, START).is_some());
     let later = START + 20 * MINUTE;
     let mut changed = observation(later, vec![lane(ClassKind::Working, None)], &[]);
-    changed.inventory.complete = false;
+    changed.inventory.evidence_complete = false;
     changed.faults.insert(
         format!("relay.activity:{LANE}"),
         "relay heartbeat missing".into(),
@@ -1662,7 +1662,7 @@ fn a_paused_lane_is_parked_with_no_findings_and_left_out_of_completeness_and_wai
         .observe(PROGRAM, &entry(true), sample)
         .expect("paused observation");
     assert!(report.findings.is_empty(), "{:?}", report.findings);
-    assert!(report.complete);
+    assert!(report.evidence_complete);
     assert_eq!(report.result, ResultKind::Waiting);
     assert_eq!(report.parked, vec![pause(LANE)]);
     assert_eq!(

@@ -303,8 +303,9 @@ finish records activity regardless of its outcome.
 `state_since_ms` tracks the current session turn or its close.
 `progress_at_ms` dates the milestone named by `progress_source`.
 A missing clock stays null. A long build alone does not make a lead overdue.
-If `complete` is false, inspect the affected leads and their evidence gaps
-before making decisions. The display retains a row even for a missing session.
+If `evidence_complete` is false, inspect the leads whose own `evidence_complete`
+is false and their evidence gaps before making decisions. Only this program's
+lanes count. The display retains a row even for a missing session.
 
 Recovery rechecks Linear comments on eligible lead checks and idle watcher
 reconciliation. A comment alone does not trigger a push. Stop and fleet reads
@@ -1382,7 +1383,7 @@ Emits one row per evaluated lane with one class: `WORKING`, `WAITING`, `IDLE`, `
 
 BLOCKED comes from hook events only. A newest `blocked` hook gives `BLOCKED(dialog)`. A newest `stop` hook whose last class is a question gives `BLOCKED(question)`. A session record newer than that hook clears the block. Pane text is never read; `herdr agent list` gives host reachability and pane presence only. A lane with no live agent, or with more than one, has an unknown turn.
 
-Exit status is 0 when the relay is readable and at least one lane row was produced, including reports with defects. Defects set `complete` to false and name the affected sources and lanes. An unreadable relay or failed report with no rows exits 1. A refused `[fleet]` configuration exits 3.
+Exit status is 0 when the relay is readable and at least one lane row was produced, including reports with defects. Defects set `evidence_complete` to false and name the affected sources and lanes. An unreadable relay or failed report with no rows exits 1. A refused `[fleet]` configuration exits 3.
 
 A lane is `PAUSED` while an operator pause set with `agent-msg work pause --lane` is in force. The pause decides the class whatever the other evidence says. The row shows when the pause ends, who set it and why: `PAUSED  paused until_ms=1764990000000 by=host-a:team:plan: quota resets at 18:00`. Its evidence names the class the other evidence gave. An expired pause is not read. `fleet saturation` counts a `PAUSED` lane as capacity no more than a `DEAD` or `UNREACHABLE` lane.
 
@@ -1424,24 +1425,28 @@ older probes refuse the unknown field explicitly.
 
 ### Fleet status JSON
 
-The top-level keys are `schema_version`, `complete`, `run_ms`, `rows`, `hosts`
+The top-level keys are `schema_version`, `evidence_complete`, `run_ms`, `rows`, `hosts`
 and `defects`. Lane records are `.rows[]`; there is no top-level `lanes` key.
 `.hosts[].lanes` counts lanes on that host.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `schema_version` | integer | Report format version |
-| `complete` | boolean | All required sources available |
+| `evidence_complete` | boolean | All required sources available and every lane classified |
 | `run_ms` | integer | Relay-clock Unix milliseconds |
 | `rows` | array | Lane records |
-| `hosts` | array | Host, lanes, working and not_working counts |
+| `hosts` | array | Host, lanes, working and not_working counts, and the host's `evidence_complete` |
 | `defects` | array | Source failures with reasons and scope |
 
 Each lane row contains `lane`, `host`, `class`, nullable `reason`, nullable
 `state_age_secs`, nullable `last_event_ms`, `evidence`, nullable
 `compile_seconds`, nullable `observed` (from the branch), nullable `scope` (the relay lane scope),
 nullable `current`, nullable `pause` (`lane`, `until_ms`,
-`reason`, `by`, `at_ms`), `thresholds_defaulted` and `schema_version`. `state_age_secs` measures age of the newest relay event.
+`reason`, `by`, `at_ms`), `thresholds_defaulted`, `evidence_complete` and `schema_version`.
+A row's `evidence_complete` is false when its class is UNKNOWN or UNREACHABLE, a
+defect names the lane or its host, a lane-less defect voids every lane, or a PR
+head record its decision needs is absent or older than twice the tick interval.
+A host's is false when a defect names the host or voids every lane. `state_age_secs` measures age of the newest relay event.
 Evidence items have `source`, `item` and nullable
 `ts_ms`. Defects carry `kind`, `source`, `reason`, nullable `host` and `lane`,
 `observed_ms` and optional `first_seen_ms`. Newer reports also carry lane
@@ -1452,17 +1457,17 @@ and this shape. Arrays are trimmed; labels are anonymized:
 
 ```json
 {
-  "schema_version": 1,
-  "complete": false,
+  "schema_version": 5,
+  "evidence_complete": false,
   "run_ms": 1795910325676,
   "rows": [{
     "lane": "host-a:project:code", "host": "host-a", "class": "IDLE",
     "reason": null, "state_age_secs": 1960, "last_event_ms": 1795908365673,
     "evidence": [{"source": "relay.activity", "item": "post_tool", "ts_ms": 1795908365673}],
     "compile_seconds": 190.0, "observed": null, "scope": null, "current": null,
-    "thresholds_defaulted": false, "schema_version": 1
+    "thresholds_defaulted": false, "evidence_complete": false, "schema_version": 5
   }],
-  "hosts": [{"host": "host-a", "lanes": 19, "working": 11, "not_working": 8}],
+  "hosts": [{"host": "host-a", "lanes": 19, "working": 11, "not_working": 8, "evidence_complete": true}],
   "defects": [{
     "host": "host-a", "lane": "host-a:project:code", "kind": "no_events",
     "source": "relay.activity",
@@ -1479,7 +1484,7 @@ ix-board fleet status --json | jq -r '.rows[] | [.lane, .class, (.reason // "-")
 ```
 
 The historical capture predates the current exit policy. Current reports can
-exit 0 with `complete:false`; inspect `complete`, `defects` and `notices` alongside
+exit 0 with `evidence_complete:false`; inspect `evidence_complete`, `defects` and `notices` alongside
 the rows. An unreadable relay produces `rows:[]` with source defects and exits 1.
 
 JSON is written to stdout. Diagnostics, including closed-registration summaries,
@@ -1487,7 +1492,7 @@ are written to stderr. Capture the streams separately before parsing:
 
 ```bash
 ix-board fleet status --json > fleet-status.json 2> fleet-status.stderr
-jq '{complete, lanes: (.rows | length), defects}' fleet-status.json
+jq '{evidence_complete, lanes: (.rows | length), defects}' fleet-status.json
 ```
 
 ## ix-board fleet tick
@@ -1537,6 +1542,8 @@ Settings come from the `[fleet_tick]` table: `stale_pr_after_secs` (default 3h),
 Sources: the ticket references of the lane scopes are read through relay-core; a read failure is a source defect (`tick.assignments`) routed as `fix_source` in the same tick. Host busy ratio comes from `ix_fleet_host_busy_ratio{host}` in the same bounded per-host watcher read used by `fleet status`. A missing, invalid, duplicate or older-than-two-push-interval ratio creates a host-scoped `prometheus.host_busy` defect and disables only that host; the tick does not reread Prometheus for ratios. Ready unassigned work (SWM-212) remains a named seam, so live `add_lane` still waits for its `ready_work()` reader; SWM-281 does not start SWM-212. Lane pull-request activity (SWM-282) remains a named seam until its reader lands. `need_ready_tickets` reads live saturation and writes one action row per owning planner project, including `project`, `requested_count`, and the existing `emitted_at` / `resolved_at` relay timestamps. A source defect becomes `fix_source` in the tick in which it first appears. `investigate_lane` goes to the lead, not the lane, when the lane is BLOCKED. A DEAD lane and an IDLE lane whose scope holds no ticket emit `route_dead_lane` and `route_idle_lane` to the orchestrator. Without `--session` the tick records the verified caller address below; a scheduled run records none. Each tick sets `executed_at` of a `push_next_ticket` when the lane is observed working on the pushed ticket. A defect belongs to the run that reads its source: `fleet status` never closes the `tick.*` defects a tick raises. `answer_dialog` depends on the SWM-226 standing-order file: its machine-readable format is not specified, so a readable file lets the tick emit `answer_dialog` for a BLOCKED(dialog) with the block reason and no order id, and a missing or unreadable file emits `escalate_block`. BLOCKED(question) always emits `escalate_block`. A failed cadence run is a `cadence_failed` defect with source `cadence:<program>/<team>/<job>` and a `fix_source` action; it does not make the report partial. The exporter (`ix-team-exporter`) serves `ix_fleet_tick_timestamp_seconds` and `ix_fleet_tick_actions{kind}` from the last committed tick when its configuration sets `fleet_ledger`, and omits them when that tick is older than twice `fleet_tick_interval_seconds`.
 
 Tick defaults to a 45-second total deadline; `--timeout 1m` changes it. The fleet engine runs with the configured host budget (`host_timeout`, default 20 seconds), as `fleet status` does. The fact sources then run concurrently under one shared deadline: the time left after the engine, less 5 seconds kept for the commit, capped at the host budget. Completed facts survive another source timing out. Incomplete sources appear in `unavailable` and generate source defects. Deadline and partial results exit 1; early failures preserve their defined error code and return JSON when requested. A deadline cancels the tick process group. `tick_id=0` means no result was acknowledged; inspect the ledger for a transaction committed before cancellation.
+
+The tick JSON carries the status report's `evidence_complete`, and `incomplete_lanes` and `incomplete_hosts` name the lanes and hosts whose own evidence is incomplete.
 
 Status and tick use the same class rules and retain source failures alongside activity evidence.
 

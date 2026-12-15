@@ -819,7 +819,7 @@ pub fn run_with_recovery(
     )?;
     if let (Some(mode), Some(program)) = (recovery, program) {
         output.recovery = crate::lead::recovery::recover_rows(&report, program, None, mode);
-        output.complete &= output.recovery.iter().all(|r| r.outcome != "UNKNOWN");
+        output.evidence_complete &= output.recovery.iter().all(|r| r.outcome != "UNKNOWN");
     }
     Ok(output)
 }
@@ -865,7 +865,7 @@ pub fn commit_with_sends(
     ) {
         Ok(observed) => observed,
         Err(error) => {
-            report.add_unreadable_source("relay:activity", error);
+            report.add_unreadable_source(crate::fleet::UnscopedSource::RelayActivityRead, error);
             BTreeMap::new()
         }
     };

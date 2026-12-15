@@ -62,6 +62,10 @@ pub struct Continuation {
     /// The time of the oldest PR head record the decision used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence_observed_ms: Option<i64>,
+    /// PRs the decision depends on with no head record the read accepted: the row's evidence
+    /// is incomplete.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub missing_pr_records: usize,
 }
 
 /// Session, transport, artifact and work signals for a single observation.
@@ -359,6 +363,9 @@ pub fn annotate(
                         activity.signals.request_only = program.lanes.iter().any(|lane| {
                             lane.address.eq_ignore_ascii_case(&row.lane) && lane.binding.is_some()
                         });
+                        if result.as_ref().is_ok_and(|r| r.missing_pr_records > 0) {
+                            row.evidence_complete = false;
+                        }
                         activity.signals.continuation = Some(match result {
                             Ok(r) => Continuation {
                                 native_complete: r.native_complete,
@@ -372,6 +379,7 @@ pub fn annotate(
                                 subject: r.subject,
                                 gaps: r.gaps,
                                 evidence_observed_ms: r.evidence_observed_ms,
+                                missing_pr_records: r.missing_pr_records,
                             },
                             Err(reason) => Continuation {
                                 worker_reconciliation: diagnostics,
@@ -388,6 +396,11 @@ pub fn annotate(
             });
         }
     });
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// Retain the existing evidence array type for historical ledger consumers.

@@ -868,11 +868,12 @@ mod tests {
             scope: None,
             pause: None,
             thresholds_defaulted: false,
+            evidence_complete: true,
             schema_version: 3,
         };
         let report = FleetReport {
             schema_version: 3,
-            complete: false,
+            evidence_complete: false,
             run_ms: 1_000,
             rows: vec![
                 row(unknown_lane, ClassKind::Unknown, "contradiction"),
@@ -887,16 +888,16 @@ mod tests {
                 lanes: 2,
                 working: 0,
                 not_working: 2,
+                evidence_complete: true,
             }],
-            defects: vec![Defect {
-                kind: DefectKind::NoEvents,
-                source: "relay.activity".to_owned(),
-                host: Some("host-a".to_owned()),
-                lane: Some(idle_with_defect.to_owned()),
-                reason: "hook silence exceeded threshold".to_owned(),
-                observed_ms: 900,
-                first_seen_ms: None,
-            }],
+            defects: vec![Defect::for_lane(
+                DefectKind::NoEvents,
+                "relay.activity",
+                "host-a",
+                idle_with_defect,
+                "hook silence exceeded threshold",
+                900,
+            )],
             notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
@@ -957,7 +958,7 @@ mod tests {
     fn an_off_roster_condition_is_suppressed_and_never_an_action() {
         let report = FleetReport {
             schema_version: 3,
-            complete: true,
+            evidence_complete: true,
             run_ms: 20_000_000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -1026,7 +1027,7 @@ mod tests {
     fn unattributed_pr_does_not_keep_a_lane_stale_pr_action_open() {
         let report = FleetReport {
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms: 2_000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -1124,7 +1125,7 @@ mod tests {
     fn positive_ready_buffer_deficit_routes_to_its_project_planner() {
         let report = FleetReport {
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms: 1_000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -1177,7 +1178,7 @@ mod tests {
     fn unavailable_saturation_or_pr_source_does_not_resolve_open_conditions() {
         let report = FleetReport {
             schema_version: 1,
-            complete: false,
+            evidence_complete: false,
             run_ms: 2_000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -1219,7 +1220,7 @@ mod tests {
     fn partial_saturation_emits_known_need_and_preserves_other_project_condition() {
         let report = FleetReport {
             schema_version: 1,
-            complete: false,
+            evidence_complete: false,
             run_ms: 2_000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -1270,7 +1271,7 @@ mod tests {
     fn a_complete_empty_need_read_emits_nothing_and_resolves_open_requests() {
         let report = FleetReport {
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms: 2_000,
             rows: Vec::new(),
             hosts: Vec::new(),

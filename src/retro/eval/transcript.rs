@@ -301,7 +301,9 @@ pub struct FleetAction {
 pub struct FleetStatusCheck {
     pub at_ms: i64,
     pub exited_zero: bool,
-    pub complete: bool,
+    /// The output's `evidence_complete`; none for an output without that key, as from a
+    /// transcript older than the key.
+    pub complete: Option<bool>,
 }
 
 /// Parses bounded newline-delimited Claude Code or Codex transcript records.
@@ -1032,7 +1034,13 @@ fn evaluate(
             let Some(statuses) = context.fleet_status_checks.as_ref() else {
                 return unavailable(query, "fleet status population is unavailable");
             };
-            claims_without_complete_status(&events, statuses)
+            let Some(count) = claims_without_complete_status(&events, statuses) else {
+                return unavailable(
+                    query,
+                    "fleet status output without evidence_complete cannot be judged",
+                );
+            };
+            count
         }
         "transcript.ownership_answers_without_lane_address" => {
             let Some(relay) = context.relay_messages.as_ref() else {
@@ -1411,29 +1419,44 @@ fn review_passes_over_limit(
         .count()
 }
 
+/// Claims made without an earlier complete, zero-exit `fleet status`; none when a claim has
+/// only checks whose output predates `evidence_complete`, so the claim cannot be judged.
+#[implements("FR-047-AC-11")]
 fn claims_without_complete_status(
     events: &[&TranscriptEvent],
     checks: &[FleetStatusCheck],
-) -> usize {
-    events
-        .iter()
-        .filter(|event| {
-            let Some(body) = event.body.as_deref() else {
-                return false;
-            };
-            let lower = body.to_ascii_lowercase();
-            let makes_claim = ["in target", "within target", "healthy", "saturated"]
+) -> Option<usize> {
+    let claim = |event: &TranscriptEvent| {
+        let Some(body) = event.body.as_deref() else {
+            return false;
+        };
+        let lower = body.to_ascii_lowercase();
+        let makes_claim = ["in target", "within target", "healthy", "saturated"]
+            .iter()
+            .any(|phrase| lower.contains(phrase))
+            && ["host", "lane", "fleet", "worker"]
                 .iter()
-                .any(|phrase| lower.contains(phrase))
-                && ["host", "lane", "fleet", "worker"]
-                    .iter()
-                    .any(|noun| lower.contains(noun));
-            makes_claim
-                && !checks
-                    .iter()
-                    .any(|check| check.at_ms <= event.at_ms && check.exited_zero && check.complete)
-        })
-        .count()
+                .any(|noun| lower.contains(noun));
+        makes_claim
+    };
+    let mut count = 0;
+    for event in events {
+        if !claim(event) {
+            continue;
+        }
+        let prior: Vec<_> = checks.iter().filter(|c| c.at_ms <= event.at_ms).collect();
+        if prior
+            .iter()
+            .any(|c| c.exited_zero && c.complete == Some(true))
+        {
+            continue;
+        }
+        if !prior.is_empty() && prior.iter().all(|c| c.complete.is_none()) {
+            return None;
+        }
+        count += 1;
+    }
+    Some(count)
 }
 
 fn ownership_answers_missing_address(
@@ -1775,7 +1798,7 @@ fn parse_claude_record(record: &Value) -> Result<Vec<TranscriptEvent>, &'static 
                             0
                         },
                     ),
-                    status_complete: result.as_deref().map(status_complete_marker),
+                    status_complete: result.as_deref().and_then(status_complete_marker),
                     body: result,
                 });
             }
@@ -1857,7 +1880,7 @@ fn parse_codex_record(record: &Value) -> Result<Vec<TranscriptEvent>, &'static s
             status_complete: item
                 .get("aggregated_output")
                 .and_then(Value::as_str)
-                .map(status_complete_marker),
+                .and_then(status_complete_marker),
             body: None,
         }]);
     }
@@ -1983,13 +2006,13 @@ fn transcript_id(record: &Value, harness: HarnessFormat) -> Option<&str> {
     }
 }
 
-fn status_complete_marker(output: &str) -> bool {
+#[implements("FR-047-AC-11")]
+fn status_complete_marker(output: &str) -> Option<bool> {
     output
         .lines()
         .rev()
         .find_map(|line| serde_json::from_str::<Value>(line).ok())
-        .and_then(|value| value.get("complete").and_then(Value::as_bool))
-        == Some(true)
+        .and_then(|value| value.get("evidence_complete").and_then(Value::as_bool))
 }
 
 fn fleet_status_checks(events: &[TranscriptEvent]) -> Vec<FleetStatusCheck> {
@@ -2014,8 +2037,7 @@ fn fleet_status_checks(events: &[TranscriptEvent]) -> Vec<FleetStatusCheck> {
                 .or_else(|| result.and_then(|event| event.exit_code));
             let complete = command
                 .status_complete
-                .or_else(|| result.and_then(|event| event.status_complete))
-                .unwrap_or(false);
+                .or_else(|| result.and_then(|event| event.status_complete));
             FleetStatusCheck {
                 at_ms: command.at_ms,
                 exited_zero: exit_code == Some(0),
@@ -2030,6 +2052,48 @@ mod tests {
     use super::*;
     use crate::retro::eval::EvaluationRule;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-047-AC-11")]
+    fn a_claim_after_only_outputs_without_evidence_complete_cannot_be_judged() {
+        assert_eq!(
+            status_complete_marker("{\"evidence_complete\":true}"),
+            Some(true)
+        );
+        assert_eq!(status_complete_marker("{\"complete\":true}"), None);
+        let claim = TranscriptEvent {
+            at_ms: 10,
+            kind: TranscriptEventKind::AssistantMessage,
+            tool: None,
+            tool_call_id: None,
+            command: None,
+            cwd: None,
+            path: None,
+            recipient: None,
+            exit_code: None,
+            status_complete: None,
+            body: Some("every fleet lane is healthy".into()),
+        };
+        let check = |complete| FleetStatusCheck {
+            at_ms: 5,
+            exited_zero: true,
+            complete,
+        };
+        let events = [&claim];
+        assert_eq!(
+            claims_without_complete_status(&events, &[check(None)]),
+            None
+        );
+        assert_eq!(
+            claims_without_complete_status(&events, &[check(Some(true))]),
+            Some(0)
+        );
+        assert_eq!(
+            claims_without_complete_status(&events, &[check(Some(false))]),
+            Some(1)
+        );
+        assert_eq!(claims_without_complete_status(&events, &[]), Some(1));
+    }
 
     fn binding(transcript_id: &str, role: &str) -> SessionBinding {
         SessionBinding {

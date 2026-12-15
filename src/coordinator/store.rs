@@ -246,7 +246,7 @@ impl Store {
                 .saturating_sub(observation.inventory.observed_ms)
                 <= CACHE_MAX_AGE_MS;
         if !inventory_fresh {
-            observation.inventory.complete = false;
+            observation.inventory.evidence_complete = false;
             observation.inventory.ready.clear();
             observation.faults.insert(
                 "scope_inventory_freshness".into(),
@@ -534,7 +534,7 @@ impl Store {
             let recovered = match old.kind {
                 ConditionKind::SourceFault => {
                     !fault_groups.contains_key(&old.lane)
-                        && observation.inventory.complete
+                        && observation.inventory.evidence_complete
                         && observation.binding.is_some()
                 }
                 ConditionKind::NeedsAssignment if !ready_queue => row.is_some_and(|lane| {
@@ -552,7 +552,7 @@ impl Store {
                                 && remaining_assignments(&observation, lane)
                                     .as_ref()
                                     .is_some_and(Vec::is_empty)
-                                && observation.inventory.complete
+                                && observation.inventory.evidence_complete
                                 && observation.inventory.ready.is_empty()))
                 }),
                 ConditionKind::AssignedIdle => old.ticket.as_deref().is_some_and(|ticket| {
@@ -580,7 +580,7 @@ impl Store {
             apply_suppression(finding, observation.observed_ms);
         }
         let complete = observation.faults.is_empty()
-            && observation.inventory.complete
+            && observation.inventory.evidence_complete
             && observation.binding.is_some()
             && observation
                 .lanes
@@ -628,7 +628,7 @@ impl Store {
             coordinator: entry.coordinator.clone(),
             scope_revision: observation.scope_revision,
             observed_ms: observation.observed_ms,
-            complete,
+            evidence_complete: complete,
             assignment: observation.assignment,
             result,
             binding: observation.binding,
@@ -1246,7 +1246,7 @@ mod generation_race_tests {
                         member_tickets: Default::default(),
                         actionable_tickets: Default::default(),
                         terminal_tickets: BTreeMap::new(),
-                        complete: false,
+                        evidence_complete: false,
                         unavailable: Vec::new(),
                     },
                     faults: BTreeMap::new(),
@@ -1267,7 +1267,7 @@ mod generation_race_tests {
             coordinator: entry.coordinator.clone(),
             scope_revision: "newer".into(),
             observed_ms: 2_000,
-            complete: false,
+            evidence_complete: false,
             assignment: Default::default(),
             result: ResultKind::Unknown,
             binding: None,
@@ -1281,7 +1281,7 @@ mod generation_race_tests {
                 member_tickets: Default::default(),
                 actionable_tickets: Default::default(),
                 terminal_tickets: BTreeMap::new(),
-                complete: false,
+                evidence_complete: false,
                 unavailable: Vec::new(),
             },
         };

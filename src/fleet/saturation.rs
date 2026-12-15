@@ -1932,7 +1932,7 @@ mod tests {
     fn ready_buffer_assembly_uses_only_assignments_on_reachable_report_lanes() {
         let report = crate::fleet::FleetReport {
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms: 1_000,
             rows: vec![crate::fleet::report::LaneRow {
                 activity: None,
@@ -1951,6 +1951,7 @@ mod tests {
                 scope: None,
                 pause: None,
                 thresholds_defaulted: false,
+                evidence_complete: true,
                 schema_version: 1,
             }],
             hosts: Vec::new(),
@@ -2002,11 +2003,12 @@ mod tests {
             scope: None,
             pause: None,
             thresholds_defaulted: false,
+            evidence_complete: true,
             schema_version: 1,
         };
         let report = crate::fleet::FleetReport {
             schema_version: 1,
-            complete: true,
+            evidence_complete: true,
             run_ms: 1_000,
             rows: vec![
                 row("host-a:ws:idle", crate::fleet::classify::ClassKind::Idle),

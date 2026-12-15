@@ -48,7 +48,9 @@ pub(super) fn run(timeout: Duration, json: bool) -> ExitCode {
                 schema_version: TICK_SCHEMA_VERSION,
                 tick_id: 0,
                 relay_ms: 0,
-                complete: false,
+                evidence_complete: false,
+                incomplete_lanes: Vec::new(),
+                incomplete_hosts: Vec::new(),
                 actions: Vec::new(),
                 suppressed: Vec::new(),
                 unavailable: vec![Unavailable {

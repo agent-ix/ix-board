@@ -292,7 +292,7 @@ pub(super) fn collect(
             member_tickets: BTreeSet::new(),
             actionable_tickets: Default::default(),
             terminal_tickets: BTreeMap::new(),
-            complete: false,
+            evidence_complete: false,
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
@@ -682,7 +682,7 @@ fn evaluate_inventory(
         member_tickets,
         actionable_tickets: delivery.actionable,
         terminal_tickets,
-        complete: unavailable.is_empty(),
+        evidence_complete: unavailable.is_empty(),
         unavailable,
     })
 }
@@ -736,7 +736,7 @@ mod tests {
     pub(super) fn lane_report(class: ClassKind, at: i64) -> FleetReport {
         FleetReport {
             schema_version: crate::fleet::SCHEMA_VERSION,
-            complete: true,
+            evidence_complete: true,
             run_ms: at,
             rows: vec![crate::fleet::LaneRow {
                 activity: None,
@@ -755,6 +755,7 @@ mod tests {
                 scope: None,
                 pause: None,
                 thresholds_defaulted: false,
+                evidence_complete: true,
                 schema_version: crate::fleet::SCHEMA_VERSION,
             }],
             hosts: Vec::new(),
@@ -782,7 +783,7 @@ mod tests {
                 member_tickets: BTreeSet::from(["SWM-101".into()]),
                 actionable_tickets: BTreeSet::from(["SWM-101".into()]),
                 terminal_tickets: BTreeMap::new(),
-                complete: true,
+                evidence_complete: true,
                 unavailable: Vec::new(),
             },
             faults: BTreeMap::new(),
@@ -931,7 +932,7 @@ mod tests {
             1_000_000,
         )
         .expect("complete inventory");
-        assert!(inventory.complete);
+        assert!(inventory.evidence_complete);
         assert_eq!(inventory.ready, ["SWM-101"]);
     }
 
@@ -952,7 +953,7 @@ mod tests {
         .expect("partial inventory");
         assert!(inventory.ready.is_empty());
         assert!(inventory.actionable_tickets.is_empty());
-        assert!(!inventory.complete);
+        assert!(!inventory.evidence_complete);
         assert!(
             inventory
                 .unavailable
@@ -979,7 +980,7 @@ mod tests {
         )
         .expect("partial inventory");
         assert!(inventory.ready.is_empty());
-        assert!(!inventory.complete);
+        assert!(!inventory.evidence_complete);
         assert!(
             inventory
                 .unavailable
@@ -1012,7 +1013,7 @@ mod tests {
             1_000_000,
         )
         .expect("complete multi-team inventory");
-        assert!(inventory.complete);
+        assert!(inventory.evidence_complete);
         assert_eq!(
             inventory.ready,
             ["ZZ-1", "AA-1"],
@@ -1313,7 +1314,10 @@ mod rollout_tests {
             "titan:ea:code",
             "unregistered external lane".into(),
         );
-        report.add_unreadable_source("relay.coverage", "global source read incomplete".into());
+        report.add_unreadable_source(
+            crate::fleet::UnscopedSource::RelayCoverage,
+            "global source read incomplete".into(),
+        );
         let lanes = BTreeSet::from(["draco:qsl:code".into()]);
         let faults = scoped_faults(&report, &lanes, &BTreeMap::new());
         assert!(!faults.keys().any(|key| key.contains("ea")));
@@ -1335,16 +1339,17 @@ mod rollout_tests {
     fn a_paused_lane_raises_no_fault_and_its_host_faults_only_count_for_active_lanes() {
         let mut report = tests::lane_report(ClassKind::Paused, 1_000_000);
         report.add_unreadable_lane_source("probe:turn", "draco:qsl:code", "no session".into());
-        report.defects.push(crate::fleet::Defect {
-            kind: crate::fleet::DefectKind::StaleSource,
-            source: "prometheus".into(),
-            host: Some("draco".into()),
-            lane: None,
-            reason: "stale".into(),
-            observed_ms: 1_000_000,
-            first_seen_ms: None,
-        });
-        report.add_unreadable_source("relay", "relay lane pauses: timeout".into());
+        report.defects.push(crate::fleet::Defect::for_host(
+            crate::fleet::DefectKind::StaleSource,
+            "prometheus",
+            "draco",
+            "stale",
+            1_000_000,
+        ));
+        report.add_unreadable_source(
+            crate::fleet::UnscopedSource::Relay,
+            "relay lane pauses: timeout".into(),
+        );
         let lanes = BTreeSet::from(["draco:qsl:code".to_owned()]);
         let pauses =
             BTreeMap::from([("draco:qsl:code".to_owned(), pause_record("draco:qsl:code"))]);
@@ -1424,7 +1429,7 @@ mod rollout_tests {
         )
         .expect("fresh scoped inventory");
         assert!(
-            inventory.complete,
+            inventory.evidence_complete,
             "irrelevant closed metadata does not fence current ready ownership"
         );
         assert_eq!(inventory.ready, ["SWM-101"]);
@@ -1443,7 +1448,7 @@ mod rollout_tests {
             1_000_000,
         )
         .expect("partial inventory");
-        assert!(!inventory.complete);
+        assert!(!inventory.evidence_complete);
         assert!(inventory.ready.is_empty());
         assert!(
             inventory

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! Human text for the fleet report; it carries the same rows, defects and `complete` as JSON.
+//! Human text for the fleet report; it carries the same rows, defects and `evidence_complete` as JSON.
 
 use super::report::{Defect, FleetReport, LaneRow};
 use ix_trace_rs::implements;
@@ -78,7 +78,7 @@ fn defect_text(defect: &Defect) -> String {
     )
 }
 
-/// Renders the report as text: one line per lane, one per defect, then `complete`.
+/// Renders the report as text: one line per lane, one per defect, then `evidence_complete`.
 #[implements("FR-034-AC-20", "FR-034-AC-29")]
 pub fn render_text(report: &FleetReport) -> String {
     let mut out = String::new();
@@ -145,6 +145,6 @@ pub fn render_text(report: &FleetReport) -> String {
     for notice in &report.notices {
         let _ = writeln!(out, "notice: {}", defect_text(notice));
     }
-    let _ = write!(out, "complete: {}", report.complete);
+    let _ = write!(out, "evidence_complete: {}", report.evidence_complete);
     out
 }

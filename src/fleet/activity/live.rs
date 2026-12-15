@@ -1172,6 +1172,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 scope: None,
                 pause: None,
                 thresholds_defaulted: true,
+                evidence_complete: true,
                 schema_version: super::super::SCHEMA_VERSION,
                 activity: None,
             });
@@ -1247,16 +1248,15 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
         row.activity = Some(activity);
     }
     for (host, lane, problem) in problems {
-        report.defects.push(super::super::Defect {
-            kind: super::super::DefectKind::UnreadableSource,
-            source: "fleet.activity".into(),
-            host: Some(host),
-            lane: Some(lane),
-            reason: problem,
-            observed_ms: report.run_ms,
-            first_seen_ms: None,
-        });
-        report.complete = false;
+        report.defects.push(super::super::Defect::for_lane(
+            super::super::DefectKind::UnreadableSource,
+            "fleet.activity",
+            &host,
+            &lane,
+            problem,
+            report.run_ms,
+        ));
+        report.evidence_complete = false;
     }
     report.defects.sort();
     report.rows.sort_by(|a, b| a.lane.cmp(&b.lane));
@@ -1271,6 +1271,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
                 lanes: 0,
                 working: 0,
                 not_working: 0,
+                evidence_complete: true,
             });
         host.lanes += 1;
         if row.class == ClassKind::Working {
@@ -1280,6 +1281,7 @@ pub fn enrich(report: &mut FleetReport, config: &FleetConfig, mut inputs: BTreeM
         }
     }
     report.hosts = hosts.into_values().collect();
+    report.settle_evidence();
 }
 
 /// Rebuild lane-state defects only after host evidence has produced the final classes.
@@ -1314,41 +1316,35 @@ pub(crate) fn refresh_state_defects(report: &mut FleetReport) {
                 (super::super::DefectKind::UnknownLane, "lane_state")
             }
             ClassKind::Dead => {
-                report.notices.push(super::super::Defect {
-                    kind: super::super::DefectKind::ClosedPaneHistory,
-                    source: "turn_state".into(),
-                    host: Some(row.host.clone()),
-                    lane: Some(row.lane.clone()),
-                    reason: "closed-pane history is classified as DEAD".into(),
-                    observed_ms: report.run_ms,
-                    first_seen_ms: None,
-                });
+                report.notices.push(super::super::Defect::for_lane(
+                    super::super::DefectKind::ClosedPaneHistory,
+                    "turn_state",
+                    &row.host,
+                    &row.lane,
+                    "closed-pane history is classified as DEAD",
+                    report.run_ms,
+                ));
                 continue;
             }
             _ => continue,
         };
-        report.defects.push(super::super::Defect {
+        report.defects.push(super::super::Defect::for_lane(
             kind,
-            source: source.into(),
-            host: Some(row.host.clone()),
-            lane: Some(row.lane.clone()),
-            reason: format!(
+            source,
+            &row.host,
+            &row.lane,
+            format!(
                 "rule={} age_secs={}",
                 row.reason.as_deref().unwrap_or("unknown"),
                 row.state_age_secs
                     .map_or_else(|| "unknown".into(), |age| age.to_string())
             ),
-            observed_ms: report.run_ms,
-            first_seen_ms: None,
-        });
+            report.run_ms,
+        ));
     }
     report.defects.sort();
     report.notices.sort();
-    report.complete = report.defects.is_empty()
-        && report
-            .rows
-            .iter()
-            .all(|row| !matches!(row.class, ClassKind::Unknown | ClassKind::Unreachable));
+    report.settle_evidence();
 }
 
 #[cfg(test)]
@@ -1572,7 +1568,7 @@ mod tests {
     fn state_report(class: ClassKind, reason: Option<&str>) -> FleetReport {
         FleetReport {
             schema_version: crate::fleet::SCHEMA_VERSION,
-            complete: false,
+            evidence_complete: false,
             run_ms: 1_000,
             hosts: Vec::new(),
             rows: vec![LaneRow {
@@ -1591,18 +1587,18 @@ mod tests {
                 scope: None,
                 pause: None,
                 thresholds_defaulted: false,
+                evidence_complete: true,
                 schema_version: crate::fleet::SCHEMA_VERSION,
                 activity: None,
             }],
-            defects: vec![crate::fleet::Defect {
-                kind: crate::fleet::DefectKind::UnknownLane,
-                source: "lane_state".into(),
-                host: Some("host".into()),
-                lane: Some("host:team:lane".into()),
-                reason: "relay-only unknown".into(),
-                observed_ms: 1_000,
-                first_seen_ms: None,
-            }],
+            defects: vec![crate::fleet::Defect::for_lane(
+                crate::fleet::DefectKind::UnknownLane,
+                "lane_state",
+                "host",
+                "host:team:lane",
+                "relay-only unknown",
+                1_000,
+            )],
             notices: Vec::new(),
             host_busy: BTreeMap::new(),
             relay_unavailable: false,
@@ -1614,7 +1610,7 @@ mod tests {
     fn final_enriched_idle_and_contradiction_drive_defects_and_completeness() {
         let mut idle = state_report(ClassKind::Idle, Some("turn_closed_no_running_tasks"));
         enrich(&mut idle, &FleetConfig::default(), BTreeMap::new());
-        assert!(idle.complete);
+        assert!(idle.evidence_complete);
         assert!(idle.defects.is_empty());
 
         let mut contradiction = state_report(ClassKind::Unknown, Some("contradiction"));
@@ -1626,7 +1622,7 @@ mod tests {
                 source: "herdr.pane".into(),
             });
         enrich(&mut contradiction, &FleetConfig::default(), BTreeMap::new());
-        assert!(!contradiction.complete);
+        assert!(!contradiction.evidence_complete);
         assert!(contradiction.defects.iter().any(|defect| {
             defect.kind == crate::fleet::DefectKind::Contradiction
                 && defect.lane.as_deref() == Some("host:team:lane")
@@ -2143,7 +2139,7 @@ mod host_tests {
         };
         let report = FleetReport {
             schema_version: 3,
-            complete: true,
+            evidence_complete: true,
             run_ms: 100000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -2233,7 +2229,7 @@ mod host_tests {
         };
         let report = FleetReport {
             schema_version: 3,
-            complete: true,
+            evidence_complete: true,
             run_ms: 10000000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -2291,7 +2287,7 @@ mod host_tests {
                 .contains(&format!("byte_count={}", text.len()))
         );
         assert!(!defect.reason.contains("unrecognized probe record"));
-        assert!(!exceeded.complete);
+        assert!(!exceeded.evidence_complete);
     }
 
     #[test]
@@ -2415,7 +2411,7 @@ mod host_tests {
         let reader = Fixture(Mutex::new(Vec::new()));
         let mut report = FleetReport {
             schema_version: 3,
-            complete: false,
+            evidence_complete: false,
             run_ms: 14 * 3600 * 1000,
             rows: Vec::new(),
             hosts: Vec::new(),
@@ -2452,7 +2448,7 @@ mod host_tests {
                 .count(),
             4
         );
-        assert!(!report.complete);
+        assert!(!report.evidence_complete);
         let text = crate::fleet::render_text(&report);
         assert!(text.contains("stale_host_registry"));
         assert!(text.contains("interim_mode"));
@@ -2653,7 +2649,7 @@ mod worker_regression {
     fn report() -> FleetReport {
         FleetReport {
             schema_version: 3,
-            complete: true,
+            evidence_complete: true,
             run_ms: 1_800_000_000_000,
             rows: vec![LaneRow {
                 lane: "host-a:team:lane".into(),
@@ -2672,6 +2668,7 @@ mod worker_regression {
                 scope: None,
                 pause: None,
                 thresholds_defaulted: false,
+                evidence_complete: true,
                 schema_version: 3,
             }],
             hosts: Vec::new(),

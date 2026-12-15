@@ -38,9 +38,9 @@ pub use config::{
 };
 pub use render::render_text;
 pub use report::{
-    Coverage, Defect, DefectKind, FleetReport, HostSeries, HostSummary, LaneRow, ProbeReading,
-    RawEvent, RegInfo, RelayConfig, RelaySnapshot, SCHEMA_VERSION, SeriesSource, Sources,
-    build_report, covered_hosts, parse_event,
+    Coverage, Defect, DefectKind, DefectScope, FleetReport, HostSeries, HostSummary, LaneRow,
+    ProbeReading, RawEvent, RegInfo, RelayConfig, RelaySnapshot, SCHEMA_VERSION, SeriesSource,
+    Sources, UnscopedSource, build_report, covered_hosts, parse_event,
 };
 
 /// Builds a fleet report and completes the host-evidence classification pass.

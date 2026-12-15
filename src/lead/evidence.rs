@@ -180,23 +180,6 @@ pub(super) fn relevant(issue: &crate::Issue, assigned: i64, now: i64) -> bool {
         })
 }
 
-/// The head records one lane's decision reads, accepted by `freshness`. Never fetches.
-#[implements("FR-057-AC-6", "FR-057-AC-13", "FR-062-AC-3", "FR-059-AC-3")]
-pub(super) fn read(
-    program: &ProgramScope,
-    work: &Snapshot,
-    snapshot: &WorkspaceSnapshot,
-    now: i64,
-    freshness: Freshness,
-    native: Option<&native::Evidence>,
-) -> Pulls {
-    batch(
-        candidates(program, work, snapshot, now, native),
-        now,
-        freshness,
-    )
-}
-
 /// The PRs one lane's decision depends on.
 #[implements("FR-057-AC-6", "FR-057-AC-13")]
 pub(super) fn candidates<'a>(

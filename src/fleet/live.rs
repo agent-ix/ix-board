@@ -147,7 +147,7 @@ pub fn record_session_turn_page(
         Ok(())
     })();
     if let Err(error) = result {
-        report.add_unreadable_source("relay:session_turn", error);
+        report.add_unreadable_source(super::UnscopedSource::RelaySessionTurn, error);
     }
 }
 

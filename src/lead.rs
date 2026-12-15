@@ -130,6 +130,9 @@ pub(crate) struct Report {
     /// The time of the oldest PR head record the decision used.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) evidence_observed_ms: Option<i64>,
+    /// PRs the decision depends on with no accepted head record.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub(crate) missing_pr_records: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     candidates: Vec<recovery::CandidateDuty>,
     #[serde(skip)]
@@ -194,7 +197,9 @@ pub(crate) fn evaluate_with_freshness(
     native: Option<&native::Evidence>,
     freshness: Freshness,
 ) -> Result<Report, &'static str> {
-    let pulls = evidence::read(program, work, snapshot, now, freshness, native);
+    let candidates = evidence::candidates(program, work, snapshot, now, native);
+    let wanted = candidates.len();
+    let pulls = evidence::batch(candidates, now, freshness);
     let records = reviews::read(None, program, work, snapshot, native, &pulls, now);
     let mut report = decide_with_workers(
         lane,
@@ -206,6 +211,7 @@ pub(crate) fn evaluate_with_freshness(
         native,
     )?;
     report.evidence_observed_ms = pulls.values().map(|pull| pull.at).min();
+    report.missing_pr_records = wanted.saturating_sub(pulls.len());
     Ok(report)
 }
 
@@ -371,6 +377,7 @@ fn decide_with_workers(
         gaps: reconciled.gaps,
         worker_reconciliation: reconciled.diagnostics,
         evidence_observed_ms: None,
+        missing_pr_records: 0,
         candidates: Vec::new(),
         pending: Default::default(),
     };
@@ -714,6 +721,11 @@ pub fn run(command: Command) -> ExitCode {
             }
         }
     }
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 #[cfg(test)]

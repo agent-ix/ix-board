@@ -64,7 +64,7 @@ The report separates its result, completeness and findings.
 | `UNKNOWN` | Required evidence is unavailable | 1 |
 
 Read `findings` even when reminders are suppressed. Each finding includes its stable `id`, action, eligibility, suppression and escalation state.
-`complete` describes evidence coverage. A positive action can remain actionable while another source is incomplete.
+`evidence_complete` describes evidence coverage. A positive action can remain actionable while another source is incomplete.
 An empty ready queue excuses only empty staffing. Assigned idle work and source faults remain visible.
 Treat `inventory.ready` as one shared finite pool: assign each ticket at most once through the existing workflow, refresh after a committed assignment, and let excess lanes remain idle when the pool is exhausted.
 Guard outcomes and scope or ownership conflicts override unconditional staffing or queue-fill targets.
@@ -78,7 +78,7 @@ While the pause is in force, the check parks the lane:
 
 - its class is `PAUSED`, even when the lane has no registration;
 - it gets no finding and no source fault;
-- it does not count against `complete` or `WAITING`;
+- it does not count against `evidence_complete` or `WAITING`;
 - it is listed under `parked` with the end time, reason and who paused it.
 
 

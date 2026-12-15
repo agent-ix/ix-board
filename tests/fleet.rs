@@ -90,10 +90,10 @@ fn final_status_entry_point_enriches_before_reporting_completeness() {
     };
 
     let relay_only = build_report(&config, &sources, NOW);
-    assert!(!relay_only.complete);
+    assert!(!relay_only.evidence_complete);
 
     let final_report = status_report(&config, &sources, NOW);
-    assert!(final_report.complete, "{:?}", final_report.defects);
+    assert!(final_report.evidence_complete, "{:?}", final_report.defects);
 }
 
 #[trace("FR-034-AC-43")]
@@ -157,7 +157,7 @@ fn relay_timeout_preserves_turn_classes_and_marks_missing_hook_corroboration() {
 
     assert_eq!(class_of(&report, "h:w:open").0, ClassKind::Working);
     assert_eq!(class_of(&report, "h:w:closed").0, ClassKind::Idle);
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert_eq!(
         report
             .defects
@@ -196,7 +196,7 @@ fn unavailable_metrics_health_is_a_notice_not_a_lane_defect() {
         })),
     };
     let report = status_report(&FleetConfig::default(), &sources, NOW);
-    assert!(report.complete, "{:?}", report.defects);
+    assert!(report.evidence_complete, "{:?}", report.defects);
     assert!(report.defects.is_empty());
     assert_eq!(report.notices.len(), 1);
     assert_eq!(report.notices[0].kind, DefectKind::RelayMetricsUnavailable);
@@ -611,7 +611,7 @@ fn text_and_json_carry_the_same_report_and_identical_evidence_gives_identical_js
         text.lines().filter(|l| l.starts_with("defect:")).count(),
         json["defects"].as_array().unwrap().len()
     );
-    assert!(text.ends_with(&format!("complete: {}", json["complete"])));
+    assert!(text.ends_with(&format!("evidence_complete: {}", json["evidence_complete"])));
     let mask = |mut value: serde_json::Value| {
         value["run_ms"] = serde_json::Value::Null;
         for row in value["rows"].as_array_mut().unwrap() {
@@ -801,7 +801,7 @@ fn a_failed_relay_read_is_a_defect_with_no_rows() {
         })),
     };
     let report = build_report(&FleetConfig::default(), &sources, NOW);
-    assert!(report.rows.is_empty() && !report.complete);
+    assert!(report.rows.is_empty() && !report.evidence_complete);
     assert_eq!(report.coverage(), Coverage::Failed);
 }
 
@@ -889,7 +889,7 @@ fn absent_sources_and_unresolvable_registrations_are_run_level_defects() {
             && defect.reason.contains("lead-b")
             && defect.kind == DefectKind::UnreadableSource
     }));
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     assert_eq!(report.coverage(), Coverage::Partial);
 
     // A watcher series absent on every host is one run-level defect; absent on one host is not.
@@ -1341,7 +1341,7 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
     world.series.hosts.insert("h".into(), Ok(read));
     let report = world.run_final();
     assert_eq!(report.rows.len(), 1);
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
     let defect = report
         .defects
         .iter()
@@ -1367,7 +1367,7 @@ fn capacity_probe_diagnostics_reach_defects_and_do_not_hide_lanes() {
     );
     let recovered = world.run_final();
     assert_eq!(recovered.rows.len(), 1);
-    assert!(recovered.complete, "{:?}", recovered.defects);
+    assert!(recovered.evidence_complete, "{:?}", recovered.defects);
     query.insert("ix_fleet_probe_failure", vector(""));
     // Older watchers remain readable and their missing explanation is explicit.
     query.insert(
@@ -1750,7 +1750,7 @@ fn only_scope_lanes_are_evaluated_and_an_unregistered_one_is_dead_unless_a_live_
         (ClassKind::Dead, Some("not_registered".to_owned()))
     );
     assert_eq!(class_of(&report, "h:w:paused").0, ClassKind::Paused);
-    assert!(report.complete, "{:?}", report.defects);
+    assert!(report.evidence_complete, "{:?}", report.defects);
 
     // A live pane found on its host makes the unregistered lane UNKNOWN with a registry defect.
     let mut report = world.run();
@@ -1773,5 +1773,5 @@ fn only_scope_lanes_are_evaluated_and_an_unregistered_one_is_dead_unless_a_live_
             Some("discovered by fresh host probe; registry missing".to_owned())
         )
     );
-    assert!(!report.complete);
+    assert!(!report.evidence_complete);
 }

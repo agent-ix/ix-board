@@ -237,7 +237,7 @@ mod tests {
     fn observed_report(lanes: &[&str], at_ms: i64) -> FleetReport {
         FleetReport {
             schema_version: super::super::SCHEMA_VERSION,
-            complete: true,
+            evidence_complete: true,
             run_ms: at_ms,
             rows: lanes
                 .iter()
@@ -258,6 +258,7 @@ mod tests {
                     scope: None,
                     pause: None,
                     thresholds_defaulted: false,
+                    evidence_complete: true,
                     schema_version: 3,
                 })
                 .collect(),

@@ -175,7 +175,7 @@ pub struct Inventory {
     /// Explicit native terminal states; absence never proves completion.
     pub terminal_tickets: BTreeMap<String, crate::WorkflowStateType>,
     /// Whether scope, blocker references, PRs, branches and assignments were all readable.
-    pub complete: bool,
+    pub evidence_complete: bool,
     /// Bounded named reasons completeness could not be established.
     pub unavailable: Vec<String>,
 }
@@ -219,7 +219,7 @@ pub struct Report {
     /// UTC time the collection completed.
     pub observed_ms: i64,
     /// Required source coverage, independent from positive findings.
-    pub complete: bool,
+    pub evidence_complete: bool,
     /// The program's assignment mode the findings were judged under.
     pub assignment: crate::program_review::AssignmentMode,
     /// Overall current disposition.

@@ -410,7 +410,7 @@ fn project(
     })
 }
 
-#[implements("FR-063-AC-1", "FR-063-AC-3", "FR-063-AC-4")]
+#[implements("FR-063-AC-1", "FR-063-AC-3", "FR-063-AC-4", "FR-063-AC-5")]
 fn read(args: &Args) -> Result<Value, &'static str> {
     let settings = crate::settings_value().map_err(|_| "invalid configuration")?;
     let (mut config, definition) = FleetConfig::for_program(
@@ -464,17 +464,28 @@ fn read(args: &Args) -> Result<Value, &'static str> {
                     )
                 })
                 .unwrap_or_default();
-            project(lane, row, &index, &labels, &events, report.run_ms)
+            let mut lead = project(lane, row, &index, &labels, &events, report.run_ms);
+            lead["evidence_complete"] = json!(lead_evidence_complete(row, &lead));
+            lead
         })
         .collect();
-    let complete = report.complete
-        && snapshot.is_some()
-        && leads.iter().all(|l| {
-            l["session"] != "UNKNOWN" && l["assignment"] != "UNKNOWN" && l["attention"] != "UNKNOWN"
-        });
-    Ok(
-        json!({"program":program.program,"observed_ms":report.run_ms,"complete":complete,"leads":leads}),
-    )
+    // Only this program's lanes count: a defect on another program's host leaves it alone.
+    let complete =
+        snapshot.is_some() && leads.iter().all(|l| l["evidence_complete"] == json!(true));
+    Ok(json!({
+        "program":program.program,"observed_ms":report.run_ms,
+        "evidence_complete":complete,"leads":leads
+    }))
+}
+
+/// A lead's evidence is complete when its one status row is, and its session, assignment
+/// and attention are known.
+#[implements("FR-063-AC-5")]
+fn lead_evidence_complete(row: Option<&crate::fleet::LaneRow>, lead: &Value) -> bool {
+    row.is_some_and(|row| row.evidence_complete)
+        && ["session", "assignment", "attention"]
+            .iter()
+            .all(|key| lead[*key] != "UNKNOWN")
 }
 
 /// Report incomplete evidence explicitly, without spending a continuation claim.
@@ -591,6 +602,39 @@ mod tests {
         assert!(row["state_since_ms"].is_null() && row["progress_at_ms"].is_null());
         assert!(row["occupied"].is_null());
         assert_eq!(assignment(&[], true), "UNASSIGNED");
+    }
+
+    #[test]
+    #[trace("FR-063-AC-5")]
+    fn a_lead_is_evidence_complete_only_with_a_complete_row_and_known_facts() {
+        let known = json!({"session":"OPEN","assignment":"ASSIGNED","attention":"HEALTHY"});
+        let mut row = crate::fleet::LaneRow {
+            activity: None,
+            lane: "host-a:team:lane".into(),
+            session_id: None,
+            state_evidence: None,
+            host: "host-a".into(),
+            class: ClassKind::Idle,
+            reason: None,
+            contradictions: Vec::new(),
+            state_age_secs: None,
+            last_event_ms: None,
+            evidence: Vec::new(),
+            compile_seconds: None,
+            observed: None,
+            scope: None,
+            pause: None,
+            thresholds_defaulted: false,
+            evidence_complete: true,
+            schema_version: crate::fleet::SCHEMA_VERSION,
+        };
+        assert!(lead_evidence_complete(Some(&row), &known));
+        assert!(!lead_evidence_complete(None, &known), "no single row");
+        let mut unknown = known.clone();
+        unknown["attention"] = json!("UNKNOWN");
+        assert!(!lead_evidence_complete(Some(&row), &unknown));
+        row.evidence_complete = false;
+        assert!(!lead_evidence_complete(Some(&row), &known));
     }
 
     #[test]

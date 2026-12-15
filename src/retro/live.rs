@@ -819,22 +819,11 @@ impl AgentSource for LiveAgents {
         })?
     }
 
-    #[implements("FR-024-AC-25", "FR-034-AC-17")]
+    #[implements("FR-024-AC-25", "FR-034-AC-17", "FR-034-AC-49")]
     fn wait_activity(&self, teams: &[String]) -> Result<Vec<WaitActivity>, String> {
         let config = crate::agents::team_fleet_config(teams)?;
         let report = crate::fleet::live_status_report(&config);
-        if !report.complete {
-            return Err(format!(
-                "fleet report is incomplete: {}",
-                report
-                    .defects
-                    .iter()
-                    .map(|defect| format!("{}: {}", defect.source, defect.reason))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ));
-        }
-        Ok(report
+        let team_rows: Vec<_> = report
             .rows
             .into_iter()
             .filter(|row| {
@@ -843,6 +832,21 @@ impl AgentSource for LiveAgents {
                     .iter()
                     .any(|team| team.eq_ignore_ascii_case(workspace))
             })
+            .collect();
+        // Only the team's own rows count: a defect on an unrelated host leaves them alone.
+        let incomplete: Vec<_> = team_rows
+            .iter()
+            .filter(|row| !row.evidence_complete)
+            .map(|row| row.lane.as_str())
+            .collect();
+        if !incomplete.is_empty() {
+            return Err(format!(
+                "fleet evidence is incomplete for lanes {}",
+                incomplete.join(", ")
+            ));
+        }
+        Ok(team_rows
+            .into_iter()
             .map(|row| WaitActivity {
                 lane: row.lane,
                 age_secs: row.state_age_secs,
