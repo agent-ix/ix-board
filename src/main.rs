@@ -713,6 +713,7 @@ enum Output {
     Expansion(ScopeExpansion),
     ScopeStatus(ScopeStatus),
     ScopePlanChunk(ScopePlanChunk),
+    ScopeBlocks(Box<ix_board::blocks_report::BlocksReport>),
     ScopeHygiene(Box<ScopeHygieneReport>),
     Search(Vec<SearchResult>),
     Issues(IssueBatch),
@@ -1081,6 +1082,7 @@ fn output_outcome(output: &Output) -> Outcome {
         }
         Output::ProgramScopeCheck(report) if !report.is_valid() => Outcome::Partial,
         Output::SkillsCheck(report) if !report.findings.is_empty() => Outcome::Invalid,
+        Output::ScopeBlocks(report) if report.has_findings() => Outcome::Partial,
         Output::ScopeUnresolved(_) => Outcome::Invalid,
         _ => Outcome::Ok,
     }
@@ -3719,6 +3721,10 @@ fn run_linear(command: Command) -> Result<Output, Error> {
             )
             .map(Output::ScopePlanChunk),
         Command::Scope {
+            command: scope_cli::ScopeCommand::Blocks { program },
+        } => scope_blocks(&mut service, program.as_deref())
+            .map(|report| Output::ScopeBlocks(Box::new(report))),
+        Command::Scope {
             command:
                 scope_cli::ScopeCommand::Hygiene {
                     selectors,
@@ -4436,6 +4442,7 @@ fn render_human(output: &Output) -> String {
         Output::Expansion(expansion) => render_expansion(expansion),
         Output::ScopeStatus(status) => render_scope_status(status),
         Output::ScopePlanChunk(chunk) => render_scope_plan_chunk(chunk),
+        Output::ScopeBlocks(report) => render_scope_blocks(report),
         Output::ScopeHygiene(report) => render_scope_hygiene(report),
         Output::Search(results) => results
             .iter()
@@ -5235,6 +5242,171 @@ fn render_scope_status(status: &ScopeStatus) -> String {
             .map(|item| format!("  {} — {} ({})", item.identifier, item.title, item.reason)),
     );
     join_with_warnings(lines, &status.warnings)
+}
+
+/// `scope blocks`: the program's Blocks from the snapshot labels, the roster lanes' relay
+/// scopes and the open PRs, taken from the tick-written record while it is current and from
+/// one live scan otherwise.
+#[implements("FR-069-AC-5")]
+fn scope_blocks(
+    service: &mut ReadService<LinearGraphQlSource>,
+    program: Option<&str>,
+) -> Result<ix_board::blocks_report::BlocksReport, Error> {
+    use ix_board::blocks_report::{PrsSource, Unavailable};
+    use ix_board::fleet::open_prs;
+    let definition = ix_board::program_registry::select_configured(program).map_err(Error::from)?;
+    let board = ix_board::settings_value()?;
+    let fleet = ix_board::fleet::FleetConfig::from_toml(board.as_ref(), None)?;
+    let snapshot = service.workspace_snapshot()?;
+    let scope = definition.scope();
+    let members = scope
+        .scope
+        .as_ref()
+        .map(|program_scope| program_scope.members(&snapshot))
+        .unwrap_or_default();
+    let mut unavailable = Vec::new();
+    let roster = scope
+        .lanes
+        .iter()
+        .map(|lane| lane.address.to_lowercase())
+        .collect::<std::collections::BTreeSet<_>>();
+    let lane_scopes = match ix_board::fleet::lane_scope::connect(std::time::Duration::from_secs(10))
+        .and_then(|mut relay| ix_board::fleet::lane_scope::read_all(&mut relay))
+    {
+        Ok(all) => all
+            .into_iter()
+            .filter(|(lane, _)| roster.contains(&lane.to_lowercase()))
+            .collect(),
+        Err(reason) => {
+            unavailable.push(Unavailable {
+                source: "relay_lane_scopes".to_owned(),
+                reason,
+            });
+            std::collections::BTreeMap::new()
+        }
+    };
+    let now = ix_board::work_scope::now_ms();
+    let bound = i64::try_from(open_prs::record_bound(&fleet).as_millis()).unwrap_or(i64::MAX);
+    let held = match open_prs::read(definition.name()) {
+        Ok(Some(record)) if record.complete && record.current(now, bound) => Some(record),
+        Ok(_) => None,
+        Err(reason) => {
+            unavailable.push(Unavailable {
+                source: "open_pr_record".to_owned(),
+                reason,
+            });
+            None
+        }
+    };
+    let (prs, prs_source) = if let Some(record) = held {
+        let age_ms = now.saturating_sub(record.at_ms);
+        (Some(record.prs), Some(PrsSource::TickRecord { age_ms }))
+    } else {
+        let reads =
+            ix_board::fleet::github::PullRequestReads::live(std::time::Duration::from_secs(10));
+        match reads.open_pull_requests(&definition.repositories()) {
+            Ok(scan) => (
+                Some(scan.into_iter().map(Into::into).collect::<Vec<_>>()),
+                Some(PrsSource::Live),
+            ),
+            Err(reason) => {
+                unavailable.push(Unavailable {
+                    source: "github_open_pull_requests".to_owned(),
+                    reason,
+                });
+                (None, None)
+            }
+        }
+    };
+    Ok(ix_board::blocks_report::build(
+        ix_board::blocks_report::BlocksInput {
+            program: definition.name(),
+            assignment: scope.assignment,
+            snapshot: &snapshot,
+            members: &members,
+            lane_scopes: &lane_scopes,
+            prs: prs.as_deref(),
+            prs_source,
+            unavailable,
+        },
+    ))
+}
+
+fn render_scope_blocks(report: &ix_board::blocks_report::BlocksReport) -> String {
+    let source = match &report.prs_source {
+        Some(ix_board::blocks_report::PrsSource::TickRecord { age_ms }) => {
+            format!("tick record, {}s old", age_ms / 1000)
+        }
+        Some(ix_board::blocks_report::PrsSource::Live) => "live scan".to_owned(),
+        None => "unavailable".to_owned(),
+    };
+    let mut lines = vec![format!(
+        "Blocks of {} ({} mode; snapshot {}; PRs: {source})",
+        report.program,
+        report.assignment.as_str(),
+        format_snapshot_time(report.snapshot_fetched_at)
+    )];
+    if report.blocks.is_empty() {
+        lines.push("  (no Blocks)".to_owned());
+    }
+    for block in &report.blocks {
+        let open = block.tickets.iter().filter(|ticket| ticket.open).count();
+        lines.push(format!(
+            "  {}: {} tickets ({open} open), lanes [{}], {} open PRs",
+            block.label,
+            block.tickets.len(),
+            block.lanes.join(", "),
+            block.prs.len()
+        ));
+        for pr in &block.prs {
+            lines.push(format!("    PR {} ({:?})", pr.url, pr.via));
+        }
+        if !block.flags.is_empty() {
+            let flags = block
+                .flags
+                .iter()
+                .map(|flag| format!("{flag:?}"))
+                .collect::<Vec<_>>();
+            lines.push(format!("    flags: {}", flags.join(", ")));
+        }
+    }
+    for ticket in &report.tickets_in_several_blocks {
+        lines.push(format!(
+            "  ticket {} carries {}",
+            ticket.ticket,
+            ticket.labels.join(", ")
+        ));
+    }
+    for pr in &report.unlabelled_prs {
+        lines.push(format!(
+            "  unlabelled PR {} names {}",
+            pr.url,
+            pr.tickets.join(", ")
+        ));
+    }
+    for lane in &report.lanes_spanning_blocks {
+        let foreign = lane
+            .foreign
+            .iter()
+            .map(|ticket| ticket.ticket.as_str())
+            .collect::<Vec<_>>();
+        lines.push(format!(
+            "  lane {} ({}) holds tickets of other Blocks: {}",
+            lane.lane,
+            lane.token,
+            foreign.join(", ")
+        ));
+    }
+    for mismatch in &report.slug_mismatches {
+        lines.push(format!(
+            "  PR {} title names block/{}, branch names block/{}",
+            mismatch.url, mismatch.title_slug, mismatch.branch_slug
+        ));
+    }
+    for gap in &report.unavailable {
+        lines.push(format!("  unavailable {}: {}", gap.source, gap.reason));
+    }
+    lines.join("\n")
 }
 
 fn render_scope_plan_chunk(chunk: &ScopePlanChunk) -> String {

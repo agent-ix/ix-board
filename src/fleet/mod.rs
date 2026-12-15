@@ -19,6 +19,8 @@ pub mod lane_scope;
 pub mod ledger;
 pub mod live;
 pub mod observed;
+pub mod open_prs;
+pub mod pr_identity;
 mod render;
 mod report;
 pub mod saturation;

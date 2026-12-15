@@ -112,6 +112,12 @@ pub enum ScopeCommand {
         #[arg(long, default_value_t = 30, value_parser = parse_positive_days)]
         stale_days: u32,
     },
+    /// Report each Block of a program: tickets, holding lanes, open PRs and findings.
+    Blocks {
+        /// The program; without it, the caller's program.
+        #[arg(long)]
+        program: Option<String>,
+    },
     /// Expand a scope into its issues and prerequisite layers.
     Expand {
         #[command(flatten)]

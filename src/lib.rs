@@ -6,6 +6,7 @@
 pub mod agents;
 pub mod automation;
 pub mod block;
+pub mod blocks_report;
 pub mod build_input;
 pub mod build_stability;
 mod cache;
