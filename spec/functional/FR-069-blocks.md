@@ -50,6 +50,18 @@ An open PR in a program repository belongs to work in this order:
    or branch. It belongs to a Block only when every matched ticket carries the same single Block
    label; a ticket with labels of two Blocks gives its PR to neither.
 
+### Lane pull requests
+
+An open PR is a lane's when one of these holds:
+
+1. It belongs to the Block the lane's token names, by the attribution order above.
+2. The lane's roster binding requests it.
+3. It has no Block identity, belongs to no other Block, and reaches a ticket of the lane scope
+   through a tracker attachment or a ticket identifier in its title or branch.
+
+Fleet status reads a lane's open PRs by this rule, from the open-PR record the tick writes and the
+cached tracker snapshot.
+
 ### Block audit
 
 `ix-board scope blocks --program P [--json]` lists each Block with its tickets, the lanes holding
@@ -72,6 +84,7 @@ interval does it scan the program repositories itself.
 | FR-069-AC-9 | A Block with an open ticket and no open PR by any route is flagged `label_without_pr`. | Test |
 | FR-069-AC-10 | A lane holding Block x whose scope tickets carry another Block's label is listed under `lanes_spanning_blocks` and flags Block x `lane_spans_blocks`. | Test |
 | FR-069-AC-11 | `scope blocks` exits 1 when any flag is set, any list of findings is non-empty or any source is unavailable, and 0 otherwise. | Test |
+| FR-069-AC-12 | For a lane holding Block x: a PR titled `[block/x] …` is the lane's; a PR titled `[block/y] …` is not, even when it names a ticket of the lane scope; a PR without Block identity that names a lane scope ticket in its branch, or is attached to one in the tracker, is the lane's. For a lane with no token, a PR naming its scope ticket is the lane's unless the PR belongs to a Block, and the PR its roster binding requests is the lane's. | Test |
 
 ## Dependencies
 
