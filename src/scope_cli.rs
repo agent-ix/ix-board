@@ -791,11 +791,37 @@ fn bind_lane(program: &str, address: &str, binding: Option<DutyBinding>) -> Resu
     Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
 }
 
+/// `program lane add|remove`. A removed lane that no other program lists also loses its relay
+/// scope, so a retired lane holds no tickets; a failed clear is an error naming the lane, and
+/// the roster edit stands.
+#[implements("FR-055-AC-25")]
 fn edit_roster(program: &str, address: &str, add: Option<Option<u32>>) -> Result<Output, Error> {
-    let edited =
-        program_registry::edit_roster(&mut programs_store()?, program, &setter(), address, add)
-            .map_err(review)?;
+    let mut store = programs_store()?;
+    let edited = program_registry::edit_roster(&mut store, program, &setter(), address, add)
+        .map_err(review)?;
+    if add.is_none() {
+        let programs = Programs::read(&mut store).map_err(Error::from)?;
+        if !program_registry::listed_elsewhere(&programs, edited.name(), address) {
+            clear_retired_lane(address).map_err(|reason| {
+                relay_error(format!(
+                    "lane {address} was removed from {}, but its relay scope was not cleared \
+                     ({reason}); run `ix-board scope clear --lane {address}`",
+                    edited.name()
+                ))
+            })?;
+        }
+    }
     Ok(Output::ProgramShow(Box::new(ProgramShow::of(&edited))))
+}
+
+/// Clears `lane`'s relay scope at the revision read, when it holds one.
+fn clear_retired_lane(lane: &str) -> Result<(), String> {
+    let mut relay = ix_board::fleet::lane_scope::connect(std::time::Duration::from_secs(10))?;
+    let (held, revision) = ix_board::fleet::lane_scope::read_versioned(&mut relay, lane)?;
+    if held.is_some() {
+        ix_board::fleet::lane_scope::clear(&mut relay, lane, revision)?;
+    }
+    Ok(())
 }
 
 /// `program list [--mine]`.

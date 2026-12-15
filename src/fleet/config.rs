@@ -211,6 +211,16 @@ fn secs(table: &toml::Table, key: &str, into: &mut Duration) -> Result<(), Fleet
 }
 
 impl FleetConfig {
+    /// Whether `lane` is on the selected program's roster. Without a selected program every lane
+    /// is.
+    #[must_use]
+    #[implements("FR-038-AC-35")]
+    pub fn on_roster(&self, lane: &str) -> bool {
+        self.scope_lanes
+            .as_ref()
+            .is_none_or(|lanes| lanes.iter().any(|listed| listed.eq_ignore_ascii_case(lane)))
+    }
+
     /// Serves `program`: its Linear team, scope, repositories and lane roster.
     ///
     /// # Errors
@@ -557,6 +567,18 @@ impl FleetConfig {
 mod tests {
     use super::*;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-038-AC-35")]
+    fn only_a_selected_program_limits_lanes_to_its_roster() {
+        let mut config = FleetConfig::default();
+        assert!(config.on_roster("host-a:other:lane"));
+        config.scope_lanes = Some(vec!["Host-A:Prog:Lane-1".to_owned()]);
+        assert!(config.on_roster("host-a:prog:lane-1"));
+        assert!(!config.on_roster("host-a:prog:retired"));
+        config.scope_lanes = Some(Vec::new());
+        assert!(!config.on_roster("host-a:prog:lane-1"));
+    }
 
     #[test]
     #[trace("FR-034-AC-29")]

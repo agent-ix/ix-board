@@ -559,7 +559,7 @@ fn read_lane_prs(
     Ok(result)
 }
 
-#[implements("FR-041-AC-25")]
+#[implements("FR-041-AC-25", "FR-038-AC-35")]
 pub(super) fn read_live(
     timeout: Duration,
     config: &crate::fleet::FleetConfig,
@@ -581,7 +581,11 @@ pub(super) fn read_live(
         }
     };
     let mut assignment_map = BTreeMap::<String, Vec<String>>::new();
-    for (lane, tickets) in assignments {
+    // Only roster lanes own PRs here; a retired lane's leftover scope or history is ignored.
+    for (lane, tickets) in assignments
+        .into_iter()
+        .filter(|(lane, _)| config.on_roster(lane))
+    {
         for ticket in tickets {
             assignment_map
                 .entry(ticket_key(&ticket))
@@ -592,7 +596,10 @@ pub(super) fn read_live(
     match crate::fleet::ledger::resolve_path(config) {
         Ok(path) => match ledger_assignments(&path) {
             Ok(history) => {
-                for (lane, ticket) in history {
+                for (lane, ticket) in history
+                    .into_iter()
+                    .filter(|(lane, _)| config.on_roster(lane))
+                {
                     assignment_map.entry(ticket).or_default().push(lane);
                 }
             }
@@ -624,7 +631,7 @@ pub(super) fn read_live(
         Ok((events, available_from)) => {
             available_from_ms = Some(available_from);
             for (lane, ticket) in events {
-                if current_lanes.contains(&lane.to_lowercase()) {
+                if current_lanes.contains(&lane.to_lowercase()) && config.on_roster(&lane) {
                     assignment_map.entry(ticket).or_default().push(lane);
                 }
             }

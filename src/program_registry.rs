@@ -1113,6 +1113,42 @@ pub fn edit_roster(
     })
 }
 
+/// Every lane any decodable program lists, lower case.
+#[must_use]
+#[implements("FR-035-AC-4")]
+pub fn roster_lanes(programs: &Programs) -> BTreeSet<String> {
+    programs
+        .records()
+        .iter()
+        .filter_map(|record| ProgramScope::from_body(&record.name, &record.body).ok())
+        .flat_map(|scope| {
+            scope
+                .lanes
+                .into_iter()
+                .map(|lane| lane.address.to_lowercase())
+        })
+        .collect()
+}
+
+/// Whether a program other than `program` lists `lane` on its roster, so removing the lane from
+/// `program` must leave the lane's relay scope alone. A record that does not decode lists no
+/// lane.
+#[must_use]
+#[implements("FR-055-AC-25")]
+pub fn listed_elsewhere(programs: &Programs, program: &str, lane: &str) -> bool {
+    programs
+        .records()
+        .iter()
+        .filter(|record| record.name != program)
+        .filter_map(|record| ProgramScope::from_body(&record.name, &record.body).ok())
+        .any(|scope| {
+            scope
+                .lanes
+                .iter()
+                .any(|listed| listed.address.eq_ignore_ascii_case(lane))
+        })
+}
+
 /// Role, identity and enforcement fields `program set` rewrites; `None` leaves a field as it is.
 #[derive(Clone, Debug, Default)]
 pub struct ProgramFields {
@@ -1770,6 +1806,48 @@ mod tests {
             set_fields(&mut store, "EXAMPLE", "x", on)
                 .unwrap()
                 .enforce()
+        );
+    }
+
+    #[test]
+    #[trace("FR-055-AC-25", "FR-035-AC-4")]
+    fn a_lane_listed_by_another_program_keeps_its_scope_on_removal() {
+        let other = serde_json::json!({
+            "version": 1,
+            "program": "OTHER",
+            "lanes": [{"address": "HOST-B:example:lane-1"}]
+        });
+        let programs = Programs::new(vec![
+            record("EXAMPLE", serde_json::to_value(scope_of(SCOPE)).unwrap()),
+            record("OTHER", other),
+            record("BROKEN", serde_json::json!({"lanes": "not a list"})),
+        ]);
+        assert!(listed_elsewhere(
+            &programs,
+            "EXAMPLE",
+            "host-b:example:lane-1"
+        ));
+        assert!(!listed_elsewhere(
+            &programs,
+            "EXAMPLE",
+            "host-c:example:lane-2"
+        ));
+        assert!(listed_elsewhere(
+            &programs,
+            "OTHER",
+            "host-b:example:lane-1"
+        ));
+        assert!(!listed_elsewhere(
+            &programs,
+            "EXAMPLE",
+            "host-d:example:none"
+        ));
+        assert_eq!(
+            roster_lanes(&programs),
+            BTreeSet::from([
+                "host-b:example:lane-1".to_owned(),
+                "host-c:example:lane-2".to_owned(),
+            ])
         );
     }
 

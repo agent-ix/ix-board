@@ -83,10 +83,13 @@ impl LiveSources {
 }
 
 impl TickSources for LiveSources {
+    #[implements("FR-038-AC-35")]
     fn assignments(&self) -> Result<BTreeMap<String, Vec<String>>, Unread> {
         let failed = |e: String| Unread::Failed(SourceError(e));
         let mut relay = connect(self.timeout).map_err(failed)?;
-        crate::fleet::lane_scope::read_ticket_lists(&mut relay).map_err(failed)
+        let mut lists = crate::fleet::lane_scope::read_ticket_lists(&mut relay).map_err(failed)?;
+        lists.retain(|lane, _| self.config.on_roster(lane));
+        Ok(lists)
     }
 
     fn host_busy(&self) -> Result<BTreeMap<String, f64>, Unread> {

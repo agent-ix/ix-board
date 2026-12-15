@@ -81,12 +81,14 @@ pub enum AssignError {
     #[error("no_recipient: {0}")]
     NoRecipient(String),
     /// Another lane already holds the ticket.
-    #[error("ticket {ticket} is already assigned to lane {lane}")]
+    #[error("{}", assigned_elsewhere(ticket, lane, *off_roster))]
     AssignedElsewhere {
         /// The ticket.
         ticket: String,
         /// The lane holding it.
         lane: String,
+        /// The holder is on no program roster, so only `scope clear --lane` frees the ticket.
+        off_roster: bool,
     },
     /// The assignment text is over the relay's message bound or holds an unsafe character.
     #[error("assignment text refused: {0}")]
@@ -349,6 +351,9 @@ pub struct AssignRequest {
     pub orchestrator: Option<String>,
     /// No `--description` was given: the lane's current description is kept.
     pub keep_description: bool,
+    /// Every lane any program lists (lower case), when the programs were read: a holder outside
+    /// it is named as off-roster in a refusal.
+    pub roster_lanes: Option<std::collections::BTreeSet<String>>,
 }
 
 impl AssignRequest {
@@ -367,7 +372,21 @@ impl AssignRequest {
             keep_description: description.is_none(),
             scope: Scope::new(refs, description, set_by),
             orchestrator,
+            roster_lanes: None,
         }
+    }
+}
+
+/// The refusal text for a ticket another lane holds.
+#[implements("FR-035-AC-4")]
+fn assigned_elsewhere(ticket: &str, lane: &str, off_roster: bool) -> String {
+    if off_roster {
+        format!(
+            "ticket {ticket} is already assigned to lane {lane}, which is on no program roster; 
+             free it with `ix-board scope clear --lane {lane}`"
+        )
+    } else {
+        format!("ticket {ticket} is already assigned to lane {lane}")
     }
 }
 
@@ -733,9 +752,14 @@ pub fn assign(
     let revision = bus.lane_revision(&lane).map_err(AssignError::Relay)?;
     let held = bus.lane_scopes().map_err(AssignError::Relay)?;
     if let Some((ticket, holder)) = reserved_elsewhere(&held, &lane, &ids) {
+        let off_roster = request
+            .roster_lanes
+            .as_ref()
+            .is_some_and(|lanes| !lanes.contains(&holder.to_lowercase()));
         return Err(AssignError::AssignedElsewhere {
             ticket,
             lane: holder,
+            off_roster,
         });
     }
     let previous_tickets = held

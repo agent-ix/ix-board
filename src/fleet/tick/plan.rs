@@ -117,6 +117,7 @@ fn severity_of(kind: ActionKind) -> Severity {
 struct Ctx<'a> {
     input: &'a PlanInput<'a>,
     conds: Vec<Cond>,
+    off_roster: Vec<Suppressed>,
 }
 
 impl Ctx<'_> {
@@ -178,7 +179,25 @@ impl Ctx<'_> {
         });
     }
 
+    /// The one gate every condition passes: a condition naming a lane outside the selected
+    /// program's roster is recorded as suppressed and never becomes an action.
+    #[implements("FR-038-AC-35")]
     fn push(&mut self, cond: Cond) {
+        let off_roster = cond.lane.as_deref().is_some_and(|lane| {
+            self.input
+                .settings
+                .roster
+                .as_ref()
+                .is_some_and(|roster| !roster.contains(&lane.to_lowercase()))
+        });
+        if off_roster {
+            self.off_roster.push(Suppressed {
+                kind: cond.kind,
+                subject: cond.subject,
+                reason: "off_roster".to_owned(),
+            });
+            return;
+        }
         self.conds.push(cond);
     }
 
@@ -579,11 +598,12 @@ fn millis(d: std::time::Duration) -> i64 {
 /// Plans one tick.
 #[implements("FR-038-AC-24", "FR-038-AC-10", "FR-034-AC-45", "FR-038-AC-26")]
 #[implements("FR-041-AC-24")]
-#[implements("FR-038-AC-20", "FR-059-AC-5")]
+#[implements("FR-038-AC-20", "FR-059-AC-5", "FR-038-AC-35")]
 pub fn plan(input: &PlanInput<'_>) -> Plan {
     let mut ctx = Ctx {
         input,
         conds: Vec::new(),
+        off_roster: Vec::new(),
     };
     let mut out = Plan::default();
     for row in &input.report.rows {
@@ -640,6 +660,7 @@ pub fn plan(input: &PlanInput<'_>) -> Plan {
     ctx.add_lanes(&mut out.suppressed);
     ctx.ready_buffer();
     let conds = std::mem::take(&mut ctx.conds);
+    out.suppressed.append(&mut ctx.off_roster);
     let now = input.report.run_ms;
     let interval = input.interval_ms;
     let open_by_key: BTreeMap<(ActionKind, &str), &OpenAction> = input
@@ -929,6 +950,75 @@ mod tests {
                 ActionKind::PushNextTicket | ActionKind::RouteIdleLane
             )
         }));
+    }
+
+    #[test]
+    #[trace("FR-038-AC-35")]
+    fn an_off_roster_condition_is_suppressed_and_never_an_action() {
+        let report = FleetReport {
+            schema_version: 3,
+            complete: true,
+            run_ms: 20_000_000,
+            rows: Vec::new(),
+            hosts: Vec::new(),
+            defects: Vec::new(),
+            notices: Vec::new(),
+            host_busy: BTreeMap::new(),
+            relay_unavailable: false,
+        };
+        let settings = TickSettings {
+            roster: Some(BTreeSet::from(["host-a:prog:lane-1".to_owned()])),
+            ..TickSettings::default()
+        };
+        let capacity = Capacity {
+            draining: BTreeMap::from([
+                ("host-a:prog:lane-1".to_owned(), ("host-a".to_owned(), 0)),
+                ("host-a:prog:retired".to_owned(), ("host-a".to_owned(), 0)),
+            ]),
+            ..Capacity::default()
+        };
+        let output = plan(&PlanInput {
+            report: &report,
+            first_seen: &[],
+            settings: &settings,
+            interval_ms: 60_000,
+            facts: &TickFacts::default(),
+            capacity: &capacity,
+            orders: &StandingOrders::Missing,
+            open: &[],
+        });
+        let drains = output
+            .actions
+            .iter()
+            .filter(|planned| planned.action.kind == ActionKind::EscalateDrain)
+            .map(|planned| planned.action.subject.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(drains, ["host-a:prog:lane-1"]);
+        assert!(output.suppressed.iter().any(|suppressed| {
+            suppressed.kind == ActionKind::EscalateDrain
+                && suppressed.subject == "host-a:prog:retired"
+                && suppressed.reason == "off_roster"
+        }));
+
+        let unscoped = plan(&PlanInput {
+            report: &report,
+            first_seen: &[],
+            settings: &TickSettings::default(),
+            interval_ms: 60_000,
+            facts: &TickFacts::default(),
+            capacity: &capacity,
+            orders: &StandingOrders::Missing,
+            open: &[],
+        });
+        assert_eq!(
+            unscoped
+                .actions
+                .iter()
+                .filter(|planned| planned.action.kind == ActionKind::EscalateDrain)
+                .count(),
+            2,
+            "without a program every lane is on the roster"
+        );
     }
 
     #[test]

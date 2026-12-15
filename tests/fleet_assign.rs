@@ -102,6 +102,7 @@ fn request(lane: &str, tickets: &[&str]) -> AssignRequest {
         scope: ticket_scope(tickets),
         orchestrator: Some(ORCHESTRATOR.to_owned()),
         keep_description: false,
+        roster_lanes: None,
     }
 }
 
@@ -440,9 +441,19 @@ fn refusals_before_the_send_name_the_holding_lane_and_send_nothing() {
         .unwrap_err()
     };
     match run(&["SWM-212", "SWM-211"]) {
-        AssignError::AssignedElsewhere { ticket, lane } => {
+        error @ AssignError::AssignedElsewhere { .. } => {
+            assert!(!error.to_string().contains("scope clear"), "{error}");
+            let AssignError::AssignedElsewhere {
+                ticket,
+                lane,
+                off_roster,
+            } = error
+            else {
+                unreachable!()
+            };
             assert_eq!(ticket, "SWM-211");
             assert_eq!(lane, OTHER.to_lowercase());
+            assert!(!off_roster, "an unread roster names no off-roster holder");
         }
         other => panic!("{other}"),
     }
@@ -452,6 +463,26 @@ fn refusals_before_the_send_name_the_holding_lane_and_send_nothing() {
     assert!(matches!(run(&["SWM-999"]), AssignError::Unreadable(_)));
     assert!(bus.sent.is_empty());
     assert!(!bus.lists.contains_key(LANE));
+    for (roster, off) in [
+        (vec![OTHER.to_lowercase()], false),
+        (vec![LANE.to_lowercase()], true),
+    ] {
+        let mut listed = request(LANE, &["SWM-211"]);
+        listed.roster_lanes = Some(roster.into_iter().collect());
+        let refused = assign(&mut bus, &mut NoLedger, &listed, &all, &orchestrator()).unwrap_err();
+        assert!(
+            matches!(refused, AssignError::AssignedElsewhere { off_roster, .. } if off_roster == off)
+        );
+        let text = refused.to_string();
+        assert_eq!(
+            text.contains(&format!(
+                "ix-board scope clear --lane {}",
+                OTHER.to_lowercase()
+            )),
+            off,
+            "{text}"
+        );
+    }
 }
 
 #[trace("FR-035-AC-9")]

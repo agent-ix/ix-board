@@ -2079,7 +2079,9 @@ fn run_fleet_assign(
     let caller = live::caller_lane(&mut relay, &settings.machine.value);
     let writer = assign::AssignCaller::new(&settings.machine.value, caller);
     let set_by = writer.name.clone();
-    let request = assign::AssignRequest::new(lane, resolved, description, &set_by, orchestrator);
+    let mut request =
+        assign::AssignRequest::new(lane, resolved, description, &set_by, orchestrator);
+    request.roster_lanes = Some(ix_board::program_registry::roster_lanes(&programs));
     let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
         .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
     Ok(assign::assign(
