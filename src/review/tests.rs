@@ -8,6 +8,7 @@ use ix_trace_rs::trace;
 
 use super::{
     Code, Command,
+    diff::Diff,
     post::{PostRequest, check_ticket_key, plan, post},
     ready::{ReadyRequest, Reason, evaluate, merge_ready},
     record::{
@@ -15,9 +16,9 @@ use super::{
         Provenance, ReviewData, Role, ScopeUnit, Severity, TraceBinding,
     },
     sr_file::SrFile,
-    tracker::{Diff, LabelChange, Ticket, Tracker},
 };
 use crate::MarkerComment;
+use crate::tracker::{GraphQl, LabelChange, LinearTracker, Ticket, Tracker};
 
 fn head(c: char) -> String {
     c.to_string().repeat(40)
@@ -204,6 +205,11 @@ impl Tracker for Fake {
             labels.push(name.into());
             Ok(LabelChange::Added)
         }
+    }
+    fn remove_label(&self, _: &Ticket, name: &str) -> Result<(), String> {
+        self.calls.borrow_mut().push("unlabel");
+        self.labels.borrow_mut().retain(|label| label != name);
+        Ok(())
     }
 }
 
@@ -1496,6 +1502,9 @@ impl Tracker for Lent<'_> {
     fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String> {
         self.0.ensure_label(ticket, name)
     }
+    fn remove_label(&self, ticket: &Ticket, name: &str) -> Result<(), String> {
+        self.0.remove_label(ticket, name)
+    }
 }
 
 fn run(fake: &Fake, args: &[&str]) -> (u8, serde_json::Value) {
@@ -1649,7 +1658,7 @@ fn a_ticket_the_tracker_resolves_to_another_identifier_is_refused() {
 }
 
 /// A scripted GraphQL transport: replies in order, records every request. Shared by the tests of
-/// every tracker client built on [`super::GraphQl`].
+/// every tracker client built on [`GraphQl`].
 pub(crate) struct Script {
     replies: RefCell<std::collections::VecDeque<serde_json::Value>>,
     pub(crate) sent: RefCell<Vec<(String, serde_json::Value)>>,
@@ -1679,7 +1688,7 @@ impl Script {
     }
 }
 
-impl super::GraphQl for Script {
+impl GraphQl for Script {
     fn call(&self, query: &str, variables: serde_json::Value) -> Result<serde_json::Value, String> {
         self.sent.borrow_mut().push((query.to_owned(), variables));
         self.replies
@@ -1707,7 +1716,7 @@ fn the_label_is_reused_from_the_workspace_or_team_and_created_only_when_absent()
 
     let script = Script::new(vec![]);
     let present =
-        super::LinearTracker(script).ensure_label(&ticket_on_team(&["has-review"]), "has-review");
+        LinearTracker(script).ensure_label(&ticket_on_team(&["has-review"]), "has-review");
     assert_eq!(present, Ok(LabelChange::Present));
 
     for (found, reused) in [
@@ -1720,7 +1729,7 @@ fn the_label_is_reused_from_the_workspace_or_team_and_created_only_when_absent()
             "team-label",
         ),
     ] {
-        let tracker = super::LinearTracker(Script::new(vec![
+        let tracker = LinearTracker(Script::new(vec![
             json!({"issueLabels": {"nodes": found}}),
             added.clone(),
         ]));
@@ -1735,7 +1744,7 @@ fn the_label_is_reused_from_the_workspace_or_team_and_created_only_when_absent()
         );
     }
 
-    let tracker = super::LinearTracker(Script::new(vec![
+    let tracker = LinearTracker(Script::new(vec![
         json!({"issueLabels": {"nodes": [{"id": "other", "team": {"id": "team-2"}}]}}),
         json!({"issueLabelCreate": {"success": true, "issueLabel": {"id": "new-label"}}}),
         added,
@@ -1754,10 +1763,41 @@ fn the_label_is_reused_from_the_workspace_or_team_and_created_only_when_absent()
 }
 
 #[test]
+#[trace("FR-035-AC-20")]
+fn a_label_is_removed_by_its_workspace_or_team_id_and_an_unknown_label_is_left_alone() {
+    use serde_json::json;
+    let tracker = LinearTracker(Script::new(vec![
+        json!({"issueLabels": {"nodes": [{"id": "other", "team": {"id": "team-2"}}, {"id": "team-label", "team": {"id": "team-1"}}]}}),
+        json!({"issueRemoveLabel": {"success": true}}),
+    ]));
+    assert_eq!(
+        tracker.remove_label(&ticket_on_team(&["block/x"]), "block/x"),
+        Ok(())
+    );
+    assert_eq!(tracker.0.operations(), ["ReviewLabel", "LabelRemove"]);
+    assert_eq!(
+        tracker.0.sent.borrow()[1].1,
+        json!({"id": "issue-1", "labelId": "team-label"})
+    );
+    let none = LinearTracker(Script::new(vec![json!({"issueLabels": {"nodes": []}})]));
+    assert_eq!(none.remove_label(&ticket_on_team(&[]), "block/x"), Ok(()));
+    assert_eq!(none.0.operations(), ["ReviewLabel"]);
+    let refused = LinearTracker(Script::new(vec![
+        json!({"issueLabels": {"nodes": [{"id": "l", "team": null}]}}),
+        json!({"issueRemoveLabel": {"success": false}}),
+    ]));
+    assert!(
+        refused
+            .remove_label(&ticket_on_team(&[]), "block/x")
+            .is_err()
+    );
+}
+
+#[test]
 #[trace("FR-066-AC-7")]
 fn tracker_requests_and_errors_carry_no_credential() {
     use serde_json::json;
-    let tracker = super::LinearTracker(Script::new(vec![
+    let tracker = LinearTracker(Script::new(vec![
         json!({"issue": {"id": "issue-1", "identifier": "EX-7", "team": {"id": "team-1"}, "labels": {"nodes": []},
             "comments": {"nodes": [{"id": "a", "createdAt": "2026-01-01T00:00:00Z", "body": "x"}], "pageInfo": {"hasNextPage": true, "endCursor": "p2"}}}}),
         json!({"issue": {"id": "issue-1", "identifier": "EX-7", "team": {"id": "team-1"}, "labels": {"nodes": []},
@@ -1782,6 +1822,6 @@ fn tracker_requests_and_errors_carry_no_credential() {
     // The real client against a closed port: its error names no part of the key.
     let secret = "lin_api_DO_NOT_PRINT_0123456789";
     let source = crate::LinearGraphQlSource::with_endpoint(secret, "http://127.0.0.1:1").unwrap();
-    let error = super::LinearTracker(source).ticket("EX-7").unwrap_err();
+    let error = LinearTracker(source).ticket("EX-7").unwrap_err();
     assert!(!error.contains("DO_NOT_PRINT"), "{error}");
 }

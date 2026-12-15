@@ -75,6 +75,26 @@ impl Ledger {
     }
 }
 
+impl Ledger {
+    /// Whether `lane` has an assignment row assigned at `assigned_at_ms`.
+    ///
+    /// # Errors
+    ///
+    /// A database failure.
+    #[implements("FR-035-AC-21")]
+    pub fn has_assignment(&self, lane: &str, assigned_at_ms: i64) -> Result<bool, LedgerError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT 1 FROM assignment_history WHERE lower(lane)=lower(?1) AND assigned_at=?2",
+                params![lane, assigned_at_ms],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+}
+
 /// The `fleet assign` writer: it opens the ledger as the writer for the one write.
 pub struct AssignSink {
     path: PathBuf,
@@ -107,6 +127,16 @@ impl AssignLedger for AssignSink {
         ledger
             .record_assignment(report)
             .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn recorded(&mut self, lane: &str, assigned_at_ms: i64) -> Result<bool, String> {
+        if !self.path.exists() {
+            return Ok(false);
+        }
+        let ledger = Ledger::open(&self.path, &self.config).map_err(|e| e.to_string())?;
+        ledger
+            .has_assignment(lane, assigned_at_ms)
             .map_err(|e| e.to_string())
     }
 }
@@ -336,6 +366,9 @@ mod tests {
             delivery_claim: [1; 32],
             previous_tickets: Vec::new(),
             defects: Vec::new(),
+            block: None,
+            resumed: false,
+            labels_added: Vec::new(),
         };
         let id = ledger.record_assignment(&report).unwrap();
         drop(ledger);

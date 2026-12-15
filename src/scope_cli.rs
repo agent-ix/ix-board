@@ -65,6 +65,10 @@ pub enum ScopeCommand {
         /// Plain-language description of the work; without it the current one is kept, and "" clears it.
         #[arg(long)]
         description: Option<String>,
+        /// Seed a lane already working a Block: label the tickets `block/<SLUG>` and lead the
+        /// description with `block/<SLUG>: `, with no message. Needs `--lane`.
+        #[arg(long, requires = "lane")]
+        block: Option<String>,
     },
     /// Resolve names or refs to scope references without writing anything.
     Resolve {
@@ -474,6 +478,8 @@ impl Owner {
                         scope.description =
                             ix_board::work_scope::kept_description(previous.as_ref());
                     }
+                    // Only a Block writer keeps a Block token.
+                    scope.description = ix_board::block::stripped(scope.description.as_deref());
                 }
                 match scope {
                     Some(scope) => {
@@ -603,6 +609,22 @@ pub fn run_owner_command(command: ScopeCommand) -> Result<Output, Error> {
             owner,
             refs,
             description,
+            block: Some(block),
+        } => {
+            let lane = owner.lane.clone().ok_or_else(|| Error::ScopeRef {
+                message: "--block needs --lane".into(),
+            })?;
+            let stored = crate::seed_lane_block(lane.clone(), &refs, description, &block)?;
+            Ok(Output::ScopeShow(ScopeShow {
+                owner: Owner::Lane(lane).owner(),
+                scope: Some(stored),
+            }))
+        }
+        ScopeCommand::Set {
+            owner,
+            refs,
+            description,
+            block: None,
         } => {
             let owner = Owner::resolve(&owner)?;
             let refs = resolve_refs(&snapshot()?, &refs)?;

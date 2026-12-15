@@ -6,13 +6,17 @@
 //! redis:7).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use ix_board::block::BlockSlug;
 use ix_board::fleet::FleetConfig;
+use ix_board::fleet::assign::block::{assign_block, seed_block};
 use ix_board::fleet::assign::{
     AssignBus, AssignCaller, AssignError, AssignLedger, AssignReport, AssignRequest, AssignWriter,
     NoLedger, RegistryView, assign, assignment_batch, assignment_text, render_text,
 };
 use ix_board::fleet::ledger::AssignSink;
 use ix_board::fleet::observed::ObservedEvent;
+use ix_board::program_review::AssignmentMode;
+use ix_board::tracker::{LabelChange, Ticket, Tracker};
 use ix_board::work_scope::{Scope, ScopeRef, ScopeRefKind};
 use ix_board::{Issue, IssueBatch, IssueId, ProjectId, TeamKey, WorkflowStateType};
 use ix_trace_rs::trace;
@@ -105,6 +109,8 @@ fn request(lane: &str, tickets: &[&str]) -> AssignRequest {
         orchestrator: Some(ORCHESTRATOR.to_owned()),
         keep_description: false,
         roster_lanes: None,
+        block: None,
+        assignment: ix_board::program_review::AssignmentMode::ReadyQueue,
     }
 }
 
@@ -118,6 +124,10 @@ struct MemBus {
     sent: Vec<Message>,
     fail_send: bool,
     fail_write: bool,
+    /// Commit, then lose the reply.
+    lose_reply: bool,
+    /// The full scope the last commit stored per lane (lower case).
+    stored: BTreeMap<String, Scope>,
     calls: Vec<&'static str>,
 }
 
@@ -132,6 +142,8 @@ impl MemBus {
             sent: Vec::new(),
             fail_send: false,
             fail_write: false,
+            lose_reply: false,
+            stored: BTreeMap::new(),
             calls: Vec::new(),
         }
     }
@@ -166,8 +178,16 @@ impl AssignBus for MemBus {
             .iter()
             .map(|(lane, tickets)| {
                 let tickets: Vec<&str> = tickets.iter().map(String::as_str).collect();
-                let mut scope = ticket_scope(&tickets);
-                scope.description = self.descriptions.get(lane).cloned().flatten();
+                let stored = self
+                    .stored
+                    .get(&lane.to_lowercase())
+                    .filter(|stored| stored.tickets() == *tickets)
+                    .cloned();
+                let scope = stored.unwrap_or_else(|| {
+                    let mut scope = ticket_scope(&tickets);
+                    scope.description = self.descriptions.get(lane).cloned().flatten();
+                    scope
+                });
                 (lane.to_lowercase(), scope)
             })
             .collect())
@@ -207,7 +227,27 @@ impl AssignWriter for MemBus {
         self.lists.insert(lane.to_owned(), scope.tickets());
         self.descriptions
             .insert(lane.to_owned(), scope.description.clone());
+        let mut stored = scope.clone();
+        stored.set_at_ms = 1_000;
+        self.stored.insert(lane.to_lowercase(), stored);
+        if self.lose_reply {
+            return Err("relay reply lost".into());
+        }
         Ok(1_000)
+    }
+
+    fn write_scope(&mut self, lane: &str, scope: &Scope, revision: u64) -> Result<Scope, String> {
+        self.calls.push("write_scope");
+        assert_eq!(revision, 7);
+        if self.fail_write {
+            return Err("stale scope revision".into());
+        }
+        self.lists.insert(lane.to_owned(), scope.tickets());
+        self.descriptions
+            .insert(lane.to_owned(), scope.description.clone());
+        let mut stored = scope.clone();
+        stored.set_at_ms = 2_000;
+        Ok(stored)
     }
 }
 
@@ -261,6 +301,9 @@ struct FailingLedger;
 
 impl AssignLedger for FailingLedger {
     fn record(&mut self, _: &AssignReport) -> Result<(), String> {
+        Err("injected ledger failure".into())
+    }
+    fn recorded(&mut self, _: &str, _: i64) -> Result<bool, String> {
         Err("injected ledger failure".into())
     }
 }
@@ -564,7 +607,7 @@ fn oversized_assignment_sends_one_compact_order_and_keeps_the_full_scope() {
     let mut large = request.scope.clone();
     large.refs = vec![large.refs[0].clone(); 500];
     assert!(matches!(
-        assignment_text(LANE, &large, &[&big]),
+        assignment_text(LANE, &large, &[&big], None),
         Err(AssignError::Text(_))
     ));
 }
@@ -799,4 +842,444 @@ fn the_relay_holds_the_sent_message_and_the_ordered_list() {
     assert_eq!(relay.lane_scope(&addr).unwrap(), Some(scope));
     assert_eq!(relay.inbox_len(&name).unwrap(), 1);
     assert_eq!(ledger.rows().len(), 1);
+}
+
+/// A tracker in memory: labels and comments per ticket, and every call in order.
+#[derive(Default)]
+struct FakeTracker {
+    labels: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
+    comments: std::cell::RefCell<BTreeMap<String, Vec<String>>>,
+    calls: std::cell::RefCell<Vec<String>>,
+    fail_label_on: Option<String>,
+    fail_comment: bool,
+}
+
+impl FakeTracker {
+    fn labelled(ticket: &str, label: &str) -> Self {
+        let tracker = Self::default();
+        tracker
+            .labels
+            .borrow_mut()
+            .insert(ticket.to_owned(), vec![label.to_owned()]);
+        tracker
+    }
+    fn labels_of(&self, ticket: &str) -> Vec<String> {
+        self.labels
+            .borrow()
+            .get(ticket)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+impl Tracker for FakeTracker {
+    fn ticket(&self, key: &str) -> Result<Ticket, String> {
+        self.calls.borrow_mut().push(format!("ticket {key}"));
+        Ok(Ticket {
+            id: format!("uuid-{key}"),
+            identifier: key.to_owned(),
+            team_id: "team".to_owned(),
+            labels: self.labels_of(key),
+            comments: self
+                .comments
+                .borrow()
+                .get(key)
+                .into_iter()
+                .flatten()
+                .map(|body| ix_board::MarkerComment {
+                    id: None,
+                    created_at: None,
+                    body: body.clone(),
+                })
+                .collect(),
+        })
+    }
+    fn post_comment(&self, issue_id: &str, body: &str) -> Result<String, String> {
+        self.calls.borrow_mut().push(format!("comment {issue_id}"));
+        if self.fail_comment {
+            return Err("injected comment failure".into());
+        }
+        let key = issue_id.trim_start_matches("uuid-").to_owned();
+        self.comments
+            .borrow_mut()
+            .entry(key)
+            .or_default()
+            .push(body.to_owned());
+        Ok("c1".into())
+    }
+    fn comment_body(&self, _: &str) -> Result<String, String> {
+        Err("unused".into())
+    }
+    fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("label {}", ticket.identifier));
+        if self.fail_label_on.as_deref() == Some(ticket.identifier.as_str()) {
+            return Err("injected label failure".into());
+        }
+        let mut labels = self.labels.borrow_mut();
+        let entry = labels.entry(ticket.identifier.clone()).or_default();
+        if entry.iter().any(|label| label == name) {
+            Ok(LabelChange::Present)
+        } else {
+            entry.push(name.to_owned());
+            Ok(LabelChange::Added)
+        }
+    }
+    fn remove_label(&self, ticket: &Ticket, name: &str) -> Result<(), String> {
+        self.calls
+            .borrow_mut()
+            .push(format!("unlabel {}", ticket.identifier));
+        if let Some(labels) = self.labels.borrow_mut().get_mut(&ticket.identifier) {
+            labels.retain(|label| label != name);
+        }
+        Ok(())
+    }
+}
+
+fn block_request(tickets: &[&str], description: Option<&str>) -> AssignRequest {
+    let mut request = request(LANE, tickets);
+    request.scope.description = description.map(str::to_owned);
+    request.keep_description = description.is_none();
+    request.block = Some(BlockSlug::new("limits").unwrap());
+    request.assignment = AssignmentMode::Blocks;
+    request
+}
+
+fn labelled(id: &str, labels: &[&str]) -> Issue {
+    let mut issue = open(id);
+    issue.labels = labels.iter().map(|label| (*label).to_owned()).collect();
+    issue
+}
+
+#[trace("FR-035-AC-19", "FR-035-AC-22")]
+#[test]
+fn a_block_assignment_tokens_the_description_names_the_block_and_comments_once() {
+    let mut bus = MemBus::new();
+    let ledger = Ledger::new();
+    let tracker = FakeTracker::labelled("SWM-211", "block/limits");
+    let report = assign_block(
+        &mut bus,
+        &mut ledger.sink(),
+        &tracker,
+        &block_request(&["SWM-211", "SWM-212"], Some("block/old: finish limits")),
+        &batch(vec![
+            labelled("SWM-211", &["block/limits"]),
+            open("SWM-212"),
+        ]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert!(report.succeeded(), "{:?}", report.defects);
+    assert!(!report.resumed);
+    assert_eq!(
+        report.scope.description.as_deref(),
+        Some("block/limits: finish limits")
+    );
+    assert_eq!(report.block.as_deref(), Some("block/limits"));
+    assert_eq!(report.labels_added, ["SWM-212"]);
+    let text = &bus.sent[0].text;
+    for line in [
+        "Block: block/limits",
+        "[block/limits]",
+        "branch: block/limits",
+        "IF WORK IS ASSIGNED AS A BLOCK YOU WORK AS EXACTLY 1 BLOCK.",
+    ] {
+        assert!(text.contains(line), "{line} missing from {text}");
+    }
+    let comments = tracker.comments.borrow();
+    let first = &comments["SWM-211"];
+    assert_eq!(first.len(), 1);
+    assert!(first[0].contains(
+        "<!-- ix-board assignment lane=host-c:swm:one block=limits scope_set_at_ms=1000 -->"
+    ));
+    assert_eq!(ledger.rows().len(), 1);
+    assert!(render_text(&report).contains("block: block/limits"));
+}
+
+#[trace("FR-035-AC-19")]
+#[test]
+fn the_compact_block_message_keeps_the_block_lines() {
+    let big = issue(
+        "SWM-211",
+        "Coding",
+        WorkflowStateType::Started,
+        &"x".repeat(5_000),
+    );
+    let mut scope = ticket_scope(&["SWM-211"]);
+    scope.description = Some("block/limits: work".into());
+    let slug = BlockSlug::new("limits").unwrap();
+    let text = assignment_text(LANE, &scope, &[&big], Some(&slug)).unwrap();
+    assert!(text.contains("verify these exact ordered references"));
+    assert!(text.contains("Block: block/limits"));
+    assert!(text.contains("IF WORK IS ASSIGNED AS A BLOCK YOU WORK AS EXACTLY 1 BLOCK."));
+}
+
+#[trace("FR-035-AC-20")]
+#[test]
+fn a_refused_commit_takes_off_only_the_labels_this_run_added() {
+    let mut bus = MemBus::new();
+    bus.fail_write = true;
+    let tracker = FakeTracker::labelled("SWM-211", "block/limits");
+    let error = assign_block(
+        &mut bus,
+        &mut NoLedger,
+        &tracker,
+        &block_request(&["SWM-211", "SWM-212"], Some("work")),
+        &batch(vec![
+            labelled("SWM-211", &["block/limits"]),
+            open("SWM-212"),
+        ]),
+        &orchestrator(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, AssignError::Send(_)), "{error}");
+    assert_eq!(tracker.labels_of("SWM-211"), ["block/limits"]);
+    assert!(tracker.labels_of("SWM-212").is_empty());
+    let calls = tracker.calls.borrow();
+    assert!(calls.contains(&"unlabel SWM-212".to_owned()));
+    assert!(!calls.contains(&"unlabel SWM-211".to_owned()));
+    assert!(bus.sent.is_empty());
+}
+
+#[trace("FR-035-AC-20")]
+#[test]
+fn a_prepare_refusal_makes_no_tracker_call_and_a_lost_reply_continues_as_committed() {
+    let mut bus = MemBus::new();
+    bus.lists.insert(OTHER.into(), vec!["SWM-212".into()]);
+    let tracker = FakeTracker::default();
+    let error = assign_block(
+        &mut bus,
+        &mut NoLedger,
+        &tracker,
+        &block_request(&["SWM-211", "SWM-212"], Some("work")),
+        &batch(vec![open("SWM-211"), open("SWM-212")]),
+        &orchestrator(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, AssignError::AssignedElsewhere { .. }));
+    assert!(tracker.calls.borrow().is_empty());
+
+    let mut bus = MemBus::new();
+    bus.lose_reply = true;
+    let report = assign_block(
+        &mut bus,
+        &mut NoLedger,
+        &tracker,
+        &block_request(&["SWM-211"], Some("work")),
+        &batch(vec![open("SWM-211")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert_eq!(report.scope_set_at_ms, 1_000);
+    assert_eq!(tracker.labels_of("SWM-211"), ["block/limits"]);
+}
+
+#[trace("FR-035-AC-21", "FR-035-AC-22")]
+#[test]
+fn a_rerun_resumes_without_a_second_message_row_or_comment_even_after_a_state_change() {
+    let mut bus = MemBus::new();
+    let ledger = Ledger::new();
+    let tracker = FakeTracker::default();
+    let request = block_request(&["SWM-211", "SWM-212"], Some("work"));
+    let first = assign_block(
+        &mut bus,
+        &mut ledger.sink(),
+        &tracker,
+        &request,
+        &batch(vec![open("SWM-211"), open("SWM-212")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert!(!first.resumed);
+    let mut moved = open("SWM-212");
+    moved.state = "Review".into();
+    moved.state_name = "Review".into();
+    let second = assign_block(
+        &mut bus,
+        &mut ledger.sink(),
+        &tracker,
+        &request,
+        &batch(vec![labelled("SWM-211", &["block/limits"]), moved]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert!(second.resumed, "{second:?}");
+    assert!(second.succeeded());
+    assert_eq!(bus.sent.len(), 1, "no second message");
+    assert_eq!(ledger.rows().len(), 1, "no second ledger row");
+    assert_eq!(
+        tracker.comments.borrow()["SWM-211"].len(),
+        1,
+        "no second comment"
+    );
+    assert!(render_text(&second).starts_with("resumed lane="));
+}
+
+#[trace("FR-035-AC-21")]
+#[test]
+fn a_reordered_chain_or_new_description_is_a_new_assignment() {
+    let mut bus = MemBus::new();
+    let tracker = FakeTracker::default();
+    let all = batch(vec![open("SWM-211"), open("SWM-212")]);
+    assign_block(
+        &mut bus,
+        &mut NoLedger,
+        &tracker,
+        &block_request(&["SWM-211", "SWM-212"], Some("work")),
+        &all,
+        &orchestrator(),
+    )
+    .unwrap();
+    let reordered = assign_block(
+        &mut bus,
+        &mut NoLedger,
+        &tracker,
+        &block_request(&["SWM-212", "SWM-211"], Some("work")),
+        &all,
+        &orchestrator(),
+    )
+    .unwrap();
+    assert!(!reordered.resumed);
+    assert_eq!(bus.sent.len(), 2);
+    let described = assign_block(
+        &mut bus,
+        &mut NoLedger,
+        &tracker,
+        &block_request(&["SWM-212", "SWM-211"], Some("new words")),
+        &all,
+        &orchestrator(),
+    )
+    .unwrap();
+    assert!(!described.resumed);
+    assert_eq!(bus.sent.len(), 3);
+}
+
+#[trace("FR-035-AC-22")]
+#[test]
+fn a_failed_comment_keeps_scope_and_row_and_reports_assignment_comment_unposted() {
+    let mut bus = MemBus::new();
+    let ledger = Ledger::new();
+    let tracker = FakeTracker {
+        fail_comment: true,
+        ..FakeTracker::default()
+    };
+    let report = assign_block(
+        &mut bus,
+        &mut ledger.sink(),
+        &tracker,
+        &block_request(&["SWM-211"], Some("work")),
+        &batch(vec![open("SWM-211")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert!(!report.succeeded());
+    assert_eq!(report.defects[0].kind, "assignment_comment_unposted");
+    assert_eq!(ledger.rows().len(), 1);
+    assert_eq!(bus.lists[LANE], ["SWM-211"]);
+    assert!(render_text(&report).starts_with("queued, assignment_comment_unposted lane="));
+}
+
+#[trace("FR-035-AC-24", "FR-035-AC-25")]
+#[test]
+fn another_blocks_label_an_incomplete_list_or_another_mode_is_refused_before_any_write() {
+    let tracker = FakeTracker::default();
+    let mut partial = open("SWM-212");
+    partial.labels_complete = false;
+    let cases = [
+        (
+            block_request(&["SWM-211"], Some("w")),
+            batch(vec![labelled("SWM-211", &["block/other"])]),
+        ),
+        (block_request(&["SWM-212"], Some("w")), batch(vec![partial])),
+        (
+            AssignRequest {
+                assignment: AssignmentMode::Chunks,
+                ..block_request(&["SWM-211"], Some("w"))
+            },
+            batch(vec![open("SWM-211")]),
+        ),
+    ];
+    for (request, tickets) in cases {
+        let mut bus = MemBus::new();
+        let error = assign_block(
+            &mut bus,
+            &mut NoLedger,
+            &tracker,
+            &request,
+            &tickets,
+            &orchestrator(),
+        )
+        .unwrap_err();
+        assert!(matches!(error, AssignError::Refused(_)), "{error}");
+        assert!(!error.operational());
+        assert!(bus.sent.is_empty());
+        assert!(!bus.calls.contains(&"assign"));
+    }
+    assert!(tracker.calls.borrow().is_empty());
+}
+
+#[trace("FR-055-AC-26")]
+#[test]
+fn seeding_a_block_labels_and_writes_the_scope_without_a_message() {
+    let mut bus = MemBus::new();
+    let tracker = FakeTracker::default();
+    let stored = seed_block(
+        &mut bus,
+        &tracker,
+        &block_request(&["SWM-211"], Some("already working")),
+        &batch(vec![open("SWM-211")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert_eq!(
+        stored.description.as_deref(),
+        Some("block/limits: already working")
+    );
+    assert!(bus.sent.is_empty(), "no relay message");
+    assert!(bus.calls.contains(&"write_scope"));
+    assert_eq!(tracker.labels_of("SWM-211"), ["block/limits"]);
+    let refused = seed_block(
+        &mut MemBus::new(),
+        &tracker,
+        &block_request(&["SWM-211"], Some("w")),
+        &batch(vec![open("SWM-211")]),
+        &caller(OTHER),
+    )
+    .unwrap_err();
+    assert!(matches!(refused, AssignError::NotOrchestrator(_)));
+    let mut failing = MemBus::new();
+    failing.fail_write = true;
+    let fresh = FakeTracker::default();
+    assert!(
+        seed_block(
+            &mut failing,
+            &fresh,
+            &block_request(&["SWM-212"], Some("w")),
+            &batch(vec![open("SWM-212")]),
+            &orchestrator(),
+        )
+        .is_err()
+    );
+    assert!(
+        fresh.labels_of("SWM-212").is_empty(),
+        "a refused write takes the label off"
+    );
+}
+
+#[trace("FR-069-AC-3")]
+#[test]
+fn an_assignment_without_block_drops_a_leading_token() {
+    let mut bus = MemBus::new();
+    let mut request = request(LANE, &["SWM-211"]);
+    request.scope.description = Some("block/limits: keep this".into());
+    let report = assign(
+        &mut bus,
+        &mut NoLedger,
+        &request,
+        &batch(vec![open("SWM-211")]),
+        &orchestrator(),
+    )
+    .unwrap();
+    assert_eq!(report.scope.description.as_deref(), Some("keep this"));
 }

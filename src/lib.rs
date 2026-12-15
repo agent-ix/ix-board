@@ -47,6 +47,7 @@ pub mod skills_check;
 mod state_path;
 mod summary_cache;
 pub mod team_metrics;
+pub mod tracker;
 pub mod work_scope;
 
 /// The parsed ix-board configuration file, if one exists.

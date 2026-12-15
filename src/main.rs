@@ -329,6 +329,13 @@ enum FleetCommand {
         /// Plain-language description of the work; without it the current one is kept, and "" clears it.
         #[arg(long)]
         description: Option<String>,
+        /// Assign these tickets as one Block: label them `block/<SLUG>` and lead the lane
+        /// description with `block/<SLUG>: `. The program must be in blocks mode.
+        #[arg(long)]
+        block: Option<String>,
+        /// The program whose roster lists the lane; refused when it is another program.
+        #[arg(long)]
+        program: Option<String>,
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     ///
@@ -1206,8 +1213,17 @@ fn run(command: Command) -> Result<Output, Error> {
                     lane,
                     refs,
                     description,
+                    block,
+                    program,
                 },
-        } => run_fleet_assign(lane, &refs, description).map(Output::FleetAssign),
+        } => run_fleet_assign(
+            lane,
+            &refs,
+            description,
+            block.as_deref(),
+            program.as_deref(),
+        )
+        .map(Output::FleetAssign),
         Command::Fleet {
             command:
                 FleetCommand::Ledger {
@@ -2043,26 +2059,52 @@ fn run_fleet_capacity_window(
         .map_err(|error| Error::Fleet(FleetError::Ledger(error.to_string())))
 }
 
-#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17")]
-fn run_fleet_assign(
+/// Everything a lane assignment is checked against: the program owning the lane, a live read
+/// of the tickets and the caller.
+struct AssignInputs {
+    request: ix_board::fleet::assign::AssignRequest,
+    batch: ix_board::IssueBatch,
+    writer: ix_board::fleet::assign::AssignCaller,
+    relay: relay_core::Relay,
+    fleet: ix_board::fleet::FleetConfig,
+}
+
+/// Reads and checks what `fleet assign` and `scope set --lane --block` need: the roster program
+/// first (a `--program` naming another program is refused before any ticket read), then one
+/// live tracker read and the requested references, then the caller.
+#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17", "FR-035-AC-23")]
+fn assign_inputs(
     lane: String,
     refs: &[String],
     description: Option<String>,
-) -> Result<ix_board::fleet::assign::AssignReport, Error> {
+    block: Option<&str>,
+    named_program: Option<&str>,
+) -> Result<AssignInputs, Error> {
     use ix_board::fleet::{assign, live};
     let config_error = |e: String| Error::Fleet(ix_board::fleet::FleetError::Config(e));
     let settings = relay_core::config::load_core(relay_core::config::CoreFlags::default())
         .map_err(|e| config_error(e.to_string()))?;
     let board = ix_board::settings_value()?;
     let fleet = ix_board::fleet::FleetConfig::from_toml(board.as_ref(), None)?;
-    let source = LinearGraphQlSource::from_env()?;
-    let mut service = ReadService::open_default(source)?;
-    let snapshot = service.workspace_snapshot()?;
-    let resolved = ix_board::work_scope::resolve_refs(&snapshot, refs)?;
     let programs =
         ix_board::program_registry::Programs::load().map_err(|e| config_error(e.to_string()))?;
     let definition = ix_board::program_registry::assignment_program(&programs, &lane)
         .map_err(|e| assign::AssignError::Refused(e.to_string()))?;
+    if let Some(named) = named_program.filter(|named| *named != definition.name()) {
+        return Err(assign::AssignError::Refused(format!(
+            "lane {lane} is on the roster of program {}, not {named}",
+            definition.name()
+        ))
+        .into());
+    }
+    let block = block
+        .map(ix_board::block::BlockSlug::new)
+        .transpose()
+        .map_err(|e| assign::AssignError::Refused(e.to_string()))?;
+    let source = LinearGraphQlSource::from_env()?;
+    let mut service = ReadService::open_default(source)?;
+    let snapshot = service.force_refresh_workspace()?;
+    let resolved = ix_board::work_scope::resolve_refs(&snapshot, refs)?;
     let program = definition.scope();
     let batch = assign::assignment_batch(
         program.scope.as_ref(),
@@ -2084,10 +2126,65 @@ fn run_fleet_assign(
     let mut request =
         assign::AssignRequest::new(lane, resolved, description, &set_by, orchestrator);
     request.roster_lanes = Some(ix_board::program_registry::roster_lanes(&programs));
+    request.block = block;
+    request.assignment = program.assignment;
+    Ok(AssignInputs {
+        request,
+        batch,
+        writer,
+        relay,
+        fleet,
+    })
+}
+
+#[implements("FR-055-AC-11", "FR-055-AC-23", "FR-035-AC-17", "FR-035-AC-19")]
+fn run_fleet_assign(
+    lane: String,
+    refs: &[String],
+    description: Option<String>,
+    block: Option<&str>,
+    program: Option<&str>,
+) -> Result<ix_board::fleet::assign::AssignReport, Error> {
+    use ix_board::fleet::assign;
+    let AssignInputs {
+        request,
+        batch,
+        writer,
+        mut relay,
+        fleet,
+    } = assign_inputs(lane, refs, description, block, program)?;
     let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
         .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
+    if request.block.is_some() {
+        let tracker = ix_board::tracker::LinearTracker(LinearGraphQlSource::from_env()?);
+        return Ok(assign::block::assign_block(
+            &mut relay, &mut sink, &tracker, &request, &batch, &writer,
+        )?);
+    }
     Ok(assign::assign(
         &mut relay, &mut sink, &request, &batch, &writer,
+    )?)
+}
+
+/// `scope set --lane <lane> --block <slug> <refs>`: label the tickets and write the lane scope
+/// led by the Block token, with no message, ledger row or comment.
+#[implements("FR-055-AC-26")]
+pub(crate) fn seed_lane_block(
+    lane: String,
+    refs: &[String],
+    description: Option<String>,
+    block: &str,
+) -> Result<ix_board::work_scope::Scope, Error> {
+    let AssignInputs {
+        request,
+        batch,
+        writer,
+        mut relay,
+        ..
+    } = assign_inputs(lane, refs, description, Some(block), None)?;
+    let tracker = ix_board::tracker::LinearTracker(LinearGraphQlSource::from_env()?);
+    Ok(ix_board::fleet::assign::block::seed_block(
+        &mut relay, &tracker, &request, &batch, &writer,
     )?)
 }
 
@@ -7329,6 +7426,9 @@ mod fleet_assign_output {
             delivery_claim: [0; 32],
             previous_tickets: vec![],
             defects: vec![],
+            block: None,
+            resumed: false,
+            labels_added: vec![],
         }
     }
 

@@ -10,10 +10,11 @@ use serde::Serialize;
 
 use super::{
     Code, ReviewError,
+    diff::Diff,
     post::check_ticket_key,
     record::{self, LeadKind, Outcome, Records, ReviewRecord, pr_key, sr_id},
-    tracker::{Diff, Tracker},
 };
+use crate::tracker::Tracker;
 
 /// One `review merge-ready` invocation.
 #[derive(Clone, Debug)]
