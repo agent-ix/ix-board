@@ -1157,7 +1157,10 @@ fn run(command: Command) -> Result<Output, Error> {
             lease_metrics_url,
         } => run_agents(&teams, lease_metrics_url.as_deref()).map(Output::Agents),
         Command::Hygiene { command } => match command {
-            HygieneCommand::Check(args) => run_hygiene(&args, false).map(Output::Hygiene),
+            HygieneCommand::Check(args) => run_hygiene(&args, false).map(|mut report| {
+                report.cleanup_job = Some(ix_board::cadence::local_cleanup_job());
+                Output::Hygiene(report)
+            }),
             HygieneCommand::Clean { args, apply } => run_hygiene(&args, apply).map(Output::Hygiene),
         },
         Command::Host {
@@ -3975,6 +3978,8 @@ fn run_hygiene(
             process_evidence_scope: ProcessEvidenceScope::Unknown,
             mount_table_complete: false,
             unsupported: true,
+            discovery_incomplete: None,
+            cleanup_job: None,
         });
     }
     let settings = ix_board::settings_value()?;
@@ -4058,15 +4063,29 @@ fn run_hygiene(
         free_floor_bytes: floor,
         idle_age_secs: age,
     };
-    let discovered = if root_mount_safety == MountSafety::Safe {
-        discover_targets(&root, mounts.as_deref().unwrap_or_default()).map_err(|error| {
+    let bounds = ix_board::host_hygiene::DiscoveryBounds {
+        deadline: std::time::Instant::now()
+            + Duration::from_secs(
+                config
+                    .discovery_timeout_secs
+                    .unwrap_or(ix_board::host_hygiene::DISCOVERY_TIMEOUT_SECS),
+            ),
+        max_bytes: config
+            .discovery_max_bytes
+            .unwrap_or(ix_board::host_hygiene::DISCOVERY_MAX_BYTES),
+    };
+    let discovery = if root_mount_safety == MountSafety::Safe {
+        discover_targets(&root, mounts.as_deref().unwrap_or_default(), bounds).map_err(|error| {
             Error::ProgramReview {
                 message: format!("cannot discover worktree targets: {error}"),
             }
         })?
     } else {
-        Vec::new()
+        ix_board::host_hygiene::Discovery::default()
     };
+    // A partial target list is never acted on.
+    let apply = apply && discovery.incomplete.is_none();
+    let discovered = discovery.targets;
     let mut targets = Vec::new();
     for (target, worktree) in discovered {
         if !cleanup_owned_by_current_user(&target, &worktree) {
@@ -4135,6 +4154,8 @@ fn run_hygiene(
         process_evidence_scope: ProcessEvidenceScope::CurrentUser,
         mount_table_complete,
         unsupported: false,
+        discovery_incomplete: discovery.incomplete,
+        cleanup_job: None,
     })
 }
 
@@ -4616,6 +4637,20 @@ fn render_human(output: &Output) -> String {
                     .map(|pid| format!("\norphan_build_process {pid}"))
                     .collect::<Vec<_>>()
                     .join("")
+                + &report
+                    .discovery_incomplete
+                    .as_ref()
+                    .map_or_else(String::new, |bound| format!("\ndiscovery_incomplete {bound}"))
+                + &report.cleanup_job.as_ref().map_or_else(String::new, |job| {
+                    format!(
+                        "\ncleanup_job configured={} id={} overdue={} last_run_ms={}",
+                        job.configured,
+                        job.id.as_deref().unwrap_or("-"),
+                        job.overdue,
+                        job.last_run_ms
+                            .map_or_else(|| "-".to_owned(), |ms| ms.to_string())
+                    )
+                })
         }
         Output::BuildStatus(rows) => rows
             .iter()

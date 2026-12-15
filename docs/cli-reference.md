@@ -1292,6 +1292,14 @@ account that runs the builds, in a worktree root reserved for that account.
 Other users' processes fall outside this evidence scope. Cleanup rechecks ownership,
 process references and modification times before removal; incomplete evidence preserves the target.
 
+Target discovery stops at `[hygiene] discovery_timeout_secs` (default 60) or when the
+paths it holds exceed `discovery_max_bytes` (default 64 MiB). The report then names the
+bound in `discovery_incomplete`, exits 2, and `--apply` removes nothing.
+
+`hygiene check --json` adds `cleanup_job`: whether a local cadence job of kind `hygiene` is
+configured, its `id` and `interval_secs`, `last_run_ms` and `last_outcome`, and `overdue`,
+true when no run is recorded or the last is older than twice the interval.
+
 Example policy:
 
 ```toml
