@@ -259,8 +259,8 @@ ix-board problem report --kind tool --tool ix-build \
 ```
 
 The ticket goes to the program's feedback project, set with
-`ix-board program set P --feedback-project <name>`, on the project's team whose
-key is the program's `linear_team`. The dedup key is the kind, the tool and the
+`ix-board program set P --feedback-project <name>`, on the project's only team, or, when the project has several teams, on the one whose
+key is the program's `linear_team`; several teams without that one refuse the report. The dedup key is the kind, the tool and the
 symptom, without case or extra spaces; the actual result does not count, so pick a
 symptom that stays the same from one occurrence to the next. While a ticket with that key is open,
 a report adds a comment to the oldest one (`linked`) instead of filing another
@@ -276,7 +276,7 @@ the credential and where it is configured, not its value.
 |------|---------|
 | 0 | filed or linked, ledger row written |
 | 2 | the program sets no feedback project; nothing filed |
-| 3 | invalid input, or the feedback project has no team for the ticket; nothing filed |
+| 3 | invalid input, or no team can be chosen in the feedback project; nothing filed |
 | 4 | tracker failure; nothing filed |
 | 5 | filed or linked, ledger row not written; the message names the ticket |
 

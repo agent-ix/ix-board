@@ -467,8 +467,8 @@ impl<G: GraphQl> FeedbackTracker for LinearTracker<G> {
 }
 
 /// Files the report in `project`, or links the open ticket that has its fingerprint. The ticket's
-/// team is the project's team keyed `team_key` (the program's Linear team) when given, else the
-/// project's only team.
+/// team is the project's only team when it has one; a project with several teams uses the one keyed
+/// `team_key` (the program's Linear team).
 ///
 /// # Errors
 ///
@@ -501,20 +501,17 @@ pub fn file(
         tracker.comment(&open.id, &body).map_err(tracker_error)?;
         return Ok(outcome(Filing::Linked, open));
     }
-    let team = match team_key {
-        Some(key) => found
-            .teams
-            .iter()
-            .find(|(_, k)| k.eq_ignore_ascii_case(key)),
-        None if found.teams.len() == 1 => found.teams.first(),
-        None => None,
+    let team = match (found.teams.as_slice(), team_key) {
+        ([only], _) => Some(only),
+        (teams, Some(key)) => teams.iter().find(|(_, k)| k.eq_ignore_ascii_case(key)),
+        _ => None,
     };
     let Some((team_id, _)) = team else {
         return Err(ProblemError::new(
             ProblemCode::Invalid,
             format!(
-                "feedback project {} has no team {}; set the program's linear_team to one of its \
-                 teams",
+                "feedback project {} has no single team and none of its teams is {}; set the program's linear_team to \
+                 one of its teams",
                 found.name,
                 team_key.unwrap_or("(the program sets no linear_team)")
             ),
@@ -541,8 +538,9 @@ pub enum Command {
     /// and where it is configured, not its value.
     ///
     /// Exit status: 0 filed or linked; 2 the program sets no feedback project; 3 invalid input
-    /// or no team for the ticket; 4 tracker failure, nothing filed; 5 filed or linked but the
-    /// ledger row was not written (the message names the ticket).
+    /// or no team can be chosen for the ticket (several teams, none the program's linear_team);
+    /// 4 tracker failure, nothing filed; 5 filed or linked but the ledger row was not written (the
+    /// message names the ticket).
     Report(ReportArgs),
 }
 
@@ -828,6 +826,63 @@ mod tests {
                 .unwrap_err()
                 .code,
             ProblemCode::Tracker
+        );
+    }
+
+    fn project_with_teams(teams: &[(&str, &str)]) -> serde_json::Value {
+        let nodes: Vec<_> = teams
+            .iter()
+            .map(|(id, key)| json!({"id": id, "key": key}))
+            .collect();
+        json!({"projects": {"nodes": [{"id": "proj-1", "name": "Feedback",
+            "teams": {"nodes": nodes}}]}})
+    }
+
+    fn created_team(teams: &[(&str, &str)], program_team: Option<&str>) -> Option<String> {
+        let tracker = LinearTracker(Script::new(vec![
+            project_with_teams(teams),
+            issues(json!([]), None),
+            json!({"issueCreate": {"success": true,
+                "issue": {"id": "issue-9", "identifier": "T-9", "url": "https://tracker.example/T-9"}}}),
+        ]));
+        let result = file(&tracker, "feedback", program_team, &report("queue paused"));
+        let sent = tracker.0.sent.borrow();
+        if result.is_err() {
+            assert_eq!(
+                tracker.0.operations(),
+                ["ProblemProject", "ProblemOpenIssue"]
+            );
+            return None;
+        }
+        sent.get(2)
+            .and_then(|(_, vars)| vars["teamId"].as_str().map(str::to_owned))
+    }
+
+    #[test]
+    #[trace("FR-068-AC-2")]
+    fn the_ticket_goes_to_the_feedback_projects_own_team_not_the_programs_team() {
+        // One team on the project, a different program team: the project's team.
+        assert_eq!(
+            created_team(&[("team-b", "B")], Some("A")).as_deref(),
+            Some("team-b")
+        );
+        assert_eq!(
+            created_team(&[("team-b", "B")], None).as_deref(),
+            Some("team-b")
+        );
+        // Several teams including the program's: the program's.
+        assert_eq!(
+            created_team(&[("team-b", "B"), ("team-a", "A")], Some("a")).as_deref(),
+            Some("team-a")
+        );
+        // Several teams without the program's, or no program team: refused, nothing created.
+        assert_eq!(
+            created_team(&[("team-b", "B"), ("team-c", "C")], Some("A")),
+            None
+        );
+        assert_eq!(
+            created_team(&[("team-b", "B"), ("team-c", "C")], None),
+            None
         );
     }
 
