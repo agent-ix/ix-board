@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=ix-team-exporter metrics service
+
+[Service]
+Type=simple
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/ix-team-exporter --config %h/.config/ix-team-exporter/config.json
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target

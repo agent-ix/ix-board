@@ -164,6 +164,51 @@ its new end and holds the source down. The first run reads existing files for th
 starts.
 A state file of another version is refused; delete it to start again.
 
+### Cost-only exporter
+
+Each host that runs lanes needs a session collector, but only one exporter should read the tracker
+and GitHub. On the other hosts, run the exporter in cost-only mode: leave out `scopes` and name
+the programs whose `linear_team` keys are the tracker keys.
+
+```json
+{
+  "version": 1,
+  "listen": "127.0.0.1:9464",
+  "activity_interval_seconds": 60,
+  "programs": ["QSL"],
+  "session_cost": {
+    "state_path": "/home/agent/.local/state/ix-team-exporter/session-cost.json"
+  }
+}
+```
+
+`programs` lists 1 to 16 registered programs, read from the program registry like a scope's
+program. A cost-only configuration may set only `version`, `listen`, `activity_interval_seconds`
+(the collector's pass interval), `programs` and `session_cost`. A configuration with neither
+`scopes` nor `session_cost` is refused, as is one that sets `programs` together with `scopes`.
+
+In cost-only mode the exporter reads the program documents from the relay once, at start, and
+nothing else from the relay. It opens no team journal and makes no tracker, GitHub, relay
+registration or Herdr request. `/metrics` serves only the `ix_session_*` series above, and
+`/healthz` and `/readyz` work as in the full exporter. `listen` on loopback serves only this
+host; for a Prometheus on another host, listen on the host's private network address.
+
+On Linux, install the systemd user unit from `deploy/systemd-user/` with the configuration at
+`~/.config/ix-team-exporter/config.json` and the binary at `~/.local/bin/ix-team-exporter`:
+
+```bash
+mkdir -p ~/.config/ix-team-exporter ~/.config/systemd/user ~/.local/state/ix-team-exporter
+cp deploy/systemd-user/ix-team-exporter.service ~/.config/systemd/user/
+ix-team-exporter --config ~/.config/ix-team-exporter/config.json --check-config
+systemctl --user daemon-reload
+systemctl --user enable --now ix-team-exporter.service
+loginctl enable-linger "$USER"
+```
+
+`--check-config` prints `team metrics configuration valid (cost-only)` for a cost-only
+configuration. `loginctl enable-linger` keeps the service running when no session is logged in.
+The unit restarts the exporter 30 seconds after a failure.
+
 ### Retro configuration
 
 The optional `cost` field sets the usage range and the price table:

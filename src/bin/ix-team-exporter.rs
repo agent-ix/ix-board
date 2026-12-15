@@ -3,7 +3,7 @@
 //! Cached Prometheus metrics for explicitly configured operational teams.
 #![forbid(unsafe_code)]
 use clap::Parser;
-use ix_board::session_cost::{Collector as SessionCost, SessionCostConfig, TrackerKeys};
+use ix_board::session_cost::{Collector as SessionCost, SessionCostConfig};
 use ix_board::team_metrics::{Collector, Config, Error, now_ms};
 use ix_trace_rs::implements;
 use std::{
@@ -128,20 +128,15 @@ fn metrics_text(
     Ok(text)
 }
 /// Starts the session cost collector on its own thread; its first pass may read days of
-/// transcripts, so it never delays the team metrics.
-#[implements("FR-065-AC-5", "FR-065-AC-6")]
+/// transcripts, so it never delays the team metrics. Each pass hands its rendered series to
+/// `publish`.
+#[implements("FR-065-AC-5", "FR-065-AC-6", "FR-065-AC-13")]
 fn spawn_session_cost(
     config: &Config,
     session_cost: SessionCostConfig,
-    output: Arc<RwLock<String>>,
+    mut publish: impl FnMut(String) -> Result<(), Error> + Send + 'static,
 ) -> Result<(), Error> {
-    let keys = TrackerKeys::new(
-        config
-            .scopes
-            .iter()
-            .filter_map(|scope| scope.selectors.team.clone()),
-    );
-    let mut collector = SessionCost::open(session_cost, keys, now_ms()? / 1000)
+    let mut collector = SessionCost::open(session_cost, config.tracker_keys(), now_ms()? / 1000)
         .map_err(|error| Error::Source(error.to_string()))?;
     let interval = Duration::from_secs(config.activity_interval_seconds);
     thread::spawn(move || {
@@ -152,9 +147,8 @@ fn spawn_session_cost(
                     if let Err(error) = collector.pass(now / 1000) {
                         eprintln!("session cost: {error}");
                     }
-                    match output.write() {
-                        Ok(mut text) => *text = collector.render(),
-                        Err(_) => return,
+                    if publish(collector.render()).is_err() {
+                        return;
                     }
                 }
                 Err(error) => eprintln!("session cost clock: {error}"),
@@ -164,41 +158,59 @@ fn spawn_session_cost(
     });
     Ok(())
 }
-#[implements("FR-033-AC-12")]
-fn run() -> Result<(), Error> {
-    // SystemHost's local lifecycle transport invokes the current executable.
-    // Support the same bounded, read-only protocol as the ix-board CLI.
-    if std::env::args().skip(1).collect::<Vec<_>>() == ["__agent-probe"] {
-        let home = std::env::var_os("HOME").ok_or(Error::Invalid("home unavailable"))?;
-        let response = ix_board::agents::serve_probe(std::io::stdin().lock(), &PathBuf::from(home))
-            .map_err(|e| Error::Source(e.to_string()))?;
-        println!("{response}");
-        return Ok(());
-    }
-    let args = Args::parse();
-    let config = Config::load(&args.config)?;
-    if args.check_config {
-        println!("team metrics configuration valid");
-        return Ok(());
-    }
-    let listener = TcpListener::bind(config.listen)?;
-    let sessions = Arc::new(RwLock::new(String::new()));
-    if let Some(session_cost) = config.session_cost.clone() {
-        spawn_session_cost(&config, session_cost, Arc::clone(&sessions))?;
-    }
-    let mut collector = Collector::open(config.clone())?;
-    let cache = Arc::new(RwLock::new(Cache {
-        metrics: metrics_text(&collector, &config, &sessions, now_ms()?)?,
+/// The metrics cache, empty until the first collection, stale after three activity intervals.
+fn cache(config: &Config) -> Arc<RwLock<Cache>> {
+    Arc::new(RwLock::new(Cache {
+        metrics: String::new(),
         updated: Instant::now(),
         stale_after: Duration::from_secs(
             config.activity_interval_seconds.saturating_mul(3).max(120),
         ),
-    }));
+    }))
+}
+/// Cost-only mode: the session cost collector alone publishes to the cache. No team journal,
+/// tracker, GitHub, relay registration or Herdr collector is constructed.
+#[implements("FR-065-AC-13", "FR-065-AC-15")]
+fn start_cost_only(config: &Config) -> Result<Arc<RwLock<Cache>>, Error> {
+    let session_cost = config
+        .session_cost
+        .clone()
+        .ok_or(Error::Invalid("cost-only mode requires session_cost"))?;
+    let cache = cache(config);
+    let target = Arc::clone(&cache);
+    spawn_session_cost(config, session_cost, move |text| {
+        let mut cache = target
+            .write()
+            .map_err(|_| Error::Invalid("metrics cache poisoned"))?;
+        cache.metrics = text;
+        cache.updated = Instant::now();
+        Ok(())
+    })?;
+    Ok(cache)
+}
+/// Team mode: the team collector, its tracker worker and the session cost collector.
+#[implements("FR-033-AC-12")]
+fn start_team(config: &Config) -> Result<Arc<RwLock<Cache>>, Error> {
+    let sessions = Arc::new(RwLock::new(String::new()));
+    if let Some(session_cost) = config.session_cost.clone() {
+        let target = Arc::clone(&sessions);
+        spawn_session_cost(config, session_cost, move |text| {
+            *target
+                .write()
+                .map_err(|_| Error::Invalid("session cost text poisoned"))? = text;
+            Ok(())
+        })?;
+    }
+    let mut collector = Collector::open(config.clone())?;
+    let cache = cache(config);
+    cache
+        .write()
+        .map_err(|_| Error::Invalid("metrics cache poisoned"))?
+        .metrics = metrics_text(&collector, config, &sessions, now_ms()?)?;
     let (sender, receiver) = mpsc::sync_channel(1);
     // One worker visits scopes serially, sharing the hourly GitHub admission.
     {
         let tracker_config = config.clone();
-        let sender = sender.clone();
         thread::spawn(move || {
             loop {
                 match now_ms() {
@@ -216,10 +228,8 @@ fn run() -> Result<(), Error> {
             }
         });
     }
-    drop(sender);
     let output = Arc::clone(&cache);
     let worker_config = config.clone();
-    let worker_sessions = Arc::clone(&sessions);
     thread::spawn(move || {
         loop {
             let tick = Instant::now();
@@ -230,8 +240,7 @@ fn run() -> Result<(), Error> {
                 if let Err(error) = collector.activity(now_ms()?) {
                     eprintln!("activity evidence: {error}");
                 }
-                let metrics =
-                    metrics_text(&collector, &worker_config, &worker_sessions, now_ms()?)?;
+                let metrics = metrics_text(&collector, &worker_config, &sessions, now_ms()?)?;
                 let mut target = output
                     .write()
                     .map_err(|_| Error::Invalid("metrics cache poisoned"))?;
@@ -243,11 +252,45 @@ fn run() -> Result<(), Error> {
                 eprintln!("team collection: {error}");
             }
             thread::sleep(
-                Duration::from_secs(config.activity_interval_seconds)
+                Duration::from_secs(worker_config.activity_interval_seconds)
                     .saturating_sub(tick.elapsed()),
             );
         }
     });
+    Ok(cache)
+}
+/// Starts the collectors the configuration's mode needs and returns the cache they publish to.
+#[implements("FR-065-AC-15")]
+fn start(config: &Config) -> Result<Arc<RwLock<Cache>>, Error> {
+    if config.cost_only() {
+        start_cost_only(config)
+    } else {
+        start_team(config)
+    }
+}
+#[implements("FR-033-AC-12")]
+fn run() -> Result<(), Error> {
+    // SystemHost's local lifecycle transport invokes the current executable.
+    // Support the same bounded, read-only protocol as the ix-board CLI.
+    if std::env::args().skip(1).collect::<Vec<_>>() == ["__agent-probe"] {
+        let home = std::env::var_os("HOME").ok_or(Error::Invalid("home unavailable"))?;
+        let response = ix_board::agents::serve_probe(std::io::stdin().lock(), &PathBuf::from(home))
+            .map_err(|e| Error::Source(e.to_string()))?;
+        println!("{response}");
+        return Ok(());
+    }
+    let args = Args::parse();
+    let config = Config::load(&args.config)?;
+    if args.check_config {
+        if config.cost_only() {
+            println!("team metrics configuration valid (cost-only)");
+        } else {
+            println!("team metrics configuration valid");
+        }
+        return Ok(());
+    }
+    let listener = TcpListener::bind(config.listen)?;
+    let cache = start(&config)?;
     // One bounded request at a time: no unbounded task/thread-per-scrape growth.
     for stream in listener.incoming() {
         if let Err(error) = serve(stream?, &cache) {
@@ -328,5 +371,65 @@ mod tests {
         worker.join().unwrap();
         assert!(response.starts_with("HTTP/1.1 200 OK"));
         assert!(response.ends_with("test_metric 7\n"));
+    }
+    #[trace("FR-065-AC-15")]
+    #[test]
+    fn cost_only_mode_serves_only_session_series_and_constructs_no_team_collector() {
+        let dir = tempfile::tempdir().unwrap();
+        let team_journal = dir.path().join("team.sqlite");
+        // `state_path` is set on the struct only so that a team collector or tracker worker,
+        // which opens the journal before any source request, would leave the file behind.
+        let mut config: Config = serde_json::from_value(serde_json::json!({
+            "version": 1,
+            "listen": "127.0.0.1:0",
+            "state_path": team_journal,
+            "activity_interval_seconds": 10,
+            "programs": ["Example"],
+            "session_cost": {
+                "state_path": dir.path().join("session-cost.json"),
+                "claude_projects": dir.path().join("claude"),
+                "codex_sessions": dir.path().join("codex"),
+            },
+        }))
+        .unwrap();
+        config.program_keys = vec!["SWM".into()];
+        config.validate().unwrap();
+        assert!(config.cost_only());
+        let cache = start(&config).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !cache
+            .read()
+            .unwrap()
+            .metrics
+            .contains("ix_session_cost_source_up")
+        {
+            assert!(Instant::now() < deadline, "no session series served");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let target = Arc::clone(&cache);
+        let worker = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            serve(stream, &target).unwrap();
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        write!(client, "GET /metrics HTTP/1.1\r\n\r\n").unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        worker.join().unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 OK"), "{response}");
+        let (_, body) = response.split_once("\r\n\r\n").unwrap();
+        for line in body.lines().filter(|line| !line.is_empty()) {
+            let name = line
+                .trim_start_matches("# HELP ")
+                .trim_start_matches("# TYPE ");
+            assert!(name.starts_with("ix_session_"), "{line}");
+        }
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            !team_journal.exists(),
+            "cost-only mode opened the team journal"
+        );
     }
 }

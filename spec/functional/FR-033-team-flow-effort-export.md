@@ -27,6 +27,8 @@ Linear selectors and verified lead addresses. The scope names its program in the
 registry ([FR-019](FR-019-program-scope-check.md)), which supplies its Linear team, leads and
 Herdr workspace. The exporter SHALL preserve
 unavailable evidence and independent assignment, execution and pause facts.
+A configuration without scopes runs the exporter in the cost-only mode of
+[FR-065](./FR-065-retro-cost-per-pr.md), which exports none of these measurements.
 
 ## Behavior
 

@@ -17,7 +17,8 @@ relationships:
 ## Description
 
 `ix-team-exporter` SHALL read the local Claude Code and Codex session files and
-export per-ticket token counters. `ix-board retro snapshot` SHALL read those
+export per-ticket token counters. With no scopes configured, `ix-team-exporter` SHALL run in
+cost-only mode, serving only the session series and making no tracker or GitHub request. `ix-board retro snapshot` SHALL read those
 counters from the configured Prometheus and report a `cost` family: tokens and
 notional cost per merged pull request by role, model and harness, per-dispatch
 context measures, and lead overhead that names no ticket.
@@ -133,6 +134,29 @@ files for a stated window, without Prometheus or collector state.
   fails part-way leaves the thread's totals as they were, so the next read
   neither loses nor recounts a delta.
 
+### Cost-only exporter
+
+- A host that only counts session cost runs the exporter in cost-only mode: a
+  configuration with no `scopes` (absent or empty), a `session_cost` object and
+  `programs`, a list of 1 to 16 distinct registered program names. It may also
+  set `version` (1), `listen` and `activity_interval_seconds` (the pass
+  interval), and nothing else. Each program is resolved through the program
+  registry, as a scope's program is ([FR-033](./FR-033-team-flow-effort-export.md));
+  its `linear_team` is a tracker key. An unregistered program or one without
+  `linear_team` is refused.
+- A configuration with neither scopes nor `session_cost`, cost-only mode without
+  `programs`, a repeated program, any other key in cost-only mode, or
+  `programs` together with scopes is refused before the exporter binds or reads
+  a source. With scopes, `state_path` is required and the tracker keys are the
+  scopes' Linear teams.
+- In cost-only mode the exporter reads the program documents from the relay to
+  resolve `programs`, and nothing else from the relay. It opens no team
+  journal, constructs no tracker, GitHub, relay registration or Herdr collector,
+  and makes no tracker or GitHub request. `/metrics` serves only the
+  `ix_session_*` series; `/healthz` and `/readyz` behave as in team mode, with
+  readiness following the session collector's passes. The exporter serves no
+  process-level series in either mode.
+
 ### Retro `cost` family
 
 - `retro snapshot` adds a `cost` object to the record when a Prometheus URL is
@@ -228,6 +252,9 @@ files for a stated window, without Prometheus or collector state.
 | FR-065-AC-10 | Usage with no ticket is reported in `overhead` rows by tracker key, role, model and harness with tokens per day, and is not added to any pull-request row; a key the program shares with another registered program is listed in `shared_keys`, and an unreadable registry is reported in `shared_keys_reason` without changing the rows. | Test |
 | FR-065-AC-11 | `retro cost-local` over synthetic session files counts only calls whose line time is inside `[since, until)` with the collector's attribution and request identity, writes no collector state, accepts duration, date and timestamp bounds, and makes the report unavailable with no rows when a source cannot be read, a call has no timestamp, or the program registry cannot be read. | Test |
 | FR-065-AC-12 | The local report states that it covers this host only and its window; with Linear and GitHub readable it lists each ticket's pull requests merged in the window and reports a merged ticket with no local usage as unavailable; with either unreadable it still reports every ticket with usage and marks `pull_request_join` unavailable with the reason; it reports overhead of the program's keys only and lists shared keys. | Test |
+| FR-065-AC-13 | A configuration with no scopes, a `session_cost` object and `programs` loads in cost-only mode; its tracker keys are the `linear_team` keys of the named programs resolved from the program registry, with an empty `scopes` list read as absent. | Test |
+| FR-065-AC-14 | A configuration with neither scopes nor `session_cost`, cost-only mode without `programs`, a repeated or unregistered program, a program without `linear_team`, a key other than `version`, `listen`, `activity_interval_seconds`, `session_cost` and `programs` in cost-only mode, `programs` with scopes, or scopes without `state_path` is refused. | Test |
+| FR-065-AC-15 | An exporter started in cost-only mode serves only `ix_session_*` series on `/metrics` and constructs no team collector or tracker worker, so it opens no team journal and makes no tracker or GitHub request. | Test |
 
 ## Dependencies
 

@@ -21,6 +21,8 @@ fn config(path: &std::path::Path) -> Config {
         fleet_ledger: None,
         fleet_tick_interval_seconds: 300,
         session_cost: None,
+        programs: Vec::new(),
+        program_keys: Vec::new(),
         scopes: vec![ScopeConfig {
             team_id: "factory".into(),
             scope_id: "completion".into(),
@@ -1097,4 +1099,115 @@ fn the_exporter_configuration_refuses_a_short_session_cost_retention() {
     let minimum = crate::session_cost::MIN_RETENTION_SECS;
     assert!(with_retention(minimum).validate().is_ok());
     assert!(with_retention(minimum - 1).validate().is_err());
+}
+
+fn registry() -> crate::program_registry::Programs {
+    crate::program_registry::Programs::of([
+        toml::from_str(
+            "version = 1\nprogram = \"QSL\"\nlinear_team = \"QSL\"\n\
+             coordinator = \"host-a:QSL:arch\"\n",
+        )
+        .unwrap(),
+        toml::from_str("version = 1\nprogram = \"Docs\"\nlinear_team = \"SWM\"\n").unwrap(),
+        toml::from_str("version = 1\nprogram = \"Bare\"\n").unwrap(),
+    ])
+}
+
+fn load_json(dir: &std::path::Path, value: &serde_json::Value) -> Result<Config, Error> {
+    let path = dir.join("exporter.json");
+    std::fs::write(&path, value.to_string()).unwrap();
+    Config::load_from(&path, &registry())
+}
+
+#[trace("FR-065-AC-13")]
+#[test]
+fn a_cost_only_configuration_takes_its_tracker_keys_from_the_named_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut value = serde_json::json!({"version":1,"listen":"127.0.0.1:0",
+        "activity_interval_seconds":60,"programs":["QSL","Docs"],
+        "session_cost":{"state_path":dir.path().join("session-cost.json")}});
+    let config = load_json(dir.path(), &value).unwrap();
+    assert!(config.cost_only());
+    assert_eq!(config.program_keys, ["QSL", "SWM"]);
+    let keys = config.tracker_keys();
+    assert_eq!(
+        keys.first_ticket("work SWM-12 then QSL-3"),
+        Some(("SWM-12".into(), "SWM".into()))
+    );
+    assert_eq!(keys.first_ticket("ABC-1"), None);
+    value["scopes"] = serde_json::json!([]);
+    assert!(load_json(dir.path(), &value).unwrap().cost_only());
+}
+
+#[trace("FR-065-AC-14")]
+#[test]
+fn a_configuration_without_scopes_or_cost_only_shape_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let session_cost = serde_json::json!({"state_path":dir.path().join("session-cost.json")});
+    let scope = serde_json::json!({"team_id":"example","scope_id":"main","program":"QSL",
+        "retro_config":"/x/retro.json"});
+    let state_path = dir.path().join("state.sqlite");
+    for (value, expected) in [
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0"}),
+            "set scopes (1..4 entries), or session_cost with programs",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","programs":["QSL"]}),
+            "set scopes (1..4 entries), or session_cost with programs",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost}),
+            "set scopes (1..4 entries), or session_cost with programs",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["QSL","QSL"]}),
+            "programs must not repeat a program",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["QSL"],"state_path":state_path}),
+            "cost-only mode (no scopes) reads only",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["QSL"],"fleet_ledger":"/x/ledger"}),
+            "cost-only mode (no scopes) reads only",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["Nope"]}),
+            "\"Nope\" does not exist",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
+                "programs":["Bare"]}),
+            "linear_team",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":state_path,
+                "programs":["QSL"],"scopes":[scope]}),
+            "programs is for cost-only mode",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","scopes":[scope]}),
+            "state_path is required with scopes",
+        ),
+        (
+            serde_json::json!({"version":1,"listen":"127.0.0.1:0","scopes":{}}),
+            "scopes must be an array",
+        ),
+    ] {
+        let message = load_json(dir.path(), &value).unwrap_err().to_string();
+        assert!(message.contains(expected), "{expected}: {message}");
+    }
+    let full = serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":state_path,
+        "session_cost":session_cost,"scopes":[scope]});
+    let config = load_json(dir.path(), &full).unwrap();
+    assert!(!config.cost_only());
+    assert_eq!(
+        config.tracker_keys().first_ticket("QSL-4"),
+        Some(("QSL-4".into(), "QSL".into()))
+    );
 }
