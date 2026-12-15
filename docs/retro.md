@@ -182,7 +182,7 @@ the programs whose `linear_team` keys are the tracker keys.
 }
 ```
 
-`programs` lists 1 to 16 registered programs, read from the program registry like a scope's
+`programs` lists one or more registered programs, read from the program registry like a scope's
 program. A cost-only configuration may set only `version`, `listen`, `activity_interval_seconds`
 (the collector's pass interval), `programs` and `session_cost`. A configuration with neither
 `scopes` nor `session_cost` is refused, as is one that sets `programs` together with `scopes`.

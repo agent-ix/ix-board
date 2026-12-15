@@ -1150,15 +1150,15 @@ fn a_configuration_without_scopes_or_cost_only_shape_is_refused() {
     for (value, expected) in [
         (
             serde_json::json!({"version":1,"listen":"127.0.0.1:0"}),
-            "set scopes (1..4 entries), or session_cost with programs",
+            "set scopes, or session_cost with programs for cost-only mode",
         ),
         (
             serde_json::json!({"version":1,"listen":"127.0.0.1:0","programs":["QSL"]}),
-            "set scopes (1..4 entries), or session_cost with programs",
+            "set scopes, or session_cost with programs for cost-only mode",
         ),
         (
             serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost}),
-            "set scopes (1..4 entries), or session_cost with programs",
+            "set scopes, or session_cost with programs for cost-only mode",
         ),
         (
             serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
@@ -1202,33 +1202,6 @@ fn a_configuration_without_scopes_or_cost_only_shape_is_refused() {
         let message = load_json(dir.path(), &value).unwrap_err().to_string();
         assert!(message.contains(expected), "{expected}: {message}");
     }
-    let names: Vec<String> = (0..17).map(|n| format!("P{n}")).collect();
-    let seventeen = crate::program_registry::Programs::of(names.iter().map(|name| {
-        toml::from_str(&format!(
-            "version = 1\nprogram = \"{name}\"\nlinear_team = \"{name}\"\n"
-        ))
-        .unwrap()
-    }));
-    let path = dir.path().join("seventeen.json");
-    for (count, accepted) in [(16, true), (17, false)] {
-        std::fs::write(
-            &path,
-            serde_json::json!({"version":1,"listen":"127.0.0.1:0","session_cost":session_cost,
-                "programs":names[..count]})
-            .to_string(),
-        )
-        .unwrap();
-        match Config::load_from(&path, &seventeen) {
-            Ok(config) => assert!(accepted && config.program_keys.len() == count),
-            Err(error) => assert!(
-                !accepted
-                    && error
-                        .to_string()
-                        .contains("session_cost with programs (1..16 names)"),
-                "{error}"
-            ),
-        }
-    }
     let full = serde_json::json!({"version":1,"listen":"127.0.0.1:0","state_path":state_path,
         "session_cost":session_cost,"scopes":[scope]});
     let config = load_json(dir.path(), &full).unwrap();
@@ -1237,4 +1210,68 @@ fn a_configuration_without_scopes_or_cost_only_shape_is_refused() {
         config.tracker_keys().first_ticket("QSL-4"),
         Some(("QSL-4".into(), "QSL".into()))
     );
+}
+
+/// Seventeen registered programs, `P0`..`P16`, each with its own `linear_team`.
+fn seventeen_programs() -> crate::program_registry::Programs {
+    crate::program_registry::Programs::of((0..17).map(|n| {
+        toml::from_str(&format!(
+            "version = 1\nprogram = \"P{n}\"\nlinear_team = \"K{n}\"\n\
+             coordinator = \"host-a:P{n}:arch\"\n"
+        ))
+        .unwrap()
+    }))
+}
+
+#[trace("FR-065-AC-13")]
+#[test]
+fn a_cost_only_configuration_loads_more_than_sixteen_programs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exporter.json");
+    let names: Vec<String> = (0..17).map(|n| format!("P{n}")).collect();
+    std::fs::write(
+        &path,
+        serde_json::json!({"version":1,"listen":"127.0.0.1:0","programs":names,
+            "session_cost":{"state_path":dir.path().join("session-cost.json")}})
+        .to_string(),
+    )
+    .unwrap();
+    let config = Config::load_from(&path, &seventeen_programs()).unwrap();
+    assert!(config.cost_only());
+    assert_eq!(config.program_keys.len(), 17);
+    assert_eq!(
+        config.tracker_keys().first_ticket("K16-3"),
+        Some(("K16-3".into(), "K16".into()))
+    );
+}
+
+#[trace("FR-033-AC-18")]
+#[test]
+fn a_full_configuration_loads_five_or_more_scopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("exporter.json");
+    let scopes: Vec<serde_json::Value> = (0..6)
+        .map(|n| {
+            serde_json::json!({"team_id":format!("team-{n}"),"scope_id":"main",
+                "program":format!("P{n}"),"retro_config":"/x/retro.json"})
+        })
+        .collect();
+    std::fs::write(
+        &path,
+        serde_json::json!({"version":1,"listen":"127.0.0.1:0",
+            "state_path":dir.path().join("state.sqlite"),"scopes":scopes})
+        .to_string(),
+    )
+    .unwrap();
+    let config = Config::load_from(&path, &seventeen_programs()).unwrap();
+    assert_eq!(config.scopes.len(), 6);
+    assert_eq!(config.scopes[5].selectors.team.as_deref(), Some("K5"));
+    std::fs::write(
+        &path,
+        serde_json::json!({"version":1,"listen":"127.0.0.1:0",
+            "state_path":dir.path().join("state.sqlite"),"scopes":[]})
+        .to_string(),
+    )
+    .unwrap();
+    assert!(Config::load_from(&path, &seventeen_programs()).is_err());
 }

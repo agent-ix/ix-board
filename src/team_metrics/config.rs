@@ -72,7 +72,7 @@ pub struct Config {
     /// loaded.
     #[serde(skip)]
     pub program_keys: Vec<String>,
-    /// At most four explicitly monitored scopes within the initial 1,000-series budget, each
+    /// Explicitly monitored scopes, any number within the 1,000-series render budget, each
     /// resolved from its file entry and the program registry when the file is loaded.
     #[serde(skip)]
     pub scopes: Vec<ScopeConfig>,
@@ -315,18 +315,15 @@ impl Config {
         Ok(config)
     }
     /// Rejects unbounded state, unsafe label values and ambiguous monitored identities.
-    #[implements("FR-033-AC-12", "FR-065-AC-13", "FR-065-AC-14")]
+    #[implements("FR-033-AC-12", "FR-033-AC-18", "FR-065-AC-13", "FR-065-AC-14")]
     pub fn validate(&self) -> Result<(), Error> {
-        if self.version != 1 || self.scopes.len() > 4 {
-            return Err(Error::Invalid(
-                "version must be one and scopes must contain 1..4 entries",
-            ));
+        if self.version != 1 {
+            return Err(Error::Invalid("version must be one"));
         }
         if self.cost_only() {
-            if self.session_cost.is_none() || !(1..=16).contains(&self.programs.len()) {
+            if self.session_cost.is_none() || self.programs.is_empty() {
                 return Err(Error::Invalid(
-                    "set scopes (1..4 entries), or session_cost with programs (1..16 names) \
-                     for cost-only mode",
+                    "set scopes, or session_cost with programs for cost-only mode",
                 ));
             }
             let unique: BTreeSet<&String> = self.programs.iter().collect();
