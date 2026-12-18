@@ -205,11 +205,6 @@ fn collect_inner(
                 out.put(id, outcome);
             }
         }
-        let prs = if needs_prs && needs_defects && prs.is_err() {
-            list_pull_requests(config, sources.github, frame.start())
-        } else {
-            prs
-        };
         if out.wants_any(&["fix_rounds_max", "fix_rounds_total"]) {
             fix_rounds(&mut out, sources, &prs);
         }
@@ -1794,6 +1789,28 @@ mod selected_tests {
         }
     }
 
+    struct IncompletePulls(std::cell::Cell<usize>);
+
+    impl GithubSource for IncompletePulls {
+        fn pull_requests(&self, _: &str, _: f64) -> Result<Vec<PullRequest>, String> {
+            self.0.set(self.0.get() + 1);
+            Err("stopped before the last page".to_owned())
+        }
+
+        fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestInfo, String> {
+            NoReads.pull_request(repo, number)
+        }
+
+        fn main_commits(
+            &self,
+            repo: &str,
+            branch: &str,
+            since: f64,
+        ) -> Result<Vec<MainCommit>, String> {
+            NoReads.main_commits(repo, branch, since)
+        }
+    }
+
     impl crate::retro::sources::AgentSource for NoReads {
         fn report(&self, _: &[String]) -> Result<AgentsReport, String> {
             panic!("unrequested Herdr read")
@@ -1912,6 +1929,48 @@ mod selected_tests {
             ))
             .unwrap(),
         )
+    }
+
+    #[test]
+    #[trace("FR-024-AC-13")]
+    fn defect_and_flow_metrics_share_one_attempt_at_a_complete_github_read() {
+        let config = RetroConfig::parse(
+            std::path::Path::new("eval.json"),
+            r#"{"program":"TEST","gate_tickets":[]}"#,
+            &test_program("[[repos]]\nname = \"agent-ix/ix-board\"\npurpose = \"fixture\"\n"),
+        )
+        .expect("parse retro config");
+        let no_reads = NoReads;
+        let github = IncompletePulls(std::cell::Cell::new(0));
+        let sources = Sources {
+            linear: &no_reads,
+            github: &github,
+            agents: &no_reads,
+            gate_log: &no_reads,
+            relay: &no_reads,
+            local: &no_reads,
+        };
+        let rate = super::super::defects::RATE;
+        let requested = BTreeSet::from([rate.to_owned(), "prs_merged_per_hour".to_owned()]);
+        let metrics = collect_selected(
+            &config,
+            Frame {
+                now: 1_800_000_000.0,
+                window_secs: 3_600,
+                end_exclusive: false,
+            },
+            &sources,
+            &requested,
+        );
+        assert_eq!(github.0.get(), 1);
+        for metric in metrics.values() {
+            assert_eq!(metric.status, Status::Unavailable);
+            assert_eq!(
+                metric.reason.as_deref(),
+                Some("GitHub unavailable: agent-ix/ix-board: stopped before the last page")
+            );
+        }
+        assert_eq!(metrics.len(), 2);
     }
 
     #[test]
