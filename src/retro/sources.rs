@@ -11,6 +11,8 @@ use std::path::Path;
 use crate::agents::AgentsReport;
 use crate::{WorkflowStateType, WorkspaceSnapshot};
 
+pub use super::defects::DefectCandidate;
+
 /// Largest number of pages one paginated pass may read.
 pub const PAGE_LIMIT: usize = 1_000;
 
@@ -70,6 +72,16 @@ pub struct LabeledIssue {
 
 /// Linear reads.
 pub trait LinearSource {
+    /// Defect issues filed in the time range, including archived issues.
+    fn defect_candidates(
+        &self,
+        _teams: &[String],
+        _since: f64,
+        _until: f64,
+    ) -> Result<Vec<DefectCandidate>, String> {
+        Err("post-merge defect evidence is unavailable".to_owned())
+    }
+
     /// Provenance of the latest coordinated workspace read, when the source caches.
     fn cache_freshness(&self) -> Option<crate::CacheFreshness> {
         None

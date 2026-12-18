@@ -67,7 +67,9 @@ The ids are `path_remaining`, `path_closed`, `intake_new`, `net_closed_minus_new
 `gates_remaining`, `path_closed_unverified`, `prs_merged_per_hour`, `pr_cycle_median_hours`,
 `pr_cycle_p90_hours`, `prs_open`, `prs_idle`, `prs_oversize`, `prs_ready_unmerged`,
 `fix_rounds_max`, `fix_rounds_total`, `head_force_pushes_max`, `done_reopened`,
-`main_red_incidents`, `main_red_minutes`, `issues_without_project`, `issues_without_milestone`,
+`main_red_incidents`, `main_red_minutes`, `post_merge_defect_rate`,
+`post_merge_defect_prs`, `post_merge_eligible_prs`, `post_merge_defect_attribution_coverage`,
+`issues_without_project`, `issues_without_milestone`,
 `in_progress_stale`, `source_count_disagreement`, `agents_working_share`,
 `agents_idle_minutes_max`, `worktrees_prunable`, `disk_bytes`, `orphan_slots`, `full_gates_max`,
 `repins_total`, `build_lock_wait_minutes`, `messages_undelivered`, `decisions_open` and
@@ -91,6 +93,34 @@ Speed: the Linear workspace comes from the shared read cache (five-minute TTL) o
 are read only for issues updated inside the window and concurrently, reviewer markers are read
 per pull request, and the herdr read runs alongside the others with a 25-second limit, after
 which the agent metrics are `unavailable`.
+
+### Track post-merge defects
+
+File a Linear issue in the program's team when a defect is discovered after
+merge. Apply the `defect` label. Once triage identifies the PR that introduced
+the defect, add its GitHub URL as a Linear link attachment titled exactly
+`Introduced by`. Use a regular attachment for the fix PR. Canceled and
+duplicate issues are excluded.
+
+The scheduled retro snapshot records the rate. Read the latest observation
+and its trend with `ix-board retro delta --program QSL`, replacing `QSL` with
+your program. For an on-demand capture, use
+`ix-board retro snapshot --program QSL --window 7d`. The window selects PRs
+whose 14-day follow-up ended during those seven days. A defect counts if it was
+filed after the introducing PR merged and within its follow-up. Several defects
+from one PR count as one affected PR.
+
+| Metric | What it measures |
+| --- | --- |
+| `post_merge_defect_rate` | Percentage of eligible merged PRs with at least one confirmed defect. |
+| `post_merge_defect_prs` | Eligible PRs with a confirmed attribution. This count is a lower bound while attribution is incomplete. |
+| `post_merge_eligible_prs` | Merges in the program's repositories whose follow-up ended in the report window. |
+| `post_merge_defect_attribution_coverage` | Percentage of candidate defect issues with exactly one distinct valid introducing PR link. The candidate window runs from just after the earliest eligible merge through the last follow-up end. |
+
+Missing or ambiguous introducing links withhold the rate. A complete read
+with eligible merges and no candidate defects gives a zero rate and
+unavailable coverage. An empty merge cohort gives an unavailable rate.
+Older snapshots and backfill have no post-merge defect measurements.
 
 ## Cost per pull request
 

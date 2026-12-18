@@ -83,6 +83,7 @@ pub fn collect_selected(
 #[implements("FR-024-AC-21")]
 #[implements("FR-024-AC-22")]
 #[implements("FR-024-AC-25")]
+#[implements("FR-024-AC-28")]
 #[implements("FR-051-AC-4")]
 fn collect_inner(
     config: &RetroConfig,
@@ -173,8 +174,42 @@ fn collect_inner(
         "prs_oversize",
         "prs_ready_unmerged",
     ]);
-    if needs_prs {
-        let prs = list_pull_requests(config, sources.github, frame.start());
+    let needs_defects = out.wants_any(&super::defects::IDS);
+    if needs_prs || needs_defects {
+        let since = if needs_defects {
+            frame.start() - super::defects::FOLLOW_UP_SECONDS
+        } else {
+            frame.start()
+        };
+        let prs = list_pull_requests(config, sources.github, since);
+        if needs_defects {
+            let outcomes = if config.repos.is_empty() || config.linear_teams.is_empty() {
+                super::defects::IDS.map(|id| {
+                    (
+                        id,
+                        Err("program repositories and Linear team are required".to_owned()),
+                    )
+                })
+            } else {
+                super::defects::measure(
+                    frame,
+                    prs.as_deref().map_err(String::as_str),
+                    |since, until| {
+                        sources
+                            .linear
+                            .defect_candidates(&config.linear_teams, since, until)
+                    },
+                )
+            };
+            for (id, outcome) in outcomes {
+                out.put(id, outcome);
+            }
+        }
+        let prs = if needs_prs && needs_defects && prs.is_err() {
+            list_pull_requests(config, sources.github, frame.start())
+        } else {
+            prs
+        };
         if out.wants_any(&["fix_rounds_max", "fix_rounds_total"]) {
             fix_rounds(&mut out, sources, &prs);
         }
@@ -449,6 +484,8 @@ impl Out<'_> {
             "done_reopened" => ("linear", format!("issues with a state change from completed to a non-completed state in the window; {window}")),
             "main_red_incidents" => ("github", self.main_rule("passing-to-failing transitions of the main branch across commits in the window")),
             "main_red_minutes" => ("github", self.main_rule("minutes from each incident's first failing commit to the next passing commit, or to the snapshot time while failing")),
+            super::defects::RATE | super::defects::AFFECTED | super::defects::ELIGIBLE | super::defects::COVERAGE =>
+                super::defects::describe(id, &self.config.repos, &self.config.linear_teams, &window),
             "issues_without_project" => ("linear", format!("open issues of linear_teams={} lacking a project", self.config.linear_teams.join(","))),
             "issues_without_milestone" => ("linear", format!("open issues of linear_teams={} lacking a milestone", self.config.linear_teams.join(","))),
             "in_progress_stale" => ("linear+github", format!("started issues with no state change and no attached pull request update for in_progress_stale_hours={}", threshold(t.in_progress_stale_hours))),
