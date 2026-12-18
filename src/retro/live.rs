@@ -16,9 +16,9 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::sources::{
-    AgentSource, CheckState, GateLine, GateLogSource, GithubSource, LabeledIssue, LinearSource,
-    LocalSource, MainCommit, Page, ProcessRow, PullRequest, PullRequestInfo, RelaySource,
-    StateChange, WaitActivity, read_all_pages,
+    AgentSource, CheckState, DefectCandidate, GateLine, GateLogSource, GithubSource, LabeledIssue,
+    LinearSource, LocalSource, MainCommit, Page, ProcessRow, PullRequest, PullRequestInfo,
+    RelaySource, StateChange, WaitActivity, read_all_pages,
 };
 use crate::agents::{AgentsReport, build_report, system_hosts};
 use crate::{LinearGraphQlSource, ReadService, WorkspaceSnapshot};
@@ -197,6 +197,16 @@ impl LiveLinear {
 }
 
 impl LinearSource for LiveLinear {
+    #[implements("FR-024-AC-28")]
+    fn defect_candidates(
+        &self,
+        teams: &[String],
+        since: f64,
+        until: f64,
+    ) -> Result<Vec<DefectCandidate>, String> {
+        super::defects::read_candidates(&self.source, teams, since, until)
+    }
+
     fn cache_freshness(&self) -> Option<crate::CacheFreshness> {
         self.service()
             .ok()

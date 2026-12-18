@@ -83,6 +83,7 @@ pub fn collect_selected(
 #[implements("FR-024-AC-21")]
 #[implements("FR-024-AC-22")]
 #[implements("FR-024-AC-25")]
+#[implements("FR-024-AC-28")]
 #[implements("FR-051-AC-4")]
 fn collect_inner(
     config: &RetroConfig,
@@ -173,8 +174,37 @@ fn collect_inner(
         "prs_oversize",
         "prs_ready_unmerged",
     ]);
-    if needs_prs {
-        let prs = list_pull_requests(config, sources.github, frame.start());
+    let needs_defects = out.wants_any(&super::defects::IDS);
+    if needs_prs || needs_defects {
+        let since = if needs_defects {
+            frame.start() - super::defects::FOLLOW_UP_SECONDS
+        } else {
+            frame.start()
+        };
+        let prs = list_pull_requests(config, sources.github, since);
+        if needs_defects {
+            let outcomes = if config.repos.is_empty() || config.linear_teams.is_empty() {
+                super::defects::IDS.map(|id| {
+                    (
+                        id,
+                        Err("program repositories and Linear team are required".to_owned()),
+                    )
+                })
+            } else {
+                super::defects::measure(
+                    frame,
+                    prs.as_deref().map_err(String::as_str),
+                    |since, until| {
+                        sources
+                            .linear
+                            .defect_candidates(&config.linear_teams, since, until)
+                    },
+                )
+            };
+            for (id, outcome) in outcomes {
+                out.put(id, outcome);
+            }
+        }
         if out.wants_any(&["fix_rounds_max", "fix_rounds_total"]) {
             fix_rounds(&mut out, sources, &prs);
         }
@@ -449,6 +479,8 @@ impl Out<'_> {
             "done_reopened" => ("linear", format!("issues with a state change from completed to a non-completed state in the window; {window}")),
             "main_red_incidents" => ("github", self.main_rule("passing-to-failing transitions of the main branch across commits in the window")),
             "main_red_minutes" => ("github", self.main_rule("minutes from each incident's first failing commit to the next passing commit, or to the snapshot time while failing")),
+            super::defects::RATE | super::defects::AFFECTED | super::defects::ELIGIBLE | super::defects::COVERAGE =>
+                super::defects::describe(id, &self.config.repos, &self.config.linear_teams, &window),
             "issues_without_project" => ("linear", format!("open issues of linear_teams={} lacking a project", self.config.linear_teams.join(","))),
             "issues_without_milestone" => ("linear", format!("open issues of linear_teams={} lacking a milestone", self.config.linear_teams.join(","))),
             "in_progress_stale" => ("linear+github", format!("started issues with no state change and no attached pull request update for in_progress_stale_hours={}", threshold(t.in_progress_stale_hours))),
@@ -1757,6 +1789,28 @@ mod selected_tests {
         }
     }
 
+    struct IncompletePulls(std::cell::Cell<usize>);
+
+    impl GithubSource for IncompletePulls {
+        fn pull_requests(&self, _: &str, _: f64) -> Result<Vec<PullRequest>, String> {
+            self.0.set(self.0.get() + 1);
+            Err("stopped before the last page".to_owned())
+        }
+
+        fn pull_request(&self, repo: &str, number: u64) -> Result<PullRequestInfo, String> {
+            NoReads.pull_request(repo, number)
+        }
+
+        fn main_commits(
+            &self,
+            repo: &str,
+            branch: &str,
+            since: f64,
+        ) -> Result<Vec<MainCommit>, String> {
+            NoReads.main_commits(repo, branch, since)
+        }
+    }
+
     impl crate::retro::sources::AgentSource for NoReads {
         fn report(&self, _: &[String]) -> Result<AgentsReport, String> {
             panic!("unrequested Herdr read")
@@ -1875,6 +1929,48 @@ mod selected_tests {
             ))
             .unwrap(),
         )
+    }
+
+    #[test]
+    #[trace("FR-024-AC-13")]
+    fn defect_and_flow_metrics_share_one_attempt_at_a_complete_github_read() {
+        let config = RetroConfig::parse(
+            std::path::Path::new("eval.json"),
+            r#"{"program":"TEST","gate_tickets":[]}"#,
+            &test_program("[[repos]]\nname = \"agent-ix/ix-board\"\npurpose = \"fixture\"\n"),
+        )
+        .expect("parse retro config");
+        let no_reads = NoReads;
+        let github = IncompletePulls(std::cell::Cell::new(0));
+        let sources = Sources {
+            linear: &no_reads,
+            github: &github,
+            agents: &no_reads,
+            gate_log: &no_reads,
+            relay: &no_reads,
+            local: &no_reads,
+        };
+        let rate = super::super::defects::RATE;
+        let requested = BTreeSet::from([rate.to_owned(), "prs_merged_per_hour".to_owned()]);
+        let metrics = collect_selected(
+            &config,
+            Frame {
+                now: 1_800_000_000.0,
+                window_secs: 3_600,
+                end_exclusive: false,
+            },
+            &sources,
+            &requested,
+        );
+        assert_eq!(github.0.get(), 1);
+        for metric in metrics.values() {
+            assert_eq!(metric.status, Status::Unavailable);
+            assert_eq!(
+                metric.reason.as_deref(),
+                Some("GitHub unavailable: agent-ix/ix-board: stopped before the last page")
+            );
+        }
+        assert_eq!(metrics.len(), 2);
     }
 
     #[test]
