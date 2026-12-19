@@ -26,7 +26,7 @@ dependencies:
 
 ### Last activity
 
-Every `ScopeIssue` carries `last_activity_at`: the latest of the issue's Linear `updatedAt` and, for each linked pull request, its `created_at`, `updated_at` and `merged_at`, as the RFC 3339 text Linear or GitHub gave. It is null when none of them is known. A `prs` entry carries `updated_at`, the Linear attachment's last update time, or null.
+Every `ScopeIssue` carries `last_activity_at`: the latest of the issue's Linear `updatedAt` and, for each linked pull request, its `created_at`, `updated_at` and `merged_at`, as the RFC 3339 text Linear or GitHub gave. It is null when none of them is known. A `prs` entry carries `updated_at`, read from the `updatedAt` of the attachment metadata Linear stores (as `created_at` and `merged_at` are), or null when the metadata lacks it.
 
 ### Blocked
 
@@ -35,6 +35,10 @@ A ticket is blocked when it is open, its workflow-state type is not `started`, i
 ### Stalled
 
 A ticket is stalled when its workflow-state type is `started` and its `last_activity_at` is older than the stalled threshold. A ticket without a `last_activity_at` is not stalled. `--stalled-after <duration>` sets the threshold in the same grammar as `--closed-since`; the default is `4h`.
+
+### Leaf issues only
+
+Both counts range over the same countable leaf issues that `progress` counts. A parent issue is never counted as blocked or stalled, so a group's `blocked` plus `stalled` never exceeds its open leaf work.
 
 ### Paused
 
@@ -53,6 +57,8 @@ Each project, each milestone, the no-milestone group and the outside-projects gr
 | FR-070-AC-3 | `--stalled-after` changes the stalled count, defaults to 4 hours and accepts a duration. | Test |
 | FR-070-AC-4 | A ticket in the `Paused` state counts as neither in progress, stalled, blocked nor ready. | Test |
 | FR-070-AC-5 | Terminal output prints `blocked N` and `stalled N` for each group. | Test |
+| FR-070-AC-6 | `blocked` and `stalled` count leaf issues only: a parent issue that would otherwise be blocked or stalled is not counted. | Test |
+| FR-070-AC-7 | Each milestone, the no-milestone group and the outside-projects group carry their own `blocked` and `stalled`, counted over that group's issues. | Test |
 
 ## Dependencies
 

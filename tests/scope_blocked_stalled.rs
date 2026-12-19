@@ -2,10 +2,11 @@
 // Copyright (C) 2026 Agent-IX
 
 use ix_board::{
-    Clock, Error, Issue, IssueId, Project, ProjectId, PullRequestFact, PullRequestStatus,
-    ReadService, ScopeSelectors, ScopeStatus, TeamKey, WorkflowStateType, WorkspaceSnapshot,
-    WorkspaceSource,
+    Clock, Error, Issue, IssueId, Milestone, Project, ProjectId, PullRequestFact,
+    PullRequestStatus, ReadService, ScopeSelectors, ScopeStatus, TeamKey, WorkflowStateType,
+    WorkspaceSnapshot, WorkspaceSource,
 };
+use ix_trace_rs::trace;
 use tempfile::TempDir;
 
 /// 2026-11-25T12:00:00Z.
@@ -124,10 +125,28 @@ fn fixture() -> Vec<Issue> {
 }
 
 fn status(issues: Vec<Issue>, stalled_after_seconds: u64) -> ScopeStatus {
+    status_in(
+        vec![project(1), project(2)],
+        issues,
+        &[],
+        stalled_after_seconds,
+    )
+}
+
+fn status_in(
+    projects: Vec<Project>,
+    issues: Vec<Issue>,
+    extra_issues: &[&str],
+    stalled_after_seconds: u64,
+) -> ScopeStatus {
     let directory = TempDir::new().expect("temporary directory");
+    let identifiers = projects
+        .iter()
+        .filter_map(|project| project.identifier.clone())
+        .collect::<Vec<_>>();
     let snapshot = WorkspaceSnapshot {
         fetched_at: NOW,
-        projects: vec![project(1), project(2)],
+        projects,
         issues,
     };
     let mut service = ReadService::with_clock(
@@ -139,7 +158,8 @@ fn status(issues: Vec<Issue>, stalled_after_seconds: u64) -> ScopeStatus {
     service
         .scope_status_windowed(
             &ScopeSelectors {
-                projects: vec!["SWM-P1".to_owned(), "SWM-P2".to_owned()],
+                projects: identifiers,
+                issues: extra_issues.iter().map(|id| (*id).to_owned()).collect(),
                 ..Default::default()
             },
             &[],
@@ -158,8 +178,8 @@ fn counts(status: &ScopeStatus, identifier: &str) -> (usize, usize) {
     (project.blocked, project.stalled)
 }
 
-/// Trace: FR-070-AC-1
 #[test]
+#[trace("FR-070-AC-1")]
 fn blocked_and_stalled_are_counted_on_the_project_that_holds_them() {
     let status = status(fixture(), FOUR_HOURS);
     assert_eq!(counts(&status, "SWM-P1"), (1, 1));
@@ -171,15 +191,15 @@ fn blocked_and_stalled_are_counted_on_the_project_that_holds_them() {
     assert_eq!(json["projects"][0]["stalled"], 1);
 }
 
-/// Trace: FR-070-AC-3
 #[test]
+#[trace("FR-070-AC-3")]
 fn a_shorter_stalled_after_counts_more_started_tickets() {
     let status = status(fixture(), 30 * 60);
     assert_eq!(counts(&status, "SWM-P1"), (1, 2));
 }
 
-/// Trace: FR-070-AC-4, FR-001-AC-1
 #[test]
+#[trace("FR-070-AC-4")]
 fn a_paused_ticket_is_not_in_progress_stalled_blocked_or_ready() {
     let status = status(fixture(), FOUR_HOURS);
     let project = &status.projects[0];
@@ -199,8 +219,8 @@ fn a_paused_ticket_is_not_in_progress_stalled_blocked_or_ready() {
     assert_eq!(ready, ["SWM-6"]);
 }
 
-/// Trace: FR-070-AC-2
 #[test]
+#[trace("FR-070-AC-2")]
 fn last_activity_is_the_latest_of_update_and_pull_request_times() {
     let mut worked = started(2, 1, 10.0);
     worked.pull_requests.push(PullRequestFact {
@@ -228,4 +248,99 @@ fn last_activity_is_the_latest_of_update_and_pull_request_times() {
     assert_eq!(by_id("SWM-1").last_activity_at, None);
     // The PR keeps SWM-2 active, and SWM-1 has no known activity to be stale.
     assert_eq!(project.stalled, 0);
+}
+
+/// A project with one milestone holding a stalled and a blocked ticket, a stalled ticket
+/// without a milestone, and a blocked ticket outside every project.
+#[test]
+#[trace("FR-070-AC-7")]
+fn milestone_no_milestone_and_outside_groups_carry_their_own_counts() {
+    let mut with_milestone = project(1);
+    with_milestone.milestones = vec![Milestone {
+        id: "m1".to_owned(),
+        name: "First".to_owned(),
+        description: None,
+        sort_order: 1.0,
+        target_date: None,
+    }];
+    let mut stalled_in = started(2, 1, 10.0);
+    stalled_in.project_milestone_id = Some("m1".to_owned());
+    let mut blocked_in = issue(3, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    blocked_in.project_milestone_id = Some("m1".to_owned());
+    let mut outside = issue(7, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    outside.project_id = None;
+    let status = status_in(
+        vec![with_milestone],
+        vec![
+            started(1, 1, 1.0),
+            stalled_in,
+            blocked_in,
+            started(4, 1, 20.0),
+            outside,
+        ],
+        &["SWM-7"],
+        FOUR_HOURS,
+    );
+    let row = &status.projects[0];
+    assert_eq!((row.blocked, row.stalled), (1, 2));
+    assert_eq!(
+        (row.milestones[0].blocked, row.milestones[0].stalled),
+        (1, 1)
+    );
+    assert_eq!((row.unmilestoned.blocked, row.unmilestoned.stalled), (0, 1));
+    let outside = status.outside_projects.expect("outside group");
+    assert_eq!((outside.blocked, outside.stalled), (1, 0));
+}
+
+/// A parent issue that is stalled, and one that is blocked, are not counted.
+#[test]
+#[trace("FR-070-AC-6")]
+fn parent_issues_are_not_counted_as_blocked_or_stalled() {
+    let mut stalled_parent = started(2, 1, 10.0);
+    stalled_parent.id = IssueId("parent-started".to_owned());
+    let mut blocked_parent = issue(3, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    blocked_parent.id = IssueId("parent-blocked".to_owned());
+    let mut child_a = started(4, 1, 1.0);
+    child_a.parent_id = Some(stalled_parent.id.clone());
+    let mut child_b = started(5, 1, 1.0);
+    child_b.parent_id = Some(blocked_parent.id.clone());
+    let status = status(
+        vec![
+            started(1, 1, 1.0),
+            stalled_parent,
+            blocked_parent,
+            child_a,
+            child_b,
+        ],
+        FOUR_HOURS,
+    );
+    assert_eq!(counts(&status, "SWM-P1"), (0, 0));
+}
+
+/// Dropping a pull request's created or merged time from last activity would leave these
+/// tickets stalled.
+#[test]
+#[trace("FR-070-AC-2")]
+fn pull_request_created_and_merged_times_count_as_activity() {
+    let pr = |number: u64, created: Option<String>, merged: Option<String>| PullRequestFact {
+        url: format!("https://github.com/agent-ix/repo/pull/{number}"),
+        repo: "repo".to_owned(),
+        number,
+        status: PullRequestStatus::Open,
+        draft: false,
+        created_at: created,
+        merged_at: merged,
+        updated_at: None,
+    };
+    let mut created = started(1, 1, 10.0);
+    created.pull_requests.push(pr(1, Some(ago(1.0)), None));
+    let mut merged = started(2, 1, 10.0);
+    merged
+        .pull_requests
+        .push(pr(2, Some(ago(30.0)), Some(ago(2.0))));
+    let status = status(vec![created, merged], FOUR_HOURS);
+    let project = &status.projects[0];
+    assert_eq!(project.stalled, 0);
+    assert_eq!(project.in_progress[0].last_activity_at, Some(ago(1.0)));
+    assert_eq!(project.in_progress[1].last_activity_at, Some(ago(2.0)));
 }

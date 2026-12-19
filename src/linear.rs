@@ -86,7 +86,7 @@ query WorkspaceIssues($first: Int!, $relationFirst: Int!, $after: String, $filte
         pageInfo { hasNextPage endCursor }
       }
       attachments(first: 50) {
-        nodes { url sourceType metadata updatedAt }
+        nodes { url sourceType metadata }
         pageInfo { hasNextPage endCursor }
       }
     }
@@ -98,7 +98,7 @@ const ISSUE_ATTACHMENTS_QUERY: &str = r#"
 query IssueAttachments($id: String!, $first: Int!, $after: String) {
   issue(id: $id) {
     attachments(first: $first, after: $after) {
-      nodes { url sourceType metadata updatedAt }
+      nodes { url sourceType metadata }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -2918,8 +2918,6 @@ struct RawAttachment {
     source_type: Option<String>,
     #[serde(default)]
     metadata: Option<serde_json::Value>,
-    #[serde(default)]
-    updated_at: Option<String>,
 }
 
 /// The subset of a GitHub attachment's metadata that describes its pull request.
@@ -2932,6 +2930,7 @@ struct RawPullMetadata {
     draft: Option<bool>,
     created_at: Option<String>,
     merged_at: Option<String>,
+    updated_at: Option<String>,
 }
 
 /// Parses `https://github.com/<owner>/<repo>/pull/<n>` into its repo name and number.
@@ -2981,7 +2980,7 @@ fn pull_request_fact(attachment: &RawAttachment) -> Option<PullRequestFact> {
         draft: metadata.draft.unwrap_or(status == PullRequestStatus::Draft),
         created_at: metadata.created_at,
         merged_at: metadata.merged_at,
-        updated_at: attachment.updated_at.clone(),
+        updated_at: metadata.updated_at,
     })
 }
 
@@ -4616,6 +4615,8 @@ mod tests {
         );
         assert_eq!(prs[0].created_at.as_deref(), Some("2026-11-24T09:00:00Z"));
         assert_eq!(prs[0].merged_at.as_deref(), Some("2026-11-24T10:00:00Z"));
+        assert_eq!(prs[0].updated_at.as_deref(), Some("2026-11-24T10:01:00Z"));
+        assert_eq!(prs[2].updated_at, None);
         assert_eq!(
             (prs[1].status, prs[1].draft),
             (PullRequestStatus::Draft, true)

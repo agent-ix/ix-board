@@ -5,6 +5,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ix_trace_rs::implements;
+
 use crate::model::{
     Issue, IssueId, PullRequestFact, PullRequestStatus, ScopeActivity, ScopeActivityKind,
     ScopeActivityPr, ScopeIssue, WorkflowStateType, issue_is_open,
@@ -69,6 +71,7 @@ pub(crate) fn scope_issue_with_state(issue: &Issue, state: String) -> ScopeIssue
 
 /// Latest of the issue's update time and its pull requests' created, updated and merged
 /// times, as the text the source gave.
+#[implements("FR-070-AC-2")]
 fn last_activity_at(issue: &Issue) -> Option<String> {
     issue
         .updated_at
@@ -83,23 +86,35 @@ fn last_activity_at(issue: &Issue) -> Option<String> {
         .map(|(_, text)| text.clone())
 }
 
-/// Started issues whose last activity is older than the stalled threshold.
-pub(crate) fn stalled_count(issues: &[&Issue], window: ActivityWindow) -> usize {
+/// Started leaf issues whose last activity is older than the stalled threshold.
+#[implements("FR-070-AC-1", "FR-070-AC-3", "FR-070-AC-6")]
+pub(crate) fn stalled_count(
+    issues: &[&Issue],
+    leaf_ids: &BTreeSet<IssueId>,
+    window: ActivityWindow,
+) -> usize {
     let span = i64::try_from(window.stalled_after_seconds).unwrap_or(i64::MAX);
     let cutoff = window.now.saturating_sub(span);
     issues
         .iter()
+        .filter(|issue| leaf_ids.contains(&issue.id))
         .filter(|issue| issue.state_type == WorkflowStateType::Started)
         .filter_map(|issue| last_activity_at(issue).as_deref().and_then(epoch))
         .filter(|at| *at < cutoff)
         .count()
 }
 
-/// Open issues outside a started state, and not Paused, with a prerequisite that is not
+/// Open leaf issues outside a started state, and not Paused, with a prerequisite that is not
 /// completed or canceled. A prerequisite with no record is not proven closed.
-pub(crate) fn blocked_count(issues: &[&Issue], by_id: &BTreeMap<IssueId, &Issue>) -> usize {
+#[implements("FR-070-AC-1", "FR-070-AC-4", "FR-070-AC-6")]
+pub(crate) fn blocked_count(
+    issues: &[&Issue],
+    leaf_ids: &BTreeSet<IssueId>,
+    by_id: &BTreeMap<IssueId, &Issue>,
+) -> usize {
     issues
         .iter()
+        .filter(|issue| leaf_ids.contains(&issue.id))
         .filter(|issue| {
             issue_is_open(issue)
                 && issue.state_type != WorkflowStateType::Started

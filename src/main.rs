@@ -6863,8 +6863,9 @@ mod tests {
         );
     }
 
-    /// Trace: FR-046-AC-6, FR-070-AC-5
+    /// Trace: FR-046-AC-6
     #[test]
+    #[trace("FR-070-AC-5")]
     fn scope_status_text_lists_warnings_and_the_outside_group() {
         let mut status = ScopeStatus {
             fetched_at: 1_791_232_484,
@@ -7378,8 +7379,8 @@ mod tests {
         ));
     }
 
-    /// Trace: FR-070-AC-3
     #[test]
+    #[trace("FR-070-AC-3")]
     fn stalled_after_defaults_to_4h_and_accepts_a_duration() {
         let parse = |extra: &[&str]| {
             let mut args = vec!["ix-board", "scope", "status", "--project", "SWM-P1"];

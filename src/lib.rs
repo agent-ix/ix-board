@@ -1810,8 +1810,8 @@ fn make_scope_status(
                         in_progress: started_issues(&assigned),
                         recently_closed: recently_closed(&assigned, window),
                         progress: leaf_progress(&assigned, &leaf_ids),
-                        blocked: blocked_count(&assigned, &issues_by_id),
-                        stalled: stalled_count(&assigned, window),
+                        blocked: blocked_count(&assigned, &leaf_ids, &issues_by_id),
+                        stalled: stalled_count(&assigned, &leaf_ids, window),
                     }
                 })
                 .collect();
@@ -1839,8 +1839,8 @@ fn make_scope_status(
                 in_progress: started_issues(&member_issues),
                 recently_closed: recently_closed(&member_issues, window),
                 progress: leaf_progress(&member_issues, &leaf_ids),
-                blocked: blocked_count(&member_issues, &issues_by_id),
-                stalled: stalled_count(&member_issues, window),
+                blocked: blocked_count(&member_issues, &leaf_ids, &issues_by_id),
+                stalled: stalled_count(&member_issues, &leaf_ids, window),
                 milestones: milestone_status,
                 unmilestoned: unmilestoned_status(
                     &without_milestone,
@@ -1943,8 +1943,8 @@ fn unmilestoned_status(
         in_progress: started_issues(issues),
         recently_closed: recently_closed(issues, window),
         progress: leaf_progress(issues, leaf_ids),
-        blocked: blocked_count(issues, issues_by_id),
-        stalled: stalled_count(issues, window),
+        blocked: blocked_count(issues, leaf_ids, issues_by_id),
+        stalled: stalled_count(issues, leaf_ids, window),
     }
 }
 

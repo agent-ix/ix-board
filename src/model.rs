@@ -335,8 +335,7 @@ pub struct PullRequestFact {
     pub created_at: Option<String>,
     /// UTC merge time, when Linear recorded it.
     pub merged_at: Option<String>,
-    /// UTC time Linear last updated the attachment, when recorded.
-    #[serde(default)]
+    /// UTC time of the pull request's last update from the attachment metadata, when recorded.
     pub updated_at: Option<String>,
 }
 
@@ -587,10 +586,8 @@ pub struct ScopeProjectStatus {
     /// Progress over countable scope leaf issues assigned to this project.
     pub progress: ScopeProgress,
     /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
-    #[serde(default)]
     pub blocked: usize,
     /// Started tickets with no activity inside the stalled threshold.
-    #[serde(default)]
     pub stalled: usize,
     /// Selected milestone status, in Linear milestone order.
     pub milestones: Vec<ScopeMilestoneStatus>,
@@ -626,10 +623,8 @@ pub struct ScopeMilestoneStatus {
     /// Progress over countable scope leaf issues assigned to this milestone.
     pub progress: ScopeProgress,
     /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
-    #[serde(default)]
     pub blocked: usize,
     /// Started tickets with no activity inside the stalled threshold.
-    #[serde(default)]
     pub stalled: usize,
 }
 
@@ -648,10 +643,8 @@ pub struct ScopeUnmilestonedStatus {
     /// Progress over countable scope leaf issues without a milestone.
     pub progress: ScopeProgress,
     /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
-    #[serde(default)]
     pub blocked: usize,
     /// Started tickets with no activity inside the stalled threshold.
-    #[serde(default)]
     pub stalled: usize,
 }
 
@@ -761,7 +754,6 @@ pub struct ScopeIssue {
     pub prs: Vec<PullRequestFact>,
     /// Latest of the issue's update time and its pull requests' created, updated and merged
     /// times; null when none is known.
-    #[serde(default)]
     pub last_activity_at: Option<String>,
 }
 
