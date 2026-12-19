@@ -123,7 +123,7 @@ set --program P X`.
 
 | Command | Output |
 | --- | --- |
-| `scope status` | Progress by project and milestone, blockers, and ready issues |
+| `scope status` | Progress by project and milestone, blocked and stalled counts, blockers, and ready issues |
 | `scope hygiene` | Missing scope, overdue milestones, pull request mismatches, stale issues, near-duplicate titles, and changes since the last report |
 | `scope plan` | Open issues in dependency order with readiness and acceptance criteria |
 | `scope expand` | The resolved issues and blocker layers |

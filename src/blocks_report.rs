@@ -647,6 +647,7 @@ mod tests {
             draft: false,
             created_at: None,
             merged_at: None,
+            updated_at: None,
         });
         let prs = [pr("example-org/a", 9, "untitled", "feature")];
         let report = run(

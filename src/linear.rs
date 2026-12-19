@@ -86,7 +86,7 @@ query WorkspaceIssues($first: Int!, $relationFirst: Int!, $after: String, $filte
         pageInfo { hasNextPage endCursor }
       }
       attachments(first: 50) {
-        nodes { url sourceType metadata }
+        nodes { url sourceType metadata updatedAt }
         pageInfo { hasNextPage endCursor }
       }
     }
@@ -98,7 +98,7 @@ const ISSUE_ATTACHMENTS_QUERY: &str = r#"
 query IssueAttachments($id: String!, $first: Int!, $after: String) {
   issue(id: $id) {
     attachments(first: $first, after: $after) {
-      nodes { url sourceType metadata }
+      nodes { url sourceType metadata updatedAt }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -2918,6 +2918,8 @@ struct RawAttachment {
     source_type: Option<String>,
     #[serde(default)]
     metadata: Option<serde_json::Value>,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 /// The subset of a GitHub attachment's metadata that describes its pull request.
@@ -2979,6 +2981,7 @@ fn pull_request_fact(attachment: &RawAttachment) -> Option<PullRequestFact> {
         draft: metadata.draft.unwrap_or(status == PullRequestStatus::Draft),
         created_at: metadata.created_at,
         merged_at: metadata.merged_at,
+        updated_at: attachment.updated_at.clone(),
     })
 }
 

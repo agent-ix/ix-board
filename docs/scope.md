@@ -222,6 +222,16 @@ depend on it, followed by the ready queue for the scope.
   (`open`, `draft`, `merged`, `closed`, or `unknown` when Linear gave no
   metadata), `draft`, `created_at` and `merged_at`. A ticket whose attachments
   Linear truncated still reports the pull requests it returned.
+- Each project, milestone, no-milestone group and the outside-projects group
+  carries integer `blocked` and `stalled` counts, printed as `blocked N` and
+  `stalled N` on its progress line. `blocked` counts open issues that are not
+  started and not in the `Paused` state and have a direct `blocked by` issue
+  that is not completed or canceled. `stalled` counts started issues whose
+  `last_activity_at` is older than `--stalled-after <duration>` (default `4h`;
+  units s, m, h). Every scope issue carries `last_activity_at`, an RFC 3339
+  string: the latest of the issue's update time and its pull requests'
+  `created_at`, `updated_at` and `merged_at`, or null when none is known. A
+  `Paused` issue is not in progress, stalled, blocked or ready.
 
 Example output, with invented names:
 

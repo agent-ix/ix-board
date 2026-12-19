@@ -335,6 +335,9 @@ pub struct PullRequestFact {
     pub created_at: Option<String>,
     /// UTC merge time, when Linear recorded it.
     pub merged_at: Option<String>,
+    /// UTC time Linear last updated the attachment, when recorded.
+    #[serde(default)]
+    pub updated_at: Option<String>,
 }
 
 /// Exact issue records returned for a batch, including unresolved selectors.
@@ -583,6 +586,12 @@ pub struct ScopeProjectStatus {
     pub recently_closed: Vec<ScopeIssue>,
     /// Progress over countable scope leaf issues assigned to this project.
     pub progress: ScopeProgress,
+    /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
+    #[serde(default)]
+    pub blocked: usize,
+    /// Started tickets with no activity inside the stalled threshold.
+    #[serde(default)]
+    pub stalled: usize,
     /// Selected milestone status, in Linear milestone order.
     pub milestones: Vec<ScopeMilestoneStatus>,
     /// Status of scope issues assigned to the project without a milestone of the project.
@@ -616,6 +625,12 @@ pub struct ScopeMilestoneStatus {
     pub recently_closed: Vec<ScopeIssue>,
     /// Progress over countable scope leaf issues assigned to this milestone.
     pub progress: ScopeProgress,
+    /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
+    #[serde(default)]
+    pub blocked: usize,
+    /// Started tickets with no activity inside the stalled threshold.
+    #[serde(default)]
+    pub stalled: usize,
 }
 
 /// Status of a group of scope issues outside any milestone: a project's issues without
@@ -632,6 +647,12 @@ pub struct ScopeUnmilestonedStatus {
     pub recently_closed: Vec<ScopeIssue>,
     /// Progress over countable scope leaf issues without a milestone.
     pub progress: ScopeProgress,
+    /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
+    #[serde(default)]
+    pub blocked: usize,
+    /// Started tickets with no activity inside the stalled threshold.
+    #[serde(default)]
+    pub stalled: usize,
 }
 
 /// Open issue count for one workflow-state display name.
@@ -738,6 +759,10 @@ pub struct ScopeIssue {
     /// Linked GitHub pull requests; empty when none.
     #[serde(default)]
     pub prs: Vec<PullRequestFact>,
+    /// Latest of the issue's update time and its pull requests' created, updated and merged
+    /// times; null when none is known.
+    #[serde(default)]
+    pub last_activity_at: Option<String>,
 }
 
 /// Issue summary included in a project chunk.
