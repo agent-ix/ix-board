@@ -3844,12 +3844,14 @@ fn run_linear(command: Command) -> Result<Output, Error> {
                     selectors,
                     work_milestones,
                     closed_since,
+                    stalled_after,
                 },
         } => service
             .scope_status_windowed(
                 &scope_cli::selection(selectors)?,
                 &work_milestones,
                 closed_since,
+                stalled_after,
             )
             .map(Output::ScopeStatus),
         Command::Scope {
@@ -5346,6 +5348,7 @@ fn render_scope_status(status: &ScopeStatus) -> String {
             &project.open_by_state,
             &project.in_progress,
             project.progress,
+            (project.blocked, project.stalled),
         );
         render_closed(&mut lines, "  ", &project.recently_closed);
         for milestone in &project.milestones {
@@ -5360,6 +5363,7 @@ fn render_scope_status(status: &ScopeStatus) -> String {
                 &milestone.open_by_state,
                 &milestone.in_progress,
                 milestone.progress,
+                (milestone.blocked, milestone.stalled),
             );
         }
         if project.membership == ScopeProjectMembership::FullProject
@@ -5373,6 +5377,7 @@ fn render_scope_status(status: &ScopeStatus) -> String {
                 &project.unmilestoned.open_by_state,
                 &project.unmilestoned.in_progress,
                 project.unmilestoned.progress,
+                (project.unmilestoned.blocked, project.unmilestoned.stalled),
             );
         }
     }
@@ -5384,6 +5389,7 @@ fn render_scope_status(status: &ScopeStatus) -> String {
             &outside.open_by_state,
             &outside.in_progress,
             outside.progress,
+            (outside.blocked, outside.stalled),
         );
         render_closed(&mut lines, "  ", &outside.recently_closed);
     }
@@ -5788,9 +5794,10 @@ fn render_status_group(
     open_by_state: &[ix_board::ScopeStateCount],
     in_progress: &[ix_board::ScopeIssue],
     progress: ix_board::ScopeProgress,
+    (blocked, stalled): (usize, usize),
 ) {
     lines.push(format!(
-        "{indent}Progress: {}/{} leaf tasks, excluding parents ({})",
+        "{indent}Progress: {}/{} leaf tasks, excluding parents ({}); blocked {blocked}; stalled {stalled}",
         progress.done,
         progress.total,
         progress
@@ -6858,6 +6865,7 @@ mod tests {
 
     /// Trace: FR-046-AC-6
     #[test]
+    #[trace("FR-070-AC-5")]
     fn scope_status_text_lists_warnings_and_the_outside_group() {
         let mut status = ScopeStatus {
             fetched_at: 1_791_232_484,
@@ -6876,6 +6884,8 @@ mod tests {
             open_by_state: Vec::new(),
             in_progress: Vec::new(),
             recently_closed: Vec::new(),
+            blocked: 3,
+            stalled: 2,
             progress: ix_board::ScopeProgress {
                 done: 1,
                 total: 2,
@@ -6889,6 +6899,7 @@ mod tests {
         }];
         let text = render_scope_status(&status);
         assert!(text.contains("Outside any available project:\n  Progress: 1/2 leaf tasks"));
+        assert!(text.contains("(50.0%); blocked 3; stalled 2"));
         assert!(text.ends_with(
             "Warnings:\n  issue ENG-44 references unavailable milestone m-gone in project p-1"
         ));
@@ -7368,6 +7379,26 @@ mod tests {
         ));
     }
 
+    #[test]
+    #[trace("FR-070-AC-3")]
+    fn stalled_after_defaults_to_4h_and_accepts_a_duration() {
+        let parse = |extra: &[&str]| {
+            let mut args = vec!["ix-board", "scope", "status", "--project", "SWM-P1"];
+            args.extend_from_slice(extra);
+            match Cli::try_parse_from(args)
+                .expect("parse scope status")
+                .command
+            {
+                Command::Scope {
+                    command: ScopeCommand::Status { stalled_after, .. },
+                } => stalled_after,
+                other => panic!("unexpected command {other:?}"),
+            }
+        };
+        assert_eq!(parse(&[]), 4 * 3600);
+        assert_eq!(parse(&["--stalled-after", "30m"]), 30 * 60);
+    }
+
     /// Trace: FR-045-AC-10
     #[test]
     fn closed_since_defaults_to_48h_and_closed_issues_render_with_merged_pr() {
@@ -7403,7 +7434,9 @@ mod tests {
                 draft: false,
                 created_at: None,
                 merged_at: Some("2026-11-24T10:00:00Z".to_owned()),
+                updated_at: None,
             }],
+            last_activity_at: None,
         };
         let mut lines = Vec::new();
         render_closed(&mut lines, "  ", &[closed]);

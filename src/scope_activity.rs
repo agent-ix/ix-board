@@ -3,15 +3,21 @@
 
 //! Recently closed tickets and linked pull-request events for scope status.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+use ix_trace_rs::implements;
 
 use crate::model::{
-    Issue, PullRequestFact, PullRequestStatus, ScopeActivity, ScopeActivityKind, ScopeActivityPr,
-    ScopeIssue, WorkflowStateType,
+    Issue, IssueId, PullRequestFact, PullRequestStatus, ScopeActivity, ScopeActivityKind,
+    ScopeActivityPr, ScopeIssue, WorkflowStateType, issue_is_open,
 };
 
 /// Default `--closed-since` window: 48 hours.
 pub const DEFAULT_CLOSED_SINCE_SECONDS: u64 = 48 * 60 * 60;
+/// Display name of the workflow state that parks a ticket: not blocked, stalled or ready.
+const PAUSED_STATE: &str = "Paused";
+/// Default `--stalled-after` threshold: 4 hours.
+pub const DEFAULT_STALLED_AFTER_SECONDS: u64 = 4 * 60 * 60;
 const RECENTLY_CLOSED_CAP: usize = 50;
 const ACTIVITY_CAP: usize = 200;
 /// Clock skew tolerated between Linear or GitHub timestamps and the local clock.
@@ -30,6 +36,8 @@ pub struct ActivityWindow {
     pub now: i64,
     /// Window length in seconds.
     pub closed_since_seconds: u64,
+    /// Age in seconds past which a started issue without activity is stalled.
+    pub stalled_after_seconds: u64,
 }
 
 impl ActivityWindow {
@@ -57,7 +65,72 @@ pub(crate) fn scope_issue_with_state(issue: &Issue, state: String) -> ScopeIssue
         started_at: issue.started_at.clone(),
         completed_at: issue.completed_at.clone(),
         prs: issue.pull_requests.clone(),
+        last_activity_at: last_activity_at(issue),
     }
+}
+
+/// Latest of the issue's update time and its pull requests' created, updated and merged
+/// times, as the text the source gave.
+#[implements("FR-070-AC-2")]
+fn last_activity_at(issue: &Issue) -> Option<String> {
+    issue
+        .updated_at
+        .iter()
+        .chain(issue.pull_requests.iter().flat_map(|pr| {
+            [&pr.created_at, &pr.updated_at, &pr.merged_at]
+                .into_iter()
+                .flatten()
+        }))
+        .filter_map(|text| epoch(text).map(|at| (at, text)))
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, text)| text.clone())
+}
+
+/// Started leaf issues whose last activity is older than the stalled threshold.
+#[implements("FR-070-AC-1", "FR-070-AC-3", "FR-070-AC-6")]
+pub(crate) fn stalled_count(
+    issues: &[&Issue],
+    leaf_ids: &BTreeSet<IssueId>,
+    window: ActivityWindow,
+) -> usize {
+    let span = i64::try_from(window.stalled_after_seconds).unwrap_or(i64::MAX);
+    let cutoff = window.now.saturating_sub(span);
+    issues
+        .iter()
+        .filter(|issue| leaf_ids.contains(&issue.id))
+        .filter(|issue| issue.state_type == WorkflowStateType::Started)
+        .filter_map(|issue| last_activity_at(issue).as_deref().and_then(epoch))
+        .filter(|at| *at < cutoff)
+        .count()
+}
+
+/// Open leaf issues outside a started state, and not Paused, with a prerequisite that is not
+/// completed or canceled. A prerequisite with no record is not proven closed.
+#[implements("FR-070-AC-1", "FR-070-AC-4", "FR-070-AC-6")]
+pub(crate) fn blocked_count(
+    issues: &[&Issue],
+    leaf_ids: &BTreeSet<IssueId>,
+    by_id: &BTreeMap<IssueId, &Issue>,
+) -> usize {
+    issues
+        .iter()
+        .filter(|issue| leaf_ids.contains(&issue.id))
+        .filter(|issue| {
+            issue_is_open(issue)
+                && issue.state_type != WorkflowStateType::Started
+                && issue.state_name != PAUSED_STATE
+        })
+        .filter(|issue| {
+            issue.blocked_by.iter().any(|id| {
+                by_id.get(id).is_none_or(|blocker| {
+                    !matches!(
+                        blocker.state_type,
+                        WorkflowStateType::Completed | WorkflowStateType::Canceled
+                    )
+                })
+            })
+        })
+        .count()
 }
 
 /// Completed issues whose completion falls inside the window, newest first, capped at 50.

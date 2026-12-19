@@ -125,6 +125,7 @@ fn pull_request(
         draft: false,
         created_at: Some(rfc3339(opened_hours_ago)),
         merged_at: merged_hours_ago.map(rfc3339),
+        updated_at: None,
     }
 }
 
@@ -153,6 +154,7 @@ fn status_with(
             },
             &[],
             closed_since_seconds,
+            4 * 3600,
         )
         .expect("scope status")
 }

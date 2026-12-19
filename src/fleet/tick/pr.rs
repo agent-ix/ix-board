@@ -968,6 +968,7 @@ mod tests {
                 draft: false,
                 created_at: None,
                 merged_at: None,
+                updated_at: None,
             }],
         };
         issue.pull_requests.push(crate::PullRequestFact {
@@ -978,6 +979,7 @@ mod tests {
             draft: false,
             created_at: None,
             merged_at: None,
+            updated_at: None,
         });
         let assignments = BTreeMap::from([
             (
@@ -1089,6 +1091,7 @@ mod tests {
                     draft: false,
                     created_at: None,
                     merged_at: None,
+                    updated_at: None,
                 })
                 .collect(),
         }

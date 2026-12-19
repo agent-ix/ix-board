@@ -290,6 +290,7 @@ mod tests {
             draft: false,
             created_at: None,
             merged_at: None,
+            updated_at: None,
         });
         crate::WorkspaceSnapshot {
             issues: vec![

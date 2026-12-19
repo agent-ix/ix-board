@@ -96,6 +96,9 @@ pub enum ScopeCommand {
         /// Report closures and PR events inside this window (for example 90m, 48h).
         #[arg(long, default_value = "48h", value_parser = ix_board::agents::parse_duration)]
         closed_since: u64,
+        /// Count started issues with no activity for longer than this as stalled (for example 30m, 4h).
+        #[arg(long, default_value = "4h", value_parser = ix_board::agents::parse_duration)]
+        stalled_after: u64,
     },
     /// Prepare a bounded dependency-ordered handoff chunk of a scope.
     Plan {

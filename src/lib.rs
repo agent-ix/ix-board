@@ -100,10 +100,11 @@ pub use model::{
 
 use ix_trace_rs::implements;
 use model::{compare_f64, issue_is_open};
-pub use scope_activity::DEFAULT_CLOSED_SINCE_SECONDS;
 use scope_activity::{
-    ActivityWindow, finish_activity, project_events, recently_closed, scope_issue_with_state,
+    ActivityWindow, blocked_count, finish_activity, project_events, recently_closed,
+    scope_issue_with_state, stalled_count,
 };
+pub use scope_activity::{DEFAULT_CLOSED_SINCE_SECONDS, DEFAULT_STALLED_AFTER_SECONDS};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -865,15 +866,22 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
         selection: &ScopeSelectors,
         work_milestones: &[String],
     ) -> Result<ScopeStatus, Error> {
-        self.scope_status_windowed(selection, work_milestones, DEFAULT_CLOSED_SINCE_SECONDS)
+        self.scope_status_windowed(
+            selection,
+            work_milestones,
+            DEFAULT_CLOSED_SINCE_SECONDS,
+            DEFAULT_STALLED_AFTER_SECONDS,
+        )
     }
 
-    /// Like [`Self::scope_status_for_milestones`], reporting closures and PR events from the last `closed_since_seconds`.
+    /// Like [`Self::scope_status_for_milestones`], reporting closures and PR events from the last
+    /// `closed_since_seconds` and counting started work idle for `stalled_after_seconds` as stalled.
     pub fn scope_status_windowed(
         &mut self,
         selection: &ScopeSelectors,
         work_milestones: &[String],
         closed_since_seconds: u64,
+        stalled_after_seconds: u64,
     ) -> Result<ScopeStatus, Error> {
         if selection.initiatives.is_empty()
             && selection.projects.is_empty()
@@ -890,6 +898,7 @@ impl<S: WorkspaceSource, C: Clock> ReadService<S, C> {
             ActivityWindow {
                 now: self.clock.now_epoch_seconds(),
                 closed_since_seconds,
+                stalled_after_seconds,
             },
         )
     }
@@ -1801,6 +1810,8 @@ fn make_scope_status(
                         in_progress: started_issues(&assigned),
                         recently_closed: recently_closed(&assigned, window),
                         progress: leaf_progress(&assigned, &leaf_ids),
+                        blocked: blocked_count(&assigned, &leaf_ids, &issues_by_id),
+                        stalled: stalled_count(&assigned, &leaf_ids, window),
                     }
                 })
                 .collect();
@@ -1828,8 +1839,15 @@ fn make_scope_status(
                 in_progress: started_issues(&member_issues),
                 recently_closed: recently_closed(&member_issues, window),
                 progress: leaf_progress(&member_issues, &leaf_ids),
+                blocked: blocked_count(&member_issues, &leaf_ids, &issues_by_id),
+                stalled: stalled_count(&member_issues, &leaf_ids, window),
                 milestones: milestone_status,
-                unmilestoned: unmilestoned_status(&without_milestone, &leaf_ids, window),
+                unmilestoned: unmilestoned_status(
+                    &without_milestone,
+                    &leaf_ids,
+                    &issues_by_id,
+                    window,
+                ),
             }
         })
         .collect::<Vec<_>>();
@@ -1863,8 +1881,8 @@ fn make_scope_status(
             window,
         ));
     }
-    let outside_projects =
-        (!outside.is_empty()).then(|| unmilestoned_status(&outside, &leaf_ids, window));
+    let outside_projects = (!outside.is_empty())
+        .then(|| unmilestoned_status(&outside, &leaf_ids, &issues_by_id, window));
 
     let work_ids = scope
         .issue_ids
@@ -1917,6 +1935,7 @@ fn make_scope_status(
 fn unmilestoned_status(
     issues: &[&Issue],
     leaf_ids: &BTreeSet<IssueId>,
+    issues_by_id: &BTreeMap<IssueId, &Issue>,
     window: ActivityWindow,
 ) -> ScopeUnmilestonedStatus {
     ScopeUnmilestonedStatus {
@@ -1924,6 +1943,8 @@ fn unmilestoned_status(
         in_progress: started_issues(issues),
         recently_closed: recently_closed(issues, window),
         progress: leaf_progress(issues, leaf_ids),
+        blocked: blocked_count(issues, leaf_ids, issues_by_id),
+        stalled: stalled_count(issues, leaf_ids, window),
     }
 }
 

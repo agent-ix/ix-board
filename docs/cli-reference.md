@@ -745,6 +745,8 @@ Options:
           Limit blocker roots and ready issues to these exact milestone IDs or names; repeatable
       --closed-since <CLOSED_SINCE>
           Report closures and PR events inside this window (for example 90m, 48h) [default: 48h]
+      --stalled-after <STALLED_AFTER>
+          Count started issues with no activity for longer than this as stalled (for example 30m, 4h) [default: 4h]
   -h, --help
           Print help
 ```

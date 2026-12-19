@@ -85,6 +85,9 @@ with the last successful report for that scope.
   queue restricted to scope issues (FR-012).
 - Recently closed scope tickets and linked GitHub pull-request activity inside a
   time window, carried by scope status (FR-045).
+- Blocked and stalled ticket counts per project, milestone and no-milestone
+  group, and the last activity of each in-progress ticket, carried by scope
+  status (FR-070).
 - Scope hygiene findings for missing project/milestone assignment, overdue
   milestones, linked GitHub pull request status, stale issues, and duplicate
   title groups, plus a diff from the most recent successful report (FR-013).
