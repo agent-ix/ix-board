@@ -188,6 +188,7 @@ fn blocked_and_stalled_are_counted_on_the_project_that_holds_them() {
     let unmilestoned = &status.projects[0].unmilestoned;
     assert_eq!((unmilestoned.blocked, unmilestoned.stalled), (1, 1));
     let json = serde_json::to_value(&status).expect("json");
+    assert_eq!(json["blocked_is_in_progress"], true);
     assert_eq!(json["projects"][0]["blocked"], 1);
     assert_eq!(json["projects"][0]["stalled"], 1);
 }
