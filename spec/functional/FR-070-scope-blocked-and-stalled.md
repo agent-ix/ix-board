@@ -30,7 +30,7 @@ Every `ScopeIssue` carries `last_activity_at`: the latest of the issue's Linear 
 
 ### Blocked
 
-A ticket is blocked when it is open, its workflow-state type is not `started`, its state name is not `Paused`, and at least one of its direct `blocked by` issues is not completed or canceled. A prerequisite with no record is not proven completed and counts as open.
+A ticket is blocked when it is open, its workflow-state type is `started`, and at least one of its direct `blocked by` issues is not completed or canceled. Backlog and other not-yet-started tickets do not count as blocked. A prerequisite with no record is not proven completed and counts as open.
 
 ### Stalled
 
@@ -38,7 +38,7 @@ A ticket is stalled when its workflow-state type is `started` and its `last_acti
 
 ### Leaf issues only
 
-Both counts range over the same countable leaf issues that `progress` counts. A parent issue is never counted as blocked or stalled, so a group's `blocked` plus `stalled` never exceeds its open leaf work.
+Both counts range over the same countable leaf issues that `progress` counts. A parent issue is never counted as blocked or stalled. A started issue can be both blocked and stalled, so the two counts can overlap and their sum can exceed the group's open leaf work.
 
 ### Paused
 

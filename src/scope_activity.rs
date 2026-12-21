@@ -14,8 +14,6 @@ use crate::model::{
 
 /// Default `--closed-since` window: 48 hours.
 pub const DEFAULT_CLOSED_SINCE_SECONDS: u64 = 48 * 60 * 60;
-/// Display name of the workflow state that parks a ticket: not blocked, stalled or ready.
-const PAUSED_STATE: &str = "Paused";
 /// Default `--stalled-after` threshold: 4 hours.
 pub const DEFAULT_STALLED_AFTER_SECONDS: u64 = 4 * 60 * 60;
 const RECENTLY_CLOSED_CAP: usize = 50;
@@ -104,8 +102,8 @@ pub(crate) fn stalled_count(
         .count()
 }
 
-/// Open leaf issues outside a started state, and not Paused, with a prerequisite that is not
-/// completed or canceled. A prerequisite with no record is not proven closed.
+/// Open started leaf issues with a prerequisite that is not completed or canceled. A prerequisite
+/// with no record is not proven closed.
 #[implements("FR-070-AC-1", "FR-070-AC-4", "FR-070-AC-6")]
 pub(crate) fn blocked_count(
     issues: &[&Issue],
@@ -117,8 +115,7 @@ pub(crate) fn blocked_count(
         .filter(|issue| leaf_ids.contains(&issue.id))
         .filter(|issue| {
             issue_is_open(issue)
-                && issue.state_type != WorkflowStateType::Started
-                && issue.state_name != PAUSED_STATE
+                && issue.state_type == WorkflowStateType::Started
         })
         .filter(|issue| {
             issue.blocked_by.iter().any(|id| {

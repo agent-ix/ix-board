@@ -111,13 +111,20 @@ fn started(number: usize, project: usize, updated_hours_ago: f64) -> Issue {
     )
 }
 
-/// Project one holds an active, a stalled, a blocked and two Paused tickets; project two
+fn blocked_started(number: usize, project: usize, blocker: usize) -> Issue {
+    let mut issue = started(number, project, 1.0);
+    issue.blocked_by = vec![IssueId(format!("i{blocker}"))];
+    issue
+}
+
+/// Project one holds active, stalled, blocked, backlog-blocked and Paused tickets; project two
 /// holds one ready ticket.
 fn fixture() -> Vec<Issue> {
     vec![
         started(1, 1, 1.0),
         started(2, 1, 10.0),
-        issue(3, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]),
+        blocked_started(3, 1, 1),
+        issue(7, 1, "Backlog", WorkflowStateType::Backlog, 1.0, &[1]),
         issue(4, 1, "Paused", WorkflowStateType::Backlog, 1.0, &[1]),
         issue(5, 1, "Paused", WorkflowStateType::Backlog, 1.0, &[]),
         issue(6, 2, "Specced", WorkflowStateType::Unstarted, 1.0, &[]),
@@ -192,10 +199,21 @@ fn blocked_and_stalled_are_counted_on_the_project_that_holds_them() {
 }
 
 #[test]
+#[trace("FR-070-AC-1")]
+fn blocked_backlog_tickets_do_not_count_as_blocked() {
+    let issues = vec![
+        started(1, 1, 1.0),
+        issue(7, 1, "Backlog", WorkflowStateType::Backlog, 1.0, &[1]),
+    ];
+    let status = status(issues, FOUR_HOURS);
+    assert_eq!(counts(&status, "SWM-P1").0, 0);
+}
+
+#[test]
 #[trace("FR-070-AC-3")]
 fn a_shorter_stalled_after_counts_more_started_tickets() {
     let status = status(fixture(), 30 * 60);
-    assert_eq!(counts(&status, "SWM-P1"), (1, 2));
+    assert_eq!(counts(&status, "SWM-P1"), (1, 3));
 }
 
 #[test]
@@ -265,9 +283,11 @@ fn milestone_no_milestone_and_outside_groups_carry_their_own_counts() {
     }];
     let mut stalled_in = started(2, 1, 10.0);
     stalled_in.project_milestone_id = Some("m1".to_owned());
-    let mut blocked_in = issue(3, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    let mut blocked_in = started(3, 1, 1.0);
+    blocked_in.blocked_by = vec![IssueId("i1".to_owned())];
     blocked_in.project_milestone_id = Some("m1".to_owned());
-    let mut outside = issue(7, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    let mut outside = started(7, 1, 1.0);
+    outside.blocked_by = vec![IssueId("i1".to_owned())];
     outside.project_id = None;
     let status = status_in(
         vec![with_milestone],
@@ -298,7 +318,8 @@ fn milestone_no_milestone_and_outside_groups_carry_their_own_counts() {
 fn parent_issues_are_not_counted_as_blocked_or_stalled() {
     let mut stalled_parent = started(2, 1, 10.0);
     stalled_parent.id = IssueId("parent-started".to_owned());
-    let mut blocked_parent = issue(3, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    let mut blocked_parent = started(3, 1, 1.0);
+    blocked_parent.blocked_by = vec![IssueId("i1".to_owned())];
     blocked_parent.id = IssueId("parent-blocked".to_owned());
     let mut child_a = started(4, 1, 1.0);
     child_a.parent_id = Some(stalled_parent.id.clone());
