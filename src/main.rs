@@ -6827,6 +6827,7 @@ mod tests {
     #[test]
     fn empty_filtered_ready_queue_explains_excluded_work() {
         let status = ScopeStatus {
+            blocked_is_in_progress: true,
             fetched_at: 1_791_232_484,
             work_milestones: vec!["M1 Spec".to_owned(), "M2 Core on Qwen".to_owned()],
             excluded_ready_count: 15,
@@ -6868,6 +6869,7 @@ mod tests {
     #[trace("FR-070-AC-5")]
     fn scope_status_text_lists_warnings_and_the_outside_group() {
         let mut status = ScopeStatus {
+            blocked_is_in_progress: true,
             fetched_at: 1_791_232_484,
             work_milestones: Vec::new(),
             excluded_ready_count: 0,

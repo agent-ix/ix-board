@@ -1811,7 +1811,7 @@ fn make_scope_status(
                         recently_closed: recently_closed(&assigned, window),
                         progress: leaf_progress(&assigned, &leaf_ids),
                         blocked: blocked_count(&assigned, &leaf_ids, &issues_by_id),
-                        stalled: stalled_count(&assigned, &leaf_ids, window),
+                        stalled: stalled_count(&assigned, &leaf_ids, window, &issues_by_id),
                     }
                 })
                 .collect();
@@ -1840,7 +1840,7 @@ fn make_scope_status(
                 recently_closed: recently_closed(&member_issues, window),
                 progress: leaf_progress(&member_issues, &leaf_ids),
                 blocked: blocked_count(&member_issues, &leaf_ids, &issues_by_id),
-                stalled: stalled_count(&member_issues, &leaf_ids, window),
+                stalled: stalled_count(&member_issues, &leaf_ids, window, &issues_by_id),
                 milestones: milestone_status,
                 unmilestoned: unmilestoned_status(
                     &without_milestone,
@@ -1920,6 +1920,7 @@ fn make_scope_status(
     work_milestones.sort();
     work_milestones.dedup();
     Ok(ScopeStatus {
+        blocked_is_in_progress: true,
         fetched_at: snapshot.fetched_at,
         work_milestones,
         excluded_ready_count,
@@ -1944,7 +1945,7 @@ fn unmilestoned_status(
         recently_closed: recently_closed(issues, window),
         progress: leaf_progress(issues, leaf_ids),
         blocked: blocked_count(issues, leaf_ids, issues_by_id),
-        stalled: stalled_count(issues, leaf_ids, window),
+        stalled: stalled_count(issues, leaf_ids, window, issues_by_id),
     }
 }
 
