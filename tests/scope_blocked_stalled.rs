@@ -117,9 +117,10 @@ fn fixture() -> Vec<Issue> {
     vec![
         started(1, 1, 1.0),
         started(2, 1, 10.0),
-        issue(3, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]),
+        issue(3, 1, "In Progress", WorkflowStateType::Started, 10.0, &[1]),
         issue(4, 1, "Paused", WorkflowStateType::Backlog, 1.0, &[1]),
         issue(5, 1, "Paused", WorkflowStateType::Backlog, 1.0, &[]),
+        issue(8, 1, "Backlog", WorkflowStateType::Backlog, 10.0, &[1]),
         issue(6, 2, "Specced", WorkflowStateType::Unstarted, 1.0, &[]),
     ]
 }
@@ -187,6 +188,7 @@ fn blocked_and_stalled_are_counted_on_the_project_that_holds_them() {
     let unmilestoned = &status.projects[0].unmilestoned;
     assert_eq!((unmilestoned.blocked, unmilestoned.stalled), (1, 1));
     let json = serde_json::to_value(&status).expect("json");
+    assert_eq!(json["blocked_is_in_progress"], true);
     assert_eq!(json["projects"][0]["blocked"], 1);
     assert_eq!(json["projects"][0]["stalled"], 1);
 }
@@ -265,9 +267,9 @@ fn milestone_no_milestone_and_outside_groups_carry_their_own_counts() {
     }];
     let mut stalled_in = started(2, 1, 10.0);
     stalled_in.project_milestone_id = Some("m1".to_owned());
-    let mut blocked_in = issue(3, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    let mut blocked_in = issue(3, 1, "In Progress", WorkflowStateType::Started, 10.0, &[1]);
     blocked_in.project_milestone_id = Some("m1".to_owned());
-    let mut outside = issue(7, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    let mut outside = issue(7, 1, "In Progress", WorkflowStateType::Started, 1.0, &[1]);
     outside.project_id = None;
     let status = status_in(
         vec![with_milestone],
@@ -298,7 +300,7 @@ fn milestone_no_milestone_and_outside_groups_carry_their_own_counts() {
 fn parent_issues_are_not_counted_as_blocked_or_stalled() {
     let mut stalled_parent = started(2, 1, 10.0);
     stalled_parent.id = IssueId("parent-started".to_owned());
-    let mut blocked_parent = issue(3, 1, "Specced", WorkflowStateType::Unstarted, 1.0, &[1]);
+    let mut blocked_parent = issue(3, 1, "In Progress", WorkflowStateType::Started, 10.0, &[1]);
     blocked_parent.id = IssueId("parent-blocked".to_owned());
     let mut child_a = started(4, 1, 1.0);
     child_a.parent_id = Some(stalled_parent.id.clone());

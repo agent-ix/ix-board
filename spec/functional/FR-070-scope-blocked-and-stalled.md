@@ -30,11 +30,11 @@ Every `ScopeIssue` carries `last_activity_at`: the latest of the issue's Linear 
 
 ### Blocked
 
-A ticket is blocked when it is open, its workflow-state type is not `started`, its state name is not `Paused`, and at least one of its direct `blocked by` issues is not completed or canceled. A prerequisite with no record is not proven completed and counts as open.
+A ticket is blocked when its workflow-state type is `started`, its state name is not `Paused`, and at least one of its direct `blocked by` issues is not completed or canceled. A prerequisite with no record is not proven completed and counts as open. Unresolved prerequisites still affect ready-work selection for tickets that have not started.
 
 ### Stalled
 
-A ticket is stalled when its workflow-state type is `started` and its `last_activity_at` is older than the stalled threshold. A ticket without a `last_activity_at` is not stalled. `--stalled-after <duration>` sets the threshold in the same grammar as `--closed-since`; the default is `4h`.
+A ticket is stalled when its workflow-state type is `started`, it is neither Paused nor blocked, and its `last_activity_at` is older than the stalled threshold. A ticket without a `last_activity_at` is not stalled. `--stalled-after <duration>` sets the threshold in the same grammar as `--closed-since`; the default is `4h`.
 
 ### Leaf issues only
 
@@ -46,7 +46,7 @@ A ticket in a state named `Paused` (workflow-state type `backlog`) is not in pro
 
 ### Output
 
-Each project, each milestone, the no-milestone group and the outside-projects group carry integers `blocked` and `stalled`. Terminal output prints `blocked N` and `stalled N` beside the group's progress.
+Each project, each milestone, the no-milestone group and the outside-projects group carry integers `blocked` and `stalled`. The JSON response carries `blocked_is_in_progress: true` to distinguish these counts from older responses. Terminal output prints `blocked N` and `stalled N` beside the group's progress.
 
 ## Acceptance Criteria
 
@@ -56,7 +56,7 @@ Each project, each milestone, the no-milestone group and the outside-projects gr
 | FR-070-AC-2 | `last_activity_at` is the latest of the issue's update time and its pull requests' created, updated and merged times, and null when none is known. | Test |
 | FR-070-AC-3 | `--stalled-after` changes the stalled count, defaults to 4 hours and accepts a duration. | Test |
 | FR-070-AC-4 | A ticket in the `Paused` state counts as neither in progress, stalled, blocked nor ready. | Test |
-| FR-070-AC-5 | Terminal output prints `blocked N` and `stalled N` for each group. | Test |
+| FR-070-AC-5 | The JSON response carries `blocked_is_in_progress: true` to distinguish these counts from older responses. Terminal output prints `blocked N` and `stalled N` for each group. | Test |
 | FR-070-AC-6 | `blocked` and `stalled` count leaf issues only: a parent issue that would otherwise be blocked or stalled is not counted. | Test |
 | FR-070-AC-7 | Each milestone, the no-milestone group and the outside-projects group carry their own `blocked` and `stalled`, counted over that group's issues. | Test |
 

@@ -9,7 +9,7 @@ use ix_trace_rs::implements;
 
 use crate::model::{
     Issue, IssueId, PullRequestFact, PullRequestStatus, ScopeActivity, ScopeActivityKind,
-    ScopeActivityPr, ScopeIssue, WorkflowStateType, issue_is_open,
+    ScopeActivityPr, ScopeIssue, WorkflowStateType,
 };
 
 /// Default `--closed-since` window: 48 hours.
@@ -92,6 +92,7 @@ pub(crate) fn stalled_count(
     issues: &[&Issue],
     leaf_ids: &BTreeSet<IssueId>,
     window: ActivityWindow,
+    by_id: &BTreeMap<IssueId, &Issue>,
 ) -> usize {
     let span = i64::try_from(window.stalled_after_seconds).unwrap_or(i64::MAX);
     let cutoff = window.now.saturating_sub(span);
@@ -99,13 +100,13 @@ pub(crate) fn stalled_count(
         .iter()
         .filter(|issue| leaf_ids.contains(&issue.id))
         .filter(|issue| issue.state_type == WorkflowStateType::Started)
+        .filter(|issue| issue.state_name != PAUSED_STATE && !has_open_prerequisite(issue, by_id))
         .filter_map(|issue| last_activity_at(issue).as_deref().and_then(epoch))
         .filter(|at| *at < cutoff)
         .count()
 }
 
-/// Open leaf issues outside a started state, and not Paused, with a prerequisite that is not
-/// completed or canceled. A prerequisite with no record is not proven closed.
+/// Started leaf issues with an unresolved prerequisite, excluding Paused work.
 #[implements("FR-070-AC-1", "FR-070-AC-4", "FR-070-AC-6")]
 pub(crate) fn blocked_count(
     issues: &[&Issue],
@@ -116,21 +117,21 @@ pub(crate) fn blocked_count(
         .iter()
         .filter(|issue| leaf_ids.contains(&issue.id))
         .filter(|issue| {
-            issue_is_open(issue)
-                && issue.state_type != WorkflowStateType::Started
-                && issue.state_name != PAUSED_STATE
+            issue.state_type == WorkflowStateType::Started && issue.state_name != PAUSED_STATE
         })
-        .filter(|issue| {
-            issue.blocked_by.iter().any(|id| {
-                by_id.get(id).is_none_or(|blocker| {
-                    !matches!(
-                        blocker.state_type,
-                        WorkflowStateType::Completed | WorkflowStateType::Canceled
-                    )
-                })
-            })
-        })
+        .filter(|issue| has_open_prerequisite(issue, by_id))
         .count()
+}
+
+fn has_open_prerequisite(issue: &Issue, by_id: &BTreeMap<IssueId, &Issue>) -> bool {
+    issue.blocked_by.iter().any(|id| {
+        by_id.get(id).is_none_or(|blocker| {
+            !matches!(
+                blocker.state_type,
+                WorkflowStateType::Completed | WorkflowStateType::Canceled
+            )
+        })
+    })
 }
 
 /// Completed issues whose completion falls inside the window, newest first, capped at 50.

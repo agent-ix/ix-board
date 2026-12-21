@@ -446,6 +446,9 @@ pub struct ScopeExpansion {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ScopeStatus {
+    /// Whether blocked counts are a subset of started work.
+    #[serde(default)]
+    pub blocked_is_in_progress: bool,
     /// Unix seconds when the source snapshot was fetched.
     pub fetched_at: i64,
     /// Exact milestone IDs or names limiting blocker roots and ready work; empty means all scope work.
@@ -585,9 +588,9 @@ pub struct ScopeProjectStatus {
     pub recently_closed: Vec<ScopeIssue>,
     /// Progress over countable scope leaf issues assigned to this project.
     pub progress: ScopeProgress,
-    /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
+    /// Started leaf tickets held by an unresolved prerequisite, excluding Paused work.
     pub blocked: usize,
-    /// Started tickets with no activity inside the stalled threshold.
+    /// Unblocked started leaf tickets with no activity inside the stalled threshold.
     pub stalled: usize,
     /// Selected milestone status, in Linear milestone order.
     pub milestones: Vec<ScopeMilestoneStatus>,
@@ -622,9 +625,9 @@ pub struct ScopeMilestoneStatus {
     pub recently_closed: Vec<ScopeIssue>,
     /// Progress over countable scope leaf issues assigned to this milestone.
     pub progress: ScopeProgress,
-    /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
+    /// Started leaf tickets held by an unresolved prerequisite, excluding Paused work.
     pub blocked: usize,
-    /// Started tickets with no activity inside the stalled threshold.
+    /// Unblocked started leaf tickets with no activity inside the stalled threshold.
     pub stalled: usize,
 }
 
@@ -642,9 +645,9 @@ pub struct ScopeUnmilestonedStatus {
     pub recently_closed: Vec<ScopeIssue>,
     /// Progress over countable scope leaf issues without a milestone.
     pub progress: ScopeProgress,
-    /// Open tickets not in a started state, without a Paused state, held by an open prerequisite.
+    /// Started leaf tickets held by an unresolved prerequisite, excluding Paused work.
     pub blocked: usize,
-    /// Started tickets with no activity inside the stalled threshold.
+    /// Unblocked started leaf tickets with no activity inside the stalled threshold.
     pub stalled: usize,
 }
 
