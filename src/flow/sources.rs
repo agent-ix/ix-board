@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::fsl::bounded;
 use super::observe::{Evidence, OpenEscalation, PullRequestRead, Read};
+use super::pack::time_text;
 use super::{FlowCode, FlowError, Unavailable};
 use crate::fleet::github::{ChangePullRequest, PullRequestReads};
 use crate::fleet::lane_scope;
@@ -120,16 +121,26 @@ pub(super) fn review_records(
             .collect::<Vec<_>>()
     );
     let mut tickets = BTreeSet::new();
-    let keys = prs
+    // No record can name a pull request before it exists. The time bound makes the text search
+    // cheap, and ordering by creation keeps one old pull request from widening every search.
+    let mut keys = prs
         .iter()
-        .filter_map(|pr| record::pr_key(&format!("{}#{}", pr.repository, pr.number)))
+        .filter_map(|pr| {
+            let key = record::pr_key(&format!("{}#{}", pr.repository, pr.number))?;
+            Some((pr.created_at, key))
+        })
         .collect::<Vec<_>>();
+    keys.sort();
     for chunk in keys.chunks(PULL_REQUESTS_PER_QUERY) {
         let named = chunk
             .iter()
-            .map(|key| json!({ "body": { "contains": key } }))
+            .map(|(_, key)| json!({ "body": { "contains": key } }))
             .collect::<Vec<_>>();
-        let filter = json!({ "and": [{ "or": is_record }, { "or": named }] });
+        let since = chunk.first().map(|(created_at, _)| time_text(*created_at));
+        let filter = json!({
+            "and": [{ "or": is_record }, { "or": named }],
+            "createdAt": { "gte": since },
+        });
         let found: Vec<CommentTicket> = comments(linear, COMMENT_TICKETS_QUERY, &filter)?;
         tickets.extend(
             found

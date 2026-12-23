@@ -86,7 +86,7 @@ A fact carries its value, its source and the time the source was read. A fact th
 
 A change's tickets are the ones FR-069 matches to its pull request, else the tickets labelled with the Block its title or branch names. A change without a ticket has no ticket facts.
 
-Review records are found by the pull request their marker names, on any ticket. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when coverage depends on a `final-fix` record whose diff was not measured, the review facts are missing.
+Review records are found by the pull request their marker names, on any ticket. A review written as a comment without that marker is not a review record, so a change reviewed only that way has `review_recorded` false. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when coverage depends on a `final-fix` record whose diff was not measured, the review facts are missing.
 
 ### Changes observed
 

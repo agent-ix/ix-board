@@ -829,6 +829,10 @@ fn every_record_of_a_ticket_that_names_the_pull_request_is_read() {
     assert_eq!(records["n1"].dispositions.len(), 1);
     let calls = linear.calls.borrow();
     assert!(calls[0].to_string().contains("example-repo#42"));
+    assert_eq!(
+        calls[0]["filter"]["createdAt"]["gte"],
+        "2026-01-01T00:00:00Z"
+    );
     assert_eq!(calls[1]["filter"]["issue"]["id"]["in"], json!(["n1"]));
     assert_eq!(calls[2]["after"], "next");
 

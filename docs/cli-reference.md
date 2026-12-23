@@ -272,6 +272,9 @@ The JSON report has format `flow-check/1`:
 [FR-071](../spec/functional/FR-071-flow-check.md) states how each fact is
 derived.
 
+Only records written by `ix-board review post` count as reviews. A change whose
+review was posted as a plain comment is reported as not reviewed.
+
 Exit status is 0 when every rule holds and every source was read, 1 when a rule
 is broken or could not be told or a source was not read, 3 when the pack, the
 program or the `fsl` binary is missing or invalid, and 4 when an `fsl` run
