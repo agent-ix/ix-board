@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! `flow check` and `flow replay` (FR-071).
+//!
+//! Two layers. [`pack`], [`fsl`], [`evaluate`] and [`replay`] take any rule pack and any facts
+//! and know neither a rule nor a fact by name; [`evaluate::evaluate`] is the entry. `observe`
+//! is one fact source, a program's pull requests. Another source fills
+//! [`evaluate::Subject`]s and calls the same function.
+
+pub mod check;
+pub mod evaluate;
+pub mod fsl;
+pub mod log;
+pub(crate) mod observe;
+pub mod pack;
+pub mod replay;
+mod sources;
+#[cfg(test)]
+mod tests;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{Args, Subcommand};
+use ix_trace_rs::implements;
+use serde::Serialize;
+
+use fsl::Evaluator;
+use pack::Pack;
+
+/// Why a flow command stopped without a result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowCode {
+    /// The rule pack or a case is missing or malformed.
+    Pack,
+    /// The `fsl` binary cannot be run.
+    Evaluator,
+    /// The program cannot be resolved.
+    Program,
+    /// An `fsl` run gave no answer.
+    Run,
+    /// No repository could be read.
+    Source,
+    /// The observation log could not be written.
+    Log,
+}
+
+impl FlowCode {
+    /// The process exit status, per the exit table of FR-071.
+    #[must_use]
+    pub fn exit(self) -> u8 {
+        match self {
+            Self::Pack | Self::Evaluator | Self::Program => 3,
+            Self::Run | Self::Source | Self::Log => 4,
+        }
+    }
+}
+
+/// A failure with its stable code.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, thiserror::Error)]
+#[error("{message}")]
+pub struct FlowError {
+    /// Stable code.
+    #[serde(rename = "error")]
+    pub code: FlowCode,
+    /// What happened.
+    pub message: String,
+}
+
+impl FlowError {
+    pub(crate) fn new(code: FlowCode, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+/// A source that could not be read.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Unavailable {
+    /// The source.
+    pub source: String,
+    /// Why it was not read.
+    pub reason: String,
+}
+
+const EXIT_HELP: &str = "\
+Exit status:
+  0  replay: every result matched   check: every rule holds and every source was read
+  1  replay: a result differs       check: a rule is broken or cannot be told, or a source
+                                           was not read
+  3  the pack, a case, the program or the fsl binary is missing or invalid
+  4  an fsl run failed, no repository could be read, or the log could not be written";
+
+/// Flow rule commands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Run the pack's rules on its recorded cases and compare with the results they expect.
+    #[command(after_help = EXIT_HELP)]
+    Replay(PackArgs),
+    /// Report which open and recently merged changes of a program break a rule of the pack.
+    #[command(after_help = EXIT_HELP)]
+    Check(CheckArgs),
+}
+
+/// Where the pack and the evaluator are.
+#[derive(Args, Debug)]
+pub struct PackArgs {
+    /// Rule pack directory.
+    #[arg(long, value_name = "DIR", env = "IX_BOARD_FLOW_PACK")]
+    pub pack: Option<PathBuf>,
+    /// The fsl binary: a path, or a name on PATH.
+    #[arg(long, value_name = "PATH", env = "IX_BOARD_FSL", default_value = "fsl")]
+    pub fsl: PathBuf,
+}
+
+/// `flow check` inputs.
+#[derive(Args, Debug)]
+pub struct CheckArgs {
+    /// The program whose repositories are checked.
+    #[arg(long)]
+    pub program: String,
+    /// Also check changes merged within this time, such as 24h.
+    #[arg(long, default_value = "24h", value_parser = crate::agents::parse_duration)]
+    pub merged_within: u64,
+    /// Append what was observed of each change to this file, one JSON line per change.
+    #[arg(long, value_name = "FILE")]
+    pub log: Option<PathBuf>,
+    /// The pack and the evaluator.
+    #[command(flatten)]
+    pub pack: PackArgs,
+}
+
+impl PackArgs {
+    /// Loads the pack the flag or the environment names, and finds the evaluator.
+    #[implements("FR-071-AC-1")]
+    fn open(&self) -> Result<(Pack, Evaluator), FlowError> {
+        let dir = self.pack.as_deref().ok_or_else(|| {
+            FlowError::new(
+                FlowCode::Pack,
+                "no rule pack: name its directory with --pack or IX_BOARD_FLOW_PACK",
+            )
+        })?;
+        Ok((Pack::load(dir)?, Evaluator::open(&self.fsl)?))
+    }
+}
+
+#[implements("FR-071-AC-8", "FR-071-AC-9")]
+fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
+    let (pack, evaluator) = args.pack.open()?;
+    let program = crate::program_registry::resolve_configured(&args.program)
+        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
+    let observed_at = crate::work_scope::now_ms().div_euclid(1000);
+    let window = i64::try_from(args.merged_within).unwrap_or(i64::MAX);
+    let repositories = program.repositories();
+    let mut unavailable = Vec::new();
+    let evidence = sources::live(&repositories, observed_at, window, &mut unavailable)?;
+    let report = check::CheckReport {
+        format: "flow-check/1",
+        program: program.name().to_owned(),
+        observed_at: pack::time_text(observed_at),
+        merged_within_seconds: args.merged_within,
+        repositories,
+        pack: (&pack).into(),
+        assessment: evaluate::evaluate(&pack, &evaluator, observe::observe(&evidence))?,
+        evaluator,
+        unavailable,
+    };
+    print(&report, report.render_text(), json);
+    if let Some(path) = &args.log {
+        log::append(
+            path,
+            &log::observations(&pack, &report.assessment, observed_at),
+        )?;
+    }
+    Ok(report.clean())
+}
+
+fn print(report: &impl Serialize, text: String, json: bool) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(report).unwrap_or_default()
+        );
+    } else {
+        println!("{text}");
+    }
+}
+
+/// Runs a flow command and prints its result.
+pub fn run(command: Command, json: bool) -> ExitCode {
+    let clean = match command {
+        Command::Replay(args) => args
+            .open()
+            .and_then(|(pack, evaluator)| replay::replay(&pack, &evaluator))
+            .map(|report| {
+                print(&report, report.render_text(), json);
+                report.mismatched == 0
+            }),
+        Command::Check(args) => check_live(&args, json),
+    };
+    match clean {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => {
+            if json {
+                println!("{}", serde_json::to_string(&error).unwrap_or_default());
+            }
+            eprintln!("{error}");
+            ExitCode::from(error.code.exit())
+        }
+    }
+}

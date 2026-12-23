@@ -1825,3 +1825,26 @@ fn tracker_requests_and_errors_carry_no_credential() {
     let error = LinearTracker(source).ticket("EX-7").unwrap_err();
     assert!(!error.contains("DO_NOT_PRINT"), "{error}");
 }
+
+/// The comments `review post` leaves for `example-org/example-repo#42`: a review of head `a…`
+/// at minute 1 with two findings and, with `fixed_at`, a round at minute 2 that fixes both there.
+pub(crate) fn recorded_review(fixed_at: Option<char>) -> Vec<MarkerComment> {
+    let fake = Fake::default();
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    if let Some(at) = fixed_at {
+        let round = DispositionData {
+            dispositions: vec![fixed("FND-001"), fixed("FND-002")],
+            new_findings: vec![],
+        };
+        posted(
+            &fake,
+            &round_request("code-review", at, 1, true),
+            &dispositions_sr("SR-001", 1, &round, ""),
+        );
+    }
+    fake.comments.into_inner()
+}

@@ -1,0 +1,936 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use clap::Parser;
+use ix_trace_rs::trace;
+use serde_json::{Value, json};
+
+use super::check::CheckReport;
+use super::evaluate::{Subject, evaluate};
+use super::fsl::{Evaluator, Job, Verdict, bounded, evaluation, snapshot, witness_text};
+use super::log;
+use super::observe::{Evidence, OpenEscalation, PullRequestRead, Read, observe};
+use super::pack::{FactValue, Pack, load_cases};
+use super::replay::replay;
+use super::{Command, FlowCode, PackArgs, Unavailable, sources};
+use crate::fleet::github::{ChangePullRequest, PullRequestReads, fixture};
+use crate::fleet::pr_identity::tests::ticket;
+use crate::review::record::{self, Records};
+use crate::review::tests::recorded_review;
+use crate::{Issue, IssueId, WorkflowStateType, WorkspaceSnapshot};
+
+/// Unix seconds of 2026-01-01T00:00:00Z.
+const DAY: i64 = 1_767_225_600;
+
+fn example_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/flow-pack")
+}
+
+fn example() -> Pack {
+    Pack::load(&example_dir()).unwrap()
+}
+
+/// The `fsl` binary to test with, or `None` after saying that the test is skipped.
+fn fsl(test: &str) -> Option<Evaluator> {
+    let path = std::env::var_os("IX_BOARD_FSL").unwrap_or_else(|| "fsl".into());
+    match Evaluator::open(Path::new(&path)) {
+        Ok(evaluator) => Some(evaluator),
+        Err(error) => {
+            eprintln!("SKIPPED {test}: {error}");
+            None
+        }
+    }
+}
+
+/// A copy of the example pack with `file` rewritten by `edit`.
+fn edited(file: &str, edit: impl Fn(&str) -> String) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("cases")).unwrap();
+    for name in [
+        "pack.json",
+        "limits.json",
+        "model.fsl",
+        "rules.fsl",
+        "cases/late.json",
+    ] {
+        let mut text = std::fs::read_to_string(example_dir().join(name)).unwrap();
+        if name == file {
+            let changed = edit(&text);
+            assert_ne!(changed, text, "the edit of {name} changed nothing");
+            text = changed;
+        }
+        std::fs::write(dir.path().join(name), text).unwrap();
+    }
+    dir
+}
+
+#[derive(Parser)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[test]
+#[trace("FR-071-AC-1")]
+fn the_pack_and_the_binary_are_named_by_the_caller() {
+    let unnamed = PackArgs {
+        pack: None,
+        fsl: "fsl".into(),
+    };
+    let error = unnamed.open().unwrap_err();
+    assert_eq!(error.code, FlowCode::Pack);
+    assert!(error.message.contains("IX_BOARD_FLOW_PACK"), "{error}");
+
+    let Command::Check(args) = Cli::parse_from([
+        "flow",
+        "check",
+        "--program",
+        "P",
+        "--pack",
+        "/p",
+        "--fsl",
+        "/f",
+    ])
+    .command
+    else {
+        panic!("not a check");
+    };
+    assert_eq!(args.pack.pack, Some("/p".into()));
+    assert_eq!(args.pack.fsl, Path::new("/f"));
+    assert_eq!(args.merged_within, 24 * 3600);
+}
+
+#[test]
+#[trace("FR-071-AC-1")]
+fn a_missing_or_malformed_pack_or_binary_is_an_error_that_names_it() {
+    let error = Pack::load(Path::new("/nonexistent/pack")).unwrap_err();
+    assert_eq!(error.code, FlowCode::Pack);
+    assert_eq!(error.code.exit(), 3);
+    assert!(error.message.contains("/nonexistent/pack"), "{error}");
+
+    let error = Evaluator::open(Path::new("/nonexistent/fsl")).unwrap_err();
+    assert_eq!(error.code.exit(), 3);
+    assert!(error.message.contains("/nonexistent/fsl"), "{error}");
+
+    for (file, from, to, expected) in [
+        (
+            "pack.json",
+            "flow-rule-pack/1",
+            "flow-rule-pack/2",
+            "format",
+        ),
+        (
+            "pack.json",
+            "\"domain\"",
+            "\"extra\": 1, \"domain\"",
+            "extra",
+        ),
+        (
+            "pack.json",
+            "\"limit\": \"scan\"",
+            "\"limit\": \"x\"",
+            "limit x",
+        ),
+        ("pack.json", "\"rules.fsl\"", "\"gone.fsl\"", "gone.fsl"),
+        (
+            "pack.json",
+            "\"process\"",
+            "\"lifecycle_file\": \"gone.json\", \"process\"",
+            "gone.json",
+        ),
+        (
+            "pack.json",
+            "\"WeightWithinBound\"",
+            "\"SealedBeforeSent\"",
+            "twice",
+        ),
+        ("limits.json", "600", "\"600\"", "limits.json"),
+    ] {
+        let dir = edited(file, |text| text.replace(from, to));
+        let error = Pack::load(dir.path()).unwrap_err();
+        assert_eq!(error.code, FlowCode::Pack);
+        assert!(error.message.contains(expected), "{expected}: {error}");
+    }
+}
+
+#[test]
+#[trace("FR-071-AC-4")]
+fn a_malformed_case_is_an_error_and_not_a_result() {
+    for (from, to, expected) in [
+        ("flow-case/1", "flow-case/2", "format"),
+        ("\"closed\": false", "\"colour\": false", "colour"),
+        ("\"closed\": false", "\"closed\": 1", "closed"),
+        ("\"2026-01-01T00:00:00Z\"", "\"yesterday\"", "last_push_at"),
+        ("\"SealedBeforeSent\"", "\"Other\"", "no rule Other"),
+        ("\"success\"", "\"maybe\"", "maybe"),
+    ] {
+        let dir = edited("cases/late.json", |text| text.replace(from, to));
+        let error = load_cases(&Pack::load(dir.path()).unwrap()).unwrap_err();
+        assert_eq!(error.code, FlowCode::Pack);
+        assert!(error.message.contains(expected), "{expected}: {error}");
+    }
+    let dir = edited("limits.json", |text| format!("{text}\n"));
+    std::fs::remove_file(dir.path().join("cases/late.json")).unwrap();
+    let error = load_cases(&Pack::load(dir.path()).unwrap()).unwrap_err();
+    assert!(error.message.contains("holds no case"), "{error}");
+}
+
+fn facts(entries: &[(&str, FactValue)]) -> BTreeMap<String, FactValue> {
+    entries
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), *value))
+        .collect()
+}
+
+#[test]
+#[trace("FR-071-AC-2")]
+fn a_snapshot_holds_the_observed_facts_of_the_rule_and_its_limit() {
+    let pack = example();
+    let facts = facts(&[
+        ("merged", FactValue::Boolean(false)),
+        ("observed_at", FactValue::Time(Some(DAY))),
+        ("last_push_at", FactValue::Time(None)),
+        ("parcel_weight", FactValue::Integer(3)),
+    ]);
+    let job = |index: usize| Job {
+        rule: &pack.rules[index],
+        facts: &facts,
+    };
+
+    // A missing fact has no member; a fact the rule does not read is not given.
+    let sealed = snapshot(&pack, job(0));
+    assert_eq!(sealed["model"]["identity"], "example/parcel");
+    assert_eq!(sealed["populations"].as_array().unwrap().len(), 1);
+    let object = &sealed["populations"][0]["objects"][0];
+    assert_eq!(object["type"], "ix://example/parcel/SealedBeforeSentFacts");
+    assert_eq!(object["fields"], json!({ "merged": { "boolean": false } }));
+
+    let scanned = snapshot(&pack, job(1));
+    assert_eq!(
+        scanned["populations"][0],
+        json!({
+            "population": "ix://example/parcel/bounds",
+            "complete": true,
+            "objects": [{
+                "key": "scan",
+                "type": "ix://example/parcel/Bound",
+                "fields": { "most": { "integer": "600" } },
+            }],
+        })
+    );
+    assert_eq!(
+        scanned["populations"][1]["objects"][0]["fields"],
+        json!({
+            "merged": { "boolean": false },
+            "observed_at": { "integer": DAY.to_string() },
+            "last_push_at": { "integer": "0" },
+            "limits": { "reference": { "population": "ix://example/parcel/bounds", "key": "scan" } },
+        })
+    );
+
+    let weight = snapshot(&pack, job(2));
+    assert_eq!(
+        weight["populations"][1]["objects"][0]["fields"]["parcel_weight"],
+        json!({ "integer": "3" })
+    );
+}
+
+fn outcome(category: &str, item: &Value) -> Vec<u8> {
+    let mut item = item.clone();
+    item["clause"] = json!("R");
+    json!({ "category": category, "items": [item], "diagnostics": [] })
+        .to_string()
+        .into_bytes()
+}
+
+#[test]
+#[trace("FR-071-AC-3")]
+fn each_exit_maps_to_one_verdict() {
+    let operands = json!([{ "decimal": "700" }, { "decimal": "600" }]);
+    let witness = json!({ "witness": { "operands": operands } });
+    let missing = json!({
+        "cause": { "code": "refused", "kind": "missing-member", "locus": { "member": "closed" } }
+    });
+
+    let holds = evaluation("R", Some(0), &outcome("success", &witness)).unwrap();
+    assert_eq!((holds.verdict, holds.witness.len()), (Verdict::Holds, 0));
+
+    let broken = evaluation("R", Some(10), &outcome("violation", &witness)).unwrap();
+    assert_eq!(broken.verdict, Verdict::Broken);
+    assert_eq!(broken.witness, *operands.as_array().unwrap());
+    assert_eq!(witness_text(&broken.witness), "700 against 600");
+
+    for exit in [20, 22] {
+        let untold = evaluation("R", Some(exit), &outcome("refusal", &missing)).unwrap();
+        assert_eq!(untold.verdict, Verdict::CannotTell);
+        assert_eq!(untold.cause.unwrap().member.as_deref(), Some("closed"));
+    }
+}
+
+#[test]
+#[trace("FR-071-AC-3")]
+fn an_exit_without_an_agreeing_outcome_is_an_error() {
+    let item = json!({});
+    for (exit, output) in [
+        (Some(0), outcome("violation", &item)),
+        (Some(0), outcome("refusal", &item)),
+        (Some(10), outcome("success", &item)),
+        (Some(20), outcome("success", &item)),
+        (Some(1), outcome("success", &item)),
+        (None, outcome("success", &item)),
+        (Some(0), b"not json".to_vec()),
+    ] {
+        assert!(evaluation("R", exit, &output).is_err(), "{exit:?}");
+    }
+    // A request FSL could not read also exits 20, but has no result.
+    let rejected = json!({
+        "category": "refusal",
+        "items": [],
+        "diagnostics": [{ "code": "invalid-request", "message": "no such file" }],
+    });
+    let error = evaluation("R", Some(20), rejected.to_string().as_bytes()).unwrap_err();
+    assert!(error.contains("invalid-request"), "{error}");
+    let error = evaluation("Other", Some(0), &outcome("success", &item)).unwrap_err();
+    assert!(error.contains("another clause"), "{error}");
+}
+
+#[test]
+#[trace("FR-071-AC-8")]
+fn concurrent_answers_come_back_in_order() {
+    let answers = bounded(50, |index| {
+        std::thread::sleep(Duration::from_micros((50 - index as u64) * 20));
+        index
+    });
+    assert_eq!(answers, (0..50).collect::<Vec<_>>());
+}
+
+#[test]
+#[trace("FR-071-AC-3", "FR-071-AC-4")]
+fn the_example_cases_replay_as_expected_and_a_wrong_expectation_is_a_mismatch() {
+    let Some(evaluator) = fsl("example pack replay") else {
+        return;
+    };
+    let report = replay(&example(), &evaluator).unwrap();
+    assert_eq!(
+        (report.cases, report.matched, report.mismatched),
+        (3, 8, 0),
+        "{}",
+        report.render_text()
+    );
+    let scanned = report
+        .results
+        .iter()
+        .find(|result| result.case == "late" && result.rule == "ScannedWithinBound")
+        .unwrap();
+    assert_eq!(witness_text(&scanned.actual.witness), "700 against 600");
+
+    let dir = edited("cases/late.json", |text| {
+        text.replace("\"success\"", "\"violation\"")
+    });
+    let report = replay(&Pack::load(dir.path()).unwrap(), &evaluator).unwrap();
+    assert_eq!((report.matched, report.mismatched), (2, 1));
+    assert!(
+        report
+            .render_text()
+            .contains("MISMATCH SealedBeforeSent: expected broken, got holds")
+    );
+}
+
+/// Declared packs may be kept in a private repository, so they are replayed from the checkouts
+/// `IX_BOARD_FLOW_PACKS` names, separated like `PATH`, and are not copied here.
+#[test]
+#[trace("FR-071-AC-4", "FR-071-AC-10")]
+fn declared_packs_replay_as_expected() {
+    let Some(dirs) = std::env::var_os("IX_BOARD_FLOW_PACKS") else {
+        eprintln!("SKIPPED declared pack replay: IX_BOARD_FLOW_PACKS names no pack");
+        return;
+    };
+    let Some(evaluator) = fsl("declared pack replay") else {
+        return;
+    };
+    for dir in std::env::split_paths(&dirs) {
+        let report = replay(&Pack::load(&dir).unwrap(), &evaluator).unwrap();
+        assert_eq!(report.mismatched, 0, "{}", report.render_text());
+        eprintln!("{}: {} results matched", dir.display(), report.matched);
+    }
+}
+
+/// A source that is not the pull-request one: made-up facts under names only the pack knows.
+#[test]
+#[trace("FR-071-AC-7", "FR-071-AC-10")]
+fn any_source_can_have_a_pack_evaluated_on_its_facts() {
+    let Some(evaluator) = fsl("evaluation of supplied facts") else {
+        return;
+    };
+    let mut heavy = Subject {
+        subject: "parcel-1".into(),
+        ..Subject::default()
+    };
+    heavy.observe("parcel_weight", FactValue::Integer(25), "scale", DAY);
+    // Supplied, but not with the type the pack declares.
+    heavy.observe("merged", FactValue::Integer(1), "scale", DAY);
+    heavy.leave_out("closed", "the seal camera is off");
+    let result = evaluate(&example(), &evaluator, vec![heavy]).unwrap();
+    assert_eq!(result.findings.len(), 1);
+    assert_eq!(result.findings[0].subject, "parcel-1");
+    assert_eq!(witness_text(&result.findings[0].witness), "25 against 20");
+    assert_eq!(
+        result.cannot_tell[0]
+            .missing
+            .iter()
+            .map(|missing| (missing.fact.as_str(), missing.reason.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("closed", "the seal camera is off"),
+            (
+                "merged",
+                "the source supplies it with another type than the pack declares"
+            ),
+        ]
+    );
+}
+
+fn pull_request(number: u64) -> ChangePullRequest {
+    ChangePullRequest {
+        repository: "example-org/example-repo".into(),
+        number,
+        url: format!("https://github.com/example-org/example-repo/pull/{number}"),
+        title: "PROG-1: a change".into(),
+        head_ref: "dev/x".into(),
+        head: "a".repeat(40),
+        head_repository: Some("example-org/example-repo".into()),
+        draft: false,
+        conflicting: Some(false),
+        created_at: DAY,
+        merged_at: None,
+        draft_change: None,
+    }
+}
+
+fn source<T>(value: T) -> Read<T> {
+    Read {
+        at: DAY + 900,
+        value: Ok(value),
+    }
+}
+
+fn evidence(pr: ChangePullRequest, issues: Vec<Issue>) -> Evidence {
+    Evidence {
+        checked_at: DAY + 1000,
+        pull_requests: vec![PullRequestRead {
+            at: DAY + 800,
+            pr,
+            last_push: source(DAY + 60),
+        }],
+        snapshot: Ok(WorkspaceSnapshot {
+            projects: Vec::new(),
+            issues,
+            fetched_at: DAY + 700,
+        }),
+        reviews: source(BTreeMap::new()),
+        lanes: source(BTreeMap::new()),
+        escalations: source(Vec::new()),
+    }
+}
+
+fn one(evidence: &Evidence) -> Subject {
+    let mut changes = observe(evidence);
+    assert_eq!(changes.len(), 1);
+    changes.remove(0)
+}
+
+fn yes(change: &Subject, fact: &str) -> Option<bool> {
+    match change.facts.get(fact)?.value {
+        FactValue::Boolean(value) => Some(value),
+        other => panic!("{fact} is {other:?}"),
+    }
+}
+
+/// The time of a fact relative to [`DAY`]; `None` when it has not happened.
+fn time(change: &Subject, fact: &str) -> Option<i64> {
+    match change.facts[fact].value {
+        FactValue::Time(value) => value.map(|at| at - DAY),
+        other => panic!("{fact} is {other:?}"),
+    }
+}
+
+fn reviews(fixed_at: Option<char>) -> Read<BTreeMap<String, Records>> {
+    source(BTreeMap::from([(
+        "native-1".to_owned(),
+        record::read(&recorded_review(fixed_at)),
+    )]))
+}
+
+#[test]
+#[trace("FR-071-AC-5")]
+fn github_facts_carry_their_value_source_and_read_time() {
+    let mut pr = pull_request(42);
+    pr.draft_change = Some((true, DAY + 30));
+    let change = one(&evidence(pr.clone(), vec![ticket("PROG-1", &[])]));
+    assert_eq!(change.subject, "example-org/example-repo#42");
+    assert_eq!(change.tickets, ["PROG-1"]);
+    assert_eq!(yes(&change, "has_pull_request"), Some(true));
+    assert_eq!(yes(&change, "merged"), Some(false));
+    assert_eq!(yes(&change, "conflicting"), Some(false));
+    assert_eq!(time(&change, "merged_at"), None);
+    assert_eq!(time(&change, "last_push_at"), Some(60));
+    // The push came after it was marked ready.
+    assert_eq!(time(&change, "review_requested_at"), Some(60));
+    let push = &change.facts["last_push_at"];
+    assert_eq!(push.source, "GitHub activity record");
+    assert_eq!(push.read_at, "2026-01-01T00:15:00Z");
+
+    pr.draft_change = Some((true, DAY + 90));
+    let change = one(&evidence(pr.clone(), Vec::new()));
+    assert_eq!(time(&change, "review_requested_at"), Some(90));
+
+    pr.draft = true;
+    pr.draft_change = Some((false, DAY + 95));
+    let change = one(&evidence(pr.clone(), vec![ticket("PROG-1", &[])]));
+    assert_eq!(time(&change, "review_requested_at"), None);
+    assert_eq!(time(&change, "entered_state_at"), Some(95));
+
+    pr.draft = false;
+    pr.conflicting = None;
+    pr.merged_at = Some(DAY + 100);
+    let change = one(&evidence(pr, Vec::new()));
+    assert_eq!(yes(&change, "conflicting"), Some(false));
+    assert_eq!(time(&change, "entered_state_at"), Some(100));
+}
+
+#[test]
+#[trace("FR-071-AC-5")]
+fn ticket_facts_come_from_the_tickets_of_the_change() {
+    let mut own = ticket("PROG-1", &[]);
+    own.blocked_by = vec![IssueId("PROG-2".into())];
+    let mut blocker = ticket("PROG-2", &[]);
+    let mut open = evidence(pull_request(42), vec![own.clone(), blocker.clone()]);
+    open.lanes = source(BTreeMap::from([("lane-a".into(), vec!["PROG-1".into()])]));
+    open.escalations = source(vec![OpenEscalation {
+        id: "e1".into(),
+        ticket: "PROG-1".into(),
+    }]);
+    let change = one(&open);
+    assert_eq!(yes(&change, "closed"), Some(false));
+    assert_eq!(yes(&change, "assigned"), Some(true));
+    assert_eq!(yes(&change, "blocked"), Some(true));
+    assert!(change.facts["blocked"].source.contains("PROG-2"));
+    assert_eq!(yes(&change, "escalated"), Some(true));
+    assert!(change.missing.contains_key("entered_state_at"));
+
+    // A finished blocker does not block; one without a record does.
+    blocker.state_type = WorkflowStateType::Completed;
+    let change = one(&evidence(pull_request(42), vec![own.clone(), blocker]));
+    assert_eq!(yes(&change, "blocked"), Some(false));
+    assert_eq!(yes(&change, "escalated"), Some(false));
+    assert!(change.missing.contains_key("assigned"));
+    let change = one(&evidence(pull_request(42), vec![own.clone()]));
+    assert_eq!(yes(&change, "blocked"), Some(true));
+
+    assert_eq!(yes(&change, "cancelled"), Some(false));
+
+    own.state_type = WorkflowStateType::Canceled;
+    let change = one(&evidence(pull_request(42), vec![own.clone()]));
+    assert_eq!(yes(&change, "closed"), Some(true));
+    assert_eq!(yes(&change, "cancelled"), Some(true));
+
+    own.state_type = WorkflowStateType::Completed;
+    let change = one(&evidence(pull_request(42), vec![own]));
+    assert_eq!(yes(&change, "closed"), Some(true));
+    assert_eq!(yes(&change, "cancelled"), Some(false));
+    assert_eq!(yes(&change, "blocked"), Some(false));
+}
+
+#[test]
+#[trace("FR-071-AC-5")]
+fn a_block_pull_request_has_the_tickets_of_its_block() {
+    let mut pr = pull_request(42);
+    pr.title = "[block/parcels] move them".into();
+    let change = one(&evidence(
+        pr,
+        vec![
+            ticket("PROG-3", &["block/parcels"]),
+            ticket("PROG-1", &["block/parcels"]),
+            ticket("PROG-2", &[]),
+        ],
+    ));
+    assert_eq!(change.tickets, ["PROG-1", "PROG-3"]);
+}
+
+#[test]
+#[trace("FR-071-AC-6")]
+fn review_facts_are_for_the_current_head() {
+    let issues = || vec![ticket("PROG-1", &[])];
+    let none = one(&evidence(pull_request(42), issues()));
+    assert_eq!(yes(&none, "review_recorded"), Some(false));
+    assert_eq!(yes(&none, "findings_resolved"), Some(false));
+    assert_eq!(none.facts["review_rounds"].value, FactValue::Integer(0));
+    assert_eq!(time(&none, "entered_state_at"), Some(60));
+
+    let mut open = evidence(pull_request(42), issues());
+    open.reviews = reviews(None);
+    let change = one(&open);
+    assert_eq!(yes(&change, "review_recorded"), Some(true));
+    assert_eq!(yes(&change, "findings_resolved"), Some(false));
+    assert_eq!(time(&change, "review_passed_at"), None);
+    assert_eq!(change.facts["review_rounds"].value, FactValue::Integer(1));
+    assert_eq!(time(&change, "entered_state_at"), Some(60));
+
+    // The head moved past the review.
+    open.pull_requests[0].pr.head = "b".repeat(40);
+    let change = one(&open);
+    assert_eq!(yes(&change, "review_recorded"), Some(false));
+    assert_eq!(change.facts["review_rounds"].value, FactValue::Integer(1));
+
+    // The fix round covers the new head.
+    open.reviews = reviews(Some('b'));
+    let change = one(&open);
+    assert_eq!(yes(&change, "review_recorded"), Some(true));
+    assert_eq!(yes(&change, "findings_resolved"), Some(true));
+    assert_eq!(time(&change, "review_passed_at"), Some(120));
+    assert_eq!(change.facts["review_rounds"].value, FactValue::Integer(2));
+    assert_eq!(time(&change, "entered_state_at"), Some(120));
+
+    // Another pull request's record says nothing about this one.
+    open.pull_requests[0].pr.number = 43;
+    assert_eq!(yes(&one(&open), "review_recorded"), Some(false));
+}
+
+#[test]
+#[trace("FR-071-AC-6")]
+fn an_ambiguous_review_record_leaves_the_review_facts_missing() {
+    let mut comments = recorded_review(None);
+    comments[0].body = comments[0].body.replace("clean:", "cleaned:");
+    let mut broken = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
+    broken.reviews = source(BTreeMap::from([("n".into(), record::read(&comments))]));
+    let change = one(&broken);
+    for fact in [
+        "review_recorded",
+        "findings_resolved",
+        "review_passed_at",
+        "review_rounds",
+        "entered_state_at",
+    ] {
+        assert!(change.missing[fact].contains("incomplete"), "{fact}");
+    }
+
+    // Coverage that rests on an unmeasured final fix is not claimed either way.
+    let mut comments = recorded_review(None);
+    let mut fix = comments[0].clone();
+    fix.id = Some("lead".into());
+    fix.created_at = Some("2026-01-01T00:05:00Z".into());
+    fix.body = format!(
+        "<!-- lead-record repo=example-org/example-repo pr=example-repo#42 kind=final-fix from={} head={} fnd=SR-001/FND-001,SR-001/FND-002 -->",
+        "a".repeat(40),
+        "b".repeat(40)
+    );
+    comments.push(fix);
+    let mut unmeasured = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
+    unmeasured.pull_requests[0].pr.head = "b".repeat(40);
+    unmeasured.reviews = source(BTreeMap::from([("n".into(), record::read(&comments))]));
+    let change = one(&unmeasured);
+    assert!(change.missing["review_recorded"].contains("final fix"));
+}
+
+#[test]
+#[trace("FR-071-AC-7")]
+fn an_unread_source_leaves_its_facts_missing_with_the_reason() {
+    let mut pr = pull_request(42);
+    pr.conflicting = None;
+    let mut unread = evidence(pr, Vec::new());
+    unread.pull_requests[0].last_push.value = Err("activity down".into());
+    unread.snapshot = Err("linear down".into());
+    unread.reviews.value = Err("linear down".into());
+    unread.lanes.value = Err("relay down".into());
+    unread.escalations.value = Err("relay down".into());
+    let change = one(&unread);
+    for (fact, reason) in [
+        ("conflicting", "not computed"),
+        ("last_push_at", "activity down"),
+        ("review_requested_at", "activity down"),
+        ("closed", "linear down"),
+        ("blocked", "linear down"),
+        ("review_recorded", "linear down"),
+        ("review_rounds", "linear down"),
+        ("entered_state_at", "blocked is not known"),
+        ("ticket_ready", "no source"),
+    ] {
+        let missing = &change.missing[fact];
+        assert!(missing.contains(reason), "{fact}: {missing}");
+        assert!(!change.facts.contains_key(fact), "{fact}");
+    }
+
+    // The relay alone down, and a change without a ticket.
+    let mut relay = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
+    relay.lanes.value = Err("relay down".into());
+    relay.escalations.value = Err("relay down".into());
+    let change = one(&relay);
+    assert!(change.missing["assigned"].contains("relay down"));
+    assert!(change.missing["escalated"].contains("relay down"));
+    assert_eq!(yes(&change, "blocked"), Some(false));
+    let change = one(&evidence(pull_request(42), Vec::new()));
+    assert!(change.missing["closed"].contains("no ticket"));
+    assert!(change.missing["escalated"].contains("no ticket"));
+}
+
+#[test]
+#[trace("FR-071-AC-7", "FR-071-AC-8")]
+fn a_check_lists_findings_and_what_it_could_not_tell_in_a_fixed_order() {
+    let Some(evaluator) = fsl("check report") else {
+        return;
+    };
+    let pack = example();
+    let mut merged = pull_request(7);
+    merged.merged_at = Some(DAY + 100);
+    let mut evidence = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
+    let mut second = evidence.pull_requests[0].clone();
+    second.pr = merged;
+    evidence.pull_requests.push(second);
+    let run = || CheckReport {
+        format: "flow-check/1",
+        program: "P".into(),
+        observed_at: super::pack::time_text(evidence.checked_at),
+        merged_within_seconds: 86_400,
+        repositories: vec!["example-org/example-repo".into()],
+        pack: (&pack).into(),
+        evaluator: evaluator.clone(),
+        assessment: evaluate(&pack, &evaluator, observe(&evidence)).unwrap(),
+        unavailable: Vec::new(),
+    };
+    let checked = run();
+    assert!(!checked.clean());
+    let report = &checked.assessment;
+    assert_eq!(
+        report
+            .findings
+            .iter()
+            .map(|finding| (finding.subject.as_str(), finding.title.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("example-org/example-repo#7", "A sent parcel is sealed"),
+            (
+                "example-org/example-repo#42",
+                "A waiting parcel is scanned within the bound"
+            ),
+        ]
+    );
+    let late = &report.findings[1];
+    assert_eq!(late.limit.as_ref().unwrap().amount, 600);
+    assert_eq!(witness_text(&late.witness), "940 against 600");
+    assert_eq!(
+        late.facts.keys().collect::<Vec<_>>(),
+        ["last_push_at", "merged", "observed_at"]
+    );
+    assert_eq!(report.cannot_tell.len(), 2);
+    assert_eq!(report.cannot_tell[0].missing[0].fact, "parcel_weight");
+    assert_eq!(
+        report.cannot_tell[0].missing[0].reason,
+        "the fact source does not supply it"
+    );
+    let weight = &report.rules[2];
+    assert_eq!((weight.holds, weight.broken, weight.cannot_tell), (0, 0, 2));
+    assert_eq!(
+        serde_json::to_string(&checked).unwrap(),
+        serde_json::to_string(&run()).unwrap()
+    );
+    let text = checked.render_text();
+    assert!(text.contains("witness: 940 against 600"), "{text}");
+    assert!(
+        text.contains("2  WeightWithinBound: parcel_weight"),
+        "{text}"
+    );
+}
+
+#[test]
+#[trace("FR-071-AC-9")]
+fn one_unreadable_repository_is_listed_and_all_unreadable_is_an_error() {
+    let reads = |address| {
+        PullRequestReads::new(
+            &format!("http://{address}/graphql"),
+            Some("test-token".to_owned()),
+            Duration::from_secs(5),
+        )
+    };
+    let empty = r#"{"data":{"repository":{"pullRequests":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}"#;
+    let (address, server) = fixture::serve(vec![empty.to_owned(), empty.to_owned()]);
+    let mut unavailable = Vec::new();
+    let read = sources::pull_requests(
+        &reads(address),
+        &["not-a-repository".into(), "example-org/example".into()],
+        DAY,
+        &mut unavailable,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert!(read.is_empty());
+    assert_eq!(
+        unavailable,
+        [Unavailable {
+            source: "GitHub pull requests of not-a-repository".into(),
+            reason: "not-a-repository is not owner/name".into(),
+        }]
+    );
+
+    let error = sources::pull_requests(
+        &reads(address),
+        &["not-a-repository".into()],
+        DAY,
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert_eq!((error.code, error.code.exit()), (FlowCode::Source, 4));
+}
+
+/// Answers each call with the next response and keeps the variables it was given.
+struct Canned {
+    responses: RefCell<Vec<Value>>,
+    calls: RefCell<Vec<Value>>,
+}
+
+impl crate::tracker::GraphQl for Canned {
+    fn call(&self, _: &str, variables: Value) -> Result<Value, String> {
+        self.calls.borrow_mut().push(variables);
+        if self.responses.borrow().is_empty() {
+            return Err("no more responses".into());
+        }
+        Ok(self.responses.borrow_mut().remove(0))
+    }
+}
+
+#[test]
+#[trace("FR-071-AC-6")]
+fn every_record_of_a_ticket_that_names_the_pull_request_is_read() {
+    let page = |nodes: Value, next: Option<&str>| json!({ "comments": { "nodes": nodes, "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next } } });
+    let comments = recorded_review(Some('b'))
+        .into_iter()
+        .map(|comment| {
+            json!({ "id": comment.id, "createdAt": comment.created_at, "body": comment.body, "issue": { "id": "n1" } })
+        })
+        .collect::<Vec<_>>();
+    let linear = Canned {
+        responses: RefCell::new(vec![
+            page(
+                json!([{ "issue": { "id": "n1" } }, { "issue": null }, { "issue": { "id": "n1" } }]),
+                None,
+            ),
+            page(json!([comments[0]]), Some("next")),
+            page(json!([comments[1]]), None),
+        ]),
+        calls: RefCell::default(),
+    };
+    let records = sources::review_records(&linear, &[pull_request(42)]).unwrap();
+    assert_eq!(records.keys().collect::<Vec<_>>(), ["n1"]);
+    assert_eq!(records["n1"].reviews.len(), 1);
+    assert_eq!(records["n1"].dispositions.len(), 1);
+    let calls = linear.calls.borrow();
+    assert!(calls[0].to_string().contains("example-repo#42"));
+    assert_eq!(calls[1]["filter"]["issue"]["id"]["in"], json!(["n1"]));
+    assert_eq!(calls[2]["after"], "next");
+
+    let error = sources::review_records(
+        &Canned {
+            responses: RefCell::default(),
+            calls: RefCell::default(),
+        },
+        &[pull_request(42)],
+    )
+    .unwrap_err();
+    assert!(error.contains("no more responses"), "{error}");
+}
+
+#[test]
+#[trace("FR-071-AC-11")]
+fn each_run_appends_one_line_per_subject_to_the_log() {
+    let Some(evaluator) = fsl("observation log") else {
+        return;
+    };
+    let pack = example();
+    let evidence = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
+    let assessment = evaluate(&pack, &evaluator, observe(&evidence)).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log.jsonl");
+    for run in 0..2 {
+        log::append(&path, &log::observations(&pack, &assessment, DAY + run)).unwrap();
+    }
+    let lines = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[1]["at"], "2026-01-01T00:00:01Z");
+    let line = &lines[0];
+    assert_eq!(line["format"], "flow-observation/1");
+    assert_eq!(line["lifecycle"], "example lifecycle");
+    assert_eq!(line["item"], "example-org/example-repo#42");
+    // The weight decides the second entry and was not read.
+    assert_eq!(line["state"], Value::Null);
+    assert_eq!(line["facts"]["merged"], json!(false));
+    assert_eq!(line["facts"]["merged_at"], Value::Null);
+    assert_eq!(line["facts"]["last_push_at"], "2026-01-01T00:01:00Z");
+    assert!(line["facts"].get("assigned").is_none());
+    assert_eq!(
+        line["findings"],
+        json!([
+            {
+                "rule": "ScannedWithinBound",
+                "title": "A waiting parcel is scanned within the bound",
+                "result": "violation",
+            },
+            {
+                "rule": "WeightWithinBound",
+                "title": "A parcel is not heavier than the bound",
+                "result": "refusal",
+                "missing": "parcel_weight",
+            },
+        ])
+    );
+
+    let error = log::append(dir.path(), &[]).unwrap_err();
+    assert_eq!((error.code, error.code.exit()), (FlowCode::Log, 4));
+}
+
+#[test]
+#[trace("FR-071-AC-12")]
+fn the_pack_names_the_state_from_the_facts() {
+    let pack = example();
+    let merged = |value| ("merged", FactValue::Boolean(value));
+    let weight = |value| ("parcel_weight", FactValue::Integer(value));
+    let scanned = |value| ("last_push_at", FactValue::Time(value));
+    for (given, state) in [
+        (vec![merged(true)], Some("Sent")),
+        (vec![merged(false), weight(21)], Some("Heavy")),
+        (
+            vec![merged(false), weight(3), scanned(None)],
+            Some("Unscanned"),
+        ),
+        (
+            vec![merged(false), weight(3), scanned(Some(DAY))],
+            Some("Waiting"),
+        ),
+        // An unread fact that decides an entry before a match leaves the state unknown.
+        (vec![weight(21), scanned(None)], None),
+        (vec![merged(false), scanned(None)], None),
+        (vec![merged(false), weight(3)], None),
+    ] {
+        assert_eq!(pack.state(&facts(&given)), state, "{given:?}");
+    }
+
+    // A read fact that differs settles an entry although another of its facts is unread.
+    let mut unsent = pack.clone();
+    unsent.states.remove(0);
+    assert_eq!(
+        unsent.state(&facts(&[merged(true), scanned(None)])),
+        Some("Unscanned")
+    );
+    unsent.states.clear();
+    assert_eq!(unsent.state(&facts(&[merged(true)])), None);
+
+    let dir = edited("pack.json", |text| text.replace("\"when\"", "\"if\""));
+    assert_eq!(Pack::load(dir.path()).unwrap_err().code, FlowCode::Pack);
+}

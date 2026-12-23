@@ -7,6 +7,10 @@
 //! once per tick through [`PullRequestReads`], fifty PRs to a query, and the open-PR title and
 //! branch scan reads every configured repository in one query per page.
 
+mod changes;
+
+pub use changes::ChangePullRequest;
+
 use ix_trace_rs::implements;
 use serde::Deserialize;
 use serde_json::Value;

@@ -1,0 +1,12 @@
+language "ix:native" edition "1-draft";
+profile P = "filament.model.complete/v1";
+model M = "example/parcel";
+invariant SealedBeforeSent using P on M::SealedBeforeSentFacts at current {
+  self.merged implies self.closed
+}
+invariant ScannedWithinBound using P on M::ScannedWithinBoundFacts at current {
+  (not self.merged) implies self.observed_at - self.last_push_at <= deref(self.limits).most
+}
+invariant WeightWithinBound using P on M::WeightWithinBoundFacts at current {
+  self.parcel_weight <= deref(self.limits).most
+}

@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The live reads of `flow check`: GitHub, the tracker and the relay.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use ix_trace_rs::implements;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::fsl::bounded;
+use super::observe::{Evidence, OpenEscalation, PullRequestRead, Read};
+use super::{FlowCode, FlowError, Unavailable};
+use crate::fleet::github::{ChangePullRequest, PullRequestReads};
+use crate::fleet::lane_scope;
+use crate::retro::sources::{Page, read_all_pages};
+use crate::review::record::{self, Records};
+use crate::tracker::GraphQl;
+use crate::{LinearGraphQlSource, MarkerComment, ReadService};
+
+/// Longest one GitHub request may take.
+const GITHUB_TIMEOUT: Duration = Duration::from_secs(60);
+const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Pull requests named in one comment filter.
+const PULL_REQUESTS_PER_QUERY: usize = 20;
+/// Tickets whose records are read by one query.
+const TICKETS_PER_QUERY: usize = 20;
+/// The first words of the comments `review::record::read` reads.
+const RECORD_PREFIXES: [&str; 2] = ["<!-- reviewer", "<!-- lead-record"];
+
+const COMMENT_TICKETS_QUERY: &str = r#"
+query FlowReviewTickets($after: String, $filter: CommentFilter!) {
+  comments(first: 100, after: $after, filter: $filter) {
+    nodes { issue { id } }
+    pageInfo { hasNextPage endCursor }
+  }
+}"#;
+
+const COMMENT_RECORDS_QUERY: &str = r#"
+query FlowReviewRecords($after: String, $filter: CommentFilter!) {
+  comments(first: 100, after: $after, filter: $filter) {
+    nodes { id createdAt body issue { id } }
+    pageInfo { hasNextPage endCursor }
+  }
+}"#;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentData<T> {
+    comments: Connection<T>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Connection<T> {
+    nodes: Vec<T>,
+    page_info: PageInfo,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PageInfo {
+    has_next_page: bool,
+    end_cursor: Option<String>,
+}
+
+/// The ticket a comment is on; absent for a comment on something else.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TicketRef {
+    id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommentTicket {
+    issue: Option<TicketRef>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommentRecord {
+    id: String,
+    created_at: String,
+    body: String,
+    issue: Option<TicketRef>,
+}
+
+fn comments<T: serde::de::DeserializeOwned>(
+    linear: &dyn GraphQl,
+    query: &str,
+    filter: &Value,
+) -> Result<Vec<T>, String> {
+    read_all_pages(|after| {
+        let data = linear.call(query, json!({ "after": after, "filter": filter }))?;
+        let data: CommentData<T> = serde_json::from_value(data)
+            .map_err(|error| format!("unexpected tracker response: {error}"))?;
+        Ok(Page {
+            items: data.comments.nodes,
+            has_next: data.comments.page_info.has_next_page,
+            cursor: data.comments.page_info.end_cursor,
+        })
+    })
+}
+
+/// The review and lead records of every ticket with a record that names one of `prs`, by native
+/// ticket id. Whole tickets are read, because SR id ownership and disposition binding depend on
+/// the ticket's other records.
+#[implements("FR-071-AC-6")]
+pub(super) fn review_records(
+    linear: &dyn GraphQl,
+    prs: &[ChangePullRequest],
+) -> Result<BTreeMap<String, Records>, String> {
+    let is_record = json!(
+        RECORD_PREFIXES
+            .iter()
+            .map(|prefix| json!({ "body": { "startsWith": prefix } }))
+            .collect::<Vec<_>>()
+    );
+    let mut tickets = BTreeSet::new();
+    let keys = prs
+        .iter()
+        .filter_map(|pr| record::pr_key(&format!("{}#{}", pr.repository, pr.number)))
+        .collect::<Vec<_>>();
+    for chunk in keys.chunks(PULL_REQUESTS_PER_QUERY) {
+        let named = chunk
+            .iter()
+            .map(|key| json!({ "body": { "contains": key } }))
+            .collect::<Vec<_>>();
+        let filter = json!({ "and": [{ "or": is_record }, { "or": named }] });
+        let found: Vec<CommentTicket> = comments(linear, COMMENT_TICKETS_QUERY, &filter)?;
+        tickets.extend(
+            found
+                .into_iter()
+                .filter_map(|comment| comment.issue.map(|issue| issue.id)),
+        );
+    }
+    let mut bodies = BTreeMap::<String, Vec<MarkerComment>>::new();
+    let tickets = tickets.into_iter().collect::<Vec<_>>();
+    for chunk in tickets.chunks(TICKETS_PER_QUERY) {
+        let filter = json!({ "issue": { "id": { "in": chunk } }, "or": is_record });
+        let found: Vec<CommentRecord> = comments(linear, COMMENT_RECORDS_QUERY, &filter)?;
+        for comment in found {
+            if let Some(ticket) = comment.issue {
+                bodies.entry(ticket.id).or_default().push(MarkerComment {
+                    id: Some(comment.id),
+                    created_at: Some(comment.created_at),
+                    body: comment.body,
+                });
+            }
+        }
+    }
+    Ok(bodies
+        .into_iter()
+        .map(|(ticket, comments)| (ticket, record::read(&comments)))
+        .collect())
+}
+
+fn now() -> i64 {
+    crate::work_scope::now_ms().div_euclid(1000)
+}
+
+fn read<T>(value: Result<T, String>) -> Read<T> {
+    Read { at: now(), value }
+}
+
+/// The unresolved escalations of the relay. An entry that does not decode could name any
+/// ticket, so one makes the whole list unreadable.
+fn escalations(relay: &mut relay_core::Relay) -> Result<Vec<OpenEscalation>, String> {
+    let listed = relay
+        .list(None)
+        .map_err(|error| format!("relay escalations: {error}"))?;
+    if let Some((id, error)) = listed.rejected.first() {
+        return Err(format!("escalation {id} does not decode: {error}"));
+    }
+    Ok(listed
+        .escalations
+        .into_iter()
+        .filter(|escalation| escalation.status != relay_core::EscalationStatus::Resolved)
+        .map(|escalation| OpenEscalation {
+            id: escalation.id.to_string(),
+            ticket: escalation.filing.ticket.as_str().to_owned(),
+        })
+        .collect())
+}
+
+/// The pull requests of `repositories` with their last push. A repository that cannot be read
+/// is listed in `unavailable`.
+#[implements("FR-071-AC-9")]
+pub(super) fn pull_requests(
+    github: &PullRequestReads,
+    repositories: &[String],
+    merged_since: i64,
+    unavailable: &mut Vec<Unavailable>,
+) -> Result<Vec<PullRequestRead>, FlowError> {
+    let scans = bounded(repositories.len(), |index| {
+        let scan = github.change_pull_requests(&repositories[index], merged_since);
+        (now(), scan)
+    });
+    let mut found = Vec::new();
+    let mut failed = 0;
+    for (repository, (at, scan)) in repositories.iter().zip(scans) {
+        match scan {
+            Ok(prs) => found.extend(prs.into_iter().map(|pr| (at, pr))),
+            Err(reason) => {
+                failed += 1;
+                unavailable.push(Unavailable {
+                    source: format!("GitHub pull requests of {repository}"),
+                    reason,
+                });
+            }
+        }
+    }
+    if failed == repositories.len() {
+        let reason = unavailable
+            .last()
+            .map_or("the program names no repository", |last| {
+                last.reason.as_str()
+            });
+        return Err(FlowError::new(
+            FlowCode::Source,
+            format!("no repository could be read: {reason}"),
+        ));
+    }
+    let pushes = bounded(found.len(), |index| {
+        let pr = &found[index].1;
+        read(match &pr.head_repository {
+            None => Err("the head repository was deleted".to_owned()),
+            Some(head) => github
+                .last_push(head, &pr.head_ref)
+                .and_then(|at| at.ok_or_else(|| "the GitHub activity record has no push".into())),
+        })
+    });
+    Ok(found
+        .into_iter()
+        .zip(pushes)
+        .map(|((at, pr), last_push)| PullRequestRead { at, pr, last_push })
+        .collect())
+}
+
+/// Reads every source once. A source that fails is listed in `unavailable`, and its facts are
+/// missing.
+#[implements("FR-071-AC-9")]
+pub(super) fn live(
+    repositories: &[String],
+    checked_at: i64,
+    merged_within: i64,
+    unavailable: &mut Vec<Unavailable>,
+) -> Result<Evidence, FlowError> {
+    let github = PullRequestReads::live(GITHUB_TIMEOUT);
+    let pull_requests = pull_requests(
+        &github,
+        repositories,
+        checked_at.saturating_sub(merged_within),
+        unavailable,
+    )?;
+    let linear = LinearGraphQlSource::from_env().map_err(|error| error.to_string());
+    let reviews = read(linear.as_ref().map_err(Clone::clone).and_then(|linear| {
+        let prs = pull_requests
+            .iter()
+            .map(|read| read.pr.clone())
+            .collect::<Vec<_>>();
+        review_records(linear, &prs)
+    }));
+    let snapshot = linear.and_then(|linear| {
+        ReadService::open_default(linear)
+            .and_then(|mut service| service.workspace_snapshot())
+            .map_err(|error| error.to_string())
+    });
+    let (lanes, escalations) = match lane_scope::connect(RELAY_TIMEOUT) {
+        Ok(mut relay) => (
+            read(lane_scope::read_ticket_lists(&mut relay)),
+            read(escalations(&mut relay)),
+        ),
+        Err(error) => (read(Err(error.clone())), read(Err(error))),
+    };
+    let mut note = |source: &str, error: Option<&String>| {
+        if let Some(reason) = error {
+            unavailable.push(Unavailable {
+                source: source.to_owned(),
+                reason: reason.clone(),
+            });
+        }
+    };
+    note("Linear tickets", snapshot.as_ref().err());
+    note("Linear review records", reviews.value.as_ref().err());
+    note("relay lane scopes", lanes.value.as_ref().err());
+    note("relay escalations", escalations.value.as_ref().err());
+    Ok(Evidence {
+        checked_at,
+        pull_requests,
+        snapshot,
+        reviews,
+        lanes,
+        escalations,
+    })
+}

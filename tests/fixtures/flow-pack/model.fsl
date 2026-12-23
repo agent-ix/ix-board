@@ -1,0 +1,23 @@
+language "ix:native" edition "1-draft";
+domain "example/parcel";
+object Bound {
+  most: Integer;
+}
+population bounds: Bound;
+object SealedBeforeSentFacts {
+  merged: Boolean;
+  closed: Boolean;
+}
+population sealedBeforeSent: SealedBeforeSentFacts;
+object ScannedWithinBoundFacts {
+  merged: Boolean;
+  observed_at: Integer;
+  last_push_at: Integer;
+  limits: Bound;
+}
+population scannedWithinBound: ScannedWithinBoundFacts;
+object WeightWithinBoundFacts {
+  parcel_weight: Integer;
+  limits: Bound;
+}
+population weightWithinBound: WeightWithinBoundFacts;

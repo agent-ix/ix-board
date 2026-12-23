@@ -1,0 +1,51 @@
+{
+  "format": "flow-rule-pack/1",
+  "lifecycle": "example lifecycle",
+  "process": "example process",
+  "domain": "example/parcel",
+  "model": "model.fsl",
+  "rules_file": "rules.fsl",
+  "limits_file": "limits.json",
+  "limit_type": "Bound",
+  "limit_population": "bounds",
+  "limit_field": "most",
+  "fact_types": {
+    "boolean": "true or false",
+    "integer": "whole number",
+    "time": "RFC 3339, or null when it has not happened"
+  },
+  "rules": [
+    {
+      "clause": "SealedBeforeSent",
+      "title": "A sent parcel is sealed",
+      "type": "SealedBeforeSentFacts",
+      "population": "sealedBeforeSent",
+      "facts": { "merged": "boolean", "closed": "boolean" }
+    },
+    {
+      "clause": "ScannedWithinBound",
+      "title": "A waiting parcel is scanned within the bound",
+      "type": "ScannedWithinBoundFacts",
+      "population": "scannedWithinBound",
+      "facts": { "merged": "boolean", "observed_at": "time", "last_push_at": "time" },
+      "limit": "scan"
+    },
+    {
+      "clause": "WeightWithinBound",
+      "title": "A parcel is not heavier than the bound",
+      "type": "WeightWithinBoundFacts",
+      "population": "weightWithinBound",
+      "facts": { "parcel_weight": "integer" },
+      "limit": "weight"
+    }
+  ],
+  "states": {
+    "about": "The first entry whose facts all match names the state.",
+    "first_match": [
+      { "state": "Sent", "when": { "merged": true } },
+      { "state": "Heavy", "when": { "merged": false, "parcel_weight": 21 } },
+      { "state": "Unscanned", "when": { "last_push_at": null } },
+      { "state": "Waiting", "when": {} }
+    ]
+  }
+}
