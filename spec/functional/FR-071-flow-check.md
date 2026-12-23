@@ -1,0 +1,131 @@
+---
+id: FR-071
+title: Report which changes break a declared flow rule, from a rule pack
+type: FR
+relationships:
+  - target: "ix://agent-ix/ix-board/US-009"
+    type: satisfies
+  - target: "ix://agent-ix/ix-board/FR-019"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-055"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-067"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-069"
+    type: depends_on
+provenance:
+  source: SWM-1016
+---
+# FR-071: Report which changes break a declared flow rule, from a rule pack
+
+## Description
+
+`ix-board flow check --program <P>` SHALL observe facts about each change of a program and report, for every rule of a rule pack, whether the change keeps the rule, breaks it, or cannot be judged. `ix-board flow replay` SHALL run the same rules over the pack's recorded cases and compare each result with the one the case expects.
+
+Rule names, titles, logic, the facts each rule reads and every limit SHALL come from the pack. ix-board observes facts and runs the pack with the `fsl` binary. A rule, threshold or lifecycle state is never defined in ix-board.
+
+The pack runner SHALL work with any pack and any fact source. It knows no rule, fact or limit by name: a source supplies facts by name for each subject, and the runner gives each rule the facts it declares. `flow check` is one source, whose subjects are changes. A change is one pull request with the tickets it belongs to.
+
+## Rule pack
+
+A pack is a directory:
+
+| File | Holds |
+|------|-------|
+| `pack.json` | Format `flow-rule-pack/1`; the FSL domain, the names of the model, rules and limits files, how a limit is given to a rule, and per rule its clause, title, object type, population, typed facts and optional limit name |
+| the model and rules files | The FSL source `fsl` reads |
+| the limits file | `source` and `values`: whole numbers by limit name |
+| `cases/*.json` | Format `flow-case/1`: the facts of one change at one moment and the expected result category per clause |
+
+`pack.json` may also name a `lifecycle_file`, the exported lifecycle the rules guard. It must exist; the runner does not read it.
+
+`pack.json` may have a `states` section: `first_match` lists entries of a `state` and the value each fact in `when` must have. The state of a subject is the first entry whose facts all match. It is unknown when a fact that was not read decides an entry before that match; a fact that was read and differs rules an entry out, whatever else is missing.
+
+The object type of a rule with a limit refers to it in the field `limits`.
+
+A fact is `boolean`, `integer` or `time`. A time is RFC 3339 text, or null when the event has not happened.
+
+## Behavior
+
+### Configuration
+
+The pack directory is `--pack`, else `IX_BOARD_FLOW_PACK`; there is no default, because ix-board knows no pack. The FSL binary is `--fsl`, else `IX_BOARD_FSL`, else `fsl` on `PATH`.
+
+### One rule on one subject
+
+The subject is given to `fsl run` as a `filament.state.snapshot/v1` holding one object with exactly the facts the rule lists. A time is whole seconds since 1970 UTC and a null time is 0. A fact that was not read is left out of the object. A rule with a limit gets the limit as one object, keyed by its name, that the subject's object refers to.
+
+| `fsl` exit | Result |
+|------------|--------|
+| 0 | the rule holds |
+| 10 | the rule is broken; the operands FSL compared are the witness |
+| 20 or 22 | it cannot be told; FSL's cause is kept |
+
+### Observed facts
+
+A fact carries its value, its source and the time the source was read. A fact that a source does not give, or whose source could not be read, is missing with the reason. A missing fact is never replaced by a default.
+
+| Fact | Source |
+|------|--------|
+| `observed_at` | The start of the check |
+| `has_pull_request`, `draft`, `merged`, `merged_at` | GitHub pull request |
+| `conflicting` | GitHub `mergeable`; missing while GitHub has not computed it. A merged pull request did not conflict. |
+| `last_push_at` | The latest entry of GitHub's repository activity record that moved the head branch. Commit dates are not used. |
+| `closed` | Every ticket of the change is completed, canceled or a duplicate |
+| `cancelled` | Every ticket of the change is canceled or a duplicate |
+| `assigned` | True when a lane scope lists a ticket of the change. Missing when none does: a lane may hold a whole project, and earlier scopes are not kept. |
+| `ticket_ready` | Always missing: no source records whether the ticket was approved and unblocked when it was assigned |
+| `blocked` | An open ticket of the change has a `blocked by` ticket outside the change that is not completed, canceled or a duplicate, or has no record |
+| `escalated` | The relay holds an unresolved escalation for a ticket of the change |
+| `review_recorded` | A review record names the pull request and covers its current head under the coverage rule of FR-067 |
+| `findings_resolved` | A review is recorded and no finding of it is open under FR-067 |
+| `review_rounds` | The number of distinct heads the review and disposition records name; a push adds none |
+| `review_passed_at` | When the last record of a review with no open finding was posted; null while there is none |
+| `review_requested_at` | The later of the time the pull request was marked ready (its creation if it never was a draft) and `last_push_at`, because a head cannot be frozen for review before it is pushed; null for a draft |
+| `entered_state_at` | Merged: `merged_at`. Draft: when it was made a draft, else its creation. Review recorded with open findings: when the latest record was posted. Review passed: `review_passed_at`. Otherwise `review_requested_at`. Missing while `blocked` or `escalated` is true or missing, because the start of a wait is not recorded. |
+
+A change's tickets are the ones FR-069 matches to its pull request, else the tickets labelled with the Block its title or branch names. A change without a ticket has no ticket facts.
+
+Review records are found by the pull request their marker names, on any ticket. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when coverage depends on a `final-fix` record whose diff was not measured, the review facts are missing.
+
+### Changes observed
+
+Every open pull request of the program's repositories, and every one merged within `--merged-within` (default `24h`).
+
+### Observation log
+
+With `--log <file>` a check also appends one JSON line per change, so state over time can be read back. A line has format `flow-observation/1`: `at`, the pack's `lifecycle`, the `item`, its `state`, its observed `facts` as a case file holds them, and in `findings` each rule that did not hold with `result` `violation` or `refusal` and, for a refusal, the `missing` fact. `state` is the one the pack names, or null when it is unknown or the pack has no `states`.
+
+### Exit status
+
+| Exit | `flow replay` | `flow check` |
+|------|---------------|--------------|
+| 0 | every result matched | every rule holds on every change and every source was read |
+| 1 | a result did not match | a rule is broken or cannot be told, or a source was not read |
+| 3 | the pack, a case, the program or the `fsl` binary is missing or invalid | the same |
+| 4 | an `fsl` run failed | an `fsl` run failed, no repository could be read, or the log could not be written |
+
+## Acceptance Criteria
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-071-AC-1 | The pack directory and the `fsl` binary are the flag, then the environment; the binary then defaults to `fsl` on `PATH`. No named pack, a missing or malformed pack file, an unknown field or format, a rule naming an unknown limit, and a missing `fsl` binary are each an error naming the file or binary, with exit 3 and no result. | Test |
+| FR-071-AC-2 | The snapshot object holds exactly the rule's facts that were observed: a boolean, an integer, a time as whole seconds, a null time as 0, and no member for a missing fact. A rule with a limit gets the pack's amount and a reference to it. | Test |
+| FR-071-AC-3 | Exit 0 is holds, 10 is broken with FSL's operands, 20 and 22 are cannot tell with FSL's cause and the missing member. Any other exit, or an outcome that contradicts the exit, is an error and never a result. | Test |
+| FR-071-AC-4 | `flow replay` runs every case against every clause it expects a result for, prints expected against actual with totals, and exits 1 on any mismatch. A pack without cases, a case naming an unknown clause, fact or category, and a value that does not fit its fact type are errors. | Test |
+| FR-071-AC-5 | For each fact the check reports the value, source and read time given in the observed facts table. The last push comes from the activity record and ignores branch deletion. | Test |
+| FR-071-AC-6 | Review facts follow the coverage and finding rules of FR-067 for the current head: a record of an older head does not count as recorded, and an ambiguous record leaves the review facts missing. | Test |
+| FR-071-AC-7 | A fact whose source was not read, and a fact the pack names that the source does not supply or supplies with another type, is missing with the reason. A rule that reads it is reported as cannot tell with that reason, and is never counted as holding. | Test |
+| FR-071-AC-8 | `flow check` lists each broken rule with the change, the rule's title, its limit, the witness and the facts used, and lists separately each rule it could not tell and why. Results are ordered by change and then pack order, so the same facts give the same output. | Test |
+| FR-071-AC-9 | An unreadable repository or source is listed as unavailable while the others are still checked. When no repository can be read the command fails with exit 4. | Test |
+| FR-071-AC-10 | The same evaluation runs for any pack and for facts from a source other than pull requests, given by name. | Test |
+| FR-071-AC-11 | `--log` creates the file or appends to it, one line per change in one write each, and leaves earlier lines unchanged. A file that cannot be written is an error with exit 4, after the report is printed. | Test |
+| FR-071-AC-12 | The state of each subject is the first entry of the pack's `states` whose facts all match, and is null when an unread fact decides an earlier entry, when no entry matches and when the pack has no `states`. | Test |
+
+## Dependencies
+
+- [FR-019](./FR-019-program-scope-check.md), the program document and its repositories.
+- [FR-055](./FR-055-one-scope.md), the lane scopes.
+- [FR-067](./FR-067-review-merge-ready.md), the coverage and open-finding rules.
+- [FR-069](./FR-069-blocks.md), pull-request attribution.
+- The `fsl` binary, version 0.3.1 or later.
