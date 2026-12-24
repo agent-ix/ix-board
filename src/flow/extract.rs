@@ -213,7 +213,7 @@ a continuation line without a time
 
     #[test]
     #[trace("FR-080-AC-2")]
-    fn the_longest_gap_is_between_wakes_inside_the_window() {
+    fn the_longest_gap_counts_the_window_edges_and_the_wakes_inside_it() {
         let times = wake_times(
             LOG,
             seconds("2026-12-24T02:00:00Z"),
@@ -226,9 +226,19 @@ a continuation line without a time
         assert_eq!(times.len(), 3);
         // The quiet time after the last wake, 02:25:30 to 06:00, is the longest.
         assert_eq!(longest_gap(&times, from, to), 3 * 3600 + 34 * 60 + 30);
-        // The 01:00 line is outside the window; the window start is the start of the first gap.
+        // The 01:00 line is outside the window, so it starts no gap.
+        assert_eq!(times[0], from);
+        // One wake at the start: the rest of the window is the gap.
         assert_eq!(longest_gap(&times[..1], from, from + 600), 600);
+        // The quiet time before the first wake counts: lead 500 beats tail 100.
+        assert_eq!(longest_gap(&[from + 500], from, from + 600), 500);
+        // The quiet time after the last wake counts: tail 500 beats lead 100.
         assert_eq!(longest_gap(&[from + 100], from, from + 600), 500);
+        // A gap between two wakes counts: 300 beats lead 100 and tail 200.
+        assert_eq!(
+            longest_gap(&[from + 100, from + 400], from, from + 600),
+            300
+        );
     }
 
     /// A coordinator that never wakes is silent for the whole window, not a gap of 0.

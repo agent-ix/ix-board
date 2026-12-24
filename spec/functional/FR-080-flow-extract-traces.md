@@ -35,7 +35,7 @@ The nightly job (`deploy/systemd-user/ix-board-trace-extract@.service` and `.tim
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-080-AC-1 | The window is the one named; without one it is the UTC day before today, and a window that ends before it starts is an error. A whole UTC day is named `<program>/<date>`. | Test |
+| FR-080-AC-1 | The window is the one named; without one it is the UTC day before today, and a window that does not end after it starts is an error. A whole UTC day is named `<program>/<date>`. | Test |
 | FR-080-AC-2 | `longest_wake_gap_seconds` is the largest difference between consecutive points of the window start, the wake times inside the window and the window end; lines without a leading time and lines outside the window do not count; a window with no wake gives its whole length. | Test |
 | FR-080-AC-3 | `obligations_done` is the result of the declared obligations check of the role at the end of the window. The extract is a `flow-traces/1` document written whole; an unreadable log is an error. | Test |
 
