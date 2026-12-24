@@ -20,6 +20,8 @@ struct Answers {
     turns: BTreeMap<String, i64>,
     relay_down: bool,
     linear_down: bool,
+    /// The repository cannot be listed.
+    repository_down: bool,
     /// The numbers of the pull requests of each full read.
     reads: Vec<Vec<u64>>,
 }
@@ -28,9 +30,16 @@ impl Source for Fake {
     fn list(
         &mut self,
         _: i64,
-        _: &mut Vec<Unavailable>,
+        unavailable: &mut Vec<Unavailable>,
     ) -> Result<Vec<(i64, ChangePullRequest)>, FlowError> {
         let answers = self.0.borrow();
+        if answers.repository_down {
+            unavailable.push(Unavailable {
+                source: "GitHub pull requests of example-org/example-repo".into(),
+                reason: "github down".into(),
+            });
+            return Ok(Vec::new());
+        }
         Ok(answers.prs.iter().map(|pr| (DAY, pr.clone())).collect())
     }
 
@@ -371,4 +380,52 @@ fn a_failed_source_does_not_end_the_loop_and_a_failed_log_does() {
     })
     .unwrap_err();
     assert_eq!(error.code, FlowCode::Log);
+}
+
+#[test]
+#[trace("FR-074-AC-8")]
+fn a_change_the_list_no_longer_has_ends_its_stay_unless_it_merged_or_was_not_listed() {
+    let setup = Setup::new(quiet());
+    setup.once(100);
+    setup.merge(150);
+    setup.once(160);
+    assert_eq!(setup.lines().len(), 3);
+
+    // Pull request 43 is closed without a merge and 42, merged, falls out of the window.
+    setup.source.0.borrow_mut().prs.clear();
+    setup.source.0.borrow_mut().repository_down = true;
+    let down = setup.once(300);
+    assert!(down.appended.is_empty(), "{:?}", down.appended);
+    assert_eq!(setup.lines().len(), 3);
+
+    setup.source.0.borrow_mut().repository_down = false;
+    let pass = setup.once(400);
+    assert_eq!(
+        pass.appended,
+        [Appended {
+            item: "example-org/example-repo#43".into(),
+            from: Some("Asked".into()),
+            to: None,
+            reason: Some(
+                "the pull request is neither open nor merged within the watched window".into()
+            ),
+        }]
+    );
+    let lines = setup.lines();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[3]["state"].is_null());
+    assert_eq!(lines[3]["item"], "example-org/example-repo#43");
+
+    // It is ended once, and read again when it comes back.
+    assert!(setup.once(500).appended.is_empty());
+    setup.source.0.borrow_mut().prs = vec![{
+        let mut pr = pull_request(43);
+        pr.head_ref = "dev/other".into();
+        pr.updated_at = DAY + 550;
+        pr
+    }];
+    let back = setup.once(600);
+    assert_eq!(back.appended.len(), 1);
+    assert_eq!(back.appended[0].from, None);
+    assert_eq!(back.appended[0].to.as_deref(), Some("Asked"));
 }

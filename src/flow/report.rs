@@ -169,6 +169,8 @@ impl Report {
 struct Stay {
     item: String,
     state: String,
+    /// When the stay began, in Unix seconds.
+    start: i64,
     seconds: i64,
     open: bool,
 }
@@ -194,6 +196,7 @@ fn stays(readings: &Readings, end: i64) -> Vec<Stay> {
                 stays.push(Stay {
                     item: item.to_owned(),
                     state: held.to_owned(),
+                    start: since,
                     seconds: at - since,
                     open: false,
                 });
@@ -204,6 +207,7 @@ fn stays(readings: &Readings, end: i64) -> Vec<Stay> {
             stays.push(Stay {
                 item: item.to_owned(),
                 state: held.to_owned(),
+                start: since,
                 seconds: (end - since).max(0),
                 open: true,
             });
@@ -221,9 +225,10 @@ fn median(sorted: &[i64]) -> i64 {
     }
 }
 
-fn bottlenecks(stays: &[Stay]) -> Vec<Bottleneck> {
+/// The states with their time, leaving out those no move leaves: work does not wait there.
+fn bottlenecks(stays: &[Stay], finished: &BTreeSet<String>) -> Vec<Bottleneck> {
     let mut by_state = BTreeMap::<&str, Vec<&Stay>>::new();
-    for stay in stays {
+    for stay in stays.iter().filter(|stay| !finished.contains(&stay.state)) {
         by_state.entry(&stay.state).or_default().push(stay);
     }
     let mut all = by_state
@@ -300,9 +305,9 @@ fn reading(measure: &Measure, readings: &Readings, stays: &[Stay]) -> MeasureRea
         }
     }
     let status = match (value, measure.target) {
-        (Some(value), Some(target)) if value <= target => Status::InRange,
-        (Some(_), Some(_)) => Status::OutOfRange,
-        _ => Status::Incomplete,
+        (Some(value), Some(target)) if value > target => Status::OutOfRange,
+        _ if !missing.is_empty() => Status::Incomplete,
+        _ => Status::InRange,
     };
     MeasureReading {
         measure: measure.clone(),
@@ -312,11 +317,25 @@ fn reading(measure: &Measure, readings: &Readings, stays: &[Stay]) -> MeasureRea
     }
 }
 
-fn readings_of(pack: &Pack, readings: &Readings, end: i64) -> Vec<MeasureReading> {
-    let stays = stays(readings, end);
+fn readings_of(pack: &Pack, readings: &Readings, stays: &[Stay]) -> Vec<MeasureReading> {
     pack.measures
         .iter()
-        .map(|measure| reading(measure, readings, &stays))
+        .map(|measure| reading(measure, readings, stays))
+        .collect()
+}
+
+/// The stays of the whole log before `until` that reach into the window from `start`, to `end`.
+/// A stay keeps its real start and length, so one that began before the window is not made
+/// shorter by it.
+fn stays_in(readings: &Readings, start: Option<i64>, until: Option<i64>, end: i64) -> Vec<Stay> {
+    let known = readings
+        .iter()
+        .take_while(|(at, _)| until.is_none_or(|until| *at < until))
+        .cloned()
+        .collect::<Vec<_>>();
+    stays(&known, end)
+        .into_iter()
+        .filter(|stay| start.is_none_or(|start| stay.start + stay.seconds > start))
         .collect()
 }
 
@@ -341,7 +360,8 @@ fn owners(measures: &[MeasureReading]) -> Vec<OwnerStanding> {
 
 /// The readings from `start` up to, not including, `until`, and how many there are. A log holds a
 /// line only when something changed, so a change that rests in a state has none inside the
-/// window: its last reading before `start` stands in as a reading at `start`, without findings.
+/// window: its last reading before `start` stands in as a reading at `start`, with its findings,
+/// because a rule it breaks is still broken.
 fn window(
     readings: &Readings,
     start: Option<i64>,
@@ -363,9 +383,7 @@ fn window(
     let count = inside.len();
     let mut all = Vec::with_capacity(carried.len() + count);
     for (_, observation) in carried.into_values() {
-        let mut stands_in = observation.clone();
-        stands_in.findings.clear();
-        all.push((start.unwrap_or_default(), stands_in));
+        all.push((start.unwrap_or_default(), observation.clone()));
     }
     all.extend(inside);
     (all, count)
@@ -403,11 +421,12 @@ pub fn report(
             ),
         ));
     }
-    let measures = readings_of(pack, &current, end);
-    let stays = stays(&current, end);
+    let stays = stays_in(readings, start, None, end);
+    let measures = readings_of(pack, &current, &stays);
     let improvement = baseline_until.map(|until| {
         let (before, _) = window(readings, from, Some(until));
-        let earlier = readings_of(pack, &before, until);
+        let before_stays = stays_in(readings, from, Some(until), until);
+        let earlier = readings_of(pack, &before, &before_stays);
         Improvement {
             baseline_until: time_text(until),
             measures: measures
@@ -438,7 +457,7 @@ pub fn report(
             .collect::<BTreeSet<_>>()
             .len(),
         owners: owners(&measures),
-        bottlenecks: bottlenecks(&stays),
+        bottlenecks: bottlenecks(&stays, &pack.final_states),
         measures,
         improvement,
     })

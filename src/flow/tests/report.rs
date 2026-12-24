@@ -118,8 +118,11 @@ fn a_measure_is_in_range_out_of_range_or_incomplete_and_names_what_is_missing() 
         seen("m-target"),
         (Some(300), Status::Incomplete, vec!["target"])
     );
-    // A missing owner is named and does not hide the reading.
-    assert_eq!(seen("m-own"), (Some(300), Status::InRange, vec!["owner"]));
+    // A missing owner is named, the reading is shown, and the measure is not complete.
+    assert_eq!(
+        seen("m-own"),
+        (Some(300), Status::Incomplete, vec!["owner"])
+    );
     assert!(!report.clean());
     let lead = report.owners.iter().find(|o| o.owner == "lead").unwrap();
     assert_eq!(
@@ -131,7 +134,7 @@ fn a_measure_is_in_range_out_of_range_or_incomplete_and_names_what_is_missing() 
         .iter()
         .find(|o| o.owner == "(no owner)")
         .unwrap();
-    assert_eq!(none.in_range, 1);
+    assert_eq!((none.in_range, none.incomplete), (0, 1));
 }
 
 #[test]
@@ -150,15 +153,16 @@ fn the_improvement_run_compares_the_readings_since_a_time_with_those_before() {
     assert_eq!(report.readings, 2);
     let improvement = report.improvement.unwrap();
     let rule = &improvement.measures[0];
+    // A broke the rule at 100 and has no later line: it still breaks it, so nothing improved.
     assert_eq!(
         (rule.before, rule.after, rule.better),
-        (Some(1), Some(0), Some(true))
+        (Some(1), Some(1), Some(false))
     );
-    // A was in Rework from 100: 200 before the split, and 100 from the split to its next line.
+    // A was in Rework from 100 to 400: 200 before the split, and its whole 300 since.
     let rework = &improvement.measures[1];
     assert_eq!(
         (rework.before, rework.after, rework.better),
-        (Some(200), Some(100), Some(true))
+        (Some(200), Some(300), Some(false))
     );
 }
 
@@ -212,19 +216,19 @@ fn a_stay_that_began_before_the_window_counts_from_the_start_of_it() {
         "Asked",
         Some(900),
     )]);
-    // B asked at 0 and has no line since: from 300 to the end of the log it has waited 700.
+    // B asked at 0 and has no line since: its stay is its real length, not the length of the window.
     let report = report(&pack, &log(), None, Some(300)).unwrap();
-    assert_eq!(report.measures[0].value, Some(700));
+    assert_eq!(report.measures[0].value, Some(1000));
     assert_eq!(report.readings, 2);
-    // Before 300 B had waited 300, and A had asked for 100.
+    // Before 300 B had waited 300, and A had asked for 100: the later window is not better.
     let change = &report.improvement.unwrap().measures[0];
     assert_eq!(
         (change.before, change.after, change.better),
-        (Some(300), Some(700), Some(false))
+        (Some(300), Some(1000), Some(false))
     );
     // The same from a start with no baseline.
     let report = crate::flow::report::report(&pack, &log(), Some(300), None).unwrap();
-    assert_eq!(report.measures[0].value, Some(700));
+    assert_eq!(report.measures[0].value, Some(1000));
 }
 
 #[test]
@@ -296,4 +300,77 @@ fn a_pack_measure_must_name_a_state_or_rule_the_pack_has() {
         assert_eq!(error.code, FlowCode::Pack);
         assert!(error.message.contains(reason), "{error}");
     }
+}
+
+#[test]
+#[trace("FR-075-AC-3")]
+fn the_states_no_move_leaves_are_not_bottlenecks() {
+    let mut pack = pack_with(vec![]);
+    pack.final_states = ["Closed".to_owned()].into();
+    // C closed at 50 and stays closed to the end of the log: the longest stay of all.
+    let log = vec![
+        reading(0, "C", Some("Asked"), &[]),
+        reading(50, "C", Some("Closed"), &[]),
+        reading(0, "B", Some("Asked"), &[]),
+        reading(1000, "B", Some("Rework"), &[]),
+    ];
+    let report = report(&pack, &log, None, None).unwrap();
+    let states = report.bottlenecks.iter().map(|b| b.state.as_str());
+    assert_eq!(states.collect::<Vec<_>>(), ["Asked", "Rework"]);
+    assert!(report.render_text(true).contains("Asked:"));
+    assert!(!report.render_text(true).contains("Closed:"));
+}
+
+#[test]
+#[trace("FR-075-AC-5")]
+fn a_change_that_never_moves_does_not_make_the_improvement_run_better() {
+    let pack = pack_with(vec![
+        measure(
+            "m-rule",
+            MeasureKind::ViolatingItems,
+            "SealedBeforeSent",
+            Some(0),
+        ),
+        measure("m-wait", MeasureKind::DwellMax, "Asked", Some(900)),
+    ]);
+    // A breaks the rule from day 1 and is asking from 0, with no line since.
+    let log = vec![
+        reading(0, "A", Some("Asked"), &["SealedBeforeSent"]),
+        reading(2000, "Z", Some("Asked"), &[]),
+    ];
+    let report = report(&pack, &log, None, Some(1000)).unwrap();
+    let measures = report.improvement.unwrap().measures;
+    assert_eq!(
+        (measures[0].before, measures[0].after, measures[0].better),
+        (Some(1), Some(1), Some(false))
+    );
+    // 1000 s before the split, 2000 s since: it lasted longer, it did not shrink.
+    assert_eq!(
+        (measures[1].before, measures[1].after, measures[1].better),
+        (Some(1000), Some(2000), Some(false))
+    );
+}
+
+#[test]
+#[trace("FR-075-AC-4", "FR-075-AC-6")]
+fn a_measure_without_an_owner_or_source_is_incomplete_shown_in_the_brief_and_not_clean() {
+    let mut unowned = measure("m-own", MeasureKind::DwellMax, "Rework", Some(600));
+    unowned.owner = None;
+    let mut unsourced = measure("m-src", MeasureKind::DwellMax, "Rework", Some(600));
+    unsourced.source = None;
+    let report = report(&pack_with(vec![unowned, unsourced]), &log(), None, None).unwrap();
+    assert!(
+        report
+            .measures
+            .iter()
+            .all(|m| m.status == Status::Incomplete)
+    );
+    assert!(!report.clean());
+    let brief = report.render_text(true);
+    assert!(
+        brief.contains("m-own") && brief.contains("m-src"),
+        "{brief}"
+    );
+    assert!(brief.contains("missing: owner"), "{brief}");
+    assert!(!brief.contains("every measure is in range"), "{brief}");
 }

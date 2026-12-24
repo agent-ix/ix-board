@@ -3,7 +3,7 @@
 
 //! `flow watch`: appends a reading to the observation log when a change moves (FR-074).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
@@ -214,6 +214,37 @@ impl Seen {
     }
 }
 
+/// The line that ends the stay of a change the list no longer has, or `None` when its last
+/// reading stands: it has no state, is merged, is in a final state, or its repository was not
+/// read in this pass.
+#[implements("FR-074-AC-8")]
+fn ending(
+    pack: &Pack,
+    reading: &Reading,
+    unavailable: &[Unavailable],
+    now: i64,
+) -> Option<Observation> {
+    let logged = &reading.observation;
+    let state = logged.state.as_deref()?;
+    let repository = logged
+        .item
+        .rsplit_once('#')
+        .map_or("", |(repository, _)| repository);
+    let merged = matches!(logged.facts.get("merged"), Some(FactValue::Boolean(true)));
+    let unread = unavailable
+        .iter()
+        .any(|source| source.source == format!("GitHub pull requests of {repository}"));
+    (!merged && !unread && !pack.final_states.contains(state)).then(|| Observation {
+        at: time_text(now),
+        state: None,
+        state_reason: Some(
+            "the pull request is neither open nor merged within the watched window".to_owned(),
+        ),
+        findings: Vec::new(),
+        ..logged.clone()
+    })
+}
+
 /// Whether a change this process has not read moved since its last reading in the log.
 #[implements("FR-074-AC-1", "FR-074-AC-2")]
 fn moved_since(reading: &Reading, pr: &ChangePullRequest) -> bool {
@@ -276,6 +307,31 @@ impl<'a, S: Source> Watch<'a, S> {
             });
             BTreeMap::new()
         });
+        // A change the list no longer has ends where its last reading left it.
+        let listed_items = listed
+            .iter()
+            .map(|(_, pr)| item(pr))
+            .collect::<BTreeSet<_>>();
+        let ends = last
+            .iter()
+            .filter(|(item, _)| !listed_items.contains(*item))
+            .filter_map(|(_, reading)| ending(self.pack, reading, &unavailable, now))
+            .collect::<Vec<_>>();
+        log::append(self.log, &ends)?;
+        let closed = ends
+            .into_iter()
+            .map(|line| {
+                self.seen.remove(&line.item);
+                Appended {
+                    from: last
+                        .get(&line.item)
+                        .and_then(|last| last.observation.state.clone()),
+                    item: line.item,
+                    to: None,
+                    reason: line.state_reason,
+                }
+            })
+            .collect::<Vec<_>>();
         let count = listed.len();
         let moved = listed
             .into_iter()
@@ -294,7 +350,7 @@ impl<'a, S: Source> Watch<'a, S> {
             at: time_text(now),
             listed: count,
             read: moved.len(),
-            appended: Vec::new(),
+            appended: closed,
             unavailable,
         };
         if moved.is_empty() {
@@ -324,7 +380,7 @@ impl<'a, S: Source> Watch<'a, S> {
                 });
             self.seen.insert(item(&pr), Seen { pr, at: now, whole });
         }
-        pass.appended = lines
+        let appended: Vec<Appended> = lines
             .into_iter()
             .map(|line: Observation| Appended {
                 from: last
@@ -335,6 +391,7 @@ impl<'a, S: Source> Watch<'a, S> {
                 reason: line.state_reason,
             })
             .collect();
+        pass.appended.extend(appended);
         pass.unavailable.append(&mut failed);
         Ok(pass)
     }

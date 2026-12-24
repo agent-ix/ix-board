@@ -215,6 +215,31 @@ pub struct Measure {
     pub target: Option<i64>,
 }
 
+/// The part of an exported lifecycle the report reads.
+#[derive(Debug, Deserialize)]
+struct LifecycleFile {
+    states: Vec<String>,
+    moves: Vec<LifecycleMove>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LifecycleMove {
+    from: String,
+    #[serde(rename = "to")]
+    _to: String,
+}
+
+impl LifecycleFile {
+    /// The states no move leaves.
+    fn finals(&self) -> BTreeSet<String> {
+        self.states
+            .iter()
+            .filter(|state| !self.moves.iter().any(|step| &step.from == *state))
+            .cloned()
+            .collect()
+    }
+}
+
 const MEASURES_FORMAT: &str = "flow-measures/1";
 
 #[derive(Debug, Deserialize)]
@@ -343,6 +368,8 @@ pub struct Pack {
     /// The review methods every change must have a record of for its head; empty when the pack
     /// names none.
     pub required_reviews: Vec<String>,
+    /// The states of the lifecycle file that no move leaves; empty without a lifecycle file.
+    pub final_states: BTreeSet<String>,
     /// The measures the report reads; empty when the pack declares none.
     pub measures: Vec<Measure>,
 }
@@ -488,10 +515,16 @@ impl Pack {
                 Err(invalid(&path, "no such file"))
             }
         };
+        let lifecycle_file = file.lifecycle_file.as_deref().map(source).transpose()?;
+        let final_states = match &lifecycle_file {
+            Some(path) => read_json::<LifecycleFile>(path)?.finals(),
+            None => BTreeSet::new(),
+        };
         Ok(Self {
             model: source(&file.model)?,
             rules_file: source(&file.rules_file)?,
-            lifecycle_file: file.lifecycle_file.as_deref().map(source).transpose()?,
+            lifecycle_file,
+            final_states,
             lifecycle: file.lifecycle,
             process: file.process,
             domain: file.domain,

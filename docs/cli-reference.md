@@ -472,6 +472,10 @@ over a new log reads every change.
 | `--once` | off | make one pass and exit, for a timer |
 | `--merged-within` | `24h` | also watch changes merged within this time |
 
+A pull request that is no longer listed, is not merged and was not in a final state
+of the pack's lifecycle file gets one line with a null `state`, so its last working state
+does not stand for ever.
+
 A change whose source could not be read gets a line with a null `state` and the
 reason, and is read again in the next pass. A ticket or review that changes
 without a trace on GitHub or in a lane, and a limit that runs out while nothing
@@ -504,7 +508,9 @@ The pack names a `measures_file` (`flow-measures/1`). Each measure has an `id`, 
 `violating_items` of a `rule`), and optionally an `owner`, a `source` and a
 `target`, the most the reading may be. The command holds none of these: a measure
 without an owner, source, target or reading is shown as incomplete with what it
-lacks. The pack's rules and states are not copied.
+lacks, and the brief and the exit status count it. The states no move of the pack's
+lifecycle file leaves are not listed as bottlenecks. The pack's rules and states are
+not copied.
 
 | Flag | Meaning |
 |------|---------|

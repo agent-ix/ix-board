@@ -48,6 +48,10 @@ A repository or source that could not be read is reported and the pass goes on. 
 
 A past line (FR-073) does not list the rules that could not be told, and a present reading does. The first full read of a change after such a line can therefore append a reading with the same state.
 
+### Changes the list no longer has
+
+A change whose last reading has a state, is not merged, is not in a state no move of the lifecycle file leaves, and is no longer in the list, gets a reading with a null `state` and the reason in `state_reason`, once, so that its last working state does not stand for ever. A change of a repository that could not be listed in this pass is left as it is. A pull request that comes back is read again.
+
 ### Loop
 
 Without `--once` a pass starts, the command waits `--interval` (default `60s`) and starts the next. A pass that fails because of a source or an `fsl` run is reported and the next one is tried. A log that cannot be read or written ends the command. On SIGTERM or SIGINT the command finishes the pass it is in, starts no other and exits 0.
@@ -76,6 +80,7 @@ The JSON output is one object per pass on one line, format `flow-watch/1`.
 | FR-074-AC-5 | A turn that ended on the branch of a pull request after its last read makes the pass read it in full. Without the activity events the pass still works and lists them as not read. | Test |
 | FR-074-AC-6 | The last reading of a change is found by its time among the lines of the pack's lifecycle. A malformed line is an error that names its number, except an unfinished last line. | Test |
 | FR-074-AC-7 | After SIGTERM the pass in progress finishes, no other starts and the command exits 0. A pass that fails because of a source does not end the loop. | Test |
+| FR-074-AC-8 | A change that was open and is no longer listed, and is not merged, gets one reading with a null state and the reason, unless its repository was not read; a merged one gets none, and one that comes back is read again. | Test |
 
 ## Dependencies
 
