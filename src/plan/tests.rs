@@ -2307,7 +2307,7 @@ fn a_build_that_failed_after_it_was_submitted_is_read_back_and_reported_on_every
         });
         assert_eq!(
             now[0].failed.as_deref(),
-            Some("failed failed, exit code 101")
+            Some("build req-1 failed failed, exit code 101")
         );
         assert_eq!(sources.submitted.borrow().len(), 1);
     }
