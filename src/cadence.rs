@@ -655,6 +655,8 @@ pub struct CleanupJob {
     pub last_outcome: Option<String>,
     /// No recorded run, or the last one is older than twice the interval.
     pub overdue: bool,
+    /// The last recorded run failed: cleanup is not happening even if the job is on schedule.
+    pub failed: bool,
     /// Why the manifest or ledger could not be read, when it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
@@ -703,6 +705,7 @@ pub fn cleanup_job(
             .as_ref()
             .map(|run| run.finished_at_ms.unwrap_or(run.started_at_ms)),
         last_outcome: run.as_ref().map(|run| run.outcome.clone()),
+        failed: run.as_ref().is_some_and(|run| run.outcome == "failed"),
         overdue: run.is_none()
             || classify_due(job.interval_secs, run.as_ref(), now_ms) == DueState::Overdue,
         unavailable: None,
@@ -782,6 +785,25 @@ mod tests {
         assert_eq!(never.interval_secs, Some(1800));
         assert!(never.overdue, "no recorded run");
         assert_eq!(never.last_run_ms, None);
+        assert!(!never.failed);
+
+        let mut ledger = ledger;
+        ledger
+            .cadence_start("QSL", "qsl", "hygiene-check", 0)
+            .unwrap();
+        ledger
+            .cadence_finish("QSL", "qsl", "hygiene-check", 10, false, Some("exit 1"))
+            .unwrap();
+        let failed = super::cleanup_job(&manifest, &ledger, 20).unwrap();
+        assert!(failed.failed);
+        assert_eq!(failed.last_outcome.as_deref(), Some("failed"));
+        ledger
+            .cadence_start("QSL", "qsl", "hygiene-check", 30)
+            .unwrap();
+        ledger
+            .cadence_finish("QSL", "qsl", "hygiene-check", 40, true, None)
+            .unwrap();
+        assert!(!super::cleanup_job(&manifest, &ledger, 50).unwrap().failed);
     }
 
     fn job(id: &str) -> Job {

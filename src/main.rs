@@ -4705,10 +4705,11 @@ fn render_human(output: &Output) -> String {
                     .map_or_else(String::new, |bound| format!("\ndiscovery_incomplete {bound}"))
                 + &report.cleanup_job.as_ref().map_or_else(String::new, |job| {
                     format!(
-                        "\ncleanup_job configured={} id={} overdue={} last_run_ms={}",
+                        "\ncleanup_job configured={} id={} overdue={} failed={} last_run_ms={}",
                         job.configured,
                         job.id.as_deref().unwrap_or("-"),
                         job.overdue,
+                        job.failed,
                         job.last_run_ms
                             .map_or_else(|| "-".to_owned(), |ms| ms.to_string())
                     )
