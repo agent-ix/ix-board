@@ -30,8 +30,8 @@ The plan is the field `plan` of the program document ([FR-019](./FR-019-program-
 
 | Part | Holds |
 |------|-------|
-| `changes` | The ticket, which is the id, and one repository |
-| `batches` | A name, one repository and its member tickets in order |
+| `changes` | The ticket, which is the id, one repository, and its blast radius once one is recorded ([FR-081](./FR-081-blast-radius-and-risk.md)) |
+| `batches` | A name, the repository of the change it was made with, the other repositories of its members ([FR-081](./FR-081-blast-radius-and-risk.md)), and its member tickets in order |
 | `landing_groups` | A name, one repository and its member batches in merge order, each with the time it joined |
 | `history` | One event per item a command changed: when, who, the command, the item, the operation, the state before and after, the other items, the reason, and a guard that was not checked |
 
@@ -92,18 +92,19 @@ When the members of a container change, the operation must be declared from the 
 | `show [item]` | The plan, or one item with its history. Needs no pack. |
 | `next --lane <lane>` | What the lane takes next |
 | `add <ticket>… --repository <owner/name>` | Puts tickets in the plan as changes in the start state |
-| `batch create <name> <ticket>… [--lane]` | A batch of changes of one repository, in the order given |
+| `batch create <name> <ticket>… [--lane]` | A batch of changes, of one repository or several, in the order given |
 | `batch add`, `batch remove` | Changes the members; new ones go last |
 | `batch split <name> --into <new> <ticket>…` | Moves members to a new batch directly after it, with the same lane |
 | `batch merge <into> <from>` | Appends the members of one batch to another and removes the emptied one |
 | `landing create <name> --repository <owner/name> [--lane]` | An empty landing group |
-| `landing add <group> <batch>` | Adds a batch of the group's repository, last |
+| `landing add <group> <batch>` | Adds a batch of the group's repository only, last |
 | `landing order <group>`, `order <item>` with `--before <item>`, `--after <item>`, `--first` or `--last` | Moves the item within its queue |
 | `assign <item> <lane>` or `--none` | Sets or clears the lane |
 | `move <item> <operation> [--to <state>]` | Makes one declared move |
 | `hold <item> --reason <text> [--on <what>] [--operation <name>]` | Makes the declared move into a wait. The operation is needed when the state has several. |
 | `release <item>` | Makes the declared move back to the state the item waited from |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the others stay in order |
+| `radius set <ticket>`, `radius show <ticket>` | Records or prints a change's blast radius ([FR-081](./FR-081-blast-radius-and-risk.md)) |
 
 A ticket is in one batch that is not final, and a batch in one landing group that is not final. A batch keeps at least one member. The members of a batch in such a landing group do not change.
 
@@ -159,9 +160,9 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-4 | A lifecycle with another format, an unknown field, an id other than the pack's, a move to an undeclared state or no single start state is an error with exit 3, as is an item of another lifecycle and a pack that is needed and not named. | Test |
 | FR-075-AC-5 | A move with a guard is recorded and printed as not checked, naming the guard. | Test |
 | FR-075-AC-6 | `hold` records the reason, what is waited on and the state left; `release` returns to that state only; a wait entered from a wait keeps it. `move` into a wait is refused. | Test |
-| FR-075-AC-7 | Batch create, add, remove, split, merge and eject keep the order of the members and record an event naming those moved. Members of two repositories, a member of another live batch and removing the last member are refused. | Test |
+| FR-075-AC-7 | Batch create, add, remove, split, merge and eject keep the order of the members and record an event naming those moved. A member of another live batch and removing the last member are refused. | Test |
 | FR-075-AC-8 | Members of a container past its start state change only by a declared operation, which is made with the change; `plan move` refuses that operation and names the command. | Test |
-| FR-075-AC-9 | `landing add` moves the group and the batch by their declared operations in one write, and `eject` takes the batch out by its own while the others stay in order. A batch of another repository is refused. | Test |
+| FR-075-AC-9 | `landing add` moves the group and the batch by their declared operations in one write, and `eject` takes the batch out by its own while the others stay in order. A batch of another repository, or with members in another repository, is refused. | Test |
 | FR-075-AC-10 | `order` moves an item within its queue only; the other items keep their order. | Test |
 | FR-075-AC-11 | `next` gives the lane's own items before unassigned ones, follows the state and plan order, lists waiting items with their reason, and offers no item that is final, in a live container, held by another lane or not assignable from its state. A change that its last batch command left in a batch that ended is left out and listed apart with that batch and its final state; a change that went on to a later batch or was taken out of one, and a batch of an ended landing group, are not. | Test |
 | FR-075-AC-12 | A command that would break a limit rule of the pack is refused naming the limit, its amount and its source, and nothing is written. A limit rule that cannot be told is listed with its missing facts. | Test |
