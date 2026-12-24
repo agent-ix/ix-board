@@ -453,6 +453,11 @@ pub(crate) fn lane_ssh_target(lane: &str) -> Option<String> {
     lane_target(&configured_ssh_hosts(), lane).map(str::to_owned)
 }
 
+/// The SSH target the configuration gives a machine; `None` for `local` or an unlisted machine.
+pub(crate) fn host_ssh_target(host: &str) -> Option<String> {
+    ssh_target(&configured_ssh_hosts(), host).map(str::to_owned)
+}
+
 fn lane_target<'a>(hosts: &'a BTreeMap<String, String>, lane: &str) -> Option<&'a str> {
     let host = lane.split(':').next().filter(|host| !host.is_empty())?;
     ssh_target(hosts, host)
