@@ -53,7 +53,7 @@ A fact is `boolean`, `integer` or `time`. A time is RFC 3339 text, or null when 
 
 ### Configuration
 
-The pack directory is `--pack`, else `IX_BOARD_FLOW_PACK`; there is no default, because ix-board knows no pack. The FSL binary is `--fsl`, else `IX_BOARD_FSL`, else `fsl` on `PATH`.
+The pack directory is `--pack`, else `IX_BOARD_FLOW_PACK`, else `[flow] pack` of `~/.config/ix-board/config.toml`; without one a command that needs a pack is refused. The FSL binary is `--fsl`, else `IX_BOARD_FSL`, else `fsl` on `PATH`.
 
 ### One rule on one subject
 

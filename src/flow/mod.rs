@@ -157,31 +157,51 @@ impl PackDir {
     ///
     /// # Errors
     ///
-    /// The named pack is missing or malformed, or the configuration file is unreadable.
+    /// The named pack is missing or malformed, or the configuration file is unreadable or
+    /// declares `[flow] pack` as something other than a directory name.
     #[implements("FR-071-AC-1", "FR-067-AC-9", "FR-067-AC-13")]
     pub fn load(&self) -> Result<Option<Pack>, FlowError> {
         let config = if self.pack.is_some() {
             None
         } else {
-            crate::settings::load()
-                .map_err(|error| FlowError::new(FlowCode::Pack, error.to_string()))?
+            declared_config()?
         };
-        self.resolved(config.as_ref())
+        self.resolved(config.as_ref())?
             .as_deref()
             .map(Pack::load)
             .transpose()
     }
 
     /// The directory of the pack: the flag or environment, else `[flow] pack` of `config`.
-    fn resolved(&self, config: Option<&toml::Value>) -> Option<PathBuf> {
-        self.pack.clone().or_else(|| {
-            config?
-                .get("flow")?
-                .get("pack")?
-                .as_str()
-                .map(PathBuf::from)
-        })
+    fn resolved(&self, config: Option<&toml::Value>) -> Result<Option<PathBuf>, FlowError> {
+        if self.pack.is_some() {
+            return Ok(self.pack.clone());
+        }
+        let Some(declared) = config.and_then(|config| config.get("flow")?.get("pack")) else {
+            return Ok(None);
+        };
+        declared
+            .as_str()
+            .map(|dir| Some(PathBuf::from(dir)))
+            .ok_or_else(|| {
+                FlowError::new(
+                    FlowCode::Pack,
+                    "[flow] pack in the configuration file must be a directory name",
+                )
+            })
     }
+}
+
+/// The configuration file. Unit tests read none, so a host's own settings never change them.
+#[cfg(not(test))]
+fn declared_config() -> Result<Option<toml::Value>, FlowError> {
+    crate::settings::load().map_err(|error| FlowError::new(FlowCode::Pack, error.to_string()))
+}
+
+#[cfg(test)]
+#[allow(clippy::unnecessary_wraps)]
+fn declared_config() -> Result<Option<toml::Value>, FlowError> {
+    Ok(None)
 }
 
 /// Where the pack and the evaluator are.

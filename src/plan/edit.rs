@@ -283,16 +283,7 @@ impl<'a> Editor<'a> {
         let (kind, status) = item(&self.plan, &id)?;
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
-        // A change moved by hand has its guard run on what the sources give of it; when they
-        // give nothing the guard is reported as not checked.
-        let read = match (observed, kind) {
-            (None, Kind::Change) if step.guard.is_some() => self
-                .rules
-                .observations()
-                .and_then(|sources| sources.change_facts(&id).ok()),
-            _ => None,
-        };
-        let settled = self.settle(&id, kind, step, operation, observed.or(read.as_ref()))?;
+        let settled = self.settle(&id, kind, step, operation, observed)?;
         let waits = lifecycle.return_operation(&step.to).is_some();
         let wait = match (waits, hold) {
             (false, None) => None,

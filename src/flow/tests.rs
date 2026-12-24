@@ -1525,12 +1525,20 @@ fn the_pack_names_the_state_from_the_facts() {
 fn the_pack_comes_from_the_flag_else_the_configuration_file() {
     let config: toml::Value = toml::from_str("[flow]\npack = \"/declared\"\n").unwrap();
     let unnamed = PackDir::default();
-    assert_eq!(unnamed.resolved(Some(&config)), Some("/declared".into()));
-    assert_eq!(unnamed.resolved(None), None);
+    assert_eq!(
+        unnamed.resolved(Some(&config)).unwrap(),
+        Some("/declared".into())
+    );
+    assert_eq!(unnamed.resolved(None).unwrap(), None);
     let other: toml::Value = toml::from_str("[cache]\nttl = 1\n").unwrap();
-    assert_eq!(unnamed.resolved(Some(&other)), None);
+    assert_eq!(unnamed.resolved(Some(&other)).unwrap(), None);
     let named = PackDir {
         pack: Some("/flag".into()),
     };
-    assert_eq!(named.resolved(Some(&config)), Some("/flag".into()));
+    assert_eq!(named.resolved(Some(&config)).unwrap(), Some("/flag".into()));
+    let wrong: toml::Value = toml::from_str("[flow]\npack = 3\n").unwrap();
+    assert_eq!(
+        unnamed.resolved(Some(&wrong)).unwrap_err().code,
+        FlowCode::Pack
+    );
 }

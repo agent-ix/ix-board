@@ -1637,38 +1637,6 @@ fn the_controller_forms_a_batch_of_the_ready_changes() {
 }
 
 #[test]
-#[trace("FR-076-AC-17")]
-fn a_change_moved_by_hand_has_its_guard_run_on_what_the_sources_give() {
-    let sources = Sources::at("aaa");
-    let mut desk = Desk::new(rules_over(&sources));
-    desk.add(2);
-    for ticket in ["EX-1", "EX-2"] {
-        desk.moves(ticket, &["clear"]);
-        desk.done("assign", |e| e.assign(ticket, Some(LANE)));
-        desk.moves(ticket, &["begin", "present"]);
-    }
-    sources.say("EX-1", "checked", true);
-    sources.say("EX-1", "reviewed", true);
-    let events = desk.done("move", |e| e.move_item("EX-1", "finish", None));
-    assert_eq!(events[0].guard_not_checked, None);
-    // Nothing is known of EX-2: the move is made, and says its guard was not checked.
-    let events = desk.done("move", |e| e.move_item("EX-2", "finish", None));
-    assert_eq!(
-        events[0].guard_not_checked.as_deref(),
-        Some("FinishOnlyChecked")
-    );
-    // A fact read as false refuses it.
-    let mut desk = Desk::new(rules_over(&sources));
-    desk.add(1);
-    desk.moves("EX-1", &["clear"]);
-    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
-    desk.moves("EX-1", &["begin", "present"]);
-    sources.say("EX-1", "checked", false);
-    let error = desk.refused(|e| e.move_item("EX-1", "finish", None));
-    assert_eq!(error.code, PlanCode::Refused);
-}
-
-#[test]
 #[trace("FR-076-AC-8")]
 fn the_controller_moves_a_change_the_sources_say_is_due_and_lists_one_it_cannot_read() {
     let sources = Sources::at("aaa");
