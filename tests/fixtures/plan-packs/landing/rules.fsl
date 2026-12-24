@@ -10,3 +10,7 @@ invariant LorryCloses using P on M::LorryClosesFacts at current {
 invariant LorryDriven using P on M::LorryDrivenFacts at current {
   self.driver_hours <= deref(self.limits).most
 }
+
+invariant LorryCleared using P on M::LorryClearedFacts at current {
+  self.cleared implies (self.inspected and self.base_is_main)
+}

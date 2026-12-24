@@ -131,6 +131,46 @@ pub struct Rule {
     pub limit: Option<String>,
 }
 
+/// What a pack declares about one lifecycle operation.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Operation {
+    /// The facts the operation sets or clears; every other fact stays as it was. Naming an
+    /// operation here is also what makes its guard checked: a guard is a rule of the pack on the
+    /// facts as they are after the move.
+    #[serde(default)]
+    pub sets: BTreeMap<String, bool>,
+    /// The rules that make the operation due when any of them is broken. An operation with none
+    /// needs judgement and is never made by the controller.
+    #[serde(default)]
+    pub when_broken: Vec<String>,
+    /// Facts that must all have these values, as the sources read them, for the operation to be
+    /// due. An operation with neither this nor `when_broken` is never made by the controller.
+    #[serde(default)]
+    pub when: BTreeMap<String, bool>,
+    /// Whether the operation records the head of the repository's main branch as the base of a
+    /// landing group. Without that record `base_is_main` cannot be told.
+    #[serde(default)]
+    pub records_base: bool,
+    /// Whether the operation records the head commit of every pull request of a batch. The facts
+    /// it `sets` as true then hold only while those pull requests are still at that head.
+    #[serde(default)]
+    pub records_head: bool,
+    /// The operation the members of a landing group make together with this one.
+    #[serde(default)]
+    pub members_make: Option<String>,
+}
+
+/// How the controller forms the container of an item kind from items that are not in one.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Formation {
+    /// The state a member must be in, by the lifecycle of its kind.
+    pub member_state: String,
+    /// What a formed container is named before the name of its first member.
+    pub name_prefix: String,
+}
+
 /// The review methods a pack requires of every change.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -223,6 +263,10 @@ struct PackFile {
     states: Option<StatesFile>,
     #[serde(default)]
     required_reviews: Option<RequiredReviewsFile>,
+    #[serde(default)]
+    operations: BTreeMap<String, Operation>,
+    #[serde(default)]
+    formation: Option<Formation>,
     /// Prose for the reader of the pack.
     #[serde(rename = "fact_types")]
     _fact_types: BTreeMap<String, String>,
@@ -279,6 +323,10 @@ pub struct Pack {
     /// The review methods every change must have a record of for its head; empty when the pack
     /// names none.
     pub required_reviews: Vec<String>,
+    /// What the pack declares about operations, by operation name.
+    pub operations: BTreeMap<String, Operation>,
+    /// How the controller forms this kind of container, when the pack says so.
+    pub formation: Option<Formation>,
 }
 
 fn invalid(path: &Path, reason: impl std::fmt::Display) -> FlowError {
@@ -343,6 +391,18 @@ impl Pack {
                 ));
             }
         }
+        for (name, operation) in &file.operations {
+            if let Some(clause) = operation
+                .when_broken
+                .iter()
+                .find(|clause| !clauses.contains(clause.as_str()))
+            {
+                return Err(invalid(
+                    &path,
+                    format!("operation {name} is due when {clause} is broken, and no rule has it"),
+                ));
+            }
+        }
         let (states, entered_as) = file.states.map_or_else(
             || (Vec::new(), None),
             |states| (states.first_match, states.entered_as),
@@ -384,6 +444,8 @@ impl Pack {
             states,
             entered_as,
             required_reviews,
+            operations: file.operations,
+            formation: file.formation,
             dir,
         })
     }

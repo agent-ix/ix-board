@@ -9,3 +9,8 @@ object TakeOnlyClearedFacts {
   ticket_ready: Boolean;
 }
 population takeOnlyCleared: TakeOnlyClearedFacts;
+object FinishOnlyCheckedFacts {
+  done: Boolean;
+  checked: Boolean;
+}
+population finishOnlyChecked: FinishOnlyCheckedFacts;

@@ -205,6 +205,46 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     Ok(report.clean())
 }
 
+/// What `flow check` reads of a program's changes, for a caller that acts on it.
+pub struct ObservedChanges {
+    /// One subject for each pull request, with the facts of the program's plan given where its
+    /// sources gave none.
+    pub subjects: Vec<evaluate::Subject>,
+    /// The head commit of each pull request, by subject id.
+    pub heads: std::collections::BTreeMap<String, String>,
+}
+
+/// The subjects `flow check` would evaluate for `repositories`, and the heads of their pull
+/// requests. Reads GitHub, the tracker and the relay.
+///
+/// # Errors
+///
+/// No repository could be read.
+pub fn observe_changes(
+    pack: &Pack,
+    plan: &crate::plan::document::Plan,
+    repositories: &[String],
+    merged_within: i64,
+) -> Result<ObservedChanges, FlowError> {
+    let observed_at = crate::work_scope::now_ms().div_euclid(1000);
+    let mut unavailable = Vec::new();
+    let evidence = sources::live(repositories, observed_at, merged_within, &mut unavailable)?;
+    let required = crate::review::ready::declared(pack);
+    let mut subjects = observe::observe(&evidence, &required);
+    crate::plan::facts::supply(plan, pack, &mut subjects, observed_at);
+    let heads = evidence
+        .pull_requests
+        .iter()
+        .map(|read| {
+            (
+                format!("{}#{}", read.pr.repository, read.pr.number),
+                read.pr.head.clone(),
+            )
+        })
+        .collect();
+    Ok(ObservedChanges { subjects, heads })
+}
+
 fn print(report: &impl Serialize, text: String, json: bool) {
     if json {
         println!(

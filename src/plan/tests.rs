@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use clap::{CommandFactory, Parser};
 use ix_trace_rs::trace;
 
 use super::cli::{Changed, Command, Write, show, write_plan};
+use super::controller::Request;
 use super::document::{Event, Kind, Plan};
 use super::edit::{Editor, Hold, Place};
+use super::observe::Observations;
 use super::rules::{Fsl, PackDirs, RuleRunner, Rules};
 use super::{PlanCode, PlanError, facts, queue, render};
 use crate::flow::FlowError;
@@ -54,7 +59,9 @@ impl RuleRunner for Always {
 }
 
 fn rules() -> Rules {
-    Rules::load(&dirs(&packs()), Box::new(Always(Verdict::Holds))).unwrap()
+    Rules::load(&dirs(&packs()), Box::new(Always(Verdict::Holds)))
+        .unwrap()
+        .with_observations(Box::new(Sources::at("aaa")))
 }
 
 /// The rules with the real `fsl`, or `None` after saying that the test is skipped.
@@ -201,6 +208,8 @@ fn a_declared_move_changes_the_state_and_records_who_when_what_from_and_to() {
         revision: 1,
         events,
         cannot_tell: Vec::new(),
+        skipped: Vec::new(),
+        requests: Vec::new(),
     });
     assert!(
         text.contains("GUARD NOT CHECKED: TakeOnlyCleared"),
@@ -758,6 +767,29 @@ fn a_change_that_went_on_to_a_later_batch_is_not_left_out_for_an_earlier_one() {
 
 #[test]
 #[trace("FR-075-AC-11")]
+fn an_older_ended_batch_does_not_hide_a_change_whose_later_batch_was_merged_away() {
+    let mut desk = Desk::with_jobs(4);
+    for job in tickets(1..=4) {
+        desk.moves(&job, &["clear"]);
+    }
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets([1, 2]), None)
+    });
+    desk.moves("B1", &["empty"]);
+    desk.done("batch create", |e| {
+        e.batch_create("B2", &tickets([1, 3]), None)
+    });
+    desk.done("batch create", |e| {
+        e.batch_create("B3", &tickets([4]), None)
+    });
+    // B2 is removed by the merge: the last event that names EX-1 is of a batch that is gone.
+    desk.done("batch merge", |e| e.batch_merge("B3", "B2"));
+    let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+    let ended: Vec<_> = next.ended.iter().map(|e| e.item.as_str()).collect();
+    assert_eq!(ended, ["EX-2"]);
+}
+#[test]
+#[trace("FR-075-AC-11")]
 fn a_change_taken_out_of_a_later_batch_is_offered_again() {
     for how in ["remove", "eject", "split", "merge"] {
         let mut desk = Desk::with_jobs(4);
@@ -1265,4 +1297,541 @@ fn each_command_line_makes_its_change_and_is_recorded_under_its_name() {
     assert_eq!(desk.plan.ids(Kind::LandingGroup), ["L2", "L1"]);
     assert_eq!(desk.plan.landing_group("L2").unwrap().repository, other);
     assert_eq!(desk.plan.ids(Kind::Change), tickets([1, 2, 3, 4]));
+}
+
+/// Where the main branch points and what the sources say of each change; a test changes both
+/// between commands.
+#[derive(Clone, Default)]
+struct Sources {
+    head: Rc<RefCell<Option<String>>>,
+    changes: Rc<RefCell<BTreeMap<String, BTreeMap<String, FactValue>>>>,
+    pushed: Rc<RefCell<BTreeMap<String, String>>>,
+}
+
+impl Sources {
+    fn at(head: &str) -> Self {
+        let sources = Self::default();
+        sources.move_main(Some(head));
+        sources
+    }
+
+    fn move_main(&self, head: Option<&str>) {
+        *self.head.borrow_mut() = head.map(str::to_owned);
+    }
+
+    fn say(&self, ticket: &str, fact: &str, value: bool) {
+        self.changes
+            .borrow_mut()
+            .entry(ticket.to_owned())
+            .or_default()
+            .insert(fact.to_owned(), FactValue::Boolean(value));
+    }
+
+    /// A push to the pull request of `ticket`.
+    fn push(&self, ticket: &str, head: &str) {
+        self.pushed
+            .borrow_mut()
+            .insert(ticket.to_owned(), head.to_owned());
+    }
+}
+
+impl Observations for Sources {
+    fn main_head(&self, _: &str) -> Result<String, String> {
+        self.head
+            .borrow()
+            .clone()
+            .ok_or_else(|| "GitHub is not reachable".to_owned())
+    }
+
+    fn change_facts(&self, ticket: &str) -> Result<BTreeMap<String, FactValue>, String> {
+        self.changes
+            .borrow()
+            .get(ticket)
+            .cloned()
+            .ok_or_else(|| format!("no pull request of {ticket} was read"))
+    }
+
+    fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
+        let head = self
+            .pushed
+            .borrow()
+            .get(ticket)
+            .cloned()
+            .unwrap_or_else(|| "h1".to_owned());
+        Ok(BTreeMap::from([(format!("{REPO}#{ticket}"), head)]))
+    }
+}
+
+/// Evaluates the fixture rules these tests lean on as FSL would: a fact a rule reads and the facts
+/// lack is not told, and a rule that is not one of these holds.
+struct Fixture;
+
+impl RuleRunner for Fixture {
+    fn run(&self, pack: &Pack, jobs: &[Job<'_>]) -> Result<Vec<Evaluation>, FlowError> {
+        let flag = |job: &Job<'_>, name: &str| match job.facts.get(name) {
+            Some(FactValue::Boolean(value)) => Some(*value),
+            _ => None,
+        };
+        Ok(jobs
+            .iter()
+            .map(|job| {
+                let verdict = if job
+                    .rule
+                    .facts
+                    .keys()
+                    .any(|fact| !job.facts.contains_key(fact))
+                {
+                    Verdict::CannotTell
+                } else {
+                    let holds = match job.rule.clause.as_str() {
+                        "LorryCleared" => {
+                            !flag(job, "cleared").unwrap_or(false)
+                                || (flag(job, "inspected").unwrap_or(false)
+                                    && flag(job, "base_is_main").unwrap_or(false))
+                        }
+                        "LoadOnlySealed" => {
+                            !flag(job, "in_landing_group").unwrap_or(false)
+                                || flag(job, "checked").unwrap_or(false)
+                        }
+                        "FinishOnlyChecked" => {
+                            !flag(job, "done").unwrap_or(false)
+                                || flag(job, "checked").unwrap_or(false)
+                        }
+                        "LorryCloses" => match (
+                            job.facts.get("members"),
+                            job.facts.get("observed_at"),
+                            job.facts.get("first_member_at"),
+                        ) {
+                            (
+                                Some(FactValue::Integer(members)),
+                                Some(FactValue::Time(Some(now))),
+                                Some(FactValue::Time(Some(first))),
+                            ) => {
+                                let wait = pack.limit(job.rule).map_or(i64::MAX, |l| l.amount);
+                                !flag(job, "taking_members").unwrap_or(false)
+                                    || *members < 1
+                                    || now - first <= wait
+                            }
+                            _ => true,
+                        },
+                        "CrateNotTooFull" | "LorryNotTooFull" => match job.facts.get("members") {
+                            Some(FactValue::Integer(members)) => {
+                                *members <= pack.limit(job.rule).map_or(i64::MAX, |l| l.amount)
+                            }
+                            _ => true,
+                        },
+                        _ => true,
+                    };
+                    if holds {
+                        Verdict::Holds
+                    } else {
+                        Verdict::Broken
+                    }
+                };
+                Evaluation {
+                    verdict,
+                    witness: Vec::new(),
+                    cause: None,
+                }
+            })
+            .collect())
+    }
+}
+
+fn rules_over(sources: &Sources) -> Rules {
+    Rules::load(&dirs(&packs()), Box::new(Fixture))
+        .unwrap()
+        .with_observations(Box::new(sources.clone()))
+}
+
+fn facts_of(desk: &Desk) -> Vec<(&str, bool)> {
+    desk.plan
+        .landing_group("L1")
+        .unwrap()
+        .facts
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect()
+}
+
+/// A group L1 holding B1, closed for its test on the main at `sources`.
+fn closed(sources: &Sources) -> Desk {
+    let mut desk = sealed(rules_over(sources));
+    desk.done("landing add", |e| e.landing_add("L1", "B1"));
+    desk.moves("L1", &["close"]);
+    desk
+}
+
+#[test]
+#[trace("FR-076-AC-1", "FR-076-AC-2")]
+fn a_declared_operation_sets_facts_and_its_guard_is_checked_on_them() {
+    let sources = Sources::at("aaa");
+    let mut desk = closed(&sources);
+    assert_eq!(facts_of(&desk), [("inspected", true)]);
+    let events = desk.done("move", |e| e.move_item("L1", "clear", None));
+    assert_eq!(events[0].guard_not_checked, None);
+    assert_eq!(facts_of(&desk), [("cleared", true), ("inspected", true)]);
+}
+
+#[test]
+#[trace("FR-076-AC-1")]
+fn a_pack_that_declares_nothing_for_an_operation_leaves_its_guard_unchecked() {
+    let mut desk = sealed(rules());
+    desk.done("landing add", |e| e.landing_add("L1", "B1"));
+    let events = desk.done("landing add", |e| e.landing_add("L1", "B2"));
+    assert_eq!(
+        events[1].guard_not_checked.as_deref(),
+        Some("LoadOnlySealed")
+    );
+}
+
+#[test]
+#[trace("FR-076-AC-5")]
+fn a_group_cannot_land_on_a_main_that_moved_or_cannot_be_read() {
+    let sources = Sources::at("aaa");
+    let mut desk = closed(&sources);
+    assert_eq!(
+        desk.plan.landing_group("L1").unwrap().base.as_deref(),
+        Some("aaa")
+    );
+
+    // Main took a merge after the test was asked for.
+    sources.move_main(Some("bbb"));
+    let error = desk.refused(|e| e.move_item("L1", "clear", None));
+    assert!(error.message.contains("LorryCleared"), "{error}");
+
+    // Main cannot be read: the guard cannot be told, so the move is refused too.
+    sources.move_main(None);
+    let error = desk.refused(|e| e.move_item("L1", "clear", None));
+    assert!(error.message.contains("cannot be told"), "{error}");
+    assert!(error.message.contains("base_is_main"), "{error}");
+
+    // Back on the main it was tested on.
+    sources.move_main(Some("aaa"));
+    desk.done("move", |e| e.move_item("L1", "clear", None));
+
+    // Closing records the main, so it is refused when main cannot be read.
+    let unread = Sources::default();
+    let mut other = sealed(rules_over(&unread));
+    other.done("landing add", |e| e.landing_add("L1", "B1"));
+    let error = other.refused(|e| e.move_item("L1", "close", None));
+    assert!(error.message.contains("could not be read"), "{error}");
+}
+
+#[test]
+#[trace("FR-076-AC-6")]
+fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test() {
+    let sources = Sources::at("aaa");
+    let mut desk = sealed(rules_over(&sources));
+    desk.plan.batches.retain(|batch| batch.name == "B1");
+    desk.plan
+        .changes
+        .retain(|change| change.ticket == "EX-1" || change.ticket == "EX-2");
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-2", "checked", true);
+    let events = desk.done("controller", |e| e.controller());
+    let made = events
+        .iter()
+        .map(|e| (e.item.as_str(), e.operation.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(made, [("L1", Some("add")), ("B1", Some("join_landing"))]);
+    assert_eq!(landing(&desk), ["B1"]);
+
+    // Nothing is due while the group is within its wait.
+    assert!(desk.done("controller", |e| e.controller()).is_empty());
+
+    desk.now_ms += 601_000;
+    let mut requests = Vec::new();
+    let events = desk.done("controller", |e| {
+        e.controller()?;
+        requests = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].operation.as_deref(), Some("close"));
+    assert_eq!(events[0].command, "controller");
+    assert_eq!(desk.state("L1"), "Inspecting");
+    assert_eq!(
+        requests,
+        [Request {
+            group: "L1".to_owned(),
+            repository: REPO.to_owned(),
+            base: "aaa".to_owned(),
+            members: vec!["B1".to_owned()],
+        }]
+    );
+    // The test is asked for again on every run while the group waits for its result, and the
+    // text a schedule prints says which head to test.
+    let mut again = Vec::new();
+    let events = desk.done("controller", |e| {
+        e.controller()?;
+        again = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert!(events.is_empty());
+    assert_eq!(again, requests);
+    let text = render::changed(&Changed {
+        format: "plan-change/1",
+        program: PROGRAM.to_owned(),
+        revision: 1,
+        events,
+        cannot_tell: Vec::new(),
+        skipped: Vec::new(),
+        requests: again,
+    });
+    assert!(text.contains("TEST ASKED for L1"), "{text}");
+    assert!(text.contains("on main aaa"), "{text}");
+}
+
+#[test]
+#[trace("FR-076-AC-6")]
+fn a_due_close_whose_main_cannot_be_read_is_listed_and_changes_nothing() {
+    let sources = Sources::at("aaa");
+    let mut desk = sealed(rules_over(&sources));
+    desk.plan.batches.retain(|batch| batch.name == "B1");
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-2", "checked", true);
+    desk.done("controller", |e| e.controller());
+    desk.now_ms += 601_000;
+    sources.move_main(None);
+    let mut skipped = Vec::new();
+    let events = desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(events.is_empty());
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].operation, "close");
+    assert!(
+        skipped[0].reason.contains("could not be read"),
+        "{:?}",
+        skipped[0]
+    );
+    assert_eq!(desk.state("L1"), "Loading");
+}
+
+#[test]
+#[trace("FR-076-AC-7")]
+fn the_controller_forms_a_batch_of_the_ready_changes() {
+    let sources = Sources::at("aaa");
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(3);
+    desk.moves("EX-1", &["clear"]);
+    desk.moves("EX-2", &["clear"]);
+    let events = desk.done("controller", |e| e.controller());
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].item, "crate-ex-1");
+    assert_eq!(events[0].members, ["EX-1", "EX-2"]);
+    assert_eq!(members(&desk, "crate-ex-1"), ["EX-1", "EX-2"]);
+    // EX-3 is not ready and a batch holds its changes once.
+    assert!(desk.done("controller", |e| e.controller()).is_empty());
+}
+
+#[test]
+#[trace("FR-076-AC-8")]
+fn the_controller_moves_a_change_the_sources_say_is_due_and_lists_one_it_cannot_read() {
+    let sources = Sources::at("aaa");
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(2);
+    for ticket in ["EX-1", "EX-2"] {
+        desk.moves(ticket, &["clear"]);
+        desk.done("assign", |e| e.assign(ticket, Some(LANE)));
+        desk.moves(ticket, &["begin", "present"]);
+    }
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", true);
+    let mut skipped = Vec::new();
+    let events = desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    let finish = events
+        .iter()
+        .find(|e| e.operation.as_deref() == Some("finish"))
+        .unwrap();
+    assert_eq!(finish.item, "EX-1");
+    assert_eq!(finish.guard_not_checked, None);
+    assert_eq!(desk.state("EX-1"), "Done");
+    // The sources know nothing of EX-2.
+    assert_eq!(desk.state("EX-2"), "Checking");
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].item, "EX-2");
+    // A fact the source read as false makes nothing due, and is no failure.
+    sources.say("EX-2", "checked", false);
+    assert!(desk.done("controller", |e| e.controller()).is_empty());
+}
+
+#[test]
+#[trace("FR-076-AC-10")]
+fn a_group_that_leaves_takes_its_batches_along_by_the_operation_the_pack_names() {
+    let sources = Sources::at("aaa");
+    let mut desk = closed(&sources);
+    desk.moves("L1", &["clear", "leave"]);
+    assert_eq!(desk.state("L1"), "Gone");
+    assert_eq!(desk.state("B1"), "Sealed");
+}
+
+#[test]
+#[trace("FR-076-AC-9")]
+fn a_controller_run_that_makes_no_move_is_reported_without_a_write() {
+    let sources = Sources::at("aaa");
+    let rules = rules_over(&sources);
+    let write = write("controller", None);
+    let program = crate::program_registry::ProgramDefinition::new(7, ProgramScope::new(PROGRAM));
+    let report = super::cli::idle_controller(&program, &rules, &write)
+        .unwrap()
+        .expect("nothing is due, so nothing is written");
+    assert!(report.events.is_empty());
+    assert_eq!(report.revision, 7);
+}
+
+#[test]
+#[trace("FR-076-AC-12")]
+fn a_batch_joins_only_while_the_pull_requests_are_at_the_head_it_was_tested_at() {
+    let sources = Sources::at("aaa");
+    let mut desk = sealed(rules_over(&sources));
+    desk.plan.batches.retain(|batch| batch.name == "B1");
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-2", "checked", true);
+    // Sealing recorded the head of every pull request of the batch.
+    assert_eq!(
+        desk.plan.batch("B1").unwrap().heads,
+        BTreeMap::from([
+            (format!("{REPO}#EX-1"), "h1".to_owned()),
+            (format!("{REPO}#EX-2"), "h1".to_owned()),
+        ])
+    );
+
+    // A push after the test: the batch was not tested at that head, so it does not join.
+    sources.push("EX-1", "h2");
+    let mut skipped = Vec::new();
+    let events = desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(
+        events
+            .iter()
+            .all(|e| e.operation.as_deref() != Some("join_landing"))
+    );
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].item, "B1");
+    assert!(
+        skipped[0].reason.contains("LoadOnlySealed"),
+        "{:?}",
+        skipped[0]
+    );
+    assert!(landing(&desk).is_empty());
+
+    // The head is back where it was tested.
+    sources.push("EX-1", "h1");
+    desk.done("controller", |e| e.controller());
+    assert_eq!(landing(&desk), ["B1"]);
+}
+
+#[test]
+#[trace("FR-076-AC-13")]
+fn a_refused_join_leaves_no_group_and_a_later_group_takes_a_free_name() {
+    let sources = Sources::at("aaa");
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(2);
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets(1..=2), None)
+    });
+    desk.moves("B1", &["pack", "weigh", "seal"]);
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-2", "checked", true);
+
+    // Refused join: no empty group is left in the plan and no name is used up.
+    sources.push("EX-1", "h2");
+    desk.done("controller", |e| e.controller());
+    assert!(desk.plan.landing_groups.is_empty());
+    assert!(desk.plan.history.iter().all(|e| e.item != "lorry-B1"));
+
+    sources.push("EX-1", "h1");
+    desk.done("controller", |e| e.controller());
+    assert_eq!(desk.plan.landing_groups[0].name, "lorry-B1");
+
+    // The group closes, fails and ejects the batch, which is fixed and sealed again: the
+    // controller forms a second group and does not run into the name of the first.
+    desk.now_ms += 601_000;
+    desk.done("controller", |e| e.controller());
+    desk.moves("lorry-B1", &["refuse"]);
+    desk.done("eject", |e| e.eject("B1", "broke the group"));
+    desk.moves("B1", &["weigh", "seal"]);
+    desk.done("controller", |e| e.controller());
+    let names = desk
+        .plan
+        .landing_groups
+        .iter()
+        .map(|group| group.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["lorry-B1", "lorry-B1-2"]);
+    assert_eq!(landing_of(&desk, "lorry-B1-2"), ["B1"]);
+}
+
+fn landing_of<'a>(desk: &'a Desk, group: &str) -> Vec<&'a str> {
+    desk.plan
+        .landing_group(group)
+        .unwrap()
+        .members
+        .iter()
+        .map(|member| member.batch.as_str())
+        .collect()
+}
+
+#[test]
+#[trace("FR-076-AC-14")]
+fn the_pull_requests_of_a_ticket_must_agree_for_a_fact_to_be_the_tickets() {
+    let fact = |value: bool| crate::flow::evaluate::Observed {
+        value: FactValue::Boolean(value),
+        source: "test".to_owned(),
+        read_at: "2026-12-23T00:00:00Z".to_owned(),
+        detail: None,
+    };
+    let part = |merged: bool, draft: bool| {
+        BTreeMap::from([
+            ("merged".to_owned(), fact(merged)),
+            ("draft".to_owned(), fact(draft)),
+        ])
+    };
+    let (merged, open) = (part(true, false), part(false, false));
+    // One part merged and one open: the ticket is not merged and not open, so it has no `merged`.
+    let both = super::observe::agree(&[&merged, &open]);
+    assert!(!both.contains_key("merged"));
+    assert_eq!(both.get("draft"), Some(&FactValue::Boolean(false)));
+    // All merged: it is merged.
+    let all = super::observe::agree(&[&merged, &part(true, false)]);
+    assert_eq!(all.get("merged"), Some(&FactValue::Boolean(true)));
+}
+
+#[test]
+#[trace("FR-076-AC-8")]
+fn a_merged_change_whose_ticket_is_still_open_is_listed_and_not_closed() {
+    let sources = Sources::at("aaa");
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    // Checked, but not reviewed: part of what makes `finish` due holds, and the rest does not.
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", false);
+    let mut skipped = Vec::new();
+    let events = desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(events.is_empty());
+    assert_eq!(desk.state("EX-1"), "Checking");
+    assert_eq!(skipped.len(), 1);
+    assert!(
+        skipped[0].reason.contains("reviewed to be true"),
+        "{:?}",
+        skipped[0]
+    );
 }

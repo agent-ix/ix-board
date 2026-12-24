@@ -120,6 +120,21 @@ pub(super) fn changed(report: &Changed) -> String {
             untold.missing.join(", ")
         )
     }));
+    lines.extend(report.skipped.iter().map(|skipped| {
+        format!(
+            "NOT MADE {} of {}: {}",
+            skipped.operation, skipped.item, skipped.reason
+        )
+    }));
+    lines.extend(report.requests.iter().map(|request| {
+        format!(
+            "TEST ASKED for {} in {} on main {}: {}",
+            request.group,
+            request.repository,
+            request.base,
+            request.members.join(", ")
+        )
+    }));
     lines.join("\n")
 }
 

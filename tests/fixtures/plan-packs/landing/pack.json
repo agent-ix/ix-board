@@ -10,6 +10,18 @@
   "limit_type": "Bound",
   "limit_population": "bounds",
   "limit_field": "most",
+  "operations": {
+    "close": {
+      "sets": { "inspected": true },
+      "when_broken": ["LorryCloses"],
+      "records_base": true
+    },
+    "refuse": { "sets": { "inspected": false } },
+    "retry": { "sets": { "inspected": true }, "records_base": true },
+    "clear": { "sets": { "cleared": true } },
+    "leave": { "members_make": "leave_landing" }
+  },
+  "formation": { "member_state": "Sealed", "name_prefix": "lorry" },
   "fact_types": { "boolean": "true or false", "integer": "whole number", "time": "RFC 3339, or null" },
   "rules": [
     {
@@ -32,6 +44,13 @@
         "first_member_at": "time"
       },
       "limit": "lorry_wait"
+    },
+    {
+      "clause": "LorryCleared",
+      "title": "A cleared lorry was inspected",
+      "type": "LorryClearedFacts",
+      "population": "lorryCleared",
+      "facts": { "cleared": "boolean", "inspected": "boolean", "base_is_main": "boolean" }
     },
     {
       "clause": "LorryDriven",

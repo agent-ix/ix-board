@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! What the plan cannot know itself: the facts a change has at its code host and tracker, and the
+//! head of a repository's main branch. A command that needs one asks here; without an answer the
+//! fact is missing and the move that needs it is not made.
+
+use std::cell::{OnceCell, RefCell};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use super::document::Plan;
+use crate::fleet::github::PullRequestReads;
+use crate::flow::ObservedChanges;
+use crate::flow::evaluate::Observed;
+use crate::flow::pack::{FactValue, Pack};
+
+/// Longest one read of GitHub may take.
+const GITHUB_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A source of facts outside the plan.
+pub trait Observations {
+    /// The commit the main branch of `repository` points at now.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be read.
+    fn main_head(&self, repository: &str) -> Result<String, String>;
+
+    /// The facts the sources give for the change of `ticket`, by name. A ticket may have several
+    /// pull requests: a fact is given only when every one of them gives the same value, so a
+    /// ticket with one part merged and another open has no `merged`.
+    ///
+    /// # Errors
+    ///
+    /// Why none could be read.
+    fn change_facts(&self, ticket: &str) -> Result<BTreeMap<String, FactValue>, String>;
+
+    /// The head commit of every pull request of `ticket`, by pull request.
+    ///
+    /// # Errors
+    ///
+    /// Why none could be read, or that the ticket has no pull request.
+    fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String>;
+}
+
+/// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
+pub struct Live {
+    repositories: Vec<String>,
+    pack: Option<Pack>,
+    plan: Plan,
+    merged_within: i64,
+    github: PullRequestReads,
+    observed: OnceCell<Result<ObservedChanges, String>>,
+    heads: RefCell<BTreeMap<String, Result<String, String>>>,
+}
+
+impl Live {
+    /// Sources for the program's `repositories`. `pack` is the pack of changes, when one was
+    /// named; without it no change has facts. Pull requests merged within `merged_within`
+    /// seconds are read.
+    #[must_use]
+    pub fn new(
+        repositories: Vec<String>,
+        pack: Option<Pack>,
+        plan: Plan,
+        merged_within: i64,
+    ) -> Self {
+        Self {
+            repositories,
+            pack,
+            plan,
+            merged_within,
+            github: PullRequestReads::live(GITHUB_TIMEOUT),
+            observed: OnceCell::new(),
+            heads: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn observed(&self) -> &Result<ObservedChanges, String> {
+        self.observed.get_or_init(|| {
+            let pack = self
+                .pack
+                .as_ref()
+                .ok_or_else(|| "no rule pack of changes was named".to_owned())?;
+            crate::flow::observe_changes(pack, &self.plan, &self.repositories, self.merged_within)
+                .map_err(|error| error.message)
+        })
+    }
+}
+
+impl Observations for Live {
+    fn main_head(&self, repository: &str) -> Result<String, String> {
+        self.heads
+            .borrow_mut()
+            .entry(repository.to_owned())
+            .or_insert_with(|| self.github.main_head(repository))
+            .clone()
+    }
+
+    fn change_facts(&self, ticket: &str) -> Result<BTreeMap<String, FactValue>, String> {
+        let observed = self.observed().as_ref().map_err(Clone::clone)?;
+        let parts = observed
+            .subjects
+            .iter()
+            .filter(|subject| subject.tickets.iter().any(|other| other == ticket))
+            .map(|subject| &subject.facts)
+            .collect::<Vec<_>>();
+        if parts.is_empty() {
+            return Err(format!("no pull request of {ticket} was read"));
+        }
+        Ok(agree(&parts))
+    }
+
+    fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
+        let observed = self.observed().as_ref().map_err(Clone::clone)?;
+        let heads = observed
+            .subjects
+            .iter()
+            .filter(|subject| subject.tickets.iter().any(|other| other == ticket))
+            .filter_map(|subject| {
+                observed
+                    .heads
+                    .get(&subject.subject)
+                    .map(|head| (subject.subject.clone(), head.clone()))
+            })
+            .collect::<BTreeMap<_, _>>();
+        if heads.is_empty() {
+            Err(format!("no pull request of {ticket} was read"))
+        } else {
+            Ok(heads)
+        }
+    }
+}
+
+/// The facts of one ticket from the facts of each of its pull requests: a fact is the ticket's
+/// when every pull request gives the same value, and is left out when they differ.
+pub(super) fn agree(parts: &[&BTreeMap<String, Observed>]) -> BTreeMap<String, FactValue> {
+    let Some((first, rest)) = parts.split_first() else {
+        return BTreeMap::new();
+    };
+    first
+        .iter()
+        .filter(|(name, fact)| {
+            rest.iter()
+                .all(|other| other.get(*name).is_some_and(|o| o.value == fact.value))
+        })
+        .map(|(name, fact)| (name.clone(), fact.value))
+        .collect()
+}
