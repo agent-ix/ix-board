@@ -161,6 +161,8 @@ pub const DISCOVERY_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub struct HygieneConfig {
     /// Root directory containing Git clones or linked worktrees on this host.
     pub worktree_root: Option<PathBuf>,
+    /// Directory ix-build keeps its cargo target directories in; its policy file names it by default.
+    pub build_target_root: Option<PathBuf>,
     /// Minimum target-directory idle age in minutes.
     pub idle_minutes: Option<u64>,
     /// Default free-space floor in GiB for hosts without an override.
@@ -183,6 +185,7 @@ impl Default for HygieneConfig {
     fn default() -> Self {
         Self {
             worktree_root: None,
+            build_target_root: None,
             idle_minutes: Some(60),
             default_free_floor_gb: Some(100),
             mtime_scan_entries: Some(100_000),
@@ -220,6 +223,7 @@ impl HygieneConfig {
             .map_err(|error| format!("invalid [hygiene] settings: {error}"))?;
         let mut config = Self {
             worktree_root: overrides.worktree_root,
+            build_target_root: overrides.build_target_root,
             idle_minutes: overrides.idle_minutes.or(Some(60)),
             default_free_floor_gb: overrides.default_free_floor_gb.or(Some(100)),
             mtime_scan_entries: overrides.mtime_scan_entries.or(Some(100_000)),
@@ -1317,6 +1321,53 @@ pub fn discover_targets(
     })
 }
 
+/// The directory ix-build keeps its cargo target directories in: `target_root` of its policy
+/// file under `home`, or none when the policy does not name one.
+pub fn ix_build_target_root(home: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(home.join(".ix/ix-build/policy.json")).ok()?;
+    let policy: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let root = policy.get("target_root")?.as_str()?;
+    (!root.is_empty()).then(|| PathBuf::from(root))
+}
+
+/// Discovers the output directories ix-build keeps under `root`: each directory one level
+/// down. Symlinks and other filesystems are never entered. Bounded like [`discover_targets`];
+/// each pair is `(directory, root)`.
+#[implements("FR-048-AC-26")]
+pub fn discover_build_targets(
+    root: &Path,
+    mounts: &[MountEntry],
+    bounds: DiscoveryBounds,
+) -> io::Result<Discovery> {
+    let mut targets = Vec::new();
+    let mut retained = 0_u64;
+    let mut incomplete = None;
+    for entry in std::fs::read_dir(root)? {
+        let entry = entry?;
+        if Instant::now() >= bounds.deadline {
+            incomplete = Some("discovery_timeout_secs".to_owned());
+            break;
+        }
+        let path = entry.path();
+        if !entry.file_type()?.is_dir()
+            || mount_filesystem_matches(&path, root, mounts) != MountSafety::Safe
+        {
+            continue;
+        }
+        retained = retained.saturating_add(path_bytes(&path) + path_bytes(root));
+        if retained > bounds.max_bytes {
+            incomplete = Some("discovery_max_bytes".to_owned());
+            break;
+        }
+        targets.push((path, root.to_owned()));
+    }
+    targets.sort();
+    Ok(Discovery {
+        targets,
+        incomplete,
+    })
+}
+
 /// Owner-scoped process evidence only authorizes deletion of this user's output.
 #[implements("FR-048-AC-12")]
 pub fn cleanup_owned_by_current_user(target: &Path, worktree: &Path) -> bool {
@@ -1428,6 +1479,75 @@ pub fn clean_decision(
         eligible: reason == "eligible",
         reason: reason.to_owned(),
     }
+}
+
+/// Returns the safe-clean decision for one directory ix-build keeps directly under `root`.
+/// The directory is in use when any process has it as, or under, its cwd, or names it in its
+/// command, environment, open files or mappings: ix-build starts cargo with `CARGO_TARGET_DIR`
+/// set to it, so a running build is always seen.
+#[implements("FR-048-AC-26")]
+pub fn build_output_decision(
+    directory: &Path,
+    root: &Path,
+    now: SystemTime,
+    modified: SystemTime,
+    policy: &HostPolicy,
+    processes: &ProcessTable,
+) -> CleanDecision {
+    let canonical = canonical_or_original(directory);
+    let reason = if directory
+        .components()
+        .chain(canonical.components())
+        .any(|component| {
+            matches!(
+                component.as_os_str().to_str(),
+                Some("dev_bak" | "dev_archive" | ".git")
+            )
+        }) {
+        "protected_path"
+    } else if canonical.parent() != Some(canonical_or_original(root).as_path()) {
+        "outside_worktree"
+    } else if now
+        .duration_since(modified)
+        .map_or(true, |age| age.as_secs() < policy.idle_age_secs)
+    {
+        "too_recent"
+    } else {
+        match target_use_in_worktree(&canonical, &canonical, processes) {
+            UseState::InUse => "process_in_use",
+            UseState::Unknown => "process_evidence_incomplete",
+            UseState::Unused => "eligible",
+        }
+    };
+    CleanDecision {
+        target: canonical,
+        age_secs: now.duration_since(modified).map_or(0, |age| age.as_secs()),
+        eligible: reason == "eligible",
+        reason: reason.to_owned(),
+    }
+}
+
+/// Rechecks a planned eligible ix-build directory with fresh age and process evidence.
+#[implements("FR-048-AC-26")]
+pub fn recheck_build_output_decision(
+    planned: &CleanDecision,
+    root: &Path,
+    now: SystemTime,
+    newest_modified: SystemTime,
+    policy: &HostPolicy,
+    processes: &ProcessTable,
+) -> CleanDecision {
+    if !planned.eligible {
+        return planned.clone();
+    }
+    build_output_decision(
+        &planned.target,
+        root,
+        now,
+        newest_modified,
+        policy,
+        processes,
+    )
 }
 
 /// Applies a previously checked cleanup decision, preserving dry-run behavior by default.
@@ -2134,6 +2254,143 @@ mod tests {
             !table.complete,
             "a build process without readable environ stays incomplete"
         );
+    }
+
+    #[test]
+    #[trace("FR-048-AC-26")]
+    fn the_ix_build_target_root_comes_from_its_policy_file() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(ix_build_target_root(home.path()), None);
+        std::fs::create_dir_all(home.path().join(".ix/ix-build")).unwrap();
+        std::fs::write(
+            home.path().join(".ix/ix-build/policy.json"),
+            br#"{"target_root": "/builds/targets"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ix_build_target_root(home.path()),
+            Some(PathBuf::from("/builds/targets"))
+        );
+        std::fs::write(
+            home.path().join(".ix/ix-build/policy.json"),
+            br#"{"target_root": null}"#,
+        )
+        .unwrap();
+        assert_eq!(ix_build_target_root(home.path()), None);
+    }
+
+    #[test]
+    #[trace("FR-048-AC-26")]
+    fn ix_build_directories_are_found_one_level_down_without_symlinks_or_other_filesystems() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        for name in ["owner-a-1", "TICKET/nested", "mounted/inner"] {
+            std::fs::create_dir_all(root.join(name)).unwrap();
+        }
+        std::fs::write(root.join("loose-file"), b"x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("owner-a-1"), root.join("linked")).unwrap();
+        let mounts = vec![
+            MountEntry {
+                source: "root".into(),
+                mount_point: root.clone(),
+                fs_type: "fixture".into(),
+            },
+            MountEntry {
+                source: "other".into(),
+                mount_point: root.join("mounted"),
+                fs_type: "fixture".into(),
+            },
+        ];
+        let found = discover_build_targets(&root, &mounts, unbounded())
+            .unwrap()
+            .targets;
+        assert_eq!(
+            found,
+            vec![
+                (root.join("TICKET"), root.clone()),
+                (root.join("owner-a-1"), root.clone())
+            ]
+        );
+    }
+
+    #[test]
+    #[trace("FR-048-AC-26")]
+    fn an_idle_ix_build_directory_is_cleaned_only_when_no_process_names_it() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let output = root.join("owner-a-1");
+        std::fs::create_dir_all(output.join("debug")).unwrap();
+        let policy = HostPolicy {
+            free_floor_bytes: 1,
+            idle_age_secs: 3600,
+        };
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(10_000);
+        let idle_since = now - Duration::from_secs(3601);
+        let none = ProcessTable {
+            processes: vec![],
+            complete: true,
+        };
+        let planned = build_output_decision(&output, &root, now, idle_since, &policy, &none);
+        assert!(planned.eligible);
+        assert!(output.exists());
+
+        let recent = build_output_decision(
+            &output,
+            &root,
+            now,
+            now - Duration::from_secs(60),
+            &policy,
+            &none,
+        );
+        assert_eq!(recent.reason, "too_recent");
+
+        let names_it = |process: ProcessEvidence| ProcessTable {
+            processes: vec![process],
+            complete: true,
+        };
+        let by_environment = names_it(ProcessEvidence {
+            pid: 1,
+            environ: format!("CARGO_TARGET_DIR={}\0", output.display()).into_bytes(),
+            ..Default::default()
+        });
+        let by_cwd = names_it(ProcessEvidence {
+            pid: 2,
+            cwd: Some(output.join("debug")),
+            ..Default::default()
+        });
+        let by_file = names_it(ProcessEvidence {
+            pid: 3,
+            fds: vec![output.join("debug/lock")],
+            ..Default::default()
+        });
+        for live in [&by_environment, &by_cwd, &by_file] {
+            let decision =
+                recheck_build_output_decision(&planned, &root, now, idle_since, &policy, live);
+            assert_eq!(decision.reason, "process_in_use");
+            assert!(!decision.eligible);
+        }
+        let unknown = recheck_build_output_decision(
+            &planned,
+            &root,
+            now,
+            idle_since,
+            &policy,
+            &ProcessTable::default(),
+        );
+        assert_eq!(unknown.reason, "process_evidence_incomplete");
+
+        let outside = build_output_decision(&root, &root, now, idle_since, &policy, &none);
+        assert_eq!(outside.reason, "outside_worktree");
+
+        let checked =
+            recheck_build_output_decision(&planned, &root, now, idle_since, &policy, &none);
+        assert_eq!(
+            apply_clean_decision(&checked, true).unwrap().reason,
+            "removed"
+        );
+        assert!(!output.exists());
+        assert!(root.exists());
     }
 
     #[test]

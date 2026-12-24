@@ -4008,9 +4008,10 @@ fn run_hygiene(
 ) -> Result<ix_board::host_hygiene::HygieneReport, Error> {
     use ix_board::host_hygiene::{
         CleanDecision, HostPolicy, HygieneConfig, HygieneReport, MountSafety, ProcessEvidenceScope,
-        apply_clean_decision, canonicalize_worktree_root, clean_decision,
-        cleanup_owned_by_current_user, discover_targets, free_disk_bytes, is_build_command,
-        mount_safety, mount_table_covers, newest_mtime_under, recheck_clean_decision,
+        apply_clean_decision, build_output_decision, canonicalize_worktree_root, clean_decision,
+        cleanup_owned_by_current_user, discover_build_targets, discover_targets, free_disk_bytes,
+        is_build_command, ix_build_target_root, mount_safety, mount_table_covers,
+        newest_mtime_under, recheck_build_output_decision, recheck_clean_decision,
         system_mount_table, system_process_table, system_process_table_scoped,
     };
     use std::time::{Duration, SystemTime};
@@ -4082,8 +4083,18 @@ fn run_hygiene(
     let mtime_scan_entries = config.mtime_scan_entries.unwrap_or(100_000);
     let mtime_scan_duration = Duration::from_millis(config.mtime_scan_duration_ms.unwrap_or(2_000));
     let free_bytes = free_disk_bytes(&root).ok();
-    let (processes, scope) =
-        system_process_table_scoped(std::slice::from_ref(&root)).unwrap_or_default();
+    let build_root = config
+        .build_target_root
+        .clone()
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .and_then(|home| ix_build_target_root(std::path::Path::new(&home)))
+        })
+        .and_then(|configured| canonicalize_worktree_root(&configured).ok());
+    let protected_roots: Vec<PathBuf> = std::iter::once(root.clone())
+        .chain(build_root.clone())
+        .collect();
+    let (processes, scope) = system_process_table_scoped(&protected_roots).unwrap_or_default();
     let mounts = system_mount_table().ok();
     let root_mount_safety = if mounts
         .as_ref()
@@ -4145,11 +4156,35 @@ fn run_hygiene(
     } else {
         ix_board::host_hygiene::Discovery::default()
     };
+    let build_discovery = match &build_root {
+        Some(build_root)
+            if mounts
+                .as_ref()
+                .is_some_and(|mounts| mount_table_covers(build_root, mounts)) =>
+        {
+            discover_build_targets(build_root, mounts.as_deref().unwrap_or_default(), bounds)
+                .map_err(|error| Error::ProgramReview {
+                    message: format!("cannot discover build targets: {error}"),
+                })?
+        }
+        _ => ix_board::host_hygiene::Discovery::default(),
+    };
+    let discovery_incomplete = discovery.incomplete.or(build_discovery.incomplete);
     // A partial target list is never acted on.
-    let apply = apply && discovery.incomplete.is_none();
-    let discovered = discovery.targets;
+    let apply = apply && discovery_incomplete.is_none();
+    let discovered = discovery
+        .targets
+        .into_iter()
+        .map(|(target, worktree)| (target, worktree, false))
+        .chain(
+            build_discovery
+                .targets
+                .into_iter()
+                .map(|(directory, build_root)| (directory, build_root, true)),
+        );
     let mut targets = Vec::new();
-    for (target, worktree) in discovered {
+    for (target, worktree, build_output) in discovered {
+        let anchor = if build_output { &worktree } else { &root };
         if !cleanup_owned_by_current_user(&target, &worktree) {
             targets.push(CleanDecision {
                 target,
@@ -4159,7 +4194,7 @@ fn run_hygiene(
             });
             continue;
         }
-        let safety = mount_safety(&target, &root, mounts.as_deref().unwrap_or_default());
+        let safety = mount_safety(&target, anchor, mounts.as_deref().unwrap_or_default());
         if safety != MountSafety::Safe {
             targets.push(CleanDecision {
                 target,
@@ -4176,20 +4211,35 @@ fn run_hygiene(
         }
         let modified = newest_mtime_under(&target, mtime_scan_entries, mtime_scan_duration)
             .unwrap_or_else(|_| SystemTime::now());
-        let mut decision = clean_decision(&target, &worktree, now, modified, &policy, &processes);
+        let mut decision = if build_output {
+            build_output_decision(&target, &worktree, now, modified, &policy, &processes)
+        } else {
+            clean_decision(&target, &worktree, now, modified, &policy, &processes)
+        };
         if apply && decision.eligible {
-            let latest = system_process_table(std::slice::from_ref(&root)).unwrap_or_default();
+            let latest = system_process_table(&protected_roots).unwrap_or_default();
             let newest_modified =
                 newest_mtime_under(&target, mtime_scan_entries, mtime_scan_duration)
                     .unwrap_or_else(|_| SystemTime::now());
-            decision = recheck_clean_decision(
-                &decision,
-                &worktree,
-                SystemTime::now(),
-                newest_modified,
-                &policy,
-                &latest,
-            );
+            decision = if build_output {
+                recheck_build_output_decision(
+                    &decision,
+                    &worktree,
+                    SystemTime::now(),
+                    newest_modified,
+                    &policy,
+                    &latest,
+                )
+            } else {
+                recheck_clean_decision(
+                    &decision,
+                    &worktree,
+                    SystemTime::now(),
+                    newest_modified,
+                    &policy,
+                    &latest,
+                )
+            };
             if decision.eligible && cleanup_owned_by_current_user(&target, &worktree) {
                 decision = apply_clean_decision(&decision, true).unwrap_or_else(|error| {
                     let mut failed = decision.clone();
@@ -4216,7 +4266,7 @@ fn run_hygiene(
         process_evidence_scope: ProcessEvidenceScope::CurrentUser,
         mount_table_complete,
         unsupported: false,
-        discovery_incomplete: discovery.incomplete,
+        discovery_incomplete,
         cleanup_job: None,
     })
 }
