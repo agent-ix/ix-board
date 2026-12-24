@@ -370,13 +370,15 @@ impl Editor<'_> {
             "its pull requests merged while the change is {state}{ticket_state}; the lifecycle \
              declares no move from {state} that a merge makes, so the plan keeps it {state}"
         );
-        let said = self
-            .plan
-            .history
-            .iter()
-            .rev()
-            .find(|event| event.item == ticket)
-            .is_some_and(|event| event.reason.as_deref() == Some(reason.as_str()));
+        // Said once for each state the change is in, whatever else was recorded since.
+        let opening = format!("its pull requests merged while the change is {state}");
+        let said = self.plan.history.iter().any(|event| {
+            event.item == ticket
+                && event
+                    .reason
+                    .as_deref()
+                    .is_some_and(|said| said.starts_with(&opening))
+        });
         if !said {
             self.plan.history.push(Event {
                 reason: Some(reason),
@@ -400,10 +402,10 @@ impl Editor<'_> {
         let Some(change) = self.plan.change(ticket) else {
             return Ok(());
         };
-        if change.status.wait.is_some()
-            || rules
-                .lifecycle(Kind::Change, ticket, &change.status)?
-                .is_final(&change.status.state)
+        let wait = change.status.wait.is_some();
+        if rules
+            .lifecycle(Kind::Change, ticket, &change.status)?
+            .is_final(&change.status.state)
         {
             return Ok(());
         }
@@ -417,6 +419,9 @@ impl Editor<'_> {
             return Ok(());
         };
         self.note_merge_outside_the_plan(ticket, pack, observed);
+        if wait {
+            return Ok(());
+        }
         if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
             return Ok(());
         }

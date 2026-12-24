@@ -2619,6 +2619,41 @@ fn a_merge_outside_the_plan_is_noted_once_even_when_the_ticket_is_already_closed
     // Said once.
     let again = desk.done("controller", |e| e.controller());
     assert!(again.iter().all(|e| e.item != "EX-1"), "{again:?}");
-    // A change whose merge the lifecycle does make from its state is not noted: it moves.
-    assert!(*sources.closed.borrow() == Vec::<String>::new());
+    // A change whose merge the lifecycle does make from its state is not noted, only moved or
+    // left: EX-3 is in Checking, where `finish` is declared on the merged facts.
+    desk.done("add", |e| e.add(&tickets(3..=3), REPO));
+    desk.moves("EX-3", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-3", Some(LANE)));
+    desk.moves("EX-3", &["begin", "present"]);
+    sources.say("EX-3", "checked", true);
+    sources.say("EX-3", "reviewed", false);
+    sources.say("EX-3", "closed", false);
+    let events = desk.done("controller", |e| e.controller());
+    assert!(
+        events.iter().all(|e| e.item != "EX-3"
+            || e.reason
+                .as_ref()
+                .is_none_or(|r| !r.contains("merged while"))),
+        "{events:?}"
+    );
+    // A held change that merged outside the plan is noted too, once, and stays held.
+    desk.done("add", |e| e.add(&tickets(4..=4), REPO));
+    desk.moves("EX-4", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-4", Some(LANE)));
+    desk.moves("EX-4", &["begin"]);
+    desk.done("hold", |e| e.hold("EX-4", Some("pause"), waits("someone")));
+    sources.say("EX-4", "checked", true);
+    sources.say("EX-4", "closed", false);
+    let events = desk.done("controller", |e| e.controller());
+    assert!(
+        events.iter().any(|e| e.item == "EX-4"
+            && e.reason
+                .as_ref()
+                .is_some_and(|r| r.contains("merged while"))),
+        "{events:?}"
+    );
+    // When its ticket then reads closed, the note is not said again.
+    sources.say("EX-4", "closed", true);
+    let again = desk.done("controller", |e| e.controller());
+    assert!(again.iter().all(|e| e.item != "EX-4"), "{again:?}");
 }
