@@ -2732,3 +2732,59 @@ fn a_ticket_the_tracker_had_already_closed_is_recorded_as_already_closed() {
     // The change still moves on: the ticket is closed, whoever closed it.
     assert_eq!(desk.state("EX-1"), "Done");
 }
+
+#[test]
+#[trace("FR-076-AC-17")]
+fn an_already_closed_ticket_is_recorded_once_even_when_the_facts_still_read_it_open() {
+    let sources = Sources::at("aaa");
+    // The pull request also names an open second ticket, so the facts keep reading `closed`
+    // false, while the tracker, read fresh, has this ticket completed.
+    sources.already_closed.borrow_mut().push("EX-1".to_owned());
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", false);
+    sources.say("EX-1", "closed", false);
+    let lines = |desk: &Desk| {
+        desk.plan
+            .history
+            .iter()
+            .filter(|e| {
+                e.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("EX-1 was already closed in the tracker"))
+            })
+            .count()
+    };
+    desk.done("controller", |e| e.controller());
+    assert_eq!(lines(&desk), 1);
+    let asked = sources.closed.borrow().len();
+    for _ in 0..2 {
+        desk.done("controller", |e| e.controller());
+    }
+    assert_eq!(lines(&desk), 1, "said once");
+    assert_eq!(sources.closed.borrow().len(), asked, "not asked again");
+}
+
+#[test]
+#[trace("FR-076-AC-23")]
+fn the_note_of_a_merge_outside_the_plan_says_the_ticket_is_closed_when_the_tracker_has_it_closed() {
+    let sources = Sources::at("aaa");
+    sources.already_closed.borrow_mut().push("EX-1".to_owned());
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(1);
+    // Never walked through the plan; its facts read the ticket open (another ticket of its pull
+    // request is open) but the tracker has it closed.
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "closed", false);
+    let events = desk.done("controller", |e| e.controller());
+    let note = events
+        .iter()
+        .filter_map(|e| e.reason.as_deref())
+        .find(|r| r.contains("merged while the change is"))
+        .expect("the merge is noted");
+    assert!(note.contains("its ticket is already closed"), "{note}");
+}

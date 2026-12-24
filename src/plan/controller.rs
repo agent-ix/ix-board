@@ -419,12 +419,26 @@ impl Editor<'_> {
         let Ok(observed) = read else {
             return Ok(());
         };
-        self.note_merge_outside_the_plan(ticket, pack, observed);
-        if wait {
-            return Ok(());
+        if !wait {
+            self.close_when_due(ticket, pack, observed);
         }
+        // After the close, so that a ticket found closed is said to be closed.
+        self.note_merge_outside_the_plan(ticket, pack, observed);
+        Ok(())
+    }
+
+    /// Closes the ticket in the tracker when the facts the pack names for it hold. A close is
+    /// recorded once: a ticket whose history already has its close line is not asked again.
+    #[implements("FR-076-AC-17")]
+    fn close_when_due(
+        &mut self,
+        ticket: &str,
+        pack: &crate::flow::pack::Pack,
+        observed: &mut BTreeMap<String, FactValue>,
+    ) {
+        let rules = self.rules();
         if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
-            return Ok(());
+            return;
         }
         match rules
             .observations()
@@ -438,12 +452,30 @@ impl Editor<'_> {
                     "its pull requests only refer to the ticket (Refs): a pull request closes it \
                      by saying `Closes` before it",
                 );
-                return Ok(());
+                return;
             }
             Some(Err(reason)) => {
                 self.skip(ticket, "close ticket", reason);
-                return Ok(());
+                return;
             }
+        }
+        // Recorded once: a ticket the history already says was closed is not asked again, and
+        // the facts it closes on read true, so the move that waits for it is still made.
+        let closed_line = format!("closed {ticket} in the tracker");
+        let found_line = format!("{ticket} was already closed in the tracker");
+        let said = self.plan.history.iter().any(|event| {
+            event.item == ticket
+                && event.reason.as_deref().is_some_and(|said| {
+                    said.starts_with(&closed_line) || said.starts_with(&found_line)
+                })
+        });
+        if said {
+            for (name, wanted) in &pack.closes_ticket {
+                if !wanted {
+                    observed.insert(name.clone(), FactValue::Boolean(true));
+                }
+            }
+            return;
         }
         let closed = rules
             .observations()
@@ -470,7 +502,6 @@ impl Editor<'_> {
             }
             Err(reason) => self.skip(ticket, "close ticket", reason),
         }
-        Ok(())
     }
 
     /// The moves of a change that are due on the facts its sources give, one after the other.
