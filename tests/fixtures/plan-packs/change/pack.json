@@ -29,7 +29,7 @@
   ],
   "closes_ticket": { "checked": true, "closed": false },
   "operations": {
-    "finish": { "sets": { "done": true }, "when": { "checked": true, "reviewed": true } }
+    "finish": { "sets": { "done": true }, "when": { "checked": true, "reviewed": true, "closed": true } }
   },
   "states": {
     "first_match": [

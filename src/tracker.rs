@@ -377,7 +377,11 @@ impl<G: GraphQl> LinearTracker<G> {
             .ok_or_else(|| format!("ticket {key} not found"))?;
         match issue.state.kind.as_str() {
             "completed" => return Ok(()),
-            "canceled" => return Err(format!("{key} was cancelled, and is left as it is")),
+            "canceled" | "duplicate" => {
+                return Err(format!(
+                    "{key} was cancelled or is a duplicate, and is left as it is"
+                ));
+            }
             _ => {}
         }
         let mut completed = issue
@@ -469,10 +473,12 @@ mod complete_tests {
         let replies = Replies::new(vec![Ok(states("completed", done_states()))]);
         LinearTracker(&replies).complete("EX-1").unwrap();
         assert_eq!(replies.asked.borrow().len(), 1);
-        let replies = Replies::new(vec![Ok(states("canceled", done_states()))]);
-        let error = LinearTracker(&replies).complete("EX-1").unwrap_err();
-        assert!(error.contains("cancelled"), "{error}");
-        assert_eq!(replies.asked.borrow().len(), 1);
+        for kind in ["canceled", "duplicate"] {
+            let replies = Replies::new(vec![Ok(states(kind, done_states()))]);
+            let error = LinearTracker(&replies).complete("EX-1").unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            assert_eq!(replies.asked.borrow().len(), 1);
+        }
     }
 
     #[test]

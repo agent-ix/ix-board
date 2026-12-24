@@ -1712,6 +1712,7 @@ fn the_controller_moves_a_change_the_sources_say_is_due_and_lists_one_it_cannot_
     }
     sources.say("EX-1", "checked", true);
     sources.say("EX-1", "reviewed", true);
+    sources.say("EX-1", "closed", true);
     let mut skipped = Vec::new();
     let events = desk.done("controller", |e| {
         e.controller()?;
@@ -2020,8 +2021,8 @@ fn a_build_that_could_not_be_submitted_is_listed_and_tried_again() {
 }
 
 #[test]
-#[trace("FR-076-AC-17", "FR-076-AC-15")]
-fn a_ticket_that_cannot_be_closed_is_listed_and_its_change_waits_for_it() {
+#[trace("FR-076-AC-17")]
+fn a_ticket_that_cannot_be_closed_is_listed_and_tried_again_and_a_held_change_is_left_alone() {
     let sources = Sources::at("aaa");
     *sources.no_tracker.borrow_mut() = true;
     let mut desk = Desk::new(rules_over(&sources));
@@ -2064,4 +2065,37 @@ fn a_ticket_that_cannot_be_closed_is_listed_and_its_change_waits_for_it() {
     *sources.no_tracker.borrow_mut() = false;
     desk.done("controller", |e| e.controller());
     assert_eq!(*sources.closed.borrow(), ["EX-1"]);
+}
+
+#[test]
+#[trace("FR-076-AC-15")]
+fn a_merged_change_whose_ticket_is_open_and_whose_pack_does_not_close_it_waits_for_the_ticket() {
+    let sources = Sources::at("aaa");
+    let mut layout = dirs(&packs());
+    layout.change_pack = Some(packs().join("change-no-close"));
+    let rules = Rules::load(&layout, Box::new(Fixture))
+        .unwrap()
+        .with_observations(Box::new(sources.clone()));
+    let mut desk = Desk::new(rules);
+    desk.add(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", true);
+    sources.say("EX-1", "closed", false);
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert_eq!(desk.state("EX-1"), "Checking");
+    assert!(sources.closed.borrow().is_empty());
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.item == "EX-1" && s.reason.contains("closed to be true")),
+        "{skipped:?}"
+    );
 }
