@@ -242,7 +242,7 @@ mod render {
 }
 
 /// The actions file of a program, beside the fleet ledger in the user state directory.
-fn program_actions(program: &str) -> Result<PathBuf, String> {
+pub(crate) fn program_actions(program: &str) -> Result<PathBuf, String> {
     let ledger = crate::fleet::ledger::default_path().map_err(|e| e.to_string())?;
     actions_in(ledger.parent().unwrap_or(&ledger), program)
 }
