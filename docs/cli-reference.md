@@ -259,6 +259,10 @@ file, creating it when missing. Each line holds the time, the pack's lifecycle,
 the change, its observed facts, the state the pack names from them and the rules
 that did not hold. `state` is null when a fact that decides it was not read.
 
+A pack can name the fact that says when a change entered its state
+(`states.entered_as`) and, per state, the times it is read from
+(`entered_from`). The latest of those times is the start.
+
 The JSON report has format `flow-check/1`:
 
 | Field | Holds |
@@ -267,7 +271,7 @@ The JSON report has format `flow-check/1`:
 | `findings` | Per broken rule: subject (the change), URL, tickets, title, limit, the operands FSL compared, and each fact with its value, source and read time |
 | `cannot_tell` | Per rule that could not be told: subject, the missing facts with their reasons, and FSL's cause |
 | `subjects` | Every change with all its facts and missing facts |
-| `unavailable` | Sources that were not read |
+| `unavailable` | Sources that were not read. Linear tickets are listed here when only an expired cached copy was available; the copy is not used. |
 
 [FR-071](../spec/functional/FR-071-flow-check.md) states how each fact is
 derived.

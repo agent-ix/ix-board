@@ -41,11 +41,12 @@
   ],
   "states": {
     "about": "The first entry whose facts all match names the state.",
+    "entered_as": "in_state_since",
     "first_match": [
-      { "state": "Sent", "when": { "merged": true } },
+      { "state": "Sent", "when": { "merged": true }, "entered_from": ["merged_at"] },
       { "state": "Heavy", "when": { "merged": false, "parcel_weight": 21 } },
       { "state": "Unscanned", "when": { "last_push_at": null } },
-      { "state": "Waiting", "when": {} }
+      { "state": "Waiting", "when": {}, "entered_from": ["last_push_at", "wait_ended_at"] }
     ]
   }
 }

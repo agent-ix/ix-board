@@ -70,11 +70,19 @@ impl FactValue {
             FactType::Time if value.is_null() => Some(Self::Time(None)),
             FactType::Time => value
                 .as_str()
-                .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-                .map(|time| Self::Time(Some(time.timestamp()))),
+                .and_then(time_seconds)
+                .map(|seconds| Self::Time(Some(seconds))),
         };
         parsed.ok_or_else(|| format!("{value} is not a {kind:?} fact").to_lowercase())
     }
+}
+
+/// Unix seconds of RFC 3339 text.
+#[must_use]
+pub(super) fn time_seconds(text: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.timestamp())
 }
 
 /// RFC 3339 UTC text of Unix seconds.
@@ -130,6 +138,8 @@ struct StatesFile {
     /// Prose for the reader of the pack.
     #[serde(default, rename = "about")]
     _about: Option<String>,
+    #[serde(default)]
+    entered_as: Option<String>,
     first_match: Vec<StatePattern>,
 }
 
@@ -141,6 +151,9 @@ pub struct StatePattern {
     pub state: String,
     /// The value each fact must have, spelled as in a case file.
     pub when: BTreeMap<String, serde_json::Value>,
+    /// The times the start of the state is read from: the latest that happened.
+    #[serde(default)]
+    pub entered_from: Vec<String>,
 }
 
 impl StatePattern {
@@ -228,6 +241,8 @@ pub struct Pack {
     pub rules: Vec<Rule>,
     /// The state list, first match first; empty when the pack has none.
     pub states: Vec<StatePattern>,
+    /// The fact that says when a subject entered its state.
+    pub entered_as: Option<String>,
 }
 
 fn invalid(path: &Path, reason: impl std::fmt::Display) -> FlowError {
@@ -292,6 +307,18 @@ impl Pack {
                 ));
             }
         }
+        let (states, entered_as) = file.states.map_or_else(
+            || (Vec::new(), None),
+            |states| (states.first_match, states.entered_as),
+        );
+        if entered_as.is_none()
+            && let Some(entry) = states.iter().find(|entry| !entry.entered_from.is_empty())
+        {
+            return Err(invalid(
+                &path,
+                format!("state {} has entered_from without entered_as", entry.state),
+            ));
+        }
         let source = |name: &str| {
             let path = dir.join(name);
             if path.is_file() {
@@ -312,9 +339,8 @@ impl Pack {
             limit_field: file.limit_field,
             limits: limits.values,
             rules: file.rules,
-            states: file
-                .states
-                .map_or_else(Vec::new, |states| states.first_match),
+            states,
+            entered_as,
             dir,
         })
     }
@@ -329,15 +355,15 @@ impl Pack {
         })
     }
 
-    /// The state the pack names for `facts`: the first entry that matches. `None` when the pack
+    /// The entry that names the state for `facts`: the first that matches. `None` when the pack
     /// has no state list, no entry matches, or a fact that was not read decides an entry before
     /// the first match.
     #[must_use]
     #[implements("FR-071-AC-12")]
-    pub fn state(&self, facts: &BTreeMap<String, FactValue>) -> Option<&str> {
+    pub fn state(&self, facts: &BTreeMap<String, FactValue>) -> Option<&StatePattern> {
         for pattern in &self.states {
             if pattern.matches(facts)? {
-                return Some(&pattern.state);
+                return Some(pattern);
             }
         }
         None

@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::FlowError;
 use super::fsl::{Cause, Evaluator, Job, Verdict};
-use super::pack::{FactType, FactValue, Limit, Pack, time_text};
+use super::pack::{FactType, FactValue, Limit, Pack, StatePattern, time_text};
 
 /// One observed fact.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -161,6 +161,62 @@ pub struct Assessment {
     pub subjects: Vec<Subject>,
 }
 
+/// Sets the state the pack names for `subject` and the fact that says when it was entered.
+#[implements("FR-071-AC-12", "FR-071-AC-13")]
+pub(super) fn name_state(pack: &Pack, subject: &mut Subject) {
+    let values = subject
+        .facts
+        .iter()
+        .map(|(name, fact)| (name.clone(), fact.value))
+        .collect();
+    let entry = pack.state(&values);
+    subject.state = entry.map(|entry| entry.state.clone());
+    let Some(entered_as) = &pack.entered_as else {
+        return;
+    };
+    // The pack decides the start of a state, so what the source gave under that name is dropped.
+    subject.facts.remove(entered_as);
+    subject.missing.remove(entered_as);
+    match entered(entry, subject) {
+        Ok(start) => {
+            subject.facts.insert(entered_as.clone(), start);
+        }
+        Err(reason) => subject.leave_out(entered_as, reason),
+    }
+}
+
+/// The latest time the entry reads its start from, or why there is none.
+fn entered(entry: Option<&StatePattern>, subject: &Subject) -> Result<Observed, String> {
+    let entry = entry.ok_or("the state is not known")?;
+    if entry.entered_from.is_empty() {
+        return Err(format!(
+            "the pack does not say when {} was entered",
+            entry.state
+        ));
+    }
+    let mut latest: Option<(i64, Observed)> = None;
+    for name in &entry.entered_from {
+        let fact = subject
+            .fact(name, FactType::Time)
+            .map_err(|reason| format!("{name}: {reason}"))?;
+        if let FactValue::Time(Some(at)) = fact.value
+            && latest.as_ref().is_none_or(|(other, _)| at > *other)
+        {
+            let source = format!("{name}, {}", fact.source);
+            latest = Some((
+                at,
+                Observed {
+                    source,
+                    ..fact.clone()
+                },
+            ));
+        }
+    }
+    latest
+        .map(|(_, start)| start)
+        .ok_or_else(|| format!("none of {} has happened", entry.entered_from.join(", ")))
+}
+
 /// Runs every rule of `pack` on every subject, in the order given.
 ///
 /// # Errors
@@ -173,12 +229,7 @@ pub fn evaluate(
     mut subjects: Vec<Subject>,
 ) -> Result<Assessment, FlowError> {
     for subject in &mut subjects {
-        let values = subject
-            .facts
-            .iter()
-            .map(|(name, fact)| (name.clone(), fact.value))
-            .collect();
-        subject.state = pack.state(&values).map(str::to_owned);
+        name_state(pack, subject);
     }
     // What each rule gets of each subject: only the facts of the type it declares.
     let given = subjects

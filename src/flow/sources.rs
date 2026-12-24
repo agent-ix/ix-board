@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::fsl::bounded;
-use super::observe::{Evidence, OpenEscalation, PullRequestRead, Read};
+use super::observe::{Escalation, Evidence, PullRequestRead, Read};
 use super::pack::time_text;
 use super::{FlowCode, FlowError, Unavailable};
 use crate::fleet::github::{ChangePullRequest, PullRequestReads};
@@ -19,7 +19,9 @@ use crate::fleet::lane_scope;
 use crate::retro::sources::{Page, read_all_pages};
 use crate::review::record::{self, Records};
 use crate::tracker::GraphQl;
-use crate::{LinearGraphQlSource, MarkerComment, ReadService};
+use crate::{
+    Clock, LinearGraphQlSource, MarkerComment, ReadService, WorkspaceSnapshot, WorkspaceSource,
+};
 
 /// Longest one GitHub request may take.
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(60);
@@ -177,9 +179,9 @@ fn read<T>(value: Result<T, String>) -> Read<T> {
     Read { at: now(), value }
 }
 
-/// The unresolved escalations of the relay. An entry that does not decode could name any
+/// The escalations of the relay. An entry that does not decode could name any
 /// ticket, so one makes the whole list unreadable.
-fn escalations(relay: &mut relay_core::Relay) -> Result<Vec<OpenEscalation>, String> {
+fn escalations(relay: &mut relay_core::Relay) -> Result<Vec<Escalation>, String> {
     let listed = relay
         .list(None)
         .map_err(|error| format!("relay escalations: {error}"))?;
@@ -189,8 +191,8 @@ fn escalations(relay: &mut relay_core::Relay) -> Result<Vec<OpenEscalation>, Str
     Ok(listed
         .escalations
         .into_iter()
-        .filter(|escalation| escalation.status != relay_core::EscalationStatus::Resolved)
-        .map(|escalation| OpenEscalation {
+        .map(|escalation| Escalation {
+            resolved: escalation.status == relay_core::EscalationStatus::Resolved,
             id: escalation.id.to_string(),
             ticket: escalation.filing.ticket.as_str().to_owned(),
         })
@@ -251,6 +253,52 @@ pub(super) fn pull_requests(
         .collect())
 }
 
+/// The tracker snapshot, when it is a reading of the tracker. The service answers a failed or
+/// refused read with its last copy, however old; that copy is not a reading.
+#[implements("FR-071-AC-7", "FR-071-AC-9")]
+pub(super) fn current_snapshot<S: WorkspaceSource, C: Clock>(
+    service: &mut ReadService<S, C>,
+) -> Result<WorkspaceSnapshot, String> {
+    let snapshot = service
+        .workspace_snapshot()
+        .map_err(|error| error.to_string())?;
+    match service.cache_freshness() {
+        Some(freshness) if !freshness.stale => Ok(snapshot),
+        freshness => Err(format!(
+            "{}; the last copy is from {}",
+            freshness
+                .and_then(|freshness| freshness.failure_reason.as_deref())
+                .unwrap_or("the age of the cached copy is not known"),
+            time_text(snapshot.fetched_at)
+        )),
+    }
+}
+
+/// The sources of `evidence` that were not read.
+#[implements("FR-071-AC-9")]
+pub(super) fn unread(evidence: &Evidence) -> Vec<Unavailable> {
+    [
+        ("Linear tickets", evidence.snapshot.as_ref().err()),
+        (
+            "Linear review records",
+            evidence.reviews.value.as_ref().err(),
+        ),
+        ("relay lane scopes", evidence.lanes.value.as_ref().err()),
+        (
+            "relay escalations",
+            evidence.escalations.value.as_ref().err(),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(source, error)| {
+        Some(Unavailable {
+            source: source.to_owned(),
+            reason: error?.clone(),
+        })
+    })
+    .collect()
+}
+
 /// Reads every source once. A source that fails is listed in `unavailable`, and its facts are
 /// missing.
 #[implements("FR-071-AC-9")]
@@ -277,8 +325,8 @@ pub(super) fn live(
     }));
     let snapshot = linear.and_then(|linear| {
         ReadService::open_default(linear)
-            .and_then(|mut service| service.workspace_snapshot())
             .map_err(|error| error.to_string())
+            .and_then(|mut service| current_snapshot(&mut service))
     });
     let (lanes, escalations) = match lane_scope::connect(RELAY_TIMEOUT) {
         Ok(mut relay) => (
@@ -287,24 +335,14 @@ pub(super) fn live(
         ),
         Err(error) => (read(Err(error.clone())), read(Err(error))),
     };
-    let mut note = |source: &str, error: Option<&String>| {
-        if let Some(reason) = error {
-            unavailable.push(Unavailable {
-                source: source.to_owned(),
-                reason: reason.clone(),
-            });
-        }
-    };
-    note("Linear tickets", snapshot.as_ref().err());
-    note("Linear review records", reviews.value.as_ref().err());
-    note("relay lane scopes", lanes.value.as_ref().err());
-    note("relay escalations", escalations.value.as_ref().err());
-    Ok(Evidence {
+    let evidence = Evidence {
         checked_at,
         pull_requests,
         snapshot,
         reviews,
         lanes,
         escalations,
-    })
+    };
+    unavailable.extend(unread(&evidence));
+    Ok(evidence)
 }

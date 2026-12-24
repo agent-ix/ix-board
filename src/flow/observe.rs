@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 
 use super::evaluate::Subject;
-use super::pack::FactValue;
+use super::pack::{FactValue, time_seconds};
 use crate::fleet::github::ChangePullRequest;
 use crate::fleet::pr_identity::{self, BlockIdentity};
 use crate::review::ready::{self, ReadyRequest, Reason};
@@ -38,13 +38,15 @@ pub struct PullRequestRead {
     pub last_push: Read<i64>,
 }
 
-/// An unresolved escalation in the relay.
+/// An escalation in the relay.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OpenEscalation {
+pub struct Escalation {
     /// Its id.
     pub id: String,
     /// The ticket it is filed on.
     pub ticket: String,
+    /// Whether it was decided. The relay does not record when.
+    pub resolved: bool,
 }
 
 /// Everything read for one check.
@@ -60,8 +62,8 @@ pub struct Evidence {
     pub reviews: Read<BTreeMap<String, Records>>,
     /// The tickets each lane scope lists, by lane.
     pub lanes: Read<BTreeMap<String, Vec<String>>>,
-    /// The unresolved escalations.
-    pub escalations: Read<Vec<OpenEscalation>>,
+    /// Every escalation, resolved ones included.
+    pub escalations: Read<Vec<Escalation>>,
 }
 
 /// A fact on its way into a change: the value, the source and the Unix seconds of the read.
@@ -72,6 +74,21 @@ fn set(change: &mut Subject, name: &str, fact: Fact) {
         Ok((value, source, at)) => change.observe(name, value, source, at),
         Err(reason) => change.leave_out(name, reason),
     }
+}
+
+fn cancelled(issue: &Issue) -> bool {
+    matches!(
+        issue.state_type,
+        WorkflowStateType::Canceled | WorkflowStateType::Duplicate
+    )
+}
+
+/// When a completed ticket was completed.
+fn completed_at(issue: &Issue) -> Option<i64> {
+    (issue.state_type == WorkflowStateType::Completed)
+        .then_some(issue.completed_at.as_deref())
+        .flatten()
+        .and_then(time_seconds)
 }
 
 fn terminal(issue: &Issue) -> bool {
@@ -103,25 +120,23 @@ fn tickets<'a>(pr: &ChangePullRequest, issues: &[&'a Issue]) -> Vec<&'a Issue> {
     matched
 }
 
-/// The direct blockers of the change's open tickets that are outside the change and not done.
-/// A blocker with no record counts, as in FR-070.
-#[implements("FR-071-AC-5")]
-fn open_blockers(tickets: &[&Issue], by_id: &BTreeMap<&IssueId, &Issue>) -> BTreeSet<String> {
-    let own = tickets
-        .iter()
-        .map(|issue| &issue.id)
-        .collect::<BTreeSet<_>>();
+/// The blocking tickets of `tickets` that are outside the change: the record, or the native id of
+/// one Linear did not list. An archived ticket is not listed.
+fn blockers<'a>(
+    tickets: impl IntoIterator<Item = &'a &'a Issue>,
+    own: &[&Issue],
+    by_id: &BTreeMap<&IssueId, &'a Issue>,
+) -> Vec<Result<&'a Issue, String>> {
     tickets
-        .iter()
-        .filter(|issue| !terminal(issue))
+        .into_iter()
         .flat_map(|issue| &issue.blocked_by)
-        .filter(|id| !own.contains(id))
-        .filter_map(|id| match by_id.get(id) {
-            Some(blocker) if terminal(blocker) => None,
-            Some(blocker) => Some(blocker.identifier.clone()),
-            None => Some(format!("unknown ticket {}", id.0)),
-        })
+        .filter(|id| own.iter().all(|issue| issue.id != **id))
+        .map(|id| by_id.get(id).copied().ok_or_else(|| id.0.clone()))
         .collect()
+}
+
+fn unlisted(id: &str) -> String {
+    format!("the state of blocking ticket {id} was not read: Linear does not list it")
 }
 
 /// What the review records say about one head.
@@ -317,7 +332,7 @@ impl Observer<'_> {
         set(
             change,
             "review_requested_at",
-            requested.clone().map(|at| {
+            requested.map(|at| {
                 (
                     FactValue::Time(at),
                     "later of marked ready and last push, GitHub".to_owned(),
@@ -325,19 +340,23 @@ impl Observer<'_> {
                 )
             }),
         );
-        self.ticket_facts(change, &tickets);
-        let reviewed = self.review_facts(change, pr);
-        let entered = Self::entered(change, pr, requested, reviewed);
         set(
             change,
-            "entered_state_at",
-            entered.map(|(at, source)| (FactValue::Time(Some(at)), source.to_owned(), read.at)),
+            "draft_at",
+            if pr.draft {
+                draft_since(pr).map(Some)
+            } else {
+                Ok(None)
+            }
+            .and_then(|at| github(FactValue::Time(at))),
         );
+        self.ticket_facts(change, pr, &tickets);
+        self.review_facts(change, pr);
         subject
     }
 
     #[implements("FR-071-AC-5", "FR-071-AC-7")]
-    fn ticket_facts(&self, change: &mut Subject, tickets: &[&Issue]) {
+    fn ticket_facts(&self, change: &mut Subject, pr: &ChangePullRequest, tickets: &[&Issue]) {
         set(
             change,
             "ticket_ready",
@@ -350,50 +369,59 @@ impl Observer<'_> {
                     Ok(_) => "no ticket is matched to the pull request".to_owned(),
                     Err(error) => format!("Linear was not read: {error}"),
                 };
-                for fact in ["closed", "cancelled", "blocked", "assigned", "escalated"] {
+                for fact in [
+                    "closed",
+                    "closed_at",
+                    "cancelled",
+                    "blocked",
+                    "wait_ended_at",
+                    "assigned",
+                    "escalated",
+                ] {
                     set(change, fact, Err(reason.clone()));
                 }
                 return;
             }
         };
-        set(
-            change,
-            "closed",
-            Ok((
-                FactValue::Boolean(tickets.iter().all(|issue| terminal(issue))),
-                "Linear ticket state".to_owned(),
-                fetched_at,
-            )),
-        );
-        let cancelled = |issue: &&Issue| {
-            matches!(
-                issue.state_type,
-                WorkflowStateType::Canceled | WorkflowStateType::Duplicate
-            )
+        let state = |value: FactValue| -> Fact {
+            Ok((value, "Linear ticket state".to_owned(), fetched_at))
         };
+        let kept = tickets
+            .iter()
+            .filter(|issue| !cancelled(issue))
+            .collect::<Vec<_>>();
+        let closed = !kept.is_empty() && kept.iter().all(|issue| terminal(issue));
+        set(change, "closed", state(FactValue::Boolean(closed)));
         set(
             change,
             "cancelled",
-            Ok((
-                FactValue::Boolean(tickets.iter().all(cancelled)),
-                "Linear ticket state".to_owned(),
-                fetched_at,
-            )),
+            state(FactValue::Boolean(kept.is_empty())),
         );
-        let blockers = open_blockers(tickets, &self.by_id);
+        let closed_at = if closed {
+            kept.iter()
+                .map(|issue| completed_at(issue))
+                .collect::<Option<Vec<_>>>()
+                .map(|times| times.into_iter().max())
+                .ok_or_else(|| "Linear does not say when the ticket was completed".to_owned())
+        } else {
+            Ok(None)
+        };
         set(
             change,
-            "blocked",
-            Ok((
-                FactValue::Boolean(!blockers.is_empty()),
-                if blockers.is_empty() {
-                    "Linear blocked-by relations".to_owned()
-                } else {
-                    let names = blockers.into_iter().collect::<Vec<_>>().join(", ");
-                    format!("Linear blocked-by relations: {names}")
-                },
-                fetched_at,
-            )),
+            "closed_at",
+            closed_at.and_then(|at| state(FactValue::Time(at))),
+        );
+        set(change, "blocked", self.blocked(tickets, fetched_at));
+        set(
+            change,
+            "wait_ended_at",
+            self.wait_ended(pr, tickets).map(|at| {
+                (
+                    FactValue::Time(at),
+                    "Linear blocked-by relations and relay escalations".to_owned(),
+                    fetched_at,
+                )
+            }),
         );
         let ours = |ticket: &str| {
             tickets
@@ -431,7 +459,7 @@ impl Observer<'_> {
                 .map(|open| {
                     let ids = open
                         .iter()
-                        .filter(|escalation| ours(&escalation.ticket))
+                        .filter(|escalation| !escalation.resolved && ours(&escalation.ticket))
                         .map(|escalation| escalation.id.as_str())
                         .collect::<Vec<_>>();
                     (
@@ -448,12 +476,89 @@ impl Observer<'_> {
         );
     }
 
-    #[implements("FR-071-AC-6")]
-    fn review_facts(
+    /// Whether an open ticket of the change waits on a ticket outside it.
+    #[implements("FR-071-AC-5", "FR-071-AC-7")]
+    fn blocked(&self, tickets: &[&Issue], fetched_at: i64) -> Fact {
+        let open = tickets.iter().filter(|issue| !terminal(issue));
+        let mut waits = BTreeSet::new();
+        let mut unread = None;
+        for blocker in blockers(open, tickets, &self.by_id) {
+            match blocker {
+                Ok(blocker) if terminal(blocker) => {}
+                Ok(blocker) => {
+                    waits.insert(blocker.identifier.as_str());
+                }
+                Err(id) => unread = Some(id),
+            }
+        }
+        if waits.is_empty() {
+            if let Some(id) = unread {
+                return Err(unlisted(&id));
+            }
+            return Ok((
+                FactValue::Boolean(false),
+                "Linear blocked-by relations".to_owned(),
+                fetched_at,
+            ));
+        }
+        let names = waits.into_iter().collect::<Vec<_>>().join(", ");
+        Ok((
+            FactValue::Boolean(true),
+            format!("Linear blocked-by relations: {names}"),
+            fetched_at,
+        ))
+    }
+
+    /// The latest end of a wait of the change since its pull request was opened, `None` when none
+    /// ended. An end that is not recorded is an error, unless it was before the pull request.
+    #[implements("FR-071-AC-5", "FR-071-AC-7")]
+    fn wait_ended(
         &self,
-        change: &mut Subject,
         pr: &ChangePullRequest,
-    ) -> Result<Reviewed, String> {
+        tickets: &[&Issue],
+    ) -> Result<Option<i64>, String> {
+        let escalations = self
+            .evidence
+            .escalations
+            .value
+            .as_ref()
+            .map_err(|error| format!("relay escalations were not read: {error}"))?;
+        if let Some(resolved) = escalations.iter().find(|escalation| {
+            escalation.resolved
+                && tickets
+                    .iter()
+                    .any(|issue| issue.identifier.eq_ignore_ascii_case(&escalation.ticket))
+        }) {
+            return Err(format!(
+                "the relay does not record when escalation {} was resolved",
+                resolved.id
+            ));
+        }
+        let mut latest = None;
+        for blocker in blockers(tickets, tickets, &self.by_id) {
+            let blocker = blocker.map_err(|id| unlisted(&id))?;
+            if !terminal(blocker) {
+                continue;
+            }
+            // Ending a wait updates the ticket, so the last update bounds an unrecorded end.
+            let updated_at = blocker.updated_at.as_deref().and_then(time_seconds);
+            match completed_at(blocker) {
+                Some(at) if at >= pr.created_at => latest = latest.max(Some(at)),
+                Some(_) => {}
+                None if updated_at.is_some_and(|at| at < pr.created_at) => {}
+                None => {
+                    return Err(format!(
+                        "Linear does not say when the wait on {} ended",
+                        blocker.identifier
+                    ));
+                }
+            }
+        }
+        Ok(latest)
+    }
+
+    #[implements("FR-071-AC-6")]
+    fn review_facts(&self, change: &mut Subject, pr: &ChangePullRequest) {
         let reviews = &self.evidence.reviews;
         let outcome = reviews
             .value
@@ -490,40 +595,11 @@ impl Observer<'_> {
             "review_rounds",
             fact(&|r| FactValue::Integer(r.heads)),
         );
-        outcome
-    }
-
-    /// When the change entered the condition it is in now, and what that was read from.
-    #[implements("FR-071-AC-5", "FR-071-AC-7")]
-    fn entered(
-        change: &Subject,
-        pr: &ChangePullRequest,
-        requested: Result<Option<i64>, String>,
-        reviewed: Result<Reviewed, String>,
-    ) -> Result<(i64, &'static str), String> {
-        if let Some(at) = pr.merged_at {
-            return Ok((at, "GitHub merge time"));
-        }
-        for wait in ["blocked", "escalated"] {
-            match change.facts.get(wait).map(|fact| fact.value) {
-                Some(FactValue::Boolean(false)) => {}
-                Some(_) => return Err(format!("it is {wait}, and the start is not recorded")),
-                None => return Err(format!("whether it is {wait} is not known")),
-            }
-        }
-        if pr.draft {
-            return draft_since(pr).map(|at| (at, "GitHub draft time"));
-        }
-        let reviewed = reviewed?;
-        if reviewed.recorded {
-            return reviewed
-                .latest
-                .map(|at| (at, "latest Linear review record of the head"))
-                .ok_or_else(|| "the review record has no time".to_owned());
-        }
-        requested?
-            .map(|at| (at, "later of marked ready and last push, GitHub"))
-            .ok_or_else(|| "no review was requested".to_owned())
+        set(
+            change,
+            "findings_recorded_at",
+            fact(&|r| FactValue::Time(r.latest.filter(|_| r.recorded && r.open))),
+        );
     }
 }
 

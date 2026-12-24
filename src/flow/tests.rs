@@ -4,25 +4,30 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{CommandFactory, Parser};
 use ix_trace_rs::trace;
 use serde_json::{Value, json};
 
 use super::check::CheckReport;
-use super::evaluate::{Subject, evaluate};
+use super::evaluate::{Subject, evaluate, name_state};
 use super::fsl::{Evaluator, Job, Verdict, bounded, evaluation, snapshot, witness_text};
 use super::log;
-use super::observe::{Evidence, OpenEscalation, PullRequestRead, Read, observe};
-use super::pack::{FactValue, Pack, load_cases};
+use super::observe::{Escalation, Evidence, PullRequestRead, Read, observe};
+use super::pack::{FactValue, Pack, StatePattern, load_cases};
 use super::replay::replay;
 use super::{Command, FlowCode, PackArgs, Unavailable, sources};
 use crate::fleet::github::{ChangePullRequest, PullRequestReads, fixture};
 use crate::fleet::pr_identity::tests::ticket;
 use crate::review::record::{self, Records};
 use crate::review::tests::recorded_review;
-use crate::{Issue, IssueId, WorkflowStateType, WorkspaceSnapshot};
+use crate::{
+    Clock, Error, Issue, IssueId, ReadService, WorkflowStateType, WorkspaceSnapshot,
+    WorkspaceSource,
+};
 
 /// Unix seconds of 2026-01-01T00:00:00Z.
 const DAY: i64 = 1_767_225_600;
@@ -103,6 +108,16 @@ fn the_pack_and_the_binary_are_named_by_the_caller() {
     assert_eq!(args.pack.pack, Some("/p".into()));
     assert_eq!(args.pack.fsl, Path::new("/f"));
     assert_eq!(args.merged_within, 24 * 3600);
+
+    for command in Cli::command().get_subcommands() {
+        for (argument, variable) in [("pack", "IX_BOARD_FLOW_PACK"), ("fsl", "IX_BOARD_FSL")] {
+            let found = command
+                .get_arguments()
+                .find(|found| found.get_id() == argument)
+                .and_then(clap::Arg::get_env);
+            assert_eq!(found, Some(variable.as_ref()), "{}", command.get_name());
+        }
+    }
 }
 
 #[test]
@@ -493,14 +508,15 @@ fn github_facts_carry_their_value_source_and_read_time() {
     pr.draft_change = Some((false, DAY + 95));
     let change = one(&evidence(pr.clone(), vec![ticket("PROG-1", &[])]));
     assert_eq!(time(&change, "review_requested_at"), None);
-    assert_eq!(time(&change, "entered_state_at"), Some(95));
+    assert_eq!(time(&change, "draft_at"), Some(95));
 
     pr.draft = false;
     pr.conflicting = None;
     pr.merged_at = Some(DAY + 100);
     let change = one(&evidence(pr, Vec::new()));
     assert_eq!(yes(&change, "conflicting"), Some(false));
-    assert_eq!(time(&change, "entered_state_at"), Some(100));
+    assert_eq!(time(&change, "merged_at"), Some(100));
+    assert_eq!(time(&change, "draft_at"), None);
 }
 
 #[test]
@@ -511,39 +527,306 @@ fn ticket_facts_come_from_the_tickets_of_the_change() {
     let mut blocker = ticket("PROG-2", &[]);
     let mut open = evidence(pull_request(42), vec![own.clone(), blocker.clone()]);
     open.lanes = source(BTreeMap::from([("lane-a".into(), vec!["PROG-1".into()])]));
-    open.escalations = source(vec![OpenEscalation {
-        id: "e1".into(),
-        ticket: "PROG-1".into(),
-    }]);
+    open.escalations = source(vec![escalation("PROG-1", false)]);
     let change = one(&open);
     assert_eq!(yes(&change, "closed"), Some(false));
     assert_eq!(yes(&change, "assigned"), Some(true));
     assert_eq!(yes(&change, "blocked"), Some(true));
     assert!(change.facts["blocked"].source.contains("PROG-2"));
     assert_eq!(yes(&change, "escalated"), Some(true));
-    assert!(change.missing.contains_key("entered_state_at"));
 
-    // A finished blocker does not block; one without a record does.
+    // A finished blocker does not block.
     blocker.state_type = WorkflowStateType::Completed;
     let change = one(&evidence(pull_request(42), vec![own.clone(), blocker]));
     assert_eq!(yes(&change, "blocked"), Some(false));
     assert_eq!(yes(&change, "escalated"), Some(false));
     assert!(change.missing.contains_key("assigned"));
+
+    // One that was not read is neither open nor done, unless another is known to be open.
+    own.blocked_by.push(IssueId("archived".into()));
     let change = one(&evidence(pull_request(42), vec![own.clone()]));
+    for fact in ["blocked", "wait_ended_at"] {
+        assert!(change.missing[fact].contains("was not read"), "{fact}");
+    }
+    let change = one(&evidence(
+        pull_request(42),
+        vec![own.clone(), ticket("PROG-2", &[])],
+    ));
     assert_eq!(yes(&change, "blocked"), Some(true));
 
-    assert_eq!(yes(&change, "cancelled"), Some(false));
-
-    own.state_type = WorkflowStateType::Canceled;
-    let change = one(&evidence(pull_request(42), vec![own.clone()]));
-    assert_eq!(yes(&change, "closed"), Some(true));
-    assert_eq!(yes(&change, "cancelled"), Some(true));
-
+    // A finished ticket waits on nothing.
     own.state_type = WorkflowStateType::Completed;
     let change = one(&evidence(pull_request(42), vec![own]));
-    assert_eq!(yes(&change, "closed"), Some(true));
-    assert_eq!(yes(&change, "cancelled"), Some(false));
     assert_eq!(yes(&change, "blocked"), Some(false));
+}
+
+fn escalation(ticket: &str, resolved: bool) -> Escalation {
+    Escalation {
+        id: "e1".into(),
+        ticket: ticket.into(),
+        resolved,
+    }
+}
+
+#[test]
+#[trace("FR-071-AC-5")]
+fn a_cancelled_ticket_is_cancelled_and_not_closed() {
+    use WorkflowStateType::{Canceled, Completed, Duplicate, Started};
+    for (states, closed, cancelled) in [
+        (vec![Started], false, false),
+        (vec![Canceled], false, true),
+        (vec![Duplicate, Canceled], false, true),
+        (vec![Completed], true, false),
+        (vec![Completed, Canceled], true, false),
+        (vec![Completed, Started], false, false),
+        (vec![Canceled, Started], false, false),
+    ] {
+        let mut pr = pull_request(42);
+        pr.title = "[block/parcels] move them".into();
+        let issues = states
+            .iter()
+            .zip(["PROG-1", "PROG-2"])
+            .map(|(state, id)| {
+                let mut issue = ticket(id, &["block/parcels"]);
+                issue.state_type = *state;
+                if *state == Completed {
+                    issue.completed_at = Some("2026-01-01T00:03:20Z".into());
+                }
+                issue
+            })
+            .collect::<Vec<_>>();
+        let change = one(&evidence(pr, issues));
+        assert_eq!(change.tickets.len(), states.len());
+        assert_eq!(yes(&change, "closed"), Some(closed), "{states:?}");
+        assert_eq!(yes(&change, "cancelled"), Some(cancelled), "{states:?}");
+        assert_eq!(
+            time(&change, "closed_at"),
+            closed.then_some(200),
+            "{states:?}"
+        );
+    }
+}
+
+#[test]
+#[trace("FR-071-AC-5", "FR-071-AC-7")]
+fn the_end_of_a_wait_is_read_or_missing_and_never_assumed() {
+    let mut own = ticket("PROG-1", &[]);
+    own.blocked_by = vec![IssueId("PROG-2".into())];
+    let waited = |edit: &dyn Fn(&mut Issue)| {
+        let mut blocker = ticket("PROG-2", &[]);
+        edit(&mut blocker);
+        one(&evidence(pull_request(42), vec![own.clone(), blocker]))
+    };
+    // Still waiting: no end yet.
+    assert_eq!(time(&waited(&|_| {}), "wait_ended_at"), None);
+    let completed = |at: &'static str| {
+        waited(&move |blocker| {
+            blocker.state_type = WorkflowStateType::Completed;
+            blocker.completed_at = Some(at.into());
+        })
+    };
+    assert_eq!(
+        time(&completed("2026-01-01T00:05:00Z"), "wait_ended_at"),
+        Some(300)
+    );
+    // It ended before the pull request was opened.
+    assert_eq!(
+        time(&completed("2025-12-31T00:00:00Z"), "wait_ended_at"),
+        None
+    );
+    // Linear gives no end for a canceled blocker; its last update bounds it.
+    let canceled = |updated: Option<&'static str>| {
+        waited(&move |blocker| {
+            blocker.state_type = WorkflowStateType::Canceled;
+            blocker.updated_at = updated.map(str::to_owned);
+        })
+    };
+    for updated in [None, Some("2026-01-01T00:05:00Z")] {
+        assert!(canceled(updated).missing["wait_ended_at"].contains("PROG-2"));
+    }
+    assert_eq!(
+        time(&canceled(Some("2025-12-31T00:00:00Z")), "wait_ended_at"),
+        None
+    );
+
+    // The relay does not record when an escalation was resolved.
+    let mut decided = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
+    decided.escalations = source(vec![escalation("PROG-1", true)]);
+    let change = one(&decided);
+    assert_eq!(yes(&change, "escalated"), Some(false));
+    assert!(change.missing["wait_ended_at"].contains("e1"));
+    decided.escalations = source(vec![escalation("PROG-9", true)]);
+    assert_eq!(time(&one(&decided), "wait_ended_at"), None);
+}
+
+/// The example pack with states over the facts of a pull request.
+fn pull_request_states() -> Pack {
+    let mut pack = example();
+    let state = |state: &str, when: &[(&str, bool)], entered_from: &[&str]| StatePattern {
+        state: state.into(),
+        when: when
+            .iter()
+            .map(|(fact, value)| ((*fact).to_owned(), json!(value)))
+            .collect(),
+        entered_from: entered_from.iter().map(|name| (*name).to_owned()).collect(),
+    };
+    pack.states = vec![
+        state("Held", &[("blocked", true)], &[]),
+        state(
+            "Rework",
+            &[("review_recorded", true), ("findings_resolved", false)],
+            &["findings_recorded_at", "wait_ended_at"],
+        ),
+        state("Draft", &[("draft", true)], &["draft_at", "wait_ended_at"]),
+        state(
+            "Asked",
+            &[],
+            &["review_requested_at", "review_passed_at", "wait_ended_at"],
+        ),
+    ];
+    pack
+}
+
+#[test]
+#[trace("FR-071-AC-13")]
+fn the_start_of_a_state_is_the_one_its_entry_names() {
+    let pack = pull_request_states();
+    let placed = |evidence: &Evidence| {
+        let mut change = one(evidence);
+        // A value of the source is not used.
+        change.observe("in_state_since", FactValue::Time(Some(1)), "source", 1);
+        name_state(&pack, &mut change);
+        change
+    };
+    let start = |change: &Subject| {
+        (
+            change.state.clone().unwrap(),
+            time(change, "in_state_since").unwrap(),
+        )
+    };
+    let mut own = ticket("PROG-1", &[]);
+    own.blocked_by = vec![IssueId("PROG-2".into())];
+    let mut blocker = ticket("PROG-2", &[]);
+    blocker.state_type = WorkflowStateType::Completed;
+    blocker.completed_at = Some("2025-12-31T00:00:00Z".into());
+    let mut read = evidence(pull_request(42), vec![own.clone(), blocker.clone()]);
+    assert_eq!(start(&placed(&read)), ("Asked".into(), 60));
+
+    // A draft with open findings is in rework since the findings, not since it was a draft.
+    read.pull_requests[0].pr.draft = true;
+    read.pull_requests[0].pr.draft_change = Some((false, DAY + 95));
+    assert_eq!(start(&placed(&read)), ("Draft".into(), 95));
+    read.reviews = reviews(None);
+    let change = placed(&read);
+    assert_eq!(start(&change), ("Rework".into(), 60));
+    assert!(
+        change.facts["in_state_since"]
+            .source
+            .contains("findings_recorded_at")
+    );
+
+    // A wait that ended later starts the state again.
+    blocker.completed_at = Some("2026-01-01T00:05:00Z".into());
+    read.snapshot.as_mut().unwrap().issues = vec![own.clone(), blocker.clone()];
+    assert_eq!(start(&placed(&read)), ("Rework".into(), 300));
+    read.escalations = source(vec![escalation("PROG-1", true)]);
+    let change = placed(&read);
+    assert_eq!(change.state.as_deref(), Some("Rework"));
+    assert!(change.missing["in_state_since"].contains("e1"));
+    assert!(!change.facts.contains_key("in_state_since"));
+
+    // A state without a start, and a state that is not known.
+    blocker.state_type = WorkflowStateType::Started;
+    read.snapshot.as_mut().unwrap().issues = vec![own, blocker];
+    let change = placed(&read);
+    assert_eq!(change.state.as_deref(), Some("Held"));
+    assert!(change.missing["in_state_since"].contains("does not say"));
+    read.snapshot = Err("linear down".into());
+    let change = placed(&read);
+    assert_eq!(change.state, None);
+    assert!(change.missing["in_state_since"].contains("not known"));
+
+    let dir = edited("pack.json", |text| {
+        text.replace("\"entered_as\": \"in_state_since\",", "")
+    });
+    let error = Pack::load(dir.path()).unwrap_err();
+    assert!(error.message.contains("without entered_as"), "{error}");
+}
+
+/// A tracker that answers with a scripted result and a clock that can be moved.
+#[derive(Clone, Default)]
+struct Scripted {
+    now: Arc<AtomicI64>,
+    fails: Arc<AtomicBool>,
+}
+
+impl Clock for Scripted {
+    fn now_epoch_seconds(&self) -> i64 {
+        self.now.load(Ordering::Relaxed)
+    }
+}
+
+impl WorkspaceSource for Scripted {
+    fn fetch_workspace(&self) -> Result<WorkspaceSnapshot, Error> {
+        if self.fails.load(Ordering::Relaxed) {
+            return Err(Error::LinearRateLimited {
+                retry_after: Duration::from_secs(600),
+            });
+        }
+        Ok(WorkspaceSnapshot {
+            projects: Vec::new(),
+            issues: vec![ticket("PROG-1", &[])],
+            fetched_at: self.now_epoch_seconds(),
+        })
+    }
+}
+
+#[test]
+#[trace("FR-071-AC-7", "FR-071-AC-9")]
+fn tickets_from_an_expired_cache_after_a_failed_read_are_not_read() {
+    let tracker = Scripted::default();
+    tracker.now.store(DAY, Ordering::Relaxed);
+    let dir = tempfile::tempdir().unwrap();
+    let mut service = ReadService::with_clock(
+        tracker.clone(),
+        &dir.path().join("cache.sqlite3"),
+        tracker.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        sources::current_snapshot(&mut service)
+            .unwrap()
+            .issues
+            .len(),
+        1
+    );
+
+    // Within its age the cache is a reading, and Linear is not asked.
+    tracker.fails.store(true, Ordering::Relaxed);
+    assert!(sources::current_snapshot(&mut service).is_ok());
+
+    tracker.now.store(DAY + 86_000, Ordering::Relaxed);
+    assert_eq!(service.workspace_snapshot().unwrap().issues.len(), 1);
+    let mut stale = evidence(pull_request(42), Vec::new());
+    stale.snapshot = sources::current_snapshot(&mut service);
+    let reason = stale.snapshot.as_ref().unwrap_err();
+    assert!(reason.contains("2026-01-01T00:00:00Z"), "{reason}");
+    let change = one(&stale);
+    for fact in [
+        "closed",
+        "closed_at",
+        "cancelled",
+        "blocked",
+        "wait_ended_at",
+        "assigned",
+        "escalated",
+    ] {
+        assert!(change.missing[fact].contains(reason.as_str()), "{fact}");
+    }
+    let unread = sources::unread(&stale);
+    assert_eq!(unread.len(), 1);
+    assert_eq!(unread[0].source, "Linear tickets");
+    assert_eq!(&unread[0].reason, reason);
 }
 
 #[test]
@@ -570,7 +853,7 @@ fn review_facts_are_for_the_current_head() {
     assert_eq!(yes(&none, "review_recorded"), Some(false));
     assert_eq!(yes(&none, "findings_resolved"), Some(false));
     assert_eq!(none.facts["review_rounds"].value, FactValue::Integer(0));
-    assert_eq!(time(&none, "entered_state_at"), Some(60));
+    assert_eq!(time(&none, "findings_recorded_at"), None);
 
     let mut open = evidence(pull_request(42), issues());
     open.reviews = reviews(None);
@@ -579,7 +862,7 @@ fn review_facts_are_for_the_current_head() {
     assert_eq!(yes(&change, "findings_resolved"), Some(false));
     assert_eq!(time(&change, "review_passed_at"), None);
     assert_eq!(change.facts["review_rounds"].value, FactValue::Integer(1));
-    assert_eq!(time(&change, "entered_state_at"), Some(60));
+    assert_eq!(time(&change, "findings_recorded_at"), Some(60));
 
     // The head moved past the review.
     open.pull_requests[0].pr.head = "b".repeat(40);
@@ -594,7 +877,7 @@ fn review_facts_are_for_the_current_head() {
     assert_eq!(yes(&change, "findings_resolved"), Some(true));
     assert_eq!(time(&change, "review_passed_at"), Some(120));
     assert_eq!(change.facts["review_rounds"].value, FactValue::Integer(2));
-    assert_eq!(time(&change, "entered_state_at"), Some(120));
+    assert_eq!(time(&change, "findings_recorded_at"), None);
 
     // Another pull request's record says nothing about this one.
     open.pull_requests[0].pr.number = 43;
@@ -614,7 +897,7 @@ fn an_ambiguous_review_record_leaves_the_review_facts_missing() {
         "findings_resolved",
         "review_passed_at",
         "review_rounds",
-        "entered_state_at",
+        "findings_recorded_at",
     ] {
         assert!(change.missing[fact].contains("incomplete"), "{fact}");
     }
@@ -657,7 +940,7 @@ fn an_unread_source_leaves_its_facts_missing_with_the_reason() {
         ("blocked", "linear down"),
         ("review_recorded", "linear down"),
         ("review_rounds", "linear down"),
-        ("entered_state_at", "blocked is not known"),
+        ("wait_ended_at", "linear down"),
         ("ticket_ready", "no source"),
     ] {
         let missing = &change.missing[fact];
@@ -899,6 +1182,10 @@ fn each_run_appends_one_line_per_subject_to_the_log() {
     assert_eq!((error.code, error.code.exit()), (FlowCode::Log, 4));
 }
 
+fn named<'a>(pack: &'a Pack, given: &[(&str, FactValue)]) -> Option<&'a str> {
+    pack.state(&facts(given)).map(|entry| entry.state.as_str())
+}
+
 #[test]
 #[trace("FR-071-AC-12")]
 fn the_pack_names_the_state_from_the_facts() {
@@ -922,18 +1209,18 @@ fn the_pack_names_the_state_from_the_facts() {
         (vec![merged(false), scanned(None)], None),
         (vec![merged(false), weight(3)], None),
     ] {
-        assert_eq!(pack.state(&facts(&given)), state, "{given:?}");
+        assert_eq!(named(&pack, &given), state, "{given:?}");
     }
 
     // A read fact that differs settles an entry although another of its facts is unread.
     let mut unsent = pack.clone();
     unsent.states.remove(0);
     assert_eq!(
-        unsent.state(&facts(&[merged(true), scanned(None)])),
+        named(&unsent, &[merged(true), scanned(None)]),
         Some("Unscanned")
     );
     unsent.states.clear();
-    assert_eq!(unsent.state(&facts(&[merged(true)])), None);
+    assert_eq!(named(&unsent, &[merged(true)]), None);
 
     let dir = edited("pack.json", |text| text.replace("\"when\"", "\"if\""));
     assert_eq!(Pack::load(dir.path()).unwrap_err().code, FlowCode::Pack);
