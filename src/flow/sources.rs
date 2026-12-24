@@ -62,8 +62,8 @@ query FlowCancelTimes($after: String, $filter: IssueFilter!) {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IssueData<T> {
-    issues: Connection<T>,
+struct IssueData {
+    issues: Connection<CancelRecord>,
 }
 
 #[derive(Deserialize)]
@@ -225,7 +225,7 @@ pub(super) fn cancel_times(
                 CANCEL_TIMES_QUERY,
                 json!({ "after": after, "filter": filter }),
             )?;
-            let data: IssueData<CancelRecord> = serde_json::from_value(data)
+            let data: IssueData = serde_json::from_value(data)
                 .map_err(|error| format!("unexpected tracker response: {error}"))?;
             Ok(Page {
                 items: data.issues.nodes,

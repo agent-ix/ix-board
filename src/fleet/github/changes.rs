@@ -315,18 +315,6 @@ impl PullRequestReads {
         Ok(found.into_values().collect())
     }
 
-    /// When `branch` of `repository` last moved, in Unix seconds, from the repository's activity
-    /// record; `None` when the record has no entry for it. A branch deletion is not a move.
-    ///
-    /// # Errors
-    ///
-    /// The record could not be read or decoded.
-    #[implements("FR-071-AC-5")]
-    pub fn last_push(&self, repository: &str, branch: &str) -> Result<Option<i64>, String> {
-        self.pushes(repository, branch)
-            .map(|pushes| pushes.last().map(|push| push.at))
-    }
-
     /// The newest moves of `branch` of `repository`, oldest first, from the repository's activity
     /// record. Earlier ones may be missing. A branch deletion is not a move.
     ///
@@ -475,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-071-AC-5")]
+    #[trace("FR-071-AC-5", "FR-073-AC-3")]
     fn the_last_push_is_the_newest_activity_that_moved_the_branch() {
         let entry = |kind: &str, at: &str| {
             format!(
@@ -493,10 +481,19 @@ mod tests {
         ]);
         let reads = reads(address);
         assert_eq!(
-            reads.last_push("example-org/example", "dev/x"),
-            Ok(Some(seconds("2026-01-03T00:00:00Z").unwrap()))
+            reads.pushes("example-org/example", "dev/x"),
+            Ok(vec![
+                Push {
+                    at: seconds("2026-01-01T00:00:00Z").unwrap(),
+                    head: "branch_creation-head".to_owned(),
+                },
+                Push {
+                    at: seconds("2026-01-03T00:00:00Z").unwrap(),
+                    head: "force_push-head".to_owned(),
+                },
+            ])
         );
-        assert_eq!(reads.last_push("example-org/example", "dev/y"), Ok(None));
+        assert_eq!(reads.pushes("example-org/example", "dev/y"), Ok(Vec::new()));
         let requests = server.join().unwrap();
         assert!(
             requests[0]
