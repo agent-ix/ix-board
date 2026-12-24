@@ -87,6 +87,7 @@ A cadence job of kind `plan_controller` ([FR-049](./FR-049-cadence.md)) runs `pl
 | FR-076-AC-18 | The controller submits the build a landing group waits for by running the command its pack declares, once for each recorded main head, prints the build it submitted, and lists a command that failed and tries it again on the next run. | Test |
 | FR-076-AC-19 | A batch moved by hand runs its guard on the facts its members' sources give and the facts the plan records, and is refused when the guard is broken or cannot be told; a move that its landing group makes on its batches (`members_make`) is refused on a batch alone. | Test |
 | FR-076-AC-20 | The recorded sequences of plan commands under `tests/fixtures/plan-cases` replay against the fixture packs with the outcomes they record. | Test |
+| FR-076-AC-22 | A landing group whose submitted build the pack declares a `reads` command for has that command run on every controller run while the group waits for its result; a build whose first line starts with `failed` is reported as `TEST BUILD FAILED` (and under `requests` in JSON) on every run and is not submitted again, a build that has not failed is not reported, and a build that cannot be read back is listed as not made. `ix-board plan build-state <request>` prints a build's state from `ix-build status`, `failed` first when it ended without passing. | Test |
 
 ## Dependencies
 

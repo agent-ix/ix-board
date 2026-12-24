@@ -1071,6 +1071,7 @@ impl<'a> Editor<'a> {
             facts: BTreeMap::new(),
             base: None,
             requested: None,
+            submitted: None,
             status,
         });
         self.plan.history.push(event);

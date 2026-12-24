@@ -1345,6 +1345,8 @@ struct Sources {
     closed: Rc<RefCell<Vec<String>>>,
     submitted: Rc<RefCell<Vec<Vec<String>>>>,
     no_builder: Rc<RefCell<bool>>,
+    build_state: Rc<RefCell<String>>,
+    builds_read: Rc<RefCell<Vec<Vec<String>>>>,
     no_tracker: Rc<RefCell<bool>>,
     refs_only: Rc<RefCell<Vec<String>>>,
 }
@@ -1402,6 +1404,15 @@ impl Observations for Sources {
         }
         self.closed.borrow_mut().push(ticket.to_owned());
         Ok(())
+    }
+
+    fn read_build(&self, command: &[String]) -> Result<String, String> {
+        self.builds_read.borrow_mut().push(command.to_vec());
+        match self.build_state.borrow().as_str() {
+            "" => Ok("running".to_owned()),
+            "unreadable" => Err("ix-build: not found".to_owned()),
+            state => Ok(state.to_owned()),
+        }
     }
 
     fn submit(&self, command: &[String]) -> Result<String, String> {
@@ -1624,6 +1635,7 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
             base: "aaa".to_owned(),
             members: vec!["B1".to_owned()],
             submitted: Some("req-1".to_owned()),
+            failed: None,
         }]
     );
     // The test is asked for again on every run while the group waits for its result, and the
@@ -2246,5 +2258,88 @@ fn a_ticket_that_its_pull_request_only_refers_to_is_not_closed() {
             .iter()
             .any(|s| s.operation == "close ticket" && s.reason.contains("Refs")),
         "{skipped:?}"
+    );
+}
+
+#[test]
+#[trace("FR-076-AC-22")]
+fn a_build_that_failed_after_it_was_submitted_is_read_back_and_reported_on_every_run() {
+    let sources = Sources::at("aaa");
+    let mut desk = closed(&sources);
+    let mut asked = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        asked = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(asked[0].submitted.as_deref(), Some("req-1"));
+    assert_eq!(asked[0].failed, None);
+    assert!(
+        sources.builds_read.borrow().is_empty(),
+        "a build just submitted is not read back"
+    );
+    assert_eq!(
+        desk.plan.landing_group("L1").unwrap().submitted.as_deref(),
+        Some("req-1")
+    );
+
+    // Still running: read back, not a failure.
+    let mut again = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        again = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(again[0].failed, None);
+    assert_eq!(
+        sources.builds_read.borrow()[0],
+        ["build-state".to_owned(), "req-1".to_owned()]
+    );
+
+    // It failed: reported, not submitted again, and reported again on the next run.
+    *sources.build_state.borrow_mut() = "failed failed, exit code 101".to_owned();
+    for _ in 0..2 {
+        let mut now = Vec::new();
+        desk.done("controller", |e| {
+            e.controller()?;
+            now = std::mem::take(&mut e.requests);
+            Ok(())
+        });
+        assert_eq!(
+            now[0].failed.as_deref(),
+            Some("failed failed, exit code 101")
+        );
+        assert_eq!(sources.submitted.borrow().len(), 1);
+    }
+    let text = render::changed(&Changed {
+        format: "plan-change/1",
+        program: "P".to_owned(),
+        revision: 1,
+        events: Vec::new(),
+        cannot_tell: Vec::new(),
+        skipped: Vec::new(),
+        requests: vec![Request {
+            failed: Some("failed failed, exit code 101".to_owned()),
+            ..asked[0].clone()
+        }],
+    });
+    assert!(text.contains("TEST BUILD FAILED for L1"), "{text}");
+
+    // A build that cannot be read back is listed, and does not stop the run.
+    *sources.build_state.borrow_mut() = "unreadable".to_owned();
+    let events_skipped = {
+        let mut skipped = Vec::new();
+        desk.done("controller", |e| {
+            e.controller()?;
+            skipped = std::mem::take(&mut e.skipped);
+            Ok(())
+        });
+        skipped
+    };
+    assert!(
+        events_skipped
+            .iter()
+            .any(|s| s.operation == "read the build back" && s.reason.contains("not found")),
+        "{events_skipped:?}"
     );
 }

@@ -655,7 +655,12 @@ change that its sources say are due. It closes the ticket of a merged change in 
 before the identifier in the same sentence without negating it (`Refs` does not close it), and
 submits the build a landing group waits for by running the command the landing pack declares as
 `asks` (`{group}`, `{repository}`, `{base}` and `{members}` are replaced), once for each recorded
-main head.
+main head. On each later run it reads the build back with the `reads` command the pack declares
+(`{submitted}` is the id the ask printed): a build whose first line starts with `failed` is printed
+as a `TEST BUILD FAILED` line, and under `requests` in JSON, on every run while the group waits, and
+is not submitted again. `ix-board plan build-state <request>` is that command for ix-build: it
+prints the request's state from `ix-build status`, `failed` first when the build ended without
+passing.
 A ticket's facts are those every one of its pull requests gives alike. A batch joins a
 landing group only while its pull requests are at the heads recorded when its test passed
 (`records_head`); a push keeps it out until the test passes again. A group or batch the

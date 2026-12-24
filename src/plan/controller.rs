@@ -45,6 +45,9 @@ pub struct Request {
     /// The id of the build the controller submitted for it in this run, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub submitted: Option<String>,
+    /// What the build submitted for it reads back as when it ended without passing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
 }
 
 impl Editor<'_> {
@@ -189,12 +192,12 @@ impl Editor<'_> {
                 kind.lifecycle
                     .leads_to(operation)
                     .into_iter()
-                    .map(move |state| (state, operation.as_str(), &declared.asks))
+                    .map(move |state| (state, operation.as_str(), &declared.asks, &declared.reads))
             })
             .collect::<Vec<_>>();
         let mut asked = Vec::new();
         for group in &self.plan.landing_groups {
-            let Some((_, operation, asks)) = waiting
+            let Some((_, operation, asks, reads)) = waiting
                 .iter()
                 .find(|(state, ..)| *state == group.status.state.as_str())
             else {
@@ -209,19 +212,24 @@ impl Editor<'_> {
                         repository: group.repository.clone(),
                         base: base.clone(),
                         members: members(&self.plan, &group.name),
-                        submitted: None,
+                        submitted: group
+                            .submitted
+                            .clone()
+                            .filter(|_| group.requested.as_deref() == Some(base.as_str())),
+                        failed: None,
                     },
                     (*operation).to_owned(),
                     (*asks).clone(),
+                    (*reads).clone(),
                     group.requested.as_deref() == Some(base.as_str()),
                 ));
             }
         }
-        for (mut request, operation, asks, already) in asked {
+        for (mut request, operation, asks, reads, already) in asked {
             if !asks.is_empty() && !already {
                 match self.submit_test(&request, &asks) {
                     Ok(id) => {
-                        request.submitted = Some(id);
+                        request.submitted = Some(id.clone());
                         if let Some(group) = self
                             .plan
                             .landing_groups
@@ -229,14 +237,41 @@ impl Editor<'_> {
                             .find(|group| group.name == request.group)
                         {
                             group.requested = Some(request.base.clone());
+                            group.submitted = Some(id);
                         }
                     }
                     Err(reason) => self.skip(&request.group, &operation, reason),
                 }
             }
+            if already
+                && !reads.is_empty()
+                && let Some(id) = request.submitted.clone()
+            {
+                match self.read_build(&reads, &id) {
+                    Ok(failed) => request.failed = failed,
+                    Err(reason) => self.skip(&request.group, "read the build back", reason),
+                }
+            }
             self.requests.push(request);
         }
         Ok(())
+    }
+
+    /// Reads back the build submitted for a group's test with the command its pack declares: what
+    /// it printed when that starts with `failed`, nothing when the build has not failed.
+    #[implements("FR-076-AC-22")]
+    fn read_build(&self, reads: &[String], id: &str) -> Result<Option<String>, String> {
+        let command = reads
+            .iter()
+            .map(|part| part.replace("{submitted}", id))
+            .collect::<Vec<_>>();
+        let printed = self
+            .rules()
+            .observations()
+            .ok_or_else(|| "no builder was given".to_owned())
+            .and_then(|sources| sources.read_build(&command))?;
+        let first = printed.lines().next().unwrap_or_default();
+        Ok(first.starts_with("failed").then(|| first.to_owned()))
     }
 
     /// Runs the declared command for `request` and records that it was submitted.
