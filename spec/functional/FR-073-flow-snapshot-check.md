@@ -27,7 +27,7 @@ A sample value fills a fact only when it is exactly that type: a whole number fo
 
 ## Behavior
 
-Facts of one subject id from several files are merged. A fact a file does not give is missing with the reason, as in FR-071. A query whose response is not a successful vector, or that fills a fact no rule of the pack reads, is listed as not used and fills nothing. Exit status is 0 when every rule holds on every subject and every query was used, 1 otherwise, 3 when the pack or the `fsl` binary is invalid, and 4 when a file cannot be read or an `fsl` run failed.
+Facts of one subject id from several files are merged, and a trace's title and url are kept. Two samples of one response that name the same subject leave that fact missing, with the reason. A fact a file does not give is missing with the reason, as in FR-071. A query whose response is not a successful vector, or that fills a fact no rule of the pack reads, is listed as not used and fills nothing. Exit status is 0 when every rule holds on every subject and every query was used, 1 otherwise, 3 when the pack or the `fsl` binary is invalid, and 4 when a file cannot be read or an `fsl` run failed.
 
 ## Acceptance Criteria
 

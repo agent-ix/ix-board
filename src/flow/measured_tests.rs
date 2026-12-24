@@ -158,9 +158,55 @@ fn a_trace_extract_gives_one_subject_per_trace_typed_by_the_pack() {
         FactValue::Time(None)
     );
 
-    let other = write(&dir, "x.json", &json!({ "format": "flow-traces/2" }));
+    let other = write(
+        &dir,
+        "x.json",
+        &json!({
+            "format": "flow-traces/2",
+            "source": "s",
+            "extracted_at": AT,
+            "traces": [],
+        }),
+    );
     let error = read_traces(&example(), &other).unwrap_err();
     assert_eq!(error.code, FlowCode::Source);
+    assert!(error.message.contains("flow-traces/2"), "{error}");
+
+    let mut wrong = metrics(&[]);
+    wrong["format"] = json!("flow-metrics/2");
+    let other = write(&dir, "y.json", &wrong);
+    let error = read_metrics(&example(), &other, &mut Vec::new()).unwrap_err();
+    assert!(error.message.contains("flow-metrics/2"), "{error}");
+}
+
+#[test]
+#[trace("FR-073-AC-1", "FR-073-AC-3")]
+fn merged_subjects_keep_the_trace_name_and_ambiguous_samples_are_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let metric = write(
+        &dir,
+        "m.json",
+        &metrics(&[("parcel_weight", vector(&[("p1", "5"), ("p1", "6")]))]),
+    );
+    let trace_file = write(
+        &dir,
+        "t.json",
+        &json!({
+            "format": "flow-traces/1",
+            "source": "nightly extract",
+            "extracted_at": AT,
+            "traces": [{ "trace": "p1", "title": "Parcel one", "url": "https://x/p1",
+                         "facts": { "merged": false } }],
+        }),
+    );
+    let merged = read_all(&example(), &[metric], &[trace_file], &mut Vec::new()).unwrap();
+    let [subject] = merged.as_slice() else {
+        panic!("{merged:?}");
+    };
+    assert_eq!(subject.title, "Parcel one");
+    assert_eq!(subject.url.as_deref(), Some("https://x/p1"));
+    assert!(!subject.facts.contains_key("parcel_weight"));
+    assert!(subject.missing["parcel_weight"].contains("more than one sample"));
 }
 
 #[test]
@@ -208,5 +254,6 @@ fn metric_and_trace_facts_of_one_subject_are_evaluated_together() {
         ("p1", "WeightWithinBound")
     );
     assert_eq!(witness_text(&finding.witness), "25 against 20");
+    assert_eq!(finding.facts["parcel_weight"].value, FactValue::Integer(25));
     assert!(!report.clean());
 }

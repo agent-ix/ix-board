@@ -189,6 +189,7 @@ pub fn read_metrics(
                 continue;
             }
         };
+        let mut seen = std::collections::BTreeSet::new();
         for sample in samples {
             let Some(id) = sample.metric.get(&query.subject_label) else {
                 unavailable.push(Unavailable {
@@ -198,6 +199,14 @@ pub fn read_metrics(
                 continue;
             };
             let entry = subject(&mut subjects, id);
+            if !seen.insert(id) {
+                entry.facts.remove(&query.fact);
+                entry.leave_out(
+                    &query.fact,
+                    format!("more than one sample names {id} by {}", query.subject_label),
+                );
+                continue;
+            }
             match metric_value(&sample.value.1, kind) {
                 Ok(value) => entry.observe(&query.fact, value, &source, read_at),
                 Err(reason) => entry.leave_out(&query.fact, reason),
@@ -317,6 +326,13 @@ pub fn read_all(
                     url: incoming.url.clone(),
                     ..Subject::default()
                 });
+            // A file that only knows the id gives the id as title; a later name or url wins.
+            if incoming.title != incoming.subject {
+                entry.title = incoming.title;
+            }
+            if incoming.url.is_some() {
+                entry.url = incoming.url;
+            }
             entry.facts.extend(incoming.facts);
             entry.missing.extend(incoming.missing);
         }
