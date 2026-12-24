@@ -82,6 +82,16 @@ pub trait Observations {
     fn submit(&self, _command: &[String]) -> Result<String, String> {
         Err("no builder was given".to_owned())
     }
+
+    /// Reads back a build that was submitted: runs the command a pack declares for it and returns
+    /// what it printed.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be read.
+    fn read_build(&self, _command: &[String]) -> Result<String, String> {
+        Err("no builder was given".to_owned())
+    }
 }
 
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
@@ -222,6 +232,11 @@ impl Observations for Live {
                 crate::tracker::LinearTracker(source).complete(ticket)
             })
             .clone()
+    }
+
+    /// Not memoised: a build that was queued a minute ago may have failed since.
+    fn read_build(&self, command: &[String]) -> Result<String, String> {
+        run_command(command)
     }
 
     fn submit(&self, command: &[String]) -> Result<String, String> {

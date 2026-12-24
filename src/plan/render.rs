@@ -139,6 +139,14 @@ pub(super) fn changed(report: &Changed) -> String {
                 .map_or_else(String::new, |id| format!(" (submitted: {id})"))
         )
     }));
+    lines.extend(report.requests.iter().filter_map(|request| {
+        request.failed.as_ref().map(|why| {
+            format!(
+                "TEST BUILD FAILED for {} on main {}: {why}",
+                request.group, request.base,
+            )
+        })
+    }));
     lines.join("\n")
 }
 

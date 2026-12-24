@@ -8,6 +8,7 @@
 //! one function that changes a state is `Editor::step`. Nothing here knows a state, a guard or a
 //! limit by name.
 
+mod build_state;
 pub mod cli;
 pub mod controller;
 pub mod document;

@@ -177,6 +177,12 @@ pub struct Operation {
     /// in merge order, joined by commas) are replaced. Without one the request is only reported.
     #[serde(default)]
     pub asks: Vec<String>,
+    /// The command the controller runs to read back the build `asks` submitted, as program and
+    /// arguments; `{submitted}` is the id the ask printed. Its first line starts with `failed` when
+    /// the build ended without passing, and the controller then reports it; anything else is not a
+    /// failure. Without one a submitted build is not read back.
+    #[serde(default)]
+    pub reads: Vec<String>,
 }
 
 /// How the controller forms the container of an item kind from items that are not in one.
@@ -503,6 +509,14 @@ impl Pack {
                 return Err(invalid(
                     &path,
                     format!("operation {name} is due when {clause} is broken, and no rule has it"),
+                ));
+            }
+            if !operation.reads.is_empty() && operation.asks.is_empty() {
+                return Err(invalid(
+                    &path,
+                    format!(
+                        "operation {name} declares a command to read a build back and asks for none"
+                    ),
                 ));
             }
             if !operation.asks.is_empty() && !operation.records_base {

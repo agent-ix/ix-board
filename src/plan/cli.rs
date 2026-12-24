@@ -64,6 +64,12 @@ pub(super) enum Action {
         /// A ticket, batch or landing group.
         item: Option<String>,
     },
+    /// Print what became of a build the controller submitted: its state, and `failed` first when it
+    /// ended without passing. A landing pack declares this as the `reads` of the build it asks for.
+    BuildState {
+        /// The request id the ask printed.
+        request: String,
+    },
     /// Print what a lane takes next.
     Next {
         /// Lane address server:workspace:tab; by default the caller's.
@@ -344,6 +350,7 @@ impl Action {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Show { .. } => "show",
+            Self::BuildState { .. } => "build-state",
             Self::Next { .. } => "next",
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
@@ -372,7 +379,7 @@ impl Action {
     /// Makes the command's change. `show` and `next` change nothing.
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
-            Self::Show { .. } | Self::Next { .. } => Ok(()),
+            Self::Show { .. } | Self::Next { .. } | Self::BuildState { .. } => Ok(()),
             Self::Add {
                 tickets,
                 repository,
@@ -634,6 +641,11 @@ pub(super) fn idle_controller(
 }
 
 fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
+    if let Action::BuildState { request } = &command.action {
+        let line = super::build_state::read(request).map_err(PlanError::refused)?;
+        println!("{line}");
+        return Ok(());
+    }
     let mut store = program_registry::connect()?;
     let program = match &command.target.program {
         Some(name) => program_registry::fetch(&mut store, name)?,

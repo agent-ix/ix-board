@@ -134,6 +134,13 @@ pub struct LandingGroup {
     /// The base its test was last submitted for, so a submitted test is not submitted again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requested: Option<String>,
+    /// The id of the build submitted for `requested`, so it can be read back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted: Option<String>,
+    /// What that build read back as when it ended without passing, kept because ix-build prunes
+    /// finished requests: the failure is reported until the group moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
     /// Its place in its lifecycle.
     pub status: Status,
 }
