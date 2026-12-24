@@ -397,4 +397,82 @@ mod tests {
             Some(&crate::flow::pack::FactValue::Boolean(true))
         );
     }
+
+    fn live_with(
+        pack: Option<crate::flow::pack::Pack>,
+        subjects: Vec<crate::flow::evaluate::Subject>,
+        bodies: &[(&str, &str)],
+    ) -> Live {
+        let live = Live::new("FPC".to_owned(), Vec::new(), pack, Plan::default(), 0);
+        let observed = crate::flow::ObservedChanges {
+            subjects,
+            heads: Default::default(),
+            bodies: bodies
+                .iter()
+                .map(|(id, body)| ((*id).to_owned(), (*body).to_owned()))
+                .collect(),
+            merged: Default::default(),
+        };
+        live.observed.set(Ok(observed)).ok().unwrap();
+        live
+    }
+
+    fn change_pack() -> crate::flow::pack::Pack {
+        crate::flow::pack::Pack::load(std::path::Path::new("tests/fixtures/plan-packs/change"))
+            .unwrap()
+    }
+
+    #[test]
+    #[trace("FR-076-AC-17")]
+    fn closing_pull_requests_that_disagree_leave_the_ticket_state_out_and_without_one_all_must_agree()
+     {
+        use crate::flow::pack::FactValue;
+        // Two pull requests say they close the ticket and see it differently: no value.
+        let live = live_with(
+            Some(change_pack()),
+            vec![
+                subject("o/r#1", &["EX-1"], true),
+                subject("o/r#2", &["EX-1", "EX-2"], false),
+            ],
+            &[("o/r#1", "Closes EX-1"), ("o/r#2", "Closes EX-1, EX-2")],
+        );
+        let facts = live.change_facts("EX-1").unwrap();
+        assert_eq!(facts.get("closed"), None);
+        // No pull request says it closes the ticket: every pull request must agree, as before.
+        let live = live_with(
+            Some(change_pack()),
+            vec![
+                subject("o/r#1", &["EX-1"], true),
+                subject("o/r#2", &["EX-1", "EX-2"], false),
+            ],
+            &[("o/r#1", "Refs EX-1"), ("o/r#2", "Refs EX-1, EX-2")],
+        );
+        assert_eq!(live.change_facts("EX-1").unwrap().get("closed"), None);
+        let live = live_with(
+            Some(change_pack()),
+            vec![
+                subject("o/r#1", &["EX-1"], false),
+                subject("o/r#2", &["EX-1"], false),
+            ],
+            &[("o/r#1", "Refs EX-1"), ("o/r#2", "Refs EX-1")],
+        );
+        assert_eq!(
+            live.change_facts("EX-1").unwrap().get("closed"),
+            Some(&FactValue::Boolean(false))
+        );
+    }
+
+    #[test]
+    #[trace("FR-076-AC-17")]
+    fn a_close_the_dry_run_made_is_still_a_close_when_the_write_asks_again() {
+        use crate::tracker::Completion;
+        // The dry run and the write share one Live: the first answer is kept, so the written
+        // history says the controller closed the ticket, not that it found it closed.
+        let live = live_with(None, Vec::new(), &[]);
+        live.closed
+            .borrow_mut()
+            .insert("EX-1".to_owned(), Ok(Completion::Now));
+        assert_eq!(live.close_ticket("EX-1"), Ok(Completion::Now));
+        assert_eq!(live.close_ticket("EX-1"), Ok(Completion::Now));
+    }
 }
