@@ -3,6 +3,8 @@
 
 //! The Markdown files under one directory of a repository at one commit.
 
+use std::io::Read as _;
+
 use ix_trace_rs::implements;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -133,13 +135,15 @@ impl GraphQl {
         {
             return Err(format!("the file is over {MAX_FILE_BYTES} bytes"));
         }
-        let bytes = response
-            .bytes()
+        // Read no more than the limit and one byte: a larger answer is refused without being held.
+        let mut bytes = Vec::new();
+        std::io::Read::take(response, MAX_FILE_BYTES + 1)
+            .read_to_end(&mut bytes)
             .map_err(|error| format!("GitHub blob response: {error}"))?;
         if bytes.len() as u64 > MAX_FILE_BYTES {
             return Err(format!("the file is over {MAX_FILE_BYTES} bytes"));
         }
-        String::from_utf8(bytes.to_vec()).map_err(|_| "the file is not UTF-8 text".to_owned())
+        String::from_utf8(bytes).map_err(|_| "the file is not UTF-8 text".to_owned())
     }
 
     fn texts(
@@ -305,7 +309,14 @@ mod tests {
 
     /// `read` with each answer sent exactly as given, for a body that is not JSON.
     fn read_bodies(bodies: Vec<String>) -> (Result<Vec<MarkdownFile>, String>, Vec<String>) {
-        let (address, server) = fixture::serve(bodies);
+        read_answers(bodies.into_iter().map(|body| (200, body)).collect())
+    }
+
+    /// `read_bodies` with the HTTP status of each answer.
+    fn read_answers(
+        answers: Vec<(u16, String)>,
+    ) -> (Result<Vec<MarkdownFile>, String>, Vec<String>) {
+        let (address, server) = fixture::serve_with_status(answers);
         let reads = PullRequestReads::new(
             &format!("http://{address}/graphql"),
             Some("test-token".to_owned()),
@@ -484,6 +495,29 @@ mod tests {
                 && error.contains("is over"),
             "{error}"
         );
+    }
+
+    #[test]
+    #[trace("FR-067-AC-11", "FR-072-AC-5")]
+    fn a_refused_rest_read_is_an_error_and_never_the_files_text() {
+        let cut = texts(json!({"f0": {"text": "half", "isTruncated": true}}));
+        for status in [403, 404] {
+            let (files, _) = read_answers(vec![
+                (200, root().to_string()),
+                (200, listing(false, &[file("x.md")]).to_string()),
+                (200, cut.to_string()),
+                (
+                    status,
+                    json!({"message": "API rate limit exceeded"}).to_string(),
+                ),
+            ]);
+            let error = files.expect_err("a refused read");
+            assert!(
+                error.contains("spec/x.md cannot be read whole and as text")
+                    && error.contains(&status.to_string()),
+                "{error}"
+            );
+        }
     }
 
     #[test]
