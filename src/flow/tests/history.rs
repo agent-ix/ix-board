@@ -457,7 +457,7 @@ fn an_existing_log_is_left_alone() {
 }
 
 #[test]
-#[trace("FR-073-AC-7")]
+#[trace("FR-073-AC-6")]
 fn the_window_can_be_given_in_days() {
     let since = |text: &str| {
         Cli::try_parse_from([
@@ -546,4 +546,41 @@ fn a_review_comment_counts_from_the_time_it_was_posted() {
     comments.get_mut("native-1").unwrap().push(broken);
     let all = past(&pack, &records, 0);
     assert_eq!(placed(&all[4..]), [(120, Some("Asked")), (240, None)]);
+}
+
+#[test]
+#[trace("FR-073-AC-8")]
+fn a_source_that_was_not_read_is_listed_in_the_report_and_the_run_is_not_clean() {
+    use crate::flow::Unavailable;
+    use crate::flow::history::HistoryReport;
+    let (pack, evaluator) = unruled(states());
+    let report = |unavailable: Vec<Unavailable>| HistoryReport {
+        format: "flow-history/1",
+        program: "PROG".into(),
+        from: "from".into(),
+        to: "to".into(),
+        repositories: vec!["example-org/example-repo".into()],
+        pack: (&pack).into(),
+        evaluator: evaluator.clone(),
+        log: "log.jsonl".into(),
+        changes: 1,
+        readings: 1,
+        span: None,
+        states: BTreeMap::new(),
+        unknown: BTreeMap::new(),
+        broken: BTreeMap::new(),
+        unavailable,
+    };
+    let whole = report(vec![]);
+    assert!(whole.clean());
+    let partial = report(vec![Unavailable {
+        source: "linear tickets".into(),
+        reason: "linear down".into(),
+    }]);
+    assert!(!partial.clean());
+    let text = partial.render_text();
+    assert!(
+        text.contains("linear tickets") && text.contains("linear down"),
+        "{text}"
+    );
 }

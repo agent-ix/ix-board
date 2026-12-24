@@ -36,9 +36,11 @@ A state a measure names must be in the pack's state list and a rule in its rules
 
 A stay is the time from a reading of a change in a state to the next reading of it in another state, or in none. A stay that no later reading ends lasts to the time of the last reading of the log and counts as not ended.
 
+A log holds a line only when something changed. For a window that starts at a time, the last reading of each change before that time therefore stands in as a reading of it at the start, without findings, so a change that rests in a state is counted from the start of the window and not from its next reading.
+
 ### The report
 
-1. Read the readings of the pack's lifecycle, oldest first. `--from` leaves out earlier readings. With `--baseline-until` the report covers the readings from that time.
+1. Read the readings of the pack's lifecycle, oldest first. `--from` starts the window there. With `--baseline-until` the report covers the window from that time and compares it with the window from `--from` to that time. A reading before the start of a window is carried in as described under Stays.
 2. Give each measure its reading, target, owner and source. A measure is `in_range` when its reading is at most its target, `out_of_range` when above, and `incomplete` when it has no reading or no target. It lists what is missing: `owner`, `source`, `target` or `data`. A missing owner or source never hides a reading.
 3. List the states with the number of stays, the number not ended, the total, the median and the longest stay, and the change of the longest. The state with the most total time comes first.
 4. For each owner the pack names, and `(no owner)`, count the measures in range, out of range and incomplete.
@@ -62,7 +64,7 @@ A stay is the time from a reading of a change in a state to the next reading of 
 |----|----------|--------------|
 | FR-075-AC-1 | The report reads the readings of the pack's lifecycle by time and leaves out an unfinished last line. A log with no reading in the window is an error. | Test |
 | FR-075-AC-2 | Each measure shows its reading, target, owner and source, and is in range, out of range or incomplete. | Test |
-| FR-075-AC-3 | The states are ordered by total time, and a stay no reading ended lasts to the last reading of the log. | Test |
+| FR-075-AC-3 | The states are ordered by total time, a stay no reading ended lasts to the last reading of the log, and a stay that began before the start of the window counts from the start. | Test |
 | FR-075-AC-4 | A missing owner, source, target or reading is named for that measure and does not stop the others. Owners are counted by the status of their measures. | Test |
 | FR-075-AC-5 | With a baseline time each measure shows its reading before and since, and whether it fell. | Test |
 | FR-075-AC-6 | The brief leaves out measures in range and all but three states. | Test |

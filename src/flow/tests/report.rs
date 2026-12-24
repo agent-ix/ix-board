@@ -154,11 +154,11 @@ fn the_improvement_run_compares_the_readings_since_a_time_with_those_before() {
         (rule.before, rule.after, rule.better),
         (Some(1), Some(0), Some(true))
     );
-    // Nothing was in Rework since 300; before it the stay ran from 100 to the split.
+    // A was in Rework from 100: 200 before the split, and 100 from the split to its next line.
     let rework = &improvement.measures[1];
     assert_eq!(
         (rework.before, rework.after, rework.better),
-        (Some(200), None, None)
+        (Some(200), Some(100), Some(true))
     );
 }
 
@@ -174,20 +174,57 @@ fn a_window_without_a_reading_is_refused_and_from_leaves_out_earlier_ones() {
 
 #[test]
 #[trace("FR-075-AC-6")]
-fn the_brief_leaves_out_measures_in_range_and_all_but_the_slowest_states() {
+fn the_brief_leaves_out_what_is_in_range_and_all_but_the_three_slowest_states() {
+    let mut fine = measure("m-fine", MeasureKind::DwellMax, "S1", Some(100));
+    fine.owner = Some("calm".into());
     let pack = pack_with(vec![
-        measure("m-fine", MeasureKind::DwellMedian, "Rework", Some(600)),
-        measure("m-late", MeasureKind::DwellMax, "Asked", Some(900)),
+        fine,
+        measure("m-late", MeasureKind::DwellMax, "S4", Some(10)),
     ]);
-    let report = report(&pack, &log(), None, None).unwrap();
+    // Stays of A: S1 10, S2 20, S3 30 and S4 40, which no reading ends.
+    let log = vec![
+        reading(0, "A", Some("S1"), &[]),
+        reading(10, "A", Some("S2"), &[]),
+        reading(30, "A", Some("S3"), &[]),
+        reading(60, "A", Some("S4"), &[]),
+        reading(100, "A", Some("S4"), &[]),
+    ];
+    let report = report(&pack, &log, None, None).unwrap();
     let full = report.render_text(false);
     let brief = report.render_text(true);
-    assert!(full.contains("m-fine") && full.contains("m-late"), "{full}");
-    assert!(!brief.contains("m-fine"), "{brief}");
-    assert!(
-        brief.contains("m-late title: 16m 40s") || brief.contains("OUT OF RANGE"),
-        "{brief}"
+    for text in ["m-fine", "calm:", "S1:", "m-late", "lead:", "S4:"] {
+        assert!(full.contains(text), "{text} in {full}");
+    }
+    for text in ["m-fine", "calm:", "S1:"] {
+        assert!(!brief.contains(text), "{text} in {brief}");
+    }
+    for text in ["m-late", "OUT OF RANGE", "lead:", "S4:", "S3:", "S2:"] {
+        assert!(brief.contains(text), "{text} in {brief}");
+    }
+}
+
+#[test]
+#[trace("FR-075-AC-3")]
+fn a_stay_that_began_before_the_window_counts_from_the_start_of_it() {
+    let pack = pack_with(vec![measure(
+        "m-asked",
+        MeasureKind::DwellMax,
+        "Asked",
+        Some(900),
+    )]);
+    // B asked at 0 and has no line since: from 300 to the end of the log it has waited 700.
+    let report = report(&pack, &log(), None, Some(300)).unwrap();
+    assert_eq!(report.measures[0].value, Some(700));
+    assert_eq!(report.readings, 2);
+    // Before 300 B had waited 300, and A had asked for 100.
+    let change = &report.improvement.unwrap().measures[0];
+    assert_eq!(
+        (change.before, change.after, change.better),
+        (Some(300), Some(700), Some(false))
     );
+    // The same from a start with no baseline.
+    let report = crate::flow::report::report(&pack, &log(), Some(300), None).unwrap();
+    assert_eq!(report.measures[0].value, Some(700));
 }
 
 #[test]

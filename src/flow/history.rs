@@ -96,8 +96,14 @@ pub struct HistoryReport {
 }
 
 impl HistoryReport {
+    /// Whether every source was read.
     #[implements("FR-073-AC-8")]
-    fn render_text(&self) -> String {
+    pub(super) fn clean(&self) -> bool {
+        self.unavailable.is_empty()
+    }
+
+    #[implements("FR-073-AC-8")]
+    pub(super) fn render_text(&self) -> String {
         let mut lines = vec![format!(
             "{} from {} to {}: {} readings of {} changes written to {}",
             self.program,
@@ -302,5 +308,5 @@ pub(super) fn run(args: &HistoryArgs, json: bool) -> Result<bool, FlowError> {
         unavailable,
     };
     super::print(&report, report.render_text(), json);
-    Ok(report.unavailable.is_empty())
+    Ok(report.clean())
 }

@@ -339,6 +339,38 @@ fn owners(measures: &[MeasureReading]) -> Vec<OwnerStanding> {
     by_owner.into_values().collect()
 }
 
+/// The readings from `start` up to, not including, `until`, and how many there are. A log holds a
+/// line only when something changed, so a change that rests in a state has none inside the
+/// window: its last reading before `start` stands in as a reading at `start`, without findings.
+fn window(
+    readings: &Readings,
+    start: Option<i64>,
+    until: Option<i64>,
+) -> (Vec<(i64, Observation)>, usize) {
+    let mut carried = BTreeMap::<&str, &(i64, Observation)>::new();
+    let mut inside = Vec::new();
+    for reading in readings {
+        let (at, observation) = reading;
+        if until.is_some_and(|until| *at >= until) {
+            break;
+        }
+        if start.is_none_or(|start| *at >= start) {
+            inside.push(reading.clone());
+        } else {
+            carried.insert(&observation.item, reading);
+        }
+    }
+    let count = inside.len();
+    let mut all = Vec::with_capacity(carried.len() + count);
+    for (_, observation) in carried.into_values() {
+        let mut stands_in = observation.clone();
+        stands_in.findings.clear();
+        all.push((start.unwrap_or_default(), stands_in));
+    }
+    all.extend(inside);
+    (all, count)
+}
+
 /// The report of `readings` (oldest first) under `pack`. `from` leaves out earlier readings;
 /// `baseline_until` makes the report cover the readings from it and compares them with those
 /// before.
@@ -360,14 +392,9 @@ pub fn report(
     baseline_until: Option<i64>,
 ) -> Result<Report, FlowError> {
     let end = readings.last().map_or(0, |(at, _)| *at);
-    let kept = readings
-        .iter()
-        .filter(|(at, _)| from.is_none_or(|from| *at >= from))
-        .collect::<Vec<_>>();
-    let split = baseline_until.map_or(0, |until| kept.partition_point(|(at, _)| *at < until));
-    let (before, current) = kept.split_at(split);
-    let current = current.iter().map(|r| (*r).clone()).collect::<Vec<_>>();
-    if current.is_empty() {
+    let start = baseline_until.or(from);
+    let (current, current_new) = window(readings, start, None);
+    if current_new == 0 {
         return Err(FlowError::new(
             FlowCode::Log,
             format!(
@@ -379,7 +406,7 @@ pub fn report(
     let measures = readings_of(pack, &current, end);
     let stays = stays(&current, end);
     let improvement = baseline_until.map(|until| {
-        let before = before.iter().map(|r| (*r).clone()).collect::<Vec<_>>();
+        let (before, _) = window(readings, from, Some(until));
         let earlier = readings_of(pack, &before, until);
         Improvement {
             baseline_until: time_text(until),
@@ -404,7 +431,7 @@ pub fn report(
         lifecycle: pack.lifecycle.clone(),
         from: time_text(current[0].0),
         until: time_text(end),
-        readings: current.len(),
+        readings: current_new,
         items: current
             .iter()
             .map(|(_, observation)| observation.item.as_str())
