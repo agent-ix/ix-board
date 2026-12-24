@@ -127,7 +127,7 @@ fn status(schedule: &Schedule) -> &super::review::RecordStatus {
 }
 
 #[test]
-#[trace("FR-076-AC-2")]
+#[trace("FR-078-AC-2")]
 fn results_that_do_not_count_and_ties_by_id() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -155,7 +155,7 @@ fn results_that_do_not_count_and_ties_by_id() {
 }
 
 #[test]
-#[trace("FR-076-AC-3")]
+#[trace("FR-078-AC-3")]
 fn due_date_follows_the_cadence_not_next_review() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2030-01-01", &["c1"]);
@@ -167,7 +167,7 @@ fn due_date_follows_the_cadence_not_next_review() {
 }
 
 #[test]
-#[trace("FR-076-AC-3")]
+#[trace("FR-078-AC-3")]
 fn without_a_review_the_due_date_is_next_review() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-05-01", &["c1"]);
@@ -178,7 +178,7 @@ fn without_a_review_the_due_date_is_next_review() {
 }
 
 #[test]
-#[trace("FR-076-AC-3")]
+#[trace("FR-078-AC-3")]
 fn no_cadence_after_a_review_uses_a_later_next_review_or_is_unknown() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", None, "2026-08-01", &["c1"]);
@@ -194,7 +194,7 @@ fn no_cadence_after_a_review_uses_a_later_next_review_or_is_unknown() {
 }
 
 #[test]
-#[trace("FR-076-AC-4")]
+#[trace("FR-078-AC-4")]
 fn names_criteria_the_last_review_did_not_check() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1", "c2"]);
@@ -207,7 +207,7 @@ fn names_criteria_the_last_review_did_not_check() {
 }
 
 #[test]
-#[trace("FR-076-AC-5")]
+#[trace("FR-078-AC-5")]
 fn a_later_not_met_reopens_and_a_later_met_closes() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -244,7 +244,7 @@ fn a_later_not_met_reopens_and_a_later_met_closes() {
 }
 
 #[test]
-#[trace("FR-076-AC-5")]
+#[trace("FR-078-AC-5")]
 fn a_finding_of_a_result_that_does_not_count_is_marked() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -261,7 +261,7 @@ fn a_finding_of_a_result_that_does_not_count_is_marked() {
 }
 
 #[test]
-#[trace("FR-076-AC-6")]
+#[trace("FR-078-AC-6")]
 fn a_corrective_action_closes_only_when_closed_and_checked_after_the_review() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -311,7 +311,7 @@ fn a_corrective_action_closes_only_when_closed_and_checked_after_the_review() {
 }
 
 #[test]
-#[trace("FR-076-AC-7")]
+#[trace("FR-078-AC-7")]
 fn a_reference_that_does_not_resolve_is_reported_and_keeps_findings_open() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -335,7 +335,7 @@ fn a_reference_that_does_not_resolve_is_reported_and_keeps_findings_open() {
 }
 
 #[test]
-#[trace("FR-076-AC-8")]
+#[trace("FR-078-AC-8")]
 fn a_follow_up_that_names_no_earlier_finding_is_reported() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -378,7 +378,7 @@ fn with_rubric(dir: &Path, id: &str, checks: &[&str], include_record: bool) {
 }
 
 #[test]
-#[trace("FR-076-AC-11")]
+#[trace("FR-078-AC-11")]
 fn rubric_checks_are_criteria_and_a_missing_rubric_is_a_fault() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -407,7 +407,7 @@ fn rubric_checks_are_criteria_and_a_missing_rubric_is_a_fault() {
 }
 
 #[test]
-#[trace("FR-076-AC-12")]
+#[trace("FR-078-AC-12")]
 fn a_later_met_does_not_close_a_finding_that_a_reference_or_a_duplicate_holds_open() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -454,7 +454,7 @@ fn a_later_met_does_not_close_a_finding_that_a_reference_or_a_duplicate_holds_op
 }
 
 #[test]
-#[trace("FR-076-AC-13")]
+#[trace("FR-078-AC-13")]
 fn an_action_that_also_addresses_an_incident_still_resolves() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -484,7 +484,7 @@ fn an_action_that_also_addresses_an_incident_still_resolves() {
 }
 
 #[test]
-#[trace("FR-076-AC-14")]
+#[trace("FR-078-AC-14")]
 fn an_escaped_pipe_and_windows_line_ends_do_not_hide_a_finding() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -502,7 +502,7 @@ fn an_escaped_pipe_and_windows_line_ends_do_not_hide_a_finding() {
 }
 
 #[test]
-#[trace("FR-076-AC-15")]
+#[trace("FR-078-AC-15")]
 fn an_unreadable_record_a_bad_plan_or_no_plan_is_not_clean() {
     let dir = tempfile::tempdir().expect("dir");
     assert!(!run(dir.path(), "2026-02-02").clean());
@@ -564,7 +564,7 @@ fn done(report: &obligations::ObligationReport, id: &str) -> bool {
 }
 
 #[test]
-#[trace("FR-076-AC-9")]
+#[trace("FR-078-AC-9")]
 fn an_interval_obligation_is_done_within_its_interval() {
     let dir = tempfile::tempdir().expect("dir");
     let declared = note(dir.path(), ROWS);
@@ -586,7 +586,7 @@ fn an_interval_obligation_is_done_within_its_interval() {
 }
 
 #[test]
-#[trace("FR-076-AC-9")]
+#[trace("FR-078-AC-9")]
 fn a_clock_obligation_is_judged_by_its_latest_deadline() {
     let dir = tempfile::tempdir().expect("dir");
     let declared = note(dir.path(), ROWS);
@@ -630,7 +630,7 @@ fn a_clock_obligation_is_judged_by_its_latest_deadline() {
 }
 
 #[test]
-#[trace("FR-076-AC-10")]
+#[trace("FR-078-AC-10")]
 fn a_bad_declaration_is_refused() {
     let dir = tempfile::tempdir().expect("dir");
     for rows in [
@@ -652,7 +652,7 @@ fn a_bad_declaration_is_refused() {
 }
 
 #[test]
-#[trace("FR-076-AC-16")]
+#[trace("FR-078-AC-16")]
 fn record_appends_an_action_for_a_declared_obligation_only() {
     let dir = tempfile::tempdir().expect("dir");
     let declared = note(dir.path(), ROWS);
@@ -665,7 +665,7 @@ fn record_appends_an_action_for_a_declared_obligation_only() {
 }
 
 #[test]
-#[trace("FR-076-AC-1")]
+#[trace("FR-078-AC-1")]
 fn a_date_must_be_a_day() {
     assert!(super::today(Some("2026-13-40")).is_err());
     assert!(super::today(Some("2026-1-1")).is_err());

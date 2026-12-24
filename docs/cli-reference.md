@@ -415,7 +415,7 @@ totals. Exit status is 0 when every result matched and 1 when one differs; 3 and
 ## ix-board schedule reviews
 
 Say which scheduled reviews are done, due or overdue, from the review plans,
-review results, corrective actions and rubrics in one directory of records (FR-076).
+review results, corrective actions and rubrics in one directory of records (FR-078).
 
 ```bash
 ix-board schedule reviews --records path/to/records --on 2026-12-24
@@ -432,7 +432,7 @@ and 3 when the directory or the date cannot be read. `--json` prints the report.
 
 ## ix-board schedule obligations
 
-Say whether each declared obligation is done (FR-076).
+Say whether each declared obligation is done (FR-078).
 
 ```bash
 ix-board schedule obligations --declared "Coordinator obligations.md" --actions actions.jsonl --role coordinator

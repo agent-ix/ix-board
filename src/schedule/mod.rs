@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `schedule reviews` and `schedule obligations` (FR-076).
+//! `schedule reviews` and `schedule obligations` (FR-078).
 //!
 //! Both read declared records and hold no plan, role, cadence or duty of their own.
 
@@ -60,7 +60,7 @@ pub struct ObligationArgs {
     pub role: Option<String>,
 }
 
-#[implements("FR-076-AC-1")]
+#[implements("FR-078-AC-1")]
 fn today(on: Option<&str>) -> Result<NaiveDate, String> {
     match on {
         Some(text) => records::date(text),
