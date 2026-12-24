@@ -1874,3 +1874,15 @@ fn a_merged_change_whose_ticket_is_still_open_is_listed_and_not_closed() {
         skipped[0]
     );
 }
+
+#[test]
+#[trace("FR-075-AC-18")]
+fn a_change_in_a_state_no_move_leaves_is_stored_as_ended() {
+    let mut desk = Desk::with_jobs(1);
+    assert!(!desk.plan.status("EX-1").unwrap().ended);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present", "finish"]);
+    assert_eq!(desk.state("EX-1"), "Done");
+    assert!(desk.plan.status("EX-1").unwrap().ended);
+}
