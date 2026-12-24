@@ -253,6 +253,7 @@ pub(super) fn agree(parts: &[&BTreeMap<String, Observed>]) -> BTreeMap<String, F
 mod tests {
     use super::{Live, Observations, run_command};
     use crate::plan::document::Plan;
+    use ix_trace_rs::trace;
 
     fn command(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
@@ -269,7 +270,7 @@ mod tests {
     }
 
     #[test]
-    #[ix_trace_rs::trace("FR-076-AC-18")]
+    #[trace("FR-076-AC-18")]
     fn the_program_the_controller_runs_for_replaces_its_placeholder_in_a_submitted_command() {
         let live = Live::new("FPC".to_owned(), Vec::new(), None, Plan::default(), 0);
         let printed = live.submit(&command(&["echo", "{program}"])).unwrap();

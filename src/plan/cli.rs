@@ -228,15 +228,16 @@ pub(super) enum LandingAction {
     Test {
         /// The landing group.
         group: String,
-        /// The gate to run in the merged checkout, program and arguments.
-        #[arg(long, num_args = 1.., allow_hyphen_values = true, default_values_t = ["make".to_owned(), "test".to_owned()])]
-        gate: Vec<String>,
         /// The operation recorded when the gate passes.
         #[arg(long, default_value = "pass_test")]
         pass_operation: String,
         /// The operation recorded when the gate fails or a pull request does not merge.
         #[arg(long, default_value = "fail_test")]
         fail_operation: String,
+        /// After `--`: the gate to run in the merged checkout, program and arguments. Without it,
+        /// `make test`.
+        #[arg(last = true)]
+        gate: Vec<String>,
     },
     /// Move a landing group within the landing order, which spans repositories.
     Order {
@@ -690,6 +691,8 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             },
     } = &command.action
     {
+        let default = ["make".to_owned(), "test".to_owned()];
+        let gate = if gate.is_empty() { &default[..] } else { gate };
         let outcome = landing_test::run(&program.scope().plan, &rules, group, gate)?;
         let operation = if outcome.passed {
             pass_operation

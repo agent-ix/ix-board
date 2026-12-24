@@ -287,7 +287,7 @@ mod tests {
     #[test]
     #[trace("FR-076-AC-21")]
     fn a_pull_request_that_does_not_merge_fails_the_test_and_names_itself() {
-        let (remote, base, head) = remote();
+        let (remote, _base, head) = remote();
         // Main moves and edits the same file the branch adds, so the branch no longer merges.
         let path = remote.path();
         std::fs::write(path.join("feature.txt"), "main\n").unwrap();
@@ -310,6 +310,23 @@ mod tests {
             "{}",
             found.detail
         );
+    }
+
+    #[test]
+    #[trace("FR-076-AC-21")]
+    fn a_gate_that_a_signal_ended_has_no_result_to_record() {
+        let (remote, base, head) = remote();
+        let merges = vec![("example-org/parcels#7".to_owned(), head)];
+        let work = tempdir_lite::Dir::new("work3");
+        let error = test(
+            &local_clone(remote.path()),
+            &base,
+            &merges,
+            &gate(&["sh", "-c", "kill -KILL $$"]),
+            &work.path().join("d"),
+        )
+        .unwrap_err();
+        assert!(error.contains("signal"), "{error}");
     }
 
     /// A scratch directory removed on drop, without a new dependency.
