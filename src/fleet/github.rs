@@ -717,7 +717,8 @@ pub(crate) mod fixture {
                     body.len(),
                     body
                 )
-                .expect("write fixture response");
+                // A client may hang up on an answer it refuses (a file over its limit).
+                .ok();
                 requests.push(String::from_utf8(request).expect("UTF-8 request"));
             }
             requests

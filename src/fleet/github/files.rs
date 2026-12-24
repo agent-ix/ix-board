@@ -20,6 +20,9 @@ const FILES_PER_QUERY: usize = 100;
 const QUERIES_AT_ONCE: usize = 4;
 /// Git's file mode of a symbolic link.
 const LINK_MODE: &str = "120000";
+/// The largest file read whole. GraphQL cuts a file at about half a megabyte; a larger one is
+/// read through REST up to this size.
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// One Markdown file.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -105,6 +108,40 @@ impl GraphQl {
             .map_err(|error| format!("GitHub {what} response: {error}"))
     }
 
+    /// The text of the blob `sha` of the repository, through REST: GraphQL cuts a large file
+    /// short, and REST sends it whole. A file over `MAX_FILE_BYTES` or not UTF-8 is an error.
+    fn blob_text(&self, (owner, name): (&str, &str), sha: &str) -> Result<String, String> {
+        let base = self
+            .endpoint
+            .strip_suffix("/graphql")
+            .ok_or("GitHub endpoint has no REST base")?;
+        let response = self
+            .client
+            .get(format!("{base}/repos/{owner}/{name}/git/blobs/{sha}"))
+            .bearer_auth(&self.token)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::ACCEPT, "application/vnd.github.raw+json")
+            .send()
+            .map_err(|error| format!("GitHub blob read: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("GitHub blob read: HTTP {status}"));
+        }
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_FILE_BYTES)
+        {
+            return Err(format!("the file is over {MAX_FILE_BYTES} bytes"));
+        }
+        let bytes = response
+            .bytes()
+            .map_err(|error| format!("GitHub blob response: {error}"))?;
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Err(format!("the file is over {MAX_FILE_BYTES} bytes"));
+        }
+        String::from_utf8(bytes.to_vec()).map_err(|_| "the file is not UTF-8 text".to_owned())
+    }
+
     fn texts(
         &self,
         parts: (&str, &str),
@@ -135,6 +172,19 @@ impl GraphQl {
                         text: Some(text),
                         is_truncated: Some(false),
                     }) => Ok(MarkdownFile { path, text }),
+                    // GraphQL cuts a large file short: REST sends it whole.
+                    Some(Blob {
+                        is_truncated: Some(true),
+                        ..
+                    }) => self
+                        .blob_text(parts, &file.sha)
+                        .map(|text| MarkdownFile {
+                            path: path.clone(),
+                            text,
+                        })
+                        .map_err(|error| {
+                            format!("{path} cannot be read whole and as text: {error}")
+                        }),
                     _ => Err(format!("{path} cannot be read whole and as text")),
                 }
             })
@@ -250,8 +300,12 @@ mod tests {
     use super::*;
 
     fn read(bodies: Vec<Value>) -> (Result<Vec<MarkdownFile>, String>, Vec<String>) {
-        let (address, server) =
-            fixture::serve(bodies.iter().map(ToString::to_string).collect::<Vec<_>>());
+        read_bodies(bodies.iter().map(ToString::to_string).collect())
+    }
+
+    /// `read` with each answer sent exactly as given, for a body that is not JSON.
+    fn read_bodies(bodies: Vec<String>) -> (Result<Vec<MarkdownFile>, String>, Vec<String>) {
+        let (address, server) = fixture::serve(bodies);
         let reads = PullRequestReads::new(
             &format!("http://{address}/graphql"),
             Some("test-token".to_owned()),
@@ -377,6 +431,59 @@ mod tests {
             let error = files.expect_err(reason);
             assert!(error.contains(reason), "{reason}: {error}");
         }
+    }
+
+    #[test]
+    #[trace("FR-067-AC-11")]
+    fn a_file_that_graphql_cuts_short_is_read_whole_through_rest() {
+        // The size of the file that gave no verdict on filament-specification (SWM-1066).
+        let whole = format!("# FR-322\n{}", "x".repeat(867_287 - 9));
+        let (files, requests) = read_bodies(vec![
+            root().to_string(),
+            listing(false, &[file("objects/big.md"), file("small.md")]).to_string(),
+            texts(json!({
+                "f0": {"text": "half", "isTruncated": true},
+                "f1": {"text": "small", "isTruncated": false},
+            }))
+            .to_string(),
+            whole.clone(),
+        ]);
+        let files = files.unwrap();
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].path, "spec/objects/big.md");
+        assert_eq!(files[0].text, whole);
+        assert_eq!(files[1].text, "small");
+        assert!(
+            requests[3].starts_with("GET /repos/example-org/example/git/blobs/objects/big.md "),
+            "{}",
+            requests[3]
+        );
+        assert!(
+            requests[3]
+                .to_ascii_lowercase()
+                .contains("application/vnd.github.raw+json"),
+            "{}",
+            requests[3]
+        );
+    }
+
+    #[test]
+    #[trace("FR-067-AC-11", "FR-072-AC-5")]
+    fn a_file_over_the_limit_is_still_an_error() {
+        let cut = texts(json!({"f0": {"text": "half", "isTruncated": true}}));
+        let over = "x".repeat(usize::try_from(MAX_FILE_BYTES).unwrap() + 1);
+        let (files, _) = read_bodies(vec![
+            root().to_string(),
+            listing(false, &[file("x.md")]).to_string(),
+            cut.to_string(),
+            over,
+        ]);
+        let error = files.expect_err("over the limit");
+        assert!(
+            error.contains("spec/x.md cannot be read whole and as text")
+                && error.contains("is over"),
+            "{error}"
+        );
     }
 
     #[test]
