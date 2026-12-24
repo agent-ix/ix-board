@@ -17,6 +17,7 @@ Commands:
   review         Record a review on the tracker ticket, or check whether a PR's review allows a merge
   problem        Report a broken tool, credential or host to the program's feedback project
   flow           Check a program's changes against a declared rule pack, or replay the pack's cases
+  schedule       Report scheduled reviews that are due or overdue, and whether declared obligations are done
   coordinator    Check scoped coordinator obligations and bounded Claude Stop reminders
   failures       Propose human-reviewed clusters for failed tests from stdin
   cache          Inspect shared cache and quota state without resolving credentials
@@ -409,6 +410,39 @@ ix-board flow replay --pack path/to/pack --fsl path/to/fsl
 It prints each case and rule with the expected and actual result, then the
 totals. Exit status is 0 when every result matched and 1 when one differs; 3 and
 4 are as for `flow check`. The JSON report has format `flow-replay/1`.
+
+## ix-board schedule reviews
+
+Say which scheduled reviews are done, due or overdue, from the review plans,
+review results and corrective actions in one directory of records (FR-073).
+
+```bash
+ix-board schedule reviews --records path/to/records --on 2026-12-24
+```
+
+For each plan and each record it covers it prints the last review, the next due
+date (or why it is not known), the criteria the last review did not check, and
+the open findings, marking those of a result that does not count. It also lists
+corrective actions whose references to results do not resolve, follow-up rows
+that name no earlier finding, and files it could not read. It holds no plan,
+role or cadence: they are the records'. `--on` defaults to today (UTC). Exit
+status is 0 when nothing is overdue, unknown, open or unresolved, 1 otherwise,
+and 3 when the directory or the date cannot be read. `--json` prints the report.
+
+## ix-board schedule obligations
+
+Say whether each declared obligation of a role is done (FR-073).
+
+```bash
+ix-board schedule obligations --declared obligations.json --actions actions.jsonl
+```
+
+The declaration is `{"format": "coordinator-obligations/1", "role": "...",
+"obligations": [{"id": "...", "title": "...", "every": "PT30M"}]}`. Each line of
+the actions file is `{"obligation": "<id>", "at": "<RFC 3339>"}`. An obligation
+is done when its newest action at or before `--at` (default now) is within
+`every`. Exit status is 0 when every one is done and every action names a
+declared obligation, 1 otherwise, and 3 when a file cannot be read.
 
 ## ix-board problem report
 

@@ -43,6 +43,10 @@ a pull request's review record allows a merge.
 [FR-072](./functional/FR-072-merge-gate.md) refuses a merge command that
 record does not allow, as a hook that runs before the command.
 
+[FR-073](./functional/FR-073-review-schedule.md) reports which scheduled
+reviews are due or overdue from the declared review plans and results, and
+whether a role's declared obligations are done.
+
 [FR-064](./functional/FR-064-linear-duty-recovery.md) covers reviews and
 merge train handoffs recorded on Linear tickets.
 
