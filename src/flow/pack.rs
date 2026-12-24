@@ -131,6 +131,37 @@ pub struct Rule {
     pub limit: Option<String>,
 }
 
+/// The review methods a pack requires of every change.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequiredReviewsFile {
+    /// Prose for the reader of the pack.
+    #[serde(default, rename = "about")]
+    _about: Option<String>,
+    methods: Vec<String>,
+}
+
+impl RequiredReviewsFile {
+    /// The methods, or what is wrong with the list. A marker's value holds no blank, so a method
+    /// with one could never have a record.
+    #[implements("FR-071-AC-1")]
+    fn checked(self) -> Result<Vec<String>, String> {
+        if self.methods.is_empty() {
+            return Err("required_reviews lists no method".to_owned());
+        }
+        let mut seen = BTreeSet::new();
+        for method in &self.methods {
+            if method.is_empty() || method.contains(char::is_whitespace) {
+                return Err(format!("required_reviews has the blank method {method:?}"));
+            }
+            if !seen.insert(method) {
+                return Err(format!("required_reviews lists {method} twice"));
+            }
+        }
+        Ok(self.methods)
+    }
+}
+
 /// How a pack names the state of a subject from its facts.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -190,6 +221,8 @@ struct PackFile {
     rules: Vec<Rule>,
     #[serde(default)]
     states: Option<StatesFile>,
+    #[serde(default)]
+    required_reviews: Option<RequiredReviewsFile>,
     /// Prose for the reader of the pack.
     #[serde(rename = "fact_types")]
     _fact_types: BTreeMap<String, String>,
@@ -243,6 +276,9 @@ pub struct Pack {
     pub states: Vec<StatePattern>,
     /// The fact that says when a subject entered its state.
     pub entered_as: Option<String>,
+    /// The review methods every change must have a record of for its head; empty when the pack
+    /// names none.
+    pub required_reviews: Vec<String>,
 }
 
 fn invalid(path: &Path, reason: impl std::fmt::Display) -> FlowError {
@@ -319,6 +355,12 @@ impl Pack {
                 format!("state {} has entered_from without entered_as", entry.state),
             ));
         }
+        let required_reviews = file
+            .required_reviews
+            .map(RequiredReviewsFile::checked)
+            .transpose()
+            .map_err(|reason| invalid(&path, reason))?
+            .unwrap_or_default();
         let source = |name: &str| {
             let path = dir.join(name);
             if path.is_file() {
@@ -341,6 +383,7 @@ impl Pack {
             rules: file.rules,
             states,
             entered_as,
+            required_reviews,
             dir,
         })
     }

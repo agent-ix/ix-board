@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use super::store::Store;
 use super::{GuardError, Inventory, Observation, Program, Report, ResultKind, SCHEMA_VERSION};
 
-const MAX_HOOK_BYTES: u64 = 1024 * 1024;
 const MAX_REPORT_BYTES: u64 = 8 * 1024 * 1024;
 const HOOK_INPUT_TIMEOUT: Duration = Duration::from_millis(300);
 
@@ -319,23 +318,7 @@ enum HookDecision {
 
 #[implements("FR-054-AC-7", "FR-054-AC-8")]
 fn read_hook_input(reader: impl Read + Send + 'static) -> Result<HookInput, GuardError> {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = reader
-            .take(MAX_HOOK_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes);
-        let _ = sender.send(result);
-    });
-    let bytes = receiver
-        .recv_timeout(HOOK_INPUT_TIMEOUT)
-        .map_err(|_| GuardError::Input("stdin deadline exceeded".into()))?
-        .map_err(|error| GuardError::Input(error.to_string()))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_HOOK_BYTES {
-        return Err(GuardError::Input("stdin exceeds 1 MiB".into()));
-    }
-    serde_json::from_slice(&bytes).map_err(|error| GuardError::Input(error.to_string()))
+    crate::hook_input::read(reader, HOOK_INPUT_TIMEOUT).map_err(GuardError::Input)
 }
 
 #[implements("FR-054-AC-7", "FR-054-AC-8")]
@@ -633,6 +616,7 @@ fn kill_group(id: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hook_input::MAX_HOOK_BYTES;
     use ix_trace_rs::trace;
 
     #[test]

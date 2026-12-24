@@ -186,7 +186,7 @@ Output is one JSON object with `outcome`, `sr_id`, `comment_id`, `label`,
 | 0 | posted, read back, SR id unique | ready |
 | 1 | - | not ready |
 | 2 | refused, nothing posted | refused (GitHub target) |
-| 3 | invalid input, nothing posted | invalid input |
+| 3 | invalid input, nothing posted | invalid input, pack or assurance profile |
 | 4 | tracker failure, or posted and the read-back failed (comment id given) | tracker failure |
 | 6 | posted, SR id collision | - |
 | 7 | posted, SR file id not written | - |
@@ -197,13 +197,31 @@ Say whether a pull request's review record allows a merge.
 
 ```bash
 ix-board review merge-ready --ticket TEAM-12 --pr example-repo#42 \
-  --head <full sha to merge> --method code-review --method gap-analysis
+  --head <full sha to merge> --pack path/to/pack --repo-dir path/to/checkout
 ```
+
+The required review methods are declared, not chosen by the caller:
+
+| `from` | Methods |
+|--------|---------|
+| `pack` | `required_reviews.methods` of the rule pack given with `--pack` or `IX_BOARD_FLOW_PACK` |
+| `assurance_profile` | `review_policy.operations` of each active `AssuranceProfile` record in mode `require` under `spec/` of `--repo-dir`; read only with a pack and an explicit `--repo-dir` |
+| `flag` | each `--method`, which adds a method and never removes one |
+
+The JSON lists them in `required_methods` and says `required_from: "pack"`, or
+`"flags"` when no pack is named. Without a pack only `--method` counts.
+`assurance_profile_read` says whether a checkout was searched.
+
+A method from the pack or a profile needs a record for the head to merge. Its
+review, or a disposition round recorded after it, must cover that head. A later
+review by another method does not carry it.
 
 The result is not ready, with each reason named, when the ticket has:
 
 - no reviewer record for the pull request (`no_review_record`);
-- no reviewer record for a `--method` (`method_not_reviewed`);
+- no reviewer record for a required method, or none for this head when the
+  method is declared (`method_not_reviewed`, with `reviewed_head` for an older
+  record);
 - an incomplete record for the pull request (`invalid_record`);
 - a reviewer record of the pull request that lost its SR id and has not been
   posted again (`sr_id_lost`, with both comment ids);
@@ -229,6 +247,55 @@ the chain to the merge head.
 
 The JSON is on stdout whether ready or not. Exit status follows the table under
 `review post`.
+
+## ix-board review gate
+
+Refuse a shell command that merges a pull request whose review record does not
+allow it. It is made to run as a Claude Code `PreToolUse` hook on the `Bash`
+tool.
+
+```bash
+ix-board review gate --pack path/to/pack \
+  --command 'gh pr merge 42 -R example-org/example-repo --squash --match-head-commit <full sha>'
+```
+
+Without `--command` it reads the hook event on standard input. It finds each
+`gh pr merge` in the command, also behind `&&`, in a subshell or in `bash -c`,
+and judges it as `review merge-ready` does, on every ticket that has a review
+record of the pull request. A command that merges nothing is allowed at once.
+
+A merge must name the pull request by number with `-R <owner>/<repo>` or by URL,
+and the head with `--match-head-commit <full sha>`. Write each value out: a shell
+variable is refused, because its value is not known.
+
+The gate refuses when it cannot tell: no pack, an unreadable event, pull request
+or record, or no answer within `--timeout` (default `45s`).
+
+| Input | Flag | Environment | Default |
+|-------|------|-------------|---------|
+| Rule pack directory | `--pack` | `IX_BOARD_FLOW_PACK` | none, which refuses |
+| Mode, `enforce` or `report-only` | `--mode` | `IX_BOARD_MERGE_GATE` | `enforce` |
+| Checkout for assurance profiles and `final-fix` diffs | `--repo-dir` | none | no profile is read; diffs are measured in the working directory |
+
+It prints one line per reason on standard error. Exit status is 0 when the
+command is allowed and 2 when it is refused, which makes Claude Code block the
+tool call. In `report-only` mode it prints the same lines and exits 0.
+
+### Add the hook
+
+The plugin does not activate this hook. To use it, merge
+[the example](../plugin/hooks/merge-gate.example.json) into the `PreToolUse` list
+of the `.claude/settings.local.json` of the project that merges, with the
+absolute path of the pack. Start with `IX_BOARD_MERGE_GATE=report-only`.
+
+- Install an `ix-board` that has `review gate` first. An older one exits 2 for
+  the unknown command, which blocks every `Bash` call.
+- Keep the hook's `timeout` above `--timeout`. Claude Code runs the command when
+  a hook times out, so the gate must answer first.
+
+It does not recognise a merge by an alias, a script, `gh api`, another tool or a
+command whose words come from variables. It keeps a cooperating lead from merging
+too early. It is not a security boundary.
 
 ## ix-board flow check
 
@@ -276,6 +343,11 @@ The JSON report has format `flow-check/1`:
 
 [FR-071](../spec/functional/FR-071-flow-check.md) states how each fact is
 derived.
+
+When the pack has `required_reviews`, `review_recorded` is true only when every
+method in it has a record for the current head. The fact's `detail` names the
+methods without one. `flow check` has no checkout, so it does not see methods
+that only a repository's assurance profile requires.
 
 Only records written by `ix-board review post` count as reviews. A change whose
 review was posted as a plain comment is reported as not reviewed.

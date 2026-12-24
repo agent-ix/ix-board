@@ -133,7 +133,7 @@ fn comments<T: serde::de::DeserializeOwned>(
 /// ticket id. Whole tickets are read, because SR id ownership and disposition binding depend on
 /// the ticket's other records.
 #[implements("FR-071-AC-6")]
-pub(super) fn review_records(
+pub(crate) fn review_records(
     linear: &dyn GraphQl,
     prs: &[ChangePullRequest],
 ) -> Result<BTreeMap<String, Records>, String> {

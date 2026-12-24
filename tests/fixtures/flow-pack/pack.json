@@ -39,6 +39,10 @@
       "limit": "weight"
     }
   ],
+  "required_reviews": {
+    "about": "The inspections every parcel must have a record of.",
+    "methods": ["code-review", "gap-analysis"]
+  },
   "states": {
     "about": "The first entry whose facts all match names the state.",
     "entered_as": "in_state_since",

@@ -10,7 +10,7 @@ use super::{
     Code, Command,
     diff::Diff,
     post::{PostRequest, check_ticket_key, plan, post},
-    ready::{ReadyRequest, Reason, evaluate, merge_ready},
+    ready::{ReadyRequest, Reason, Required, RequiredBy, Requirements, evaluate, merge_ready},
     record::{
         self, Binding, Check, Confidence, Disposition, DispositionData, Finding, Outcome,
         Provenance, ReviewData, Role, ScopeUnit, Severity, TraceBinding,
@@ -782,7 +782,7 @@ fn github_targets_are_refused_before_any_tracker_call() {
             ticket: key.into(),
             pr: "example-repo#42".into(),
             head: head('a'),
-            methods: vec![],
+            requirements: Requirements::default(),
         };
         refused(
             merge_ready(&ready, &fake, &no_diff()),
@@ -903,6 +903,10 @@ fn merge_ready_help_names_inputs_rule_reasons_and_exits() {
         "unbound_dispositions",
         "step of the chain that covers --head",
         "exit=0",
+        "--pack",
+        "IX_BOARD_FLOW_PACK",
+        "required_from",
+        "assurance_profile",
         "1  post: -                                   merge-ready: not ready",
     ] {
         assert!(text.contains(word), "merge-ready help lacks {word}");
@@ -914,7 +918,16 @@ fn ready_request(at: char, methods: &[&str]) -> ReadyRequest {
         ticket: "EX-7".into(),
         pr: "example-repo#42".into(),
         head: head(at),
-        methods: methods.iter().map(|m| (*m).to_owned()).collect(),
+        requirements: Requirements {
+            methods: methods
+                .iter()
+                .map(|method| Required {
+                    method: (*method).to_owned(),
+                    from: RequiredBy::Flag,
+                })
+                .collect(),
+            ..Requirements::default()
+        },
     }
 }
 
@@ -962,7 +975,8 @@ fn missing_methods_invalid_records_and_other_prs_are_judged_per_pr() {
     assert_eq!(
         result.reasons,
         [Reason::MethodNotReviewed {
-            method: "gap-analysis".into()
+            method: "gap-analysis".into(),
+            reviewed_head: None,
         }]
     );
     let broken = format!(
@@ -1243,7 +1257,8 @@ fn a_loser_of_another_pr_reposts_under_the_next_id_and_each_pr_binds_its_own() {
         [
             Reason::NoReviewRecord,
             Reason::MethodNotReviewed {
-                method: "code-review".into()
+                method: "code-review".into(),
+                reviewed_head: None,
             },
             Reason::SrIdLost {
                 sr: "SR-001".into(),
@@ -1514,6 +1529,7 @@ fn run(fake: &Fake, args: &[&str]) -> (u8, serde_json::Value) {
     let env = super::Env {
         tracker: &tracker,
         diff: &diff,
+        gate: &|_, _| panic!("not a gate test"),
     };
     let cli = Cli::try_parse_from(std::iter::once("review").chain(args.iter().copied())).unwrap();
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -1849,6 +1865,19 @@ pub(crate) fn recorded_review(fixed_at: Option<char>) -> Vec<MarkerComment> {
     fake.comments.into_inner()
 }
 
+/// The comments of a clean review by each method at its head, in this order.
+pub(crate) fn recorded(reviews: &[(&str, char)]) -> Vec<MarkerComment> {
+    let fake = Fake::default();
+    for (at, (method, reviewed)) in reviews.iter().enumerate() {
+        posted(
+            &fake,
+            &review_request(method, *reviewed),
+            &clean(&format!("SR-{:03}", at + 1)),
+        );
+    }
+    fake.comments.into_inner()
+}
+
 /// The comments of a review with two open findings and a later clean review of the same head.
 pub(crate) fn recorded_clean_after_findings() -> Vec<MarkerComment> {
     let fake = Fake::default();
@@ -1859,4 +1888,225 @@ pub(crate) fn recorded_clean_after_findings() -> Vec<MarkerComment> {
     );
     posted(&fake, &review_request("rust-review", 'a'), &clean("SR-002"));
     fake.comments.into_inner()
+}
+
+/// The example pack, which requires `code-review` and `gap-analysis`.
+pub(crate) fn pack_dir() -> &'static str {
+    concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/flow-pack")
+}
+
+/// `merge-ready` for pull request 42 at `at` with more arguments.
+fn ready_run(fake: &Fake, at: char, more: &[&str]) -> (u8, serde_json::Value) {
+    let head = head(at);
+    let mut args = vec![
+        "merge-ready",
+        "--ticket",
+        "EX-7",
+        "--pr",
+        "example-org/example-repo#42",
+        "--head",
+        &head,
+    ];
+    args.extend(more);
+    run(fake, &args)
+}
+
+fn holding(comments: Vec<MarkerComment>) -> Fake {
+    Fake {
+        comments: RefCell::new(comments),
+        ..Fake::default()
+    }
+}
+
+fn missing(method: &str) -> serde_json::Value {
+    serde_json::json!({ "reason": "method_not_reviewed", "method": method })
+}
+
+#[test]
+#[trace("FR-067-AC-9")]
+fn a_pack_requires_its_methods_and_a_flag_only_adds() {
+    let one = holding(recorded(&[("code-review", 'a')]));
+    let pack = ["--pack", pack_dir()];
+
+    // Without a pack only the flags count.
+    let (code, json) = ready_run(&one, 'a', &["--method", "code-review"]);
+    assert_eq!((code, &json["required_from"]), (0, &"flags".into()));
+    assert_eq!(
+        json["required_methods"],
+        serde_json::json!([{ "method": "code-review", "from": "flag" }])
+    );
+
+    // The pack's second method is required whether or not the caller names a method.
+    let named = [&pack[..], &["--method", "code-review"]].concat();
+    for args in [&pack[..], &named] {
+        let (code, json) = ready_run(&one, 'a', args);
+        assert_eq!((code, &json["required_from"]), (1, &"pack".into()));
+        assert_eq!(
+            json["reasons"],
+            serde_json::json!([missing("gap-analysis")])
+        );
+        assert_eq!(
+            json["required_methods"],
+            serde_json::json!([
+                { "method": "code-review", "from": "pack" },
+                { "method": "gap-analysis", "from": "pack" },
+            ])
+        );
+        assert_eq!(json["assurance_profile_read"], false);
+    }
+
+    let both = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
+    assert_eq!(ready_run(&both, 'a', &pack).0, 0);
+    let more = [&pack[..], &["--method", "security-review"]].concat();
+    let (code, json) = ready_run(&both, 'a', &more);
+    assert_eq!(code, 1);
+    assert_eq!(
+        json["reasons"],
+        serde_json::json!([missing("security-review")])
+    );
+    assert_eq!(
+        json["required_methods"][2],
+        serde_json::json!({ "method": "security-review", "from": "flag" })
+    );
+}
+
+#[test]
+#[trace("FR-067-AC-9")]
+fn a_pack_that_cannot_be_loaded_is_an_error_before_any_tracker_call() {
+    let fake = holding(recorded(&[("code-review", 'a')]));
+    let (code, json) = ready_run(&fake, 'a', &["--pack", "/nonexistent/pack"]);
+    assert_eq!((code, &json["error"]), (3, &"invalid".into()));
+    assert!(
+        json["message"]
+            .as_str()
+            .unwrap()
+            .contains("/nonexistent/pack")
+    );
+    assert!(fake.calls.borrow().is_empty());
+}
+
+#[test]
+#[trace("FR-067-AC-10")]
+fn a_declared_method_needs_a_record_for_the_head() {
+    let pack = ["--pack", pack_dir()];
+    // code-review saw only the older head; gap-analysis moves the reviewed head past it.
+    let fake = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'b')]));
+    let (code, json) = ready_run(&fake, 'b', &pack);
+    assert_eq!(code, 1);
+    assert_eq!(
+        json["reasons"],
+        serde_json::json!([{
+            "reason": "method_not_reviewed",
+            "method": "code-review",
+            "reviewed_head": head('a'),
+        }])
+    );
+    // As a flag alone it is judged by the pull request, as before.
+    assert_eq!(ready_run(&fake, 'b', &["--method", "code-review"]).0, 0);
+
+    // A passing rebase record carries the older review to the head.
+    lead(&fake, "rebase", 'a', 'b', "exit=0");
+    assert_eq!(ready_run(&fake, 'b', &pack).0, 0);
+
+    // A disposition round checks the whole pull request, so it stands for the clean review too.
+    let fake = Fake::default();
+    posted(&fake, &review_request("code-review", 'a'), &clean("SR-001"));
+    posted(
+        &fake,
+        &review_request("gap-analysis", 'a'),
+        &with_findings("SR-002", two_findings()),
+    );
+    let round = DispositionData {
+        dispositions: vec![fixed("FND-001"), fixed("FND-002")],
+        new_findings: vec![],
+    };
+    posted(
+        &fake,
+        &round_request("gap-analysis", 'b', 1, true),
+        &dispositions_sr("SR-002", 1, &round, ""),
+    );
+    let (code, json) = ready_run(&fake, 'b', &pack);
+    assert_eq!(code, 0, "{json}");
+}
+
+/// A checkout whose `spec/` holds these records.
+fn checkout(records: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for (path, text) in records {
+        let path = dir.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    dir
+}
+
+fn profile(status: &str, mode: &str, operations: &str) -> String {
+    format!(
+        "---\nid: AP-001\ntitle: Example profile\ntype: AssuranceProfile\nstatus: {status}\nowner: example\nreview_policy:\n  mode: {mode}\n  operations: {operations}\nrelationships: []\n---\n\n# Example profile\n"
+    )
+}
+
+#[test]
+#[trace("FR-067-AC-11")]
+fn an_active_assurance_profile_in_require_mode_adds_its_operations() {
+    let fake = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
+    let requires = profile("active", "require", "[code-review, spec-review]");
+    let run = |dir: &tempfile::TempDir| {
+        let dir = dir.path().to_str().unwrap();
+        ready_run(&fake, 'a', &["--pack", pack_dir(), "--repo-dir", dir])
+    };
+
+    let (code, json) = run(&checkout(&[("spec/assurance/AP-001.md", &requires)]));
+    assert_eq!(code, 1);
+    assert_eq!(json["reasons"], serde_json::json!([missing("spec-review")]));
+    assert_eq!(json["assurance_profile_read"], true);
+    assert_eq!(
+        json["required_methods"][2],
+        serde_json::json!({ "method": "spec-review", "from": "assurance_profile" })
+    );
+
+    let recommends = profile("active", "recommend", "[spec-review]");
+    let proposed = profile("proposed", "require", "[spec-review]");
+    let retired = profile("retired", "require", "[spec-review]");
+    let mention = "---\ntitle: a note\n---\n\ntype: AssuranceProfile\nmode: require\n";
+    let (code, json) = run(&checkout(&[
+        ("spec/AP-001.md", &recommends),
+        ("spec/AP-002.md", &proposed),
+        ("spec/AP-003.md", &retired),
+        ("spec/note.md", mention),
+        ("spec/AP-004.txt", &requires),
+        ("tests/fixtures/AP-005.md", &requires),
+    ]));
+    assert_eq!((code, &json["assurance_profile_read"]), (0, &true.into()));
+    assert_eq!(run(&checkout(&[])).0, 0);
+
+    // Without a pack, and without a named checkout, no profile is read.
+    let dir = checkout(&[("spec/AP-001.md", &requires)]);
+    let path = dir.path().to_str().unwrap();
+    let (code, json) = ready_run(&fake, 'a', &["--repo-dir", path]);
+    assert_eq!((code, &json["assurance_profile_read"]), (0, &false.into()));
+}
+
+#[test]
+#[trace("FR-067-AC-11")]
+fn a_profile_or_checkout_that_cannot_be_read_is_an_error() {
+    let fake = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
+    let broken = "---\ntype: AssuranceProfile\nstatus: [active\n---\n";
+    let unknown = profile("active", "sometimes", "[spec-review]");
+    for text in [broken, unknown.as_str()] {
+        let dir = checkout(&[("spec/AP-001.md", text)]);
+        let path = dir.path().to_str().unwrap();
+        let (code, json) = ready_run(&fake, 'a', &["--pack", pack_dir(), "--repo-dir", path]);
+        assert_eq!(code, 3, "{json}");
+        assert!(json["message"].as_str().unwrap().contains("AP-001.md"));
+    }
+    let gone = ["--pack", pack_dir(), "--repo-dir", "/nonexistent/repo"];
+    let (code, json) = ready_run(&fake, 'a', &gone);
+    assert_eq!(code, 3);
+    assert!(
+        json["message"]
+            .as_str()
+            .unwrap()
+            .contains("/nonexistent/repo")
+    );
 }

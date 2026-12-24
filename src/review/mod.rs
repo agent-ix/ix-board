@@ -5,9 +5,12 @@
 //! `review merge-ready` reads them for a merge decision.
 
 mod diff;
+mod gate;
 mod post;
+mod profile;
 pub(crate) mod ready;
 pub(crate) mod record;
+mod shell;
 mod sr_file;
 
 use std::{
@@ -20,11 +23,15 @@ use clap::{Args, Subcommand, ValueEnum};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
+use crate::flow::PackDir;
 use crate::tracker::{LinearTracker, Tracker};
 
 pub use diff::{Diff, GitDiff};
+pub use gate::GateArgs;
 pub use post::{Collision, Kind, PostOutcome, PostRequest, Posted};
-pub use ready::{Artifact, Readiness, ReadyRequest, Reason};
+pub use ready::{
+    Artifact, Readiness, ReadyRequest, Reason, Required, RequiredBy, RequiredFrom, Requirements,
+};
 pub use record::Provenance;
 pub(crate) use record::{Carrier, sr_id_losers};
 
@@ -102,7 +109,8 @@ Exit status:
   0  post: posted, read back, SR id unique     merge-ready: ready
   1  post: -                                   merge-ready: not ready
   2  post: refused, nothing posted             merge-ready: refused (GitHub target)
-  3  post: invalid input, nothing posted       merge-ready: invalid input
+  3  post: invalid input, nothing posted       merge-ready: invalid input, pack or
+                                               assurance profile
   4  post: tracker failure, or posted and the  merge-ready: tracker failure
      read-back failed (comment id given)
   6  post: posted, SR id collision             merge-ready: -
@@ -184,7 +192,9 @@ not judged here.
 
 Reasons (each named in 'reasons'):
   no_review_record              no reviewer record names this PR
-  method_not_reviewed           a --method has no reviewer record for this PR
+  method_not_reviewed           a required method has no reviewer record for this PR,
+                                or a declared one has none for --head (then
+                                'reviewed_head' is the head of its latest review)
   invalid_record                a record for this PR is incomplete or unparseable
   sr_id_lost                    a reviewer record of this PR lost its SR id to an
                                 earlier record (names both comment ids) and its
@@ -197,6 +207,17 @@ Reasons (each named in 'reasons'):
                                 still-open or missing, and no final-fix record on
                                 the covered chain names it as SR-NNN/FND-NNN
   head_not_covered              --head is not covered from the reviewed head
+
+Required methods ('required_methods', each with where it is 'from'):
+  pack               'required_reviews' of the rule pack --pack or
+                     IX_BOARD_FLOW_PACK names
+  assurance_profile  the review_policy operations of the active AssuranceProfile
+                     records in mode 'require' under spec/ of --repo-dir; read only
+                     with a pack and an explicit --repo-dir
+  flag               --method; it adds a method and never removes one
+'required_from' is 'pack' or, when no pack is named, 'flags': then only --method
+counts. A declared method (pack or profile) needs a record for --head: its review
+head, or the head of a disposition round recorded after it, covers --head.
 
 Live records: a reviewer record that lost its SR id to an earlier reviewer record
 of the same repository (a collision loser) is ignored as a review and reported
@@ -215,7 +236,8 @@ full hashes. A final-fix record closes the findings it names only when it is a
 step of the chain that covers --head.
 
 Output: one JSON object {\"ready\",\"ticket\",\"pr\",\"head\",\"reviewed_head\",
-\"artifacts\",\"reasons\"}, on stdout whether ready or not.
+\"artifacts\",\"reasons\",\"required_from\",\"required_methods\",
+\"assurance_profile_read\"}, on stdout whether ready or not.
 
 ",
     exit_table!()
@@ -230,6 +252,9 @@ pub enum Command {
     /// Say whether a pull request's review record allows a merge.
     #[command(long_about = READY_HELP)]
     MergeReady(ReadyArgs),
+    /// Refuse a merge command whose pull request's review record does not allow it.
+    #[command(long_about = gate::HELP)]
+    Gate(GateArgs),
 }
 
 /// The primary language a method reviewed.
@@ -316,12 +341,16 @@ pub struct ReadyArgs {
     /// Full commit hash to merge.
     #[arg(long)]
     pub head: String,
-    /// A method the review must have run; repeat for each.
+    /// The pack that declares the required methods.
+    #[command(flatten)]
+    pub pack: PackDir,
+    /// A method the review must have run besides the declared ones; repeat for each.
     #[arg(long = "method")]
     pub methods: Vec<String>,
-    /// Repository checkout used to measure final-fix diffs.
-    #[arg(long, default_value = ".")]
-    pub repo_dir: PathBuf,
+    /// Checkout of the pull request's repository, where final-fix diffs are measured [default: .].
+    /// When given with a pack, its assurance profiles add required methods.
+    #[arg(long)]
+    pub repo_dir: Option<PathBuf>,
 }
 
 fn command_output(program: &str, args: &[&str]) -> Result<String, String> {
@@ -414,6 +443,7 @@ fn fail(out: &mut dyn Write, err: &mut dyn Write, error: &ReviewError) -> u8 {
 pub(crate) struct Env<'a> {
     pub tracker: &'a dyn Fn() -> Result<Box<dyn Tracker + 'a>, ReviewError>,
     pub diff: &'a dyn Fn(&Path) -> Box<dyn Diff>,
+    pub gate: &'a dyn Fn(&GateArgs, &mut dyn Write) -> u8,
 }
 
 fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
@@ -457,6 +487,23 @@ fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
     Ok(posted)
 }
 
+#[implements("FR-067-AC-5", "FR-067-AC-9", "FR-067-AC-11")]
+fn run_ready(args: ReadyArgs, env: &Env<'_>) -> Result<Readiness, ReviewError> {
+    post::check_ticket_key(&args.ticket)?;
+    let pack = args
+        .pack
+        .load()
+        .map_err(|error| ReviewError::new(Code::Invalid, error.to_string()))?;
+    let request = ReadyRequest {
+        ticket: args.ticket,
+        pr: args.pr,
+        head: args.head,
+        requirements: Requirements::read(pack.as_ref(), args.repo_dir.as_deref(), &args.methods)?,
+    };
+    let diff = (env.diff)(args.repo_dir.as_deref().unwrap_or(Path::new(".")));
+    ready::merge_ready(&request, (env.tracker)()?.as_ref(), diff.as_ref())
+}
+
 /// Run a parsed command against the given tracker and repository; JSON on `out`.
 #[implements(
     "FR-066-AC-7",
@@ -486,26 +533,14 @@ pub(crate) fn run_with(
             }
             Err(error) => fail(out, err, &error),
         },
-        Command::MergeReady(args) => {
-            let request = ReadyRequest {
-                ticket: args.ticket,
-                pr: args.pr,
-                head: args.head,
-                methods: args.methods,
-            };
-            let result = post::check_ticket_key(&request.ticket)
-                .and_then(|()| (env.tracker)())
-                .and_then(|t| {
-                    ready::merge_ready(&request, t.as_ref(), (env.diff)(&args.repo_dir).as_ref())
-                });
-            match result {
-                Ok(readiness) => {
-                    emit(out, &readiness);
-                    if readiness.ready { 0 } else { 1 }
-                }
-                Err(error) => fail(out, err, &error),
+        Command::MergeReady(args) => match run_ready(args, env) {
+            Ok(readiness) => {
+                emit(out, &readiness);
+                if readiness.ready { 0 } else { 1 }
             }
-        }
+            Err(error) => fail(out, err, &error),
+        },
+        Command::Gate(args) => (env.gate)(&args, err),
     }
 }
 
@@ -520,6 +555,7 @@ pub fn run(command: Command) -> ExitCode {
     let env = Env {
         tracker: &tracker,
         diff: &diff,
+        gate: &|args, err| gate::run(args, err),
     };
     ExitCode::from(run_with(
         command,
