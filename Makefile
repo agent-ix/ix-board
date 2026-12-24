@@ -103,3 +103,14 @@ install-plan-controller:
 	cp deploy/systemd-user/ix-board-plan-controller@.service deploy/systemd-user/ix-board-plan-controller@.timer $(HOME)/.config/systemd/user/
 	systemctl --user daemon-reload
 	systemctl --user enable --now ix-board-plan-controller@$(PROGRAM).timer
+
+# Install the nightly trace extract timer for one program: make install-trace-extract PROGRAM=FPC
+# Put IX_BOARD_OBLIGATIONS, IX_BOARD_FLOW_PACK, IX_BOARD_FSL and IX_BOARD_TRACE_ROLE in
+# ~/.config/ix-board/trace-extract.env first (see docs/cli-reference.md).
+.PHONY: install-trace-extract
+install-trace-extract:
+	@test -n "$(PROGRAM)" || { echo "name the program: make install-trace-extract PROGRAM=<name>"; exit 2; }
+	mkdir -p $(HOME)/.config/systemd/user
+	cp deploy/systemd-user/ix-board-trace-extract@.service deploy/systemd-user/ix-board-trace-extract@.timer $(HOME)/.config/systemd/user/
+	systemctl --user daemon-reload
+	systemctl --user enable --now ix-board-trace-extract@$(PROGRAM).timer
