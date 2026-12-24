@@ -30,11 +30,13 @@ use crate::tracker::{LinearTracker, Tracker};
 pub use diff::{Diff, GitDiff};
 pub use gate::GateArgs;
 pub use post::{Collision, Kind, PostOutcome, PostRequest, Posted};
+pub(crate) use profile::frontmatter;
 pub use ready::{
     Artifact, Readiness, ReadyRequest, Reason, Required, RequiredBy, RequiredFrom, Requirements,
 };
 pub use record::Provenance;
 pub(crate) use record::{Carrier, sr_id_losers};
+pub(crate) use sr_file::cells;
 
 /// Longest one GitHub request may take.
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);

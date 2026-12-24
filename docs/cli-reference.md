@@ -415,7 +415,7 @@ totals. Exit status is 0 when every result matched and 1 when one differs; 3 and
 ## ix-board schedule reviews
 
 Say which scheduled reviews are done, due or overdue, from the review plans,
-review results and corrective actions in one directory of records (FR-076).
+review results, corrective actions and rubrics in one directory of records (FR-076).
 
 ```bash
 ix-board schedule reviews --records path/to/records --on 2026-12-24
@@ -427,23 +427,28 @@ the open findings, marking those of a result that does not count. It also lists
 corrective actions whose references to results do not resolve, follow-up rows
 that name no earlier finding, and files it could not read. It holds no plan,
 role or cadence: they are the records'. `--on` defaults to today (UTC). Exit
-status is 0 when nothing is overdue, unknown, open or unresolved, 1 otherwise,
+status is 0 when a plan was found and nothing is overdue, unknown, open, unresolved or unread, 1 otherwise,
 and 3 when the directory or the date cannot be read. `--json` prints the report.
 
 ## ix-board schedule obligations
 
-Say whether each declared obligation of a role is done (FR-076).
+Say whether each declared obligation is done (FR-076).
 
 ```bash
-ix-board schedule obligations --declared obligations.json --actions actions.jsonl
+ix-board schedule obligations --declared "Coordinator obligations.md" --actions actions.jsonl --role coordinator
 ```
 
-The declaration is `{"format": "coordinator-obligations/1", "role": "...",
-"obligations": [{"id": "...", "title": "...", "every": "PT30M"}]}`. Each line of
-the actions file is `{"obligation": "<id>", "at": "<RFC 3339>"}`. An obligation
-is done when its newest action at or before `--at` (default now) is within
-`every`. Exit status is 0 when every one is done and every action names a
-declared obligation, 1 otherwise, and 3 when a file cannot be read.
+`--declared` is the kb note `Coordinator obligations`; the tool reads its `## Obligations` table (`Id | Title | Role | Every | At | Zone | Window`) and holds no duty, interval or clock time. Each line of the actions file is `{"obligation": "<id>", "at": "<RFC 3339>"}`; a missing file holds none. An `Every` obligation is done when its newest action is no older than that interval at `--at` (default now). An `At` obligation has a deadline at each clock time, in the row's fixed offset; it is done when an action was recorded from `Window` before its latest deadline. Exit status is 0 when every obligation checked is done and every action names a declared obligation, 1 otherwise, and 3 when a file cannot be read or the table is invalid.
+
+## ix-board schedule record
+
+Append an action for a declared obligation.
+
+```bash
+ix-board schedule record wake --declared "Coordinator obligations.md" --actions actions.jsonl
+```
+
+It refuses an id the note does not declare, and creates the actions file when it is missing. `--at` defaults to now.
 
 ## ix-board plan
 

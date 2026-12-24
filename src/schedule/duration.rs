@@ -67,10 +67,7 @@ impl IsoDuration {
         if self.months != 0 {
             return None;
         }
-        let span = self
-            .days
-            .checked_mul(86_400)?
-            .checked_add(self.seconds)?;
+        let span = self.days.checked_mul(86_400)?.checked_add(self.seconds)?;
         seconds.checked_add(i64::try_from(span).ok()?)
     }
 }

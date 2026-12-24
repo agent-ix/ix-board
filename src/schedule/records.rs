@@ -25,6 +25,8 @@ pub struct Plan {
     pub covers: Vec<String>,
     /// Id of the `reviewer_role` target.
     pub reviewer_role: Option<String>,
+    /// Ids of the `assessed_against` targets.
+    pub rubrics: Vec<String>,
 }
 
 /// The outcome of a result.
@@ -97,6 +99,8 @@ pub struct CorrectiveAction {
 /// Everything read from a directory.
 #[derive(Debug, Default)]
 pub struct Records {
+    /// The checks of each rubric, by rubric id.
+    pub rubrics: std::collections::BTreeMap<String, Vec<String>>,
     /// The corrective actions.
     pub actions: Vec<CorrectiveAction>,
     /// The plans.
@@ -130,8 +134,12 @@ pub fn load(dir: &Path) -> Result<Records, String> {
     files.sort();
     let mut records = Records::default();
     for file in files {
-        let Ok(text) = fs::read_to_string(&file) else {
-            continue;
+        let text = match fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) => {
+                records.unread.push(format!("{}: {error}", file.display()));
+                continue;
+            }
         };
         if let Err(error) = add(&mut records, &text) {
             records.unread.push(format!("{}: {error}", file.display()));
@@ -152,20 +160,40 @@ fn collect(dir: &Path, depth: u8, out: &mut Vec<std::path::PathBuf>) -> std::io:
     Ok(())
 }
 
-/// Adds the record in `text` when it is a plan or a result; any other text is skipped.
+const KINDS: [&str; 4] = [
+    "review_plan",
+    "review_result",
+    "corrective_action",
+    "Rubric",
+];
+
+/// Adds the record in `text` when it is one of the four types; any other text is skipped. A
+/// record of one of the four types that does not fit is an error, never skipped.
 fn add(records: &mut Records, text: &str) -> Result<(), String> {
-    let Some((front, body)) = split_front(text) else {
+    let Some(yaml) = crate::review::frontmatter(text) else {
         return Ok(());
     };
-    let Ok(front) = serde_yaml::from_str::<Front>(front) else {
+    let Ok(value) = serde_yaml::from_str::<serde_yaml::Value>(yaml) else {
         return Ok(());
     };
-    let sections = Sections::new(body);
+    let kind = value.get("type").and_then(|kind| kind.as_str());
+    if !kind.is_some_and(|kind| KINDS.contains(&kind)) {
+        return Ok(());
+    }
+    let front: Front = serde_yaml::from_value(value).map_err(|error| error.to_string())?;
+    let sections = Sections::new(body_after(text, yaml));
     match front.kind.as_str() {
         "review_plan" => records.plans.push(plan(&front, &sections)?),
         "review_result" => records.results.push(result(&front, &sections)?),
         "corrective_action" => records.actions.push(action(&front, &sections)?),
-        _ => {}
+        _ => {
+            let checks = sections
+                .table("Checks")
+                .into_iter()
+                .filter_map(|row| row.into_iter().next())
+                .collect();
+            records.rubrics.insert(front.id.clone(), checks);
+        }
     }
     Ok(())
 }
@@ -207,6 +235,7 @@ fn plan(front: &Front, sections: &Sections) -> Result<Plan, String> {
         criteria: sections.list("Criteria"),
         covers: sections.targets("covers_record"),
         reviewer_role: sections.targets("reviewer_role").into_iter().next(),
+        rubrics: sections.targets("assessed_against"),
     })
 }
 
@@ -251,22 +280,22 @@ fn result(front: &Front, sections: &Sections) -> Result<ReviewResult, String> {
     })
 }
 
-fn date(text: &str) -> Result<NaiveDate, String> {
-    NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| format!("`{text}` is not a date"))
-}
-
-fn split_front(text: &str) -> Option<(&str, &str)> {
-    let rest = text.strip_prefix("---\n")?;
-    rest.split_once("\n---\n")
+/// A calendar date written `YYYY-MM-DD`, with two-digit month and day.
+pub(super) fn date(text: &str) -> Result<NaiveDate, String> {
+    let bad = || format!("`{text}` is not a date: use YYYY-MM-DD");
+    if text.len() != 10 {
+        return Err(bad());
+    }
+    NaiveDate::parse_from_str(text, "%Y-%m-%d").map_err(|_| bad())
 }
 
 /// The `## ` sections of a body.
-struct Sections<'a> {
+pub(super) struct Sections<'a> {
     sections: Vec<(&'a str, Vec<&'a str>)>,
 }
 
 impl<'a> Sections<'a> {
-    fn new(body: &'a str) -> Self {
+    pub(super) fn new(body: &'a str) -> Self {
         let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
         for line in body.lines() {
             if let Some(name) = line.strip_prefix("## ") {
@@ -293,12 +322,21 @@ impl<'a> Sections<'a> {
             .collect()
     }
 
-    /// The data rows of a table, cells trimmed.
-    fn table(&self, name: &str) -> Vec<Vec<String>> {
+    /// The header cells of the first table of a section.
+    pub(super) fn header(&self, name: &str) -> Vec<String> {
+        self.lines(name)
+            .iter()
+            .find(|line| line.starts_with('|'))
+            .map(|line| crate::review::cells(line))
+            .unwrap_or_default()
+    }
+
+    /// The data rows of the first table of a section, cells trimmed.
+    pub(super) fn table(&self, name: &str) -> Vec<Vec<String>> {
         self.lines(name)
             .iter()
             .filter(|line| line.starts_with('|'))
-            .map(|line| cells(line))
+            .map(|line| crate::review::cells(line))
             .filter(|row| !row[0].starts_with('-'))
             .skip(1)
             .collect()
@@ -314,10 +352,8 @@ impl<'a> Sections<'a> {
     }
 }
 
-fn cells(line: &str) -> Vec<String> {
-    line.trim()
-        .trim_matches('|')
-        .split('|')
-        .map(|cell| cell.trim().to_owned())
-        .collect()
+/// The text after the frontmatter `yaml`, which is a slice of `text`.
+fn body_after<'a>(text: &'a str, yaml: &str) -> &'a str {
+    let end = (yaml.as_ptr() as usize - text.as_ptr() as usize) + yaml.len();
+    &text[end..]
 }

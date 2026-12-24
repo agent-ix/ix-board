@@ -87,7 +87,9 @@ impl Schedule {
     /// open or unresolved.
     #[must_use]
     pub fn clean(&self) -> bool {
-        self.unresolved_references.is_empty()
+        !self.plans.is_empty()
+            && self.unread.is_empty()
+            && self.unresolved_references.is_empty()
             && self.unresolved_follow_ups.is_empty()
             && self.plans.iter().all(|plan| {
                 plan.faults.is_empty()
@@ -104,7 +106,7 @@ impl Schedule {
 /// Applies the reader rules to `records` on `on`.
 #[must_use]
 pub fn evaluate(records: &Records, on: NaiveDate) -> Schedule {
-    let bad_actions = bad_actions(records, on);
+    let bad_actions = bad_actions(records);
     let plans = records
         .plans
         .iter()
@@ -121,7 +123,10 @@ pub fn evaluate(records: &Records, on: NaiveDate) -> Schedule {
 
 fn plan_status(plan: &Plan, records: &Records, on: NaiveDate, bad: &BTreeSet<&str>) -> PlanStatus {
     let mut faults = Vec::new();
-    let cadence = plan.cadence.as_deref().map(|text| IsoDuration::parse(text, false));
+    let cadence = plan
+        .cadence
+        .as_deref()
+        .map(|text| IsoDuration::parse(text, false));
     let cadence = match cadence {
         Some(Ok(duration)) => Some(duration),
         Some(Err(error)) => {
@@ -130,6 +135,13 @@ fn plan_status(plan: &Plan, records: &Records, on: NaiveDate, bad: &BTreeSet<&st
         }
         None => None,
     };
+    for rubric in &plan.rubrics {
+        if !records.rubrics.contains_key(rubric) {
+            faults.push(format!(
+                "rubric {rubric} is not among the records: its checks are unknown"
+            ));
+        }
+    }
     let records = plan
         .covers
         .iter()
@@ -199,7 +211,8 @@ fn record_status(
         overdue: next_due.is_some_and(|due| on > due),
         next_due,
         next_due_unknown: unknown,
-        criteria_not_checked: last.map_or_else(Vec::new, |result| not_checked(plan, result)),
+        criteria_not_checked: last
+            .map_or_else(Vec::new, |result| not_checked(plan, result, records)),
         open_findings: open_findings(plan, record, records, on, bad),
     }
 }
@@ -211,9 +224,10 @@ fn next_due(
 ) -> (Option<NaiveDate>, Option<String>) {
     let unknown = |why: &str| (None, Some(why.to_owned()));
     match (last, cadence) {
-        (None, _) => plan
-            .next_review
-            .map_or_else(|| unknown("no review and no next_review"), |d| (Some(d), None)),
+        (None, _) => plan.next_review.map_or_else(
+            || unknown("no review and no next_review"),
+            |d| (Some(d), None),
+        ),
         (Some(last), Some(cadence)) => cadence
             .after_date(last.reviewed_on)
             .map_or_else(|| unknown("the date overflows"), |d| (Some(d), None)),
@@ -224,9 +238,18 @@ fn next_due(
     }
 }
 
-fn not_checked(plan: &Plan, last: &ReviewResult) -> Vec<String> {
+/// The criteria of a plan are its `## Criteria` and every check of each rubric it is assessed
+/// against. A rubric that is not among the records has checks that cannot be named; the plan
+/// reports that as a fault.
+fn not_checked(plan: &Plan, last: &ReviewResult, records: &Records) -> Vec<String> {
+    let rubric_checks = plan
+        .rubrics
+        .iter()
+        .filter_map(|rubric| records.rubrics.get(rubric))
+        .flatten();
     plan.criteria
         .iter()
+        .chain(rubric_checks)
         .filter(|criterion| !last.scores.iter().any(|score| &score.check == *criterion))
         .cloned()
         .collect()
@@ -252,15 +275,17 @@ fn open_findings(
     let mut state: BTreeMap<(&str, &str), (bool, String, NaiveDate)> = BTreeMap::new();
     for result in &results {
         apply_follow_ups(&mut state, result, plan);
-        record_own_findings(&mut state, result, bad, records);
+        record_own_findings(&mut state, result);
     }
     for ((result, finding), entry) in &mut state {
-        if let Some(reason) = blocking_action(records, result, finding, on) {
+        if let Some(reason) = forced_open(records, &results, result, finding, bad)
+            .or_else(|| blocking_action(records, result, finding, on))
+        {
             *entry = (true, reason, entry.2);
-        } else if entry.0 && !entry.1.starts_with("a corrective action names") {
-            if let Some(reason) = closing_action(records, result, finding, entry.2, on, bad) {
-                *entry = (false, reason, entry.2);
-            }
+        } else if entry.0
+            && let Some(reason) = closing_action(records, result, finding, entry.2, on, bad)
+        {
+            *entry = (false, reason, entry.2);
         }
     }
     state
@@ -269,9 +294,7 @@ fn open_findings(
         .map(|((result, finding), (_, reason, _))| OpenFinding {
             result: result.to_owned(),
             finding: finding.to_owned(),
-            result_counts: results
-                .iter()
-                .any(|r| r.id == result && counts(plan, r)),
+            result_counts: results.iter().any(|r| r.id == result && counts(plan, r)),
             reason,
         })
         .collect()
@@ -300,9 +323,17 @@ fn apply_follow_ups<'a>(
             continue;
         };
         if not_met {
-            *entry = (true, format!("{} follows it up with not-met", result.id), result.reviewed_on);
+            *entry = (
+                true,
+                format!("{} follows it up with not-met", result.id),
+                result.reviewed_on,
+            );
         } else if met && counts(plan, result) {
-            *entry = (false, format!("{} follows it up with met", result.id), entry.2);
+            *entry = (
+                false,
+                format!("{} follows it up with met", result.id),
+                entry.2,
+            );
         }
     }
 }
@@ -310,34 +341,45 @@ fn apply_follow_ups<'a>(
 fn record_own_findings<'a>(
     state: &mut BTreeMap<(&'a str, &'a str), (bool, String, NaiveDate)>,
     result: &'a ReviewResult,
-    bad: &BTreeSet<&str>,
-    records: &Records,
 ) {
-    let names_bad_action = records
-        .actions
-        .iter()
-        .any(|action| bad.contains(action.id.as_str()) && mentions(action, &result.id));
     for finding in &result.findings {
-        let twice = result.findings.iter().filter(|f| f.id == finding.id).count() > 1;
-        let when = result.reviewed_on;
-        let entry = if twice {
-            (true, "the result has two findings with this id".to_owned(), when)
-        } else if names_bad_action {
-            (
-                true,
-                "a corrective action names the result with a reference that does not resolve"
-                    .to_owned(),
-                when,
-            )
-        } else {
+        state.insert(
+            (result.id.as_str(), finding.id.as_str()),
             (
                 finding.disposition == "open",
                 format!("disposition {}", finding.disposition),
-                when,
-            )
-        };
-        state.insert((result.id.as_str(), finding.id.as_str()), entry);
+                result.reviewed_on,
+            ),
+        );
     }
+}
+
+/// A finding that stays open whatever a follow-up says: its result has the id twice, or a
+/// corrective action whose references do not resolve names its result.
+fn forced_open(
+    records: &Records,
+    results: &[&ReviewResult],
+    result: &str,
+    finding: &str,
+    bad: &BTreeSet<&str>,
+) -> Option<String> {
+    let twice = results
+        .iter()
+        .filter(|r| r.id == result)
+        .any(|r| r.findings.iter().filter(|f| f.id == finding).count() > 1);
+    if twice {
+        return Some("the result has two findings with this id".to_owned());
+    }
+    records
+        .actions
+        .iter()
+        .find(|action| bad.contains(action.id.as_str()) && mentions(action, result))
+        .map(|action| {
+            format!(
+                "{} names the result with a reference that does not resolve",
+                action.id
+            )
+        })
 }
 
 fn mentions(action: &CorrectiveAction, result: &str) -> bool {
@@ -363,7 +405,12 @@ fn closing_action(
         .iter()
         .filter(|action| action.stage == "closed" && !bad.contains(action.id.as_str()))
         .filter(|action| names(action, result, finding))
-        .find(|action| action.checked_on.last().is_some_and(|checked| *checked > newest))
+        .find(|action| {
+            action
+                .checked_on
+                .last()
+                .is_some_and(|checked| *checked > newest)
+        })
         .filter(|action| !reads_open(action, on))
         .map(|action| format!("{} is closed and was checked after the review", action.id))
 }
@@ -379,7 +426,9 @@ fn names(action: &CorrectiveAction, result: &str, finding: &str) -> bool {
 /// newest check is older than a done action, the checks go back in time, or there is none.
 fn reads_open(action: &CorrectiveAction, on: NaiveDate) -> bool {
     let checks = &action.checked_on;
-    checks.last().is_none_or(|last| action.done_on.iter().any(|done| last < done))
+    checks
+        .last()
+        .is_none_or(|last| action.done_on.iter().any(|done| last < done))
         || checks.iter().any(|checked| *checked > on)
         || action.done_on.iter().any(|done| *done > on)
         || checks.windows(2).any(|pair| pair[1] < pair[0])
@@ -387,7 +436,12 @@ fn reads_open(action: &CorrectiveAction, on: NaiveDate) -> bool {
 
 /// An action that names the finding and is neither `closed` nor `cancelled`, or is `closed`
 /// but reads as open, keeps it open.
-fn blocking_action(records: &Records, result: &str, finding: &str, on: NaiveDate) -> Option<String> {
+fn blocking_action(
+    records: &Records,
+    result: &str,
+    finding: &str,
+    on: NaiveDate,
+) -> Option<String> {
     records
         .actions
         .iter()
@@ -398,7 +452,7 @@ fn blocking_action(records: &Records, result: &str, finding: &str, on: NaiveDate
 
 /// Corrective actions with a `review` source row that does not resolve, or an `addresses`
 /// link that no such row names. A `cancelled` action has no effect.
-fn bad_actions(records: &Records, _on: NaiveDate) -> BTreeSet<&str> {
+fn bad_actions(records: &Records) -> BTreeSet<&str> {
     records
         .actions
         .iter()
@@ -427,18 +481,28 @@ fn resolves(action: &CorrectiveAction, records: &Records) -> bool {
         action.addresses.iter().any(|a| a == id)
             && records.results.iter().any(|result| {
                 result.id == id
-                    && finding.is_none_or(|f| result.findings.iter().filter(|x| x.id == f).count() == 1)
+                    && finding
+                        .is_none_or(|f| result.findings.iter().filter(|x| x.id == f).count() == 1)
             })
     });
-    rows_ok && action.addresses.iter().all(|id| named.contains(id.as_str()))
+    // Only a review result that the action addresses must be named by a `review` row; it also
+    // addresses anomalies, vulnerabilities and incidents, which no row names.
+    rows_ok
+        && action
+            .addresses
+            .iter()
+            .filter(|id| records.results.iter().any(|result| &result.id == *id))
+            .all(|id| named.contains(id.as_str()))
 }
 
 fn unresolved_follow_ups(records: &Records, on: NaiveDate) -> Vec<String> {
     let mut out = Vec::new();
     for plan in &records.plans {
-        for result in records.results.iter().filter(|r| {
-            r.plan.as_deref() == Some(plan.id.as_str()) && r.reviewed_on <= on
-        }) {
+        for result in records
+            .results
+            .iter()
+            .filter(|r| r.plan.as_deref() == Some(plan.id.as_str()) && r.reviewed_on <= on)
+        {
             for score in &result.scores {
                 let Some((record, finding)) = follow_up(&score.check) else {
                     continue;

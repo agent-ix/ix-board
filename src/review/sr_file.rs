@@ -175,7 +175,7 @@ pub(crate) fn is_placeholder(row: &Row) -> bool {
     row.summary.contains("(placeholder)")
 }
 
-fn cells(line: &str) -> Vec<String> {
+pub(crate) fn cells(line: &str) -> Vec<String> {
     let inner = line.trim().trim_start_matches('|');
     let inner = inner.strip_suffix('|').unwrap_or(inner);
     let mut cells = Vec::new();
