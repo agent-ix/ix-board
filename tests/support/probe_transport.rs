@@ -29,7 +29,11 @@ fn main() {
             .unwrap();
         std::process::exit(status.code().unwrap_or(1));
     }
-    assert_eq!(&args[1..], ["__agent-probe"]);
+    // The remote probe gets a soft budget, in whole milliseconds, within what the caller sets.
+    assert_eq!(args.len(), 4, "unexpected probe arguments: {args:?}");
+    assert_eq!(&args[1..3], ["__agent-probe", "--budget-ms"]);
+    let budget: u64 = args[3].parse().expect("--budget-ms takes whole milliseconds");
+    assert!((1..=55_000).contains(&budget), "budget {budget} ms");
     let mut input = String::new();
     std::io::stdin().read_to_string(&mut input).unwrap();
     assert_eq!(input, env::var("PROBE_EXPECTED_INPUT").unwrap());
