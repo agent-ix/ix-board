@@ -1934,7 +1934,11 @@ fn replay_plan_case(case: &serde_json::Value) {
                     let count = step["count"].as_u64().unwrap() as usize;
                     e.add(&tickets(1..=count), REPO)
                 }
-                "batch create" => e.batch_create(&text("name"), &tickets(numbers("tickets")), None),
+                "batch create" => e.batch_create(
+                    &text("name"),
+                    &tickets(numbers("tickets")),
+                    step["lane"].as_str(),
+                ),
                 "move" => step["operations"]
                     .as_array()
                     .unwrap()

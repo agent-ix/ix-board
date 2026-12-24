@@ -6,13 +6,15 @@
     { "cmd": "move", "item": "EX-1", "operations": ["clear"] },
     { "cmd": "assign", "item": "EX-1", "lane": "host-a:demo:one" },
     { "cmd": "move", "item": "EX-1", "operations": ["begin"] },
-    { "cmd": "move", "item": "EX-2", "operations": ["clear"] }
+    { "cmd": "move", "item": "EX-2", "operations": ["clear"] },
+    { "cmd": "batch create", "name": "B1", "tickets": [4], "lane": "host-a:demo:one" }
   ],
   "state": { "EX-1": "Making", "EX-2": "Cleared", "EX-3": "Listed", "EX-4": "Listed" },
   "facts": [
     { "tickets": [1], "ticket_ready": true, "assigned": true },
     { "tickets": [2], "ticket_ready": true, "assigned": false },
     { "tickets": [3], "ticket_ready": false, "assigned": false },
+    { "tickets": [4], "ticket_ready": false, "assigned": true },
     { "tickets": [1, 2], "ticket_ready": true, "assigned": true },
     { "tickets": [3, 9], "ticket_ready": false, "assigned": "no lane scope; EX-9 is not in the plan" },
     { "tickets": [2, 9], "ticket_ready": "no source; EX-9 is not in the plan", "assigned": "no lane scope; EX-9 is not in the plan" }
