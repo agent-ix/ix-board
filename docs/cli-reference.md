@@ -665,7 +665,7 @@ ended without passing.
 clones the group's repository with `gh`, merges the open pull requests of its batches onto the
 recorded main head in order in a scratch checkout, runs the gate (default `make test`, refused when
 the repository has no `test` target; the program and arguments after `--`) and records `pass_test`
-or `fail_test` for the head and state it ran on; a pull request that does not merge fails the test
+or `fail_test` for the head and state it ran on, and exits 1 after recording a failure; a pull request that does not merge fails the test
 and is named.
 A ticket's facts are those every one of its pull requests gives alike. A batch joins a
 landing group only while its pull requests are at the heads recorded when its test passed

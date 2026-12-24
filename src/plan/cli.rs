@@ -31,6 +31,7 @@ const DEFAULT_MERGED_WITHIN_SECONDS: u64 = 7 * 24 * 3600;
 const EXIT_HELP: &str = "\
 Exit status:
   0  done
+  1  a landing group's test ran and failed: the failure is recorded
   2  refused, nothing written: the lifecycle, a limit, the revision or the plan does not allow it
   3  unknown item or program, a missing or malformed rule pack, or no evaluator
   4  the program store or a rule run failed";
@@ -723,7 +724,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             outcome.detail
         );
         print(&report, &render::changed(&report), json);
-        return Ok(());
+        return landing_test::exit(outcome.passed, group, operation);
     }
     if matches!(command.action, Action::Controller { .. })
         && let Some(report) = idle_controller(&program, &rules, &write)?
@@ -743,7 +744,8 @@ pub fn run(command: &Command, json: bool) -> ExitCode {
     match execute(command, json) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            if json {
+            // A failed test is already in the report that was printed.
+            if json && error.code != PlanCode::TestFailed {
                 println!("{}", serde_json::to_string(&error).unwrap_or_default());
             }
             eprintln!("{error}");
