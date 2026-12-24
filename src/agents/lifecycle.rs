@@ -63,6 +63,10 @@ pub enum EvidenceSource {
     Adapter,
 }
 
+/// Why a finished Claude subagent has no `state_changed_at`: its companion metadata records that
+/// it finished or stopped and never when.
+pub const CLAUDE_METADATA_NO_TIMESTAMP: &str = "claude_metadata_has_no_lifecycle_timestamp";
+
 /// One child's identity and lifecycle as of a machine-local observation.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

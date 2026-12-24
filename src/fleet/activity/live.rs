@@ -11,6 +11,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Whether the stderr of `git rev-parse --show-toplevel` says the directory is no repository.
+/// A line of its own: an SSH client prints warnings (a post-quantum key exchange notice, for
+/// one) on the same stream before git's message, so the whole text is not compared.
+fn is_not_a_git_repository(stderr: &str) -> bool {
+    stderr.lines().any(|line| {
+        line == "fatal: not a git repository (or any of the parent directories): .git"
+            || line.starts_with("fatal: not a git repository (or any parent up to mount point ")
+    })
+}
+
 /// Bounded command seam, shared by live host reads and deterministic fixtures.
 pub trait Reader: Sync {
     /// Collect the shared transcript/worker protocol; unsupported readers remain explicit.
@@ -106,14 +116,7 @@ impl Reader for SystemReader {
                 exit_code: Some(128),
                 stderr,
                 ..
-            }) if stderr
-                == "fatal: not a git repository (or any of the parent directories): .git"
-                || stderr.starts_with(
-                    "fatal: not a git repository (or any parent up to mount point ",
-                ) =>
-            {
-                Ok(None)
-            }
+            }) if is_not_a_git_repository(&stderr) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -1671,6 +1674,71 @@ mod tests {
         let mut builds = idle_input();
         builds.builds = Observation::unknown("ix-build status unreadable");
         assert!(proof(ClassKind::Idle, builds).is_none());
+    }
+
+    #[test]
+    #[trace("FR-034-AC-48")]
+    fn a_finished_claude_subagent_without_a_timestamp_does_not_stop_the_idle_proof() {
+        use crate::agents::{CLAUDE_METADATA_NO_TIMESTAMP, WorkerState};
+        let input = |worker: crate::agents::WorkerObservation| Input {
+            turn: Observation::known(crate::fleet::evidence::TurnFacts {
+                session_id: Fact::known("native-session".into(), 10_000),
+                turn_open: Fact::known(false, 10_000),
+                turn_started_at: Fact::known(Some(4_000), 10_000),
+                turn_ended_at: Fact::known(Some(5_000), 10_000),
+                last_record_at: Fact::known(Some(5_000), 10_000),
+                open_tool_calls: Fact::known(Vec::new(), 10_000),
+                live_children: Fact::known(Vec::new(), 10_000),
+            }),
+            workers: Observation::known(vec![worker]),
+            builds: Observation::known(super::super::Builds::default()),
+            ..Input::default()
+        };
+        let finished = |reason: Option<&str>, state: WorkerState| {
+            let mut worker = replay_child(1, "parent");
+            worker.state = state;
+            worker.last_activity_at = Some(4_500);
+            worker.state_changed_at = None;
+            worker.timestamp_unavailable_reason = reason.map(str::to_owned);
+            worker
+        };
+        let proved = |worker| crate::fleet::activity::idle_proof(&input(worker), 10_000_000, 1800);
+        for state in [WorkerState::Completed, WorkerState::Stopped] {
+            assert!(
+                proved(finished(Some(CLAUDE_METADATA_NO_TIMESTAMP), state)).is_some(),
+                "{state:?}"
+            );
+        }
+        assert!(
+            proved(finished(None, WorkerState::Completed)).is_none(),
+            "a missing time with no stated reason stays unknown"
+        );
+        assert!(
+            proved(finished(
+                Some(CLAUDE_METADATA_NO_TIMESTAMP),
+                WorkerState::Unknown
+            ))
+            .is_none(),
+            "only a finished worker gets this"
+        );
+        let mut running = finished(Some(CLAUDE_METADATA_NO_TIMESTAMP), WorkerState::Running);
+        running.last_activity_at = Some(4_500);
+        assert!(proved(running).is_none());
+    }
+
+    #[test]
+    #[trace("FR-034-AC-28")]
+    fn a_warning_before_gits_message_still_says_no_repository() {
+        let git = "fatal: not a git repository (or any of the parent directories): .git";
+        let warning = "** WARNING: connection is not using a post-quantum key exchange algorithm.";
+        assert!(is_not_a_git_repository(git));
+        assert!(is_not_a_git_repository(&format!("{warning}\n{git}")));
+        assert!(is_not_a_git_repository(
+            "fatal: not a git repository (or any parent up to mount point /home)\nStopping at filesystem boundary"
+        ));
+        assert!(!is_not_a_git_repository(&format!(
+            "{warning}\nfatal: unsafe repository"
+        )));
     }
 
     #[derive(Deserialize)]

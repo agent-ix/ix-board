@@ -360,10 +360,7 @@ pub fn annotate(
                             .saturating_sub(start.elapsed())
                             .min(Duration::from_secs(10)),
                         freshness,
-                        hosts
-                            .get(&row.host.to_lowercase())
-                            .map(String::as_str)
-                            .filter(|target| *target != "local"),
+                        ssh_target(&hosts, &row.host),
                         &mut diagnostics,
                     );
                     if let Some(activity) = row.activity.as_mut() {
@@ -424,7 +421,7 @@ pub(super) fn ledger_evidence(row: &LaneRow, run_ms: i64) -> serde_json::Result<
     serde_json::to_string(&evidence)
 }
 
-/// `[fleet.activity.hosts]` of the settings, by lower-case host name: the SSH target the
+/// `[fleet.activity.hosts]` of the settings: the SSH target the
 /// configuration gives each machine. Unreadable settings give no target.
 fn configured_ssh_hosts() -> BTreeMap<String, String> {
     let file = crate::settings_value().ok().flatten();
@@ -438,4 +435,33 @@ fn configured_ssh_hosts() -> BTreeMap<String, String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The SSH target of `host`, when the configuration names one other than `local`: host names
+/// compare without regard to case. A host with no target, or `local`, is read from this machine.
+fn ssh_target<'a>(hosts: &'a BTreeMap<String, String>, host: &str) -> Option<&'a str> {
+    hosts
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(host))
+        .map(|(_, target)| target.as_str())
+        .filter(|target| *target != "local")
+}
+
+#[cfg(test)]
+mod ssh_target_tests {
+    use super::*;
+    use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-057-AC-2")]
+    fn a_lane_host_finds_its_configured_target_whatever_its_case() {
+        let hosts = BTreeMap::from([
+            ("Terra".to_owned(), "cave".to_owned()),
+            ("titan".to_owned(), "local".to_owned()),
+        ]);
+        assert_eq!(ssh_target(&hosts, "terra"), Some("cave"));
+        assert_eq!(ssh_target(&hosts, "TERRA"), Some("cave"));
+        assert_eq!(ssh_target(&hosts, "titan"), None, "local is read here");
+        assert_eq!(ssh_target(&hosts, "luna"), None, "an unlisted host too");
+    }
 }

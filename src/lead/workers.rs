@@ -610,7 +610,7 @@ mod tests {
         let mut untimed = worker.clone();
         untimed.state_changed_at = None;
         untimed.timestamp_unavailable_reason =
-            Some("claude_metadata_has_no_lifecycle_timestamp".into());
+            Some(crate::agents::CLAUDE_METADATA_NO_TIMESTAMP.into());
         for (sample, ticket, at) in [
             (worker.clone(), "QSL-2", NOW - 1_000),
             (worker.clone(), "QSL-2", NOW - 100),
