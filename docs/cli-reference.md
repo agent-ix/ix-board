@@ -628,7 +628,10 @@ of a batch, is refused, naming the limit, its amount and where it is declared.
 A guard of a landing group move is checked when the pack of landing groups
 declares the operation under `operations`: the pack names the yes-or-no facts the
 operation `sets`, and the guard runs on the facts as they are after the move. A
-broken guard, or one that cannot be told, refuses the move. For any other move
+broken guard, or one that cannot be told, refuses the move. A change moved by
+hand is checked the same way when the pack of changes declares the operation,
+on the facts the plan gives of the ticket, what the operation sets and, when the
+guard reads more, the facts GitHub and the tracker give. For any other move
 that has a guard the output and the history say `GUARD NOT CHECKED` with its
 name. Check it yourself before such a move.
 

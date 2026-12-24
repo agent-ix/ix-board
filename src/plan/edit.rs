@@ -283,6 +283,16 @@ impl<'a> Editor<'a> {
         let (kind, status) = item(&self.plan, &id)?;
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
+        let read;
+        let observed = if observed.is_none()
+            && kind == Kind::Change
+            && self.rules.of(kind)?.pack.operations.contains_key(operation)
+        {
+            read = self.change_guard_facts(&id, step.guard.as_deref(), operation)?;
+            Some(&read)
+        } else {
+            observed
+        };
         let settled = self.settle(&id, kind, step, operation, observed)?;
         let waits = lifecycle.return_operation(&step.to).is_some();
         let wait = match (waits, hold) {
@@ -375,6 +385,43 @@ impl<'a> Editor<'a> {
             self.step(event, &follow, None, None)?;
         }
         Ok(())
+    }
+
+    /// The facts a move of a change made by hand is checked on: what the plan gives of the
+    /// ticket, and the sources when the guard reads a fact the plan and the operation do not
+    /// give. A source that cannot be read leaves its facts out, so the guard cannot be told and
+    /// the move is refused.
+    #[implements("FR-076-AC-1")]
+    fn change_guard_facts(
+        &self,
+        ticket: &str,
+        guard: Option<&str>,
+        operation: &str,
+    ) -> Result<BTreeMap<String, FactValue>, PlanError> {
+        let pack = &self.rules.of(Kind::Change)?.pack;
+        let mut facts = super::facts::ticket_facts(&self.plan, pack, ticket);
+        let sets = pack
+            .operations
+            .get(operation)
+            .map(|declared| &declared.sets);
+        let needed = guard
+            .and_then(|clause| pack.rules.iter().find(|rule| rule.clause == clause))
+            .map(|rule| rule.facts.keys().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let covered = |facts: &BTreeMap<String, FactValue>| {
+            needed.iter().all(|fact| {
+                facts.contains_key(*fact) || sets.is_some_and(|s| s.contains_key(*fact))
+            })
+        };
+        if !covered(&facts)
+            && let Some(sources) = self.rules.observations()
+            && let Ok(read) = sources.change_facts(ticket)
+        {
+            for (fact, value) in read {
+                facts.entry(fact).or_insert(value);
+            }
+        }
+        Ok(facts)
     }
 
     /// What a move does to the facts of a landing group, and whether its guard was checked. A

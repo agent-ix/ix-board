@@ -222,6 +222,37 @@ fn a_declared_move_changes_the_state_and_records_who_when_what_from_and_to() {
 }
 
 #[test]
+#[trace("FR-076-AC-1")]
+fn a_change_move_made_by_hand_is_checked_when_the_pack_declares_its_operation() {
+    for (verdict, wanted) in [
+        (
+            Verdict::Broken,
+            "would leave EX-1 breaking FinishOnlyChecked",
+        ),
+        (
+            Verdict::CannotTell,
+            "needs FinishOnlyChecked to hold on EX-1",
+        ),
+    ] {
+        let rules = Rules::load(&dirs(&packs()), Box::new(Always(verdict))).unwrap();
+        let mut desk = Desk::new(rules);
+        desk.add(1);
+        desk.moves("EX-1", &["clear"]);
+        desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+        desk.moves("EX-1", &["begin", "present"]);
+        let error = desk.refused(|e| e.move_item("EX-1", "finish", None));
+        assert!(error.message.contains(wanted), "{error}");
+        assert_eq!(desk.state("EX-1"), "Checking");
+    }
+    let mut desk = Desk::with_jobs(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    let events = desk.done("move", |e| e.move_item("EX-1", "finish", None));
+    assert_eq!(events[0].guard_not_checked, None);
+}
+
+#[test]
 #[trace("FR-075-AC-3")]
 fn an_undeclared_move_and_a_move_from_a_wrong_state_are_refused() {
     let mut desk = Desk::with_jobs(1);

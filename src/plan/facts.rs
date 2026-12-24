@@ -3,7 +3,7 @@
 
 //! The plan as a source of facts for `flow check`.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
@@ -56,6 +56,26 @@ pub fn supply(plan: &Plan, pack: &Pack, subjects: &mut [Subject], read_at: i64) 
             }
         }
     }
+}
+
+/// The facts the plan alone gives of `ticket`, for a change no source reads yet.
+#[must_use]
+pub fn ticket_facts(plan: &Plan, pack: &Pack, ticket: &str) -> BTreeMap<String, FactValue> {
+    let mut subject = Subject {
+        subject: ticket.to_owned(),
+        url: None,
+        title: String::new(),
+        state: None,
+        tickets: vec![ticket.to_owned()],
+        facts: BTreeMap::new(),
+        missing: BTreeMap::new(),
+    };
+    supply(plan, pack, std::slice::from_mut(&mut subject), 0);
+    subject
+        .facts
+        .into_iter()
+        .map(|(name, observed)| (name, observed.value))
+        .collect()
 }
 
 /// Asks `test` of every ticket. One that answers `settling` decides; else a ticket the plan does
