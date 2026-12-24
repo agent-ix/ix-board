@@ -622,6 +622,21 @@ fn replay_the_recorded_cases_of_the_coordinator_obligations() {
                 expect_done.len(),
                 "{name} ({how})"
             );
+            // A case from a real run also records when each duty falls due.
+            if let Some(due) = case["expect"]["due_at"].as_object() {
+                for (id, wanted) in due {
+                    let row = report
+                        .obligations
+                        .iter()
+                        .find(|o| &o.id == id)
+                        .expect("duty");
+                    assert_eq!(
+                        row.due_at.as_deref(),
+                        wanted.as_str(),
+                        "{name} ({how}): due {id}"
+                    );
+                }
+            }
             let unknown = if wants_unknown {
                 expect_unknown.clone()
             } else {
