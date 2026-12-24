@@ -177,7 +177,36 @@ impl Observations for Live {
         if parts.is_empty() {
             return Err(format!("no pull request of {ticket} was read"));
         }
-        Ok(agree(&parts))
+        let mut facts = agree(&parts);
+        // The facts about the ticket itself (the ones the pack closes it on, declared false) are
+        // what the pull requests that say they close it see: another pull request that also
+        // names other tickets sees those tickets' state too, and must not decide this one.
+        if let Some(pack) = &self.pack {
+            let closing = observed
+                .subjects
+                .iter()
+                .filter(|subject| subject.tickets.iter().any(|other| other == ticket))
+                .filter(|subject| {
+                    observed
+                        .bodies
+                        .get(&subject.subject)
+                        .is_some_and(|body| crate::flow::observe::closes(body, ticket))
+                })
+                .map(|subject| &subject.facts)
+                .collect::<Vec<_>>();
+            if !closing.is_empty() {
+                let view = agree(&closing);
+                for (name, wanted) in &pack.closes_ticket {
+                    if !wanted {
+                        match view.get(name) {
+                            Some(value) => facts.insert(name.clone(), *value),
+                            None => facts.remove(name),
+                        };
+                    }
+                }
+            }
+        }
+        Ok(facts)
     }
 
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
@@ -309,5 +338,63 @@ mod tests {
         let live = Live::new("FPC".to_owned(), Vec::new(), None, Plan::default(), 0);
         let printed = live.submit(&command(&["echo", "{program}"])).unwrap();
         assert_eq!(printed, "FPC");
+    }
+
+    fn subject(id: &str, tickets: &[&str], closed: bool) -> crate::flow::evaluate::Subject {
+        use crate::flow::evaluate::Observed;
+        use crate::flow::pack::FactValue;
+        let mut facts = std::collections::BTreeMap::new();
+        for (name, value) in [("checked", true), ("closed", closed)] {
+            facts.insert(
+                name.to_owned(),
+                Observed {
+                    value: FactValue::Boolean(value),
+                    source: "test".to_owned(),
+                    read_at: "2026-12-24T00:00:00Z".to_owned(),
+                    detail: None,
+                },
+            );
+        }
+        crate::flow::evaluate::Subject {
+            subject: id.to_owned(),
+            tickets: tickets.iter().map(|t| (*t).to_owned()).collect(),
+            facts,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    #[trace("FR-076-AC-17")]
+    fn the_ticket_state_is_what_the_pull_request_that_closes_the_ticket_sees() {
+        // #276 closes SWM-1061 and sees it closed; #278 only names it, with SWM-1024, which is
+        // still open, so it sees `closed` false. The other pull request does not decide.
+        let pack =
+            crate::flow::pack::Pack::load(std::path::Path::new("tests/fixtures/plan-packs/change"))
+                .unwrap();
+        let live = Live::new("FPC".to_owned(), Vec::new(), Some(pack), Plan::default(), 0);
+        let observed = crate::flow::ObservedChanges {
+            subjects: vec![
+                subject("o/r#276", &["SWM-1061"], true),
+                subject("o/r#278", &["SWM-1024", "SWM-1061"], false),
+            ],
+            heads: Default::default(),
+            bodies: [
+                ("o/r#276".to_owned(), "Closes SWM-1061".to_owned()),
+                ("o/r#278".to_owned(), "Refs SWM-1024, SWM-1061".to_owned()),
+            ]
+            .into(),
+            merged: Default::default(),
+        };
+        live.observed.set(Ok(observed)).ok().unwrap();
+        let facts = live.change_facts("SWM-1061").unwrap();
+        assert_eq!(
+            facts.get("closed"),
+            Some(&crate::flow::pack::FactValue::Boolean(true))
+        );
+        // The facts that are not about the ticket still need every pull request to agree.
+        assert_eq!(
+            facts.get("checked"),
+            Some(&crate::flow::pack::FactValue::Boolean(true))
+        );
     }
 }
