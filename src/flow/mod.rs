@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `flow check` and `flow replay` (FR-071).
+//! `flow check` and `flow replay` (FR-071), `flow history` (FR-078) and `flow watch` (FR-074).
 //!
 //! Two layers. [`pack`], [`fsl`], [`evaluate`] and [`replay`] take any rule pack and any facts
 //! and know neither a rule nor a fact by name; [`evaluate::evaluate`] is the entry. `observe`
@@ -12,16 +12,20 @@
 pub mod check;
 pub mod evaluate;
 pub mod fsl;
+pub mod history;
 pub mod log;
 pub mod measured;
 #[cfg(test)]
 mod measured_tests;
 pub(crate) mod observe;
 pub mod pack;
+mod past;
 pub mod replay;
+pub mod report;
 pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
+pub mod watch;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -47,7 +51,7 @@ pub enum FlowCode {
     Run,
     /// No repository could be read.
     Source,
-    /// The observation log could not be written.
+    /// The observation log could not be read or written.
     Log,
 }
 
@@ -112,6 +116,15 @@ pub enum Command {
     /// Report which open and recently merged changes of a program break a rule of the pack.
     #[command(after_help = EXIT_HELP)]
     Check(CheckArgs),
+    /// Write a new observation log of the states a program's changes had in the past.
+    #[command(after_help = history::EXIT_HELP)]
+    History(history::HistoryArgs),
+    /// Append a reading to the observation log when a change of a program moves.
+    #[command(after_help = watch::EXIT_HELP)]
+    Watch(watch::WatchArgs),
+    /// Print the pack's measures against their targets, the bottlenecks and each owner's standing from a log.
+    #[command(after_help = report::EXIT_HELP)]
+    Report(report::ReportArgs),
     /// Check saved Prometheus query results and nightly trace extracts against the pack's rules.
     #[command(after_help = EXIT_HELP)]
     Snapshot(SnapshotArgs),
@@ -194,8 +207,7 @@ impl PackArgs {
 #[implements("FR-071-AC-8", "FR-071-AC-9", "FR-075-AC-15")]
 fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let (pack, evaluator) = args.pack.open()?;
-    let program = crate::program_registry::resolve_configured(&args.program)
-        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
+    let program = resolve_program(&args.program)?;
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
     let window = i64::try_from(args.merged_within).unwrap_or(i64::MAX);
     let repositories = program.repositories();
@@ -223,6 +235,51 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         )?;
     }
     Ok(report.clean())
+}
+
+fn resolve_program(name: &str) -> Result<crate::program_registry::ProgramDefinition, FlowError> {
+    crate::program_registry::resolve_configured(name)
+        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))
+}
+
+/// What `flow check` reads of a program's changes, for a caller that acts on it.
+pub struct ObservedChanges {
+    /// One subject for each pull request, with the facts of the program's plan given where its
+    /// sources gave none.
+    pub subjects: Vec<evaluate::Subject>,
+    /// The head commit of each pull request, by subject id.
+    pub heads: std::collections::BTreeMap<String, String>,
+}
+
+/// The subjects `flow check` would evaluate for `repositories`, and the heads of their pull
+/// requests. Reads GitHub, the tracker and the relay.
+///
+/// # Errors
+///
+/// No repository could be read.
+pub fn observe_changes(
+    pack: &Pack,
+    plan: &crate::plan::document::Plan,
+    repositories: &[String],
+    merged_within: i64,
+) -> Result<ObservedChanges, FlowError> {
+    let observed_at = crate::work_scope::now_ms().div_euclid(1000);
+    let mut unavailable = Vec::new();
+    let evidence = sources::live(repositories, observed_at, merged_within, &mut unavailable)?;
+    let required = crate::review::ready::declared(pack);
+    let mut subjects = observe::observe(&evidence, &required);
+    crate::plan::facts::supply(plan, pack, &mut subjects, observed_at);
+    let heads = evidence
+        .pull_requests
+        .iter()
+        .map(|read| {
+            (
+                format!("{}#{}", read.pr.repository, read.pr.number),
+                read.pr.head.clone(),
+            )
+        })
+        .collect();
+    Ok(ObservedChanges { subjects, heads })
 }
 
 #[implements("FR-073-AC-4")]
@@ -262,6 +319,9 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 report.mismatched == 0
             }),
         Command::Check(args) => check_live(&args, json),
+        Command::History(args) => history::run(&args, json),
+        Command::Watch(args) => watch::run(&args, json),
+        Command::Report(args) => report::run(&args, json),
         Command::Snapshot(args) => check_snapshots(&args, json),
     };
     match clean {

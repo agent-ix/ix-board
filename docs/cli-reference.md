@@ -366,7 +366,8 @@ use a window longer than the rule's limit.
 `--log <file>` appends one `flow-observation/1` JSON line per change to the
 file, creating it when missing. Each line holds the time, the pack's lifecycle,
 the change, its observed facts, the state the pack names from them and the rules
-that did not hold. `state` is null when a fact that decides it was not read.
+that did not hold. `state` is null when a fact that decides it was not read, and
+`state_reason` then names the fact and why it is missing.
 
 A pack can name the fact that says when a change entered its state
 (`states.entered_as`) and, per state, the times it is read from
@@ -450,6 +451,118 @@ ix-board schedule record wake --declared "Coordinator obligations.md" --actions 
 
 It refuses an id the note does not declare, and creates the actions file when it is missing. `--at` defaults to now.
 
+## ix-board flow history
+
+Write a new observation log of the states a program's changes had in the past,
+so a replay has something to show from the first day.
+
+```bash
+ix-board flow history --program PROG --pack path/to/pack --since 7d --log history.jsonl
+```
+
+It reads the records `flow check` reads, sets them back to each moment at which
+one of them began, and derives the facts and the state as a check does. A line is
+written when the facts of a change differ from those of its line before. A change
+that was open when the window starts also gets a line at the start.
+
+- The changes are the open pull requests and those merged within `--since`. A
+  pull request closed without a merge is not read.
+- `state` is null, with `state_reason`, where no record says what a deciding fact
+  was: for example the time between the filing and the merge when an escalation
+  was resolved, because the relay does not record when.
+- Past conflicts and lane scopes are never known. Tickets are matched by the
+  present title and branch, and a deleted record leaves no trace.
+- `findings` lists only the rules the facts of the moment break. A rule they
+  cannot decide is not listed.
+
+`--log` must name a file that does not exist. Later readings can then be appended
+to it with `flow watch` or `flow check --log`. `--pack` and `--fsl` are as for
+`flow check`.
+
+The report counts the lines per state, the null states per reason and the broken
+rules, and lists the sources that were not read. The JSON report has format
+`flow-history/1`.
+
+Exit status is 0 when the log was written and every source was read, 1 when it
+was written and a source was not read, 3 when the pack, the program or the `fsl`
+binary is missing or invalid, and 4 when an `fsl` run failed, no repository could
+be read, or the log exists or could not be written.
+[FR-078](../spec/functional/FR-078-flow-history.md) gives the rule for each
+record.
+
+## ix-board flow watch
+
+Append a reading to the observation log when a change of a program moves.
+
+```bash
+ix-board flow watch --program PROG --pack path/to/pack --log flow.jsonl
+ix-board flow watch --program PROG --log flow.jsonl --once
+```
+
+Each pass lists the open and recently merged pull requests and reads in full only
+the changes that moved since their last reading: a push, a merge, a draft change
+or another update on GitHub, or a lane whose turn ended on the pull request's
+branch. A line is appended only when the state or the findings differ from those
+of the change's last line. A change without a line gets one, so the first pass
+over a new log reads every change.
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--interval` | `60s` | wait between two passes |
+| `--once` | off | make one pass and exit, for a timer |
+| `--merged-within` | `24h` | also watch changes merged within this time |
+
+A pull request that is no longer listed, is not merged and was not in a final state
+of the pack's lifecycle file gets one line with a null `state`, so its last working state
+does not stand for ever.
+
+A change whose source could not be read gets a line with a null `state` and the
+reason, and is read again in the next pass. A ticket or review that changes
+without a trace on GitHub or in a lane, and a limit that runs out while nothing
+else happens, are found by the next `flow check --log`: keep it running on a
+longer timer.
+
+SIGTERM and SIGINT end the command after the pass in progress, with exit 0. With
+`--json` each pass prints one `flow-watch/1` object on one line.
+
+With `--once` the exit status is 0 when every source was read and 1 when one was
+not. It is 3 when the pack, the program or the `fsl` binary is missing or
+invalid, and 4 when the log could not be read or written; with `--once` also when
+an `fsl` run failed or no repository could be read. Without `--once` such a
+failure is printed and the next pass is tried.
+[FR-074](../spec/functional/FR-074-flow-watch.md) states when a change is read.
+
+## ix-board flow report
+
+Print the pack's measures against their targets, the states where changes spent the
+most time, and the standing of each owner, read from an observation log.
+
+```bash
+ix-board flow report --pack path/to/pack --log flow.jsonl
+ix-board flow report --log flow.jsonl --from 2026-12-01T00:00:00Z --brief
+ix-board flow report --log flow.jsonl --baseline-until 2026-12-15T00:00:00Z
+```
+
+The pack names a `measures_file` (`flow-measures/1`). Each measure has an `id`, a
+`title` and a `kind` (`dwell_median` or `dwell_max` of a `state`, or
+`violating_items` of a `rule`), and optionally an `owner`, a `source` and a
+`target`, the most the reading may be. The command holds none of these: a measure
+without an owner, source, target or reading is shown as incomplete with what it
+lacks, and the brief and the exit status count it. The states no move of the pack's
+lifecycle file leaves are not listed as bottlenecks. The pack's rules and states are
+not copied.
+
+| Flag | Meaning |
+|------|---------|
+| `--from` | leave out readings before this RFC 3339 time |
+| `--baseline-until` | report on the readings from this time and compare each measure with the readings before it (the improvement run) |
+| `--brief` | only measures out of range or incomplete, the three slowest states and the owners that have such a measure |
+
+Exit 0 when every measure is in range and complete, 1 when one is not, 3 when the
+pack is missing or invalid, 4 when the log cannot be read or has no reading in the
+window. With `--json` the report is one `flow-report/1` object.
+[FR-077](../spec/functional/FR-077-flow-report.md) gives the rules.
+
 ## ix-board plan
 
 Show and change the stored plan of a program: its changes, batches and landing
@@ -493,6 +606,7 @@ and a move states what the caller did or saw.
 | `hold <item> --reason <text> [--on <what>] [--operation <name>]` | Puts an item in a wait |
 | `release <item>` | Ends the wait; the item returns to the state it left |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the rest go on |
+| `controller` | Makes the moves the landing group pack declares due, and lists those it could not make |
 
 ### Where states and limits come from
 
@@ -511,9 +625,37 @@ A move the lifecycle does not declare from the item's state is refused, naming
 the lifecycle. A command that would break a rule with a limit, such as the size
 of a batch, is refused, naming the limit, its amount and where it is declared.
 
-A guard is not checked yet. A move that has one is made, and the output and the
-history say `GUARD NOT CHECKED` with its name. Check it yourself before such a
-move.
+A guard of a landing group move is checked when the pack of landing groups
+declares the operation under `operations`: the pack names the yes-or-no facts the
+operation `sets`, and the guard runs on the facts as they are after the move. A
+broken guard, or one that cannot be told, refuses the move. For any other move
+that has a guard the output and the history say `GUARD NOT CHECKED` with its
+name. Check it yourself before such a move.
+
+`base_is_main` is not stored: it compares the main head a landing group recorded when it
+was closed with the head of the repository's main branch now, read from GitHub. A group
+that main has passed breaks the rule, and a main that cannot be read leaves the rule
+untold, so `land` is refused. Closing or rebuilding a group records the head and is
+refused when main cannot be read.
+
+`plan controller` makes the moves the packs declare due. It forms a batch of the ready
+changes of a repository (`formation` of the batch pack) and a landing group of the
+batches that wait to land (`formation` of the landing group pack); it closes a landing
+group whose rule is broken or whose `when` facts hold and prints the main head and
+batches of the test it asks for as `TEST ASKED` lines (and under `requests` in JSON),
+repeated on every run while the group waits for its result; and it makes the moves of a
+change that its sources say are due. It never closes a ticket: a change whose pull
+requests are merged and whose ticket is still open is listed as waiting for the ticket.
+A ticket's facts are those every one of its pull requests gives alike. A batch joins a
+landing group only while its pull requests are at the heads recorded when its test passed
+(`records_head`); a push keeps it out until the test passes again. A group or batch the
+controller forms takes the first free name, and a group no batch joined is not kept.
+`--merged-within` sets how
+far back merged pull requests are read (default 168h). Moves it could not make are listed
+as `NOT MADE` with the reason. A run that makes no move writes nothing. An operation
+without `when` or `when_broken` needs judgement and is never made by it. Run it on a
+schedule with a cadence job of kind `plan_controller`, whose command is
+`["plan", "--program", "<program>", "<pack flags>", "controller"]`.
 
 The members of a batch or landing group change freely while it is in its start
 state. After that they change only by an operation its lifecycle declares, which

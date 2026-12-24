@@ -312,6 +312,25 @@ pub fn witness_text(witness: &[Value]) -> String {
         .join(" against ")
 }
 
+/// The jobs that ask something different, in order, and for each job the index of the one that
+/// asks the same: the same rule on the same snapshot.
+#[implements("FR-071-AC-8")]
+pub(super) fn distinct<'a>(pack: &Pack, jobs: &[Job<'a>]) -> (Vec<Job<'a>>, Vec<usize>) {
+    let mut distinct = Vec::new();
+    let mut asked = BTreeMap::new();
+    let runs = jobs
+        .iter()
+        .map(|job| {
+            let question = (job.rule.clause.as_str(), snapshot(pack, *job).to_string());
+            *asked.entry(question).or_insert_with(|| {
+                distinct.push(*job);
+                distinct.len() - 1
+            })
+        })
+        .collect();
+    (distinct, runs)
+}
+
 impl Evaluator {
     /// The binary at `path`, or on `PATH` for a bare name.
     ///
@@ -380,6 +399,7 @@ impl Evaluator {
     }
 
     /// Runs every job, at most [`MAX_WORKERS`] at once, and returns the answers in job order.
+    /// Jobs that ask the same share one run.
     ///
     /// # Errors
     ///
@@ -388,11 +408,13 @@ impl Evaluator {
     pub fn run_all(&self, pack: &Pack, jobs: &[Job<'_>]) -> Result<Vec<Evaluation>, FlowError> {
         let dir = tempfile::tempdir()
             .map_err(|error| FlowError::new(FlowCode::Run, format!("temporary files: {error}")))?;
-        bounded(jobs.len(), |index| {
-            self.run(pack, jobs[index], dir.path(), index)
+        let (distinct, runs) = distinct(pack, jobs);
+        let answers = bounded(distinct.len(), |index| {
+            self.run(pack, distinct[index], dir.path(), index)
         })
         .into_iter()
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+        Ok(runs.into_iter().map(|run| answers[run].clone()).collect())
     }
 }
 

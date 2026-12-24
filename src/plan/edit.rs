@@ -7,11 +7,13 @@ use std::collections::BTreeMap;
 
 use ix_trace_rs::implements;
 
+use super::controller::{Request, Skipped};
 use super::document::{Batch, Change, Event, Kind, Landing, LandingGroup, Plan, Status, Wait};
 use super::lifecycle::{Lifecycle, Move};
 use super::queue::{container, item, members, queue_of, repository};
 use super::rules::{Rules, Untold};
 use super::{PlanCode, PlanError};
+use crate::flow::fsl::Verdict;
 use crate::flow::pack::FactValue;
 
 /// The operations a command makes together with its change of the plan's data. They are matched
@@ -71,9 +73,26 @@ pub struct Editor<'a> {
     pub plan: Plan,
     /// Limit rules that could not be told.
     pub untold: Vec<Untold>,
+    /// Due moves the controller did not make.
+    pub skipped: Vec<Skipped>,
+    /// Tests the controller asked for.
+    pub requests: Vec<Request>,
     rules: &'a Rules,
     first_event: usize,
     base: Event,
+}
+
+/// What a move settles besides the state.
+#[derive(Default)]
+struct Settled {
+    /// The guard of the move, when it could not be checked.
+    guard_not_checked: Option<String>,
+    /// The facts a landing group has after the move.
+    facts: Option<BTreeMap<String, bool>>,
+    /// The main head the move recorded.
+    base: Option<String>,
+    /// The pull request heads the move recorded, for a batch.
+    heads: Option<BTreeMap<String, String>>,
 }
 
 fn undeclared(lifecycle: &Lifecycle, id: &str, state: &str, operation: &str) -> PlanError {
@@ -168,6 +187,8 @@ impl<'a> Editor<'a> {
             first_event: plan.history.len(),
             plan,
             untold: Vec::new(),
+            skipped: Vec::new(),
+            requests: Vec::new(),
             rules,
             base: Event {
                 at_ms,
@@ -178,13 +199,17 @@ impl<'a> Editor<'a> {
         }
     }
 
+    pub(super) fn rules(&self) -> &'a Rules {
+        self.rules
+    }
+
     /// The events this command recorded.
     #[must_use]
     pub fn events(&self) -> &[Event] {
         &self.plan.history[self.first_event..]
     }
 
-    fn event(&self, item: &str) -> Event {
+    pub(super) fn event(&self, item: &str) -> Event {
         Event {
             item: item.to_owned(),
             ..self.base.clone()
@@ -233,17 +258,32 @@ impl<'a> Editor<'a> {
     /// Makes one declared move of the item `event` names and records it: the only place a state
     /// changes.
     #[implements("FR-075-AC-2", "FR-075-AC-3", "FR-075-AC-5", "FR-075-AC-6")]
-    fn step(
+    pub(super) fn step(
         &mut self,
         event: Event,
         operation: &str,
         to: Option<&str>,
         hold: Option<Hold>,
     ) -> Result<(), PlanError> {
+        self.step_with(event, operation, to, hold, None)
+    }
+
+    /// [`Self::step`] for a move whose guard is run on `observed`, the facts the sources gave of
+    /// the item, and on what the operation sets.
+    #[implements("FR-076-AC-4")]
+    pub(super) fn step_with(
+        &mut self,
+        event: Event,
+        operation: &str,
+        to: Option<&str>,
+        hold: Option<Hold>,
+        observed: Option<&BTreeMap<String, FactValue>>,
+    ) -> Result<(), PlanError> {
         let id = event.item.clone();
         let (kind, status) = item(&self.plan, &id)?;
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
+        let settled = self.settle(&id, kind, step, operation, observed)?;
         let waits = lifecycle.return_operation(&step.to).is_some();
         let wait = match (waits, hold) {
             (false, None) => None,
@@ -275,7 +315,7 @@ impl<'a> Editor<'a> {
             operation: Some(operation.to_owned()),
             from: Some(step.from.clone()),
             to: Some(step.to.clone()),
-            guard_not_checked: step.guard.clone(),
+            guard_not_checked: settled.guard_not_checked,
             ..event
         };
         let next = step.to.clone();
@@ -287,20 +327,310 @@ impl<'a> Editor<'a> {
             }
             status.wait = wait;
         }
+        if let Some(facts) = settled.facts {
+            if let Some(group) = self
+                .plan
+                .landing_groups
+                .iter_mut()
+                .find(|group| group.name == id)
+            {
+                group.facts = facts;
+                if settled.base.is_some() {
+                    group.base = settled.base;
+                }
+            } else if let Some(batch) = self.plan.batches.iter_mut().find(|batch| batch.name == id)
+            {
+                batch.facts = facts;
+                if let Some(heads) = settled.heads {
+                    batch.heads = heads;
+                }
+            }
+        }
         self.plan.history.push(event);
+        self.members_follow(&id, kind, operation)
+    }
+
+    /// Makes the operation a pack names for the members of a landing group that made
+    /// `operation`, on each member.
+    fn members_follow(&mut self, id: &str, kind: Kind, operation: &str) -> Result<(), PlanError> {
+        if kind != Kind::LandingGroup {
+            return Ok(());
+        }
+        let Some(follow) = self
+            .rules
+            .of(kind)?
+            .pack
+            .operations
+            .get(operation)
+            .and_then(|declared| declared.members_make.clone())
+        else {
+            return Ok(());
+        };
+        let batches = members(&self.plan, id);
+        for batch in batches {
+            let event = Event {
+                other: Some(id.to_owned()),
+                ..self.event(&batch)
+            };
+            self.step(event, &follow, None, None)?;
+        }
         Ok(())
+    }
+
+    /// What a move does to the facts of a landing group, and whether its guard was checked. A
+    /// pack that declares nothing for the operation leaves the guard unchecked. A landing group
+    /// runs it on its recorded facts; any other item runs it on `observed` when it is given.
+    ///
+    /// # Errors
+    ///
+    /// The guard is broken, or cannot be told, on the facts after the move; or the operation
+    /// records the main branch, which could not be read.
+    #[implements("FR-076-AC-1", "FR-076-AC-2", "FR-076-AC-5")]
+    fn settle(
+        &self,
+        id: &str,
+        kind: Kind,
+        step: &Move,
+        operation: &str,
+        observed: Option<&BTreeMap<String, FactValue>>,
+    ) -> Result<Settled, PlanError> {
+        let rules = self.rules;
+        let unchecked = || Settled {
+            guard_not_checked: step.guard.clone(),
+            ..Settled::default()
+        };
+        let Some(declared) = rules.of(kind)?.pack.operations.get(operation) else {
+            return Ok(unchecked());
+        };
+        let (seen, facts, base, heads) = if let Some(group) = self.plan.landing_group(id) {
+            let mut recorded = group.facts.clone();
+            recorded.extend(declared.sets.clone());
+            let base = if declared.records_base {
+                let head = self.main_head(&group.repository).map_err(|reason| {
+                    PlanError::refused(format!(
+                        "{operation} records the head of the main branch of {}, which could not \
+                         be read: {reason}",
+                        group.repository
+                    ))
+                })?;
+                Some(head)
+            } else {
+                group.base.clone()
+            };
+            let seen = self.group_facts(id, &step.to, &recorded, base.as_deref())?;
+            (seen, Some(recorded), base, None)
+        } else if let Some(batch) = self.plan.batch(id) {
+            let mut recorded = batch.facts.clone();
+            recorded.extend(declared.sets.clone());
+            let heads = if declared.records_head {
+                Some(self.pull_request_heads(&batch.members).map_err(|reason| {
+                    PlanError::refused(format!(
+                        "{operation} records the pull request heads of {id}, which could not be \
+                         read: {reason}"
+                    ))
+                })?)
+            } else {
+                None
+            };
+            let Some(observed) = observed else {
+                // A move made by hand records its facts and heads and leaves the guard unchecked.
+                return Ok(Settled {
+                    guard_not_checked: step.guard.clone(),
+                    facts: Some(recorded),
+                    heads,
+                    base: None,
+                });
+            };
+            let stored = heads.as_ref().unwrap_or(&batch.heads);
+            let seen = self.batch_guard_facts(id, observed, &recorded, stored)?;
+            (seen, Some(recorded), None, heads)
+        } else if let Some(observed) = observed {
+            let mut seen = observed.clone();
+            seen.extend(
+                declared
+                    .sets
+                    .iter()
+                    .map(|(fact, value)| (fact.clone(), FactValue::Boolean(*value))),
+            );
+            (seen, None, None, None)
+        } else {
+            return Ok(unchecked());
+        };
+        let settled = |guard_not_checked| Settled {
+            guard_not_checked,
+            facts: facts.clone(),
+            base: base.clone().filter(|_| declared.records_base),
+            heads: heads.clone(),
+        };
+        let Some(guard) = &step.guard else {
+            return Ok(settled(None));
+        };
+        match rules.check_rule(kind, guard, &seen)? {
+            (Verdict::Holds, _) => Ok(settled(None)),
+            (Verdict::Broken, _) => Err(PlanError::refused(format!(
+                "{operation} would leave {id} breaking {guard}{}",
+                rules
+                    .of(kind)?
+                    .pack
+                    .rules
+                    .iter()
+                    .find(|rule| rule.clause == *guard)
+                    .map_or_else(String::new, |rule| format!(": {}", rule.title))
+            ))),
+            (Verdict::CannotTell, missing) => Err(PlanError::refused(format!(
+                "{operation} needs {guard} to hold on {id}, and it cannot be told{}",
+                if missing.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        ": the plan and its sources do not supply {}",
+                        missing.join(", ")
+                    )
+                }
+            ))),
+        }
+    }
+
+    /// The head of every pull request of `tickets`, by pull request.
+    fn pull_request_heads(&self, tickets: &[String]) -> Result<BTreeMap<String, String>, String> {
+        let sources = self
+            .rules
+            .observations()
+            .ok_or_else(|| "no source of the pull requests was given".to_owned())?;
+        let mut heads = BTreeMap::new();
+        for ticket in tickets {
+            heads.extend(sources.pull_request_heads(ticket)?);
+        }
+        Ok(heads)
+    }
+
+    /// The facts the rules of a batch read: what its members' sources give, then what its
+    /// operations set, which is false until one sets it. A fact an operation that records heads
+    /// sets holds only while every pull request of the batch is still at the head `stored`; when
+    /// the heads cannot be read it is missing.
+    pub(super) fn batch_guard_facts(
+        &self,
+        id: &str,
+        observed: &BTreeMap<String, FactValue>,
+        recorded: &BTreeMap<String, bool>,
+        stored: &BTreeMap<String, String>,
+    ) -> Result<BTreeMap<String, FactValue>, PlanError> {
+        let pack = &self.rules.of(Kind::Batch)?.pack;
+        let mut seen = observed.clone();
+        for name in pack.operations.values().flat_map(|op| op.sets.keys()) {
+            let value = recorded.get(name).copied().unwrap_or(false);
+            if recorded.contains_key(name) || !seen.contains_key(name) {
+                seen.insert(name.clone(), FactValue::Boolean(value));
+            }
+        }
+        let bound = pack
+            .operations
+            .values()
+            .filter(|op| op.records_head)
+            .flat_map(|op| op.sets.keys())
+            .collect::<Vec<_>>();
+        if bound
+            .iter()
+            .any(|name| seen.get(*name) == Some(&FactValue::Boolean(true)))
+        {
+            let members = members(&self.plan, id);
+            let now = self.pull_request_heads(&members);
+            for name in bound {
+                if seen.get(name) != Some(&FactValue::Boolean(true)) {
+                    continue;
+                }
+                match &now {
+                    Ok(now) => {
+                        seen.insert(
+                            name.clone(),
+                            FactValue::Boolean(!stored.is_empty() && now == stored),
+                        );
+                    }
+                    Err(_) => {
+                        seen.remove(name);
+                    }
+                }
+            }
+        }
+        Ok(seen)
+    }
+    /// The head of the main branch of `repository`, from the sources.
+    fn main_head(&self, repository: &str) -> Result<String, String> {
+        self.rules
+            .observations()
+            .ok_or_else(|| "no source of the main branch was given".to_owned())?
+            .main_head(repository)
+    }
+
+    /// The facts the rules of a landing group read, with the group in `state`, `recorded` as its
+    /// yes-or-no facts and `base` the main head its test was asked for. A fact an operation of
+    /// the pack sets is false until one sets it. `base_is_main` is the comparison of `base` with
+    /// the main branch now; it is missing when the main branch cannot be read.
+    pub(super) fn group_facts(
+        &self,
+        id: &str,
+        state: &str,
+        recorded: &BTreeMap<String, bool>,
+        base: Option<&str>,
+    ) -> Result<BTreeMap<String, FactValue>, PlanError> {
+        let (kind, status) = item(&self.plan, id)?;
+        let lifecycle = self.rules.lifecycle(kind, id, status)?;
+        let count = i64::try_from(members(&self.plan, id).len()).unwrap_or(i64::MAX);
+        let group = self.plan.landing_group(id);
+        let first = group.and_then(|group| {
+            group
+                .members
+                .iter()
+                .map(|m| m.joined_ms.div_euclid(1000))
+                .min()
+        });
+        let mut facts = BTreeMap::from([
+            ("members".to_owned(), FactValue::Integer(count)),
+            (
+                "observed_at".to_owned(),
+                FactValue::Time(Some(self.base.at_ms.div_euclid(1000))),
+            ),
+            ("first_member_at".to_owned(), FactValue::Time(first)),
+            (
+                "taking_members".to_owned(),
+                FactValue::Boolean(lifecycle.moves(state, ADD).next().is_some()),
+            ),
+        ]);
+        match (base, group) {
+            (None, _) => {
+                facts.insert("base_is_main".to_owned(), FactValue::Boolean(false));
+            }
+            (Some(base), Some(group)) => {
+                if let Ok(head) = self.main_head(&group.repository) {
+                    facts.insert("base_is_main".to_owned(), FactValue::Boolean(base == head));
+                }
+            }
+            (Some(_), None) => {}
+        }
+        let pack = &self.rules.of(kind)?.pack;
+        for name in pack.operations.values().flat_map(|op| op.sets.keys()) {
+            facts.entry(name.clone()).or_insert_with(|| {
+                FactValue::Boolean(recorded.get(name).copied().unwrap_or(false))
+            });
+        }
+        Ok(facts)
     }
 
     /// Makes `operation` when the item's lifecycle declares it anywhere, else only records the
     /// event.
     #[implements("FR-075-AC-9", "FR-075-AC-14")]
-    fn own_step(&mut self, event: Event, operation: &str) -> Result<(), PlanError> {
+    fn own_step(
+        &mut self,
+        event: Event,
+        operation: &str,
+        observed: Option<&BTreeMap<String, FactValue>>,
+    ) -> Result<(), PlanError> {
         let (_, lifecycle) = self.open(&event.item)?;
         if lifecycle.declared_from(operation).is_empty() {
             self.plan.history.push(event);
             Ok(())
         } else {
-            self.step(event, operation, None, None)
+            self.step_with(event, operation, None, None, observed)
         }
     }
 
@@ -419,6 +749,18 @@ impl<'a> Editor<'a> {
         Ok(())
     }
 
+    /// `base` when no item ever had that name in this plan, else `base` with the first number
+    /// from 2 that makes a free one.
+    pub(super) fn fresh_name(&self, base: &str) -> String {
+        if self.check_name(base).is_ok() {
+            return base.to_owned();
+        }
+        (2..)
+            .map(|number| format!("{base}-{number}"))
+            .find(|name| self.check_name(name).is_ok())
+            .unwrap_or_else(|| base.to_owned())
+    }
+
     /// Refuses tickets that cannot join a batch of `repository`.
     #[implements("FR-075-AC-7")]
     fn check_joining(&self, tickets: &[String], repository: &str) -> Result<(), PlanError> {
@@ -474,6 +816,8 @@ impl<'a> Editor<'a> {
             name: name.to_owned(),
             repository,
             members: tickets.to_vec(),
+            facts: BTreeMap::new(),
+            heads: BTreeMap::new(),
             status,
         });
         self.plan.history.push(event);
@@ -585,6 +929,8 @@ impl<'a> Editor<'a> {
             name: into.to_owned(),
             repository: repository(&self.plan, name).to_owned(),
             members: taken,
+            facts: BTreeMap::new(),
+            heads: BTreeMap::new(),
             status,
         };
         let after = self
@@ -660,6 +1006,8 @@ impl<'a> Editor<'a> {
             name: name.to_owned(),
             repository: repository.to_owned(),
             members: Vec::new(),
+            facts: BTreeMap::new(),
+            base: None,
             status,
         });
         self.plan.history.push(event);
@@ -674,6 +1022,16 @@ impl<'a> Editor<'a> {
     /// exceeded.
     #[implements("FR-075-AC-9", "FR-075-AC-12")]
     pub fn landing_add(&mut self, group: &str, batch: &str) -> Result<(), PlanError> {
+        self.landing_add_observed(group, batch, None)
+    }
+
+    /// [`Self::landing_add`], the guard of the batch joining run on `observed` as well.
+    pub(super) fn landing_add_observed(
+        &mut self,
+        group: &str,
+        batch: &str,
+        observed: Option<&BTreeMap<String, FactValue>>,
+    ) -> Result<(), PlanError> {
         self.open_as(group, Kind::LandingGroup)?;
         self.open_as(batch, Kind::Batch)?;
         if let Some((_, other)) = container(&self.plan, self.rules, batch)? {
@@ -697,7 +1055,7 @@ impl<'a> Editor<'a> {
             other: Some(group.to_owned()),
             ..self.event(batch)
         };
-        self.own_step(joins, JOIN)?;
+        self.own_step(joins, JOIN, observed)?;
         let joined_ms = self.base.at_ms;
         if let Some(group) = self
             .plan
@@ -749,7 +1107,7 @@ impl<'a> Editor<'a> {
             reason: Some(reason.to_owned()),
             ..self.event(id)
         };
-        self.own_step(leaves, EJECT)
+        self.own_step(leaves, EJECT, None)
     }
 
     /// Gives the item to `lane`, or takes it back.
@@ -766,7 +1124,7 @@ impl<'a> Editor<'a> {
             ..self.event(id)
         };
         let operation = if lane.is_some() { ASSIGN } else { UNASSIGN };
-        self.own_step(event, operation)?;
+        self.own_step(event, operation, None)?;
         if let Some(status) = self.plan.status_mut(id) {
             status.lane = lane;
         }

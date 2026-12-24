@@ -50,6 +50,17 @@ pub struct ChangePullRequest {
     pub merged_at: Option<i64>,
     /// The last change of its draft state: whether it became ready, and when.
     pub draft_change: Option<(bool, i64)>,
+    /// When GitHub last recorded a change of it, in Unix seconds.
+    pub updated_at: i64,
+}
+
+/// One move of a branch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Push {
+    /// Unix seconds of the move.
+    pub at: i64,
+    /// The commit it left the branch at.
+    pub head: String,
 }
 
 #[derive(Deserialize)]
@@ -101,9 +112,10 @@ struct Page {
 struct Activity {
     activity_type: String,
     timestamp: String,
+    after: String,
 }
 
-fn seconds(value: &str) -> Result<i64, String> {
+pub(super) fn seconds(value: &str) -> Result<i64, String> {
     parse_time_ms(value).map(|ms| ms.div_euclid(1000))
 }
 
@@ -145,6 +157,7 @@ impl Node {
             created_at: seconds(&self.created_at)?,
             merged_at: self.merged_at.as_deref().map(seconds).transpose()?,
             draft_change,
+            updated_at: seconds(&self.updated_at)?,
         })
     }
 }
@@ -331,14 +344,14 @@ impl PullRequestReads {
         Ok(found.into_values().collect())
     }
 
-    /// When `branch` of `repository` last moved, in Unix seconds, from the repository's activity
-    /// record; `None` when the record has no entry for it. A branch deletion is not a move.
+    /// The newest moves of `branch` of `repository`, oldest first, from the repository's activity
+    /// record. Earlier ones may be missing. A branch deletion is not a move.
     ///
     /// # Errors
     ///
     /// The record could not be read or decoded.
-    #[implements("FR-071-AC-5")]
-    pub fn last_push(&self, repository: &str, branch: &str) -> Result<Option<i64>, String> {
+    #[implements("FR-071-AC-5", "FR-078-AC-3")]
+    pub fn pushes(&self, repository: &str, branch: &str) -> Result<Vec<Push>, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         repository_parts(repository)?;
         let entries: Vec<Activity> = graphql.rest(
@@ -349,13 +362,20 @@ impl PullRequestReads {
                 ("per_page", ACTIVITY_ENTRIES),
             ],
         )?;
-        entries
-            .iter()
+        let mut pushes = entries
+            .into_iter()
+            // GitHub lists the newest first; two in one second keep their order.
+            .rev()
             .filter(|entry| entry.activity_type != "branch_deletion")
-            .map(|entry| seconds(&entry.timestamp))
-            .try_fold(None, |latest: Option<i64>, at| {
-                at.map(|at| Some(latest.map_or(at, |latest| latest.max(at))))
+            .map(|entry| {
+                Ok(Push {
+                    at: seconds(&entry.timestamp)?,
+                    head: entry.after,
+                })
             })
+            .collect::<Result<Vec<_>, String>>()?;
+        pushes.sort_by_key(|push| push.at);
+        Ok(pushes)
     }
 }
 
@@ -483,11 +503,11 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-071-AC-5")]
+    #[trace("FR-071-AC-5", "FR-078-AC-3")]
     fn the_last_push_is_the_newest_activity_that_moved_the_branch() {
         let entry = |kind: &str, at: &str| {
             format!(
-                r#"{{"id":1,"ref":"refs/heads/dev/x","activity_type":"{kind}","timestamp":"{at}"}}"#
+                r#"{{"id":1,"ref":"refs/heads/dev/x","activity_type":"{kind}","timestamp":"{at}","after":"{kind}-head"}}"#
             )
         };
         let (address, server) = fixture::serve(vec![
@@ -501,10 +521,19 @@ mod tests {
         ]);
         let reads = reads(address);
         assert_eq!(
-            reads.last_push("example-org/example", "dev/x"),
-            Ok(Some(seconds("2026-01-03T00:00:00Z").unwrap()))
+            reads.pushes("example-org/example", "dev/x"),
+            Ok(vec![
+                Push {
+                    at: seconds("2026-01-01T00:00:00Z").unwrap(),
+                    head: "branch_creation-head".to_owned(),
+                },
+                Push {
+                    at: seconds("2026-01-03T00:00:00Z").unwrap(),
+                    head: "force_push-head".to_owned(),
+                },
+            ])
         );
-        assert_eq!(reads.last_push("example-org/example", "dev/y"), Ok(None));
+        assert_eq!(reads.pushes("example-org/example", "dev/y"), Ok(Vec::new()));
         let requests = server.join().unwrap();
         assert!(
             requests[0]

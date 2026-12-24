@@ -7,7 +7,7 @@
     { "from": "Loading", "to": "Loading", "operation": "add", "guard": null },
     { "from": "Loading", "to": "Inspecting", "operation": "close", "guard": null },
     { "from": "Inspecting", "to": "Refused", "operation": "refuse", "guard": null },
-    { "from": "Inspecting", "to": "Cleared", "operation": "clear", "guard": null },
+    { "from": "Inspecting", "to": "Cleared", "operation": "clear", "guard": "LorryCleared" },
     { "from": "Refused", "to": "Refused", "operation": "eject", "guard": null },
     { "from": "Refused", "to": "Inspecting", "operation": "retry", "guard": null },
     { "from": "Refused", "to": "Unloaded", "operation": "unload", "guard": null },
