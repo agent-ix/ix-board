@@ -5,7 +5,8 @@
 //!
 //! Two layers. [`pack`], [`fsl`], [`evaluate`] and [`replay`] take any rule pack and any facts
 //! and know neither a rule nor a fact by name; [`evaluate::evaluate`] is the entry. `observe`
-//! is one fact source, a program's pull requests. Another source fills
+//! is one fact source, a program's pull requests; the program's plan adds the facts it holds
+//! ([`crate::plan::facts`]). Another source fills
 //! [`evaluate::Subject`]s and calls the same function.
 
 pub mod check;
@@ -170,7 +171,7 @@ impl PackArgs {
     }
 }
 
-#[implements("FR-071-AC-8", "FR-071-AC-9")]
+#[implements("FR-071-AC-8", "FR-071-AC-9", "FR-075-AC-15")]
 fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let (pack, evaluator) = args.pack.open()?;
     let program = crate::program_registry::resolve_configured(&args.program)
@@ -181,6 +182,8 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let mut unavailable = Vec::new();
     let evidence = sources::live(&repositories, observed_at, window, &mut unavailable)?;
     let required = crate::review::ready::declared(&pack);
+    let mut subjects = observe::observe(&evidence, &required);
+    crate::plan::facts::supply(&program.scope().plan, &pack, &mut subjects, observed_at);
     let report = check::CheckReport {
         format: "flow-check/1",
         program: program.name().to_owned(),
@@ -188,7 +191,7 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         merged_within_seconds: args.merged_within,
         repositories,
         pack: (&pack).into(),
-        assessment: evaluate::evaluate(&pack, &evaluator, observe::observe(&evidence, &required))?,
+        assessment: evaluate::evaluate(&pack, &evaluator, subjects)?,
         evaluator,
         unavailable,
     };
