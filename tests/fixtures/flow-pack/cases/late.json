@@ -1,0 +1,18 @@
+{
+  "format": "flow-case/1",
+  "case": "late",
+  "title": "A waiting parcel, scanned 700 seconds ago, too heavy",
+  "source": "made up",
+  "facts": {
+    "merged": false,
+    "closed": false,
+    "observed_at": "2026-01-01T00:11:40Z",
+    "last_push_at": "2026-01-01T00:00:00Z",
+    "parcel_weight": 21
+  },
+  "expect": {
+    "SealedBeforeSent": "success",
+    "ScannedWithinBound": "violation",
+    "WeightWithinBound": "violation"
+  }
+}

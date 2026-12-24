@@ -77,6 +77,11 @@ enum Command {
         #[command(subcommand)]
         command: ix_board::problem_report::Command,
     },
+    /// Check a program's changes against a declared rule pack, or replay the pack's cases.
+    Flow {
+        #[command(subcommand)]
+        command: ix_board::flow::Command,
+    },
     /// Check scoped coordinator obligations and bounded Claude Stop reminders.
     Coordinator {
         #[command(subcommand)]
@@ -882,6 +887,7 @@ fn main() -> std::process::ExitCode {
         Command::Lead { command } => return ix_board::lead::run(command),
         Command::Review { command } => return ix_board::review::run(command),
         Command::Problem { command } => return ix_board::problem_report::run(command, cli.json),
+        Command::Flow { command } => return ix_board::flow::run(command, cli.json),
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
@@ -3778,7 +3784,8 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         Command::Coordinator { .. }
         | Command::Lead { .. }
         | Command::Review { .. }
-        | Command::Problem { .. } => {
+        | Command::Problem { .. }
+        | Command::Flow { .. } => {
             unreachable!("guards are handled before network dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),

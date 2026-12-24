@@ -17,6 +17,7 @@ pub mod coordinator;
 mod drift;
 pub mod failure_clusters;
 pub mod fleet;
+pub mod flow;
 pub mod host_check;
 pub mod host_hygiene;
 pub mod http_text;

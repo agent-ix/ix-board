@@ -6,8 +6,8 @@
 
 mod diff;
 mod post;
-mod ready;
-mod record;
+pub(crate) mod ready;
+pub(crate) mod record;
 mod sr_file;
 
 use std::{

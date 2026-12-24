@@ -16,6 +16,7 @@ Commands:
   lead           Check a single code lead or handle an opt-in Stop event
   review         Record a review on the tracker ticket, or check whether a PR's review allows a merge
   problem        Report a broken tool, credential or host to the program's feedback project
+  flow           Check a program's changes against a declared rule pack, or replay the pack's cases
   coordinator    Check scoped coordinator obligations and bounded Claude Stop reminders
   failures       Propose human-reviewed clusters for failed tests from stdin
   cache          Inspect shared cache and quota state without resolving credentials
@@ -228,6 +229,74 @@ the chain to the merge head.
 
 The JSON is on stdout whether ready or not. Exit status follows the table under
 `review post`.
+
+## ix-board flow check
+
+Report which open and recently merged changes of a program break a rule of a
+declared rule pack.
+
+```bash
+ix-board flow check --program PROG --pack path/to/pack
+ix-board --json flow check --program PROG --merged-within 72h
+```
+
+The rules, their titles and their limits come from the pack. `ix-board` reads
+the facts from GitHub, Linear and the relay, and the `fsl` binary answers each
+rule. A rule that needs a fact that was not read is listed as "could not tell"
+with the reason. It is never counted as holding.
+
+| Input | Flag | Environment | Default |
+|-------|------|-------------|---------|
+| Rule pack directory | `--pack` | `IX_BOARD_FLOW_PACK` | none |
+| `fsl` binary | `--fsl` | `IX_BOARD_FSL` | `fsl` on `PATH` |
+
+Changes merged within `--merged-within` (default `24h`) are checked too. A rule
+that gives a merged change longer than this window can never be shown broken:
+use a window longer than the rule's limit.
+
+`--log <file>` appends one `flow-observation/1` JSON line per change to the
+file, creating it when missing. Each line holds the time, the pack's lifecycle,
+the change, its observed facts, the state the pack names from them and the rules
+that did not hold. `state` is null when a fact that decides it was not read.
+
+A pack can name the fact that says when a change entered its state
+(`states.entered_as`) and, per state, the times it is read from
+(`entered_from`). The latest of those times is the start.
+A state without `entered_from` has no recorded start, and the fact is null.
+
+The JSON report has format `flow-check/1`:
+
+| Field | Holds |
+|-------|-------|
+| `rules` | Per rule: title, limit, and how many changes hold, break or could not be told |
+| `findings` | Per broken rule: subject (the change), URL, tickets, title, limit, the operands FSL compared, and each fact with its value, source and read time |
+| `cannot_tell` | Per rule that could not be told: subject, the missing facts with their reasons, and FSL's cause |
+| `subjects` | Every change with all its facts and missing facts |
+| `unavailable` | Sources that were not read. Linear tickets are listed here when only an expired cached copy was available; the copy is not used. |
+
+[FR-071](../spec/functional/FR-071-flow-check.md) states how each fact is
+derived.
+
+Only records written by `ix-board review post` count as reviews. A change whose
+review was posted as a plain comment is reported as not reviewed.
+
+Exit status is 0 when every rule holds and every source was read, 1 when a rule
+is broken or could not be told or a source was not read, 3 when the pack, the
+program or the `fsl` binary is missing or invalid, and 4 when an `fsl` run
+failed, no repository could be read or the log could not be written.
+
+## ix-board flow replay
+
+Run the pack's rules on its recorded cases and compare each result with the one
+the case expects.
+
+```bash
+ix-board flow replay --pack path/to/pack --fsl path/to/fsl
+```
+
+It prints each case and rule with the expected and actual result, then the
+totals. Exit status is 0 when every result matched and 1 when one differs; 3 and
+4 are as for `flow check`. The JSON report has format `flow-replay/1`.
 
 ## ix-board problem report
 

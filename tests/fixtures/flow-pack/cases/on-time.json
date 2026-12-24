@@ -1,0 +1,16 @@
+{
+  "format": "flow-case/1",
+  "case": "on-time",
+  "title": "A waiting parcel, scanned 600 seconds ago, whose seal and weight were not read",
+  "source": "made up",
+  "facts": {
+    "merged": false,
+    "observed_at": "2026-01-01T00:10:00Z",
+    "last_push_at": "2026-01-01T00:00:00Z"
+  },
+  "expect": {
+    "SealedBeforeSent": "refusal",
+    "ScannedWithinBound": "success",
+    "WeightWithinBound": "refusal"
+  }
+}

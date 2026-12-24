@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The rule pack and its recorded cases. Every rule name, title, fact list and limit ix-board
+//! prints comes from here.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use ix_trace_rs::implements;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize, Serializer};
+
+use super::{FlowCode, FlowError};
+
+const PACK_FORMAT: &str = "flow-rule-pack/1";
+const CASE_FORMAT: &str = "flow-case/1";
+
+/// The type a rule declares for a fact.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FactType {
+    /// Yes or no.
+    Boolean,
+    /// A whole number.
+    Integer,
+    /// A moment; null when the event has not happened.
+    Time,
+}
+
+/// An observed or recorded fact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FactValue {
+    /// Yes or no.
+    Boolean(bool),
+    /// A whole number.
+    Integer(i64),
+    /// Unix seconds, or `None` when the event has not happened.
+    Time(Option<i64>),
+}
+
+impl FactValue {
+    /// The type this value has.
+    #[must_use]
+    pub fn fact_type(self) -> FactType {
+        match self {
+            Self::Boolean(_) => FactType::Boolean,
+            Self::Integer(_) => FactType::Integer,
+            Self::Time(_) => FactType::Time,
+        }
+    }
+
+    /// The value as a case file spells it.
+    fn to_json(self) -> serde_json::Value {
+        match self {
+            Self::Boolean(value) => value.into(),
+            Self::Integer(value) => value.into(),
+            Self::Time(Some(seconds)) => time_text(seconds).into(),
+            Self::Time(None) => serde_json::Value::Null,
+        }
+    }
+
+    /// Reads a JSON value as `kind`.
+    #[implements("FR-071-AC-4")]
+    fn from_json(value: &serde_json::Value, kind: FactType) -> Result<Self, String> {
+        let parsed = match kind {
+            FactType::Boolean => value.as_bool().map(Self::Boolean),
+            FactType::Integer => value.as_i64().map(Self::Integer),
+            FactType::Time if value.is_null() => Some(Self::Time(None)),
+            FactType::Time => value
+                .as_str()
+                .and_then(time_seconds)
+                .map(|seconds| Self::Time(Some(seconds))),
+        };
+        parsed.ok_or_else(|| format!("{value} is not a {kind:?} fact").to_lowercase())
+    }
+}
+
+/// Unix seconds of RFC 3339 text.
+#[must_use]
+pub(super) fn time_seconds(text: &str) -> Option<i64> {
+    DateTime::parse_from_rfc3339(text)
+        .ok()
+        .map(|time| time.timestamp())
+}
+
+/// RFC 3339 UTC text of Unix seconds.
+#[must_use]
+pub fn time_text(seconds: i64) -> String {
+    DateTime::<Utc>::from_timestamp(seconds, 0).map_or_else(
+        || seconds.to_string(),
+        |time| time.to_rfc3339_opts(SecondsFormat::Secs, true),
+    )
+}
+
+impl std::fmt::Display for FactValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Boolean(value) => write!(f, "{value}"),
+            Self::Integer(value) => write!(f, "{value}"),
+            Self::Time(Some(seconds)) => f.write_str(&time_text(*seconds)),
+            Self::Time(None) => f.write_str("not happened"),
+        }
+    }
+}
+
+impl Serialize for FactValue {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.to_json().serialize(serializer)
+    }
+}
+
+/// One rule as `pack.json` lists it.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rule {
+    /// The name of its FSL clause.
+    pub clause: String,
+    /// What the rule says.
+    pub title: String,
+    /// The FSL object type it is checked on.
+    #[serde(rename = "type")]
+    pub object_type: String,
+    /// The FSL population holding the object.
+    pub population: String,
+    /// The facts it reads.
+    pub facts: BTreeMap<String, FactType>,
+    /// The limit it uses, by name.
+    #[serde(default)]
+    pub limit: Option<String>,
+}
+
+/// How a pack names the state of a subject from its facts.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatesFile {
+    /// Prose for the reader of the pack.
+    #[serde(default, rename = "about")]
+    _about: Option<String>,
+    #[serde(default)]
+    entered_as: Option<String>,
+    first_match: Vec<StatePattern>,
+}
+
+/// One entry of a pack's state list.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatePattern {
+    /// The state it names.
+    pub state: String,
+    /// The value each fact must have, spelled as in a case file.
+    pub when: BTreeMap<String, serde_json::Value>,
+    /// The times the start of the state is read from: the latest that happened.
+    #[serde(default)]
+    pub entered_from: Vec<String>,
+}
+
+impl StatePattern {
+    /// Whether `facts` match; `None` when that depends on a fact that was not read. A fact that
+    /// was read and differs settles it, whatever else is missing.
+    fn matches(&self, facts: &BTreeMap<String, FactValue>) -> Option<bool> {
+        let mut unread = false;
+        for (name, wanted) in &self.when {
+            match facts.get(name) {
+                Some(value) if value.to_json() == *wanted => {}
+                Some(_) => return Some(false),
+                None => unread = true,
+            }
+        }
+        (!unread).then_some(true)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackFile {
+    format: String,
+    lifecycle: String,
+    #[serde(default)]
+    lifecycle_file: Option<String>,
+    process: String,
+    domain: String,
+    model: String,
+    rules_file: String,
+    limits_file: String,
+    limit_type: String,
+    limit_population: String,
+    limit_field: String,
+    rules: Vec<Rule>,
+    #[serde(default)]
+    states: Option<StatesFile>,
+    /// Prose for the reader of the pack.
+    #[serde(rename = "fact_types")]
+    _fact_types: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LimitsFile {
+    #[serde(rename = "source")]
+    _source: String,
+    values: BTreeMap<String, i64>,
+}
+
+/// A limit by name with its amount from the pack.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Limit {
+    /// The limit's name.
+    pub name: String,
+    /// Its amount; seconds for a time.
+    pub amount: i64,
+}
+
+/// A loaded rule pack.
+#[derive(Clone, Debug)]
+pub struct Pack {
+    /// Its directory, absolute.
+    pub dir: PathBuf,
+    /// The record that declares the lifecycle the rules are from.
+    pub lifecycle: String,
+    /// The exported lifecycle the pack names, absolute.
+    pub lifecycle_file: Option<PathBuf>,
+    /// The record that declares the limits.
+    pub process: String,
+    /// The FSL domain.
+    pub domain: String,
+    /// The FSL model file, absolute.
+    pub model: PathBuf,
+    /// The FSL rules file, absolute.
+    pub rules_file: PathBuf,
+    /// The FSL type of a limit object.
+    pub limit_type: String,
+    /// The FSL population of limit objects.
+    pub limit_population: String,
+    /// The field holding a limit's amount.
+    pub limit_field: String,
+    /// Amounts by limit name.
+    pub limits: BTreeMap<String, i64>,
+    /// The rules, in pack order.
+    pub rules: Vec<Rule>,
+    /// The state list, first match first; empty when the pack has none.
+    pub states: Vec<StatePattern>,
+    /// The fact that says when a subject entered its state.
+    pub entered_as: Option<String>,
+}
+
+fn invalid(path: &Path, reason: impl std::fmt::Display) -> FlowError {
+    FlowError::new(
+        FlowCode::Pack,
+        format!("rule pack {}: {reason}", path.display()),
+    )
+}
+
+fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T, FlowError> {
+    let text = std::fs::read_to_string(path).map_err(|error| invalid(path, error))?;
+    serde_json::from_str(&text).map_err(|error| invalid(path, error))
+}
+
+impl Pack {
+    /// Loads and checks the pack in `dir`.
+    ///
+    /// # Errors
+    ///
+    /// [`FlowCode::Pack`] naming the file that is missing or malformed.
+    #[implements("FR-071-AC-1")]
+    pub fn load(dir: &Path) -> Result<Self, FlowError> {
+        let dir = dir.canonicalize().map_err(|error| invalid(dir, error))?;
+        let path = dir.join("pack.json");
+        let file: PackFile = read_json(&path)?;
+        if file.format != PACK_FORMAT {
+            return Err(invalid(
+                &path,
+                format!("format {} is not {PACK_FORMAT}", file.format),
+            ));
+        }
+        let limits: LimitsFile = read_json(&dir.join(&file.limits_file))?;
+        if file.rules.is_empty() {
+            return Err(invalid(&path, "it lists no rule"));
+        }
+        let mut clauses = BTreeSet::new();
+        let mut types = BTreeMap::new();
+        for rule in &file.rules {
+            for (fact, kind) in &rule.facts {
+                if types
+                    .insert(fact, *kind)
+                    .is_some_and(|other| other != *kind)
+                {
+                    return Err(invalid(&path, format!("fact {fact} has two types")));
+                }
+            }
+            if !clauses.insert(rule.clause.as_str()) {
+                return Err(invalid(
+                    &path,
+                    format!("rule {} is listed twice", rule.clause),
+                ));
+            }
+            if let Some(limit) = &rule.limit
+                && !limits.values.contains_key(limit)
+            {
+                return Err(invalid(
+                    &path,
+                    format!(
+                        "rule {} uses limit {limit}, which {} does not give",
+                        rule.clause, file.limits_file
+                    ),
+                ));
+            }
+        }
+        let (states, entered_as) = file.states.map_or_else(
+            || (Vec::new(), None),
+            |states| (states.first_match, states.entered_as),
+        );
+        if entered_as.is_none()
+            && let Some(entry) = states.iter().find(|entry| !entry.entered_from.is_empty())
+        {
+            return Err(invalid(
+                &path,
+                format!("state {} has entered_from without entered_as", entry.state),
+            ));
+        }
+        let source = |name: &str| {
+            let path = dir.join(name);
+            if path.is_file() {
+                Ok(path)
+            } else {
+                Err(invalid(&path, "no such file"))
+            }
+        };
+        Ok(Self {
+            model: source(&file.model)?,
+            rules_file: source(&file.rules_file)?,
+            lifecycle_file: file.lifecycle_file.as_deref().map(source).transpose()?,
+            lifecycle: file.lifecycle,
+            process: file.process,
+            domain: file.domain,
+            limit_type: file.limit_type,
+            limit_population: file.limit_population,
+            limit_field: file.limit_field,
+            limits: limits.values,
+            rules: file.rules,
+            states,
+            entered_as,
+            dir,
+        })
+    }
+
+    /// The limit `rule` uses.
+    #[must_use]
+    pub fn limit(&self, rule: &Rule) -> Option<Limit> {
+        let name = rule.limit.as_ref()?;
+        Some(Limit {
+            name: name.clone(),
+            amount: *self.limits.get(name)?,
+        })
+    }
+
+    /// The entry that names the state for `facts`: the first that matches. `None` when the pack
+    /// has no state list, no entry matches, or a fact that was not read decides an entry before
+    /// the first match.
+    #[must_use]
+    #[implements("FR-071-AC-12")]
+    pub fn state(&self, facts: &BTreeMap<String, FactValue>) -> Option<&StatePattern> {
+        for pattern in &self.states {
+            if pattern.matches(facts)? {
+                return Some(pattern);
+            }
+        }
+        None
+    }
+
+    /// The type the pack's rules declare for `fact`.
+    fn fact_type(&self, fact: &str) -> Option<FactType> {
+        self.rules
+            .iter()
+            .find_map(|rule| rule.facts.get(fact).copied())
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaseFile {
+    format: String,
+    case: String,
+    title: String,
+    #[serde(rename = "source")]
+    _source: String,
+    facts: BTreeMap<String, serde_json::Value>,
+    expect: BTreeMap<String, String>,
+}
+
+/// One recorded case: the facts of one subject at one moment and the results it expects.
+#[derive(Clone, Debug)]
+pub struct Case {
+    /// Its name.
+    pub name: String,
+    /// What it records.
+    pub title: String,
+    /// The facts, without those that could not be read.
+    pub facts: BTreeMap<String, FactValue>,
+    /// The expected verdict per clause.
+    pub expect: BTreeMap<String, super::fsl::Verdict>,
+}
+
+/// Loads every case of the pack, ordered by file name.
+///
+/// # Errors
+///
+/// [`FlowCode::Pack`] when there is no case, or a case is malformed or names a clause, fact or
+/// result category the pack does not have.
+#[implements("FR-071-AC-4")]
+pub fn load_cases(pack: &Pack) -> Result<Vec<Case>, FlowError> {
+    let dir = pack.dir.join("cases");
+    let mut paths = std::fs::read_dir(&dir)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(|error| invalid(&dir, error))?;
+    paths.retain(|path| {
+        path.extension()
+            .is_some_and(|extension| extension == "json")
+    });
+    paths.sort();
+    if paths.is_empty() {
+        return Err(invalid(&dir, "it holds no case"));
+    }
+    paths.iter().map(|path| load_case(pack, path)).collect()
+}
+
+#[implements("FR-071-AC-4")]
+fn load_case(pack: &Pack, path: &Path) -> Result<Case, FlowError> {
+    let file: CaseFile = read_json(path)?;
+    if file.format != CASE_FORMAT {
+        return Err(invalid(
+            path,
+            format!("format {} is not {CASE_FORMAT}", file.format),
+        ));
+    }
+    let mut facts = BTreeMap::new();
+    for (name, value) in &file.facts {
+        let kind = pack
+            .fact_type(name)
+            .ok_or_else(|| invalid(path, format!("no rule reads the fact {name}")))?;
+        let value = FactValue::from_json(value, kind)
+            .map_err(|error| invalid(path, format!("fact {name}: {error}")))?;
+        facts.insert(name.clone(), value);
+    }
+    if file.expect.is_empty() {
+        return Err(invalid(path, "it expects no result"));
+    }
+    let mut expect = BTreeMap::new();
+    for (clause, category) in file.expect {
+        if !pack.rules.iter().any(|rule| rule.clause == clause) {
+            return Err(invalid(path, format!("the pack has no rule {clause}")));
+        }
+        let verdict = super::fsl::Verdict::from_category(&category)
+            .ok_or_else(|| invalid(path, format!("{category} is not a result category")))?;
+        expect.insert(clause, verdict);
+    }
+    Ok(Case {
+        name: file.case,
+        title: file.title,
+        facts,
+        expect,
+    })
+}
