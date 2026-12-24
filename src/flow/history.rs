@@ -138,32 +138,36 @@ pub(super) fn observations(
     evaluator: &Evaluator,
     readings: Vec<Vec<PastReading>>,
 ) -> Result<Vec<Observation>, FlowError> {
-    let mut found = Vec::new();
-    let mut changes = readings.into_iter().map(Vec::into_iter).collect::<Vec<_>>();
-    // A subject is unique in one evaluation, so each evaluation takes the next reading of every
-    // change that has one left.
-    loop {
-        let (times, subjects): (Vec<_>, Vec<_>) = changes
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(change, readings)| {
-                let reading = readings.next()?;
-                Some(((reading.at, change), reading.subject))
-            })
-            .unzip();
-        if subjects.is_empty() {
-            break;
-        }
-        let assessment = evaluate(pack, evaluator, subjects)?;
-        for ((at, change), subject) in times.into_iter().zip(&assessment.subjects) {
+    let mut readings = readings
+        .into_iter()
+        .enumerate()
+        .flat_map(|(change, readings)| {
+            readings
+                .into_iter()
+                .map(move |reading| (reading.at, change, reading.subject))
+        })
+        .collect::<Vec<_>>();
+    readings.sort_by_key(|(at, change, _)| (*at, *change));
+    let mut items = Vec::with_capacity(readings.len());
+    let mut subjects = Vec::with_capacity(readings.len());
+    for (index, (at, _, mut subject)) in readings.into_iter().enumerate() {
+        // A change has many readings, and an id is unique in one evaluation.
+        let item = std::mem::replace(&mut subject.subject, index.to_string());
+        items.push((at, item));
+        subjects.push(subject);
+    }
+    let assessment = evaluate(pack, evaluator, subjects)?;
+    Ok(items
+        .into_iter()
+        .zip(&assessment.subjects)
+        .map(|((at, item), subject)| {
             let mut line = log::observation(pack, &assessment, subject, at);
+            line.item = item;
             line.findings
                 .retain(|finding| finding.result == LoggedResult::Violation);
-            found.push(((at, change), line));
-        }
-    }
-    found.sort_by_key(|(order, _)| *order);
-    Ok(found.into_iter().map(|(_, line)| line).collect())
+            line
+        })
+        .collect())
 }
 
 /// The draft changes of each listed pull request. One that never changed needs no read. When the
