@@ -1,0 +1,14 @@
+{
+  "case": "undeclared-moves-are-refused",
+  "source": "Fixture packs. A move the lifecycle does not declare from the item's state, and an operation it does not declare at all, are refused for a change, a batch and a landing group, with the undeclared-move code.",
+  "steps": [
+    { "cmd": "add", "count": 2 },
+    { "cmd": "move", "item": "EX-1", "operations": ["finish"], "expect": { "refused": "finish", "code": "undeclared_move" } },
+    { "cmd": "move", "item": "EX-1", "operations": ["teleport"], "expect": { "refused": "teleport", "code": "undeclared_move" } },
+    { "cmd": "batch create", "name": "B1", "tickets": [1, 2] },
+    { "cmd": "move", "item": "B1", "operations": ["ship"], "expect": { "refused": "ship", "code": "undeclared_move" } },
+    { "cmd": "landing create", "group": "L1" },
+    { "cmd": "move", "item": "L1", "operations": ["deliver"], "expect": { "refused": "deliver", "code": "undeclared_move" } }
+  ],
+  "state": { "EX-1": "Listed", "B1": "Named", "L1": "Loading" }
+}

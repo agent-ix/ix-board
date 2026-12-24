@@ -1,0 +1,19 @@
+{
+  "case": "group-move-refused-when-main-moved",
+  "source": "Fixture packs. The group was closed on main aaa; main then took a merge, so clear is refused on LorryCleared and nothing is written; back on aaa it is made.",
+  "batch_pack": "batch-reviewed",
+  "say": { "EX-1": { "checked": true, "reviewed": true }, "EX-2": { "checked": true, "reviewed": true } },
+  "steps": [
+    { "cmd": "add", "count": 2 },
+    { "cmd": "batch create", "name": "B1", "tickets": [1, 2] },
+    { "cmd": "move", "item": "B1", "operations": ["pack", "weigh", "seal"] },
+    { "cmd": "landing create", "group": "L1" },
+    { "cmd": "landing add", "group": "L1", "batch": "B1" },
+    { "cmd": "move", "item": "L1", "operations": ["close"] },
+    { "cmd": "main", "head": "bbb" },
+    { "cmd": "move", "item": "L1", "operations": ["clear"], "expect": { "refused": "LorryCleared", "code": "refused" } },
+    { "cmd": "main", "head": "aaa" },
+    { "cmd": "move", "item": "L1", "operations": ["clear"] }
+  ],
+  "state": { "B1": "Loaded", "L1": "Cleared" }
+}

@@ -12,7 +12,7 @@
     { "from": "Sealed", "to": "Loaded", "operation": "join_landing", "guard": "LoadOnlySealed" },
     { "from": "Loaded", "to": "Packing", "operation": "eject", "guard": null },
     { "from": "Loaded", "to": "Sealed", "operation": "leave_landing", "guard": null },
-    { "from": "Loaded", "to": "Shipped", "operation": "ship", "guard": null },
+    { "from": "Loaded", "to": "Shipped", "operation": "ship", "guard": "ShipOnlyReviewed" },
     { "from": "Packing", "to": "Shelved", "operation": "shelve", "guard": null },
     { "from": "Sealed", "to": "Shelved", "operation": "shelve", "guard": null },
     { "from": "Shelved", "to": "Packing", "operation": "unshelve", "guard": null },

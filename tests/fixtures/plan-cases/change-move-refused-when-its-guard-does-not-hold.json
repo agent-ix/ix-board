@@ -1,0 +1,20 @@
+{
+  "case": "change-move-refused-when-its-guard-does-not-hold",
+  "source": "Fixture packs. A change is presented but its source does not say it was checked: finish is refused on the guard. A second change whose source says nothing is refused because the guard cannot be told. Once the first source says checked, its finish is made.",
+  "say": { "EX-1": { "checked": false } },
+  "steps": [
+    { "cmd": "add", "count": 2 },
+    { "cmd": "move", "item": "EX-1", "operations": ["clear"] },
+    { "cmd": "assign", "item": "EX-1", "lane": "host-a:demo:one" },
+    { "cmd": "move", "item": "EX-1", "operations": ["begin", "present"] },
+    { "cmd": "move", "item": "EX-1", "operations": ["finish"], "expect": { "refused": "FinishOnlyChecked", "code": "refused" } },
+    { "cmd": "move", "item": "EX-2", "operations": ["clear"] },
+    { "cmd": "assign", "item": "EX-2", "lane": "host-a:demo:two" },
+    { "cmd": "move", "item": "EX-2", "operations": ["begin", "present"] },
+    { "cmd": "move", "item": "EX-2", "operations": ["finish"], "expect": { "refused": "cannot be told", "code": "refused" } },
+    { "cmd": "say", "facts": { "EX-1": { "checked": true } } },
+    { "cmd": "move", "item": "EX-1", "operations": ["finish"] }
+  ],
+  "state": { "EX-1": "Done", "EX-2": "Checking" },
+  "ended": { "EX-1": true, "EX-2": false }
+}
