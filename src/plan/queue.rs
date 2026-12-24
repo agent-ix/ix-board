@@ -56,9 +56,11 @@ pub(super) fn container(
     Ok(None)
 }
 
-/// The batch that ended with the change `id` in it, and its final state. It is the last batch
-/// that held the change, so a change that went on to a later batch is not left out because of an
-/// earlier one. Only a change has one: an ended landing group keeps batches that may still land.
+/// The batch that ended with the change `id` still in it, and its final state. The batch is the
+/// one of the last command in the history that put the change into a batch or took it out (a
+/// merge records its target last, a split its new batch last). A change that went on to a later
+/// batch, or was taken out of it, is not left out because of an earlier one. Only a change has
+/// one: an ended landing group keeps batches that may still land.
 pub(super) fn ended_batch(
     plan: &Plan,
     rules: &Rules,
@@ -68,13 +70,17 @@ pub(super) fn ended_batch(
         return Ok(None);
     }
     let last = plan
-        .batches
+        .history
         .iter()
         .rev()
-        .find(|batch| batch.members.iter().any(|member| member == id));
+        .filter(|event| event.members.iter().any(|member| member == id))
+        .find_map(|event| plan.batch(&event.item));
     let Some(batch) = last else {
         return Ok(None);
     };
+    if !batch.members.iter().any(|member| member == id) {
+        return Ok(None);
+    }
     let ended = rules
         .lifecycle(Kind::Batch, &batch.name, &batch.status)?
         .is_final(&batch.status.state);

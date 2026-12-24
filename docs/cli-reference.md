@@ -487,9 +487,10 @@ those it goes from landing groups to batches to changes, from the state furthest
 along to the first, and then by the plan order. A batch is offered as one unit.
 An item that waits is listed with its reason and never offered. A change whose
 last batch ended is never offered either: it is listed as `left out`, with the
-batch and its final state. A change that went on to a later batch is judged by
-that batch, and an ended landing group leaves out nothing, because its batches
-may still land.
+batch and its final state. A change is judged by the batch of the last batch
+command that put it in or took it out: one that went on to a later batch, or was
+removed or ejected from it, is offered again. An ended landing group leaves out
+nothing, because its batches may still land.
 
 ### Writes and output
 

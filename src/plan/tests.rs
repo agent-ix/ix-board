@@ -758,6 +758,50 @@ fn a_change_that_went_on_to_a_later_batch_is_not_left_out_for_an_earlier_one() {
 
 #[test]
 #[trace("FR-075-AC-11")]
+fn a_change_taken_out_of_a_later_batch_is_offered_again() {
+    for how in ["remove", "eject", "split", "merge"] {
+        let mut desk = Desk::with_jobs(4);
+        for job in tickets(1..=4) {
+            desk.moves(&job, &["clear"]);
+        }
+        desk.done("batch create", |e| {
+            e.batch_create("B1", &tickets([1, 2]), None)
+        });
+        desk.moves("B1", &["empty"]);
+        desk.done("batch create", |e| {
+            e.batch_create("B2", &tickets([1, 3]), None)
+        });
+        match how {
+            "remove" => desk.done("batch remove", |e| e.batch_remove("B2", &tickets([1]))),
+            "eject" => desk.done("eject", |e| e.eject("EX-1", "out")),
+            "split" => desk.done("batch split", |e| e.batch_split("B2", "B3", &tickets([3]))),
+            _ => {
+                desk.done("batch create", |e| {
+                    e.batch_create("B3", &tickets([4]), None)
+                });
+                desk.done("batch merge", |e| e.batch_merge("B3", "B2"))
+            }
+        };
+        let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+        let offered: Vec<_> = next.queue.iter().map(|t| t.item.as_str()).collect();
+        let ended: Vec<_> = next.ended.iter().map(|e| e.item.as_str()).collect();
+        match how {
+            // EX-1 left B2, which now holds EX-3 only: EX-1 is free work again.
+            "remove" | "eject" => {
+                assert!(offered.contains(&"EX-1"), "{how}: {offered:?}");
+                assert_eq!(ended, ["EX-2"], "{how}");
+            }
+            // EX-1 stays in B2, and B3 holds EX-3 (split) or merged B2 in (merge).
+            _ => {
+                assert!(!offered.contains(&"EX-1"), "{how}: {offered:?}");
+                assert_eq!(ended, ["EX-2"], "{how}");
+            }
+        }
+    }
+}
+
+#[test]
+#[trace("FR-075-AC-11")]
 fn an_ended_landing_group_leaves_out_nothing() {
     let mut desk = sealed(rules());
     desk.done("landing add", |e| e.landing_add("L1", "B1"));
