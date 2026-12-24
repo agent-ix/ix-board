@@ -1,5 +1,5 @@
 ---
-id: FR-078
+id: FR-079
 title: Report scheduled reviews and role obligations from declared records
 type: FR
 relationships:
@@ -8,7 +8,7 @@ relationships:
 provenance:
   source: SWM-1027
 ---
-# FR-078: Report scheduled reviews and role obligations from declared records
+# FR-079: Report scheduled reviews and role obligations from declared records
 
 ## Description
 
@@ -44,22 +44,22 @@ None of the three reads the network. Only `record` writes, and only its actions 
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-078-AC-1 | `--on` takes `YYYY-MM-DD`; any other text, `2026-1-1` included, is refused with exit 3. | Test |
-| FR-078-AC-2 | A result of another role, a `not-assessed` result, one that reviews another record and one dated after the evaluation date do not count; of two on one day the later id is the last review. | Test |
-| FR-078-AC-3 | The next due date is the last review plus the cadence whatever `next_review` says, one month after 31 January is the last day of February, a record is overdue the day after its due date and not on it, and without a review the due date is `next_review`. | Test |
-| FR-078-AC-4 | A criterion with no Scores row in the last review is named. | Test |
-| FR-078-AC-5 | A finding `fixed` is open again after a later `not-met` follow-up and closed by a later counted `met`; one of a result that does not count is marked. | Test |
-| FR-078-AC-6 | A closed corrective action checked after the review closes an open finding; one that is not closed keeps it open; one checked on the day of the review does not close it. | Test |
-| FR-078-AC-7 | A corrective action whose Sources row names a finding its result does not have is reported and keeps the findings of that result open. | Test |
-| FR-078-AC-8 | A follow-up row that names no earlier finding is reported. | Test |
-| FR-078-AC-9 | An `Every` obligation with an action within its interval is done and one with an older action is not; an `At` obligation is judged by its latest deadline, so a report written in the window before 07:00 is done until the evening window opens and is not done after the 17:00 deadline passes without one; an action for an undeclared obligation is reported. | Test |
-| FR-078-AC-10 | A table with another header, a row with years or months in `Every`, both or neither of `Every` and `At`, a time not written `HH:MM`, a zone that is not an offset, or an `Every` that is not a duration is refused. | Test |
-| FR-078-AC-11 | The checks of a rubric the plan is assessed against are criteria; one missing from the last review is named, and a rubric that is not among the records is a fault that makes the check not clean. | Test |
-| FR-078-AC-12 | A later `met` does not close a finding whose result has the id twice, or that a corrective action with an unresolved reference names. | Test |
-| FR-078-AC-13 | A corrective action that addresses a review result and also an incident resolves, and closes the finding it names. | Test |
-| FR-078-AC-14 | A finding whose Summary holds an escaped pipe, in a record with Windows line ends, is still read as open. | Test |
-| FR-078-AC-15 | A directory with no plan, a file that does not fit its type, and an unreadable file each make the check not clean. | Test |
-| FR-078-AC-16 | `schedule record` appends an action for a declared obligation, creating the file, and refuses an undeclared one. | Test |
+| FR-079-AC-1 | `--on` takes `YYYY-MM-DD`; any other text, `2026-1-1` included, is refused with exit 3. | Test |
+| FR-079-AC-2 | A result of another role, a `not-assessed` result, one that reviews another record and one dated after the evaluation date do not count; of two on one day the later id is the last review. | Test |
+| FR-079-AC-3 | The next due date is the last review plus the cadence whatever `next_review` says, one month after 31 January is the last day of February, a record is overdue the day after its due date and not on it, and without a review the due date is `next_review`. | Test |
+| FR-079-AC-4 | A criterion with no Scores row in the last review is named. | Test |
+| FR-079-AC-5 | A finding `fixed` is open again after a later `not-met` follow-up and closed by a later counted `met`; one of a result that does not count is marked. | Test |
+| FR-079-AC-6 | A closed corrective action checked after the review closes an open finding; one that is not closed keeps it open; one checked on the day of the review does not close it. | Test |
+| FR-079-AC-7 | A corrective action whose Sources row names a finding its result does not have is reported and keeps the findings of that result open. | Test |
+| FR-079-AC-8 | A follow-up row that names no earlier finding is reported. | Test |
+| FR-079-AC-9 | An `Every` obligation with an action within its interval is done and one with an older action is not; an `At` obligation is judged by its latest deadline, so a report written in the window before 07:00 is done until the evening window opens and is not done after the 17:00 deadline passes without one; an action for an undeclared obligation is reported. | Test |
+| FR-079-AC-10 | A table with another header, a row with years or months in `Every`, both or neither of `Every` and `At`, a time not written `HH:MM`, a zone that is not an offset, or an `Every` that is not a duration is refused. | Test |
+| FR-079-AC-11 | The checks of a rubric the plan is assessed against are criteria; one missing from the last review is named, and a rubric that is not among the records is a fault that makes the check not clean. | Test |
+| FR-079-AC-12 | A later `met` does not close a finding whose result has the id twice, or that a corrective action with an unresolved reference names. | Test |
+| FR-079-AC-13 | A corrective action that addresses a review result and also an incident resolves, and closes the finding it names. | Test |
+| FR-079-AC-14 | A finding whose Summary holds an escaped pipe, in a record with Windows line ends, is still read as open. | Test |
+| FR-079-AC-15 | A directory with no plan, a file that does not fit its type, and an unreadable file each make the check not clean. | Test |
+| FR-079-AC-16 | `schedule record` appends an action for a declared obligation, creating the file, and refuses an undeclared one. | Test |
 
 ## Dependencies
 
