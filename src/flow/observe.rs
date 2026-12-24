@@ -45,6 +45,8 @@ pub struct Escalation {
     pub id: String,
     /// The ticket it is filed on.
     pub ticket: String,
+    /// Unix seconds it was filed.
+    pub filed_at: i64,
     /// Whether it was decided. The relay does not record when.
     pub resolved: bool,
 }
@@ -103,7 +105,7 @@ fn terminal(issue: &Issue) -> bool {
 /// The tickets of a pull request: those FR-069 matches to it, else those labelled with the Block
 /// its title or branch names.
 #[implements("FR-071-AC-5")]
-fn tickets<'a>(pr: &ChangePullRequest, issues: &[&'a Issue]) -> Vec<&'a Issue> {
+pub(super) fn tickets<'a>(pr: &ChangePullRequest, issues: &[&'a Issue]) -> Vec<&'a Issue> {
     let (mut matched, _) = pr_identity::matched_tickets(&pr.url, &pr.title, &pr.head_ref, issues);
     if matched.is_empty()
         && let BlockIdentity::Block { slug, .. } =

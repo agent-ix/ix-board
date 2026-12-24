@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `flow check` and `flow replay` (FR-071).
+//! `flow check` and `flow replay` (FR-071), `flow history` (FR-073) and `flow watch` (FR-074).
 //!
 //! Two layers. [`pack`], [`fsl`], [`evaluate`] and [`replay`] take any rule pack and any facts
 //! and know neither a rule nor a fact by name; [`evaluate::evaluate`] is the entry. `observe`
@@ -11,13 +11,16 @@
 pub mod check;
 pub mod evaluate;
 pub mod fsl;
+pub mod history;
 pub mod log;
 pub(crate) mod observe;
 pub mod pack;
+mod past;
 pub mod replay;
 mod sources;
 #[cfg(test)]
 mod tests;
+pub mod watch;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -43,7 +46,7 @@ pub enum FlowCode {
     Run,
     /// No repository could be read.
     Source,
-    /// The observation log could not be written.
+    /// The observation log could not be read or written.
     Log,
 }
 
@@ -104,6 +107,12 @@ pub enum Command {
     /// Report which open and recently merged changes of a program break a rule of the pack.
     #[command(after_help = EXIT_HELP)]
     Check(CheckArgs),
+    /// Write a new observation log of the states a program's changes had in the past.
+    #[command(after_help = history::EXIT_HELP)]
+    History(history::HistoryArgs),
+    /// Append a reading to the observation log when a change of a program moves.
+    #[command(after_help = watch::EXIT_HELP)]
+    Watch(watch::WatchArgs),
 }
 
 /// Where the pack and the evaluator are.
@@ -151,8 +160,7 @@ impl PackArgs {
 #[implements("FR-071-AC-8", "FR-071-AC-9")]
 fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let (pack, evaluator) = args.pack.open()?;
-    let program = crate::program_registry::resolve_configured(&args.program)
-        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))?;
+    let program = resolve_program(&args.program)?;
     let observed_at = crate::work_scope::now_ms().div_euclid(1000);
     let window = i64::try_from(args.merged_within).unwrap_or(i64::MAX);
     let repositories = program.repositories();
@@ -179,6 +187,11 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     Ok(report.clean())
 }
 
+fn resolve_program(name: &str) -> Result<crate::program_registry::ProgramDefinition, FlowError> {
+    crate::program_registry::resolve_configured(name)
+        .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))
+}
+
 fn print(report: &impl Serialize, text: String, json: bool) {
     if json {
         println!(
@@ -201,6 +214,8 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 report.mismatched == 0
             }),
         Command::Check(args) => check_live(&args, json),
+        Command::History(args) => history::run(&args, json),
+        Command::Watch(args) => watch::run(&args, json),
     };
     match clean {
         Ok(true) => ExitCode::SUCCESS,

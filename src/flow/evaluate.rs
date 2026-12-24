@@ -15,6 +15,9 @@ use super::FlowError;
 use super::fsl::{Cause, Evaluator, Job, Verdict};
 use super::pack::{FactType, FactValue, Limit, Pack, StatePattern, time_text};
 
+/// Why a fact is missing that no source mentions.
+const NOT_SUPPLIED: &str = "the fact source does not supply it";
+
 /// One observed fact.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Observed {
@@ -81,7 +84,7 @@ impl Subject {
                 .missing
                 .get(name)
                 .cloned()
-                .unwrap_or_else(|| "the fact source does not supply it".to_owned())),
+                .unwrap_or_else(|| NOT_SUPPLIED.to_owned())),
         }
     }
 }
@@ -219,6 +222,39 @@ fn entered(entry: Option<&StatePattern>, subject: &Subject) -> Result<Observed, 
     latest
         .map(|(_, start)| start)
         .ok_or_else(|| format!("none of {} has happened", entry.entered_from.join(", ")))
+}
+
+/// Why [`name_state`] gave `subject` no state; `None` when it has one.
+#[implements("FR-071-AC-12", "FR-073-AC-2")]
+pub(super) fn unknown_state(pack: &Pack, subject: &Subject) -> Option<String> {
+    if subject.state.is_some() {
+        return None;
+    }
+    let values = subject
+        .facts
+        .iter()
+        .map(|(name, fact)| (name.clone(), fact.value))
+        .collect();
+    let undecided = pack
+        .states
+        .iter()
+        .find(|entry| entry.matches(&values).is_none());
+    let Some(entry) = undecided else {
+        return Some("the pack names no state for these facts".to_owned());
+    };
+    let unread = entry
+        .when
+        .keys()
+        .filter(|name| !subject.facts.contains_key(*name))
+        .map(|name| {
+            let reason = subject
+                .missing
+                .get(name)
+                .map_or(NOT_SUPPLIED, String::as_str);
+            format!("{name}: {reason}")
+        })
+        .collect::<Vec<_>>();
+    Some(unread.join("; "))
 }
 
 /// Runs every rule of `pack` on every subject, in the order given.

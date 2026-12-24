@@ -14,7 +14,7 @@ use super::fsl::bounded;
 use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tickets};
 use super::pack::{time_seconds, time_text};
 use super::{FlowCode, FlowError, Unavailable};
-use crate::fleet::github::{ChangePullRequest, PullRequestReads};
+use crate::fleet::github::{ChangePullRequest, PullRequestReads, Push};
 use crate::fleet::lane_scope;
 use crate::retro::sources::{Page, read_all_pages};
 use crate::review::record::{self, Records};
@@ -25,13 +25,16 @@ use crate::{
 
 /// Longest one GitHub request may take.
 const GITHUB_TIMEOUT: Duration = Duration::from_secs(60);
-const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pull requests named in one comment filter.
 const PULL_REQUESTS_PER_QUERY: usize = 20;
 /// Tickets read by one query.
-const TICKETS_PER_QUERY: usize = 20;
+pub(super) const TICKETS_PER_QUERY: usize = 20;
 /// The first words of the comments `review::record::read` reads.
 const RECORD_PREFIXES: [&str; 2] = ["<!-- reviewer", "<!-- lead-record"];
+
+/// The review and lead comments of each ticket, by native ticket id.
+pub(super) type Comments = BTreeMap<String, Vec<MarkerComment>>;
 
 const COMMENT_TICKETS_QUERY: &str = r#"
 query FlowReviewTickets($after: String, $filter: CommentFilter!) {
@@ -59,8 +62,8 @@ query FlowCancelTimes($after: String, $filter: IssueFilter!) {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IssueData {
-    issues: Connection<CancelRecord>,
+struct IssueData<T> {
+    issues: Connection<T>,
 }
 
 #[derive(Deserialize)]
@@ -78,23 +81,23 @@ struct CommentData<T> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Connection<T> {
-    nodes: Vec<T>,
-    page_info: PageInfo,
+pub(super) struct Connection<T> {
+    pub(super) nodes: Vec<T>,
+    pub(super) page_info: PageInfo,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct PageInfo {
-    has_next_page: bool,
-    end_cursor: Option<String>,
+pub(super) struct PageInfo {
+    pub(super) has_next_page: bool,
+    pub(super) end_cursor: Option<String>,
 }
 
 /// The ticket a comment is on; absent for a comment on something else.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TicketRef {
-    id: String,
+pub(super) struct TicketRef {
+    pub(super) id: String,
 }
 
 #[derive(Deserialize)]
@@ -137,6 +140,20 @@ pub(super) fn review_records(
     linear: &dyn GraphQl,
     prs: &[ChangePullRequest],
 ) -> Result<BTreeMap<String, Records>, String> {
+    review_comments(linear, prs).map(|comments| records(&comments))
+}
+
+/// The records in the comments of each ticket.
+fn records(comments: &Comments) -> BTreeMap<String, Records> {
+    comments
+        .iter()
+        .map(|(ticket, comments)| (ticket.clone(), record::read(comments)))
+        .collect()
+}
+
+/// The comments [`review_records`] reads, by native ticket id.
+#[implements("FR-071-AC-6", "FR-073-AC-3")]
+fn review_comments(linear: &dyn GraphQl, prs: &[ChangePullRequest]) -> Result<Comments, String> {
     let is_record = json!(
         RECORD_PREFIXES
             .iter()
@@ -186,10 +203,7 @@ pub(super) fn review_records(
             }
         }
     }
-    Ok(bodies
-        .into_iter()
-        .map(|(ticket, comments)| (ticket, record::read(&comments)))
-        .collect())
+    Ok(bodies)
 }
 
 /// When each of `tickets` was canceled, in Unix seconds by native ticket id. A ticket without a
@@ -208,7 +222,7 @@ pub(super) fn cancel_times(
                 CANCEL_TIMES_QUERY,
                 json!({ "after": after, "filter": filter }),
             )?;
-            let data: IssueData = serde_json::from_value(data)
+            let data: IssueData<CancelRecord> = serde_json::from_value(data)
                 .map_err(|error| format!("unexpected tracker response: {error}"))?;
             Ok(Page {
                 items: data.issues.nodes,
@@ -224,11 +238,11 @@ pub(super) fn cancel_times(
     Ok(times)
 }
 
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     crate::work_scope::now_ms().div_euclid(1000)
 }
 
-fn read<T>(value: Result<T, String>) -> Read<T> {
+pub(super) fn read<T>(value: Result<T, String>) -> Read<T> {
     Read { at: now(), value }
 }
 
@@ -245,6 +259,7 @@ fn escalations(relay: &mut relay_core::Relay) -> Result<Vec<Escalation>, String>
         .escalations
         .into_iter()
         .map(|escalation| Escalation {
+            filed_at: escalation.filing.created_at_ms.div_euclid(1000),
             resolved: escalation.status == relay_core::EscalationStatus::Resolved,
             id: escalation.id.to_string(),
             ticket: escalation.filing.ticket.as_str().to_owned(),
@@ -252,15 +267,15 @@ fn escalations(relay: &mut relay_core::Relay) -> Result<Vec<Escalation>, String>
         .collect())
 }
 
-/// The pull requests of `repositories` with their last push. A repository that cannot be read
-/// is listed in `unavailable`.
+/// The open pull requests of `repositories` and those merged since, each with the time it was
+/// read. A repository that cannot be read is listed in `unavailable`.
 #[implements("FR-071-AC-9")]
-pub(super) fn pull_requests(
+pub(super) fn listed(
     github: &PullRequestReads,
     repositories: &[String],
     merged_since: i64,
     unavailable: &mut Vec<Unavailable>,
-) -> Result<Vec<PullRequestRead>, FlowError> {
+) -> Result<Vec<(i64, ChangePullRequest)>, FlowError> {
     let scans = bounded(repositories.len(), |index| {
         let scan = github.change_pull_requests(&repositories[index], merged_since);
         (now(), scan)
@@ -290,20 +305,67 @@ pub(super) fn pull_requests(
             format!("no repository could be read: {reason}"),
         ));
     }
-    let pushes = bounded(found.len(), |index| {
-        let pr = &found[index].1;
+    Ok(found)
+}
+
+/// The recorded pushes to the head branch of each pull request, oldest first; never empty.
+#[implements("FR-071-AC-5", "FR-073-AC-3")]
+pub(super) fn pushes(
+    github: &PullRequestReads,
+    listed: &[(i64, ChangePullRequest)],
+) -> Vec<Read<Vec<Push>>> {
+    bounded(listed.len(), |index| {
+        let pr = &listed[index].1;
         read(match &pr.head_repository {
             None => Err("the head repository was deleted".to_owned()),
-            Some(head) => github
-                .last_push(head, &pr.head_ref)
-                .and_then(|at| at.ok_or_else(|| "the GitHub activity record has no push".into())),
+            Some(head) => {
+                github
+                    .pushes(head, &pr.head_ref)
+                    .and_then(|pushes| match pushes.is_empty() {
+                        true => Err("the GitHub activity record has no push".into()),
+                        false => Ok(pushes),
+                    })
+            }
         })
-    });
-    Ok(found
+    })
+}
+
+/// Each pull request with the last of its pushes.
+pub(super) fn with_last_push(
+    listed: Vec<(i64, ChangePullRequest)>,
+    pushes: &[Read<Vec<Push>>],
+) -> Vec<PullRequestRead> {
+    listed
         .into_iter()
         .zip(pushes)
-        .map(|((at, pr), last_push)| PullRequestRead { at, pr, last_push })
-        .collect())
+        .map(|((at, pr), pushes)| PullRequestRead {
+            at,
+            pr,
+            last_push: Read {
+                at: pushes.at,
+                value: pushes.value.clone().and_then(|pushes| {
+                    pushes
+                        .last()
+                        .map(|push| push.at)
+                        .ok_or_else(|| "the GitHub activity record has no push".to_owned())
+                }),
+            },
+        })
+        .collect()
+}
+
+/// The pull requests of `repositories` with their last push. A repository that cannot be read
+/// is listed in `unavailable`.
+#[implements("FR-071-AC-9")]
+pub(super) fn pull_requests(
+    github: &PullRequestReads,
+    repositories: &[String],
+    merged_since: i64,
+    unavailable: &mut Vec<Unavailable>,
+) -> Result<Vec<PullRequestRead>, FlowError> {
+    let found = listed(github, repositories, merged_since, unavailable)?;
+    let pushes = pushes(github, &found);
+    Ok(with_last_push(found, &pushes))
 }
 
 /// The tracker snapshot, when it is a reading of the tracker. The service answers a failed or
@@ -365,21 +427,40 @@ pub(super) fn live(
     merged_within: i64,
     unavailable: &mut Vec<Unavailable>,
 ) -> Result<Evidence, FlowError> {
-    let github = PullRequestReads::live(GITHUB_TIMEOUT);
     let pull_requests = pull_requests(
-        &github,
+        &github(),
         repositories,
         checked_at.saturating_sub(merged_within),
         unavailable,
     )?;
+    Ok(of_changes(pull_requests, checked_at, unavailable).0)
+}
+
+/// GitHub with this process's credentials.
+pub(super) fn github() -> PullRequestReads {
+    PullRequestReads::live(GITHUB_TIMEOUT)
+}
+
+/// Reads the tracker and the relay for `pull_requests`. The comments are the ones the review
+/// records of the evidence were read from.
+#[implements("FR-071-AC-9")]
+pub(super) fn of_changes(
+    pull_requests: Vec<PullRequestRead>,
+    checked_at: i64,
+    unavailable: &mut Vec<Unavailable>,
+) -> (Evidence, Read<Comments>) {
     let linear = LinearGraphQlSource::from_env().map_err(|error| error.to_string());
-    let reviews = read(linear.as_ref().map_err(Clone::clone).and_then(|linear| {
+    let comments = read(linear.as_ref().map_err(Clone::clone).and_then(|linear| {
         let prs = pull_requests
             .iter()
             .map(|read| read.pr.clone())
             .collect::<Vec<_>>();
-        review_records(linear, &prs)
+        review_comments(linear, &prs)
     }));
+    let reviews = Read {
+        at: comments.at,
+        value: comments.value.as_ref().map(records).map_err(Clone::clone),
+    };
     let snapshot = linear.clone().and_then(|linear| {
         ReadService::open_default(linear)
             .map_err(|error| error.to_string())
@@ -411,5 +492,5 @@ pub(super) fn live(
         escalations,
     };
     unavailable.extend(unread(&evidence));
-    Ok(evidence)
+    (evidence, comments)
 }

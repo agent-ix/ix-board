@@ -50,6 +50,17 @@ pub struct ChangePullRequest {
     pub merged_at: Option<i64>,
     /// The last change of its draft state: whether it became ready, and when.
     pub draft_change: Option<(bool, i64)>,
+    /// When GitHub last recorded a change of it, in Unix seconds.
+    pub updated_at: i64,
+}
+
+/// One move of a branch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Push {
+    /// Unix seconds of the move.
+    pub at: i64,
+    /// The commit it left the branch at.
+    pub head: String,
 }
 
 #[derive(Deserialize)]
@@ -101,9 +112,10 @@ struct Page {
 struct Activity {
     activity_type: String,
     timestamp: String,
+    after: String,
 }
 
-fn seconds(value: &str) -> Result<i64, String> {
+pub(super) fn seconds(value: &str) -> Result<i64, String> {
     parse_time_ms(value).map(|ms| ms.div_euclid(1000))
 }
 
@@ -145,6 +157,7 @@ impl Node {
             created_at: seconds(&self.created_at)?,
             merged_at: self.merged_at.as_deref().map(seconds).transpose()?,
             draft_change,
+            updated_at: seconds(&self.updated_at)?,
         })
     }
 }
@@ -229,7 +242,7 @@ impl GraphQl {
     }
 }
 
-fn repository_parts(repository: &str) -> Result<(&str, &str), String> {
+pub(super) fn repository_parts(repository: &str) -> Result<(&str, &str), String> {
     repository
         .split_once('/')
         .filter(|(owner, name)| valid_repository_part(owner) && valid_repository_part(name))
@@ -310,6 +323,18 @@ impl PullRequestReads {
     /// The record could not be read or decoded.
     #[implements("FR-071-AC-5")]
     pub fn last_push(&self, repository: &str, branch: &str) -> Result<Option<i64>, String> {
+        self.pushes(repository, branch)
+            .map(|pushes| pushes.last().map(|push| push.at))
+    }
+
+    /// The newest moves of `branch` of `repository`, oldest first, from the repository's activity
+    /// record. Earlier ones may be missing. A branch deletion is not a move.
+    ///
+    /// # Errors
+    ///
+    /// The record could not be read or decoded.
+    #[implements("FR-071-AC-5", "FR-073-AC-3")]
+    pub fn pushes(&self, repository: &str, branch: &str) -> Result<Vec<Push>, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         repository_parts(repository)?;
         let base = graphql
@@ -335,13 +360,20 @@ impl PullRequestReads {
         let entries: Vec<Activity> = response
             .json()
             .map_err(|error| format!("GitHub activity response: {error}"))?;
-        entries
-            .iter()
+        let mut pushes = entries
+            .into_iter()
+            // GitHub lists the newest first; two in one second keep their order.
+            .rev()
             .filter(|entry| entry.activity_type != "branch_deletion")
-            .map(|entry| seconds(&entry.timestamp))
-            .try_fold(None, |latest: Option<i64>, at| {
-                at.map(|at| Some(latest.map_or(at, |latest| latest.max(at))))
+            .map(|entry| {
+                Ok(Push {
+                    at: seconds(&entry.timestamp)?,
+                    head: entry.after,
+                })
             })
+            .collect::<Result<Vec<_>, String>>()?;
+        pushes.sort_by_key(|push| push.at);
+        Ok(pushes)
     }
 }
 
@@ -447,7 +479,7 @@ mod tests {
     fn the_last_push_is_the_newest_activity_that_moved_the_branch() {
         let entry = |kind: &str, at: &str| {
             format!(
-                r#"{{"id":1,"ref":"refs/heads/dev/x","activity_type":"{kind}","timestamp":"{at}"}}"#
+                r#"{{"id":1,"ref":"refs/heads/dev/x","activity_type":"{kind}","timestamp":"{at}","after":"{kind}-head"}}"#
             )
         };
         let (address, server) = fixture::serve(vec![

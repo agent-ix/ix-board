@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ix_trace_rs::implements;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{FlowCode, FlowError};
 
@@ -111,6 +111,19 @@ impl Serialize for FactValue {
     }
 }
 
+impl<'de> Deserialize<'de> for FactValue {
+    /// Reads a value as [`FactValue::to_json`] spells it.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let kind = match &value {
+            serde_json::Value::Bool(_) => FactType::Boolean,
+            serde_json::Value::Number(_) => FactType::Integer,
+            _ => FactType::Time,
+        };
+        Self::from_json(&value, kind).map_err(serde::de::Error::custom)
+    }
+}
+
 /// One rule as `pack.json` lists it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -159,7 +172,7 @@ pub struct StatePattern {
 impl StatePattern {
     /// Whether `facts` match; `None` when that depends on a fact that was not read. A fact that
     /// was read and differs settles it, whatever else is missing.
-    fn matches(&self, facts: &BTreeMap<String, FactValue>) -> Option<bool> {
+    pub(super) fn matches(&self, facts: &BTreeMap<String, FactValue>) -> Option<bool> {
         let mut unread = false;
         for (name, wanted) in &self.when {
             match facts.get(name) {

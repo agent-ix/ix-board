@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
+mod history;
+mod watch;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -424,6 +427,7 @@ fn pull_request(number: u64) -> ChangePullRequest {
         created_at: DAY,
         merged_at: None,
         draft_change: None,
+        updated_at: DAY,
     }
 }
 
@@ -565,6 +569,7 @@ fn escalation(ticket: &str, resolved: bool) -> Escalation {
     Escalation {
         id: "e1".into(),
         ticket: ticket.into(),
+        filed_at: DAY + 200,
         resolved,
     }
 }

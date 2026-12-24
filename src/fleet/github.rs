@@ -8,8 +8,10 @@
 //! branch scan reads every configured repository in one query per page.
 
 mod changes;
+mod drafts;
 
-pub use changes::ChangePullRequest;
+pub use changes::{ChangePullRequest, Push};
+pub use drafts::DraftChanges;
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
