@@ -66,6 +66,9 @@ pub struct Status {
     /// Its wait, while it waits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<Wait>,
+    /// Whether its state is one no move leaves, so a reader need not know the lifecycle.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
 }
 
 /// One ticket and its pull request in one repository.

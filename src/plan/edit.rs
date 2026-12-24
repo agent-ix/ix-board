@@ -224,6 +224,7 @@ impl<'a> Editor<'a> {
             since_ms: self.base.at_ms,
             lane: None,
             wait: None,
+            ended: false,
         })
     }
 
@@ -319,6 +320,7 @@ impl<'a> Editor<'a> {
             ..event
         };
         let next = step.to.clone();
+        let ended = lifecycle.is_final(&next);
         let at_ms = self.base.at_ms;
         if let Some(status) = self.plan.status_mut(&id) {
             if status.state != next {
@@ -326,6 +328,7 @@ impl<'a> Editor<'a> {
                 status.state = next;
             }
             status.wait = wait;
+            status.ended = ended;
         }
         if let Some(facts) = settled.facts {
             if let Some(group) = self

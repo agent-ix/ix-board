@@ -169,6 +169,7 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-15 | The plan gives `ticket_ready` and `assigned` as stated, never replaces a fact that was read, and leaves a fact missing with the reason when a ticket is not in the plan. | Test |
 | FR-075-AC-16 | `show` prints the plan or one item with its events as text and as JSON, without a pack. | Test |
 | FR-075-AC-17 | A write that would leave less than the reserve of the document bound is refused. | Test |
+| FR-075-AC-18 | A change whose state no move leaves is stored as `ended` and printed so by `show --json`, so a reader of the plan needs no lifecycle to tell finished work from planned work. | Test |
 
 ## Dependencies
 
