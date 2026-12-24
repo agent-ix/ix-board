@@ -375,13 +375,17 @@ fn command_output(program: &str, args: &[&str]) -> Result<String, String> {
 }
 
 /// The module and ref `quoin module list` gives for `spec-artifacts-process`, as
-/// `<module>@<ref>`. Only that module's entry is read: another module whose entry has no
-/// `ref` of its own does not fail the listing.
+/// `<module>@<ref>`: the entry's `ref` (git, github and git-subdir modules), else the `version`
+/// of an npm module. Only that module's entry is read: another module whose entry has no `ref`
+/// (a path module, an npm module) does not fail the listing.
+#[implements("FR-066-AC-11")]
 fn module_from_list(listing: &str) -> Result<String, String> {
     #[derive(serde::Deserialize)]
     struct Source {
-        #[serde(rename = "ref", default)]
-        reference: Option<String>,
+        #[serde(rename = "type", default)]
+        kind: String,
+        #[serde(default)]
+        version: Option<String>,
     }
     #[derive(serde::Deserialize)]
     struct Plugin {
@@ -404,8 +408,16 @@ fn module_from_list(listing: &str) -> Result<String, String> {
         .ok_or_else(|| "quoin module list has no spec-artifacts-process".to_owned())?;
     let reference = plugin
         .reference
-        .or_else(|| plugin.source.and_then(|source| source.reference))
-        .ok_or_else(|| "quoin module list gives spec-artifacts-process no ref".to_owned())?;
+        .or_else(|| {
+            plugin
+                .source
+                .filter(|source| source.kind == "npm")
+                .and_then(|source| source.version)
+        })
+        .ok_or_else(|| {
+            "quoin module list gives spec-artifacts-process no ref or version; pass --module"
+                .to_owned()
+        })?;
     Ok(format!("{}@{reference}", plugin.name))
 }
 

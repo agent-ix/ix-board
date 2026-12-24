@@ -2241,17 +2241,20 @@ fn the_module_comes_from_its_own_entry_even_when_another_entry_has_no_ref() {
         super::module_from_list(&listing(&format!("{bare}, {process}"))).unwrap(),
         "spec-artifacts-process@v0.39.0"
     );
-    // The module's own ref may be only in its source.
-    let sourced = r#"{"name": "spec-artifacts-process", "source": {"ref": "v0.38.0"}}"#;
+    // An npm module has a version and no ref; another source type's `version` is not a ref.
+    let npm = r#"{"name": "spec-artifacts-process", "source": {"type": "npm", "package": "@agent-ix/spec-artifacts-process", "version": "0.44.0"}}"#;
     assert_eq!(
-        super::module_from_list(&listing(sourced)).unwrap(),
-        "spec-artifacts-process@v0.38.0"
+        super::module_from_list(&listing(npm)).unwrap(),
+        "spec-artifacts-process@0.44.0"
     );
+    let other = r#"{"name": "spec-artifacts-process", "source": {"type": "path", "version": "9"}}"#;
+    assert!(super::module_from_list(&listing(other)).is_err());
     // The module is missing, or has no ref anywhere: refused, saying which.
     let error = super::module_from_list(&listing(bare)).unwrap_err();
     assert!(error.contains("no spec-artifacts-process"), "{error}");
     let error =
         super::module_from_list(&listing(r#"{"name": "spec-artifacts-process"}"#)).unwrap_err();
-    assert!(error.contains("no ref"), "{error}");
+    assert!(error.contains("no ref or version"), "{error}");
+    assert!(error.contains("--module"), "{error}");
     assert!(super::module_from_list("not json").is_err());
 }
