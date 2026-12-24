@@ -168,6 +168,18 @@ impl Lifecycle {
         found
     }
 
+    /// The states `operation` leads to, each once.
+    #[must_use]
+    pub fn leads_to(&self, operation: &str) -> Vec<&str> {
+        let mut found: Vec<&str> = Vec::new();
+        for step in self.moves.iter().filter(|step| step.operation == operation) {
+            if !found.contains(&step.to.as_str()) {
+                found.push(&step.to);
+            }
+        }
+        found
+    }
+
     /// Whether no move leaves `state`.
     #[must_use]
     pub fn is_final(&self, state: &str) -> bool {

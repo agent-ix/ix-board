@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::document::{Kind, Status};
 use super::lifecycle::Lifecycle;
+use super::observe::Observations;
 use super::{PlanCode, PlanError};
 use crate::flow::FlowError;
 use crate::flow::fsl::{Evaluation, Evaluator, Job, Verdict};
@@ -101,6 +102,7 @@ pub struct Untold {
 pub struct Rules {
     kinds: BTreeMap<Kind, KindRules>,
     runner: Box<dyn RuleRunner>,
+    observations: Option<Box<dyn Observations>>,
 }
 
 impl Rules {
@@ -123,7 +125,24 @@ impl Rules {
                 kinds.insert(kind, KindRules { pack, lifecycle });
             }
         }
-        Ok(Self { kinds, runner })
+        Ok(Self {
+            kinds,
+            runner,
+            observations: None,
+        })
+    }
+
+    /// Names where facts outside the plan are read. Without it a fact that needs one is missing.
+    #[must_use]
+    pub fn with_observations(mut self, observations: Box<dyn Observations>) -> Self {
+        self.observations = Some(observations);
+        self
+    }
+
+    /// The source of facts outside the plan, when there is one.
+    #[must_use]
+    pub fn observations(&self) -> Option<&dyn Observations> {
+        self.observations.as_deref()
     }
 
     /// The pack of `kind`.
@@ -183,6 +202,46 @@ impl Rules {
             ));
         }
         Ok(lifecycle)
+    }
+
+    /// Runs the rule `clause` of the pack of `kind` on the facts it reads out of `facts`. The
+    /// names of the facts it needs and `facts` lacks come with the verdict.
+    ///
+    /// # Errors
+    ///
+    /// The pack has no such rule, or the evaluator gave no answer.
+    pub(super) fn check_rule(
+        &self,
+        kind: Kind,
+        clause: &str,
+        facts: &BTreeMap<String, FactValue>,
+    ) -> Result<(Verdict, Vec<String>), PlanError> {
+        let pack = &self.of(kind)?.pack;
+        let rule = pack
+            .rules
+            .iter()
+            .find(|rule| rule.clause == clause)
+            .ok_or_else(|| {
+                PlanError::new(
+                    PlanCode::Rules,
+                    format!("rule pack {} has no rule {clause}", pack.dir.display()),
+                )
+            })?;
+        let read = facts
+            .iter()
+            .filter(|(name, _)| rule.facts.contains_key(*name))
+            .map(|(name, value)| (name.clone(), *value))
+            .collect::<BTreeMap<_, _>>();
+        let missing = rule
+            .facts
+            .keys()
+            .filter(|fact| !read.contains_key(*fact))
+            .cloned()
+            .collect();
+        let jobs = [Job { rule, facts: &read }];
+        let answer = self.runner.run(pack, &jobs)?.into_iter().next();
+        let verdict = answer.map_or(Verdict::CannotTell, |answer| answer.verdict);
+        Ok((verdict, missing))
     }
 
     /// Runs the pack's limit rules on `facts` of `item`. Returns those that cannot be told.

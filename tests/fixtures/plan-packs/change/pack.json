@@ -18,8 +18,18 @@
       "type": "TakeOnlyClearedFacts",
       "population": "takeOnlyCleared",
       "facts": { "assigned": "boolean", "ticket_ready": "boolean" }
+    },
+    {
+      "clause": "FinishOnlyChecked",
+      "title": "Only a checked job is done",
+      "type": "FinishOnlyCheckedFacts",
+      "population": "finishOnlyChecked",
+      "facts": { "done": "boolean", "checked": "boolean" }
     }
   ],
+  "operations": {
+    "finish": { "sets": { "done": true }, "when": { "checked": true, "reviewed": true } }
+  },
   "states": {
     "first_match": [
       { "state": "Taken", "when": { "assigned": true } },

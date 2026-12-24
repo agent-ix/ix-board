@@ -83,6 +83,8 @@ pub enum JobKind {
     Hygiene,
     /// Run the local no-argument host check.
     HostCheck,
+    /// Run `plan controller`, which makes the moves the rule packs declare due (FR-076).
+    PlanController,
 }
 
 /// Cadence manifest containing program/team job entries.
@@ -416,6 +418,9 @@ fn command_matches_kind(kind: JobKind, command: &[String]) -> bool {
                 || (root == "hygiene" && sub == "clean")
         }
         (JobKind::HostCheck, [root, sub]) => root == "host" && sub == "check",
+        (JobKind::PlanController, [root, rest @ ..]) => {
+            root == "plan" && rest.iter().any(|arg| arg == "controller")
+        }
         _ => false,
     }
 }
@@ -795,6 +800,39 @@ mod tests {
             owner_role: "minder".to_owned(),
             after_success: None,
         }
+    }
+
+    #[test]
+    #[trace("FR-076-AC-11")]
+    fn a_plan_controller_job_is_a_plan_controller_command_and_nothing_else() {
+        let command = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        assert!(super::command_matches_kind(
+            JobKind::PlanController,
+            &command(&[
+                "plan",
+                "--program",
+                "QSL",
+                "controller",
+                "--merged-within",
+                "72h"
+            ])
+        ));
+        assert!(!super::command_matches_kind(
+            JobKind::PlanController,
+            &command(&["plan", "show"])
+        ));
+        assert!(!super::command_matches_kind(
+            JobKind::PlanController,
+            &command(&["fleet", "tick"])
+        ));
+        assert_eq!(
+            job_args(&Job {
+                kind: JobKind::PlanController,
+                command: command(&["plan", "controller"]),
+                ..job("plan")
+            }),
+            ["plan", "controller"]
+        );
     }
 
     #[test]

@@ -10,6 +10,7 @@
   "limit_type": "Bound",
   "limit_population": "bounds",
   "limit_field": "most",
+  "formation": { "member_state": "Cleared", "name_prefix": "crate" },
   "fact_types": { "boolean": "true or false", "integer": "whole number", "time": "RFC 3339, or null" },
   "rules": [
     {
@@ -19,6 +20,18 @@
       "population": "crateNotTooFull",
       "facts": { "members": "integer" },
       "limit": "crate_jobs"
+    },
+    {
+      "clause": "LoadOnlySealed",
+      "title": "A loaded crate was checked",
+      "type": "LoadOnlySealedFacts",
+      "population": "loadOnlySealed",
+      "facts": { "in_landing_group": "boolean", "checked": "boolean" }
     }
-  ]
+  ],
+  "operations": {
+    "seal": { "sets": { "checked": true }, "records_head": true },
+    "eject": { "sets": { "checked": false } },
+    "join_landing": { "sets": { "in_landing_group": true } }
+  }
 }

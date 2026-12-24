@@ -1,0 +1,90 @@
+---
+id: FR-076
+title: Land a group on the main it was tested on, and make the moves that are due without an agent
+type: FR
+relationships:
+  - target: "ix://agent-ix/ix-board/US-011"
+    type: satisfies
+  - target: "ix://agent-ix/ix-board/FR-075"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-049"
+    type: depends_on
+provenance:
+  source: SWM-1023, SWM-1024
+---
+# FR-076: Land a group on the main it was tested on, and make the moves that are due without an agent
+
+## Description
+
+A landing group is tested once on the current main branch and then lands, or a member that failed is ejected and the group is tested again. Every move of that cycle is an operation of the group's lifecycle ([FR-075](./FR-075-stored-plan.md)). ix-board defines no state, operation, rule or limit: the packs declare them.
+
+A pack's `operations` object names, for an operation:
+
+| Field | Meaning |
+|-------|---------|
+| `sets` | The yes-or-no facts the operation sets or clears. Every other fact stays as it was. |
+| `when_broken` | Rules that make the operation due when any is broken. |
+| `when` | Facts that make the operation due when all have these values, as the sources read them. |
+| `records_base` | The operation records the head of the repository's main branch as the base of a landing group. |
+| `members_make` | The operation the members of a landing group make together with this one. |
+| `records_head` | The operation records the head commit of every pull request of a batch's tickets; the facts it `sets` as true then hold only while those pull requests are still at that head. |
+
+A pack's `formation` object names the state a member must be in and a name prefix, and lets the controller form that pack's container from members that are in none: the batch pack from changes, the landing group pack from batches.
+
+An operation with neither `when_broken` nor `when` needs judgement and is never made by the controller.
+
+## Behavior
+
+### Facts and guards
+
+The plan records a landing group's `facts` and its `base`. A move of a declared operation sets the facts it names. A fact that no operation has set is false.
+
+`base_is_main` is never stored. It is true when the group's `base` is the head of the repository's main branch now, false when the group has no base, and missing when the main branch cannot be read. A group that lands after main took another merge therefore breaks the rule that a landed group was tested on main, and one whose main cannot be read cannot be told.
+
+For a move that names a guard, and an operation the pack declares, ix-board runs the guard on the facts as they are after the move: the recorded facts, `base_is_main`, `members`, `observed_at`, `first_member_at` and `taking_members`. For a change or batch the controller runs it on the facts the sources gave and on what the operation sets. A broken guard, and one that cannot be told, refuse the move and write nothing. A guard that holds is not reported unchecked. A move of an operation the pack does not declare behaves as FR-075 says and is reported with its guard not checked.
+
+A batch stores its `facts` and, when an operation with `records_head` is made, such as its test passing, the head of every pull request of its tickets. A fact that operation sets as true is true only while every one of those pull requests is at its recorded head, compared with the head GitHub gives now; it is false for a batch that recorded none and missing when the heads cannot be read. A push therefore keeps a batch out of a landing group until its test passes again. The review and finding facts of a batch are those its tickets' sources give, true when true of every pull request.
+
+An operation with `records_base` reads the head of the main branch and records it; when it cannot be read the move is refused. When a landing group makes an operation with `members_make`, each of its batches makes the operation named there.
+
+### The controller
+
+`plan controller` makes the moves that are due, in this order, each from facts read at the code host and the tracker as `flow check` reads them, and from the plan:
+
+1. Forms a batch, in each repository, of the changes that are in no batch and are in the state the batch pack's `formation` names, as many as its limits allow, in plan order.
+2. Forms a landing group, in each repository, of the batches that are in no group and are in the state the landing pack's `formation` names: it adds them to the group that still takes members, else to a new one, as the group's limits allow.
+3. On every landing group that is not final and not waiting, makes the operation declared from its state that is due. An operation with `records_base` is a test asked for: the group is closed on the main head it records, and the run reports that head and the group's batches as a request.
+4. On every change that is not final and not waiting, makes in turn the operations declared from its state that are due on the facts of its sources. The controller never closes a ticket: a move that follows a ticket being closed, such as `close`, has the ticket's own `closed` among its `when` facts, and a merged change whose ticket is open is listed as waiting for it.
+5. Asks again, for every landing group that is in a state an operation with `records_base` leads to, for its test on the recorded main head, so a schedule that prints the run tells the lane which head to test until the result is recorded.
+
+A due move that is refused, and one whose facts cannot be read, are listed as not made with the reason and change nothing. A run that makes no move writes nothing and leaves the program's revision as it was.
+
+### The caller
+
+A cadence job of kind `plan_controller` ([FR-049](./FR-049-cadence.md)) runs `plan controller` at its interval. Its command begins with `plan` and names `controller`.
+
+## Acceptance Criteria
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-076-AC-1 | A declared operation sets exactly the facts the pack names, and the plan stores them; a pack that declares nothing for an operation leaves its guard unchecked as in FR-075. | Test |
+| FR-076-AC-2 | A guard is run on the facts after the move; a broken guard and one that cannot be told refuse the move and write nothing, and a guard that holds is not reported unchecked. | Test |
+| FR-076-AC-3 | The controller makes the operation whose `when_broken` rule is broken or whose `when` facts hold, and no other, and leaves a waiting group alone. | Test |
+| FR-076-AC-4 | A move the controller makes on a change runs its guard on the facts of its sources and what the operation sets. | Test |
+| FR-076-AC-5 | A group does not land on a main that moved after its base was recorded, and a main that cannot be read refuses the move that records it and leaves the guard of a landing untold. | Test |
+| FR-076-AC-6 | The controller forms a landing group of batches that wait to land, closes a group when it is due, and reports the main head and batches of the test it asks for; a close whose main cannot be read is listed as not made. | Test |
+| FR-076-AC-7 | The controller forms a batch of the ready changes of a repository within the pack's limits and puts no change in two batches. | Test |
+| FR-076-AC-8 | The controller makes the moves of a change that its sources say are due, and lists a change whose facts it cannot read. | Test |
+| FR-076-AC-9 | A controller run that makes no move is reported without a write. | Test |
+| FR-076-AC-10 | When a landing group makes an operation with `members_make`, its batches make the operation named. | Test |
+| FR-076-AC-11 | A cadence job of kind `plan_controller` runs a `plan` command that names `controller`, and no other. | Test |
+| FR-076-AC-12 | A batch joins a landing group only while every pull request of its tickets is at the head recorded when its test passed: the operation that records heads stores the batch's facts and those heads, and a fact it sets is true only while GitHub's heads are the same. A push, or heads that cannot be read, keep the batch out and list it as not made. | Test |
+| FR-076-AC-13 | A refused join leaves no new empty group, and a group or batch the controller forms takes the first free name, so a batch whose first group ended gets another. | Test |
+| FR-076-AC-14 | A ticket with several pull requests has a fact only when all of them give the same value, so one part merged and another open makes the ticket neither merged nor open. | Test |
+| FR-076-AC-15 | A change whose pull requests are merged but whose ticket is still open is not closed in the plan and is listed as waiting for the ticket. | Test |
+| FR-076-AC-16 | The test a controller run asks for is printed in the text output, and asked for again on every run until the group leaves the state that waits for it. | Test |
+
+## Dependencies
+
+- [FR-075](./FR-075-stored-plan.md), the stored plan and its moves.
+- [FR-049](./FR-049-cadence.md), the jobs a schedule runs.

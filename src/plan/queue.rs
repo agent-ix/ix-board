@@ -73,8 +73,8 @@ pub(super) fn ended_batch(
         .history
         .iter()
         .rev()
-        .filter(|event| event.members.iter().any(|member| member == id))
-        .find_map(|event| plan.batch(&event.item));
+        .find(|&event| event.members.iter().any(|member| member == id))
+        .and_then(|event| plan.batch(&event.item));
     let Some(batch) = last else {
         return Ok(None);
     };

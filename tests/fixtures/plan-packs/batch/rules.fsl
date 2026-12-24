@@ -4,3 +4,6 @@ model M = "example/crate";
 invariant CrateNotTooFull using P on M::CrateNotTooFullFacts at current {
   self.members <= deref(self.limits).most
 }
+invariant LoadOnlySealed using P on M::LoadOnlySealedFacts at current {
+  self.in_landing_group implies self.checked
+}

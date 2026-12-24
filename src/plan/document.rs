@@ -4,6 +4,8 @@
 //! What a program document stores of its plan. The commands write it and every reader, the
 //! schedule view included, reads these types.
 
+use std::collections::BTreeMap;
+
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +90,13 @@ pub struct Batch {
     pub repository: String,
     /// Its tickets, in order.
     pub members: Vec<String>,
+    /// The yes-or-no facts its operations set, by the pack's declaration.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub facts: BTreeMap<String, bool>,
+    /// The head commit of each pull request of its tickets when an operation that records heads
+    /// was made, such as its test passing.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub heads: BTreeMap<String, String>,
     /// Its place in its lifecycle.
     pub status: Status,
 }
@@ -112,6 +121,13 @@ pub struct LandingGroup {
     pub repository: String,
     /// Its batches, in merge order.
     pub members: Vec<Landing>,
+    /// The yes-or-no facts its operations set, by the pack's declaration.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub facts: BTreeMap<String, bool>,
+    /// The head of the repository's main branch that its test was asked for: recorded when the
+    /// group is closed and when it is rebuilt on a main that moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// Its place in its lifecycle.
     pub status: Status,
 }
