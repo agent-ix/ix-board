@@ -665,7 +665,8 @@ fn next_follows_the_queues_and_skips_what_a_lane_cannot_take() {
     });
     assert_eq!(desk.queue(LANE), ["EX-4", "B1", "EX-2"]);
     desk.moves("B1", &["empty"]);
-    assert_eq!(desk.queue(LANE), tickets([4, 3, 1, 2]));
+    // The members of an ended batch are left out, not offered as new work.
+    assert_eq!(desk.queue(LANE), tickets([4, 2]));
 }
 
 #[test]
@@ -696,6 +697,38 @@ fn a_command_over_a_limit_is_refused_naming_the_limit_and_its_source() {
     });
     let error = desk.refused(|e| e.batch_merge("B1", "B2"));
     assert_eq!(error.code, PlanCode::Limit);
+}
+
+#[test]
+#[trace("FR-075-AC-11")]
+fn next_leaves_out_the_changes_of_an_ended_batch_and_lists_them_apart() {
+    let mut desk = Desk::with_jobs(3);
+    for job in tickets(1..=3) {
+        desk.moves(&job, &["clear"]);
+    }
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets([1, 2]), None)
+    });
+    assert!(desk.queue(LANE).contains(&"B1".to_owned()));
+    desk.moves("B1", &["empty"]);
+    let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+    let offered: Vec<_> = next.queue.iter().map(|t| t.item.as_str()).collect();
+    assert_eq!(offered, ["EX-3"]);
+    let ended: Vec<_> = next
+        .ended
+        .iter()
+        .map(|e| {
+            (
+                e.item.as_str(),
+                e.container.as_str(),
+                e.container_state.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ended,
+        [("EX-1", "B1", "Emptied"), ("EX-2", "B1", "Emptied")]
+    );
 }
 
 #[test]

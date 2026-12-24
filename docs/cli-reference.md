@@ -429,6 +429,11 @@ The plan is kept in the program document in the relay, so every host sees the
 same one. An `ix-board` older than this command cannot read a program document
 that holds a plan. Upgrade every host before you add the first item.
 
+Risk: an older `ix-board` calls a program document with a plan invalid and
+suggests `program delete`. Following that advice deletes the program and its
+plan, and the plan cannot be recovered. Do not delete a program on that advice;
+upgrade the `ix-board` instead.
+
 `plan` reads neither Linear nor GitHub. It does not check that a ticket exists,
 and a move states what the caller did or saw.
 
@@ -480,7 +485,9 @@ the command makes. Such operations, and `assign`, are not made with `plan move`.
 `plan next` offers the lane's own items first, then items without a lane. Within
 those it goes from landing groups to batches to changes, from the state furthest
 along to the first, and then by the plan order. A batch is offered as one unit.
-An item that waits is listed with its reason and never offered.
+An item that waits is listed with its reason and never offered. A change whose
+batch ended (or a batch whose landing group ended) is never offered either: it is
+listed as `left out`, with the batch and its final state.
 
 ### Writes and output
 

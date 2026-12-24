@@ -147,6 +147,12 @@ pub(super) fn next(report: &NextReport) -> String {
     if lines.is_empty() {
         lines.push(format!("nothing for {} in the plan", report.lane));
     }
+    for ended in &report.next.ended {
+        lines.push(format!(
+            "left out {}: its {} ended in {}",
+            ended.item, ended.container, ended.container_state
+        ));
+    }
     for waiting in &report.next.waiting {
         lines.push(match &waiting.wait {
             Some(wait) => format!(

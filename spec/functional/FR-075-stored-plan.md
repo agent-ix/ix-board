@@ -113,7 +113,7 @@ A wait entered from a wait keeps the state the first one is to return to.
 
 The queue of an item is its container's members when it is in one that is not final. Otherwise it is the items of its kind in the same state that are in no such container. For a landing group it is all landing groups.
 
-`next` looks at every item that is not final and in no container that is not final. It leaves out an item that waits, listing it with the reason, an item another lane holds, and an item without a lane that could not be assigned from its state. It gives the lane's own items before those without a lane; then landing groups, batches and changes in that order; then the state furthest along in the lifecycle's list; then the plan order. The first is the next one, with the operations declared from its state.
+`next` looks at every item that is not final and in no container that is not final. It leaves out an item that waits, listing it with the reason, an item another lane holds, and an item without a lane that could not be assigned from its state. It leaves out a change whose batch ended (a batch whose landing group ended), because no command moves its members when the batch ends, and lists it apart with the batch and its final state. It gives the lane's own items before those without a lane; then landing groups, batches and changes in that order; then the state furthest along in the lifecycle's list; then the plan order. The first is the next one, with the operations declared from its state.
 
 ### Limits
 
@@ -162,7 +162,7 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-8 | Members of a container past its start state change only by a declared operation, which is made with the change; `plan move` refuses that operation and names the command. | Test |
 | FR-075-AC-9 | `landing add` moves the group and the batch by their declared operations in one write, and `eject` takes the batch out by its own while the others stay in order. A batch of another repository is refused. | Test |
 | FR-075-AC-10 | `order` moves an item within its queue only; the other items keep their order. | Test |
-| FR-075-AC-11 | `next` gives the lane's own items before unassigned ones, follows the state and plan order, lists waiting items with their reason, and offers no item that is final, in a live container, held by another lane or not assignable from its state. | Test |
+| FR-075-AC-11 | `next` gives the lane's own items before unassigned ones, follows the state and plan order, lists waiting items with their reason, and offers no item that is final, in a live container, held by another lane or not assignable from its state. A change whose batch (or a batch whose landing group) ended is left out and listed apart with that container and its final state. | Test |
 | FR-075-AC-12 | A command that would break a limit rule of the pack is refused naming the limit, its amount and its source, and nothing is written. A limit rule that cannot be told is listed with its missing facts. | Test |
 | FR-075-AC-13 | With `--revision` a command is refused when the program is at another revision, also when it changes while the command runs. Without it the command is applied to the program as it then is. | Test |
 | FR-075-AC-14 | `assign` makes the lifecycle's operation when it declares one and only sets the lane when it does not; an item in a final state is refused. | Test |
