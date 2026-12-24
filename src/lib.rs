@@ -42,6 +42,7 @@ mod relay_address;
 mod relay_identity;
 pub mod retro;
 pub mod review;
+pub mod schedule;
 mod scope;
 mod scope_activity;
 pub mod session_cost;

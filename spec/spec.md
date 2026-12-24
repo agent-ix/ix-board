@@ -58,6 +58,10 @@ record does not allow, as a hook that runs before the command.
 [FR-073](./functional/FR-073-flow-snapshot-check.md) checks saved metric and trace
 snapshots against a rule pack.
 
+[FR-079](./functional/FR-079-review-schedule.md) reports which scheduled
+reviews are due or overdue from the declared review plans and results, and
+whether a role's declared obligations are done.
+
 [FR-064](./functional/FR-064-linear-duty-recovery.md) covers reviews and
 merge train handoffs recorded on Linear tickets.
 

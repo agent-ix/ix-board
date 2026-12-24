@@ -17,6 +17,7 @@ Commands:
   review         Record a review on the tracker ticket, or check whether a PR's review allows a merge
   problem        Report a broken tool, credential or host to the program's feedback project
   flow           Check a program's changes against a declared rule pack, or replay the pack's cases
+  schedule       Report scheduled reviews that are due or overdue, and whether declared obligations are done
   plan           Show and change the stored plan of a program: its changes, batches and landing groups
   coordinator    Check scoped coordinator obligations and bounded Claude Stop reminders
   failures       Propose human-reviewed clusters for failed tests from stdin
@@ -411,6 +412,44 @@ ix-board flow replay --pack path/to/pack --fsl path/to/fsl
 It prints each case and rule with the expected and actual result, then the
 totals. Exit status is 0 when every result matched and 1 when one differs; 3 and
 4 are as for `flow check`. The JSON report has format `flow-replay/1`.
+
+## ix-board schedule reviews
+
+Say which scheduled reviews are done, due or overdue, from the review plans,
+review results, corrective actions and rubrics in one directory of records (FR-079).
+
+```bash
+ix-board schedule reviews --records path/to/records --on 2026-12-24
+```
+
+For each plan and each record it covers it prints the last review, the next due
+date (or why it is not known), the criteria the last review did not check, and
+the open findings, marking those of a result that does not count. It also lists
+corrective actions whose references to results do not resolve, follow-up rows
+that name no earlier finding, and files it could not read. It holds no plan,
+role or cadence: they are the records'. `--on` defaults to today (UTC). Exit
+status is 0 when a plan was found and nothing is overdue, unknown, open, unresolved or unread, 1 otherwise,
+and 3 when the directory or the date cannot be read. `--json` prints the report.
+
+## ix-board schedule obligations
+
+Say whether each declared obligation is done (FR-079).
+
+```bash
+ix-board schedule obligations --declared "Coordinator obligations.md" --actions actions.jsonl --role coordinator
+```
+
+`--declared` is the kb note `Coordinator obligations`; the tool reads its `## Obligations` table (`Id | Title | Role | Every | At | Zone | Window`) and holds no duty, interval or clock time. Each line of the actions file is `{"obligation": "<id>", "at": "<RFC 3339>"}`; a missing file holds none. An `Every` obligation is done when its newest action is no older than that interval at `--at` (default now). An `At` obligation has a deadline at each clock time, in the row's fixed offset; it is done when an action was recorded from `Window` before its latest deadline. Exit status is 0 when every obligation checked is done and every action names a declared obligation, 1 otherwise, and 3 when a file cannot be read or the table is invalid.
+
+## ix-board schedule record
+
+Append an action for a declared obligation.
+
+```bash
+ix-board schedule record wake --declared "Coordinator obligations.md" --actions actions.jsonl
+```
+
+It refuses an id the note does not declare, and creates the actions file when it is missing. `--at` defaults to now.
 
 ## ix-board flow history
 

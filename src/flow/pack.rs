@@ -79,7 +79,7 @@ impl FactValue {
 
 /// Unix seconds of RFC 3339 text.
 #[must_use]
-pub(super) fn time_seconds(text: &str) -> Option<i64> {
+pub fn time_seconds(text: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|time| time.timestamp())

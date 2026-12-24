@@ -44,7 +44,7 @@ enum Mode {
 }
 
 /// The YAML between the first two `---` lines.
-fn frontmatter(text: &str) -> Option<&str> {
+pub(crate) fn frontmatter(text: &str) -> Option<&str> {
     let rest = text
         .strip_prefix("---\n")
         .or_else(|| text.strip_prefix("---\r\n"))?;
