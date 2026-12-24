@@ -19,6 +19,10 @@ security_critical: false
 [FR-071](./functional/FR-071-flow-check.md) reports which changes break a rule
 of a declared rule pack, with `flow check`, and replays the pack's recorded
 cases with `flow replay`.
+[FR-073](./functional/FR-073-flow-history.md) rebuilds the past states of the
+changes as a log with `flow history`, and
+[FR-074](./functional/FR-074-flow-watch.md) keeps the log current with
+`flow watch`.
 
 [FR-069](./functional/FR-069-blocks.md) gives a Block of tickets one identity
 across tracker labels, the lane scope and pull requests, and audits it with
@@ -95,6 +99,8 @@ with the last successful report for that scope.
 - Findings of a declared rule pack for a program's open and recently merged
   changes, and a replay of the pack's recorded cases (FR-071). ix-board observes
   the facts; the pack holds the rules and limits and `fsl` evaluates them.
+- A log of the states of a program's changes: rebuilt for the past (FR-073) and
+  appended to when a change moves (FR-074).
 - Scope hygiene findings for missing project/milestone assignment, overdue
   milestones, linked GitHub pull request status, stale issues, and duplicate
   title groups, plus a diff from the most recent successful report (FR-013).
