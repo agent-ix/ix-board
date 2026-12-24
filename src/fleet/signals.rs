@@ -447,6 +447,22 @@ fn ssh_target<'a>(hosts: &'a BTreeMap<String, String>, host: &str) -> Option<&'a
         .filter(|target| *target != "local")
 }
 
+/// The SSH target of the machine a lane runs on: the host is the first part of the lane's
+/// address. `None` for a lane on this machine (`local` or no configured target).
+pub(crate) fn lane_ssh_target(lane: &str) -> Option<String> {
+    lane_target(&configured_ssh_hosts(), lane).map(str::to_owned)
+}
+
+/// The SSH target the configuration gives a machine; `None` for `local` or an unlisted machine.
+pub(crate) fn host_ssh_target(host: &str) -> Option<String> {
+    ssh_target(&configured_ssh_hosts(), host).map(str::to_owned)
+}
+
+fn lane_target<'a>(hosts: &'a BTreeMap<String, String>, lane: &str) -> Option<&'a str> {
+    let host = lane.split(':').next().filter(|host| !host.is_empty())?;
+    ssh_target(hosts, host)
+}
+
 #[cfg(test)]
 mod ssh_target_tests {
     use super::*;
@@ -463,5 +479,19 @@ mod ssh_target_tests {
         assert_eq!(ssh_target(&hosts, "TERRA"), Some("cave"));
         assert_eq!(ssh_target(&hosts, "titan"), None, "local is read here");
         assert_eq!(ssh_target(&hosts, "luna"), None, "an unlisted host too");
+    }
+
+    #[test]
+    #[trace("FR-057-AC-2")]
+    fn a_lane_is_read_at_the_target_of_the_host_in_its_address() {
+        let hosts = BTreeMap::from([
+            ("terra".to_owned(), "cave".to_owned()),
+            ("titan".to_owned(), "local".to_owned()),
+        ]);
+        assert_eq!(lane_target(&hosts, "terra:QSL:code"), Some("cave"));
+        assert_eq!(lane_target(&hosts, "Terra:QSL:code"), Some("cave"));
+        assert_eq!(lane_target(&hosts, "titan:QSL:code"), None);
+        assert_eq!(lane_target(&hosts, "luna:QSL:code"), None);
+        assert_eq!(lane_target(&hosts, ""), None);
     }
 }

@@ -224,6 +224,15 @@ fn host_for(machine: &str, stop: bool) -> Option<SystemHost> {
     if stop {
         return None;
     }
+    saved_herdr_machine(machine).or_else(|| {
+        // No saved Herdr machine: the SSH target the fleet configuration names for the host,
+        // the one the work snapshot of its lanes is read at.
+        crate::fleet::signals::host_ssh_target(machine)
+            .map(|target| SystemHost::remote(machine, target))
+    })
+}
+
+fn saved_herdr_machine(machine: &str) -> Option<SystemHost> {
     let profiles = SystemHost::local()
         .with_timeout(Duration::from_millis(500))
         .herdr(&["machine", "list", "--json"])

@@ -515,7 +515,13 @@ pub(crate) fn read_work_with_timeout(
     event: Option<&Event>,
     timeout: Duration,
 ) -> Result<Snapshot, &'static str> {
-    read_work_on(target, event, None, timeout)
+    // A lane on another machine is read there; a hook event runs on the lane's own host.
+    let ssh = if event.is_none() {
+        crate::fleet::signals::lane_ssh_target(&target.lane)
+    } else {
+        None
+    };
+    read_work_on(target, event, ssh.as_deref(), timeout)
 }
 
 /// Runs `agent-msg work --lead <lane> snapshot` at the SSH target `ssh` through `reader`.
