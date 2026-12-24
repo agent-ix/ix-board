@@ -40,6 +40,8 @@ cost per merged pull request from session transcripts.
 disposition round on the ticket in one command, and
 [FR-067](./functional/FR-067-review-merge-ready.md) tells a code lead whether
 a pull request's review record allows a merge.
+[FR-072](./functional/FR-072-merge-gate.md) refuses a merge command that
+record does not allow, as a hook that runs before the command.
 
 [FR-064](./functional/FR-064-linear-duty-recovery.md) covers reviews and
 merge train handoffs recorded on Linear tickets.
