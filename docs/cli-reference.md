@@ -446,10 +446,10 @@ ix-board schedule obligations --declared "Coordinator obligations.md" --actions 
 Append an action for a declared obligation.
 
 ```bash
-ix-board schedule record wake --declared "Coordinator obligations.md" --actions actions.jsonl
+ix-board schedule record wake --program FPC --declared "Coordinator obligations.md"
 ```
 
-It refuses an id the note does not declare, and creates the actions file when it is missing. `--at` defaults to now.
+It refuses an id the note does not declare. `--program` names the program whose actions file is used: `obligations/<program>.jsonl` in the user state directory beside the fleet ledger, created with its directory on the first record (`--actions FILE` names another). `--declared` may come from `IX_BOARD_OBLIGATIONS`. `schedule obligations --program` reads the same file. `--at` defaults to now.
 
 ## ix-board flow history
 

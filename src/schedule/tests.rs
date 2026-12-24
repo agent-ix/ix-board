@@ -674,3 +674,28 @@ fn a_date_must_be_a_day() {
         day("2026-06-01")
     );
 }
+
+#[test]
+#[trace("FR-079-AC-18")]
+fn a_program_has_its_own_actions_file_in_the_state_directory() {
+    let state = Path::new("/state/ix-board");
+    assert_eq!(
+        super::actions_in(state, "FPC").expect("path"),
+        Path::new("/state/ix-board/obligations/FPC.jsonl")
+    );
+    for bad in ["", ".hidden", "a/b", "..", "a b"] {
+        assert!(super::actions_in(state, bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+#[trace("FR-079-AC-18")]
+fn record_creates_the_directory_of_the_actions_file() {
+    let dir = tempfile::tempdir().expect("dir");
+    let declared = note(dir.path(), ROWS);
+    let list = dir.path().join("a").join("b").join("actions.jsonl");
+    obligations::record(&declared, &list, "wake", at("2026-12-24T10:00:00Z")).expect("record");
+    let report = obligations::check(&declared, Some(&list), at("2026-12-24T10:10:00Z"), None)
+        .expect("check");
+    assert!(done(&report, "wake"));
+}

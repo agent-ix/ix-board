@@ -37,7 +37,7 @@ None of the three reads the network. Only `record` writes, and only its actions 
 - The table has the columns `Id | Title | Role | Every | At | Zone | Window`. A row has `Every` (an ISO 8601 duration of days or less, no years or months) or `At` (clock times `HH:MM`, separated by commas) with `Zone` (a fixed offset such as `-08:00`) and `Window` (a duration), and not both.
 - An `Every` obligation is done when its newest action at or before the time of the check is no older than `Every`.
 - An `At` obligation has a deadline at each time of each day in `Zone`. It is done when an action is dated from `Window` before the latest deadline at or before the time of the check until `Window` before the next deadline.
-- An action that names no declared obligation is reported. `--role` limits the check to one role.
+- An action that names no declared obligation is reported. `--role` limits the check to one role. With `--program` in place of `--actions`, the actions are those of that program, in `obligations/<program>.jsonl` in the user state directory next to the fleet ledger; `schedule record` appends there and creates the directory.
 - Exit status: 0 when every obligation checked is done and every action names a declared one; 1 otherwise; 3 when a file cannot be read or the table is invalid.
 
 ## Acceptance Criteria
@@ -60,6 +60,8 @@ None of the three reads the network. Only `record` writes, and only its actions 
 | FR-079-AC-14 | A finding whose Summary holds an escaped pipe, in a record with Windows line ends, is still read as open. | Test |
 | FR-079-AC-15 | A directory with no plan, a file that does not fit its type, and an unreadable file each make the check not clean. | Test |
 | FR-079-AC-16 | `schedule record` appends an action for a declared obligation, creating the file, and refuses an undeclared one. | Test |
+| FR-079-AC-17 | The recorded cases of `agent-ix/spec-objects-quality` v0.1.0 (its valid corpus and its review-reader corpus), read through `schedule reviews`, give the answers that module's tests state for which results count, due and overdue dates, the plan's cadence, criteria not checked, open findings, corrective actions, unresolved references, findings found again, results that do not count, and unresolved follow-ups. The records are read from a checkout named by `IX_BOARD_QUALITY_MODULE`; none is copied into this repository. | Test (needs the checkout; prints SKIPPED without it) |
+| FR-079-AC-18 | `schedule record` and `schedule obligations` take `--program` in place of `--actions`: the actions file is `obligations/<program>.jsonl` beside the fleet ledger in the state directory, created with its directory on the first record; a program name that is not plain is refused. `--declared` may come from `IX_BOARD_OBLIGATIONS`. | Test |
 
 ## Dependencies
 

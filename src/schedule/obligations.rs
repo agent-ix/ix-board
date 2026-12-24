@@ -272,6 +272,9 @@ pub fn record(declared: &Path, actions: &Path, id: &str, at: i64) -> Result<(), 
     if !read_declared(declared)?.iter().any(|o| o.id == id) {
         return Err(format!("`{id}` is not a declared obligation"));
     }
+    if let Some(parent) = actions.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
     let line = serde_json::json!({ "obligation": id, "at": time_text(at) });
     let mut file = fs::OpenOptions::new()
         .create(true)
