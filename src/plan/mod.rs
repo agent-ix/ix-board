@@ -13,6 +13,7 @@ pub mod controller;
 pub mod document;
 pub mod edit;
 pub mod facts;
+mod landing_test;
 pub mod lifecycle;
 pub mod observe;
 pub mod queue;

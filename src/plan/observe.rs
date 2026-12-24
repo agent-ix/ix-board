@@ -43,6 +43,17 @@ pub trait Observations {
     /// Why none could be read, or that the ticket has no pull request.
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String>;
 
+    /// The heads of the pull requests of `ticket` that are still open: those a merge of the
+    /// ticket's work has yet to bring to main. A merged pull request is already on main.
+    ///
+    /// # Errors
+    ///
+    /// Why none could be read, or that the ticket has no pull request. A ticket whose pull requests
+    /// are all merged has no open head: an empty map.
+    fn open_pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
+        self.pull_request_heads(ticket)
+    }
+
     /// Whether the pull requests of `ticket` say they close it, and not only refer to it: a
     /// ticket that a pull request names after `Refs` is not closed by the merge.
     ///
@@ -75,6 +86,7 @@ pub trait Observations {
 
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
 pub struct Live {
+    program: String,
     repositories: Vec<String>,
     pack: Option<Pack>,
     plan: Plan,
@@ -94,12 +106,14 @@ impl Live {
     /// seconds are read.
     #[must_use]
     pub fn new(
+        program: String,
         repositories: Vec<String>,
         pack: Option<Pack>,
         plan: Plan,
         merged_within: i64,
     ) -> Self {
         Self {
+            program,
             repositories,
             pack,
             plan,
@@ -110,6 +124,14 @@ impl Live {
             closed: RefCell::new(BTreeMap::new()),
             submitted: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// `command` with `{program}` replaced by the program the controller runs for.
+    fn with_program(&self, command: &[String]) -> Vec<String> {
+        command
+            .iter()
+            .map(|part| part.replace("{program}", &self.program))
+            .collect()
     }
 
     fn observed(&self) -> &Result<ObservedChanges, String> {
@@ -167,6 +189,13 @@ impl Observations for Live {
         }
     }
 
+    fn open_pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
+        let observed = self.observed().as_ref().map_err(Clone::clone)?;
+        let mut heads = self.pull_request_heads(ticket)?;
+        heads.retain(|subject, _| !observed.merged.contains(subject));
+        Ok(heads)
+    }
+
     fn closes_ticket(&self, ticket: &str) -> Result<bool, String> {
         let observed = self.observed().as_ref().map_err(Clone::clone)?;
         let pull_requests = observed
@@ -199,7 +228,7 @@ impl Observations for Live {
         self.submitted
             .borrow_mut()
             .entry(command.to_vec())
-            .or_insert_with(|| run_command(command))
+            .or_insert_with(|| run_command(&self.with_program(command)))
             .clone()
     }
 }
@@ -240,7 +269,9 @@ pub(super) fn agree(parts: &[&BTreeMap<String, Observed>]) -> BTreeMap<String, F
 
 #[cfg(test)]
 mod tests {
-    use super::run_command;
+    use super::{Live, Observations, run_command};
+    use crate::plan::document::Plan;
+    use ix_trace_rs::trace;
 
     fn command(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
@@ -254,5 +285,13 @@ mod tests {
         let missing = run_command(&command(&["no-such-program-ix-board"]));
         assert!(missing.unwrap_err().contains("no-such-program-ix-board"));
         assert!(run_command(&[]).is_err());
+    }
+
+    #[test]
+    #[trace("FR-076-AC-18")]
+    fn the_program_the_controller_runs_for_replaces_its_placeholder_in_a_submitted_command() {
+        let live = Live::new("FPC".to_owned(), Vec::new(), None, Plan::default(), 0);
+        let printed = live.submit(&command(&["echo", "{program}"])).unwrap();
+        assert_eq!(printed, "FPC");
     }
 }
