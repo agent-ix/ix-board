@@ -130,7 +130,7 @@ The plan supplies these facts, by name:
 
 ### Facts for the flow check
 
-For a change of the flow check the plan gives `assigned` and `ticket_ready` when its source gave none. `plan::facts::supply` does this; `flow check` does not call it yet, so FR-071 still reports them as before.
+For a change of the flow check the plan gives `assigned` and `ticket_ready` when its source gave none. `plan::facts::supply` does this, and `flow check` calls it before the evaluation, so FR-071 reads the plan for these two facts.
 
 - `ticket_ready` is true when every ticket of the change has been in a state that the pack's `states` names by `ticket_ready` true, and false when one ticket has not.
 - `assigned` is true when a ticket has a lane, its own or its batch's, and false when none has.
