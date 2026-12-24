@@ -2068,18 +2068,6 @@ fn a_merged_change_whose_ticket_is_open_and_whose_pack_does_not_close_it_waits_f
     let sources = Sources::at("aaa");
     let mut layout = dirs(&packs());
     layout.change_pack = Some(packs().join("change-no-close"));
-/// Runs one recorded sequence of plan commands against the fixture packs and the facts it says
-/// the sources give.
-fn replay_plan_case(case: &serde_json::Value) {
-    let name = case["case"].as_str().unwrap();
-    let sources = Sources::at("aaa");
-    for (ticket, facts) in case["say"].as_object().unwrap() {
-        for (fact, value) in facts.as_object().unwrap() {
-            sources.say(ticket, fact, value.as_bool().unwrap());
-        }
-    }
-    let mut layout = dirs(&packs());
-    layout.batch_pack = Some(packs().join(case["batch_pack"].as_str().unwrap_or("batch")));
     let rules = Rules::load(&layout, Box::new(Fixture))
         .unwrap()
         .with_observations(Box::new(sources.clone()));
@@ -2105,7 +2093,40 @@ fn replay_plan_case(case: &serde_json::Value) {
             .any(|s| s.item == "EX-1" && s.reason.contains("closed to be true")),
         "{skipped:?}"
     );
+}
+
+/// Runs one recorded sequence of plan commands against the fixture packs and the facts it says
+/// the sources give.
+fn replay_plan_case(case: &serde_json::Value) {
+    let name = case["case"].as_str().unwrap();
+    let sources = Sources::at("aaa");
+    for (ticket, facts) in case["say"].as_object().unwrap() {
+        for (fact, value) in facts.as_object().unwrap() {
+            sources.say(ticket, fact, value.as_bool().unwrap());
+        }
+    }
+    let mut layout = dirs(&packs());
+    layout.batch_pack = Some(packs().join(case["batch_pack"].as_str().unwrap_or("batch")));
+    let rules = Rules::load(&layout, Box::new(Fixture))
+        .unwrap()
+        .with_observations(Box::new(sources.clone()));
+    let mut desk = Desk::new(rules);
     for step in case["steps"].as_array().unwrap() {
+        match step["cmd"].as_str().unwrap_or_default() {
+            "say" => {
+                for (ticket, facts) in step["facts"].as_object().unwrap() {
+                    for (fact, value) in facts.as_object().unwrap() {
+                        sources.say(ticket, fact, value.as_bool().unwrap());
+                    }
+                }
+                continue;
+            }
+            "advance" => {
+                desk.now_ms += step["ms"].as_i64().unwrap();
+                continue;
+            }
+            _ => {}
+        }
         let text = |key: &str| step[key].as_str().unwrap_or_default().to_owned();
         let numbers = |key: &str| -> Vec<usize> {
             step[key]
@@ -2127,6 +2148,10 @@ fn replay_plan_case(case: &serde_json::Value) {
                     .try_for_each(|op| e.move_item(&text("item"), op.as_str().unwrap(), None)),
                 "landing create" => e.landing_create(&text("group"), REPO, None),
                 "landing add" => e.landing_add(&text("group"), &text("batch")),
+                "assign" => e.assign(&text("item"), Some(LANE)),
+                "controller" => e.controller(),
+                "say" | "advance" => Ok(()),
+
                 other => panic!("{name}: no command {other}"),
             }
         };
@@ -2138,6 +2163,35 @@ fn replay_plan_case(case: &serde_json::Value) {
             None => {
                 desk.done(&text("cmd"), make);
             }
+        }
+    }
+    if let Some(effects) = case["effects"].as_object() {
+        let strings = |value: &serde_json::Value| -> Vec<Vec<String>> {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| match entry {
+                    serde_json::Value::String(one) => vec![one.clone()],
+                    all => all
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|part| part.as_str().unwrap().to_owned())
+                        .collect(),
+                })
+                .collect()
+        };
+        if let Some(closed) = effects.get("closed") {
+            let closed = strings(closed).concat();
+            assert_eq!(*sources.closed.borrow(), closed, "{name}: closed tickets");
+        }
+        if let Some(submitted) = effects.get("submitted") {
+            assert_eq!(
+                *sources.submitted.borrow(),
+                strings(submitted),
+                "{name}: submitted builds"
+            );
         }
     }
     for (item, state) in case["state"].as_object().unwrap() {
