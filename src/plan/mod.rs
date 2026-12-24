@@ -51,6 +51,9 @@ pub enum PlanCode {
     Store,
     /// A rule run gave no answer.
     Run,
+    /// A landing group's test ran and failed: the failure is recorded in the plan, and the
+    /// command exits non-zero so the build that ran it does not show success.
+    TestFailed,
 }
 
 impl PlanCode {
@@ -61,6 +64,7 @@ impl PlanCode {
             Self::UndeclaredMove | Self::Limit | Self::StaleRevision | Self::Refused => 2,
             Self::UnknownItem | Self::Rules | Self::Program => 3,
             Self::Store | Self::Run => 4,
+            Self::TestFailed => 1,
         }
     }
 }

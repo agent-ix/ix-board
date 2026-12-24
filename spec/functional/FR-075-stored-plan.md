@@ -145,6 +145,7 @@ A write names who made it: the caller's verified lane address, else the local us
 |------|---------|
 | 0 | done |
 | 2 | refused: the move, the limit, the revision or the plan does not allow it |
+| 1 | `landing test`: the group's test ran and failed; the failure is recorded |
 | 3 | an unknown item or program, a missing or malformed pack, or no evaluator |
 | 4 | the program store or a rule run failed |
 
