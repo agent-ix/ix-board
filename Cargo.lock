@@ -1143,7 +1143,7 @@ dependencies = [
 [[package]]
 name = "ix-build"
 version = "0.2.0"
-source = "git+https://github.com/agent-ix/dev-tools?rev=40f1c4eb645be0cdcaa6843361302c8a0ae73050#40f1c4eb645be0cdcaa6843361302c8a0ae73050"
+source = "git+https://github.com/agent-ix/ix-build?rev=f49f8d1bd35e6a8b33afc3f83d2c4bf09fa3b51b#f49f8d1bd35e6a8b33afc3f83d2c4bf09fa3b51b"
 dependencies = [
  "chrono",
  "clap",
