@@ -17,6 +17,7 @@ pub(crate) mod observe;
 pub mod pack;
 mod past;
 pub mod replay;
+pub mod report;
 pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
@@ -117,6 +118,9 @@ pub enum Command {
     /// Append a reading to the observation log when a change of a program moves.
     #[command(after_help = watch::EXIT_HELP)]
     Watch(watch::WatchArgs),
+    /// Print the pack's measures against their targets, the bottlenecks and each owner's standing from a log.
+    #[command(after_help = report::EXIT_HELP)]
+    Report(report::ReportArgs),
 }
 
 /// Where the pack is, for every command that reads one.
@@ -239,6 +243,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::Check(args) => check_live(&args, json),
         Command::History(args) => history::run(&args, json),
         Command::Watch(args) => watch::run(&args, json),
+        Command::Report(args) => report::run(&args, json),
     };
     match clean {
         Ok(true) => ExitCode::SUCCESS,

@@ -23,6 +23,8 @@ cases with `flow replay`.
 changes as a log with `flow history`, and
 [FR-074](./functional/FR-074-flow-watch.md) keeps the log current with
 `flow watch`.
+[FR-075](./functional/FR-075-flow-report.md) reports the pack's measures,
+bottlenecks and owners from the log with `flow report`.
 
 [FR-069](./functional/FR-069-blocks.md) gives a Block of tickets one identity
 across tracker labels, the lane scope and pull requests, and audits it with

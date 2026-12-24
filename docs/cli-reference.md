@@ -488,6 +488,35 @@ an `fsl` run failed or no repository could be read. Without `--once` such a
 failure is printed and the next pass is tried.
 [FR-074](../spec/functional/FR-074-flow-watch.md) states when a change is read.
 
+## ix-board flow report
+
+Print the pack's measures against their targets, the states where changes spent the
+most time, and the standing of each owner, read from an observation log.
+
+```bash
+ix-board flow report --pack path/to/pack --log flow.jsonl
+ix-board flow report --log flow.jsonl --from 2026-12-01T00:00:00Z --brief
+ix-board flow report --log flow.jsonl --baseline-until 2026-12-15T00:00:00Z
+```
+
+The pack names a `measures_file` (`flow-measures/1`). Each measure has an `id`, a
+`title` and a `kind` (`dwell_median` or `dwell_max` of a `state`, or
+`violating_items` of a `rule`), and optionally an `owner`, a `source` and a
+`target`, the most the reading may be. The command holds none of these: a measure
+without an owner, source, target or reading is shown as incomplete with what it
+lacks. The pack's rules and states are not copied.
+
+| Flag | Meaning |
+|------|---------|
+| `--from` | leave out readings before this RFC 3339 time |
+| `--baseline-until` | report on the readings from this time and compare each measure with the readings before it (the improvement run) |
+| `--brief` | only measures out of range or incomplete, the three slowest states and the owners that have such a measure |
+
+Exit 0 when every measure is in range and complete, 1 when one is not, 3 when the
+pack is missing or invalid, 4 when the log cannot be read or has no reading in the
+window. With `--json` the report is one `flow-report/1` object.
+[FR-075](../spec/functional/FR-075-flow-report.md) gives the rules.
+
 ## ix-board problem report
 
 ```text

@@ -175,6 +175,55 @@ impl RequiredReviewsFile {
     }
 }
 
+/// What a measure reads from the observation log.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasureKind {
+    /// The median seconds a subject stayed in `state`.
+    DwellMedian,
+    /// The longest seconds a subject stayed in `state`.
+    DwellMax,
+    /// How many subjects broke `rule`.
+    ViolatingItems,
+}
+
+/// One measure the pack declares. The report holds no target of its own; a missing owner, source,
+/// target or reading is shown as missing.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measure {
+    /// Its id.
+    pub id: String,
+    /// What it measures.
+    pub title: String,
+    /// What it reads.
+    pub kind: MeasureKind,
+    /// The state of a dwell measure.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// The rule's clause of a violation measure.
+    #[serde(default)]
+    pub rule: Option<String>,
+    /// Who answers for it.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// Where its reading comes from.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The most it may be: seconds for a dwell, a count for violations.
+    #[serde(default)]
+    pub target: Option<i64>,
+}
+
+const MEASURES_FORMAT: &str = "flow-measures/1";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeasuresFile {
+    format: String,
+    measures: Vec<Measure>,
+}
+
 /// How a pack names the state of a subject from its facts.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -236,6 +285,8 @@ struct PackFile {
     states: Option<StatesFile>,
     #[serde(default)]
     required_reviews: Option<RequiredReviewsFile>,
+    #[serde(default)]
+    measures_file: Option<String>,
     /// Prose for the reader of the pack.
     #[serde(rename = "fact_types")]
     _fact_types: BTreeMap<String, String>,
@@ -292,6 +343,8 @@ pub struct Pack {
     /// The review methods every change must have a record of for its head; empty when the pack
     /// names none.
     pub required_reviews: Vec<String>,
+    /// The measures the report reads; empty when the pack declares none.
+    pub measures: Vec<Measure>,
 }
 
 fn invalid(path: &Path, reason: impl std::fmt::Display) -> FlowError {
@@ -374,6 +427,59 @@ impl Pack {
             .transpose()
             .map_err(|reason| invalid(&path, reason))?
             .unwrap_or_default();
+        let measures = match &file.measures_file {
+            Some(name) => {
+                let path = dir.join(name);
+                let measures: MeasuresFile = read_json(&path)?;
+                if measures.format != MEASURES_FORMAT {
+                    return Err(invalid(
+                        &path,
+                        format!("format {} is not {MEASURES_FORMAT}", measures.format),
+                    ));
+                }
+                let mut ids = BTreeSet::new();
+                for measure in &measures.measures {
+                    let known = |wanted: &Option<String>, found: bool, what: &str| match wanted {
+                        Some(_) if found => Ok(()),
+                        Some(name) => Err(invalid(
+                            &path,
+                            format!(
+                                "measure {} names {what} {name}, which the pack lacks",
+                                measure.id
+                            ),
+                        )),
+                        None => Err(invalid(
+                            &path,
+                            format!("measure {} needs a {what}", measure.id),
+                        )),
+                    };
+                    if !ids.insert(measure.id.as_str()) {
+                        return Err(invalid(
+                            &path,
+                            format!("measure {} is listed twice", measure.id),
+                        ));
+                    }
+                    match measure.kind {
+                        MeasureKind::ViolatingItems => known(
+                            &measure.rule,
+                            file.rules
+                                .iter()
+                                .any(|rule| Some(&rule.clause) == measure.rule.as_ref()),
+                            "rule",
+                        )?,
+                        MeasureKind::DwellMedian | MeasureKind::DwellMax => known(
+                            &measure.state,
+                            states
+                                .iter()
+                                .any(|entry| Some(&entry.state) == measure.state.as_ref()),
+                            "state",
+                        )?,
+                    }
+                }
+                measures.measures
+            }
+            None => Vec::new(),
+        };
         let source = |name: &str| {
             let path = dir.join(name);
             if path.is_file() {
@@ -397,6 +503,7 @@ impl Pack {
             states,
             entered_as,
             required_reviews,
+            measures,
             dir,
         })
     }

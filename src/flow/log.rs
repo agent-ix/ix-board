@@ -171,6 +171,46 @@ pub(super) fn create(path: &Path, observations: &[Observation]) -> Result<(), Fl
         .map_err(|error| failed(path, error))
 }
 
+/// Every reading of `lifecycle` in the log at `path`, oldest first and in line order for equal
+/// times. Unlike [`last_readings`] a missing file is an error.
+///
+/// # Errors
+///
+/// [`FlowCode::Log`] when the file cannot be read or a line is not an observation. A last line
+/// without a line end is left out.
+#[implements("FR-075-AC-1")]
+pub(super) fn readings(path: &Path, lifecycle: &str) -> Result<Vec<(i64, Observation)>, FlowError> {
+    let file = std::fs::File::open(path).map_err(|error| failed(path, error))?;
+    let mut lines = BufReader::new(file);
+    let mut line = Vec::new();
+    let mut all = Vec::new();
+    for number in 1_usize.. {
+        line.clear();
+        lines
+            .read_until(b'\n', &mut line)
+            .map_err(|error| failed(path, error))?;
+        if line.last() != Some(&b'\n') {
+            break;
+        }
+        let malformed = |reason: String| failed(path, format!("line {number}: {reason}"));
+        let observation: Observation =
+            serde_json::from_slice(&line).map_err(|error| malformed(error.to_string()))?;
+        if observation.format != FORMAT {
+            return Err(malformed(format!(
+                "format {} is not {FORMAT}",
+                observation.format
+            )));
+        }
+        let at = time_seconds(&observation.at)
+            .ok_or_else(|| malformed(format!("{} is not a time", observation.at)))?;
+        if observation.lifecycle == lifecycle {
+            all.push((at, observation));
+        }
+    }
+    all.sort_by_key(|(at, _)| *at);
+    Ok(all)
+}
+
 /// The last reading of each item of `lifecycle` in the log at `path`, by item: the one with the
 /// latest time, and of two with the same time the later line. A missing file has none.
 ///

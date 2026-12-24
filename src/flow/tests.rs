@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 mod history;
+mod report;
 mod watch;
 
 use std::cell::RefCell;
@@ -115,6 +116,10 @@ fn the_pack_and_the_binary_are_named_by_the_caller() {
 
     for command in Cli::command().get_subcommands() {
         for (argument, variable) in [("pack", "IX_BOARD_FLOW_PACK"), ("fsl", "IX_BOARD_FSL")] {
+            // A report reads a log and runs no evaluator.
+            if command.get_name() == "report" && argument == "fsl" {
+                continue;
+            }
             let found = command
                 .get_arguments()
                 .find(|found| found.get_id() == argument)

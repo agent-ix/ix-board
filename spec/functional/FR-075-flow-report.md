@@ -1,0 +1,74 @@
+---
+id: FR-075
+title: Report measures, bottlenecks and owners from the observation log
+type: FR
+relationships:
+  - target: "ix://agent-ix/ix-board/US-009"
+    type: satisfies
+  - target: "ix://agent-ix/ix-board/FR-071"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-073"
+    type: depends_on
+provenance:
+  source: SWM-1030
+---
+# FR-075: Report measures, bottlenecks and owners from the observation log
+
+## Description
+
+`ix-board flow report --log <FILE> --pack <DIR>` SHALL read the observation log (FR-071, FR-073, FR-074) and print the pack's measures against their targets, the states where changes spent the most time, and the standing of each owner. It holds no measure, owner, source or target of its own: all come from the pack. Its output is printed and never stored by the command.
+
+## Behavior
+
+### Measures
+
+A pack names a `measures_file` of format `flow-measures/1`. Each measure has an `id`, a `title`, a `kind`, and optionally an `owner`, a `source` and a `target`, the most the reading may be. A kind is one of:
+
+| Kind | Reading | Names |
+|------|---------|-------|
+| `dwell_median` | the median seconds a change stayed in a state | `state` |
+| `dwell_max` | the longest such stay in seconds | `state` |
+| `violating_items` | how many changes broke a rule in the window | `rule` |
+
+A state a measure names must be in the pack's state list and a rule in its rules, or the pack is refused. A measure id is listed once.
+
+### Stays
+
+A stay is the time from a reading of a change in a state to the next reading of it in another state, or in none. A stay that no later reading ends lasts to the time of the last reading of the log and counts as not ended.
+
+### The report
+
+1. Read the readings of the pack's lifecycle, oldest first. `--from` leaves out earlier readings. With `--baseline-until` the report covers the readings from that time.
+2. Give each measure its reading, target, owner and source. A measure is `in_range` when its reading is at most its target, `out_of_range` when above, and `incomplete` when it has no reading or no target. It lists what is missing: `owner`, `source`, `target` or `data`. A missing owner or source never hides a reading.
+3. List the states with the number of stays, the number not ended, the total, the median and the longest stay, and the change of the longest. The state with the most total time comes first.
+4. For each owner the pack names, and `(no owner)`, count the measures in range, out of range and incomplete.
+5. With `--baseline-until`, compare each measure's reading since that time with its reading from the readings before it, ended at that time. A lower reading is better.
+6. With `--brief`, print only the measures out of range or incomplete, the three states with the most time, and the owners with such a measure.
+
+`--json` prints the report as one object of format `flow-report/1`.
+
+### Exit status
+
+| Exit | Meaning |
+|------|---------|
+| 0 | every measure is in range and complete |
+| 1 | a measure is out of range or incomplete |
+| 3 | the pack is missing or invalid |
+| 4 | the log could not be read, or has no reading of the pack's lifecycle in the window |
+
+## Acceptance Criteria
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-075-AC-1 | The report reads the readings of the pack's lifecycle by time and leaves out an unfinished last line. A log with no reading in the window is an error. | Test |
+| FR-075-AC-2 | Each measure shows its reading, target, owner and source, and is in range, out of range or incomplete. | Test |
+| FR-075-AC-3 | The states are ordered by total time, and a stay no reading ended lasts to the last reading of the log. | Test |
+| FR-075-AC-4 | A missing owner, source, target or reading is named for that measure and does not stop the others. Owners are counted by the status of their measures. | Test |
+| FR-075-AC-5 | With a baseline time each measure shows its reading before and since, and whether it fell. | Test |
+| FR-075-AC-6 | The brief leaves out measures in range and all but three states. | Test |
+| FR-075-AC-7 | A pack measure that names a state or rule the pack lacks, a missing state or rule, a repeated id or another format is refused. | Test |
+
+## Dependencies
+
+- [FR-071](./FR-071-flow-check.md), the log format and the pack.
+- [FR-073](./FR-073-flow-history.md), the past readings.
