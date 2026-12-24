@@ -20,7 +20,7 @@ provenance:
 
 The log is `--checkins`, else `~/.local/state/dev-team/<program>/checkins.md`. A line that starts with an RFC 3339 time is a wake at that time; any other line is not.
 
-The window is `[--from, --to)`; without them it is the UTC day before today. The trace is named `--trace`, else `<program>/<date>` for a whole UTC day, else `<program>/<from>..<to>`.
+The window is `[--from, --to)`. `--to` defaults to the start of today (UTC) and `--from` to one day before `--to`, so without either it is the UTC day before today. The trace is named `--trace`, else `<program>/<date>` for a whole UTC day, else `<program>/<from>..<to>`.
 
 | Fact | Taken as |
 |------|----------|

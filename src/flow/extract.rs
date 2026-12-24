@@ -30,7 +30,7 @@ pub struct ExtractArgs {
     /// `~/.local/state/dev-team/<program>/checkins.md`.
     #[arg(long, value_name = "FILE")]
     pub checkins: Option<PathBuf>,
-    /// Start of the window, RFC 3339. Default: the start of the UTC day before the day of `--to`.
+    /// Start of the window, RFC 3339. Default: one day before `--to`.
     #[arg(long, value_name = "TIME", requires = "to")]
     pub from: Option<String>,
     /// End of the window, RFC 3339. Default: the start of today, UTC.
@@ -188,6 +188,8 @@ pub fn write(path: &Path, document: &serde_json::Value) -> Result<(), FlowError>
 
 #[cfg(test)]
 mod tests {
+    use ix_trace_rs::trace;
+
     use super::*;
 
     const LOG: &str = "\
@@ -204,7 +206,7 @@ a continuation line without a time
     }
 
     #[test]
-    #[ix_trace_rs::trace("FR-080-AC-2")]
+    #[trace("FR-080-AC-2")]
     fn the_longest_gap_is_between_wakes_inside_the_window() {
         let times = wake_times(
             LOG,
@@ -219,7 +221,7 @@ a continuation line without a time
     }
 
     #[test]
-    #[ix_trace_rs::trace("FR-080-AC-3")]
+    #[trace("FR-080-AC-3")]
     fn the_extract_gives_the_declared_facts_and_is_written_whole() {
         let dir = tempfile::tempdir().unwrap();
         let declared = dir.path().join("obligations.md");
@@ -277,7 +279,7 @@ a continuation line without a time
     }
 
     #[test]
-    #[ix_trace_rs::trace("FR-080-AC-1")]
+    #[trace("FR-080-AC-1")]
     fn the_default_window_is_the_utc_day_before_today() {
         let args = ExtractArgs {
             program: "P".into(),
@@ -299,11 +301,79 @@ a continuation line without a time
             trace_name("P", from + 7200, from + 21_600),
             "P/2026-12-24T02:00:00Z..2026-12-24T06:00:00Z"
         );
-        let backwards = ExtractArgs {
-            from: Some("2026-12-25T00:00:00Z".into()),
-            to: Some("2026-12-24T00:00:00Z".into()),
+        // `--to` alone: the day before it, not the UTC day.
+        let to_only = ExtractArgs {
+            to: Some("2026-12-24T12:30:00Z".into()),
             ..args
         };
+        let (from, to) = window(&to_only, now).unwrap();
+        assert_eq!(time_text(from), "2026-12-23T12:30:00Z");
+        assert_eq!(time_text(to), "2026-12-24T12:30:00Z");
+        let backwards = ExtractArgs {
+            from: Some("2026-12-25T00:00:00Z".into()),
+            ..to_only
+        };
         assert!(window(&backwards, now).is_err());
+    }
+
+    /// What `flow snapshot` reads is what the extractor writes: the two facts come back typed by
+    /// a pack that declares them.
+    #[test]
+    #[trace("FR-080-AC-3")]
+    fn the_extract_is_read_back_by_flow_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("model.fsl", ""),
+            ("rules.fsl", ""),
+            ("limits.json", r#"{"source":"s","values":{}}"#),
+            (
+                "pack.json",
+                r#"{"format":"flow-rule-pack/1","lifecycle":"l","process":"p","domain":"d",
+                "model":"model.fsl","rules_file":"rules.fsl","limits_file":"limits.json",
+                "limit_type":"L","limit_population":"limits","limit_field":"amount",
+                "fact_types":{},
+                "rules":[{"clause":"C","title":"t","type":"T","population":"p",
+                  "facts":{"longest_wake_gap_seconds":"integer","obligations_done":"boolean"}}]}"#,
+            ),
+        ] {
+            std::fs::write(dir.path().join(name), text).unwrap();
+        }
+        let pack = super::super::pack::Pack::load(dir.path()).unwrap();
+        let log = dir.path().join("checkins.md");
+        std::fs::write(&log, LOG).unwrap();
+        let declared = dir.path().join("obligations.md");
+        std::fs::write(
+            &declared,
+            "---\nowner: x\n---\n\n## Obligations\n\n\
+             | Id | Title | Role | Every | At | Zone | Window |\n|---|---|---|---|---|---|---|\n\
+             | wake | Wake | coordinator | PT30M | | | |\n",
+        )
+        .unwrap();
+        let out = dir.path().join("extract.json");
+        let args = ExtractArgs {
+            program: "P".into(),
+            checkins: Some(log),
+            from: Some("2026-12-24T02:00:00Z".into()),
+            to: Some("2026-12-24T06:00:00Z".into()),
+            trace: None,
+            declared,
+            actions: Some(dir.path().join("none.jsonl")),
+            role: "coordinator".into(),
+            out: out.clone(),
+        };
+        write(&out, &extract(&args, 0).unwrap()).unwrap();
+        let subjects = super::super::measured::read_traces(&pack, &out).unwrap();
+        let [subject] = subjects.as_slice() else {
+            panic!("{subjects:?}");
+        };
+        assert!(subject.missing.is_empty(), "{:?}", subject.missing);
+        assert_eq!(
+            subject.facts["longest_wake_gap_seconds"].value,
+            super::super::pack::FactValue::Integer(930)
+        );
+        assert_eq!(
+            subject.facts["obligations_done"].value,
+            super::super::pack::FactValue::Boolean(false)
+        );
     }
 }
