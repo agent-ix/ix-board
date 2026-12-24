@@ -271,7 +271,7 @@ impl<'a> Editor<'a> {
 
     /// [`Self::step`] for a move whose guard is run on `observed`, the facts the sources gave of
     /// the item, and on what the operation sets.
-    #[implements("FR-076-AC-4")]
+    #[implements("FR-076-AC-4", "FR-076-AC-19")]
     pub(super) fn step_with(
         &mut self,
         event: Event,
@@ -284,13 +284,25 @@ impl<'a> Editor<'a> {
         let (kind, status) = item(&self.plan, &id)?;
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
-        let read;
+        let (read, batch_read);
         let observed = if observed.is_none()
             && kind == Kind::Change
             && self.rules.of(kind)?.pack.operations.contains_key(operation)
         {
             read = self.change_guard_facts(&id, step.guard.as_deref(), operation)?;
             Some(&read)
+        } else {
+            observed
+        };
+        let observed = if observed.is_none()
+            && kind == Kind::Batch
+            && step.guard.is_some()
+            && self.rules.of(kind)?.pack.operations.contains_key(operation)
+        {
+            // A batch moved by hand is checked on what its members' sources give; facts that
+            // cannot be read leave the guard untold, and the move is refused.
+            batch_read = self.batch_facts(&id).unwrap_or_default();
+            Some(&batch_read)
         } else {
             observed
         };
@@ -1058,6 +1070,7 @@ impl<'a> Editor<'a> {
             members: Vec::new(),
             facts: BTreeMap::new(),
             base: None,
+            requested: None,
             status,
         });
         self.plan.history.push(event);
@@ -1186,7 +1199,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The lifecycle does not declare it from this state, or another command makes it.
-    #[implements("FR-075-AC-2", "FR-075-AC-8")]
+    #[implements("FR-075-AC-2", "FR-075-AC-8", "FR-076-AC-19")]
     pub fn move_item(
         &mut self,
         id: &str,
@@ -1200,6 +1213,20 @@ impl<'a> Editor<'a> {
         {
             return Err(PlanError::refused(format!(
                 "{operation} also changes the plan's data: use `ix-board {command}`"
+            )));
+        }
+        if kind == Kind::Batch
+            && let Ok(landing) = self.rules.of(Kind::LandingGroup)
+            && let Some((group_operation, _)) = landing
+                .pack
+                .operations
+                .iter()
+                .find(|(_, declared)| declared.members_make.as_deref() == Some(operation))
+            && let Some((_, group)) = container(&self.plan, self.rules, id)?
+        {
+            return Err(PlanError::refused(format!(
+                "landing group {group} still holds {id}, and {operation} is made on it by its group: \
+                 use `ix-board plan move {group} {group_operation}`"
             )));
         }
         if operation == LEAVE

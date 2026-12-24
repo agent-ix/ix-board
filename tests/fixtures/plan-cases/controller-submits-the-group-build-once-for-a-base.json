@@ -1,0 +1,17 @@
+{
+  "case": "controller-submits-the-group-build-once-for-a-base",
+  "source": "SWM-1024: a landing group closes on a recorded main head, the controller submits the build its pack declares, and does not submit it again while the group waits for the result.",
+  "batch_pack": "batch-reviewed",
+  "say": { "EX-1": { "reviewed": true }, "EX-2": { "reviewed": true } },
+  "steps": [
+    { "cmd": "add", "count": 2 },
+    { "cmd": "batch create", "name": "B1", "tickets": [1, 2] },
+    { "cmd": "move", "item": "B1", "operations": ["pack", "weigh", "seal"] },
+    { "cmd": "controller" },
+    { "cmd": "advance", "ms": 601000 },
+    { "cmd": "controller" },
+    { "cmd": "controller" }
+  ],
+  "state": { "lorry-B1": "Inspecting" },
+  "effects": { "submitted": [["build", "lorry-B1", "example-org/parcels", "aaa", "B1"]] }
+}

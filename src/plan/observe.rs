@@ -42,6 +42,35 @@ pub trait Observations {
     ///
     /// Why none could be read, or that the ticket has no pull request.
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String>;
+
+    /// Whether the pull requests of `ticket` say they close it, and not only refer to it: a
+    /// ticket that a pull request names after `Refs` is not closed by the merge.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be read.
+    fn closes_ticket(&self, _ticket: &str) -> Result<bool, String> {
+        Ok(true)
+    }
+
+    /// Closes the ticket of a change in the tracker.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be closed.
+    fn close_ticket(&self, _ticket: &str) -> Result<(), String> {
+        Err("no tracker was given".to_owned())
+    }
+
+    /// Runs `command`, a program and its arguments, to submit a build, and returns what it
+    /// printed: the build's request id.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be run, or that it failed.
+    fn submit(&self, _command: &[String]) -> Result<String, String> {
+        Err("no builder was given".to_owned())
+    }
 }
 
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
@@ -53,6 +82,10 @@ pub struct Live {
     github: PullRequestReads,
     observed: OnceCell<Result<ObservedChanges, String>>,
     heads: RefCell<BTreeMap<String, Result<String, String>>>,
+    /// What closing a ticket and submitting a command gave, so a run that is repeated in this
+    /// process (the dry run, then the write, then a retry) does each only once.
+    closed: RefCell<BTreeMap<String, Result<(), String>>>,
+    submitted: RefCell<BTreeMap<Vec<String>, Result<String, String>>>,
 }
 
 impl Live {
@@ -74,6 +107,8 @@ impl Live {
             github: PullRequestReads::live(GITHUB_TIMEOUT),
             observed: OnceCell::new(),
             heads: RefCell::new(BTreeMap::new()),
+            closed: RefCell::new(BTreeMap::new()),
+            submitted: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -131,8 +166,62 @@ impl Observations for Live {
             Ok(heads)
         }
     }
+
+    fn closes_ticket(&self, ticket: &str) -> Result<bool, String> {
+        let observed = self.observed().as_ref().map_err(Clone::clone)?;
+        let pull_requests = observed
+            .subjects
+            .iter()
+            .filter(|subject| subject.tickets.iter().any(|other| other == ticket))
+            .filter_map(|subject| observed.bodies.get(&subject.subject))
+            .collect::<Vec<_>>();
+        if pull_requests.is_empty() {
+            return Err(format!("no pull request of {ticket} was read"));
+        }
+        Ok(pull_requests
+            .iter()
+            .any(|body| crate::flow::observe::closes(body, ticket)))
+    }
+
+    fn close_ticket(&self, ticket: &str) -> Result<(), String> {
+        self.closed
+            .borrow_mut()
+            .entry(ticket.to_owned())
+            .or_insert_with(|| {
+                let source =
+                    crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
+                crate::tracker::LinearTracker(source).complete(ticket)
+            })
+            .clone()
+    }
+
+    fn submit(&self, command: &[String]) -> Result<String, String> {
+        self.submitted
+            .borrow_mut()
+            .entry(command.to_vec())
+            .or_insert_with(|| run_command(command))
+            .clone()
+    }
 }
 
+/// Runs `command`, a program and its arguments, without a shell, and returns what it printed.
+pub(super) fn run_command(command: &[String]) -> Result<String, String> {
+    let (program, arguments) = command
+        .split_first()
+        .ok_or_else(|| "the pack declares an empty command".to_owned())?;
+    let output = std::process::Command::new(program)
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("{program}: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(format!(
+            "{program} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
 /// The facts of one ticket from the facts of each of its pull requests: a fact is the ticket's
 /// when every pull request gives the same value, and is left out when they differ.
 pub(super) fn agree(parts: &[&BTreeMap<String, Observed>]) -> BTreeMap<String, FactValue> {
@@ -147,4 +236,23 @@ pub(super) fn agree(parts: &[&BTreeMap<String, Observed>]) -> BTreeMap<String, F
         })
         .map(|(name, fact)| (name.clone(), fact.value))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_command;
+
+    fn command(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_command_gives_what_it_printed_and_a_failure_gives_its_reason() {
+        assert_eq!(run_command(&command(&["echo", "r-12"])).unwrap(), "r-12");
+        let failed = run_command(&command(&["sh", "-c", "echo no queue >&2; exit 3"]));
+        assert!(failed.unwrap_err().contains("no queue"));
+        let missing = run_command(&command(&["no-such-program-ix-board"]));
+        assert!(missing.unwrap_err().contains("no-such-program-ix-board"));
+        assert!(run_command(&[]).is_err());
+    }
 }

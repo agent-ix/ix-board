@@ -1,0 +1,9 @@
+language "ix:native" edition "1-draft";
+profile P = "filament.model.complete/v1";
+model M = "example/job";
+invariant TakeOnlyCleared using P on M::TakeOnlyClearedFacts at current {
+  self.assigned implies self.ticket_ready
+}
+invariant FinishOnlyChecked using P on M::FinishOnlyCheckedFacts at current {
+  self.done implies self.checked
+}

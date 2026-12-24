@@ -1,0 +1,16 @@
+{
+  "case": "controller-closes-a-merged-ticket-and-finishes-the-change",
+  "source": "SWM-1024: a change whose pull request merged while its ticket stayed open. The controller closes the ticket once and, in the same run, makes the move that waits for it.",
+  "say": {},
+  "steps": [
+    { "cmd": "add", "count": 1 },
+    { "cmd": "move", "item": "EX-1", "operations": ["clear"] },
+    { "cmd": "assign", "item": "EX-1" },
+    { "cmd": "move", "item": "EX-1", "operations": ["begin", "present"] },
+    { "cmd": "say", "facts": { "EX-1": { "checked": true, "reviewed": true, "closed": false } } },
+    { "cmd": "controller" },
+    { "cmd": "controller" }
+  ],
+  "state": { "EX-1": "Done" },
+  "effects": { "closed": ["EX-1"] }
+}

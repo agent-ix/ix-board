@@ -631,7 +631,10 @@ operation `sets`, and the guard runs on the facts as they are after the move. A
 broken guard, or one that cannot be told, refuses the move. A change moved by
 hand is checked the same way when the pack of changes declares the operation,
 on the facts the plan gives of the ticket, what the operation sets and, when the
-guard reads more, the facts GitHub and the tracker give. For any other move
+guard reads more, the facts GitHub and the tracker give. A batch moved by hand is checked on
+the facts its members' sources give and the facts its operations set. A batch is not moved
+by hand out of the way its landing group moves it: `plan move <batch> land` is refused while
+a group holds the batch, and `plan move <group> land` makes it. For any other move
 that has a guard the output and the history say `GUARD NOT CHECKED` with its
 name. Check it yourself before such a move.
 
@@ -647,8 +650,12 @@ batches that wait to land (`formation` of the landing group pack); it closes a l
 group whose rule is broken or whose `when` facts hold and prints the main head and
 batches of the test it asks for as `TEST ASKED` lines (and under `requests` in JSON),
 repeated on every run while the group waits for its result; and it makes the moves of a
-change that its sources say are due. It never closes a ticket: a change whose pull
-requests are merged and whose ticket is still open is listed as waiting for the ticket.
+change that its sources say are due. It closes the ticket of a merged change in the tracker
+(`closes_ticket` of the change pack) when a pull request of it says `Closes`, `Fixes` or `Resolves`
+before the identifier in the same sentence without negating it (`Refs` does not close it), and
+submits the build a landing group waits for by running the command the landing pack declares as
+`asks` (`{group}`, `{repository}`, `{base}` and `{members}` are replaced), once for each recorded
+main head.
 A ticket's facts are those every one of its pull requests gives alike. A batch joins a
 landing group only while its pull requests are at the heads recorded when its test passed
 (`records_head`); a push keeps it out until the test passes again. A group or batch the
@@ -2465,3 +2472,22 @@ a `flow-traces/1` file with one entry per trace. Both may repeat. The report has
 format `flow-snapshot-check/1`; exit status is as for `flow check`, and a query
 that could not be used is listed as not used.
 [FR-073](../spec/functional/FR-073-flow-snapshot-check.md) states the files.
+
+## ix-board flow extract-traces
+
+Write the nightly trace extract of a program's coordinator from its check-in log.
+
+```bash
+ix-board flow extract-traces --program FPC --role coordinator \
+  --declared path/to/Coordinator\ obligations.md --out extract.json
+ix-board flow snapshot --pack path/to/agent-session-traces --traces extract.json
+```
+
+The window is `--from` to `--to` (RFC 3339), else the UTC day before today. The log is
+`--checkins`, else `~/.local/state/dev-team/<program>/checkins.md`. The trace has two
+facts: `longest_wake_gap_seconds`, the longest stretch of the window with no wake (the quiet time before the first and after the last wake counts, so a silent coordinator gives the whole window),
+and `obligations_done`, the declared obligations check of `--role` at the end of the window
+(over `--actions`, else the program's own actions file). The command holds no rule or
+limit; the pack and the declared note decide. `make install-trace-extract PROGRAM=<name>`
+installs a timer that writes the extract at 00:30 UTC and runs `flow snapshot` on it, so a
+broken rule fails the unit. [FR-080](../spec/functional/FR-080-flow-extract-traces.md).

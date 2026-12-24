@@ -11,6 +11,7 @@
 
 pub mod check;
 pub mod evaluate;
+pub mod extract;
 pub mod fsl;
 pub mod history;
 pub mod log;
@@ -127,6 +128,9 @@ pub enum Command {
     /// Check saved Prometheus query results and nightly trace extracts against the pack's rules.
     #[command(after_help = EXIT_HELP)]
     Snapshot(SnapshotArgs),
+    /// Write the nightly trace extract of a program's coordinator from its check-in log.
+    #[command(after_help = EXIT_HELP)]
+    ExtractTraces(extract::ExtractArgs),
 }
 
 /// `flow snapshot` inputs.
@@ -294,6 +298,8 @@ pub struct ObservedChanges {
     pub subjects: Vec<evaluate::Subject>,
     /// The head commit of each pull request, by subject id.
     pub heads: std::collections::BTreeMap<String, String>,
+    /// The description of each pull request, by subject id.
+    pub bodies: std::collections::BTreeMap<String, String>,
 }
 
 /// The subjects `flow check` would evaluate for `repositories`, and the heads of their pull
@@ -324,7 +330,21 @@ pub fn observe_changes(
             )
         })
         .collect();
-    Ok(ObservedChanges { subjects, heads })
+    let bodies = evidence
+        .pull_requests
+        .iter()
+        .map(|read| {
+            (
+                format!("{}#{}", read.pr.repository, read.pr.number),
+                read.pr.body.clone(),
+            )
+        })
+        .collect();
+    Ok(ObservedChanges {
+        subjects,
+        heads,
+        bodies,
+    })
 }
 
 #[implements("FR-073-AC-4")]
@@ -340,6 +360,13 @@ fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
     let report = measured::check(&pack, evaluator, &args.metrics, &args.traces, observed_at)?;
     print(&report, report.render_text(), json);
     Ok(report.clean())
+}
+
+fn extract_traces(args: &extract::ExtractArgs) -> Result<bool, FlowError> {
+    let document = extract::extract(args, crate::work_scope::now_ms().div_euclid(1000))?;
+    extract::write(&args.out, &document)?;
+    println!("{}", args.out.display());
+    Ok(true)
 }
 
 fn print(report: &impl Serialize, text: String, json: bool) {
@@ -368,6 +395,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::Watch(args) => watch::run(&args, json),
         Command::Report(args) => report::run(&args, json),
         Command::Snapshot(args) => check_snapshots(&args, json),
+        Command::ExtractTraces(args) => extract_traces(&args),
     };
     match clean {
         Ok(true) => ExitCode::SUCCESS,

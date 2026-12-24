@@ -550,10 +550,7 @@ fn landing_add_and_eject_move_the_group_and_the_batch_together() {
         .map(|e| (e.item.as_str(), e.operation.as_deref()))
         .collect::<Vec<_>>();
     assert_eq!(made, [("L1", Some("add")), ("B1", Some("join_landing"))]);
-    assert_eq!(
-        events[1].guard_not_checked.as_deref(),
-        Some("LoadOnlySealed")
-    );
+    assert_eq!(events[1].guard_not_checked, None);
     assert_eq!(desk.state("B1"), "Loaded");
     desk.done("landing add", |e| e.landing_add("L1", "B2"));
     desk.done("landing add", |e| e.landing_add("L1", "B3"));
@@ -1345,6 +1342,11 @@ struct Sources {
     head: Rc<RefCell<Option<String>>>,
     changes: Rc<RefCell<BTreeMap<String, BTreeMap<String, FactValue>>>>,
     pushed: Rc<RefCell<BTreeMap<String, String>>>,
+    closed: Rc<RefCell<Vec<String>>>,
+    submitted: Rc<RefCell<Vec<Vec<String>>>>,
+    no_builder: Rc<RefCell<bool>>,
+    no_tracker: Rc<RefCell<bool>>,
+    refs_only: Rc<RefCell<Vec<String>>>,
 }
 
 impl Sources {
@@ -1390,6 +1392,26 @@ impl Observations for Sources {
             .ok_or_else(|| format!("no pull request of {ticket} was read"))
     }
 
+    fn closes_ticket(&self, ticket: &str) -> Result<bool, String> {
+        Ok(!self.refs_only.borrow().iter().any(|other| other == ticket))
+    }
+
+    fn close_ticket(&self, ticket: &str) -> Result<(), String> {
+        if *self.no_tracker.borrow() {
+            return Err("the tracker refused".to_owned());
+        }
+        self.closed.borrow_mut().push(ticket.to_owned());
+        Ok(())
+    }
+
+    fn submit(&self, command: &[String]) -> Result<String, String> {
+        if *self.no_builder.borrow() {
+            return Err("build: not found".to_owned());
+        }
+        self.submitted.borrow_mut().push(command.to_vec());
+        Ok(format!("req-{}", self.submitted.borrow().len()))
+    }
+
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
         let head = self
             .pushed
@@ -1430,7 +1452,8 @@ impl RuleRunner for Fixture {
                         }
                         "LoadOnlySealed" => {
                             !flag(job, "in_landing_group").unwrap_or(false)
-                                || flag(job, "checked").unwrap_or(false)
+                                || (flag(job, "checked").unwrap_or(false)
+                                    && flag(job, "reviewed").unwrap_or(true))
                         }
                         "FinishOnlyChecked" => {
                             !flag(job, "done").unwrap_or(false)
@@ -1513,15 +1536,12 @@ fn a_declared_operation_sets_facts_and_its_guard_is_checked_on_them() {
 }
 
 #[test]
-#[trace("FR-076-AC-1")]
-fn a_pack_that_declares_nothing_for_an_operation_leaves_its_guard_unchecked() {
+#[trace("FR-076-AC-19")]
+fn a_hand_join_runs_the_batch_guard_on_the_facts_the_plan_recorded() {
     let mut desk = sealed(rules());
     desk.done("landing add", |e| e.landing_add("L1", "B1"));
     let events = desk.done("landing add", |e| e.landing_add("L1", "B2"));
-    assert_eq!(
-        events[1].guard_not_checked.as_deref(),
-        Some("LoadOnlySealed")
-    );
+    assert_eq!(events[1].guard_not_checked, None);
 }
 
 #[test]
@@ -1586,8 +1606,14 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
         requests = std::mem::take(&mut e.requests);
         Ok(())
     });
-    assert_eq!(events.len(), 1);
+    assert_eq!(events.len(), 2);
     assert_eq!(events[0].operation.as_deref(), Some("close"));
+    assert!(
+        events[1]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("submitted the test"))
+    );
     assert_eq!(events[0].command, "controller");
     assert_eq!(desk.state("L1"), "Inspecting");
     assert_eq!(
@@ -1597,6 +1623,7 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
             repository: REPO.to_owned(),
             base: "aaa".to_owned(),
             members: vec!["B1".to_owned()],
+            submitted: Some("req-1".to_owned()),
         }]
     );
     // The test is asked for again on every run while the group waits for its result, and the
@@ -1608,7 +1635,12 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
         Ok(())
     });
     assert!(events.is_empty());
-    assert_eq!(again, requests);
+    assert_eq!(again.len(), 1);
+    assert_eq!(
+        (&again[0].group, &again[0].base),
+        (&requests[0].group, &requests[0].base)
+    );
+    assert_eq!(again[0].submitted, None);
     let text = render::changed(&Changed {
         format: "plan-change/1",
         program: PROGRAM.to_owned(),
@@ -1680,6 +1712,7 @@ fn the_controller_moves_a_change_the_sources_say_is_due_and_lists_one_it_cannot_
     }
     sources.say("EX-1", "checked", true);
     sources.say("EX-1", "reviewed", true);
+    sources.say("EX-1", "closed", true);
     let mut skipped = Vec::new();
     let events = desk.done("controller", |e| {
         e.controller()?;
@@ -1885,4 +1918,333 @@ fn a_change_in_a_state_no_move_leaves_is_stored_as_ended() {
     desk.moves("EX-1", &["begin", "present", "finish"]);
     assert_eq!(desk.state("EX-1"), "Done");
     assert!(desk.plan.status("EX-1").unwrap().ended);
+}
+
+#[test]
+#[trace("FR-076-AC-17")]
+fn the_controller_closes_the_ticket_of_a_change_once_and_then_makes_the_move_that_waits_for_it() {
+    let sources = Sources::at("aaa");
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(2);
+    for ticket in ["EX-1", "EX-2"] {
+        desk.moves(ticket, &["clear"]);
+        desk.done("assign", |e| e.assign(ticket, Some(LANE)));
+        desk.moves(ticket, &["begin", "present"]);
+        sources.say(ticket, "reviewed", true);
+        sources.say(ticket, "closed", false);
+    }
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-2", "checked", false);
+    let events = desk.done("controller", |e| e.controller());
+    assert_eq!(*sources.closed.borrow(), ["EX-1"]);
+    let closed = events
+        .iter()
+        .find(|e| {
+            e.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("closed EX-1"))
+        })
+        .unwrap();
+    assert_eq!(closed.command, "controller");
+    // The ticket reads as closed in the same run, so the move that waits for it is made.
+    assert_eq!(desk.state("EX-1"), "Done");
+    assert_eq!(desk.state("EX-2"), "Checking");
+    // A ticket the tracker already shows closed is not closed again.
+    sources.say("EX-2", "checked", true);
+    sources.say("EX-2", "closed", true);
+    desk.done("controller", |e| e.controller());
+    assert_eq!(*sources.closed.borrow(), ["EX-1"]);
+}
+
+/// A desk whose controller has formed L1 of B1 and finds it due to close.
+fn due_to_close(sources: &Sources) -> Desk {
+    let mut desk = sealed(rules_over(sources));
+    desk.plan.batches.retain(|batch| batch.name == "B1");
+    desk.plan
+        .changes
+        .retain(|change| change.ticket == "EX-1" || change.ticket == "EX-2");
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-2", "checked", true);
+    desk.done("controller", |e| e.controller());
+    desk.now_ms += 601_000;
+    desk
+}
+
+#[test]
+#[trace("FR-076-AC-18")]
+fn the_controller_submits_the_declared_build_once_for_each_base() {
+    let sources = Sources::at("aaa");
+    let mut desk = due_to_close(&sources);
+    let mut requests = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        requests = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(
+        *sources.submitted.borrow(),
+        [["build", "L1", REPO, "aaa", "B1"]
+            .map(str::to_owned)
+            .to_vec()]
+    );
+    assert_eq!(requests[0].submitted.as_deref(), Some("req-1"));
+    // The group still waits for its result: it is listed again, and not submitted again.
+    desk.done("controller", |e| {
+        e.controller()?;
+        requests = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(sources.submitted.borrow().len(), 1);
+    assert_eq!(requests[0].submitted, None);
+}
+
+#[test]
+#[trace("FR-076-AC-18")]
+fn a_build_that_could_not_be_submitted_is_listed_and_tried_again() {
+    let sources = Sources::at("aaa");
+    *sources.no_builder.borrow_mut() = true;
+    let mut desk = due_to_close(&sources);
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.item == "L1" && s.reason.contains("not found"))
+    );
+    *sources.no_builder.borrow_mut() = false;
+    desk.done("controller", |e| e.controller());
+    assert_eq!(sources.submitted.borrow().len(), 1);
+}
+
+#[test]
+#[trace("FR-076-AC-17")]
+fn a_ticket_that_cannot_be_closed_is_listed_and_tried_again_and_a_held_change_is_left_alone() {
+    let sources = Sources::at("aaa");
+    *sources.no_tracker.borrow_mut() = true;
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(2);
+    for ticket in ["EX-1", "EX-2"] {
+        desk.moves(ticket, &["clear"]);
+        desk.done("assign", |e| e.assign(ticket, Some(LANE)));
+        desk.moves(ticket, &["begin", "present"]);
+        sources.say(ticket, "checked", true);
+        sources.say(ticket, "reviewed", false);
+        sources.say(ticket, "closed", false);
+    }
+    // A change on hold is left alone.
+    desk.done("hold", |e| {
+        e.hold(
+            "EX-2",
+            Some("pause"),
+            Hold {
+                reason: "waits".to_owned(),
+                on: None,
+            },
+        )
+    });
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(sources.closed.borrow().is_empty());
+    let refused = skipped
+        .iter()
+        .filter(|s| s.operation == "close ticket")
+        .collect::<Vec<_>>();
+    // Only the change that is not on hold is tried.
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].item, "EX-1");
+    assert!(refused[0].reason.contains("refused"));
+    // The move that follows the ticket was made on the facts as read: still open and not closed.
+    *sources.no_tracker.borrow_mut() = false;
+    desk.done("controller", |e| e.controller());
+    assert_eq!(*sources.closed.borrow(), ["EX-1"]);
+}
+
+#[test]
+#[trace("FR-076-AC-15")]
+fn a_merged_change_whose_ticket_is_open_and_whose_pack_does_not_close_it_waits_for_the_ticket() {
+    let sources = Sources::at("aaa");
+    let mut layout = dirs(&packs());
+    layout.change_pack = Some(packs().join("change-no-close"));
+    let rules = Rules::load(&layout, Box::new(Fixture))
+        .unwrap()
+        .with_observations(Box::new(sources.clone()));
+    let mut desk = Desk::new(rules);
+    desk.add(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", true);
+    sources.say("EX-1", "closed", false);
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert_eq!(desk.state("EX-1"), "Checking");
+    assert!(sources.closed.borrow().is_empty());
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.item == "EX-1" && s.reason.contains("closed to be true")),
+        "{skipped:?}"
+    );
+}
+
+/// Runs one recorded sequence of plan commands against the fixture packs and the facts it says
+/// the sources give.
+fn replay_plan_case(case: &serde_json::Value) {
+    let name = case["case"].as_str().unwrap();
+    let sources = Sources::at("aaa");
+    for (ticket, facts) in case["say"].as_object().unwrap() {
+        for (fact, value) in facts.as_object().unwrap() {
+            sources.say(ticket, fact, value.as_bool().unwrap());
+        }
+    }
+    let mut layout = dirs(&packs());
+    layout.batch_pack = Some(packs().join(case["batch_pack"].as_str().unwrap_or("batch")));
+    let rules = Rules::load(&layout, Box::new(Fixture))
+        .unwrap()
+        .with_observations(Box::new(sources.clone()));
+    let mut desk = Desk::new(rules);
+    for step in case["steps"].as_array().unwrap() {
+        match step["cmd"].as_str().unwrap_or_default() {
+            "say" => {
+                for (ticket, facts) in step["facts"].as_object().unwrap() {
+                    for (fact, value) in facts.as_object().unwrap() {
+                        sources.say(ticket, fact, value.as_bool().unwrap());
+                    }
+                }
+                continue;
+            }
+            "advance" => {
+                desk.now_ms += step["ms"].as_i64().unwrap();
+                continue;
+            }
+            _ => {}
+        }
+        let text = |key: &str| step[key].as_str().unwrap_or_default().to_owned();
+        let numbers = |key: &str| -> Vec<usize> {
+            step[key]
+                .as_array()
+                .map(|all| all.iter().map(|n| n.as_u64().unwrap() as usize).collect())
+                .unwrap_or_default()
+        };
+        let make = |e: &mut Editor<'_>| -> Result<(), PlanError> {
+            match text("cmd").as_str() {
+                "add" => {
+                    let count = step["count"].as_u64().unwrap() as usize;
+                    e.add(&tickets(1..=count), REPO)
+                }
+                "batch create" => e.batch_create(&text("name"), &tickets(numbers("tickets")), None),
+                "move" => step["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .try_for_each(|op| e.move_item(&text("item"), op.as_str().unwrap(), None)),
+                "landing create" => e.landing_create(&text("group"), REPO, None),
+                "landing add" => e.landing_add(&text("group"), &text("batch")),
+                "assign" => e.assign(&text("item"), Some(LANE)),
+                "controller" => e.controller(),
+                "say" | "advance" => Ok(()),
+
+                other => panic!("{name}: no command {other}"),
+            }
+        };
+        match step["expect"]["refused"].as_str() {
+            Some(words) => {
+                let error = desk.refused(make);
+                assert!(error.message.contains(words), "{name}: {error}");
+            }
+            None => {
+                desk.done(&text("cmd"), make);
+            }
+        }
+    }
+    if let Some(effects) = case["effects"].as_object() {
+        let strings = |value: &serde_json::Value| -> Vec<Vec<String>> {
+            value
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| match entry {
+                    serde_json::Value::String(one) => vec![one.clone()],
+                    all => all
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|part| part.as_str().unwrap().to_owned())
+                        .collect(),
+                })
+                .collect()
+        };
+        if let Some(closed) = effects.get("closed") {
+            let closed = strings(closed).concat();
+            assert_eq!(*sources.closed.borrow(), closed, "{name}: closed tickets");
+        }
+        if let Some(submitted) = effects.get("submitted") {
+            assert_eq!(
+                *sources.submitted.borrow(),
+                strings(submitted),
+                "{name}: submitted builds"
+            );
+        }
+    }
+    for (item, state) in case["state"].as_object().unwrap() {
+        assert_eq!(desk.state(item), state.as_str().unwrap(), "{name}: {item}");
+    }
+}
+
+#[test]
+#[trace("FR-076-AC-20")]
+fn the_recorded_plan_cases_replay_as_they_expect() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-cases");
+    let mut files = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect::<Vec<_>>();
+    files.sort();
+    assert!(!files.is_empty());
+    for file in files {
+        let case = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        replay_plan_case(&case);
+    }
+}
+
+#[test]
+#[trace("FR-076-AC-17")]
+fn a_ticket_that_its_pull_request_only_refers_to_is_not_closed() {
+    let sources = Sources::at("aaa");
+    sources.refs_only.borrow_mut().push("EX-1".to_owned());
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", false);
+    sources.say("EX-1", "closed", false);
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(sources.closed.borrow().is_empty());
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.operation == "close ticket" && s.reason.contains("Refs")),
+        "{skipped:?}"
+    );
 }

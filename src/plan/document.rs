@@ -131,6 +131,9 @@ pub struct LandingGroup {
     /// group is closed and when it is rebuilt on a main that moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The base its test was last submitted for, so a submitted test is not submitted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested: Option<String>,
     /// Its place in its lifecycle.
     pub status: Status,
 }
