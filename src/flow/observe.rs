@@ -57,6 +57,8 @@ pub struct Evidence {
     pub pull_requests: Vec<PullRequestRead>,
     /// The tracker snapshot.
     pub snapshot: Result<WorkspaceSnapshot, String>,
+    /// When each of [`cancelled_tickets`] was canceled, by native ticket id.
+    pub cancel_times: Read<BTreeMap<String, i64>>,
     /// The review and lead records of every ticket whose records name an observed pull request,
     /// by native ticket id.
     pub reviews: Read<BTreeMap<String, Records>>,
@@ -139,6 +141,30 @@ fn unlisted(id: &str) -> String {
     format!("the state of blocking ticket {id} was not read: Linear does not list it")
 }
 
+/// The canceled tickets whose cancel time a fact needs, by native id: those of the changes and
+/// those that blocked them.
+#[implements("FR-071-AC-5")]
+pub(super) fn cancelled_tickets(
+    pull_requests: &[PullRequestRead],
+    snapshot: &WorkspaceSnapshot,
+) -> BTreeSet<String> {
+    let issues = snapshot.issues.iter().collect::<Vec<_>>();
+    let by_id = issues.iter().map(|issue| (&issue.id, *issue)).collect();
+    let mut found = BTreeSet::new();
+    for read in pull_requests {
+        let own = tickets(&read.pr, &issues);
+        let blocking = blockers(&own, &own, &by_id).into_iter().flatten();
+        found.extend(
+            own.iter()
+                .copied()
+                .chain(blocking)
+                .filter(|issue| cancelled(issue))
+                .map(|issue| issue.id.0.clone()),
+        );
+    }
+    found
+}
+
 /// What the review records say about one head.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Reviewed {
@@ -150,6 +176,10 @@ struct Reviewed {
     heads: i64,
     /// Unix seconds of the latest record of the reviews covering the head.
     latest: Option<i64>,
+    /// Unix seconds of the latest record of those of them that have an open finding.
+    found: Option<i64>,
+    /// Unix seconds of the latest disposition round of those of them that had a finding.
+    resolved: Option<i64>,
 }
 
 /// Refuses to measure, and remembers that it was asked: `flow check` has no checkout.
@@ -186,13 +216,13 @@ fn reviewed(
             ready::evaluate(&request, ticket, records, &diff).map_err(|error| error.to_string())?;
         let mut none = false;
         let mut covered = true;
-        let mut open = false;
+        let mut open = BTreeSet::new();
         for reason in &readiness.reasons {
             match reason {
                 Reason::NoReviewRecord => none = true,
                 Reason::HeadNotCovered { .. } => covered = false,
-                Reason::FindingOpen { .. } | Reason::ArtifactWithoutDispositions { .. } => {
-                    open = true;
+                Reason::FindingOpen { sr, .. } | Reason::ArtifactWithoutDispositions { sr } => {
+                    open.insert(sr.as_str());
                 }
                 Reason::InvalidRecord { .. } => {
                     return Err("a review record of the pull request is incomplete".to_owned());
@@ -213,6 +243,8 @@ fn reviewed(
             return Err("coverage depends on a final fix whose diff was not measured".to_owned());
         }
         let mut latest = None;
+        let mut found = None;
+        let mut resolved = None;
         for review in records
             .reviews
             .iter()
@@ -224,6 +256,12 @@ fn reviewed(
             {
                 heads.insert(head.clone());
                 latest = latest.max(Some(stamp.at_ms));
+                if open.contains(record::sr_id(review.sr).as_str()) {
+                    found = found.max(Some(stamp.at_ms));
+                }
+            }
+            if !record::latest_outcomes(review, &rounds, None).is_empty() {
+                resolved = resolved.max(rounds.iter().map(|round| round.stamp.at_ms).max());
             }
         }
         if covered {
@@ -234,8 +272,11 @@ fn reviewed(
                 }
             }
             result.recorded = true;
-            result.open |= open;
-            result.latest = result.latest.max(latest.map(|at| at.div_euclid(1000)));
+            result.open |= !open.is_empty();
+            let seconds = |at: Option<i64>| at.map(|at| at.div_euclid(1000));
+            result.latest = result.latest.max(seconds(latest));
+            result.found = result.found.max(seconds(found));
+            result.resolved = result.resolved.max(seconds(resolved));
         }
     }
     result.heads = i64::try_from(heads.len()).unwrap_or(i64::MAX);
@@ -373,6 +414,7 @@ impl Observer<'_> {
                     "closed",
                     "closed_at",
                     "cancelled",
+                    "cancelled_at",
                     "blocked",
                     "wait_ended_at",
                     "assigned",
@@ -396,6 +438,26 @@ impl Observer<'_> {
             change,
             "cancelled",
             state(FactValue::Boolean(kept.is_empty())),
+        );
+        let cancelled_at = if kept.is_empty() {
+            tickets
+                .iter()
+                .map(|issue| self.cancelled_at(issue))
+                .collect::<Result<Vec<_>, _>>()
+                .map(|times| times.into_iter().max())
+        } else {
+            Ok(None)
+        };
+        set(
+            change,
+            "cancelled_at",
+            cancelled_at.map(|at| {
+                (
+                    FactValue::Time(at),
+                    "Linear cancel time".to_owned(),
+                    self.evidence.cancel_times.at,
+                )
+            }),
         );
         let closed_at = if closed {
             kept.iter()
@@ -476,6 +538,18 @@ impl Observer<'_> {
         );
     }
 
+    /// When a canceled ticket was canceled.
+    fn cancelled_at(&self, issue: &Issue) -> Result<i64, String> {
+        self.evidence
+            .cancel_times
+            .value
+            .as_ref()
+            .map_err(|error| format!("Linear cancel times were not read: {error}"))?
+            .get(&issue.id.0)
+            .copied()
+            .ok_or_else(|| format!("Linear does not say when {} was canceled", issue.identifier))
+    }
+
     /// Whether an open ticket of the change waits on a ticket outside it.
     #[implements("FR-071-AC-5", "FR-071-AC-7")]
     fn blocked(&self, tickets: &[&Issue], fetched_at: i64) -> Fact {
@@ -510,7 +584,7 @@ impl Observer<'_> {
     }
 
     /// The latest end of a wait of the change since its pull request was opened, `None` when none
-    /// ended. An end that is not recorded is an error, unless it was before the pull request.
+    /// ended. An end that is not recorded is an error.
     #[implements("FR-071-AC-5", "FR-071-AC-7")]
     fn wait_ended(
         &self,
@@ -540,18 +614,18 @@ impl Observer<'_> {
             if !terminal(blocker) {
                 continue;
             }
-            // Ending a wait updates the ticket, so the last update bounds an unrecorded end.
-            let updated_at = blocker.updated_at.as_deref().and_then(time_seconds);
-            match completed_at(blocker) {
-                Some(at) if at >= pr.created_at => latest = latest.max(Some(at)),
-                Some(_) => {}
-                None if updated_at.is_some_and(|at| at < pr.created_at) => {}
-                None => {
-                    return Err(format!(
-                        "Linear does not say when the wait on {} ended",
+            let at = if cancelled(blocker) {
+                self.cancelled_at(blocker)?
+            } else {
+                completed_at(blocker).ok_or_else(|| {
+                    format!(
+                        "Linear does not say when {} was completed",
                         blocker.identifier
-                    ));
-                }
+                    )
+                })?
+            };
+            if at >= pr.created_at {
+                latest = latest.max(Some(at));
             }
         }
         Ok(latest)
@@ -598,7 +672,12 @@ impl Observer<'_> {
         set(
             change,
             "findings_recorded_at",
-            fact(&|r| FactValue::Time(r.latest.filter(|_| r.recorded && r.open))),
+            fact(&|r| FactValue::Time(r.found)),
+        );
+        set(
+            change,
+            "findings_resolved_at",
+            fact(&|r| FactValue::Time(r.resolved.filter(|_| resolved(r)))),
         );
     }
 }

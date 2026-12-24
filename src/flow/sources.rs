@@ -11,8 +11,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::fsl::bounded;
-use super::observe::{Escalation, Evidence, PullRequestRead, Read};
-use super::pack::time_text;
+use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tickets};
+use super::pack::{time_seconds, time_text};
 use super::{FlowCode, FlowError, Unavailable};
 use crate::fleet::github::{ChangePullRequest, PullRequestReads};
 use crate::fleet::lane_scope;
@@ -28,7 +28,7 @@ const GITHUB_TIMEOUT: Duration = Duration::from_secs(60);
 const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Pull requests named in one comment filter.
 const PULL_REQUESTS_PER_QUERY: usize = 20;
-/// Tickets whose records are read by one query.
+/// Tickets read by one query.
 const TICKETS_PER_QUERY: usize = 20;
 /// The first words of the comments `review::record::read` reads.
 const RECORD_PREFIXES: [&str; 2] = ["<!-- reviewer", "<!-- lead-record"];
@@ -48,6 +48,27 @@ query FlowReviewRecords($after: String, $filter: CommentFilter!) {
     pageInfo { hasNextPage endCursor }
   }
 }"#;
+
+const CANCEL_TIMES_QUERY: &str = r#"
+query FlowCancelTimes($after: String, $filter: IssueFilter!) {
+  issues(first: 100, after: $after, filter: $filter, includeArchived: true) {
+    nodes { id canceledAt }
+    pageInfo { hasNextPage endCursor }
+  }
+}"#;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IssueData {
+    issues: Connection<CancelRecord>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CancelRecord {
+    id: String,
+    canceled_at: Option<String>,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -171,6 +192,38 @@ pub(super) fn review_records(
         .collect())
 }
 
+/// When each of `tickets` was canceled, in Unix seconds by native ticket id. A ticket without a
+/// recorded time is absent.
+#[implements("FR-071-AC-5")]
+pub(super) fn cancel_times(
+    linear: &dyn GraphQl,
+    tickets: &BTreeSet<String>,
+) -> Result<BTreeMap<String, i64>, String> {
+    let tickets = tickets.iter().collect::<Vec<_>>();
+    let mut times = BTreeMap::new();
+    for chunk in tickets.chunks(TICKETS_PER_QUERY) {
+        let filter = json!({ "id": { "in": chunk } });
+        let found: Vec<CancelRecord> = read_all_pages(|after| {
+            let data = linear.call(
+                CANCEL_TIMES_QUERY,
+                json!({ "after": after, "filter": filter }),
+            )?;
+            let data: IssueData = serde_json::from_value(data)
+                .map_err(|error| format!("unexpected tracker response: {error}"))?;
+            Ok(Page {
+                items: data.issues.nodes,
+                has_next: data.issues.page_info.has_next_page,
+                cursor: data.issues.page_info.end_cursor,
+            })
+        })?;
+        times.extend(found.into_iter().filter_map(|ticket| {
+            let at = time_seconds(ticket.canceled_at.as_deref()?)?;
+            Some((ticket.id, at))
+        }));
+    }
+    Ok(times)
+}
+
 fn now() -> i64 {
     crate::work_scope::now_ms().div_euclid(1000)
 }
@@ -280,6 +333,10 @@ pub(super) fn unread(evidence: &Evidence) -> Vec<Unavailable> {
     [
         ("Linear tickets", evidence.snapshot.as_ref().err()),
         (
+            "Linear cancel times",
+            evidence.cancel_times.value.as_ref().err(),
+        ),
+        (
             "Linear review records",
             evidence.reviews.value.as_ref().err(),
         ),
@@ -323,10 +380,19 @@ pub(super) fn live(
             .collect::<Vec<_>>();
         review_records(linear, &prs)
     }));
-    let snapshot = linear.and_then(|linear| {
+    let snapshot = linear.clone().and_then(|linear| {
         ReadService::open_default(linear)
             .map_err(|error| error.to_string())
             .and_then(|mut service| current_snapshot(&mut service))
+    });
+    let cancelled = snapshot.as_ref().map_or_else(
+        |_| BTreeSet::new(),
+        |snapshot| cancelled_tickets(&pull_requests, snapshot),
+    );
+    let cancel_times = read(if cancelled.is_empty() {
+        Ok(BTreeMap::new())
+    } else {
+        linear.and_then(|linear| cancel_times(&linear, &cancelled))
     });
     let (lanes, escalations) = match lane_scope::connect(RELAY_TIMEOUT) {
         Ok(mut relay) => (
@@ -339,6 +405,7 @@ pub(super) fn live(
         checked_at,
         pull_requests,
         snapshot,
+        cancel_times,
         reviews,
         lanes,
         escalations,

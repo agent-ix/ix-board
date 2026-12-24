@@ -16,14 +16,14 @@ use super::check::CheckReport;
 use super::evaluate::{Subject, evaluate, name_state};
 use super::fsl::{Evaluator, Job, Verdict, bounded, evaluation, snapshot, witness_text};
 use super::log;
-use super::observe::{Escalation, Evidence, PullRequestRead, Read, observe};
+use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tickets, observe};
 use super::pack::{FactValue, Pack, StatePattern, load_cases};
 use super::replay::replay;
 use super::{Command, FlowCode, PackArgs, Unavailable, sources};
 use crate::fleet::github::{ChangePullRequest, PullRequestReads, fixture};
 use crate::fleet::pr_identity::tests::ticket;
 use crate::review::record::{self, Records};
-use crate::review::tests::recorded_review;
+use crate::review::tests::{recorded_clean_after_findings, recorded_review};
 use crate::{
     Clock, Error, Issue, IssueId, ReadService, WorkflowStateType, WorkspaceSnapshot,
     WorkspaceSource,
@@ -447,6 +447,7 @@ fn evidence(pr: ChangePullRequest, issues: Vec<Issue>) -> Evidence {
             issues,
             fetched_at: DAY + 700,
         }),
+        cancel_times: source(BTreeMap::new()),
         reviews: source(BTreeMap::new()),
         lanes: source(BTreeMap::new()),
         escalations: source(Vec::new()),
@@ -595,8 +596,33 @@ fn a_cancelled_ticket_is_cancelled_and_not_closed() {
                 issue
             })
             .collect::<Vec<_>>();
-        let change = one(&evidence(pr, issues));
+        let mut read = evidence(pr, issues);
+        // The first was canceled at 210, the second at 220.
+        let needed = cancelled_tickets(&read.pull_requests, read.snapshot.as_ref().unwrap());
+        let ids = read.snapshot.as_ref().unwrap().issues.iter();
+        let times = ids
+            .zip([210, 220])
+            .filter(|(issue, _)| needed.contains(&issue.id.0))
+            .map(|(issue, at)| (issue.id.0.clone(), DAY + at))
+            .collect::<BTreeMap<_, _>>();
+        read.cancel_times = source(times);
+        let change = one(&read);
         assert_eq!(change.tickets.len(), states.len());
+        let last = if states.len() == 1 { 210 } else { 220 };
+        assert_eq!(
+            time(&change, "cancelled_at"),
+            cancelled.then_some(last),
+            "{states:?}"
+        );
+        if cancelled {
+            read.cancel_times = source(BTreeMap::new());
+            let change = one(&read);
+            assert!(change.missing["cancelled_at"].contains("PROG-1"));
+            assert_eq!(yes(&change, "cancelled"), Some(true));
+            read.cancel_times.value = Err("linear down".into());
+            assert!(one(&read).missing["cancelled_at"].contains("linear down"));
+            assert_eq!(sources::unread(&read)[0].source, "Linear cancel times");
+        }
         assert_eq!(yes(&change, "closed"), Some(closed), "{states:?}");
         assert_eq!(yes(&change, "cancelled"), Some(cancelled), "{states:?}");
         assert_eq!(
@@ -634,20 +660,18 @@ fn the_end_of_a_wait_is_read_or_missing_and_never_assumed() {
         time(&completed("2025-12-31T00:00:00Z"), "wait_ended_at"),
         None
     );
-    // Linear gives no end for a canceled blocker; its last update bounds it.
-    let canceled = |updated: Option<&'static str>| {
-        waited(&move |blocker| {
-            blocker.state_type = WorkflowStateType::Canceled;
-            blocker.updated_at = updated.map(str::to_owned);
-        })
-    };
-    for updated in [None, Some("2026-01-01T00:05:00Z")] {
-        assert!(canceled(updated).missing["wait_ended_at"].contains("PROG-2"));
-    }
-    assert_eq!(
-        time(&canceled(Some("2025-12-31T00:00:00Z")), "wait_ended_at"),
-        None
-    );
+    // A canceled blocker ends the wait at its cancel time, when that is recorded.
+    let mut blocker = ticket("PROG-2", &[]);
+    blocker.state_type = WorkflowStateType::Canceled;
+    let mut canceled = evidence(pull_request(42), vec![own.clone(), blocker]);
+    assert!(one(&canceled).missing["wait_ended_at"].contains("PROG-2"));
+    let needed = cancelled_tickets(&canceled.pull_requests, canceled.snapshot.as_ref().unwrap());
+    assert_eq!(needed.iter().collect::<Vec<_>>(), ["PROG-2"]);
+    canceled.cancel_times = source(BTreeMap::from([("PROG-2".into(), DAY + 300)]));
+    assert_eq!(time(&one(&canceled), "wait_ended_at"), Some(300));
+    // It was canceled before the pull request was opened.
+    canceled.cancel_times = source(BTreeMap::from([("PROG-2".into(), DAY - 1)]));
+    assert_eq!(time(&one(&canceled), "wait_ended_at"), None);
 
     // The relay does not record when an escalation was resolved.
     let mut decided = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
@@ -677,7 +701,11 @@ fn pull_request_states() -> Pack {
             &[("review_recorded", true), ("findings_resolved", false)],
             &["findings_recorded_at", "wait_ended_at"],
         ),
-        state("Draft", &[("draft", true)], &["draft_at", "wait_ended_at"]),
+        state(
+            "Draft",
+            &[("draft", true)],
+            &["draft_at", "findings_resolved_at", "wait_ended_at"],
+        ),
         state(
             "Asked",
             &[],
@@ -725,6 +753,13 @@ fn the_start_of_a_state_is_the_one_its_entry_names() {
             .contains("findings_recorded_at")
     );
 
+    // Resolving them starts the draft again.
+    let mut resolved = evidence(pull_request(42), vec![own.clone(), blocker.clone()]);
+    resolved.pull_requests[0].pr = read.pull_requests[0].pr.clone();
+    resolved.pull_requests[0].pr.head = "b".repeat(40);
+    resolved.reviews = reviews(Some('b'));
+    assert_eq!(start(&placed(&resolved)), ("Draft".into(), 120));
+
     // A wait that ended later starts the state again.
     blocker.completed_at = Some("2026-01-01T00:05:00Z".into());
     read.snapshot.as_mut().unwrap().issues = vec![own.clone(), blocker.clone()];
@@ -735,12 +770,13 @@ fn the_start_of_a_state_is_the_one_its_entry_names() {
     assert!(change.missing["in_state_since"].contains("e1"));
     assert!(!change.facts.contains_key("in_state_since"));
 
-    // A state without a start, and a state that is not known.
+    // A state without a recorded start, and a state that is not known.
     blocker.state_type = WorkflowStateType::Started;
     read.snapshot.as_mut().unwrap().issues = vec![own, blocker];
     let change = placed(&read);
     assert_eq!(change.state.as_deref(), Some("Held"));
-    assert!(change.missing["in_state_since"].contains("does not say"));
+    assert_eq!(time(&change, "in_state_since"), None);
+    assert!(!change.missing.contains_key("in_state_since"));
     read.snapshot = Err("linear down".into());
     let change = placed(&read);
     assert_eq!(change.state, None);
@@ -816,6 +852,7 @@ fn tickets_from_an_expired_cache_after_a_failed_read_are_not_read() {
         "closed",
         "closed_at",
         "cancelled",
+        "cancelled_at",
         "blocked",
         "wait_ended_at",
         "assigned",
@@ -863,6 +900,17 @@ fn review_facts_are_for_the_current_head() {
     assert_eq!(time(&change, "review_passed_at"), None);
     assert_eq!(change.facts["review_rounds"].value, FactValue::Integer(1));
     assert_eq!(time(&change, "findings_recorded_at"), Some(60));
+    assert_eq!(time(&change, "findings_resolved_at"), None);
+
+    // A later clean review neither records the open findings again nor resolves them.
+    let later = record::read(&recorded_clean_after_findings());
+    assert_eq!(later.reviews.len(), 2);
+    let mut both = evidence(pull_request(42), issues());
+    both.reviews = source(BTreeMap::from([("native-1".to_owned(), later)]));
+    let change = one(&both);
+    assert_eq!(yes(&change, "findings_resolved"), Some(false));
+    assert_eq!(time(&change, "findings_recorded_at"), Some(60));
+    assert_eq!(time(&change, "findings_resolved_at"), None);
 
     // The head moved past the review.
     open.pull_requests[0].pr.head = "b".repeat(40);
@@ -878,6 +926,7 @@ fn review_facts_are_for_the_current_head() {
     assert_eq!(time(&change, "review_passed_at"), Some(120));
     assert_eq!(change.facts["review_rounds"].value, FactValue::Integer(2));
     assert_eq!(time(&change, "findings_recorded_at"), None);
+    assert_eq!(time(&change, "findings_resolved_at"), Some(120));
 
     // Another pull request's record says nothing about this one.
     open.pull_requests[0].pr.number = 43;
@@ -898,6 +947,7 @@ fn an_ambiguous_review_record_leaves_the_review_facts_missing() {
         "review_passed_at",
         "review_rounds",
         "findings_recorded_at",
+        "findings_resolved_at",
     ] {
         assert!(change.missing[fact].contains("incomplete"), "{fact}");
     }
@@ -1127,6 +1177,33 @@ fn every_record_of_a_ticket_that_names_the_pull_request_is_read() {
         &[pull_request(42)],
     )
     .unwrap_err();
+    assert!(error.contains("no more responses"), "{error}");
+}
+
+#[test]
+#[trace("FR-071-AC-5")]
+fn cancel_times_are_read_for_the_tickets_asked_for() {
+    let page = |nodes: Value, next: Option<&str>| json!({ "issues": { "nodes": nodes, "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next } } });
+    let linear = Canned {
+        responses: RefCell::new(vec![
+            page(
+                json!([{ "id": "n1", "canceledAt": "2026-01-01T00:05:00.250Z" }]),
+                Some("next"),
+            ),
+            page(json!([{ "id": "n2", "canceledAt": null }]), None),
+        ]),
+        calls: RefCell::default(),
+    };
+    let asked = ["n1".to_owned(), "n2".to_owned()].into();
+    assert_eq!(
+        sources::cancel_times(&linear, &asked).unwrap(),
+        BTreeMap::from([("n1".to_owned(), DAY + 300)])
+    );
+    let calls = linear.calls.borrow();
+    assert_eq!(calls[0]["filter"]["id"]["in"], json!(["n1", "n2"]));
+    assert_eq!(calls[1]["after"], "next");
+    drop(calls);
+    let error = sources::cancel_times(&linear, &asked).unwrap_err();
     assert!(error.contains("no more responses"), "{error}");
 }
 

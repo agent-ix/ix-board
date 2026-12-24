@@ -185,14 +185,18 @@ pub(super) fn name_state(pack: &Pack, subject: &mut Subject) {
     }
 }
 
-/// The latest time the entry reads its start from, or why there is none.
+/// The latest time the entry reads its start from, null when it names none, or why the start is
+/// not known.
 fn entered(entry: Option<&StatePattern>, subject: &Subject) -> Result<Observed, String> {
     let entry = entry.ok_or("the state is not known")?;
     if entry.entered_from.is_empty() {
-        return Err(format!(
-            "the pack does not say when {} was entered",
-            entry.state
-        ));
+        // The state follows from the facts, so it is known as of their latest read.
+        let read_at = subject.facts.values().map(|fact| &fact.read_at).max();
+        return Ok(Observed {
+            value: FactValue::Time(None),
+            source: format!("the pack names no start for {}", entry.state),
+            read_at: read_at.cloned().unwrap_or_default(),
+        });
     }
     let mut latest: Option<(i64, Observed)> = None;
     for name in &entry.entered_from {

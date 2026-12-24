@@ -1848,3 +1848,15 @@ pub(crate) fn recorded_review(fixed_at: Option<char>) -> Vec<MarkerComment> {
     }
     fake.comments.into_inner()
 }
+
+/// The comments of a review with two open findings and a later clean review of the same head.
+pub(crate) fn recorded_clean_after_findings() -> Vec<MarkerComment> {
+    let fake = Fake::default();
+    posted(
+        &fake,
+        &review_request("code-review", 'a'),
+        &with_findings("SR-001", two_findings()),
+    );
+    posted(&fake, &review_request("rust-review", 'a'), &clean("SR-002"));
+    fake.comments.into_inner()
+}
