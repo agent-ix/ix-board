@@ -447,12 +447,14 @@ fn fail(out: &mut dyn Write, err: &mut dyn Write, error: &ReviewError) -> u8 {
     error.code.exit()
 }
 
+/// Reads the `.md` files under `spec/` of a repository (`owner/name`) at a commit.
+type ReadRecords<'a> = &'a dyn Fn(&str, &str) -> Result<Vec<MarkdownFile>, String>;
+
 /// The tracker and repository a command runs against.
 pub(crate) struct Env<'a> {
     pub tracker: &'a dyn Fn() -> Result<Box<dyn Tracker + 'a>, ReviewError>,
     pub diff: &'a dyn Fn(&Path) -> Box<dyn Diff>,
-    /// The `.md` files under `spec/` of a repository (`owner/name`) at a commit.
-    pub records: &'a dyn Fn(&str, &str) -> Result<Vec<MarkdownFile>, String>,
+    pub records: ReadRecords<'a>,
     pub gate: &'a dyn Fn(&GateArgs, &mut dyn Write) -> u8,
 }
 
