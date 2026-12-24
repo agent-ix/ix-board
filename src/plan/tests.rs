@@ -717,18 +717,61 @@ fn next_leaves_out_the_changes_of_an_ended_batch_and_lists_them_apart() {
     let ended: Vec<_> = next
         .ended
         .iter()
-        .map(|e| {
-            (
-                e.item.as_str(),
-                e.container.as_str(),
-                e.container_state.as_str(),
-            )
-        })
+        .map(|e| (e.item.as_str(), e.batch.as_str(), e.batch_state.as_str()))
         .collect();
     assert_eq!(
         ended,
         [("EX-1", "B1", "Emptied"), ("EX-2", "B1", "Emptied")]
     );
+}
+
+#[test]
+#[trace("FR-075-AC-11")]
+fn a_change_that_went_on_to_a_later_batch_is_not_left_out_for_an_earlier_one() {
+    let mut desk = Desk::with_jobs(3);
+    for job in tickets(1..=3) {
+        desk.moves(&job, &["clear"]);
+    }
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets([1, 2]), None)
+    });
+    desk.moves("B1", &["empty"]);
+    // The ended batch keeps its members, so EX-1 may join a new batch.
+    desk.done("batch create", |e| {
+        e.batch_create("B2", &tickets([1]), None)
+    });
+    let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+    let offered: Vec<_> = next.queue.iter().map(|t| t.item.as_str()).collect();
+    assert_eq!(offered, ["B2", "EX-3"]);
+    let ended: Vec<_> = next.ended.iter().map(|e| e.item.as_str()).collect();
+    assert_eq!(ended, ["EX-2"]);
+    // When that later batch ends too, EX-1 is left out for it.
+    desk.moves("B2", &["empty"]);
+    let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+    let ended: Vec<_> = next
+        .ended
+        .iter()
+        .map(|e| (e.item.as_str(), e.batch.as_str()))
+        .collect();
+    assert_eq!(ended, [("EX-1", "B2"), ("EX-2", "B1")]);
+}
+
+#[test]
+#[trace("FR-075-AC-11")]
+fn an_ended_landing_group_leaves_out_nothing() {
+    let mut desk = sealed(rules());
+    desk.done("landing add", |e| e.landing_add("L1", "B1"));
+    desk.done("landing add", |e| e.landing_add("L1", "B3"));
+    desk.moves("L1", &["close", "refuse", "unload"]);
+    assert_eq!(desk.state("L1"), "Unloaded");
+    // Its batches are still Loaded and still to land, so they and their changes are not hidden.
+    let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+    let offered: Vec<_> = next.queue.iter().map(|t| t.item.as_str()).collect();
+    assert!(
+        offered.contains(&"B1") && offered.contains(&"B3"),
+        "{offered:?}"
+    );
+    assert!(next.ended.is_empty(), "{:?}", next.ended);
 }
 
 #[test]

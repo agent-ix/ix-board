@@ -149,8 +149,8 @@ pub(super) fn next(report: &NextReport) -> String {
     }
     for ended in &report.next.ended {
         lines.push(format!(
-            "left out {}: its {} ended in {}",
-            ended.item, ended.container, ended.container_state
+            "left out {}: its batch {} ended in {}",
+            ended.item, ended.batch, ended.batch_state
         ));
     }
     for waiting in &report.next.waiting {

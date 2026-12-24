@@ -486,8 +486,10 @@ the command makes. Such operations, and `assign`, are not made with `plan move`.
 those it goes from landing groups to batches to changes, from the state furthest
 along to the first, and then by the plan order. A batch is offered as one unit.
 An item that waits is listed with its reason and never offered. A change whose
-batch ended (or a batch whose landing group ended) is never offered either: it is
-listed as `left out`, with the batch and its final state.
+last batch ended is never offered either: it is listed as `left out`, with the
+batch and its final state. A change that went on to a later batch is judged by
+that batch, and an ended landing group leaves out nothing, because its batches
+may still land.
 
 ### Writes and output
 

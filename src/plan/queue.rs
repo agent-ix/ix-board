@@ -56,33 +56,29 @@ pub(super) fn container(
     Ok(None)
 }
 
-/// The container that held `id` and is final: its kind, name and final state.
-pub(super) fn ended_container(
+/// The batch that ended with the change `id` in it, and its final state. It is the last batch
+/// that held the change, so a change that went on to a later batch is not left out because of an
+/// earlier one. Only a change has one: an ended landing group keeps batches that may still land.
+pub(super) fn ended_batch(
     plan: &Plan,
     rules: &Rules,
     id: &str,
-) -> Result<Option<(Kind, String, String)>, PlanError> {
-    let holders = match plan.kind(id) {
-        Some(Kind::Change) => plan
-            .batches
-            .iter()
-            .filter(|batch| batch.members.iter().any(|member| member == id))
-            .map(|batch| (Kind::Batch, &batch.name, &batch.status))
-            .collect::<Vec<_>>(),
-        Some(Kind::Batch) => plan
-            .landing_groups
-            .iter()
-            .filter(|group| group.members.iter().any(|member| member.batch == id))
-            .map(|group| (Kind::LandingGroup, &group.name, &group.status))
-            .collect(),
-        Some(Kind::LandingGroup) | None => Vec::new(),
-    };
-    for (kind, name, status) in holders {
-        if rules.lifecycle(kind, name, status)?.is_final(&status.state) {
-            return Ok(Some((kind, name.clone(), status.state.clone())));
-        }
+) -> Result<Option<(String, String)>, PlanError> {
+    if plan.kind(id) != Some(Kind::Change) {
+        return Ok(None);
     }
-    Ok(None)
+    let last = plan
+        .batches
+        .iter()
+        .rev()
+        .find(|batch| batch.members.iter().any(|member| member == id));
+    let Some(batch) = last else {
+        return Ok(None);
+    };
+    let ended = rules
+        .lifecycle(Kind::Batch, &batch.name, &batch.status)?
+        .is_final(&batch.status.state);
+    Ok(ended.then(|| (batch.name.clone(), batch.status.state.clone())))
 }
 
 /// The ids in the queue of `id`, itself included, in order.
@@ -141,15 +137,15 @@ pub struct Waiting {
     pub wait: Option<Wait>,
 }
 
-/// An item left out because the batch or landing group that held it has ended.
+/// A change left out because the last batch that held it has ended.
 #[derive(Clone, Debug, Serialize)]
 pub struct Ended {
     /// Its id.
     pub item: String,
-    /// The batch or landing group that ended.
-    pub container: String,
-    /// The final state of that container.
-    pub container_state: String,
+    /// The batch that ended.
+    pub batch: String,
+    /// The final state of that batch.
+    pub batch_state: String,
 }
 
 /// What a lane may take, first first, and what waits.
@@ -159,7 +155,7 @@ pub struct Queue {
     pub queue: Vec<Takeable>,
     /// Items that would be in it if they did not wait.
     pub waiting: Vec<Waiting>,
-    /// Items left out because their batch or landing group ended.
+    /// Changes left out because their last batch ended.
     pub ended: Vec<Ended>,
 }
 
@@ -186,11 +182,11 @@ pub fn next(plan: &Plan, rules: &Rules, lane: &str) -> Result<Queue, PlanError> 
             if lifecycle.is_final(state) || container(plan, rules, id)?.is_some() {
                 continue;
             }
-            if let Some((_, name, final_state)) = ended_container(plan, rules, id)? {
+            if let Some((batch, final_state)) = ended_batch(plan, rules, id)? {
                 ended.push(Ended {
                     item: id.to_owned(),
-                    container: name,
-                    container_state: final_state,
+                    batch,
+                    batch_state: final_state,
                 });
                 continue;
             }
