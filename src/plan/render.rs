@@ -103,16 +103,6 @@ pub(super) fn show(report: &ShowReport) -> String {
                 .map(|event| format!("  {}", event_text(event))),
         );
     }
-    lines.extend(report.requests.iter().filter_map(|request| {
-        request.failed.as_ref().map(|why| {
-            format!(
-                "TEST BUILD FAILED for {} on main {} (submitted: {}): {why}",
-                request.group,
-                request.base,
-                request.submitted.as_deref().unwrap_or("?")
-            )
-        })
-    }));
     lines.join("\n")
 }
 
@@ -148,6 +138,16 @@ pub(super) fn changed(report: &Changed) -> String {
                 .as_ref()
                 .map_or_else(String::new, |id| format!(" (submitted: {id})"))
         )
+    }));
+    lines.extend(report.requests.iter().filter_map(|request| {
+        request.failed.as_ref().map(|why| {
+            format!(
+                "TEST BUILD FAILED for {} on main {} (submitted: {}): {why}",
+                request.group,
+                request.base,
+                request.submitted.as_deref().unwrap_or("?")
+            )
+        })
     }));
     lines.join("\n")
 }

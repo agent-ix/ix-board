@@ -1720,7 +1720,6 @@ pub fn collect_history(
                 frame: *frame,
                 metrics: BTreeMap::new(),
                 requested: None,
-                submitted: None,
             };
             match &workspace {
                 Ok(snapshot) => {

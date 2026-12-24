@@ -33,7 +33,7 @@ pub(super) fn describe(status: &str, request: &str) -> Result<String, String> {
             if let Some(signal) = row.request.signal {
                 line.push_str(&format!(", signal {signal}"));
             }
-            if let Some(message) = &row.request.trace.message {
+            if let Some(message) = &row.request.trace.diagnostic.message {
                 line.push_str(&format!(": {message}"));
             }
             line
