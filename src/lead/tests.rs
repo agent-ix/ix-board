@@ -778,3 +778,34 @@ fn only_a_non_stop_check_refreshes_a_stale_snapshot_once() {
     );
     assert_eq!(reads(&r), 1);
 }
+
+struct RecordingReader(std::sync::Mutex<Vec<(Option<String>, Vec<String>)>>);
+
+impl crate::fleet::activity::Reader for RecordingReader {
+    fn read(&self, target: Option<&str>, argv: &[&str], _: Duration) -> Result<String, String> {
+        self.0.lock().unwrap().push((
+            target.map(str::to_owned),
+            argv.iter().map(|arg| (*arg).to_owned()).collect(),
+        ));
+        Ok(r#"{"version":3,"observed_at_ms":1,"binding":{"machine":"terra","pane":"w27:p2","session":"s","process_id":1,"kind":"claude","address":"terra:FPC:2"},"assignments":[],"scope":null,"paused":null}"#.to_owned())
+    }
+}
+
+#[test]
+#[trace("FR-057-AC-2")]
+fn a_lane_on_another_machine_is_read_there_over_its_ssh_target() {
+    let reader = RecordingReader(Default::default());
+    let target = Target {
+        lane: "terra:FPC:2".to_owned(),
+        program: "FPC".to_owned(),
+    };
+    let work = read_work_over(&reader, &target, "cave", Duration::from_secs(1)).unwrap();
+    assert_eq!(work.binding.address, "terra:FPC:2");
+    let calls = reader.0.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0.as_deref(), Some("cave"));
+    assert_eq!(
+        calls[0].1,
+        ["agent-msg", "work", "--lead", "terra:FPC:2", "snapshot"]
+    );
+}

@@ -32,8 +32,8 @@ pub use probe::{
 pub use collect::collect_probe;
 use ix_trace_rs::implements;
 pub use lifecycle::{
-    AgentAvailability, AgentId, Availability, EvidenceSource, Lifecycle, WorkerCounts,
-    WorkerObservation, WorkerRole, WorkerState, count_workers,
+    AgentAvailability, AgentId, Availability, CLAUDE_METADATA_NO_TIMESTAMP, EvidenceSource,
+    Lifecycle, WorkerCounts, WorkerObservation, WorkerRole, WorkerState, count_workers,
 };
 pub use probe::{
     MAX_PROTOCOL_BYTES, PROBE_VERSION, ProbeEnvelope, ProbeResponse, serve_probe,

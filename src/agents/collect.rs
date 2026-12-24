@@ -949,7 +949,7 @@ fn collect_claude(
                     };
                     worker.state_changed_at = None;
                     worker.timestamp_unavailable_reason =
-                        Some("claude_metadata_has_no_lifecycle_timestamp".into());
+                        Some(crate::agents::CLAUDE_METADATA_NO_TIMESTAMP.into());
                 }
             }
             Err(reason) => worker.issues.push(reason.into()),
