@@ -1621,6 +1621,8 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
     let events = desk.done("controller", |e| e.controller());
     let made = events
         .iter()
+        // The changes read as merged while batched: the notes of FR-076-AC-23 are not moves.
+        .filter(|e| e.operation.is_some())
         .map(|e| (e.item.as_str(), e.operation.as_deref()))
         .collect::<Vec<_>>();
     assert_eq!(made, [("L1", Some("add")), ("B1", Some("join_landing"))]);
@@ -2584,4 +2586,39 @@ fn a_group_test_result_is_recorded_with_its_reason_only_for_the_head_it_ran_on()
         desk.plan.landing_group("L1").unwrap().status.state,
         "Refused"
     );
+}
+
+#[test]
+#[trace("FR-076-AC-23")]
+fn a_merge_outside_the_plan_is_noted_once_even_when_the_ticket_is_already_closed() {
+    let sources = Sources::at("aaa");
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(2);
+    // EX-1 was never walked through the plan: its pull requests merged and its ticket closed.
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "closed", true);
+    // EX-2's pull request has not merged.
+    sources.say("EX-2", "checked", false);
+    sources.say("EX-2", "closed", false);
+    let events = desk.done("controller", |e| e.controller());
+    let noted = events
+        .iter()
+        .filter(|e| e.item == "EX-1" && e.reason.is_some())
+        .collect::<Vec<_>>();
+    assert_eq!(noted.len(), 1, "{events:?}");
+    let reason = noted[0].reason.as_deref().unwrap();
+    assert!(
+        reason.contains("merged while the change is Listed"),
+        "{reason}"
+    );
+    assert!(reason.contains("its ticket is already closed"), "{reason}");
+    assert_eq!(noted[0].command, "controller");
+    // No state is invented: the change stays where the lifecycle has it.
+    assert_eq!(desk.state("EX-1"), "Listed");
+    assert!(events.iter().all(|e| e.item != "EX-2"));
+    // Said once.
+    let again = desk.done("controller", |e| e.controller());
+    assert!(again.iter().all(|e| e.item != "EX-1"), "{again:?}");
+    // A change whose merge the lifecycle does make from its state is not noted: it moves.
+    assert!(*sources.closed.borrow() == Vec::<String>::new());
 }
