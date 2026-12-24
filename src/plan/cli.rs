@@ -694,7 +694,7 @@ fn write_at(
 }
 
 /// The plan of `program`, or the part that concerns `item`.
-#[implements("FR-075-AC-16")]
+#[implements("FR-075-AC-16", "FR-081-AC-3")]
 pub(super) fn show(
     program: &ProgramDefinition,
     item: Option<&str>,

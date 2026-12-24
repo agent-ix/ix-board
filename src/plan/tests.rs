@@ -2277,7 +2277,10 @@ fn replay_plan_case(case: &serde_json::Value) {
         );
     }
     if let Some(next) = case["next"].as_object() {
-        let lane = next["lane"].as_str().unwrap_or(LANE);
+        let lane = next
+            .get("lane")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(LANE);
         let queue = queue::next(&desk.plan, &desk.rules, lane).unwrap();
         let offered = queue
             .queue
