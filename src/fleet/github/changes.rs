@@ -480,6 +480,32 @@ mod tests {
     }
 
     #[test]
+    #[trace("FR-072-AC-4", "FR-072-AC-5")]
+    fn one_pull_request_is_read_under_the_name_github_gives_its_repository() {
+        let answer =
+            |node: &str| format!(r#"{{"data":{{"repository":{{"pullRequest":{node}}}}}}}"#);
+        let (address, server) = fixture::serve(vec![
+            answer(&node(1, "MERGEABLE", None, "2026-01-03T00:00:00Z")),
+            answer("null"),
+            r#"{"data":null,"errors":[{"message":"no such repository"}]}"#.to_owned(),
+        ]);
+        let reads = reads(address);
+        let read = |repository: &str| reads.change_pull_request(repository, 1);
+        // The caller spelled the repository in another case, or by its name before a rename.
+        let found = read("Example-Org/Old-Name").unwrap();
+        assert_eq!(found.repository, "example-org/example");
+        assert_eq!((found.number, found.head), (1, "a".repeat(40)));
+        assert!(read("example-org/example").is_err());
+        assert!(
+            read("example-org/example")
+                .unwrap_err()
+                .contains("no such repository")
+        );
+        assert!(read("no-owner").is_err());
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+
+    #[test]
     #[trace("FR-071-AC-5")]
     fn the_last_push_is_the_newest_activity_that_moved_the_branch() {
         let entry = |kind: &str, at: &str| {
