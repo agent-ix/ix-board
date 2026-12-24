@@ -13,6 +13,9 @@ pub mod check;
 pub mod evaluate;
 pub mod fsl;
 pub mod log;
+pub mod measured;
+#[cfg(test)]
+mod measured_tests;
 pub(crate) mod observe;
 pub mod pack;
 pub mod replay;
@@ -109,6 +112,23 @@ pub enum Command {
     /// Report which open and recently merged changes of a program break a rule of the pack.
     #[command(after_help = EXIT_HELP)]
     Check(CheckArgs),
+    /// Check saved Prometheus query results and nightly trace extracts against the pack's rules.
+    #[command(after_help = EXIT_HELP)]
+    Snapshot(SnapshotArgs),
+}
+
+/// `flow snapshot` inputs.
+#[derive(Args, Debug)]
+pub struct SnapshotArgs {
+    /// A `flow-metrics/1` file of saved Prometheus instant-query responses; repeatable.
+    #[arg(long, value_name = "FILE")]
+    pub metrics: Vec<PathBuf>,
+    /// A `flow-traces/1` nightly trace extract; repeatable.
+    #[arg(long, value_name = "FILE")]
+    pub traces: Vec<PathBuf>,
+    /// The pack and the evaluator.
+    #[command(flatten)]
+    pub pack: PackArgs,
 }
 
 /// Where the pack is, for every command that reads one.
@@ -245,6 +265,21 @@ pub fn observe_changes(
     Ok(ObservedChanges { subjects, heads })
 }
 
+#[implements("FR-073-AC-4")]
+fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
+    if args.metrics.is_empty() && args.traces.is_empty() {
+        return Err(FlowError::new(
+            FlowCode::Source,
+            "no snapshot: name one with --metrics or --traces",
+        ));
+    }
+    let (pack, evaluator) = args.pack.open()?;
+    let observed_at = crate::work_scope::now_ms().div_euclid(1000);
+    let report = measured::check(&pack, evaluator, &args.metrics, &args.traces, observed_at)?;
+    print(&report, report.render_text(), json);
+    Ok(report.clean())
+}
+
 fn print(report: &impl Serialize, text: String, json: bool) {
     if json {
         println!(
@@ -267,6 +302,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
                 report.mismatched == 0
             }),
         Command::Check(args) => check_live(&args, json),
+        Command::Snapshot(args) => check_snapshots(&args, json),
     };
     match clean {
         Ok(true) => ExitCode::SUCCESS,
