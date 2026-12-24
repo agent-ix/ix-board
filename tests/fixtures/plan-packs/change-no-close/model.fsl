@@ -1,0 +1,16 @@
+language "ix:native" edition "1-draft";
+domain "example/job";
+object Bound {
+  most: Integer;
+}
+population bounds: Bound;
+object TakeOnlyClearedFacts {
+  assigned: Boolean;
+  ticket_ready: Boolean;
+}
+population takeOnlyCleared: TakeOnlyClearedFacts;
+object FinishOnlyCheckedFacts {
+  done: Boolean;
+  checked: Boolean;
+}
+population finishOnlyChecked: FinishOnlyCheckedFacts;

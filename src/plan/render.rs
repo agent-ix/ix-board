@@ -128,11 +128,15 @@ pub(super) fn changed(report: &Changed) -> String {
     }));
     lines.extend(report.requests.iter().map(|request| {
         format!(
-            "TEST ASKED for {} in {} on main {}: {}",
+            "TEST ASKED for {} in {} on main {}: {}{}",
             request.group,
             request.repository,
             request.base,
-            request.members.join(", ")
+            request.members.join(", "),
+            request
+                .submitted
+                .as_ref()
+                .map_or_else(String::new, |id| format!(" (submitted: {id})"))
         )
     }));
     lines.join("\n")

@@ -319,3 +319,179 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
         }
     }
 }
+
+const COMPLETE_STATES: &str = r#"
+query CompleteStates($id: String!) {
+  issue(id: $id) { id state { type } team { states(first: 50) { nodes { id name type position } } } }
+}"#;
+
+const COMPLETE_UPDATE: &str = r#"
+mutation CompleteIssue($id: String!, $stateId: String!) {
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+}"#;
+
+#[derive(Deserialize)]
+struct StateNode {
+    id: String,
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    position: f64,
+}
+#[derive(Deserialize)]
+struct StatesTeam {
+    states: Nodes<StateNode>,
+}
+#[derive(Deserialize)]
+struct StateKind {
+    #[serde(rename = "type")]
+    kind: String,
+}
+#[derive(Deserialize)]
+struct StatesIssue {
+    id: String,
+    state: StateKind,
+    team: StatesTeam,
+}
+#[derive(Deserialize)]
+struct StatesData {
+    issue: Option<StatesIssue>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateData {
+    issue_update: Success,
+}
+
+impl<G: GraphQl> LinearTracker<G> {
+    /// Moves the ticket `key` to its team's completed state: the one named `Done`, else the first
+    /// by position.
+    ///
+    /// # Errors
+    ///
+    /// The ticket or its states cannot be read, or the tracker refuses the update.
+    pub fn complete(&self, key: &str) -> Result<(), String> {
+        let data: StatesData = self.call(COMPLETE_STATES, json!({"id": key}))?;
+        let issue = data
+            .issue
+            .ok_or_else(|| format!("ticket {key} not found"))?;
+        match issue.state.kind.as_str() {
+            "completed" => return Ok(()),
+            "canceled" | "duplicate" => {
+                return Err(format!(
+                    "{key} was cancelled or is a duplicate, and is left as it is"
+                ));
+            }
+            _ => {}
+        }
+        let mut completed = issue
+            .team
+            .states
+            .nodes
+            .into_iter()
+            .filter(|state| state.kind == "completed")
+            .collect::<Vec<_>>();
+        completed.sort_by(|a, b| a.position.total_cmp(&b.position));
+        let state = completed
+            .iter()
+            .find(|state| state.name == "Done")
+            .or_else(|| completed.first())
+            .ok_or_else(|| format!("the team of {key} has no completed state"))?;
+        let updated: UpdateData = self.call(
+            COMPLETE_UPDATE,
+            json!({"id": issue.id, "stateId": state.id}),
+        )?;
+        if updated.issue_update.success {
+            Ok(())
+        } else {
+            Err(format!("tracker did not complete {key}"))
+        }
+    }
+}
+
+#[cfg(test)]
+mod complete_tests {
+    use std::cell::RefCell;
+
+    use ix_trace_rs::trace;
+    use serde_json::{Value, json};
+
+    use super::{GraphQl, LinearTracker};
+
+    /// Answers each call with the next response and keeps what was asked.
+    struct Replies {
+        answers: RefCell<Vec<Result<Value, String>>>,
+        asked: RefCell<Vec<(String, Value)>>,
+    }
+
+    impl Replies {
+        fn new(answers: Vec<Result<Value, String>>) -> Self {
+            let mut answers = answers;
+            answers.reverse();
+            Self {
+                answers: RefCell::new(answers),
+                asked: RefCell::new(Vec::new()),
+            }
+        }
+    }
+
+    impl GraphQl for &Replies {
+        fn call(&self, query: &str, variables: Value) -> Result<Value, String> {
+            self.asked.borrow_mut().push((query.to_owned(), variables));
+            self.answers.borrow_mut().pop().expect("an answer")
+        }
+    }
+
+    fn states(kind: &str, completed: Value) -> Value {
+        json!({"issue": {"id": "issue-1", "state": {"type": kind},
+            "team": {"states": {"nodes": completed}}}})
+    }
+
+    fn done_states() -> Value {
+        json!([
+            {"id": "s-2", "name": "Shipped", "type": "completed", "position": 2.0},
+            {"id": "s-1", "name": "Done", "type": "completed", "position": 3.0},
+            {"id": "s-0", "name": "Todo", "type": "unstarted", "position": 0.0}
+        ])
+    }
+
+    #[test]
+    #[trace("FR-076-AC-17")]
+    fn complete_moves_an_open_ticket_to_the_state_named_done() {
+        let replies = Replies::new(vec![
+            Ok(states("started", done_states())),
+            Ok(json!({"issueUpdate": {"success": true}})),
+        ]);
+        LinearTracker(&replies).complete("EX-1").unwrap();
+        let asked = replies.asked.borrow();
+        assert_eq!(asked[1].1, json!({"id": "issue-1", "stateId": "s-1"}));
+    }
+
+    #[test]
+    #[trace("FR-076-AC-17")]
+    fn complete_leaves_a_done_ticket_alone_and_refuses_a_cancelled_one() {
+        let replies = Replies::new(vec![Ok(states("completed", done_states()))]);
+        LinearTracker(&replies).complete("EX-1").unwrap();
+        assert_eq!(replies.asked.borrow().len(), 1);
+        for kind in ["canceled", "duplicate"] {
+            let replies = Replies::new(vec![Ok(states(kind, done_states()))]);
+            let error = LinearTracker(&replies).complete("EX-1").unwrap_err();
+            assert!(error.contains("cancelled"), "{error}");
+            assert_eq!(replies.asked.borrow().len(), 1);
+        }
+    }
+
+    #[test]
+    #[trace("FR-076-AC-17")]
+    fn complete_names_a_team_without_a_completed_state_and_a_refused_update() {
+        let replies = Replies::new(vec![Ok(states("started", json!([])))]);
+        let error = LinearTracker(&replies).complete("EX-1").unwrap_err();
+        assert!(error.contains("no completed state"), "{error}");
+        let replies = Replies::new(vec![
+            Ok(states("started", done_states())),
+            Ok(json!({"issueUpdate": {"success": false}})),
+        ]);
+        let error = LinearTracker(&replies).complete("EX-1").unwrap_err();
+        assert!(error.contains("did not complete"), "{error}");
+    }
+}

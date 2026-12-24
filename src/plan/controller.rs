@@ -9,7 +9,7 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use super::PlanError;
-use super::document::Kind;
+use super::document::{Event, Kind};
 use super::edit::Editor;
 use super::queue::{container, members};
 use crate::flow::fsl::Verdict;
@@ -42,6 +42,9 @@ pub struct Request {
     pub base: String,
     /// The batches of the group, in merge order.
     pub members: Vec<String>,
+    /// The id of the build the controller submitted for it in this run, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submitted: Option<String>,
 }
 
 impl Editor<'_> {
@@ -169,34 +172,171 @@ impl Editor<'_> {
 
     /// Asks for the test of every landing group that waits for one, on the main head it recorded.
     /// A group waits for its test while it is in a state an operation that records the base leads
-    /// to, so the request is made again on every run until its result is recorded.
+    /// to, so the request is listed again on every run until its result is recorded. When the
+    /// operation declares a command to ask with, the controller runs it once for each base and
+    /// records that it did; a command that fails is listed in `skipped` and tried again.
     fn request_waiting_tests(&mut self) -> Result<(), PlanError> {
         let rules = self.rules();
         let Ok(kind) = rules.of(Kind::LandingGroup) else {
             return Ok(());
         };
-        let waiting_states = kind
+        let waiting = kind
             .pack
             .operations
             .iter()
             .filter(|(_, declared)| declared.records_base)
-            .flat_map(|(operation, _)| kind.lifecycle.leads_to(operation))
+            .flat_map(|(operation, declared)| {
+                kind.lifecycle
+                    .leads_to(operation)
+                    .into_iter()
+                    .map(move |state| (state, operation.as_str(), &declared.asks))
+            })
             .collect::<Vec<_>>();
         let mut asked = Vec::new();
         for group in &self.plan.landing_groups {
+            let Some((_, operation, asks)) = waiting
+                .iter()
+                .find(|(state, ..)| *state == group.status.state.as_str())
+            else {
+                continue;
+            };
             if group.status.wait.is_none()
-                && waiting_states.contains(&group.status.state.as_str())
                 && let Some(base) = &group.base
             {
-                asked.push(Request {
-                    group: group.name.clone(),
-                    repository: group.repository.clone(),
-                    base: base.clone(),
-                    members: members(&self.plan, &group.name),
-                });
+                asked.push((
+                    Request {
+                        group: group.name.clone(),
+                        repository: group.repository.clone(),
+                        base: base.clone(),
+                        members: members(&self.plan, &group.name),
+                        submitted: None,
+                    },
+                    (*operation).to_owned(),
+                    (*asks).clone(),
+                    group.requested.as_deref() == Some(base.as_str()),
+                ));
             }
         }
-        self.requests.extend(asked);
+        for (mut request, operation, asks, already) in asked {
+            if !asks.is_empty() && !already {
+                match self.submit_test(&request, &asks) {
+                    Ok(id) => {
+                        request.submitted = Some(id);
+                        if let Some(group) = self
+                            .plan
+                            .landing_groups
+                            .iter_mut()
+                            .find(|group| group.name == request.group)
+                        {
+                            group.requested = Some(request.base.clone());
+                        }
+                    }
+                    Err(reason) => self.skip(&request.group, &operation, reason),
+                }
+            }
+            self.requests.push(request);
+        }
+        Ok(())
+    }
+
+    /// Runs the declared command for `request` and records that it was submitted.
+    #[implements("FR-076-AC-18")]
+    fn submit_test(&mut self, request: &Request, asks: &[String]) -> Result<String, String> {
+        let command = asks
+            .iter()
+            .map(|part| {
+                part.replace("{group}", &request.group)
+                    .replace("{repository}", &request.repository)
+                    .replace("{base}", &request.base)
+                    .replace("{members}", &request.members.join(","))
+            })
+            .collect::<Vec<_>>();
+        let id = self
+            .rules()
+            .observations()
+            .ok_or_else(|| "no builder was given".to_owned())
+            .and_then(|sources| sources.submit(&command))?;
+        self.plan.history.push(Event {
+            reason: Some(format!(
+                "submitted the test of {} on main {}: {id}",
+                request.group, request.base
+            )),
+            ..self.event(&request.group)
+        });
+        Ok(id)
+    }
+
+    /// Closes the ticket in the tracker when the facts the pack names for it hold, and records
+    /// that it did. The facts the pack declares false are true afterwards, so a move that waits
+    /// for the ticket to be closed is due in the same run. A ticket that cannot be closed is
+    /// listed in `skipped` and tried again on the next run.
+    #[implements("FR-076-AC-17")]
+    fn close_ticket_after_merge(
+        &mut self,
+        ticket: &str,
+        pack: &crate::flow::pack::Pack,
+        facts: &mut Option<Result<BTreeMap<String, FactValue>, String>>,
+    ) -> Result<(), PlanError> {
+        let rules = self.rules();
+        let Some(change) = self.plan.change(ticket) else {
+            return Ok(());
+        };
+        if change.status.wait.is_some()
+            || rules
+                .lifecycle(Kind::Change, ticket, &change.status)?
+                .is_final(&change.status.state)
+        {
+            return Ok(());
+        }
+        let read = facts.get_or_insert_with(|| {
+            rules
+                .observations()
+                .ok_or_else(|| "no source of the change's facts was given".to_owned())
+                .and_then(|sources| sources.change_facts(ticket))
+        });
+        let Ok(observed) = read else {
+            return Ok(());
+        };
+        if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
+            return Ok(());
+        }
+        match rules
+            .observations()
+            .map(|sources| sources.closes_ticket(ticket))
+        {
+            Some(Ok(true)) | None => {}
+            Some(Ok(false)) => {
+                self.skip(
+                    ticket,
+                    "close ticket",
+                    "its pull requests only refer to the ticket (Refs): a pull request closes it \
+                     by saying `Closes` before it",
+                );
+                return Ok(());
+            }
+            Some(Err(reason)) => {
+                self.skip(ticket, "close ticket", reason);
+                return Ok(());
+            }
+        }
+        let closed = rules
+            .observations()
+            .ok_or_else(|| "no tracker was given".to_owned())
+            .and_then(|sources| sources.close_ticket(ticket));
+        match closed {
+            Ok(()) => {
+                for (name, wanted) in &pack.closes_ticket {
+                    if !wanted {
+                        observed.insert(name.clone(), FactValue::Boolean(true));
+                    }
+                }
+                self.plan.history.push(Event {
+                    reason: Some(format!("closed {ticket} in the tracker after its merge")),
+                    ..self.event(ticket)
+                });
+            }
+            Err(reason) => self.skip(ticket, "close ticket", reason),
+        }
         Ok(())
     }
 
@@ -208,6 +348,9 @@ impl Editor<'_> {
         }
         let pack = &rules.of(Kind::Change)?.pack;
         let mut facts: Option<Result<BTreeMap<String, FactValue>, String>> = None;
+        if !pack.closes_ticket.is_empty() {
+            self.close_ticket_after_merge(ticket, pack, &mut facts)?;
+        }
         for _ in 0..MOST_MOVES_PER_CHANGE {
             let Some(change) = self.plan.change(ticket) else {
                 return Ok(());

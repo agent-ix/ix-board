@@ -12,7 +12,7 @@
     { "cmd": "assign", "item": "EX-2", "lane": "host-a:demo:two" },
     { "cmd": "move", "item": "EX-2", "operations": ["begin", "present"] },
     { "cmd": "move", "item": "EX-2", "operations": ["finish"], "expect": { "refused": "cannot be told", "code": "refused" } },
-    { "cmd": "say", "ticket": "EX-1", "fact": "checked", "value": true },
+    { "cmd": "say", "facts": { "EX-1": { "checked": true } } },
     { "cmd": "move", "item": "EX-1", "operations": ["finish"] }
   ],
   "state": { "EX-1": "Done", "EX-2": "Checking" },

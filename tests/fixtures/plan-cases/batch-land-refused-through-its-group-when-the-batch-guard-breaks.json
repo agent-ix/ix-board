@@ -10,7 +10,7 @@
     { "cmd": "landing create", "group": "L1" },
     { "cmd": "landing add", "group": "L1", "batch": "B1" },
     { "cmd": "move", "item": "L1", "operations": ["close", "clear"] },
-    { "cmd": "say", "ticket": "EX-2", "fact": "reviewed", "value": false },
+    { "cmd": "say", "facts": { "EX-2": { "reviewed": false } } },
     { "cmd": "move", "item": "L1", "operations": ["deliver"], "expect": { "refused": "ShipOnlyReviewed", "code": "refused" } }
   ],
   "state": { "B1": "Loaded", "L1": "Cleared" }

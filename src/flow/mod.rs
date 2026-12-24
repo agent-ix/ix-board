@@ -298,6 +298,8 @@ pub struct ObservedChanges {
     pub subjects: Vec<evaluate::Subject>,
     /// The head commit of each pull request, by subject id.
     pub heads: std::collections::BTreeMap<String, String>,
+    /// The description of each pull request, by subject id.
+    pub bodies: std::collections::BTreeMap<String, String>,
 }
 
 /// The subjects `flow check` would evaluate for `repositories`, and the heads of their pull
@@ -328,7 +330,21 @@ pub fn observe_changes(
             )
         })
         .collect();
-    Ok(ObservedChanges { subjects, heads })
+    let bodies = evidence
+        .pull_requests
+        .iter()
+        .map(|read| {
+            (
+                format!("{}#{}", read.pr.repository, read.pr.number),
+                read.pr.body.clone(),
+            )
+        })
+        .collect();
+    Ok(ObservedChanges {
+        subjects,
+        heads,
+        bodies,
+    })
 }
 
 #[implements("FR-073-AC-4")]

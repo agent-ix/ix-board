@@ -9,4 +9,5 @@ Environment=IX_BOARD_HOST=%H
 # IX_BOARD_PLAN_CHANGE_PACK, IX_BOARD_PLAN_BATCH_PACK, IX_BOARD_PLAN_LANDING_PACK, IX_BOARD_FLOW_PACK
 # and IX_BOARD_FSL: the declared pack directories and the evaluator.
 EnvironmentFile=%h/.config/ix-board/plan-controller.env
+KillMode=process
 ExecStart=%h/.local/bin/ix-board plan --program %i controller

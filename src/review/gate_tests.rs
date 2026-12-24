@@ -31,6 +31,7 @@ fn pull_request(at: char) -> ChangePullRequest {
         number: 42,
         url: "https://github.com/example-org/example-repo/pull/42".into(),
         title: "a change".into(),
+        body: String::new(),
         head_ref: "dev/x".into(),
         head: head(at),
         head_repository: None,
