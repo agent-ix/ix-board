@@ -126,6 +126,24 @@ Reconcile is read-only. It groups merged PRs with open tickets, completed ticket
    competing projects and tickets to identify work that may be crowding out the
    goal.
 
+7. Before merging a pull request, check its review record with the declared rule
+   pack. The pack and the repository's assurance profiles name the required
+   review methods; `--method` only adds one:
+
+   ```bash
+   ix-board review merge-ready --ticket <T> --pr <owner>/<repo>#<n> --head <full sha> --pack <DIR>
+   ```
+
+   Merge only on exit 0, in the plain form and as a command of its own:
+
+   ```bash
+   gh pr merge <n> -R <owner>/<repo> --squash --admin --match-head-commit <full sha>
+   ```
+
+   Write the values out. `ix-board review gate` makes the same check as a hook
+   on that command, and refuses any other form of a merge. See
+   [the merge gate](../../../docs/cli-reference.md#ix-board-review-gate).
+
 ## Preserve the result
 
 - Treat ix-board output as authoritative for readiness, ordering, project status, dependencies, scope membership, and blockers. Do not reconstruct those facts from issue descriptions or comments.

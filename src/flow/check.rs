@@ -73,7 +73,7 @@ impl CheckReport {
 
     /// The report as text.
     #[must_use]
-    #[implements("FR-071-AC-8")]
+    #[implements("FR-071-AC-8", "FR-071-AC-14")]
     pub fn render_text(&self) -> String {
         let mut lines = vec![format!(
             "{} at {}: {} changes in {} repositories, {} findings, {} could not be told",
@@ -111,6 +111,11 @@ impl CheckReport {
                 .map(|(name, fact)| format!("{name}={}", fact.value))
                 .collect::<Vec<_>>();
             lines.push(format!("    facts: {}", facts.join(" ")));
+            for (name, fact) in &finding.facts {
+                if let Some(detail) = &fact.detail {
+                    lines.push(format!("    {name}: {detail}"));
+                }
+            }
         }
         if self.assessment.findings.is_empty() {
             lines.push("  (none)".to_owned());

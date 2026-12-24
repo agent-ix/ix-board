@@ -19,11 +19,12 @@ use super::log;
 use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tickets, observe};
 use super::pack::{FactValue, Pack, StatePattern, load_cases};
 use super::replay::replay;
-use super::{Command, FlowCode, PackArgs, Unavailable, sources};
+use super::{Command, FlowCode, PackArgs, PackDir, Unavailable, sources};
 use crate::fleet::github::{ChangePullRequest, PullRequestReads, fixture};
 use crate::fleet::pr_identity::tests::ticket;
+use crate::review::ready::declared;
 use crate::review::record::{self, Records};
-use crate::review::tests::{recorded_clean_after_findings, recorded_review};
+use crate::review::tests::{recorded, recorded_clean_after_findings, recorded_review};
 use crate::{
     Clock, Error, Issue, IssueId, ReadService, WorkflowStateType, WorkspaceSnapshot,
     WorkspaceSource,
@@ -84,7 +85,7 @@ struct Cli {
 #[trace("FR-071-AC-1")]
 fn the_pack_and_the_binary_are_named_by_the_caller() {
     let unnamed = PackArgs {
-        pack: None,
+        dir: PackDir::default(),
         fsl: "fsl".into(),
     };
     let error = unnamed.open().unwrap_err();
@@ -105,7 +106,7 @@ fn the_pack_and_the_binary_are_named_by_the_caller() {
     else {
         panic!("not a check");
     };
-    assert_eq!(args.pack.pack, Some("/p".into()));
+    assert_eq!(args.pack.dir.pack, Some("/p".into()));
     assert_eq!(args.pack.fsl, Path::new("/f"));
     assert_eq!(args.merged_within, 24 * 3600);
 
@@ -165,6 +166,26 @@ fn a_missing_or_malformed_pack_or_binary_is_an_error_that_names_it() {
             "twice",
         ),
         ("limits.json", "600", "\"600\"", "limits.json"),
+        (
+            "pack.json",
+            "\"methods\"",
+            "\"about_methods\": 1, \"methods\"",
+            "about_methods",
+        ),
+        (
+            "pack.json",
+            "\"code-review\", \"gap-analysis\"",
+            "",
+            "lists no method",
+        ),
+        (
+            "pack.json",
+            "\"gap-analysis\"",
+            "\"code-review\"",
+            "code-review twice",
+        ),
+        ("pack.json", "\"gap-analysis\"", "\"  \"", "blank"),
+        ("pack.json", "\"gap-analysis\"", "7", "pack.json"),
     ] {
         let dir = edited(file, |text| text.replace(from, to));
         let error = Pack::load(dir.path()).unwrap_err();
@@ -455,7 +476,14 @@ fn evidence(pr: ChangePullRequest, issues: Vec<Issue>) -> Evidence {
 }
 
 fn one(evidence: &Evidence) -> Subject {
-    let mut changes = observe(evidence);
+    one_requiring(evidence, &[])
+}
+
+/// The one change of `evidence` when the pack requires `methods`.
+fn one_requiring(evidence: &Evidence, methods: &[&str]) -> Subject {
+    let mut pack = example();
+    pack.required_reviews = methods.iter().map(|method| (*method).to_owned()).collect();
+    let mut changes = observe(evidence, &declared(&pack));
     assert_eq!(changes.len(), 1);
     changes.remove(0)
 }
@@ -933,6 +961,134 @@ fn review_facts_are_for_the_current_head() {
     assert_eq!(yes(&one(&open), "review_recorded"), Some(false));
 }
 
+/// The change of pull request 42 at `head` with one ticket per list of review comments.
+fn reviewed_on(head: char, tickets: Vec<Vec<crate::MarkerComment>>) -> Evidence {
+    let mut evidence = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
+    evidence.pull_requests[0].pr.head = head.to_string().repeat(40);
+    evidence.reviews = source(
+        tickets
+            .iter()
+            .enumerate()
+            .map(|(at, comments)| (format!("native-{at}"), record::read(comments)))
+            .collect(),
+    );
+    evidence
+}
+
+#[test]
+#[trace("FR-071-AC-14")]
+fn a_review_is_recorded_only_when_every_required_method_has_a_record_for_the_head() {
+    let both = ["code-review", "gap-analysis"];
+    let detail = |change: &Subject| change.facts["review_recorded"].detail.clone();
+
+    // One of the two methods has no record.
+    let half = reviewed_on('a', vec![recorded(&[("code-review", 'a')])]);
+    let change = one_requiring(&half, &both);
+    assert_eq!(yes(&change, "review_recorded"), Some(false));
+    assert_eq!(yes(&change, "findings_resolved"), Some(false));
+    assert_eq!(time(&change, "review_passed_at"), None);
+    assert_eq!(
+        detail(&change).as_deref(),
+        Some("no review record for the current head by gap-analysis")
+    );
+    let change = one_requiring(&half, &both[..1]);
+    assert_eq!(yes(&change, "review_recorded"), Some(true));
+    assert_eq!(detail(&change), None);
+    assert_eq!(yes(&one(&half), "review_recorded"), Some(true));
+
+    // Both have one, on one ticket or on two.
+    for tickets in [
+        vec![recorded(&[("code-review", 'a'), ("gap-analysis", 'a')])],
+        vec![
+            recorded(&[("code-review", 'a')]),
+            recorded(&[("gap-analysis", 'a')]),
+        ],
+    ] {
+        let change = one_requiring(&reviewed_on('a', tickets), &both);
+        assert_eq!(yes(&change, "review_recorded"), Some(true));
+        assert_eq!(yes(&change, "findings_resolved"), Some(true));
+        assert_eq!(detail(&change), None);
+    }
+
+    // The record of one is for an older head.
+    let older = reviewed_on(
+        'b',
+        vec![recorded(&[("code-review", 'a'), ("gap-analysis", 'b')])],
+    );
+    let change = one_requiring(&older, &both);
+    assert_eq!(yes(&change, "review_recorded"), Some(false));
+    assert!(detail(&change).unwrap().ends_with("by code-review"));
+
+    // Without any record both are missing.
+    let change = one_requiring(&reviewed_on('a', Vec::new()), &both);
+    assert_eq!(yes(&change, "review_recorded"), Some(false));
+    assert!(
+        detail(&change)
+            .unwrap()
+            .ends_with("by code-review, gap-analysis")
+    );
+}
+
+#[test]
+#[trace("FR-071-AC-14")]
+fn a_required_method_that_rests_on_an_unmeasured_final_fix_is_not_told() {
+    let lead = |method: &str| {
+        let mut comments = recorded(&[(method, 'a'), ("gap-analysis", 'b')]);
+        let mut fix = comments[0].clone();
+        fix.id = Some("lead".into());
+        fix.created_at = Some("2026-01-01T00:05:00Z".into());
+        fix.body = format!(
+            "<!-- lead-record repo=example-org/example-repo pr=example-repo#42 kind=final-fix from={} head={} fnd=SR-001/FND-001 -->",
+            "a".repeat(40),
+            "b".repeat(40)
+        );
+        comments.push(fix);
+        one_requiring(&reviewed_on('b', vec![comments]), &["code-review"])
+    };
+    assert!(lead("code-review").missing["review_recorded"].contains("final fix"));
+    // A method without any record is missing whatever the fix holds.
+    assert_eq!(yes(&lead("rust-review"), "review_recorded"), Some(false));
+}
+
+#[test]
+#[trace("FR-071-AC-14")]
+fn the_report_names_the_missing_method_with_the_finding() {
+    let Some(evaluator) = fsl("missing method report") else {
+        return;
+    };
+    // A pack whose rule reads the review fact under the name the source gives it.
+    let dir = edited("pack.json", |text| {
+        text.replace(
+            "\"merged\": \"boolean\", \"closed\": \"boolean\"",
+            "\"merged\": \"boolean\", \"review_recorded\": \"boolean\"",
+        )
+    });
+    for file in ["model.fsl", "rules.fsl"] {
+        let path = dir.path().join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(path, text.replace("closed", "review_recorded")).unwrap();
+    }
+    let pack = Pack::load(dir.path()).unwrap();
+    let mut evidence = reviewed_on('a', vec![recorded(&[("code-review", 'a')])]);
+    evidence.pull_requests[0].pr.merged_at = Some(DAY + 100);
+    let checked = CheckReport {
+        format: "flow-check/1",
+        program: "P".into(),
+        observed_at: super::pack::time_text(evidence.checked_at),
+        merged_within_seconds: 86_400,
+        repositories: Vec::new(),
+        pack: (&pack).into(),
+        evaluator: evaluator.clone(),
+        assessment: evaluate(&pack, &evaluator, observe(&evidence, &declared(&pack))).unwrap(),
+        unavailable: Vec::new(),
+    };
+    let text = checked.render_text();
+    assert!(
+        text.contains("review_recorded: no review record for the current head by gap-analysis"),
+        "{text}"
+    );
+}
+
 #[test]
 #[trace("FR-071-AC-6")]
 fn an_ambiguous_review_record_leaves_the_review_facts_missing() {
@@ -1032,7 +1188,7 @@ fn a_check_lists_findings_and_what_it_could_not_tell_in_a_fixed_order() {
         repositories: vec!["example-org/example-repo".into()],
         pack: (&pack).into(),
         evaluator: evaluator.clone(),
-        assessment: evaluate(&pack, &evaluator, observe(&evidence)).unwrap(),
+        assessment: evaluate(&pack, &evaluator, observe(&evidence, &[])).unwrap(),
         unavailable: Vec::new(),
     };
     let checked = run();
@@ -1215,7 +1371,7 @@ fn each_run_appends_one_line_per_subject_to_the_log() {
     };
     let pack = example();
     let evidence = evidence(pull_request(42), vec![ticket("PROG-1", &[])]);
-    let assessment = evaluate(&pack, &evaluator, observe(&evidence)).unwrap();
+    let assessment = evaluate(&pack, &evaluator, observe(&evidence, &[])).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.jsonl");
     for run in 0..2 {

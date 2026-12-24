@@ -14,7 +14,7 @@ use super::evaluate::Subject;
 use super::pack::{FactValue, time_seconds};
 use crate::fleet::github::ChangePullRequest;
 use crate::fleet::pr_identity::{self, BlockIdentity};
-use crate::review::ready::{self, ReadyRequest, Reason};
+use crate::review::ready::{self, ReadyRequest, Reason, Required, Requirements};
 use crate::review::record::{self, Records};
 use crate::{Issue, IssueId, WorkflowStateType, WorkspaceSnapshot};
 
@@ -166,10 +166,12 @@ pub(super) fn cancelled_tickets(
 }
 
 /// What the review records say about one head.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 struct Reviewed {
-    /// A review covers the head.
+    /// A review covers the head, and so does one by every required method.
     recorded: bool,
+    /// The required methods without a record for the head.
+    unreviewed: Vec<String>,
     /// A finding of a review covering the head is open.
     open: bool,
     /// Distinct heads the records name.
@@ -195,27 +197,34 @@ impl crate::review::Diff for Unmeasured {
 
 /// Reads the records of every ticket for `pr`. The coverage and finding rules are those of
 /// `review merge-ready`.
-#[implements("FR-071-AC-6")]
+#[implements("FR-071-AC-6", "FR-071-AC-14")]
 fn reviewed(
     pr: &ChangePullRequest,
+    required: &[Required],
     records: &BTreeMap<String, Records>,
 ) -> Result<Reviewed, String> {
     let key = format!("{}#{}", pr.repository, pr.number);
     let short = record::pr_key(&key).ok_or("the pull request has no record key")?;
     let mut heads = BTreeSet::new();
     let mut result = Reviewed::default();
+    let mut judged = Vec::new();
     for (ticket, records) in records {
         let diff = Unmeasured::default();
         let request = ReadyRequest {
             ticket: ticket.clone(),
             pr: key.clone(),
             head: pr.head.clone(),
-            methods: Vec::new(),
+            requirements: Requirements {
+                methods: required.to_vec(),
+                ..Requirements::default()
+            },
         };
         let readiness =
             ready::evaluate(&request, ticket, records, &diff).map_err(|error| error.to_string())?;
         let mut none = false;
         let mut covered = true;
+        // A required method has a record, but not one that is known to reach this head.
+        let mut unreviewed = false;
         let mut open = BTreeSet::new();
         for reason in &readiness.reasons {
             match reason {
@@ -233,13 +242,16 @@ fn reviewed(
                 Reason::UnboundDispositions { .. } => {
                     return Err("a disposition record binds to no review".to_owned());
                 }
-                Reason::MethodNotReviewed { .. } => {}
+                Reason::MethodNotReviewed { reviewed_head, .. } => {
+                    unreviewed |= reviewed_head.is_some();
+                }
             }
         }
+        judged.push(readiness.reasons.clone());
         if none {
             continue;
         }
-        if !covered && diff.0.get() {
+        if (!covered || unreviewed) && diff.0.get() {
             return Err("coverage depends on a final fix whose diff was not measured".to_owned());
         }
         let mut latest = None;
@@ -280,6 +292,11 @@ fn reviewed(
         }
     }
     result.heads = i64::try_from(heads.len()).unwrap_or(i64::MAX);
+    result.unreviewed = ready::unreviewed(required, &judged)
+        .into_iter()
+        .map(|(method, _)| method)
+        .collect();
+    result.recorded &= result.unreviewed.is_empty();
     Ok(result)
 }
 
@@ -304,6 +321,7 @@ fn draft_since(pr: &ChangePullRequest) -> Result<i64, String> {
 /// The facts of one pull request with its tickets.
 struct Observer<'a> {
     evidence: &'a Evidence,
+    required: &'a [Required],
     issues: Vec<&'a Issue>,
     by_id: BTreeMap<&'a IssueId, &'a Issue>,
 }
@@ -631,16 +649,16 @@ impl Observer<'_> {
         Ok(latest)
     }
 
-    #[implements("FR-071-AC-6")]
+    #[implements("FR-071-AC-6", "FR-071-AC-14")]
     fn review_facts(&self, change: &mut Subject, pr: &ChangePullRequest) {
         let reviews = &self.evidence.reviews;
         let outcome = reviews
             .value
             .as_ref()
             .map_err(|error| format!("review records were not read: {error}"))
-            .and_then(|records| reviewed(pr, records));
-        let fact = |value: &dyn Fn(Reviewed) -> FactValue| -> Fact {
-            outcome.clone().map(|reviewed| {
+            .and_then(|records| reviewed(pr, self.required, records));
+        let fact = |value: &dyn Fn(&Reviewed) -> FactValue| -> Fact {
+            outcome.as_ref().map_err(Clone::clone).map(|reviewed| {
                 (
                     value(reviewed),
                     "Linear review records".to_owned(),
@@ -648,7 +666,7 @@ impl Observer<'_> {
                 )
             })
         };
-        let resolved = |r: Reviewed| r.recorded && !r.open;
+        let resolved = |r: &Reviewed| r.recorded && !r.open;
         set(
             change,
             "review_recorded",
@@ -679,13 +697,25 @@ impl Observer<'_> {
             "findings_resolved_at",
             fact(&|r| FactValue::Time(r.resolved.filter(|_| resolved(r)))),
         );
+        if let Ok(reviewed) = &outcome
+            && !reviewed.unreviewed.is_empty()
+        {
+            change.explain(
+                "review_recorded",
+                format!(
+                    "no review record for the current head by {}",
+                    reviewed.unreviewed.join(", ")
+                ),
+            );
+        }
     }
 }
 
-/// The facts of every change in `evidence`, ordered by repository and number.
+/// The facts of every change in `evidence`, ordered by repository and number. `required` are the
+/// review methods the pack requires of each.
 #[must_use]
 #[implements("FR-071-AC-5", "FR-071-AC-8")]
-pub fn observe(evidence: &Evidence) -> Vec<Subject> {
+pub fn observe(evidence: &Evidence, required: &[Required]) -> Vec<Subject> {
     let issues = evidence
         .snapshot
         .as_ref()
@@ -693,6 +723,7 @@ pub fn observe(evidence: &Evidence) -> Vec<Subject> {
         .unwrap_or_default();
     let observer = Observer {
         evidence,
+        required,
         by_id: issues.iter().map(|issue| (&issue.id, *issue)).collect(),
         issues,
     };
