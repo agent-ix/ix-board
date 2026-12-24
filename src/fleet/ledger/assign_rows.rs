@@ -147,7 +147,8 @@ impl AssignLedger for AssignSink {
 ///
 /// # Errors
 ///
-/// A ledger or relay read failure, or receipt history with a coverage gap.
+/// A ledger or relay read failure, or receipt history with a coverage gap other than retention
+/// (see [`unrecoverable_gaps`]).
 #[implements("FR-039-AC-13")]
 pub fn record_action_sends(
     config: &FleetConfig,
@@ -174,14 +175,15 @@ pub fn record_action_sends(
         .map_err(|e| e.to_string())
 }
 
-/// The coverage gaps that lose receipts the tick could still match. A retention gap only says
-/// the relay no longer holds receipts older than its boundary: an action that old can never be
-/// matched, and failing on it would fail every later tick too.
+/// The coverage gaps that fail the read. A retention gap does not: it says the relay holds no
+/// receipts older than its boundary, and the retained interval was read. An action older than
+/// the boundary is still matched with the next retained send to its target, if there is one;
+/// failing on it would fail every later tick too.
 #[implements("FR-039-AC-13")]
 fn unrecoverable_gaps(gaps: &[String]) -> Vec<&str> {
     gaps.iter()
         .map(String::as_str)
-        .filter(|gap| !gap.starts_with("retention:"))
+        .filter(|gap| !crate::fleet::live::is_retention_gap(gap))
         .collect()
 }
 
@@ -281,20 +283,105 @@ fn queue_addr(registry: &RegistryView, queue: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fleet::observed::ObservedEvent;
+    use crate::work_scope::Scope;
     use ix_trace_rs::trace;
     use relay_core::AgentName;
     use relay_core::receipts::{ReceiptEvent, ReceiptOutcome};
+    use std::collections::BTreeMap;
+
+    /// A bus whose registry names the planner session and whose receipt history is one queued
+    /// send of the orchestrator to it, with the coverage gaps the test chooses.
+    struct GapBus {
+        gaps: Vec<String>,
+    }
+
+    const SENDER: &str = "test-server:test-workspace:test-orchestrator";
+    const QUEUE: &str = "session/706c616e6e6572/706c616e6e6572";
+
+    impl AssignBus for GapBus {
+        fn registry(&mut self) -> Result<RegistryView, String> {
+            Ok(RegistryView {
+                now_ms: 4,
+                lanes: Vec::new(),
+                registrations: vec![(
+                    AgentName::try_from(QUEUE.to_owned()).unwrap(),
+                    "planner:one".to_owned(),
+                )],
+            })
+        }
+        fn lane_scopes(&mut self) -> Result<BTreeMap<String, Scope>, String> {
+            Ok(BTreeMap::new())
+        }
+        fn receipt_history(&mut self, _: i64) -> Result<(Vec<ReceiptEvent>, Vec<String>), String> {
+            let receipt = ReceiptEvent {
+                event_id: "event-1".to_owned(),
+                original_id: "message-1".to_owned(),
+                attempt_id: None,
+                outcome: ReceiptOutcome::Queued,
+                sender: SENDER.to_owned(),
+                target: QUEUE.to_owned(),
+                event_time_ms: Some(3),
+                observed_at_ms: 3,
+                evidence: None,
+                reason: None,
+            };
+            Ok((vec![receipt], self.gaps.clone()))
+        }
+        fn lane_events(&mut self, _: &str) -> Result<Vec<ObservedEvent>, String> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn sends_after_reading_with(gaps: Vec<String>) -> (Result<usize, String>, i64) {
+        let (_directory, path) = test_ledger();
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "INSERT INTO tick(started_at,committed_at) VALUES(0,0);
+                 INSERT INTO action(tick_id,kind,lane,emitted_at,target_role,target_addr)
+                   VALUES(1,'need_ready_tickets',NULL,2,'planner','planner:one');",
+            )
+            .unwrap();
+        let config = FleetConfig {
+            ledger_path: Some(path.clone()),
+            ..FleetConfig::default()
+        };
+        let settings = TickSettings {
+            orchestrator: Some(SENDER.to_owned()),
+            ..TickSettings::default()
+        };
+        let result = record_action_sends(&config, &settings, &mut GapBus { gaps });
+        let rows = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM action_send", [], |row| row.get(0))
+            .unwrap();
+        (result, rows)
+    }
 
     #[test]
     #[trace("FR-039-AC-13")]
-    fn a_retention_gap_does_not_fail_the_read_but_another_gap_does() {
-        let retention = "retention: requested_since_ms=1, retention_boundary_ms=2".to_owned();
-        let recording = "recording_gap: start_ms=Some(1), end_ms=Some(2)".to_owned();
-        assert!(unrecoverable_gaps(std::slice::from_ref(&retention)).is_empty());
-        assert_eq!(
-            unrecoverable_gaps(&[retention, recording.clone()]),
-            [recording.as_str()]
+    fn a_retention_gap_still_records_the_retained_sends() {
+        // The text the producer, `collect_receipts`, gives a retention gap.
+        let retention = crate::fleet::live::retention_gap_text(1, 2);
+        assert!(crate::fleet::live::is_retention_gap(&retention));
+        assert_eq!(sends_after_reading_with(vec![retention]), (Ok(1), 1));
+    }
+
+    #[test]
+    #[trace("FR-039-AC-13")]
+    fn any_other_gap_fails_the_read_and_records_nothing() {
+        let (result, rows) = sends_after_reading_with(vec![
+            crate::fleet::live::retention_gap_text(1, 2),
+            "recording_gap: start_ms=Some(1), end_ms=Some(2)".to_owned(),
+        ]);
+        let error = result.expect_err("a recording gap fails the read");
+        assert!(
+            error.starts_with("receipt history is partial: recording_gap"),
+            "{error}"
         );
+        assert!(!error.contains("retention"), "{error}");
+        assert_eq!(rows, 0);
     }
 
     fn test_ledger() -> (tempfile::TempDir, std::path::PathBuf) {
