@@ -451,7 +451,15 @@ pub(super) fn write_plan(
         // The command itself was refused: its own error, not the store's.
         (Err(_), Err(refused)) if refused.code != PlanCode::Store => Err(refused),
         (Err(error), _) | (Ok(_), Err(error)) => Err(error),
-        (Ok(program), Ok((events, cannot_tell, skipped, requests))) => Ok(Changed {
+        (
+            Ok(program),
+            Ok(Applied {
+                events,
+                cannot_tell,
+                skipped,
+                requests,
+            }),
+        ) => Ok(Changed {
             format: "plan-change/1",
             program: program.name().to_owned(),
             revision: program.revision(),
@@ -463,6 +471,13 @@ pub(super) fn write_plan(
     }
 }
 
+/// What a change did to a plan, before it is written.
+struct Applied {
+    events: Vec<Event>,
+    cannot_tell: Vec<Untold>,
+    skipped: Vec<Skipped>,
+    requests: Vec<Request>,
+}
 /// Applies `change` to `scope`, or leaves it as it was.
 #[implements("FR-075-AC-17")]
 fn applied(
@@ -470,7 +485,7 @@ fn applied(
     rules: &Rules,
     write: &Write<'_>,
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
-) -> Result<(Vec<Event>, Vec<Untold>, Vec<Skipped>, Vec<Request>), PlanError> {
+) -> Result<Applied, PlanError> {
     let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, now_ms());
     change(&mut editor)?;
     let events = editor.events().to_vec();
@@ -486,7 +501,12 @@ fn applied(
         )));
     }
     *scope = edited;
-    Ok((events, editor.untold, editor.skipped, editor.requests))
+    Ok(Applied {
+        events,
+        cannot_tell: editor.untold,
+        skipped: editor.skipped,
+        requests: editor.requests,
+    })
 }
 
 /// One write at exactly `revision`.
