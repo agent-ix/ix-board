@@ -425,7 +425,7 @@ mod complete_tests {
     use ix_trace_rs::trace;
     use serde_json::{Value, json};
 
-    use super::{GraphQl, LinearTracker};
+    use super::{Completion, GraphQl, LinearTracker};
 
     /// Answers each call with the next response and keeps what was asked.
     struct Replies {
