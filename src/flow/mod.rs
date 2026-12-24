@@ -161,11 +161,16 @@ impl PackDir {
     /// declares `[flow] pack` as something other than a directory name.
     #[implements("FR-071-AC-1", "FR-067-AC-9", "FR-067-AC-13")]
     pub fn load(&self) -> Result<Option<Pack>, FlowError> {
-        let config = if self.pack.is_some() {
-            None
-        } else {
-            declared_config()?
-        };
+        self.load_with(declared_config)
+    }
+
+    /// [`Self::load`] with the configuration file read by `config`, which is called only when
+    /// neither the flag nor the environment names a pack.
+    fn load_with(
+        &self,
+        config: impl FnOnce() -> Result<Option<toml::Value>, FlowError>,
+    ) -> Result<Option<Pack>, FlowError> {
+        let config = if self.pack.is_some() { None } else { config()? };
         self.resolved(config.as_ref())?
             .as_deref()
             .map(Pack::load)
