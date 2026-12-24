@@ -142,10 +142,8 @@ pub(super) fn changed(report: &Changed) -> String {
     lines.extend(report.requests.iter().filter_map(|request| {
         request.failed.as_ref().map(|why| {
             format!(
-                "TEST BUILD FAILED for {} on main {} (submitted: {}): {why}",
-                request.group,
-                request.base,
-                request.submitted.as_deref().unwrap_or("?")
+                "TEST BUILD FAILED for {} on main {}: {why}",
+                request.group, request.base,
             )
         })
     }));

@@ -2319,11 +2319,14 @@ fn a_build_that_failed_after_it_was_submitted_is_read_back_and_reported_on_every
         cannot_tell: Vec::new(),
         skipped: Vec::new(),
         requests: vec![Request {
-            failed: Some("failed failed, exit code 101".to_owned()),
+            failed: Some("build req-1 failed failed, exit code 101".to_owned()),
             ..asked[0].clone()
         }],
     });
-    assert!(text.contains("TEST BUILD FAILED for L1"), "{text}");
+    assert!(
+        text.contains("TEST BUILD FAILED for L1 on main aaa: build req-1 failed"),
+        "{text}"
+    );
 
     // A build that cannot be read back is listed, and does not stop the run.
     *sources.build_state.borrow_mut() = "unreadable".to_owned();

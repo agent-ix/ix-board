@@ -212,20 +212,18 @@ impl Editor<'_> {
                         repository: group.repository.clone(),
                         base: base.clone(),
                         members: members(&self.plan, &group.name),
-                        submitted: group
-                            .submitted
-                            .clone()
-                            .filter(|_| group.requested.as_deref() == Some(base.as_str())),
+                        submitted: None,
                         failed: None,
                     },
                     (*operation).to_owned(),
                     (*asks).clone(),
                     (*reads).clone(),
+                    group.submitted.clone(),
                     group.requested.as_deref() == Some(base.as_str()),
                 ));
             }
         }
-        for (mut request, operation, asks, reads, already) in asked {
+        for (mut request, operation, asks, reads, stored, already) in asked {
             if !asks.is_empty() && !already {
                 match self.submit_test(&request, &asks) {
                     Ok(id) => {
@@ -271,7 +269,9 @@ impl Editor<'_> {
             .ok_or_else(|| "no builder was given".to_owned())
             .and_then(|sources| sources.read_build(&command))?;
         let first = printed.lines().next().unwrap_or_default();
-        Ok(first.starts_with("failed").then(|| first.to_owned()))
+        Ok(first
+            .starts_with("failed")
+            .then(|| format!("build {id} {first}")))
     }
 
     /// Runs the declared command for `request` and records that it was submitted.
