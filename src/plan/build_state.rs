@@ -17,6 +17,8 @@ use crate::fleet::contract::ixbuild;
 /// The status is not readable or has no such request.
 #[implements("FR-076-AC-22")]
 pub(super) fn describe(status: &str, request: &str) -> Result<String, String> {
+    // `ix-build submit` prints `request=<id>`.
+    let request = request.strip_prefix("request=").unwrap_or(request);
     let status = ixbuild::status(status).map_err(|error| error.to_string())?;
     let row = status
         .rows
@@ -80,5 +82,10 @@ mod tests {
         );
         // A request the status does not list cannot be read back.
         assert!(describe(&status("failed", ""), "r2").is_err());
+        // The id as `ix-build submit` prints it.
+        assert_eq!(
+            describe(&status("running", ""), "request=r1").unwrap(),
+            "running"
+        );
     }
 }

@@ -2296,6 +2296,21 @@ fn a_build_that_failed_after_it_was_submitted_is_read_back_and_reported_on_every
         ["build-state".to_owned(), "req-1".to_owned()]
     );
 
+    // A build that cannot be read back is listed, and does not stop the run.
+    *sources.build_state.borrow_mut() = "unreadable".to_owned();
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.operation == "read the build back" && s.reason.contains("not found")),
+        "{skipped:?}"
+    );
+
     // It failed: reported, not submitted again, and reported again on the next run.
     *sources.build_state.borrow_mut() = "failed failed, exit code 101".to_owned();
     for _ in 0..2 {
@@ -2328,21 +2343,66 @@ fn a_build_that_failed_after_it_was_submitted_is_read_back_and_reported_on_every
         "{text}"
     );
 
-    // A build that cannot be read back is listed, and does not stop the run.
-    *sources.build_state.borrow_mut() = "unreadable".to_owned();
-    let events_skipped = {
-        let mut skipped = Vec::new();
-        desk.done("controller", |e| {
-            e.controller()?;
-            skipped = std::mem::take(&mut e.skipped);
-            Ok(())
-        });
-        skipped
-    };
-    assert!(
-        events_skipped
-            .iter()
-            .any(|s| s.operation == "read the build back" && s.reason.contains("not found")),
-        "{events_skipped:?}"
+    // The failure is kept on the group and in its history once, so it is still reported when
+    // ix-build has pruned the finished request.
+    assert_eq!(
+        desk.plan.landing_group("L1").unwrap().failed.as_deref(),
+        Some("build req-1 failed failed, exit code 101")
     );
+    let recorded = desk
+        .plan
+        .history
+        .iter()
+        .filter(|e| {
+            e.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("the test build failed"))
+        })
+        .count();
+    assert_eq!(recorded, 1);
+    *sources.build_state.borrow_mut() = "unreadable".to_owned();
+    let mut pruned = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        pruned = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(
+        pruned[0].failed.as_deref(),
+        Some("build req-1 failed failed, exit code 101")
+    );
+
+    // A move of the group, a retest, forgets the build: the test is submitted again and the
+    // old failure is not reported for it.
+    desk.moves("L1", &["refuse", "retry"]);
+    *sources.build_state.borrow_mut() = String::new();
+    let mut retested = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        retested = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(sources.submitted.borrow().len(), 2);
+    assert_eq!(retested[0].submitted.as_deref(), Some("req-2"));
+    assert_eq!(retested[0].failed, None);
+}
+
+#[test]
+#[trace("FR-076-AC-22")]
+fn a_pack_that_reads_a_build_back_without_asking_for_one_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = std::path::Path::new("tests/fixtures/plan-packs/landing");
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), dir.path().join(entry.file_name())).unwrap();
+    }
+    let pack = std::fs::read_to_string(dir.path().join("pack.json")).unwrap();
+    let without = pack.replace(
+        r#""asks": ["build", "{group}", "{repository}", "{base}", "{members}"],"#,
+        "",
+    );
+    assert_ne!(pack, without);
+    std::fs::write(dir.path().join("pack.json"), without).unwrap();
+    let error = crate::flow::pack::Pack::load(dir.path()).unwrap_err();
+    assert!(error.message.contains("read a build back"), "{error}");
 }

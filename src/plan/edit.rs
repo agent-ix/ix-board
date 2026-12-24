@@ -352,6 +352,18 @@ impl<'a> Editor<'a> {
             status.wait = wait;
             status.ended = ended;
         }
+        if kind == Kind::LandingGroup
+            && let Some(group) = self
+                .plan
+                .landing_groups
+                .iter_mut()
+                .find(|group| group.name == id)
+        {
+            // Whatever was asked for and read back belongs to the move that is left.
+            group.requested = None;
+            group.submitted = None;
+            group.failed = None;
+        }
         if let Some(facts) = settled.facts {
             if let Some(group) = self
                 .plan
@@ -1072,6 +1084,7 @@ impl<'a> Editor<'a> {
             base: None,
             requested: None,
             submitted: None,
+            failed: None,
             status,
         });
         self.plan.history.push(event);

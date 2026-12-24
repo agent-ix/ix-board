@@ -219,11 +219,12 @@ impl Editor<'_> {
                     (*asks).clone(),
                     (*reads).clone(),
                     group.submitted.clone(),
+                    group.failed.clone(),
                     group.requested.as_deref() == Some(base.as_str()),
                 ));
             }
         }
-        for (mut request, operation, asks, reads, stored, already) in asked {
+        for (mut request, operation, asks, reads, stored, kept, already) in asked {
             if !asks.is_empty() && !already {
                 match self.submit_test(&request, &asks) {
                     Ok(id) => {
@@ -241,12 +242,30 @@ impl Editor<'_> {
                     Err(reason) => self.skip(&request.group, &operation, reason),
                 }
             }
-            if already
+            if already && let Some(kept) = kept {
+                // Failed on an earlier run: ix-build may have pruned the request since.
+                request.failed = Some(kept);
+            } else if already
                 && !reads.is_empty()
                 && let Some(id) = stored
             {
                 match self.read_build(&reads, &id) {
-                    Ok(failed) => request.failed = failed,
+                    Ok(Some(failed)) => {
+                        request.failed = Some(failed.clone());
+                        self.plan.history.push(Event {
+                            reason: Some(format!("the test build failed: {failed}")),
+                            ..self.event(&request.group)
+                        });
+                        if let Some(group) = self
+                            .plan
+                            .landing_groups
+                            .iter_mut()
+                            .find(|group| group.name == request.group)
+                        {
+                            group.failed = Some(failed);
+                        }
+                    }
+                    Ok(None) => {}
                     Err(reason) => self.skip(&request.group, "read the build back", reason),
                 }
             }
