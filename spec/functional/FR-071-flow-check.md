@@ -97,7 +97,7 @@ A change's tickets are the ones FR-069 matches to its pull request, else the tic
 
 Linear tickets come from the shared cache while it is within its configured age. A copy that is kept only because Linear could not be read is not a reading: the ticket facts are missing with the reason, and the source is listed as not read. Cancel times are not in that cache, so they are read from Linear for the canceled tickets the check needs, as a source of their own.
 
-Review records are found by the pull request their marker names, on any ticket. A review written as a comment without that marker is not a review record, so a change reviewed only that way has `review_recorded` false. `flow check` has no checkout, so methods that only a repository's assurance profile requires are not part of the fact. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when the coverage of the head or of a required method depends on a `final-fix` record whose diff was not measured, the review facts are missing.
+Review records are found by the pull request their marker names, on any ticket. A review written as a comment without that marker is not a review record, so a change reviewed only that way has `review_recorded` false. `flow check` does not read assurance profiles, which would add a read at the head of every change, so methods that only a profile requires are not part of the fact. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when the coverage of the head or of a required method depends on a `final-fix` record whose diff was not measured, the review facts are missing.
 
 ### Changes observed
 
