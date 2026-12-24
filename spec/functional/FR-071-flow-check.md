@@ -41,7 +41,7 @@ A pack is a directory:
 
 `pack.json` may have a `states` section: `first_match` lists entries of a `state` and the value each fact in `when` must have. The state of a subject is the first entry whose facts all match. It is unknown when a fact that was not read decides an entry before that match; a fact that was read and differs rules an entry out, whatever else is missing.
 
-`states` may also name in `entered_as` the fact that says when a subject entered its state. Each entry then lists in `entered_from` the times the start is read from, and the start is the latest of those that happened. The runner gives the rules this fact in place of any the source supplies. It is missing with the reason when the state is unknown, when the entry has no `entered_from`, when one of its times was not read and when none of them happened. An `entered_from` without `entered_as` is an error.
+`states` may also name in `entered_as` the fact that says when a subject entered its state. Each entry then lists in `entered_from` the times the start is read from, and the start is the latest of those that happened. The runner gives the rules this fact in place of any the source supplies. It is null, no recorded start, for an entry without `entered_from`. It is missing with the reason when the state is unknown, when one of its times was not read and when none of them happened. An `entered_from` without `entered_as` is an error.
 
 The object type of a rule with a limit refers to it in the field `limits`.
 
@@ -76,10 +76,11 @@ A fact carries its value, its source and the time the source was read. A fact th
 | `closed` | At least one ticket of the change is completed, and every other one is completed, canceled or a duplicate. A change whose tickets were all canceled is not closed. |
 | `closed_at` | When the last completed ticket was completed; null while `closed` is false |
 | `cancelled` | Every ticket of the change is canceled or a duplicate |
+| `cancelled_at` | When the last of them entered that status, as Linear records it; null while `cancelled` is false |
 | `assigned` | True when a lane scope lists a ticket of the change. Missing when none does: a lane may hold a whole project, and earlier scopes are not kept. |
 | `ticket_ready` | Always missing: no source records whether the ticket was approved and unblocked when it was assigned |
 | `blocked` | An open ticket of the change has a `blocked by` ticket outside the change that is not completed, canceled or a duplicate. Missing when no such ticket is known and the state of a blocking ticket was not read, as for an archived one. |
-| `wait_ended_at` | The latest end, since the pull request was opened, of a wait of a ticket of the change: when a blocking ticket was completed. Null when no wait ended. Missing when a wait may have ended at a time that is not recorded: a blocking ticket that was canceled and last updated after the pull request was opened, one whose state was not read, or a resolved escalation. |
+| `wait_ended_at` | The latest end, since the pull request was opened, of a wait of a ticket of the change: when a blocking ticket was completed or canceled. Null when no wait ended. Missing when a wait may have ended at a time that is not recorded: a blocking ticket that ended without a time or whose state was not read, or a resolved escalation. |
 | `escalated` | The relay holds an unresolved escalation for a ticket of the change |
 | `review_recorded` | A review record names the pull request and covers its current head under the coverage rule of FR-067 |
 | `findings_resolved` | A review is recorded and no finding of it is open under FR-067 |
@@ -87,11 +88,12 @@ A fact carries its value, its source and the time the source was read. A fact th
 | `review_passed_at` | When the last record of a review with no open finding was posted; null while there is none |
 | `review_requested_at` | The later of the time the pull request was marked ready (its creation if it never was a draft) and `last_push_at`, because a head cannot be frozen for review before it is pushed; null for a draft |
 | `draft_at` | When it was last made a draft, else its creation; null when it is not a draft |
-| `findings_recorded_at` | When the latest record of a review with an open finding was posted; null while no finding of a review of the head is open |
+| `findings_recorded_at` | When the latest record of the reviews that have an open finding was posted; null while no finding of a review of the head is open |
+| `findings_resolved_at` | When the latest disposition round of the reviews that had findings was posted; null while one is open, and when no review of the head had one |
 
 A change's tickets are the ones FR-069 matches to its pull request, else the tickets labelled with the Block its title or branch names. A change without a ticket has no ticket facts.
 
-Linear tickets come from the shared cache while it is within its configured age. A copy that is kept only because Linear could not be read is not a reading: the ticket facts are missing with the reason, and the source is listed as not read.
+Linear tickets come from the shared cache while it is within its configured age. A copy that is kept only because Linear could not be read is not a reading: the ticket facts are missing with the reason, and the source is listed as not read. Cancel times are not in that cache, so they are read from Linear for the canceled tickets the check needs, as a source of their own.
 
 Review records are found by the pull request their marker names, on any ticket. A review written as a comment without that marker is not a review record, so a change reviewed only that way has `review_recorded` false. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when coverage depends on a `final-fix` record whose diff was not measured, the review facts are missing.
 
@@ -128,7 +130,7 @@ With `--log <file>` a check also appends one JSON line per change, so state over
 | FR-071-AC-10 | The same evaluation runs for any pack and for facts from a source other than pull requests, given by name. | Test |
 | FR-071-AC-11 | `--log` creates the file or appends to it, one line per change in one write each, and leaves earlier lines unchanged. A file that cannot be written is an error with exit 4, after the report is printed. | Test |
 | FR-071-AC-12 | The state of each subject is the first entry of the pack's `states` whose facts all match, and is null when an unread fact decides an earlier entry, when no entry matches and when the pack has no `states`. | Test |
-| FR-071-AC-13 | The fact `entered_as` names is the latest time in `entered_from` of the entry that names the state, whatever the source supplies under that name, and is missing with the reason when the state or one of those times is unknown. | Test |
+| FR-071-AC-13 | The fact `entered_as` names is the latest time in `entered_from` of the entry that names the state, whatever the source supplies under that name. It is null for an entry without `entered_from`, and missing with the reason when the state or one of those times is unknown. | Test |
 
 ## Dependencies
 

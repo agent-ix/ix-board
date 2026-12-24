@@ -262,6 +262,7 @@ that did not hold. `state` is null when a fact that decides it was not read.
 A pack can name the fact that says when a change entered its state
 (`states.entered_as`) and, per state, the times it is read from
 (`entered_from`). The latest of those times is the start.
+A state without `entered_from` has no recorded start, and the fact is null.
 
 The JSON report has format `flow-check/1`:
 
