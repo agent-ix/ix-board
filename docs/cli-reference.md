@@ -651,14 +651,16 @@ group whose rule is broken or whose `when` facts hold and prints the main head a
 batches of the test it asks for as `TEST ASKED` lines (and under `requests` in JSON),
 repeated on every run while the group waits for its result; and it makes the moves of a
 change that its sources say are due. It closes the ticket of a merged change in the tracker
-(`closes_ticket` of the change pack), and submits the build a landing group waits for by
-running the command the landing pack declares as `asks` (`{group}`, `{repository}`, `{base}`
-and `{members}` are replaced, and `{program}` with the program), once for each recorded main head.
-`ix-board plan landing test <group> [--gate <program> <args>...]` is the build the kb pack asks
-for: it clones the group's repository with `gh`, merges the pull requests of its batches onto the
-recorded main head in order in a scratch checkout, runs the gate (default `make test`) and
-records `pass_test` or `fail_test`; a pull request that does not merge fails the test and is
-named.
+(`closes_ticket` of the change pack) when a pull request of it says `Closes`, `Fixes` or `Resolves`
+before the identifier in the same sentence without negating it (`Refs` does not close it), and
+submits the build a landing group waits for by running the command the landing pack declares as
+`asks` (`{program}`, `{group}`, `{repository}`, `{base}` and `{members}` are replaced), once for
+each recorded main head.
+`ix-board plan landing test <group> [-- <program> <args>...]` is the build the kb pack asks for: it
+clones the group's repository with `gh`, merges the pull requests of its batches onto the recorded
+main head in order in a scratch checkout, runs the gate (default `make test`; the program and
+arguments after `--`) and records `pass_test` or `fail_test` for the head and state it ran on; a
+pull request that does not merge fails the test and is named.
 A ticket's facts are those every one of its pull requests gives alike. A batch joins a
 landing group only while its pull requests are at the heads recorded when its test passed
 (`records_head`); a push keeps it out until the test passes again. A group or batch the

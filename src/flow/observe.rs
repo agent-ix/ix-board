@@ -745,22 +745,35 @@ pub(crate) fn closes(body: &str, ticket: &str) -> bool {
     const WORDS: [&str; 9] = [
         "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
     ];
-    let mut closing = false;
-    for token in body
-        .split(|c: char| c.is_whitespace() || c == ',' || c == ':' || c == '(' || c == ')')
-        .filter(|token| !token.is_empty())
-    {
-        let word = token.trim_matches(|c: char| !c.is_alphanumeric() && c != '-');
-        let lower = word.to_ascii_lowercase();
-        if WORDS.contains(&lower.as_str()) {
-            closing = true;
-        } else if closing && word.eq_ignore_ascii_case(ticket) {
-            return true;
-        } else if !(lower == "and" || is_identifier(word)) {
-            closing = false;
-        }
-    }
-    false
+    const NEGATIONS: [&str; 9] = [
+        "not", "never", "no", "cannot", "doesn't", "don't", "didn't", "won't", "without",
+    ];
+    // A list of identifiers ends at a line break, a semicolon or a full stop that ends a word.
+    body.split(['\n', ';'])
+        .flat_map(|line| line.split(". "))
+        .any(|clause| {
+            let mut closing = false;
+            let mut negated = false;
+            for token in clause
+                .split(|c: char| c.is_whitespace() || c == ',' || c == ':' || c == '(' || c == ')')
+                .filter(|token| !token.is_empty())
+            {
+                let word =
+                    token.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '\'');
+                let lower = word.to_ascii_lowercase();
+                if NEGATIONS.contains(&lower.as_str()) {
+                    negated = true;
+                    closing = false;
+                } else if WORDS.contains(&lower.as_str()) {
+                    closing = !negated;
+                } else if closing && word.eq_ignore_ascii_case(ticket) {
+                    return true;
+                } else if !(lower == "and" || is_identifier(word)) {
+                    closing = false;
+                }
+            }
+            false
+        })
 }
 
 /// Whether `word` looks like a ticket identifier: letters, a hyphen and digits.
@@ -787,6 +800,17 @@ mod closes_tests {
         assert!(!closes("Part of SWM-1024. Closes SWM-9.", "SWM-1024"));
         assert!(!closes("Closes SWM-1022\n\nRefs SWM-1024", "SWM-1024"));
         assert!(!closes("Closes SWM-10240", "SWM-1024"));
+        assert!(!closes("Closes SWM-9. SWM-1024 stays open.", "SWM-1024"));
+        assert!(!closes(
+            "Closes SWM-9\n\nSWM-1024 is only related.",
+            "SWM-1024"
+        ));
+        assert!(!closes(
+            "Refs SWM-1024; it does not close SWM-1024.",
+            "SWM-1024"
+        ));
+        assert!(!closes("This does not close SWM-1024", "SWM-1024"));
+        assert!(closes("Closes SWM-9.\nCloses SWM-1024.", "SWM-1024"));
         assert!(!closes("", "SWM-1024"));
     }
 }
