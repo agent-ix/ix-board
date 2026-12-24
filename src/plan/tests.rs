@@ -2508,11 +2508,11 @@ fn a_pack_that_reads_a_build_back_without_asking_for_one_is_refused() {
     );
     assert_ne!(pack, without);
     std::fs::write(dir.path().join("pack.json"), without).unwrap();
+    let error = crate::flow::pack::Pack::load(dir.path()).unwrap_err();
+    assert!(error.message.contains("read a build back"), "{error}");
 }
 
 #[test]
-    let error = crate::flow::pack::Pack::load(dir.path()).unwrap_err();
-    assert!(error.message.contains("read a build back"), "{error}");
 #[trace("FR-076-AC-21")]
 fn a_group_test_reads_the_pull_requests_of_its_batches_on_its_recorded_main() {
     let sources = Sources::at("aaa");
