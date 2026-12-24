@@ -46,12 +46,15 @@ pub struct ReviewArgs {
 #[derive(Args, Debug)]
 pub struct ObligationArgs {
     /// The kb note that declares the obligations: its `## Obligations` table.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", env = "IX_BOARD_OBLIGATIONS")]
     pub declared: PathBuf,
     /// Recorded actions, one JSON line each: `{"obligation": id, "at": RFC 3339}`. A file that
-    /// does not exist holds none.
+    /// does not exist holds none. Without it, the program's own file is read (`--program`).
     #[arg(long, value_name = "FILE")]
     pub actions: Option<PathBuf>,
+    /// The program whose recorded actions are read when `--actions` is not given.
+    #[arg(long)]
+    pub program: Option<String>,
     /// The time of the check, RFC 3339; now when omitted.
     #[arg(long, value_name = "TIME")]
     pub at: Option<String>,
@@ -81,9 +84,13 @@ fn reviews(args: &ReviewArgs, json: bool) -> Result<bool, String> {
 
 fn obligations(args: &ObligationArgs, json: bool) -> Result<bool, String> {
     let now = time_arg(args.at.as_deref())?;
+    let actions = match (&args.actions, &args.program) {
+        (None, Some(program)) => Some(program_actions(program)?),
+        (actions, _) => actions.clone(),
+    };
     let report = obligations::check(
         &args.declared,
-        args.actions.as_deref(),
+        actions.as_deref(),
         now,
         args.role.as_deref(),
     )?;
@@ -95,11 +102,14 @@ fn obligations(args: &ObligationArgs, json: bool) -> Result<bool, String> {
 #[derive(Args, Debug)]
 pub struct RecordArgs {
     /// The kb note that declares the obligations.
-    #[arg(long, value_name = "FILE")]
+    #[arg(long, value_name = "FILE", env = "IX_BOARD_OBLIGATIONS")]
     pub declared: PathBuf,
     /// The actions file the line is appended to; created when missing.
     #[arg(long, value_name = "FILE")]
-    pub actions: PathBuf,
+    pub actions: Option<PathBuf>,
+    /// The program whose own actions file is used when `--actions` is not given.
+    #[arg(long)]
+    pub program: Option<String>,
     /// The id of the obligation that was acted on.
     pub obligation: String,
     /// When it was acted on, RFC 3339; now when omitted.
@@ -109,7 +119,12 @@ pub struct RecordArgs {
 
 fn record(args: &RecordArgs) -> Result<(), String> {
     let at = time_arg(args.at.as_deref())?;
-    obligations::record(&args.declared, &args.actions, &args.obligation, at)
+    let actions = match (&args.actions, &args.program) {
+        (Some(path), _) => path.clone(),
+        (None, Some(program)) => program_actions(program)?,
+        (None, None) => return Err("name --actions or --program".to_owned()),
+    };
+    obligations::record(&args.declared, &actions, &args.obligation, at)
 }
 
 fn time_arg(text: Option<&str>) -> Result<i64, String> {
@@ -224,4 +239,22 @@ mod render {
         }
         out.trim_end().to_owned()
     }
+}
+
+/// The actions file of a program, beside the fleet ledger in the user state directory.
+fn program_actions(program: &str) -> Result<PathBuf, String> {
+    let ledger = crate::fleet::ledger::default_path().map_err(|e| e.to_string())?;
+    actions_in(ledger.parent().unwrap_or(&ledger), program)
+}
+
+fn actions_in(state: &std::path::Path, program: &str) -> Result<PathBuf, String> {
+    let plain = !program.is_empty()
+        && program
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        && !program.starts_with('.');
+    if !plain {
+        return Err(format!("`{program}` is not a plain program name"));
+    }
+    Ok(state.join("obligations").join(format!("{program}.jsonl")))
 }
