@@ -1346,6 +1346,7 @@ struct Sources {
     submitted: Rc<RefCell<Vec<Vec<String>>>>,
     no_builder: Rc<RefCell<bool>>,
     no_tracker: Rc<RefCell<bool>>,
+    refs_only: Rc<RefCell<Vec<String>>>,
 }
 
 impl Sources {
@@ -1389,6 +1390,10 @@ impl Observations for Sources {
             .get(ticket)
             .cloned()
             .ok_or_else(|| format!("no pull request of {ticket} was read"))
+    }
+
+    fn closes_ticket(&self, ticket: &str) -> Result<bool, String> {
+        Ok(!self.refs_only.borrow().iter().any(|other| other == ticket))
     }
 
     fn close_ticket(&self, ticket: &str) -> Result<(), String> {
@@ -2214,4 +2219,32 @@ fn the_recorded_plan_cases_replay_as_they_expect() {
         let case = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
         replay_plan_case(&case);
     }
+}
+
+#[test]
+#[trace("FR-076-AC-17")]
+fn a_ticket_that_its_pull_request_only_refers_to_is_not_closed() {
+    let sources = Sources::at("aaa");
+    sources.refs_only.borrow_mut().push("EX-1".to_owned());
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", false);
+    sources.say("EX-1", "closed", false);
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(sources.closed.borrow().is_empty());
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.operation == "close ticket" && s.reason.contains("Refs")),
+        "{skipped:?}"
+    );
 }

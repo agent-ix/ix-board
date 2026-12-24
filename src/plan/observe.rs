@@ -43,6 +43,16 @@ pub trait Observations {
     /// Why none could be read, or that the ticket has no pull request.
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String>;
 
+    /// Whether the pull requests of `ticket` say they close it, and not only refer to it: a
+    /// ticket that a pull request names after `Refs` is not closed by the merge.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be read.
+    fn closes_ticket(&self, _ticket: &str) -> Result<bool, String> {
+        Ok(true)
+    }
+
     /// Closes the ticket of a change in the tracker.
     ///
     /// # Errors
@@ -155,6 +165,22 @@ impl Observations for Live {
         } else {
             Ok(heads)
         }
+    }
+
+    fn closes_ticket(&self, ticket: &str) -> Result<bool, String> {
+        let observed = self.observed().as_ref().map_err(Clone::clone)?;
+        let pull_requests = observed
+            .subjects
+            .iter()
+            .filter(|subject| subject.tickets.iter().any(|other| other == ticket))
+            .filter_map(|subject| observed.bodies.get(&subject.subject))
+            .collect::<Vec<_>>();
+        if pull_requests.is_empty() {
+            return Err(format!("no pull request of {ticket} was read"));
+        }
+        Ok(pull_requests
+            .iter()
+            .any(|body| crate::flow::observe::closes(body, ticket)))
     }
 
     fn close_ticket(&self, ticket: &str) -> Result<(), String> {

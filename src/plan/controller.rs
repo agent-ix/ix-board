@@ -300,6 +300,25 @@ impl Editor<'_> {
         if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
             return Ok(());
         }
+        match rules
+            .observations()
+            .map(|sources| sources.closes_ticket(ticket))
+        {
+            Some(Ok(true)) | None => {}
+            Some(Ok(false)) => {
+                self.skip(
+                    ticket,
+                    "close ticket",
+                    "its pull requests only refer to the ticket (Refs): a pull request closes it \
+                     by saying `Closes` before it",
+                );
+                return Ok(());
+            }
+            Some(Err(reason)) => {
+                self.skip(ticket, "close ticket", reason);
+                return Ok(());
+            }
+        }
         let closed = rules
             .observations()
             .ok_or_else(|| "no tracker was given".to_owned())

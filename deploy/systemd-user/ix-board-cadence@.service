@@ -6,5 +6,6 @@ Description=ix-board local cadence job %i
 Type=oneshot
 Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
 Environment=IX_BOARD_HOST=%H
+KillMode=process
 ExecStart=%h/.local/bin/ix-board cadence run %i
 
