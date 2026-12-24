@@ -23,6 +23,7 @@ use crate::flow::pack::{FactValue, Pack};
 use crate::program_registry;
 use crate::program_review::ProgramScope;
 use crate::program_store::{MemoryStore, ProgramStore, StoreError};
+use crate::tracker::Completion;
 
 const PROGRAM: &str = "DEMO";
 const REPO: &str = "example-org/parcels";
