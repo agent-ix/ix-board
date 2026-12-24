@@ -319,3 +319,77 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
         }
     }
 }
+
+const COMPLETE_STATES: &str = r#"
+query CompleteStates($id: String!) {
+  issue(id: $id) { id team { states(first: 50) { nodes { id name type position } } } }
+}"#;
+
+const COMPLETE_UPDATE: &str = r#"
+mutation CompleteIssue($id: String!, $stateId: String!) {
+  issueUpdate(id: $id, input: { stateId: $stateId }) { success }
+}"#;
+
+#[derive(Deserialize)]
+struct StateNode {
+    id: String,
+    name: String,
+    #[serde(rename = "type")]
+    kind: String,
+    position: f64,
+}
+#[derive(Deserialize)]
+struct StatesTeam {
+    states: Nodes<StateNode>,
+}
+#[derive(Deserialize)]
+struct StatesIssue {
+    id: String,
+    team: StatesTeam,
+}
+#[derive(Deserialize)]
+struct StatesData {
+    issue: Option<StatesIssue>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateData {
+    issue_update: Success,
+}
+
+impl<G: GraphQl> LinearTracker<G> {
+    /// Moves the ticket `key` to its team's completed state: the one named `Done`, else the first
+    /// by position.
+    ///
+    /// # Errors
+    ///
+    /// The ticket or its states cannot be read, or the tracker refuses the update.
+    pub fn complete(&self, key: &str) -> Result<(), String> {
+        let data: StatesData = self.call(COMPLETE_STATES, json!({"id": key}))?;
+        let issue = data
+            .issue
+            .ok_or_else(|| format!("ticket {key} not found"))?;
+        let mut completed = issue
+            .team
+            .states
+            .nodes
+            .into_iter()
+            .filter(|state| state.kind == "completed")
+            .collect::<Vec<_>>();
+        completed.sort_by(|a, b| a.position.total_cmp(&b.position));
+        let state = completed
+            .iter()
+            .find(|state| state.name == "Done")
+            .or_else(|| completed.first())
+            .ok_or_else(|| format!("the team of {key} has no completed state"))?;
+        let updated: UpdateData = self.call(
+            COMPLETE_UPDATE,
+            json!({"id": issue.id, "stateId": state.id}),
+        )?;
+        if updated.issue_update.success {
+            Ok(())
+        } else {
+            Err(format!("tracker did not complete {key}"))
+        }
+    }
+}

@@ -42,6 +42,25 @@ pub trait Observations {
     ///
     /// Why none could be read, or that the ticket has no pull request.
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String>;
+
+    /// Closes the ticket of a change in the tracker.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be closed.
+    fn close_ticket(&self, _ticket: &str) -> Result<(), String> {
+        Err("no tracker was given".to_owned())
+    }
+
+    /// Runs `command`, a program and its arguments, to submit a build, and returns what it
+    /// printed: the build's request id.
+    ///
+    /// # Errors
+    ///
+    /// Why it could not be run, or that it failed.
+    fn submit(&self, _command: &[String]) -> Result<String, String> {
+        Err("no builder was given".to_owned())
+    }
 }
 
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
@@ -129,6 +148,29 @@ impl Observations for Live {
             Err(format!("no pull request of {ticket} was read"))
         } else {
             Ok(heads)
+        }
+    }
+
+    fn close_ticket(&self, ticket: &str) -> Result<(), String> {
+        let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
+        crate::tracker::LinearTracker(source).complete(ticket)
+    }
+
+    fn submit(&self, command: &[String]) -> Result<String, String> {
+        let (program, arguments) = command
+            .split_first()
+            .ok_or_else(|| "the pack declares an empty command".to_owned())?;
+        let output = std::process::Command::new(program)
+            .args(arguments)
+            .output()
+            .map_err(|error| format!("{program}: {error}"))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+        } else {
+            Err(format!(
+                "{program} failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))
         }
     }
 }

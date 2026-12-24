@@ -1345,6 +1345,9 @@ struct Sources {
     head: Rc<RefCell<Option<String>>>,
     changes: Rc<RefCell<BTreeMap<String, BTreeMap<String, FactValue>>>>,
     pushed: Rc<RefCell<BTreeMap<String, String>>>,
+    closed: Rc<RefCell<Vec<String>>>,
+    submitted: Rc<RefCell<Vec<Vec<String>>>>,
+    no_builder: Rc<RefCell<bool>>,
 }
 
 impl Sources {
@@ -1388,6 +1391,19 @@ impl Observations for Sources {
             .get(ticket)
             .cloned()
             .ok_or_else(|| format!("no pull request of {ticket} was read"))
+    }
+
+    fn close_ticket(&self, ticket: &str) -> Result<(), String> {
+        self.closed.borrow_mut().push(ticket.to_owned());
+        Ok(())
+    }
+
+    fn submit(&self, command: &[String]) -> Result<String, String> {
+        if *self.no_builder.borrow() {
+            return Err("build: not found".to_owned());
+        }
+        self.submitted.borrow_mut().push(command.to_vec());
+        Ok(format!("req-{}", self.submitted.borrow().len()))
     }
 
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
@@ -1586,8 +1602,14 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
         requests = std::mem::take(&mut e.requests);
         Ok(())
     });
-    assert_eq!(events.len(), 1);
+    assert_eq!(events.len(), 2);
     assert_eq!(events[0].operation.as_deref(), Some("close"));
+    assert!(
+        events[1]
+            .reason
+            .as_deref()
+            .is_some_and(|r| r.contains("submitted the test"))
+    );
     assert_eq!(events[0].command, "controller");
     assert_eq!(desk.state("L1"), "Inspecting");
     assert_eq!(
@@ -1597,6 +1619,7 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
             repository: REPO.to_owned(),
             base: "aaa".to_owned(),
             members: vec!["B1".to_owned()],
+            submitted: Some("req-1".to_owned()),
         }]
     );
     // The test is asked for again on every run while the group waits for its result, and the
@@ -1608,7 +1631,12 @@ fn the_controller_forms_a_landing_group_closes_it_when_due_and_asks_for_its_test
         Ok(())
     });
     assert!(events.is_empty());
-    assert_eq!(again, requests);
+    assert_eq!(again.len(), 1);
+    assert_eq!(
+        (&again[0].group, &again[0].base),
+        (&requests[0].group, &requests[0].base)
+    );
+    assert_eq!(again[0].submitted, None);
     let text = render::changed(&Changed {
         format: "plan-change/1",
         program: PROGRAM.to_owned(),
@@ -1885,4 +1913,104 @@ fn a_change_in_a_state_no_move_leaves_is_stored_as_ended() {
     desk.moves("EX-1", &["begin", "present", "finish"]);
     assert_eq!(desk.state("EX-1"), "Done");
     assert!(desk.plan.status("EX-1").unwrap().ended);
+}
+
+#[test]
+#[trace("FR-076-AC-17")]
+fn the_controller_closes_the_ticket_of_a_change_once_and_then_makes_the_move_that_waits_for_it() {
+    let sources = Sources::at("aaa");
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(2);
+    for ticket in ["EX-1", "EX-2"] {
+        desk.moves(ticket, &["clear"]);
+        desk.done("assign", |e| e.assign(ticket, Some(LANE)));
+        desk.moves(ticket, &["begin", "present"]);
+        sources.say(ticket, "reviewed", true);
+        sources.say(ticket, "closed", false);
+    }
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-2", "checked", false);
+    let events = desk.done("controller", |e| e.controller());
+    assert_eq!(*sources.closed.borrow(), ["EX-1"]);
+    let closed = events
+        .iter()
+        .find(|e| {
+            e.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("closed EX-1"))
+        })
+        .unwrap();
+    assert_eq!(closed.command, "controller");
+    // The ticket reads as closed in the same run, so the move that waits for it is made.
+    assert_eq!(desk.state("EX-1"), "Done");
+    assert_eq!(desk.state("EX-2"), "Checking");
+    // A ticket the tracker already shows closed is not closed again.
+    sources.say("EX-2", "checked", true);
+    sources.say("EX-2", "closed", true);
+    desk.done("controller", |e| e.controller());
+    assert_eq!(*sources.closed.borrow(), ["EX-1"]);
+}
+
+/// A desk whose controller has formed L1 of B1 and finds it due to close.
+fn due_to_close(sources: &Sources) -> Desk {
+    let mut desk = sealed(rules_over(sources));
+    desk.plan.batches.retain(|batch| batch.name == "B1");
+    desk.plan
+        .changes
+        .retain(|change| change.ticket == "EX-1" || change.ticket == "EX-2");
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-2", "checked", true);
+    desk.done("controller", |e| e.controller());
+    desk.now_ms += 601_000;
+    desk
+}
+
+#[test]
+#[trace("FR-076-AC-18")]
+fn the_controller_submits_the_declared_build_once_for_each_base() {
+    let sources = Sources::at("aaa");
+    let mut desk = due_to_close(&sources);
+    let mut requests = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        requests = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(
+        *sources.submitted.borrow(),
+        [["build", "L1", REPO, "aaa", "B1"]
+            .map(str::to_owned)
+            .to_vec()]
+    );
+    assert_eq!(requests[0].submitted.as_deref(), Some("req-1"));
+    // The group still waits for its result: it is listed again, and not submitted again.
+    desk.done("controller", |e| {
+        e.controller()?;
+        requests = std::mem::take(&mut e.requests);
+        Ok(())
+    });
+    assert_eq!(sources.submitted.borrow().len(), 1);
+    assert_eq!(requests[0].submitted, None);
+}
+
+#[test]
+#[trace("FR-076-AC-18")]
+fn a_build_that_could_not_be_submitted_is_listed_and_tried_again() {
+    let sources = Sources::at("aaa");
+    *sources.no_builder.borrow_mut() = true;
+    let mut desk = due_to_close(&sources);
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(
+        skipped
+            .iter()
+            .any(|s| s.item == "L1" && s.reason.contains("not found"))
+    );
+    *sources.no_builder.borrow_mut() = false;
+    desk.done("controller", |e| e.controller());
+    assert_eq!(sources.submitted.borrow().len(), 1);
 }

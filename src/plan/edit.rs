@@ -1058,6 +1058,7 @@ impl<'a> Editor<'a> {
             members: Vec::new(),
             facts: BTreeMap::new(),
             base: None,
+            requested: None,
             status,
         });
         self.plan.history.push(event);
