@@ -45,7 +45,7 @@ At a moment, a record exists when its own time is not later than the moment.
 | Escalations | Not there before they were filed. From then on open while the relay holds one unresolved. `escalated` is missing after the filing of one that is resolved now, because the relay does not record when it was resolved. |
 | Lane scopes | Missing: earlier scopes are not kept |
 
-The title and branch of a pull request, and so the tickets it is matched to, are the present ones. A record that was deleted since, such as a removed relation, leaves no trace.
+The title and branch of a pull request, and so the tickets it is matched to, are the present ones. So are the pack's states, rules, limits and required review methods. A record that was deleted since, such as a removed relation, leaves no trace.
 
 ### Reading times
 

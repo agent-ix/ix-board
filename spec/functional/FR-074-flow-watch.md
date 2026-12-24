@@ -44,6 +44,10 @@ A ticket or review change that comes with none of these, and a limit that runs o
 
 A repository or source that could not be read is reported and the pass goes on. A chosen change whose facts depend on it gets a line with a null `state` and the reason in `state_reason`. A change of a repository that could not be listed gets no line. Without the relay's activity events the pass uses the list alone.
 
+### After a rebuilt log
+
+A past line (FR-073) does not list the rules that could not be told, and a present reading does. The first full read of a change after such a line can therefore append a reading with the same state.
+
 ### Loop
 
 Without `--once` a pass starts, the command waits `--interval` (default `60s`) and starts the next. A pass that fails because of a source or an `fsl` run is reported and the next one is tried. A log that cannot be read or written ends the command. On SIGTERM or SIGINT the command finishes the pass it is in, starts no other and exits 0.
