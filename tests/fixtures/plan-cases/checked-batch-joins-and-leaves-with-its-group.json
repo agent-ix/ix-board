@@ -1,0 +1,15 @@
+{
+  "case": "checked-batch-joins-and-leaves-with-its-group",
+  "source": "The same run once the members' sources say the batch was checked: it joins, and only its group makes it leave.",
+  "batch_pack": "batch-reviewed",
+  "say": { "EX-1": { "reviewed": true }, "EX-2": { "reviewed": true } },
+  "steps": [
+    { "cmd": "add", "count": 2 },
+    { "cmd": "batch create", "name": "B1", "tickets": [1, 2] },
+    { "cmd": "move", "item": "B1", "operations": ["pack", "weigh", "seal"] },
+    { "cmd": "landing create", "group": "L1" },
+    { "cmd": "landing add", "group": "L1", "batch": "B1" },
+    { "cmd": "move", "item": "B1", "operations": ["leave_landing"], "expect": { "refused": "made on it by its group" } }
+  ],
+  "state": { "B1": "Loaded" }
+}
