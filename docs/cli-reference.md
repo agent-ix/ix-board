@@ -2478,7 +2478,7 @@ ix-board flow snapshot --pack path/to/agent-session-traces --traces extract.json
 
 The window is `--from` to `--to` (RFC 3339), else the UTC day before today. The log is
 `--checkins`, else `~/.local/state/dev-team/<program>/checkins.md`. The trace has two
-facts: `longest_wake_gap_seconds`, the largest gap between consecutive wakes in the window,
+facts: `longest_wake_gap_seconds`, the longest stretch of the window with no wake (the quiet time before the first and after the last wake counts, so a silent coordinator gives the whole window),
 and `obligations_done`, the declared obligations check of `--role` at the end of the window
 (over `--actions`, else the program's own actions file). The command holds no rule or
 limit; the pack and the declared note decide. `make install-trace-extract PROGRAM=<name>`
