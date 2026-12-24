@@ -172,6 +172,11 @@ pub struct Operation {
     /// The operation the members of a landing group make together with this one.
     #[serde(default)]
     pub members_make: Option<String>,
+    /// The command the controller runs to ask for the test of a landing group that waits for one,
+    /// as program and arguments. `{group}`, `{repository}`, `{base}` and `{members}` (the batches
+    /// in merge order, joined by commas) are replaced. Without one the request is only reported.
+    #[serde(default)]
+    pub asks: Vec<String>,
 }
 
 /// How the controller forms the container of an item kind from items that are not in one.
@@ -356,6 +361,8 @@ struct PackFile {
     operations: BTreeMap<String, Operation>,
     #[serde(default)]
     formation: Option<Formation>,
+    #[serde(default)]
+    closes_ticket: BTreeMap<String, bool>,
     /// Prose for the reader of the pack.
     #[serde(rename = "fact_types")]
     _fact_types: BTreeMap<String, String>,
@@ -420,6 +427,9 @@ pub struct Pack {
     pub operations: BTreeMap<String, Operation>,
     /// How the controller forms this kind of container, when the pack says so.
     pub formation: Option<Formation>,
+    /// Facts that, all holding as the sources read them, make the controller close the ticket
+    /// of a change in the tracker; empty when it never does.
+    pub closes_ticket: BTreeMap<String, bool>,
 }
 
 fn invalid(path: &Path, reason: impl std::fmt::Display) -> FlowError {
@@ -493,6 +503,12 @@ impl Pack {
                 return Err(invalid(
                     &path,
                     format!("operation {name} is due when {clause} is broken, and no rule has it"),
+                ));
+            }
+            if !operation.asks.is_empty() && !operation.records_base {
+                return Err(invalid(
+                    &path,
+                    format!("operation {name} declares a command to ask with and records no base"),
                 ));
             }
         }
@@ -599,6 +615,7 @@ impl Pack {
             measures,
             operations: file.operations,
             formation: file.formation,
+            closes_ticket: file.closes_ticket,
             dir,
         })
     }

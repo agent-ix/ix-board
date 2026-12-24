@@ -501,6 +501,7 @@ fn pull_request(number: u64) -> ChangePullRequest {
         number,
         url: format!("https://github.com/example-org/example-repo/pull/{number}"),
         title: "PROG-1: a change".into(),
+        body: String::new(),
         head_ref: "dev/x".into(),
         head: "a".repeat(40),
         head_repository: Some("example-org/example-repo".into()),

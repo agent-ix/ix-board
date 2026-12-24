@@ -34,6 +34,8 @@ pub struct ChangePullRequest {
     pub url: String,
     /// Title.
     pub title: String,
+    /// Description, in which the pull request says which tickets it closes.
+    pub body: String,
     /// Head branch name.
     pub head_ref: String,
     /// Head commit.
@@ -69,6 +71,8 @@ struct Node {
     number: u64,
     url: String,
     title: String,
+    #[serde(default)]
+    body: String,
     head_ref_name: String,
     head_ref_oid: String,
     is_draft: bool,
@@ -149,6 +153,7 @@ impl Node {
             number: self.number,
             url: self.url,
             title: self.title,
+            body: self.body,
             head_ref: self.head_ref_name,
             head: self.head_ref_oid,
             head_repository: self.head_repository.map(|head| head.name_with_owner),
@@ -163,7 +168,7 @@ impl Node {
 }
 
 /// The fields of [`Node`].
-const NODE_FIELDS: &str = "number url title headRefName headRefOid isDraft mergeable createdAt \
+const NODE_FIELDS: &str = "number url title body headRefName headRefOid isDraft mergeable createdAt \
      mergedAt updatedAt headRepository { nameWithOwner } \
      timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) { nodes { __typename \
      ... on ReadyForReviewEvent { createdAt } ... on ConvertToDraftEvent { createdAt } } }";
