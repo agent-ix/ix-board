@@ -1,0 +1,259 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! What a program document stores of its plan. The commands write it and every reader, the
+//! schedule view included, reads these types.
+
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+
+/// The three kinds of item.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// Batches that land together. First, because work nearest to landing goes first.
+    LandingGroup,
+    /// Changes worked as one unit.
+    Batch,
+    /// One ticket with its pull request.
+    Change,
+}
+
+impl Kind {
+    /// The words messages use.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LandingGroup => "landing group",
+            Self::Batch => "batch",
+            Self::Change => "change",
+        }
+    }
+}
+
+/// Why an item waits and where it goes when the wait ends.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Wait {
+    /// Why.
+    pub reason: String,
+    /// The person, ticket or item waited on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// Unix milliseconds the wait began.
+    pub since_ms: i64,
+    /// Who recorded it.
+    pub by: String,
+    /// The state the item left and returns to.
+    pub resumes_to: String,
+}
+
+/// Where an item is in its lifecycle, and who has it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Status {
+    /// The record that declares its lifecycle.
+    pub lifecycle: String,
+    /// Its state.
+    pub state: String,
+    /// Unix milliseconds it entered the state.
+    pub since_ms: i64,
+    /// The lane that holds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<String>,
+    /// Its wait, while it waits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<Wait>,
+}
+
+/// One ticket and its pull request in one repository.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    /// The ticket, which is its id.
+    pub ticket: String,
+    /// `owner/name`.
+    pub repository: String,
+    /// Its place in its lifecycle.
+    pub status: Status,
+}
+
+/// Tickets of one repository worked as one unit.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Batch {
+    /// Its id.
+    pub name: String,
+    /// `owner/name`.
+    pub repository: String,
+    /// Its tickets, in order.
+    pub members: Vec<String>,
+    /// Its place in its lifecycle.
+    pub status: Status,
+}
+
+/// A batch in a landing group.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Landing {
+    /// The batch.
+    pub batch: String,
+    /// Unix milliseconds it joined.
+    pub joined_ms: i64,
+}
+
+/// Batches of one repository that land together.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LandingGroup {
+    /// Its id.
+    pub name: String,
+    /// `owner/name`.
+    pub repository: String,
+    /// Its batches, in merge order.
+    pub members: Vec<Landing>,
+    /// Its place in its lifecycle.
+    pub status: Status,
+}
+
+/// What one command did to one item.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Event {
+    /// Unix milliseconds.
+    pub at_ms: i64,
+    /// Who ran the command.
+    pub by: String,
+    /// The command, such as `batch split`.
+    pub command: String,
+    /// The item.
+    pub item: String,
+    /// The operation made, when the command made one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// The state before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// The state after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// The members the command put in or took out, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub members: Vec<String>,
+    /// The other item of the command, or the lane it named.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+    /// The reason given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The guard the move names, which was not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard_not_checked: Option<String>,
+}
+
+impl Event {
+    /// Whether the event concerns `item`.
+    #[must_use]
+    pub fn names(&self, item: &str) -> bool {
+        self.item == item
+            || self.other.as_deref() == Some(item)
+            || self.members.iter().any(|member| member == item)
+    }
+}
+
+/// A program's plan. The order of each list is the plan order.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    /// The changes.
+    #[serde(default)]
+    pub changes: Vec<Change>,
+    /// The batches.
+    #[serde(default)]
+    pub batches: Vec<Batch>,
+    /// The landing groups, in landing order.
+    #[serde(default)]
+    pub landing_groups: Vec<LandingGroup>,
+    /// What every command did, oldest first.
+    #[serde(default)]
+    pub history: Vec<Event>,
+}
+
+impl Plan {
+    /// Whether nothing was ever planned; the program document then leaves the plan out.
+    #[must_use]
+    #[implements("FR-074-AC-1")]
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty()
+            && self.batches.is_empty()
+            && self.landing_groups.is_empty()
+            && self.history.is_empty()
+    }
+
+    /// The change of `ticket`.
+    #[must_use]
+    pub fn change(&self, ticket: &str) -> Option<&Change> {
+        self.changes.iter().find(|change| change.ticket == ticket)
+    }
+
+    /// The batch named `name`.
+    #[must_use]
+    pub fn batch(&self, name: &str) -> Option<&Batch> {
+        self.batches.iter().find(|batch| batch.name == name)
+    }
+
+    /// The landing group named `name`.
+    #[must_use]
+    pub fn landing_group(&self, name: &str) -> Option<&LandingGroup> {
+        self.landing_groups.iter().find(|group| group.name == name)
+    }
+
+    /// The kind of the item with this id.
+    #[must_use]
+    pub fn kind(&self, id: &str) -> Option<Kind> {
+        if self.change(id).is_some() {
+            Some(Kind::Change)
+        } else if self.batch(id).is_some() {
+            Some(Kind::Batch)
+        } else {
+            self.landing_group(id).map(|_| Kind::LandingGroup)
+        }
+    }
+
+    /// The status of the item with this id.
+    #[must_use]
+    pub fn status(&self, id: &str) -> Option<&Status> {
+        self.change(id)
+            .map(|change| &change.status)
+            .or_else(|| self.batch(id).map(|batch| &batch.status))
+            .or_else(|| self.landing_group(id).map(|group| &group.status))
+    }
+
+    /// The status of the item with this id, to change it.
+    pub(super) fn status_mut(&mut self, id: &str) -> Option<&mut Status> {
+        if let Some(change) = self.changes.iter_mut().find(|change| change.ticket == id) {
+            return Some(&mut change.status);
+        }
+        if let Some(batch) = self.batches.iter_mut().find(|batch| batch.name == id) {
+            return Some(&mut batch.status);
+        }
+        self.landing_groups
+            .iter_mut()
+            .find(|group| group.name == id)
+            .map(|group| &mut group.status)
+    }
+
+    /// The ids of `kind`, in plan order.
+    #[must_use]
+    pub fn ids(&self, kind: Kind) -> Vec<&str> {
+        match kind {
+            Kind::Change => self.changes.iter().map(|c| c.ticket.as_str()).collect(),
+            Kind::Batch => self.batches.iter().map(|b| b.name.as_str()).collect(),
+            Kind::LandingGroup => self
+                .landing_groups
+                .iter()
+                .map(|g| g.name.as_str())
+                .collect(),
+        }
+    }
+}

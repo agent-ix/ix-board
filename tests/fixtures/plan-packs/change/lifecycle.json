@@ -1,0 +1,27 @@
+{
+  "format": "lifecycle/1",
+  "id": "EXAMPLE-JOB",
+  "title": "Example job",
+  "states": ["Listed", "Cleared", "Taken", "Making", "Checking", "Done", "Paused", "Asked", "Dropped"],
+  "moves": [
+    { "from": "Listed", "to": "Cleared", "operation": "clear", "guard": null },
+    { "from": "Cleared", "to": "Taken", "operation": "assign", "guard": "TakeOnlyCleared" },
+    { "from": "Taken", "to": "Cleared", "operation": "unassign", "guard": null },
+    { "from": "Taken", "to": "Making", "operation": "begin", "guard": null },
+    { "from": "Making", "to": "Checking", "operation": "present", "guard": null },
+    { "from": "Checking", "to": "Making", "operation": "redo", "guard": null },
+    { "from": "Checking", "to": "Done", "operation": "finish", "guard": "FinishOnlyChecked" },
+    { "from": "Making", "to": "Paused", "operation": "pause", "guard": null },
+    { "from": "Checking", "to": "Paused", "operation": "pause", "guard": null },
+    { "from": "Paused", "to": "Making", "operation": "resume", "guard": null },
+    { "from": "Paused", "to": "Checking", "operation": "resume", "guard": null },
+    { "from": "Making", "to": "Asked", "operation": "ask", "guard": null },
+    { "from": "Checking", "to": "Asked", "operation": "ask", "guard": null },
+    { "from": "Paused", "to": "Asked", "operation": "ask", "guard": null },
+    { "from": "Asked", "to": "Making", "operation": "answer", "guard": null },
+    { "from": "Asked", "to": "Checking", "operation": "answer", "guard": null },
+    { "from": "Listed", "to": "Dropped", "operation": "drop", "guard": null },
+    { "from": "Cleared", "to": "Dropped", "operation": "drop", "guard": null },
+    { "from": "Making", "to": "Dropped", "operation": "drop", "guard": null }
+  ]
+}
