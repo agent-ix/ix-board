@@ -1,0 +1,30 @@
+{
+  "case": "controller-forms-batches-of-the-ready-changes-of-each-repository",
+  "source": "SWM-1024: with five changes ready in one repository, one not ready, and two ready in another, the controller forms one batch a run in each repository, no larger than the batch pack's limit of four, puts the change left over in a batch of its own on the next run, and puts no change in two batches.",
+  "say": {},
+  "steps": [
+    { "cmd": "add", "count": 6 },
+    { "cmd": "add", "from": 7, "count": 2, "repository": "example-org/depots" },
+    { "cmd": "move", "item": "EX-1", "operations": ["clear"] },
+    { "cmd": "move", "item": "EX-2", "operations": ["clear"] },
+    { "cmd": "move", "item": "EX-3", "operations": ["clear"] },
+    { "cmd": "move", "item": "EX-4", "operations": ["clear"] },
+    { "cmd": "move", "item": "EX-5", "operations": ["clear"] },
+    { "cmd": "move", "item": "EX-7", "operations": ["clear"] },
+    { "cmd": "move", "item": "EX-8", "operations": ["clear"] },
+    { "cmd": "controller" },
+    { "cmd": "controller" },
+    { "cmd": "controller" }
+  ],
+  "batches": {
+    "crate-ex-1": ["EX-1", "EX-2", "EX-3", "EX-4"],
+    "crate-ex-5": ["EX-5"],
+    "crate-ex-7": ["EX-7", "EX-8"]
+  },
+  "state": {
+    "crate-ex-1": "Named",
+    "crate-ex-5": "Named",
+    "crate-ex-7": "Named",
+    "EX-6": "Listed"
+  }
+}
