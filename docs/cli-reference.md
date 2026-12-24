@@ -2253,3 +2253,19 @@ The `owners` table maps a lane to one or more ix-build owners when the formats d
 Linear attribution requires a lane-exclusive author ID; a shared human account cannot
 prove which lane wrote a comment. Missing mappings remain unknown. GitHub failures also
 remain unknown.
+
+## ix-board flow snapshot
+
+Check saved Prometheus query results and nightly trace extracts against the
+pack's rules. Stream monitors are not part of it.
+
+```bash
+ix-board flow snapshot --pack path/to/pack --metrics metrics.json --traces traces.json
+```
+
+`--metrics` takes a `flow-metrics/1` file: the query, the fact it fills, the
+label that names the subject and the `/api/v1/query` response. `--traces` takes
+a `flow-traces/1` file with one entry per trace. Both may repeat. The report has
+format `flow-snapshot-check/1`; exit status is as for `flow check`, and a query
+that could not be used is listed as not used.
+[FR-073](../spec/functional/FR-073-flow-snapshot-check.md) states the files.
