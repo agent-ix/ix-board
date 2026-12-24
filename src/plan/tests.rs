@@ -550,10 +550,7 @@ fn landing_add_and_eject_move_the_group_and_the_batch_together() {
         .map(|e| (e.item.as_str(), e.operation.as_deref()))
         .collect::<Vec<_>>();
     assert_eq!(made, [("L1", Some("add")), ("B1", Some("join_landing"))]);
-    assert_eq!(
-        events[1].guard_not_checked.as_deref(),
-        Some("LoadOnlySealed")
-    );
+    assert_eq!(events[1].guard_not_checked, None);
     assert_eq!(desk.state("B1"), "Loaded");
     desk.done("landing add", |e| e.landing_add("L1", "B2"));
     desk.done("landing add", |e| e.landing_add("L1", "B3"));
@@ -1450,7 +1447,8 @@ impl RuleRunner for Fixture {
                         }
                         "LoadOnlySealed" => {
                             !flag(job, "in_landing_group").unwrap_or(false)
-                                || flag(job, "checked").unwrap_or(false)
+                                || (flag(job, "checked").unwrap_or(false)
+                                    && flag(job, "reviewed").unwrap_or(true))
                         }
                         "FinishOnlyChecked" => {
                             !flag(job, "done").unwrap_or(false)
@@ -1533,15 +1531,12 @@ fn a_declared_operation_sets_facts_and_its_guard_is_checked_on_them() {
 }
 
 #[test]
-#[trace("FR-076-AC-1")]
-fn a_pack_that_declares_nothing_for_an_operation_leaves_its_guard_unchecked() {
+#[trace("FR-076-AC-19")]
+fn a_hand_join_runs_the_batch_guard_on_the_facts_the_plan_recorded() {
     let mut desk = sealed(rules());
     desk.done("landing add", |e| e.landing_add("L1", "B1"));
     let events = desk.done("landing add", |e| e.landing_add("L1", "B2"));
-    assert_eq!(
-        events[1].guard_not_checked.as_deref(),
-        Some("LoadOnlySealed")
-    );
+    assert_eq!(events[1].guard_not_checked, None);
 }
 
 #[test]
@@ -2073,6 +2068,18 @@ fn a_merged_change_whose_ticket_is_open_and_whose_pack_does_not_close_it_waits_f
     let sources = Sources::at("aaa");
     let mut layout = dirs(&packs());
     layout.change_pack = Some(packs().join("change-no-close"));
+/// Runs one recorded sequence of plan commands against the fixture packs and the facts it says
+/// the sources give.
+fn replay_plan_case(case: &serde_json::Value) {
+    let name = case["case"].as_str().unwrap();
+    let sources = Sources::at("aaa");
+    for (ticket, facts) in case["say"].as_object().unwrap() {
+        for (fact, value) in facts.as_object().unwrap() {
+            sources.say(ticket, fact, value.as_bool().unwrap());
+        }
+    }
+    let mut layout = dirs(&packs());
+    layout.batch_pack = Some(packs().join(case["batch_pack"].as_str().unwrap_or("batch")));
     let rules = Rules::load(&layout, Box::new(Fixture))
         .unwrap()
         .with_observations(Box::new(sources.clone()));
@@ -2098,4 +2105,59 @@ fn a_merged_change_whose_ticket_is_open_and_whose_pack_does_not_close_it_waits_f
             .any(|s| s.item == "EX-1" && s.reason.contains("closed to be true")),
         "{skipped:?}"
     );
+    for step in case["steps"].as_array().unwrap() {
+        let text = |key: &str| step[key].as_str().unwrap_or_default().to_owned();
+        let numbers = |key: &str| -> Vec<usize> {
+            step[key]
+                .as_array()
+                .map(|all| all.iter().map(|n| n.as_u64().unwrap() as usize).collect())
+                .unwrap_or_default()
+        };
+        let make = |e: &mut Editor<'_>| -> Result<(), PlanError> {
+            match text("cmd").as_str() {
+                "add" => {
+                    let count = step["count"].as_u64().unwrap() as usize;
+                    e.add(&tickets(1..=count), REPO)
+                }
+                "batch create" => e.batch_create(&text("name"), &tickets(numbers("tickets")), None),
+                "move" => step["operations"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .try_for_each(|op| e.move_item(&text("item"), op.as_str().unwrap(), None)),
+                "landing create" => e.landing_create(&text("group"), REPO, None),
+                "landing add" => e.landing_add(&text("group"), &text("batch")),
+                other => panic!("{name}: no command {other}"),
+            }
+        };
+        match step["expect"]["refused"].as_str() {
+            Some(words) => {
+                let error = desk.refused(make);
+                assert!(error.message.contains(words), "{name}: {error}");
+            }
+            None => {
+                desk.done(&text("cmd"), make);
+            }
+        }
+    }
+    for (item, state) in case["state"].as_object().unwrap() {
+        assert_eq!(desk.state(item), state.as_str().unwrap(), "{name}: {item}");
+    }
+}
+
+#[test]
+#[trace("FR-076-AC-20")]
+fn the_recorded_plan_cases_replay_as_they_expect() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-cases");
+    let mut files = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+        .collect::<Vec<_>>();
+    files.sort();
+    assert!(!files.is_empty());
+    for file in files {
+        let case = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        replay_plan_case(&case);
+    }
 }

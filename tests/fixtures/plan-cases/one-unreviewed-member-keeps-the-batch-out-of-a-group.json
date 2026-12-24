@@ -1,0 +1,14 @@
+{
+  "case": "one-unreviewed-member-keeps-the-batch-out-of-a-group",
+  "source": "Acceptance of SWM-1022 on titan, 24 December 2026, with the review facts the real pack reads: one member reviewed and one not.",
+  "batch_pack": "batch-reviewed",
+  "say": { "EX-1": { "reviewed": true }, "EX-2": { "reviewed": false } },
+  "steps": [
+    { "cmd": "add", "count": 2 },
+    { "cmd": "batch create", "name": "B1", "tickets": [1, 2] },
+    { "cmd": "move", "item": "B1", "operations": ["pack", "weigh", "seal"] },
+    { "cmd": "landing create", "group": "L1" },
+    { "cmd": "landing add", "group": "L1", "batch": "B1", "expect": { "refused": "breaking LoadOnlySealed" } }
+  ],
+  "state": { "B1": "Sealed" }
+}

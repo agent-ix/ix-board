@@ -631,7 +631,10 @@ operation `sets`, and the guard runs on the facts as they are after the move. A
 broken guard, or one that cannot be told, refuses the move. A change moved by
 hand is checked the same way when the pack of changes declares the operation,
 on the facts the plan gives of the ticket, what the operation sets and, when the
-guard reads more, the facts GitHub and the tracker give. For any other move
+guard reads more, the facts GitHub and the tracker give. A batch moved by hand is checked on
+the facts its members' sources give and the facts its operations set. A batch is not moved
+by hand out of the way its landing group moves it: `plan move <batch> land` is refused while
+a group holds the batch, and `plan move <group> land` makes it. For any other move
 that has a guard the output and the history say `GUARD NOT CHECKED` with its
 name. Check it yourself before such a move.
 

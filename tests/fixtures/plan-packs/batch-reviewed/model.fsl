@@ -1,0 +1,17 @@
+language "ix:native" edition "1-draft";
+domain "example/crate";
+object Bound {
+  most: Integer;
+}
+population bounds: Bound;
+object CrateNotTooFullFacts {
+  members: Integer;
+  limits: Bound;
+}
+population crateNotTooFull: CrateNotTooFullFacts;
+object LoadOnlySealedFacts {
+  in_landing_group: Boolean;
+  checked: Boolean;
+  reviewed: Boolean;
+}
+population loadOnlySealed: LoadOnlySealedFacts;
