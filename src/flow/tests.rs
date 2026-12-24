@@ -115,6 +115,11 @@ fn the_pack_and_the_binary_are_named_by_the_caller() {
     assert_eq!(args.merged_within, 24 * 3600);
 
     for command in Cli::command().get_subcommands() {
+        // The trace extractor reads a check-in log and the declared obligations: it names no
+        // pack and runs no evaluator.
+        if command.get_name() == "extract-traces" {
+            continue;
+        }
         for (argument, variable) in [("pack", "IX_BOARD_FLOW_PACK"), ("fsl", "IX_BOARD_FSL")] {
             // A report reads a log and runs no evaluator.
             if command.get_name() == "report" && argument == "fsl" {
