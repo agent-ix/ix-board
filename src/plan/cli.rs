@@ -10,8 +10,8 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::controller::{Request, Skipped};
-use super::document::{Event, Kind, Plan};
-use super::edit::{Editor, Hold, Place};
+use super::document::{Event, Kind, Plan, Radius, Risk};
+use super::edit::{Editor, Hold, Place, RADIUS_SET};
 use super::landing_test;
 use super::observe::Live;
 use super::queue::{Queue, next};
@@ -158,6 +158,73 @@ pub(super) enum Action {
         #[arg(long)]
         reason: String,
     },
+    /// Record or print a change's blast radius: what it depends on, reaches and risks.
+    Radius {
+        #[command(subcommand)]
+        action: RadiusAction,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum RadiusAction {
+    /// Record parts of a change's blast radius; a part not named stays as it was. The history
+    /// keeps the radius before and after.
+    Set {
+        /// The ticket of a change in the plan.
+        ticket: String,
+        /// A ticket that must be finished first; repeat for each.
+        #[arg(long = "depends-on", value_name = "TICKET")]
+        depends_on: Vec<String>,
+        /// A repository the change touches, owner/name; repeat for each.
+        #[arg(long = "repo", value_name = "OWNER/NAME")]
+        repositories: Vec<String>,
+        /// A file the change touches, by its path in the repository; repeat for each.
+        #[arg(long = "file", value_name = "PATH")]
+        files: Vec<String>,
+        /// Its risk level, one the change pack's risk record declares.
+        #[arg(long, requires = "reason")]
+        risk: Option<String>,
+        /// Why it is at that level.
+        #[arg(long, requires = "risk")]
+        reason: Option<String>,
+        /// How many builds it is expected to take.
+        #[arg(long)]
+        builds: Option<u32>,
+    },
+    /// Print a change's blast radius and the earlier ones its history keeps.
+    Show {
+        /// The ticket of a change in the plan.
+        ticket: String,
+    },
+}
+
+impl RadiusAction {
+    /// The radius `set` names.
+    fn given(&self) -> Option<(String, Radius)> {
+        let Self::Set {
+            ticket,
+            depends_on,
+            repositories,
+            files,
+            risk,
+            reason,
+            builds,
+        } = self
+        else {
+            return None;
+        };
+        let radius = Radius {
+            depends_on: ids(depends_on),
+            repositories: repositories.clone(),
+            files: files.clone(),
+            risk: risk
+                .clone()
+                .zip(reason.clone())
+                .map(|(level, reason)| Risk { level, reason }),
+            expected_builds: *builds,
+        };
+        Some((id(ticket), radius))
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -296,6 +363,18 @@ fn ids(texts: &[String]) -> Vec<String> {
     texts.iter().map(|text| id(text)).collect()
 }
 
+/// What `plan show` says of a change that has no blast radius.
+pub const NOT_RECORDED: &str = "not recorded; needs blast radius before coding";
+
+/// A change that is not finished and has no blast radius.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct Unrecorded {
+    /// Its ticket.
+    pub ticket: String,
+    /// [`NOT_RECORDED`].
+    pub radius: &'static str,
+}
+
 /// `plan show`.
 #[derive(Debug, Serialize)]
 pub struct ShowReport {
@@ -307,6 +386,41 @@ pub struct ShowReport {
     pub revision: u64,
     /// The plan; for one item, only that item and the events that name it.
     pub plan: Plan,
+    /// The changes shown that are not finished and have no blast radius.
+    pub radius_not_recorded: Vec<Unrecorded>,
+}
+
+/// One recorded blast radius of a change, as `radius set` left it.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct RadiusChange {
+    /// Unix milliseconds.
+    pub at_ms: i64,
+    /// Who recorded it.
+    pub by: String,
+    /// The radius before; none for the first.
+    pub from: Option<Radius>,
+    /// The radius after.
+    pub to: Option<Radius>,
+}
+
+/// `plan radius show`.
+#[derive(Debug, Serialize)]
+pub struct RadiusReport {
+    /// `plan-radius/1`.
+    pub format: &'static str,
+    /// The program.
+    pub program: String,
+    /// Its revision.
+    pub revision: u64,
+    /// The change.
+    pub ticket: String,
+    /// Its blast radius as it is now.
+    pub radius: Option<Radius>,
+    /// [`NOT_RECORDED`], when it has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<&'static str>,
+    /// Every radius recorded for it, oldest first.
+    pub history: Vec<RadiusChange>,
 }
 
 /// `plan next`.
@@ -374,6 +488,10 @@ impl Action {
             Self::Release { .. } => "release",
             Self::Eject { .. } => "eject",
             Self::Controller { .. } => "controller",
+            Self::Radius { action } => match action {
+                RadiusAction::Set { .. } => RADIUS_SET,
+                RadiusAction::Show { .. } => "radius show",
+            },
         }
     }
 
@@ -381,6 +499,10 @@ impl Action {
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
             Self::Show { .. } | Self::Next { .. } | Self::BuildState { .. } => Ok(()),
+            Self::Radius { action } => match action.given() {
+                Some((ticket, radius)) => editor.radius_set(&ticket, radius),
+                None => Ok(()),
+            },
             Self::Add {
                 tickets,
                 repository,
@@ -591,11 +713,58 @@ pub(super) fn show(
             ));
         }
     }
+    let radius_not_recorded = plan
+        .changes
+        .iter()
+        .filter(|change| change.radius.is_none() && !change.status.ended)
+        .map(|change| Unrecorded {
+            ticket: change.ticket.clone(),
+            radius: NOT_RECORDED,
+        })
+        .collect();
     Ok(ShowReport {
         format: "plan-show/1",
         program: program.name().to_owned(),
         revision: program.revision(),
         plan,
+        radius_not_recorded,
+    })
+}
+
+/// The blast radius of the change `ticket` and the ones recorded before it.
+#[implements("FR-081-AC-2", "FR-081-AC-3")]
+pub(super) fn radius(program: &ProgramDefinition, ticket: &str) -> Result<RadiusReport, PlanError> {
+    let ticket = id(ticket);
+    let plan = &program.scope().plan;
+    let change = plan.change(&ticket).ok_or_else(|| {
+        PlanError::new(
+            PlanCode::UnknownItem,
+            format!("the plan has no change {ticket}"),
+        )
+    })?;
+    let read = |text: &Option<String>| {
+        text.as_deref()
+            .and_then(|text| serde_json::from_str::<Radius>(text).ok())
+    };
+    let history = plan
+        .history
+        .iter()
+        .filter(|event| event.item == ticket && event.command == RADIUS_SET)
+        .map(|event| RadiusChange {
+            at_ms: event.at_ms,
+            by: event.by.clone(),
+            from: read(&event.from),
+            to: read(&event.to),
+        })
+        .collect();
+    Ok(RadiusReport {
+        format: "plan-radius/1",
+        program: program.name().to_owned(),
+        revision: program.revision(),
+        note: change.radius.is_none().then_some(NOT_RECORDED),
+        radius: change.radius.clone(),
+        ticket,
+        history,
     })
 }
 
@@ -655,6 +824,14 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
     if let Action::Show { item } = &command.action {
         let report = show(&program, item.as_deref())?;
         print(&report, &render::show(&report), json);
+        return Ok(());
+    }
+    if let Action::Radius {
+        action: RadiusAction::Show { ticket },
+    } = &command.action
+    {
+        let report = radius(&program, ticket)?;
+        print(&report, &render::radius(&report), json);
         return Ok(());
     }
     let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;

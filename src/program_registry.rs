@@ -500,6 +500,51 @@ pub fn resolve_configured(program: &str) -> Result<ProgramDefinition, RegistryEr
     fetch(&mut connect()?, program)
 }
 
+/// A risk level a program's plan records for a change.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordedRisk {
+    /// The program.
+    pub program: String,
+    /// The change's ticket.
+    pub ticket: String,
+    /// The level, as the plan records it.
+    pub level: String,
+}
+
+/// The risk level every program's plan records for a change whose ticket `named` accepts. A change
+/// with no risk recorded, and a ticket no plan holds, give none. Every program is read: one that
+/// does not decode or is not a valid program may hold the ticket, so it is an error.
+///
+/// # Errors
+///
+/// A program document does not decode or does not match the program schema.
+#[implements("FR-081-AC-6")]
+pub fn recorded_risks(
+    programs: &Programs,
+    named: impl Fn(&str) -> bool,
+) -> Result<Vec<RecordedRisk>, RegistryError> {
+    if let Some(record) = programs.broken.first() {
+        return Err(broken(record));
+    }
+    let mut risks = Vec::new();
+    for record in &programs.records {
+        let program = definition(record)?;
+        for change in &program.scope().plan.changes {
+            let Some(risk) = change.radius.as_ref().and_then(|r| r.risk.as_ref()) else {
+                continue;
+            };
+            if named(&change.ticket) {
+                risks.push(RecordedRisk {
+                    program: program.name().to_owned(),
+                    ticket: change.ticket.clone(),
+                    level: risk.level.clone(),
+                });
+            }
+        }
+    }
+    Ok(risks)
+}
+
 impl From<RegistryError> for crate::Error {
     fn from(error: RegistryError) -> Self {
         match error {

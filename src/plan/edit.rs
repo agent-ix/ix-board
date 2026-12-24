@@ -8,7 +8,9 @@ use std::collections::BTreeMap;
 use ix_trace_rs::implements;
 
 use super::controller::{Request, Skipped};
-use super::document::{Batch, Change, Event, Kind, Landing, LandingGroup, Plan, Status, Wait};
+use super::document::{
+    Batch, Change, Event, Kind, Landing, LandingGroup, Plan, Radius, Status, Wait,
+};
 use super::lifecycle::{Lifecycle, Move};
 use super::queue::{container, item, members, queue_of, repository};
 use super::rules::{Rules, Untold};
@@ -27,6 +29,10 @@ const SPLIT: &str = "split";
 const MERGE: &str = "merge";
 const EJECT: &str = "eject";
 const JOIN: &str = "join_landing";
+
+/// The command that records a blast radius, as the history names it. Its events hold a radius in
+/// `from` and `to`, not a state.
+pub(super) const RADIUS_SET: &str = "radius set";
 const LEAVE: &str = "leave_landing";
 
 /// The command that makes `operation` on an item of `kind`, when `plan move` must not.
@@ -794,6 +800,7 @@ impl<'a> Editor<'a> {
             self.plan.changes.push(Change {
                 ticket: ticket.clone(),
                 repository: repository.to_owned(),
+                radius: None,
                 status,
             });
             self.plan.history.push(event);
@@ -835,9 +842,9 @@ impl<'a> Editor<'a> {
             .unwrap_or_else(|| base.to_owned())
     }
 
-    /// Refuses tickets that cannot join a batch of `repository`.
-    #[implements("FR-075-AC-7")]
-    fn check_joining(&self, tickets: &[String], repository: &str) -> Result<(), PlanError> {
+    /// Refuses tickets that cannot join a batch. A change of any repository may join.
+    #[implements("FR-075-AC-7", "FR-081-AC-5")]
+    fn check_joining(&self, tickets: &[String]) -> Result<(), PlanError> {
         for (index, ticket) in tickets.iter().enumerate() {
             self.open_as(ticket, Kind::Change)?;
             if tickets[..index].contains(ticket) {
@@ -848,14 +855,28 @@ impl<'a> Editor<'a> {
                     "{ticket} is already in batch {batch}"
                 )));
             }
-            let own = self::repository(&self.plan, ticket);
-            if own != repository {
-                return Err(PlanError::refused(format!(
-                    "{ticket} is in {own}, and the batch is in {repository}: a batch has one \
-                     repository"
-                )));
+        }
+        Ok(())
+    }
+
+    /// Sets the other repositories of the batch `name` from its members as they now are: each
+    /// repository of a member that is not the batch's own, in member order.
+    #[implements("FR-081-AC-5")]
+    fn follow_repositories(&mut self, name: &str) -> Result<(), PlanError> {
+        let batch = self.plan.batch(name).ok_or_else(|| {
+            PlanError::new(
+                PlanCode::UnknownItem,
+                format!("the plan has no batch {name}"),
+            )
+        })?;
+        let mut others: Vec<String> = Vec::new();
+        for member in &batch.members {
+            let own = repository(&self.plan, member);
+            if own != batch.repository && !others.iter().any(|other| other == own) {
+                others.push(own.to_owned());
             }
         }
+        self.batch_mut(name)?.other_repositories = others;
         Ok(())
     }
 
@@ -877,7 +898,7 @@ impl<'a> Editor<'a> {
             .ok_or_else(|| PlanError::refused("a batch needs a ticket"))?;
         item(&self.plan, first)?;
         let repository = repository(&self.plan, first).to_owned();
-        self.check_joining(tickets, &repository)?;
+        self.check_joining(tickets)?;
         let mut status = self.start(Kind::Batch)?;
         status.lane = lane.map(checked_lane).transpose()?;
         let event = Event {
@@ -889,12 +910,14 @@ impl<'a> Editor<'a> {
         self.plan.batches.push(Batch {
             name: name.to_owned(),
             repository,
+            other_repositories: Vec::new(),
             members: tickets.to_vec(),
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
             status,
         });
         self.plan.history.push(event);
+        self.follow_repositories(name)?;
         self.check_limits(name)
     }
 
@@ -919,14 +942,14 @@ impl<'a> Editor<'a> {
     #[implements("FR-075-AC-7", "FR-075-AC-12")]
     pub fn batch_add(&mut self, name: &str, tickets: &[String]) -> Result<(), PlanError> {
         self.open_as(name, Kind::Batch)?;
-        let repository = repository(&self.plan, name).to_owned();
-        self.check_joining(tickets, &repository)?;
+        self.check_joining(tickets)?;
         let event = Event {
             members: tickets.to_vec(),
             ..self.event(name)
         };
         self.member_step(event, ADD)?;
         self.batch_mut(name)?.members.extend_from_slice(tickets);
+        self.follow_repositories(name)?;
         self.check_limits(name)
     }
 
@@ -951,6 +974,7 @@ impl<'a> Editor<'a> {
             )));
         }
         batch.members = kept;
+        self.follow_repositories(name)?;
         Ok(taken)
     }
 
@@ -999,9 +1023,14 @@ impl<'a> Editor<'a> {
             other: Some(name.to_owned()),
             ..self.event(into)
         };
+        let first = taken.first().map_or_else(
+            || repository(&self.plan, name),
+            |ticket| repository(&self.plan, ticket),
+        );
         let batch = Batch {
             name: into.to_owned(),
-            repository: repository(&self.plan, name).to_owned(),
+            repository: first.to_owned(),
+            other_repositories: Vec::new(),
             members: taken,
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
@@ -1015,6 +1044,7 @@ impl<'a> Editor<'a> {
             .map_or(self.plan.batches.len(), |index| index + 1);
         self.plan.batches.insert(after, batch);
         self.plan.history.push(event);
+        self.follow_repositories(into)?;
         self.check_limits(into)
     }
 
@@ -1022,24 +1052,14 @@ impl<'a> Editor<'a> {
     ///
     /// # Errors
     ///
-    /// The members of one of them do not change now, they are of two repositories, or a limit is
-    /// exceeded.
-    #[implements("FR-075-AC-7", "FR-075-AC-12")]
+    /// The members of one of them do not change now, or a limit is exceeded.
+    #[implements("FR-075-AC-7", "FR-075-AC-12", "FR-081-AC-5")]
     pub fn batch_merge(&mut self, into: &str, from: &str) -> Result<(), PlanError> {
         self.open_as(into, Kind::Batch)?;
         self.open_as(from, Kind::Batch)?;
         if into == from {
             return Err(PlanError::refused(format!(
                 "{into} cannot be merged with itself"
-            )));
-        }
-        let (ours, theirs) = (
-            repository(&self.plan, into).to_owned(),
-            repository(&self.plan, from).to_owned(),
-        );
-        if ours != theirs {
-            return Err(PlanError::refused(format!(
-                "{into} is in {ours} and {from} in {theirs}: a batch has one repository"
             )));
         }
         let moved = members(&self.plan, from);
@@ -1053,6 +1073,7 @@ impl<'a> Editor<'a> {
         }
         self.plan.batches.retain(|batch| batch.name != from);
         self.batch_mut(into)?.members.extend(moved);
+        self.follow_repositories(into)?;
         self.check_limits(into)
     }
 
@@ -1121,6 +1142,16 @@ impl<'a> Editor<'a> {
             return Err(PlanError::refused(format!(
                 "{group} lands in {ours} and {batch} is in {theirs}: a landing group has one \
                  repository"
+            )));
+        }
+        if let Some(other) = self
+            .plan
+            .batch(batch)
+            .and_then(|found| found.other_repositories.first())
+        {
+            return Err(PlanError::refused(format!(
+                "{batch} also has changes in {other}, and a landing group has one repository: \
+                 split the batch by repository first"
             )));
         }
         let joined = Event {
@@ -1348,6 +1379,111 @@ impl<'a> Editor<'a> {
         self.step(self.event(id), operation, None, None)
     }
 
+    /// Records the blast radius of the change `ticket`: each part `given` names replaces the one
+    /// recorded, and the rest stay. The event keeps the radius before in `from` and the radius
+    /// after in `to`, so what was planned can be compared with what was done.
+    ///
+    /// # Errors
+    ///
+    /// The ticket is not a change of the plan, `given` names nothing or nothing new, a part is
+    /// malformed, or the risk level is not one the change pack declares.
+    #[implements("FR-081-AC-2")]
+    pub fn radius_set(&mut self, ticket: &str, given: Radius) -> Result<(), PlanError> {
+        let change = self.plan.change(ticket).ok_or_else(|| {
+            PlanError::new(
+                PlanCode::UnknownItem,
+                format!("the plan has no change {ticket}; `ix-board plan add` puts it in"),
+            )
+        })?;
+        if given == Radius::default() {
+            return Err(PlanError::refused(
+                "name a part of the radius: --depends-on, --repo, --file, --risk or --builds",
+            ));
+        }
+        check_distinct("--depends-on", &given.depends_on)?;
+        check_distinct("--repo", &given.repositories)?;
+        check_distinct("--file", &given.files)?;
+        for dependency in &given.depends_on {
+            if !crate::work_scope::is_ticket_identifier(dependency) {
+                return Err(PlanError::refused(format!(
+                    "{dependency} is not a ticket identifier such as TEAM-12"
+                )));
+            }
+            if dependency == ticket {
+                return Err(PlanError::refused(format!(
+                    "{ticket} cannot depend on itself"
+                )));
+            }
+        }
+        for repository in &given.repositories {
+            check_repository(repository)?;
+        }
+        if given.files.iter().any(|file| file.trim().is_empty()) {
+            return Err(PlanError::refused("a --file is blank"));
+        }
+        if let Some(risk) = &given.risk {
+            let pack = &self.rules.of(Kind::Change)?.pack;
+            if pack.risk_levels.is_empty() {
+                return Err(PlanError::refused(format!(
+                    "the change pack {} names no risk record, so no risk level can be recorded",
+                    pack.dir.display()
+                )));
+            }
+            if pack.risk_level(&risk.level).is_none() {
+                let declared = pack
+                    .risk_levels
+                    .iter()
+                    .map(|level| level.name.as_str())
+                    .collect::<Vec<_>>();
+                return Err(PlanError::refused(format!(
+                    "{} is not a risk level the change pack declares; it declares {}",
+                    risk.level,
+                    declared.join(", ")
+                )));
+            }
+            if risk.reason.trim().is_empty() {
+                return Err(PlanError::refused("a risk level needs a --reason"));
+            }
+        }
+        let before = change.radius.clone();
+        let mut after = before.clone().unwrap_or_default();
+        if !given.depends_on.is_empty() {
+            after.depends_on = given.depends_on;
+        }
+        if !given.repositories.is_empty() {
+            after.repositories = given.repositories;
+        }
+        if !given.files.is_empty() {
+            after.files = given.files;
+        }
+        if given.risk.is_some() {
+            after.risk = given.risk;
+        }
+        if given.expected_builds.is_some() {
+            after.expected_builds = given.expected_builds;
+        }
+        if before.as_ref() == Some(&after) {
+            return Err(PlanError::refused(format!(
+                "the radius of {ticket} is already that; nothing was written"
+            )));
+        }
+        let text = |radius: &Radius| {
+            serde_json::to_string(radius)
+                .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))
+        };
+        let event = Event {
+            command: RADIUS_SET.to_owned(),
+            from: before.as_ref().map(text).transpose()?,
+            to: Some(text(&after)?),
+            ..self.event(ticket)
+        };
+        if let Some(change) = self.plan.changes.iter_mut().find(|c| c.ticket == ticket) {
+            change.radius = Some(after);
+        }
+        self.plan.history.push(event);
+        Ok(())
+    }
+
     /// Moves a landing group within the landing order.
     ///
     /// # Errors
@@ -1436,6 +1572,16 @@ fn reorder<T>(list: &mut Vec<T>, id: &str, anchor: &str, after: bool, name: impl
         .position(|other| name(other) == anchor)
         .map_or(from, |index| index + usize::from(after));
     list.insert(to, entry);
+}
+
+/// Refuses a list that names one entry twice.
+fn check_distinct(flag: &str, entries: &[String]) -> Result<(), PlanError> {
+    for (index, entry) in entries.iter().enumerate() {
+        if entries[..index].contains(entry) {
+            return Err(PlanError::refused(format!("{flag} {entry} is named twice")));
+        }
+    }
+    Ok(())
 }
 
 fn check_repository(repository: &str) -> Result<(), PlanError> {

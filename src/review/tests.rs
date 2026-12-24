@@ -19,6 +19,10 @@ use super::{
 };
 use crate::MarkerComment;
 use crate::fleet::github::MarkdownFile;
+use crate::plan::document::{Change, Plan, Radius, Risk, Status};
+use crate::program_registry::Programs;
+use crate::program_review::ProgramScope;
+use crate::program_store::BrokenRecord;
 use crate::tracker::{GraphQl, LabelChange, LinearTracker, Ticket, Tracker};
 
 fn head(c: char) -> String {
@@ -158,6 +162,12 @@ struct Fake {
     github_down: bool,
     /// The repository and commit of each read of them.
     reads: RefCell<Vec<String>>,
+    /// The program documents the relay holds.
+    programs: Programs,
+    /// Make every read of them fail.
+    relay_down: bool,
+    /// How many times they were read.
+    program_reads: RefCell<usize>,
 }
 
 impl Tracker for Fake {
@@ -1546,6 +1556,14 @@ fn run(fake: &Fake, args: &[&str]) -> (u8, serde_json::Value) {
                 Ok(fake.files.clone())
             }
         },
+        programs: &|| {
+            *fake.program_reads.borrow_mut() += 1;
+            if fake.relay_down {
+                Err("the relay cannot be reached".to_owned())
+            } else {
+                Ok(fake.programs.clone())
+            }
+        },
         gate: &|_, _| panic!("not a gate test"),
     };
     let cli = Cli::try_parse_from(std::iter::once("review").chain(args.iter().copied())).unwrap();
@@ -2257,4 +2275,262 @@ fn the_module_comes_from_its_own_entry_even_when_another_entry_has_no_ref() {
     assert!(error.contains("no ref or version"), "{error}");
     assert!(error.contains("--module"), "{error}");
     assert!(super::module_from_list("not json").is_err());
+}
+
+/// A copy of the example pack with `levels` as its risk record, in a directory the test owns.
+pub(crate) fn risk_pack(levels: &serde_json::Value) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["limits.json", "model.fsl", "rules.fsl"] {
+        std::fs::copy(
+            std::path::Path::new(pack_dir()).join(name),
+            dir.path().join(name),
+        )
+        .unwrap();
+    }
+    let mut pack: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(std::path::Path::new(pack_dir()).join("pack.json")).unwrap(),
+    )
+    .unwrap();
+    pack["risk_file"] = "risk.json".into();
+    std::fs::write(dir.path().join("pack.json"), pack.to_string()).unwrap();
+    write_levels(&dir, levels);
+    dir
+}
+
+/// Replaces the risk record of a pack [`risk_pack`] made.
+pub(crate) fn write_levels(dir: &tempfile::TempDir, levels: &serde_json::Value) {
+    let record =
+        serde_json::json!({ "source": "example", "about": "lowest first", "levels": levels });
+    std::fs::write(dir.path().join("risk.json"), record.to_string()).unwrap();
+}
+
+/// A level of the example risk record.
+pub(crate) fn level(name: &str, methods: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "any_of": ["an example condition"],
+        "design_check": false,
+        "review_methods": methods,
+        "coder": "routine",
+        "reviewer": "routine",
+    })
+}
+
+/// Two levels over the example pack's floor of code-review and gap-analysis.
+pub(crate) fn two_levels() -> serde_json::Value {
+    serde_json::json!([
+        level("low", &["code-review", "gap-analysis"]),
+        level("high", &["code-review", "gap-analysis", "security-review"]),
+    ])
+}
+
+/// A program whose plan records `ticket` at `level`, or without a risk when `level` is `None`.
+pub(crate) fn planned(program: &str, ticket: &str, level: Option<&str>) -> ProgramScope {
+    let mut scope = ProgramScope::new(program);
+    scope.plan = Plan {
+        changes: vec![Change {
+            ticket: ticket.to_owned(),
+            repository: "example-org/example-repo".to_owned(),
+            radius: Some(Radius {
+                files: vec!["src/a.rs".to_owned()],
+                risk: level.map(|level| Risk {
+                    level: level.to_owned(),
+                    reason: "an example".to_owned(),
+                }),
+                ..Radius::default()
+            }),
+            status: Status {
+                lifecycle: "EXAMPLE-JOB".to_owned(),
+                state: "Making".to_owned(),
+                since_ms: 0,
+                lane: None,
+                wait: None,
+                ended: false,
+            },
+        }],
+        ..Plan::default()
+    };
+    scope
+}
+
+#[test]
+#[trace("FR-081-AC-6")]
+fn a_high_risk_change_with_only_code_review_is_not_ready_and_names_what_is_missing() {
+    let dir = risk_pack(&two_levels());
+    let pack = ["--pack", dir.path().to_str().unwrap()];
+    let fake = Fake {
+        programs: Programs::of([planned("DEMO", "EX-7", Some("high"))]),
+        ..holding(recorded(&[("code-review", 'a')]))
+    };
+    let (code, json) = ready_run(&fake, 'a', &pack);
+    assert_eq!(code, 1);
+    assert_eq!(
+        json["reasons"],
+        serde_json::json!([missing("gap-analysis"), missing("security-review")])
+    );
+    assert_eq!(
+        json["required_methods"],
+        serde_json::json!([
+            { "method": "code-review", "from": "pack" },
+            { "method": "gap-analysis", "from": "pack" },
+            { "method": "security-review", "from": "risk_level" },
+        ])
+    );
+    assert_eq!(
+        json["risk_level"],
+        serde_json::json!({ "level": "high", "ticket": "EX-7", "program": "DEMO" })
+    );
+
+    // With every method of the level recorded it is ready.
+    let reviewed = Fake {
+        programs: Programs::of([planned("DEMO", "EX-7", Some("high"))]),
+        ..holding(recorded(&[
+            ("code-review", 'a'),
+            ("gap-analysis", 'a'),
+            ("security-review", 'a'),
+        ]))
+    };
+    assert_eq!(ready_run(&reviewed, 'a', &pack).0, 0);
+}
+
+#[test]
+#[trace("FR-081-AC-1", "FR-081-AC-6")]
+fn editing_the_risk_record_changes_what_merge_ready_requires() {
+    let dir = risk_pack(&two_levels());
+    let pack = ["--pack", dir.path().to_str().unwrap()];
+    let fake = Fake {
+        programs: Programs::of([planned("DEMO", "EX-7", Some("low"))]),
+        ..holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]))
+    };
+    assert_eq!(ready_run(&fake, 'a', &pack).0, 0);
+    // The same plan and the same records: only the record of the level changed.
+    write_levels(
+        &dir,
+        &serde_json::json!([
+            level("low", &["code-review", "gap-analysis", "spec-review"]),
+            level("high", &["code-review", "gap-analysis", "security-review"]),
+        ]),
+    );
+    let (code, json) = ready_run(&fake, 'a', &pack);
+    assert_eq!(code, 1);
+    assert_eq!(json["reasons"], serde_json::json!([missing("spec-review")]));
+}
+
+#[test]
+#[trace("FR-081-AC-6")]
+fn a_change_in_no_plan_or_without_a_level_needs_only_the_floor() {
+    let dir = risk_pack(&two_levels());
+    let pack = ["--pack", dir.path().to_str().unwrap()];
+    for programs in [
+        Programs::default(),
+        Programs::of([planned("DEMO", "EX-7", None)]),
+        Programs::of([planned("DEMO", "EX-8", Some("high"))]),
+    ] {
+        let fake = Fake {
+            programs,
+            ..holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]))
+        };
+        let (code, json) = ready_run(&fake, 'a', &pack);
+        assert_eq!(code, 0, "{json}");
+        assert!(json.get("risk_level").is_none(), "{json}");
+        assert_eq!(*fake.program_reads.borrow(), 1);
+    }
+    // Two plans record the ticket: the higher level counts.
+    let fake = Fake {
+        programs: Programs::of([
+            planned("ONE", "EX-7", Some("low")),
+            planned("TWO", "EX-7", Some("high")),
+        ]),
+        ..holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]))
+    };
+    let (_, json) = ready_run(&fake, 'a', &pack);
+    assert_eq!(json["risk_level"]["program"], "TWO");
+    // A pack without a risk record reads no program.
+    let plain = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
+    assert_eq!(ready_run(&plain, 'a', &["--pack", pack_dir()]).0, 0);
+    assert_eq!(*plain.program_reads.borrow(), 0);
+}
+
+#[test]
+#[trace("FR-081-AC-6")]
+fn plans_that_cannot_be_read_or_an_undeclared_level_are_errors() {
+    let dir = risk_pack(&two_levels());
+    let pack = ["--pack", dir.path().to_str().unwrap()];
+    let down = Fake {
+        relay_down: true,
+        ..holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]))
+    };
+    let (code, json) = ready_run(&down, 'a', &pack);
+    assert_eq!((code, &json["error"]), (4, &"plan".into()));
+    let broken = Fake {
+        programs: Programs::with_broken(
+            Vec::new(),
+            vec![BrokenRecord {
+                name: "OLD".to_owned(),
+                error: "bad body".to_owned(),
+            }],
+        ),
+        ..holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]))
+    };
+    let (code, json) = ready_run(&broken, 'a', &pack);
+    assert_eq!((code, &json["error"]), (4, &"plan".into()));
+    assert!(json["message"].as_str().unwrap().contains("OLD"), "{json}");
+    let unknown = Fake {
+        programs: Programs::of([planned("DEMO", "EX-7", Some("enormous"))]),
+        ..holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]))
+    };
+    let (code, json) = ready_run(&unknown, 'a', &pack);
+    assert_eq!((code, &json["error"]), (3, &"invalid".into()));
+    assert!(
+        json["message"].as_str().unwrap().contains("enormous"),
+        "{json}"
+    );
+}
+
+#[test]
+#[trace("FR-081-AC-1")]
+fn a_risk_record_that_drops_a_required_method_or_is_malformed_fails_the_pack() {
+    for (levels, words) in [
+        (
+            serde_json::json!([level("low", &["code-review"])]),
+            "leaves out gap-analysis",
+        ),
+        (serde_json::json!([]), "no risk level"),
+        (
+            serde_json::json!([
+                level("low", &["code-review", "gap-analysis"]),
+                level("low", &["code-review", "gap-analysis"]),
+            ]),
+            "declared twice",
+        ),
+        (
+            serde_json::json!([level(
+                "low",
+                &["code-review", "gap-analysis", "gap-analysis"]
+            )]),
+            "twice",
+        ),
+        (
+            serde_json::json!([level("low", &["code-review", "gap-analysis", ""])]),
+            "blank",
+        ),
+        (
+            serde_json::json!([{ "name": "low", "review_methods": [] }]),
+            "missing field",
+        ),
+    ] {
+        let dir = risk_pack(&levels);
+        let error = crate::flow::pack::Pack::load(dir.path()).unwrap_err();
+        assert!(error.message.contains(words), "{words}: {error}");
+        assert!(error.message.contains("risk.json"), "{error}");
+    }
+    let dir = risk_pack(&two_levels());
+    let loaded = crate::flow::pack::Pack::load(dir.path()).unwrap();
+    let names = loaded
+        .risk_levels
+        .iter()
+        .map(|level| level.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["low", "high"]);
+    assert_eq!(loaded.risk_level("high").map(|(rank, _)| rank), Some(1));
 }

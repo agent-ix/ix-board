@@ -71,6 +71,38 @@ pub struct Status {
     pub ended: bool,
 }
 
+/// The risk level of a change and why it was chosen.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Risk {
+    /// A level the change pack's risk record declares.
+    pub level: String,
+    /// Why the change is at that level.
+    pub reason: String,
+}
+
+/// What a change reaches, what it waits for and how risky it is, as its lead recorded it before
+/// coding. A field that was never given is left out of the document.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Radius {
+    /// The tickets that must be finished first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<String>,
+    /// The repositories it changes, `owner/name`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repositories: Vec<String>,
+    /// The files it changes, by their paths in those repositories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    /// Its risk level, with the reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    /// How many builds it is expected to take.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_builds: Option<u32>,
+}
+
 /// One ticket and its pull request in one repository.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -79,18 +111,38 @@ pub struct Change {
     pub ticket: String,
     /// `owner/name`.
     pub repository: String,
+    /// Its blast radius, once one is recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<Radius>,
     /// Its place in its lifecycle.
     pub status: Status,
 }
 
-/// Tickets of one repository worked as one unit.
+impl Change {
+    /// The repositories it changes: its own, then those its radius names.
+    #[must_use]
+    pub fn repositories(&self) -> Vec<&str> {
+        let mut all = vec![self.repository.as_str()];
+        for other in self.radius.iter().flat_map(|radius| &radius.repositories) {
+            if !all.contains(&other.as_str()) {
+                all.push(other);
+            }
+        }
+        all
+    }
+}
+
+/// Tickets worked as one unit, of one repository or of several.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Batch {
     /// Its id.
     pub name: String,
-    /// `owner/name`.
+    /// `owner/name`: the repository of the change it was made with.
     pub repository: String,
+    /// The repositories of its other changes, `owner/name`, when they are not `repository`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_repositories: Vec<String>,
     /// Its tickets, in order.
     pub members: Vec<String>,
     /// The yes-or-no facts its operations set, by the pack's declaration.

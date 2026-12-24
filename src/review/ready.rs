@@ -19,7 +19,8 @@ use super::{
     record::{self, LeadKind, Outcome, Records, ReviewRecord, pr_key, sr_id},
 };
 use crate::fleet::github::MarkdownFile;
-use crate::flow::pack::Pack;
+use crate::flow::pack::{Pack, RiskLevel};
+use crate::program_registry::RecordedRisk;
 use crate::tracker::Tracker;
 
 /// Where a required method comes from.
@@ -30,8 +31,57 @@ pub enum RequiredBy {
     Pack,
     /// An assurance profile of the repository.
     AssuranceProfile,
+    /// The risk level a program's plan records for the change.
+    RiskLevel,
     /// A `--method` flag.
     Flag,
+}
+
+/// The risk level that sized the review, and the plan that records it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AppliedRisk {
+    /// The level, as the pack's risk record declares it.
+    pub level: String,
+    /// The change whose radius records it.
+    pub ticket: String,
+    /// The program whose plan holds that change.
+    pub program: String,
+}
+
+/// The highest of the levels `risks` records, by the rank the pack's risk record gives; none when
+/// `risks` is empty.
+///
+/// # Errors
+///
+/// A recorded level is not one the pack declares, so what it requires cannot be told.
+#[implements("FR-081-AC-6")]
+pub(crate) fn highest<'p>(
+    pack: &'p Pack,
+    risks: &[RecordedRisk],
+) -> Result<Option<(&'p RiskLevel, AppliedRisk)>, String> {
+    let mut best: Option<(usize, &'p RiskLevel, &RecordedRisk)> = None;
+    for risk in risks {
+        let (rank, level) = pack.risk_level(&risk.level).ok_or_else(|| {
+            format!(
+                "program {} records {} at risk level {}, which the pack's risk record does not \
+                 declare",
+                risk.program, risk.ticket, risk.level
+            )
+        })?;
+        if best.is_none_or(|(top, _, _)| rank > top) {
+            best = Some((rank, level, risk));
+        }
+    }
+    Ok(best.map(|(_, level, risk)| {
+        (
+            level,
+            AppliedRisk {
+                level: level.name.clone(),
+                ticket: risk.ticket.clone(),
+                program: risk.program.clone(),
+            },
+        )
+    }))
 }
 
 /// A method the review must have run.
@@ -65,6 +115,9 @@ pub struct Requirements {
     pub methods: Vec<Required>,
     /// Whether the repository's own assurance profiles were read.
     pub assurance_profile_read: bool,
+    /// The risk level whose methods were added, when a plan records one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk_level: Option<AppliedRisk>,
 }
 
 /// The methods `pack` requires of every change.
@@ -80,13 +133,20 @@ pub(crate) fn declared(pack: &Pack) -> Vec<Required> {
 }
 
 impl Requirements {
-    /// The methods of `pack` and of the assurance profiles among the files `records` reads, then
-    /// `flags`. Without a pack only the flags count and `records` is not called. A flag adds a
-    /// method and never replaces a declared one.
-    #[implements("FR-067-AC-9", "FR-067-AC-11")]
+    /// The methods of `pack`, of the assurance profiles among the files `records` reads and of
+    /// the highest risk level `risks` reads, then `flags`. Without a pack only the flags count
+    /// and neither `records` nor `risks` is called; `risks` is called only when the pack declares
+    /// risk levels. A level or a flag adds methods and never removes one.
+    ///
+    /// # Errors
+    ///
+    /// The assurance profiles, or the plans that record the risk, were not read; or a recorded
+    /// level is not one the pack declares.
+    #[implements("FR-067-AC-9", "FR-067-AC-11", "FR-081-AC-6")]
     pub(crate) fn read(
         pack: Option<&Pack>,
         records: impl FnOnce() -> Result<Vec<MarkdownFile>, String>,
+        risks: impl FnOnce() -> Result<Vec<RecordedRisk>, String>,
         flags: &[String],
     ) -> Result<Self, ReviewError> {
         let mut requirements = Self::default();
@@ -103,6 +163,20 @@ impl Requirements {
                 })?;
             requirements.add(&operations, RequiredBy::AssuranceProfile);
             requirements.assurance_profile_read = true;
+            if !pack.risk_levels.is_empty() {
+                let recorded = risks().map_err(|error| {
+                    ReviewError::new(
+                        Code::Plan,
+                        format!("the program plans that record risk levels were not read: {error}"),
+                    )
+                })?;
+                if let Some((level, applied)) = highest(pack, &recorded)
+                    .map_err(|error| ReviewError::new(Code::Invalid, error))?
+                {
+                    requirements.add(&level.review_methods, RequiredBy::RiskLevel);
+                    requirements.risk_level = Some(applied);
+                }
+            }
         }
         requirements.add(flags, RequiredBy::Flag);
         Ok(requirements)

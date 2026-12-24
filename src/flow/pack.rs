@@ -226,6 +226,81 @@ impl RequiredReviewsFile {
     }
 }
 
+/// One risk level of a change, as the pack's risk record declares it. The record lists the levels
+/// lowest first, so a level's place in the list is its rank.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiskLevel {
+    /// Its name, which a change's blast radius records.
+    pub name: String,
+    /// The conditions that put a change at this level, any one of them; prose for the planner.
+    pub any_of: Vec<String>,
+    /// Whether a change at this level needs a design check before coding.
+    pub design_check: bool,
+    /// The review methods a change at this level must have a record of; every method of
+    /// `required_reviews` among them.
+    pub review_methods: Vec<String>,
+    /// The coder a change at this level is given.
+    pub coder: String,
+    /// The reviewer a change at this level is given.
+    pub reviewer: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RiskFile {
+    /// The record the levels are copied from; prose for the reader of the pack.
+    #[serde(default, rename = "source")]
+    _source: Option<String>,
+    /// Prose for the reader of the pack.
+    #[serde(default, rename = "about")]
+    _about: Option<String>,
+    levels: Vec<RiskLevel>,
+}
+
+impl RiskFile {
+    /// The levels, or what is wrong with them. A level may add review methods to the ones every
+    /// change needs, never leave one out.
+    #[implements("FR-081-AC-1")]
+    fn checked(self, floor: &[String]) -> Result<Vec<RiskLevel>, String> {
+        if self.levels.is_empty() {
+            return Err("it declares no risk level".to_owned());
+        }
+        let mut names = BTreeSet::new();
+        for level in &self.levels {
+            if level.name.is_empty() || level.name.contains(char::is_whitespace) {
+                return Err(format!("the risk level name {:?} is blank", level.name));
+            }
+            if !names.insert(level.name.as_str()) {
+                return Err(format!("risk level {} is declared twice", level.name));
+            }
+            let mut methods = BTreeSet::new();
+            for method in &level.review_methods {
+                if method.is_empty() || method.contains(char::is_whitespace) {
+                    return Err(format!(
+                        "risk level {} has the blank review method {method:?}",
+                        level.name
+                    ));
+                }
+                if !methods.insert(method.as_str()) {
+                    return Err(format!("risk level {} lists {method} twice", level.name));
+                }
+            }
+            if let Some(missing) = floor
+                .iter()
+                .find(|method| !methods.contains(method.as_str()))
+            {
+                return Err(format!(
+                    "risk level {} leaves out {missing}, which required_reviews requires of every \
+                     change",
+                    level.name
+                ));
+            }
+        }
+        Ok(self.levels)
+    }
+}
+
 /// What a measure reads from the observation log.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -353,6 +428,8 @@ struct PackFile {
     model: String,
     rules_file: String,
     limits_file: String,
+    #[serde(default)]
+    risk_file: Option<String>,
     limit_type: String,
     limit_population: String,
     limit_field: String,
@@ -425,6 +502,8 @@ pub struct Pack {
     /// The review methods every change must have a record of for its head; empty when the pack
     /// names none.
     pub required_reviews: Vec<String>,
+    /// The risk levels of a change, lowest first; empty when the pack names no risk record.
+    pub risk_levels: Vec<RiskLevel>,
     /// The states of the lifecycle file that no move leaves; empty without a lifecycle file.
     pub final_states: BTreeSet<String>,
     /// The measures the report reads; empty when the pack declares none.
@@ -544,6 +623,15 @@ impl Pack {
             .transpose()
             .map_err(|reason| invalid(&path, reason))?
             .unwrap_or_default();
+        let risk_levels = match &file.risk_file {
+            Some(name) => {
+                let path = dir.join(name);
+                read_json::<RiskFile>(&path)?
+                    .checked(&required_reviews)
+                    .map_err(|reason| invalid(&path, reason))?
+            }
+            None => Vec::new(),
+        };
         let measures = match &file.measures_file {
             Some(name) => {
                 let path = dir.join(name);
@@ -626,6 +714,7 @@ impl Pack {
             states,
             entered_as,
             required_reviews,
+            risk_levels,
             measures,
             operations: file.operations,
             formation: file.formation,
@@ -656,6 +745,16 @@ impl Pack {
             }
         }
         None
+    }
+
+    /// The risk level named `name`, with its rank: its place in the risk record, lowest first.
+    #[must_use]
+    #[implements("FR-081-AC-1")]
+    pub fn risk_level(&self, name: &str) -> Option<(usize, &RiskLevel)> {
+        self.risk_levels
+            .iter()
+            .enumerate()
+            .find(|(_, level)| level.name == name)
     }
 
     /// The type the pack's rules declare for `fact`.
