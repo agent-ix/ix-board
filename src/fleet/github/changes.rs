@@ -5,11 +5,13 @@
 //! requests, and the last push to a branch from the repository's activity record.
 
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
 
+use super::files::Conditional;
 use super::{
     GraphQl, MAX_SCAN_PAGES, PageInfo, PullRequestReads, parse_pull_request_url, parse_time_ms,
     string_literal, valid_repository_part,
@@ -359,29 +361,222 @@ impl PullRequestReads {
     pub fn pushes(&self, repository: &str, branch: &str) -> Result<Vec<Push>, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         repository_parts(repository)?;
-        let entries: Vec<Activity> = graphql.rest(
+        let key = format!("{repository}#{branch}");
+        let kept = self.push_cache.entry(&key);
+        let answer = graphql.rest_if_changed::<Vec<Activity>>(
             repository,
             "activity",
             &[
                 ("ref", format!("refs/heads/{branch}").as_str()),
                 ("per_page", ACTIVITY_ENTRIES),
             ],
+            kept.as_ref().map(|kept| kept.etag.as_str()),
         )?;
-        let mut pushes = entries
-            .into_iter()
-            // GitHub lists the newest first; two in one second keep their order.
-            .rev()
-            .filter(|entry| entry.activity_type != "branch_deletion")
-            .map(|entry| {
-                Ok(Push {
-                    at: seconds(&entry.timestamp)?,
-                    head: entry.after,
+        match answer {
+            Conditional::Unchanged => {
+                self.push_cache.touch(&key);
+                kept.map(|kept| {
+                    kept.pushes
+                        .into_iter()
+                        .map(|(at, head)| Push { at, head })
+                        .collect()
                 })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        pushes.sort_by_key(|push| push.at);
-        Ok(pushes)
+                .ok_or_else(|| "GitHub answered not modified to a read with nothing kept".into())
+            }
+            Conditional::Changed(entries, etag) => {
+                let pushes = to_pushes(entries)?;
+                if let Some(etag) = etag {
+                    let record = pushes.iter().map(|p| (p.at, p.head.clone())).collect();
+                    self.push_cache.keep(key, etag, record);
+                }
+                Ok(pushes)
+            }
+        }
     }
+}
+
+/// The pushes of an activity record, oldest first. A branch deletion is not a move.
+fn to_pushes(entries: Vec<Activity>) -> Result<Vec<Push>, String> {
+    let mut pushes = entries
+        .into_iter()
+        // GitHub lists the newest first; two in one second keep their order.
+        .rev()
+        .filter(|entry| entry.activity_type != "branch_deletion")
+        .map(|entry| {
+            Ok(Push {
+                at: seconds(&entry.timestamp)?,
+                head: entry.after,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    pushes.sort_by_key(|push| push.at);
+    Ok(pushes)
+}
+
+/// Entries not read for this long are dropped when the file is written, so branches that no
+/// longer exist do not stay for ever.
+const KEPT_SECONDS: i64 = 30 * 24 * 3600;
+
+/// What was read of one branch's activity record, the tag GitHub gave it, and when it was last
+/// used.
+#[derive(Clone, Deserialize, serde::Serialize)]
+struct KeptPushes {
+    etag: String,
+    pushes: Vec<(i64, String)>,
+    read_at: i64,
+}
+
+/// Where a cache keeps its file.
+#[derive(Default)]
+enum Place {
+    /// Nowhere: what is read is kept for this run only.
+    #[default]
+    Nowhere,
+    /// Beside the tracker cache, found when the cache is first used.
+    Default,
+    #[cfg(test)]
+    At(std::path::PathBuf),
+}
+
+/// The file as loaded, and whether this run changed it.
+struct Loaded {
+    path: Option<std::path::PathBuf>,
+    entries: BTreeMap<String, KeptPushes>,
+    changed: bool,
+}
+
+/// The activity records read so far, kept in a file between runs. A branch whose record has not
+/// changed is read with a conditional request, which GitHub answers without counting it against
+/// the rate limit. The file is loaded when first used and written once, when the reader is
+/// dropped, merged with what other runs kept meanwhile. It is only a saving: a file that cannot
+/// be read or written is no error.
+#[derive(Default)]
+pub(super) struct PushCache {
+    place: Place,
+    loaded: std::sync::Mutex<Option<Loaded>>,
+}
+
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        })
+}
+
+fn read_kept(path: &std::path::Path) -> Option<BTreeMap<String, KeptPushes>> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+impl PushCache {
+    /// A cache kept in `path`.
+    #[cfg(test)]
+    pub(super) fn at(path: std::path::PathBuf) -> Self {
+        Self {
+            place: Place::At(path),
+            ..Self::default()
+        }
+    }
+
+    /// A cache kept beside the tracker cache, so `IX_BOARD_CACHE_PATH` moves both.
+    pub(super) fn in_default_place() -> Self {
+        Self {
+            place: Place::Default,
+            ..Self::default()
+        }
+    }
+
+    fn with<R>(&self, use_loaded: impl FnOnce(&mut Loaded) -> R) -> R {
+        let mut guard = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let loaded = guard.get_or_insert_with(|| {
+            let path = match &self.place {
+                Place::Nowhere => None,
+                #[cfg(test)]
+                Place::At(path) => Some(path.clone()),
+                Place::Default => crate::default_cache_path()
+                    .ok()
+                    .map(|path| path.with_file_name("github-pushes.json")),
+            };
+            let entries = path.as_deref().and_then(read_kept).unwrap_or_default();
+            Loaded {
+                path,
+                entries,
+                changed: false,
+            }
+        });
+        use_loaded(loaded)
+    }
+
+    fn entry(&self, key: &str) -> Option<KeptPushes> {
+        self.with(|loaded| loaded.entries.get(key).cloned())
+    }
+
+    /// The kept answer for `key` was used: note it, so it is not dropped as unused.
+    fn touch(&self, key: &str) {
+        self.with(|loaded| {
+            if let Some(kept) = loaded.entries.get_mut(key) {
+                kept.read_at = now_seconds();
+                loaded.changed = true;
+            }
+        });
+    }
+
+    fn keep(&self, key: String, etag: String, pushes: Vec<(i64, String)>) {
+        self.with(|loaded| {
+            let kept = KeptPushes {
+                etag,
+                pushes,
+                read_at: now_seconds(),
+            };
+            loaded.entries.insert(key, kept);
+            loaded.changed = true;
+        });
+    }
+
+    /// Write the file if this run changed it: merged with the file as it is now, without the
+    /// entries unused for `KEPT_SECONDS`, into a file of this process and moved into place, so a
+    /// reader never sees half a file and runs at the same time do not share a temporary file.
+    pub(super) fn flush(&self) {
+        let mut guard = self.loaded.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(loaded) = guard.as_mut().filter(|loaded| loaded.changed) else {
+            return;
+        };
+        let Some(path) = loaded.path.clone() else {
+            return;
+        };
+        for (key, other) in read_kept(&path).unwrap_or_default() {
+            if loaded
+                .entries
+                .get(&key)
+                .is_none_or(|mine| mine.read_at < other.read_at)
+            {
+                loaded.entries.insert(key, other);
+            }
+        }
+        let oldest = now_seconds() - KEPT_SECONDS;
+        loaded.entries.retain(|_, kept| kept.read_at >= oldest);
+        let Ok(bytes) = serde_json::to_vec(&loaded.entries) else {
+            return;
+        };
+        let temporary = path.with_extension(format!("{}.tmp", std::process::id()));
+        if write_private(&temporary, &bytes).is_ok() {
+            let _ = std::fs::rename(&temporary, &path);
+        } else {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        loaded.changed = false;
+    }
+}
+
+/// `bytes` in a new file only its owner can read: it names private repositories and branches.
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(bytes)
 }
 
 #[cfg(test)]
@@ -546,5 +741,179 @@ mod tests {
             "{}",
             requests[0]
         );
+    }
+
+    fn record(after: &str, at: &str) -> String {
+        format!(
+            r#"[{{"id":1,"ref":"refs/heads/dev/x","activity_type":"push","timestamp":"{at}","after":"{after}"}}]"#
+        )
+    }
+
+    fn sent_tag(request: &str) -> Option<&str> {
+        request
+            .lines()
+            .find_map(|line| line.strip_prefix("if-none-match: "))
+    }
+
+    #[test]
+    #[trace("FR-071-AC-5")]
+    fn a_branch_that_has_not_moved_is_asked_with_its_tag_and_costs_nothing() {
+        let (address, server) = fixture::serve_tagged(vec![
+            (200, Some("\"v1\""), record("one", "2026-01-01T00:00:00Z")),
+            (304, None, String::new()),
+            (200, Some("\"v2\""), record("two", "2026-01-02T00:00:00Z")),
+            (304, None, String::new()),
+        ]);
+        let reads = reads(address);
+        let push = |head: &str, day: &str| {
+            Ok(vec![Push {
+                at: seconds(&format!("2026-01-0{day}T00:00:00Z")).unwrap(),
+                head: head.to_owned(),
+            }])
+        };
+        assert_eq!(
+            reads.pushes("example-org/example", "dev/x"),
+            push("one", "1")
+        );
+        // Unchanged: the answer kept is the answer.
+        assert_eq!(
+            reads.pushes("example-org/example", "dev/x"),
+            push("one", "1")
+        );
+        // The branch moved: GitHub sends the new record and its new tag.
+        assert_eq!(
+            reads.pushes("example-org/example", "dev/x"),
+            push("two", "2")
+        );
+        assert_eq!(
+            reads.pushes("example-org/example", "dev/x"),
+            push("two", "2")
+        );
+        let requests = server.join().unwrap();
+        let tags: Vec<_> = requests
+            .iter()
+            .map(|r| sent_tag(&r.to_lowercase()).map(str::to_owned))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                None,
+                Some("\"v1\"".to_owned()),
+                Some("\"v1\"".to_owned()),
+                Some("\"v2\"".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    #[trace("FR-071-AC-5")]
+    fn what_was_read_is_kept_between_runs() {
+        let file =
+            std::env::temp_dir().join(format!("ix-board-pushes-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let (first, server) = fixture::serve_tagged(vec![(
+            200,
+            Some("\"v1\""),
+            record("one", "2026-01-01T00:00:00Z"),
+        )]);
+        let mut run = reads(first);
+        run.push_cache = PushCache::at(file.clone());
+        let read = run.pushes("example-org/example", "dev/x").unwrap();
+        server.join().unwrap();
+        // The file is written once, when the run is done.
+        drop(run);
+        // A later run: a new reader finds the tag in the file and GitHub answers not modified.
+        let (second, server) = fixture::serve_tagged(vec![(304, None, String::new())]);
+        let mut later = reads(second);
+        later.push_cache = PushCache::at(file.clone());
+        assert_eq!(later.pushes("example-org/example", "dev/x"), Ok(read));
+        let requests = server.join().unwrap();
+        assert_eq!(sent_tag(&requests[0].to_lowercase()), Some("\"v1\""));
+        // A file that is not a cache is no error: the branch is read as if nothing were kept.
+        std::fs::write(&file, "not json").unwrap();
+        let (third, server) = fixture::serve_tagged(vec![(
+            200,
+            Some("\"v3\""),
+            record("three", "2026-01-03T00:00:00Z"),
+        )]);
+        let mut broken = reads(third);
+        broken.push_cache = PushCache::at(file.clone());
+        assert!(broken.pushes("example-org/example", "dev/x").is_ok());
+        assert_eq!(sent_tag(&server.join().unwrap()[0].to_lowercase()), None);
+        let _ = std::fs::remove_file(&file);
+    }
+
+    fn kept_file(name: &str) -> std::path::PathBuf {
+        let file =
+            std::env::temp_dir().join(format!("ix-board-{name}-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        file
+    }
+
+    #[test]
+    #[trace("FR-071-AC-5")]
+    fn the_file_keeps_other_runs_entries_and_drops_those_unused_for_a_month() {
+        let file = kept_file("merge");
+        let now = now_seconds();
+        let entry = |read_at: i64| serde_json::json!({"etag": "\"o\"", "pushes": [[1, "h"]], "read_at": read_at});
+        // Another run kept `fresh`; `stale` was last used long ago.
+        std::fs::write(
+            &file,
+            serde_json::json!({
+                "example-org/example#fresh": entry(now),
+                "example-org/example#stale": entry(now - KEPT_SECONDS - 10),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let (address, server) = fixture::serve_tagged(vec![(
+            200,
+            Some("\"v1\""),
+            record("one", "2026-01-01T00:00:00Z"),
+        )]);
+        let mut run = reads(address);
+        run.push_cache = PushCache::at(file.clone());
+        run.pushes("example-org/example", "dev/x").unwrap();
+        server.join().unwrap();
+        // Another run writes its entry while this one is running.
+        std::fs::write(
+            &file,
+            serde_json::json!({"example-org/example#other": entry(now)}).to_string(),
+        )
+        .unwrap();
+        drop(run);
+        let written: BTreeMap<String, serde_json::Value> =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        let keys: Vec<_> = written.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "example-org/example#dev/x",
+                "example-org/example#fresh",
+                "example-org/example#other"
+            ]
+        );
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[trace("FR-071-AC-5")]
+    fn the_file_is_readable_by_its_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let file = kept_file("private");
+        let (address, server) = fixture::serve_tagged(vec![(
+            200,
+            Some("\"v1\""),
+            record("one", "2026-01-01T00:00:00Z"),
+        )]);
+        let mut run = reads(address);
+        run.push_cache = PushCache::at(file.clone());
+        run.pushes("example-org/example", "dev/x").unwrap();
+        server.join().unwrap();
+        drop(run);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let _ = std::fs::remove_file(&file);
     }
 }

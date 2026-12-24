@@ -74,7 +74,7 @@ A fact carries its value, its source and the time the source was read. A fact th
 | `observed_at` | The start of the check |
 | `has_pull_request`, `draft`, `merged`, `merged_at` | GitHub pull request |
 | `conflicting` | GitHub `mergeable`; missing while GitHub has not computed it. A merged pull request did not conflict. |
-| `last_push_at` | The latest entry of GitHub's repository activity record that moved the head branch. Commit dates are not used. |
+| `last_push_at` | The latest entry of GitHub's repository activity record that moved the head branch. Commit dates are not used. The record of a branch is read with a conditional request that carries the tag GitHub gave the last read, kept in a file between runs, so a branch that has not moved costs no request against the rate limit. A file that cannot be read or written is no error. |
 | `closed` | At least one ticket of the change is completed, and every other one is completed, canceled or a duplicate. A change whose tickets were all canceled is not closed. |
 | `closed_at` | When the last completed ticket was completed; null while `closed` is false |
 | `cancelled` | Every ticket of the change is canceled or a duplicate |
@@ -126,7 +126,7 @@ With `--log <file>` a check also appends one JSON line per change, so state over
 | FR-071-AC-2 | The snapshot object holds exactly the rule's facts that were observed: a boolean, an integer, a time as whole seconds, a null time as 0, and no member for a missing fact. A rule with a limit gets the pack's amount and a reference to it. | Test |
 | FR-071-AC-3 | Exit 0 is holds, 10 is broken with FSL's operands, 20 and 22 are cannot tell with FSL's cause and the missing member. Any other exit, or an outcome that contradicts the exit, is an error and never a result. | Test |
 | FR-071-AC-4 | `flow replay` runs every case against every clause it expects a result for, prints expected against actual with totals, and exits 1 on any mismatch. A pack without cases, a case naming an unknown clause, fact or category, and a value that does not fit its fact type are errors. | Test |
-| FR-071-AC-5 | For each fact the check reports the value, source and read time given in the observed facts table. The last push comes from the activity record and ignores branch deletion. | Test |
+| FR-071-AC-5 | For each fact the check reports the value, source and read time given in the observed facts table. The last push comes from the activity record and ignores branch deletion; a branch whose record has not changed is read with its kept tag and its kept answer is used. | Test |
 | FR-071-AC-6 | Review facts follow the coverage and finding rules of FR-067 for the current head: a record of an older head does not count as recorded, and an ambiguous record leaves the review facts missing. | Test |
 | FR-071-AC-7 | A fact whose source was not read, and a fact the pack names that the source does not supply or supplies with another type, is missing with the reason. A rule that reads it is reported as cannot tell with that reason, and is never counted as holding. | Test |
 | FR-071-AC-8 | `flow check` lists each broken rule with the change, the rule's title, its limit, the witness and the facts used, and lists separately each rule it could not tell and why. Results are ordered by change and then pack order, so the same facts give the same output. | Test |
