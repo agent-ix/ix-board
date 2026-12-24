@@ -1,0 +1,13 @@
+{
+  "case": "a-write-at-an-old-revision-is-refused",
+  "store": true,
+  "source": "Fixture packs, in the program store. A command that names revision 1 after the program moved to 2 is refused with exit 2 and writes nothing; one that names the current revision, or none, is applied.",
+  "steps": [
+    { "ticket": 1, "revision": 1 },
+    { "ticket": 2, "revision": 1, "expect": { "refused": "at revision 2, not 1", "code": "stale_revision" } },
+    { "ticket": 2, "revision": 2 },
+    { "ticket": 3 }
+  ],
+  "revision": 4,
+  "changes": ["EX-1", "EX-2", "EX-3"]
+}

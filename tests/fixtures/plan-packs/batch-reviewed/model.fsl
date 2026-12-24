@@ -15,3 +15,9 @@ object LoadOnlySealedFacts {
   reviewed: Boolean;
 }
 population loadOnlySealed: LoadOnlySealedFacts;
+object ShipOnlyReviewedFacts {
+  shipped: Boolean;
+  checked: Boolean;
+  reviewed: Boolean;
+}
+population shipOnlyReviewed: ShipOnlyReviewedFacts;

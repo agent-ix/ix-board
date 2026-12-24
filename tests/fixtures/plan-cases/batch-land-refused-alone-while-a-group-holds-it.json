@@ -1,0 +1,15 @@
+{
+  "case": "batch-land-refused-alone-while-a-group-holds-it",
+  "source": "Fixture packs; the members' sources say the batch was checked and reviewed. The batch's own ship is made by its landing group's deliver, so it is refused on the batch alone while the group holds it.",
+  "batch_pack": "batch-reviewed",
+  "say": { "EX-1": { "checked": true, "reviewed": true }, "EX-2": { "checked": true, "reviewed": true } },
+  "steps": [
+    { "cmd": "add", "count": 2 },
+    { "cmd": "batch create", "name": "B1", "tickets": [1, 2] },
+    { "cmd": "move", "item": "B1", "operations": ["pack", "weigh", "seal"] },
+    { "cmd": "landing create", "group": "L1" },
+    { "cmd": "landing add", "group": "L1", "batch": "B1" },
+    { "cmd": "move", "item": "B1", "operations": ["ship"], "expect": { "refused": "made on it by its group", "code": "refused" } }
+  ],
+  "state": { "B1": "Loaded", "L1": "Loading" }
+}
