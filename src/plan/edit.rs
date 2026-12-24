@@ -271,7 +271,7 @@ impl<'a> Editor<'a> {
 
     /// [`Self::step`] for a move whose guard is run on `observed`, the facts the sources gave of
     /// the item, and on what the operation sets.
-    #[implements("FR-076-AC-4")]
+    #[implements("FR-076-AC-4", "FR-076-AC-19")]
     pub(super) fn step_with(
         &mut self,
         event: Event,
@@ -1198,7 +1198,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The lifecycle does not declare it from this state, or another command makes it.
-    #[implements("FR-075-AC-2", "FR-075-AC-8")]
+    #[implements("FR-075-AC-2", "FR-075-AC-8", "FR-076-AC-19")]
     pub fn move_item(
         &mut self,
         id: &str,
@@ -1214,13 +1214,6 @@ impl<'a> Editor<'a> {
                 "{operation} also changes the plan's data: use `ix-board {command}`"
             )));
         }
-        if operation == LEAVE
-            && let Some((_, group)) = container(&self.plan, self.rules, id)?
-        {
-            return Err(PlanError::refused(format!(
-                "landing group {group} still holds {id}; {LEAVE} is for a group that has ended"
-            )));
-        }
         if kind == Kind::Batch
             && let Ok(landing) = self.rules.of(Kind::LandingGroup)
             && let Some((group_operation, _)) = landing
@@ -1231,8 +1224,15 @@ impl<'a> Editor<'a> {
             && let Some((_, group)) = container(&self.plan, self.rules, id)?
         {
             return Err(PlanError::refused(format!(
-                "landing group {group} holds {id}, and {operation} is made on it by its group: \
+                "landing group {group} still holds {id}, and {operation} is made on it by its group: \
                  use `ix-board plan move {group} {group_operation}`"
+            )));
+        }
+        if operation == LEAVE
+            && let Some((_, group)) = container(&self.plan, self.rules, id)?
+        {
+            return Err(PlanError::refused(format!(
+                "landing group {group} still holds {id}; {LEAVE} is for a group that has ended"
             )));
         }
         self.step(self.event(id), operation, to, None)

@@ -9,7 +9,7 @@
     { "cmd": "move", "item": "B1", "operations": ["pack", "weigh", "seal"] },
     { "cmd": "landing create", "group": "L1" },
     { "cmd": "landing add", "group": "L1", "batch": "B1" },
-    { "cmd": "move", "item": "B1", "operations": ["leave_landing"], "expect": { "refused": "landing group" } }
+    { "cmd": "move", "item": "B1", "operations": ["leave_landing"], "expect": { "refused": "made on it by its group" } }
   ],
   "state": { "B1": "Loaded" }
 }

@@ -1511,7 +1511,7 @@ fn a_declared_operation_sets_facts_and_its_guard_is_checked_on_them() {
 }
 
 #[test]
-#[trace("FR-076-AC-1")]
+#[trace("FR-076-AC-19")]
 fn a_hand_join_runs_the_batch_guard_on_the_facts_the_plan_recorded() {
     let mut desk = sealed(rules());
     desk.done("landing add", |e| e.landing_add("L1", "B1"));
