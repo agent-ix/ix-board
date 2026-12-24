@@ -39,21 +39,38 @@ pub(crate) fn github_request_counts() -> (u64, u64) {
     )
 }
 
+/// The pages `gh api --paginate` printed: without `--slurp`, which gh 2.46.0 does not know, an
+/// endpoint answering with arrays prints one merged array and one answering with objects prints
+/// one object per page, so the output is a sequence of one or more JSON values.
+fn paged<T: serde::de::DeserializeOwned>(text: &str) -> Result<Vec<T>, String> {
+    serde_json::Deserializer::from_str(text)
+        .into_iter::<T>()
+        .map(|page| page.map_err(|error| error.to_string()))
+        .collect()
+}
+
 #[implements("FR-047-AC-9")]
+/// The HTTP pages behind one `gh api --paginate` answer. gh 2.46.0 prints an endpoint that
+/// answers with arrays as one merged array, so its pages are the array's length over the
+/// `per_page` asked for; an endpoint that answers with objects prints one object per page.
 fn github_pages(args: &[String], stdout: &[u8]) -> u64 {
-    if args.iter().any(|arg| arg == "--paginate") && args.iter().any(|arg| arg == "--slurp") {
-        serde_json::from_slice::<serde_json::Value>(stdout)
-            .ok()
-            .and_then(|value| {
-                value
-                    .as_array()
-                    .and_then(|pages| u64::try_from(pages.len()).ok())
-            })
-            .filter(|pages| *pages > 0)
-            .unwrap_or(1)
-    } else {
-        1
+    if !args.iter().any(|arg| arg == "--paginate") {
+        return 1;
     }
+    let values: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(stdout)
+        .into_iter::<serde_json::Value>()
+        .map_while(Result::ok)
+        .collect();
+    let per_page = args
+        .iter()
+        .find_map(|arg| arg.strip_prefix("per_page="))
+        .and_then(|text| text.parse::<usize>().ok())
+        .filter(|per_page| *per_page > 0);
+    let pages = match (values.as_slice(), per_page) {
+        ([serde_json::Value::Array(items)], Some(per_page)) => items.len().div_ceil(per_page),
+        (values, _) => values.len(),
+    };
+    u64::try_from(pages).unwrap_or(1).max(1)
 }
 
 #[implements("FR-047-AC-9")]
@@ -75,18 +92,31 @@ fn read_bounded(mut reader: impl Read, limit: usize) -> std::io::Result<(Vec<u8>
 
 #[cfg(test)]
 mod eval_request_tests {
-    use super::github_pages;
+    use super::{github_pages, paged};
     use ix_trace_rs::trace;
 
     #[test]
     #[trace("FR-047-AC-9")]
     fn github_request_counter_counts_paginated_api_pages() {
-        let args = ["api", "--paginate", "--slurp"]
-            .into_iter()
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        assert_eq!(github_pages(&args, br#"[{"page":1},{"page":2}]"#), 2);
-        assert_eq!(github_pages(&args, b"invalid"), 1);
+        let strings = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
+        // An array endpoint: gh 2.46.0 merges the pages into one array (3 items at 2 a page).
+        let commits = strings(&["api", "--paginate", "-F", "per_page=2"]);
+        assert_eq!(github_pages(&commits, b"[1,2,3]"), 2);
+        assert_eq!(github_pages(&commits, b"[1,2]"), 1);
+        assert_eq!(github_pages(&commits, b"[]"), 1);
+        // An object endpoint: one object per page.
+        assert_eq!(github_pages(&commits, br#"{"a":1}{"a":2}{"a":3}"#), 3);
+        // A broken answer and a read that is not paginated count one.
+        assert_eq!(github_pages(&commits, b"invalid"), 1);
+        assert_eq!(github_pages(&strings(&["api"]), b"[1,2,3]"), 1);
+    }
+
+    #[test]
+    #[trace("FR-047-AC-9")]
+    fn pages_printed_one_after_another_decode_and_a_broken_page_is_an_error() {
+        let pages: Vec<Vec<u32>> = paged("[1,2]\n[3]\n[]").unwrap();
+        assert_eq!(pages, [vec![1, 2], vec![3], vec![]]);
+        assert!(paged::<Vec<u32>>("[1,2]\n[3").is_err());
     }
 }
 
@@ -712,7 +742,6 @@ impl GithubSource for LiveGithub {
             &strings(&[
                 "api",
                 "--paginate",
-                "--slurp",
                 "--method",
                 "GET",
                 &format!("repos/{repo}/commits"),
@@ -724,7 +753,7 @@ impl GithubSource for LiveGithub {
                 "per_page=100",
             ]),
         )?;
-        let pages: Vec<Vec<RestCommit>> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        let pages: Vec<Vec<RestCommit>> = paged(&text)?;
         let mut commits = Vec::new();
         for commit in pages.into_iter().flatten() {
             let text = run(
@@ -732,7 +761,6 @@ impl GithubSource for LiveGithub {
                 &strings(&[
                     "api",
                     "--paginate",
-                    "--slurp",
                     "--method",
                     "GET",
                     &format!("repos/{repo}/commits/{}/check-runs", commit.sha),
@@ -740,7 +768,7 @@ impl GithubSource for LiveGithub {
                     "per_page=100",
                 ]),
             )?;
-            let pages: Vec<CheckRuns> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+            let pages: Vec<CheckRuns> = paged(&text)?;
             let runs = pages
                 .into_iter()
                 .flat_map(|page| page.check_runs)
