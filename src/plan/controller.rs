@@ -243,7 +243,7 @@ impl Editor<'_> {
             }
             if already
                 && !reads.is_empty()
-                && let Some(id) = request.submitted.clone()
+                && let Some(id) = stored
             {
                 match self.read_build(&reads, &id) {
                     Ok(failed) => request.failed = failed,
