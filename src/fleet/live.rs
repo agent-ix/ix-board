@@ -1018,6 +1018,23 @@ impl<Q: PromQuery> SeriesSource for PrometheusSeries<Q> {
     }
 }
 
+/// The gap text of a receipt export whose retention starts after the requested time.
+pub(crate) fn retention_gap_text(requested_since_ms: i64, retention_boundary_ms: i64) -> String {
+    format!(
+        "{RETENTION_GAP}: requested_since_ms={requested_since_ms}, retention_boundary_ms={retention_boundary_ms}; request the retained interval or recover archived receipts"
+    )
+}
+
+/// Leads the text of a retention gap; [`is_retention_gap`] reads it back.
+const RETENTION_GAP: &str = "retention";
+
+/// Whether `gap`, a text of [`collect_receipts`], reports receipts the relay no longer retains.
+#[must_use]
+pub fn is_retention_gap(gap: &str) -> bool {
+    gap.strip_prefix(RETENTION_GAP)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
 /// The most pages the retained receipt history can fill: its event cap over the page size, plus
 /// the final partial page.
 const RECEIPT_MAX_PAGES: usize = RECEIPT_EVENT_CAP / RECEIPT_PAGE_CAP + 1;
@@ -1048,10 +1065,9 @@ pub fn collect_receipts(
                         "relay receipts incomplete: {reason:?}"
                     )));
                 }
-                ReceiptCoverageReason::Retention => format!(
-                    "retention: requested_since_ms={}, retention_boundary_ms={}; request the retained interval or recover archived receipts",
-                    page.requested_since_ms, page.retention_boundary_ms
-                ),
+                ReceiptCoverageReason::Retention => {
+                    retention_gap_text(page.requested_since_ms, page.retention_boundary_ms)
+                }
                 ReceiptCoverageReason::RecordingGap => format!(
                     "recording_gap: start_ms={:?}, end_ms={:?}; inspect interrupted receipt writes; do not mark missing observations complete",
                     page.recording_gap_start_ms, page.recording_gap_end_ms

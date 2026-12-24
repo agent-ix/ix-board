@@ -2470,3 +2470,22 @@ a `flow-traces/1` file with one entry per trace. Both may repeat. The report has
 format `flow-snapshot-check/1`; exit status is as for `flow check`, and a query
 that could not be used is listed as not used.
 [FR-073](../spec/functional/FR-073-flow-snapshot-check.md) states the files.
+
+## ix-board flow extract-traces
+
+Write the nightly trace extract of a program's coordinator from its check-in log.
+
+```bash
+ix-board flow extract-traces --program FPC --role coordinator \
+  --declared path/to/Coordinator\ obligations.md --out extract.json
+ix-board flow snapshot --pack path/to/agent-session-traces --traces extract.json
+```
+
+The window is `--from` to `--to` (RFC 3339), else the UTC day before today. The log is
+`--checkins`, else `~/.local/state/dev-team/<program>/checkins.md`. The trace has two
+facts: `longest_wake_gap_seconds`, the largest gap between consecutive wakes in the window,
+and `obligations_done`, the declared obligations check of `--role` at the end of the window
+(over `--actions`, else the program's own actions file). The command holds no rule or
+limit; the pack and the declared note decide. `make install-trace-extract PROGRAM=<name>`
+installs a timer that writes the extract at 00:30 UTC and runs `flow snapshot` on it, so a
+broken rule fails the unit. [FR-080](../spec/functional/FR-080-flow-extract-traces.md).

@@ -20,7 +20,7 @@ use super::pack::{FactType, FactValue, Pack, time_seconds, time_text};
 use super::{FlowCode, FlowError, Unavailable};
 
 const METRICS_FORMAT: &str = "flow-metrics/1";
-const TRACES_FORMAT: &str = "flow-traces/1";
+pub(super) const TRACES_FORMAT: &str = "flow-traces/1";
 
 /// A saved set of Prometheus instant-query responses, each filling one fact.
 #[derive(Debug, Deserialize)]

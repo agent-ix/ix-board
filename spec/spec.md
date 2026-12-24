@@ -62,6 +62,9 @@ snapshots against a rule pack.
 reviews are due or overdue from the declared review plans and results, and
 whether a role's declared obligations are done.
 
+[FR-080](./functional/FR-080-flow-extract-traces.md) writes the nightly trace
+extract of a coordinator from its check-in log for `flow snapshot`.
+
 [FR-064](./functional/FR-064-linear-duty-recovery.md) covers reviews and
 merge train handoffs recorded on Linear tickets.
 

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=Write and check the nightly trace extract for program %i
+
+[Timer]
+OnCalendar=*-*-* 00:30:00 UTC
+Persistent=true
+Unit=ix-board-trace-extract@%i.service
+
+[Install]
+WantedBy=timers.target

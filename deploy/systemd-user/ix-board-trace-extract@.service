@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=ix-board nightly trace extract and check for program %i
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# IX_BOARD_OBLIGATIONS (the declared obligations note), IX_BOARD_FLOW_PACK (the agent session
+# traces pack) and IX_BOARD_FSL; IX_BOARD_TRACE_ROLE names the role whose obligations count.
+EnvironmentFile=%h/.config/ix-board/trace-extract.env
+ExecStartPre=/usr/bin/mkdir -p %S/ix-board/trace-extracts
+ExecStart=%h/.local/bin/ix-board flow extract-traces --program %i --role ${IX_BOARD_TRACE_ROLE} --out %S/ix-board/trace-extracts/%i.json
+ExecStart=%h/.local/bin/ix-board flow snapshot --traces %S/ix-board/trace-extracts/%i.json
