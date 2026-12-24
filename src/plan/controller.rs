@@ -320,6 +320,73 @@ impl Editor<'_> {
         Ok(id)
     }
 
+    /// Says in the history, once, that the pull requests of a change that is not in a final state
+    /// have merged while the lifecycle declares no move the merge makes from the change's state:
+    /// the work was done outside the plan, whatever its ticket says. The plan makes no move to
+    /// a state the lifecycle does not declare from where the change is.
+    #[implements("FR-076-AC-23")]
+    fn note_merge_outside_the_plan(
+        &mut self,
+        ticket: &str,
+        pack: &crate::flow::pack::Pack,
+        observed: &BTreeMap<String, FactValue>,
+    ) {
+        let merged_facts = pack
+            .closes_ticket
+            .iter()
+            .filter(|(_, wanted)| **wanted)
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        if merged_facts.is_empty()
+            || !merged_facts
+                .iter()
+                .all(|name| matches!(observed.get(*name), Some(FactValue::Boolean(true))))
+        {
+            return;
+        }
+        let rules = self.rules();
+        let Some(change) = self.plan.change(ticket) else {
+            return;
+        };
+        let state = change.status.state.clone();
+        let Ok(lifecycle) = rules.lifecycle(Kind::Change, ticket, &change.status) else {
+            return;
+        };
+        let merge_is_made_here = lifecycle.operations(&state).into_iter().any(|operation| {
+            pack.operations.get(operation).is_some_and(|declared| {
+                merged_facts
+                    .iter()
+                    .all(|name| declared.when.get(*name) == Some(&true))
+            })
+        });
+        if merge_is_made_here {
+            return;
+        }
+        let ticket_state = match observed.get("closed") {
+            Some(FactValue::Boolean(true)) => ", and its ticket is already closed",
+            _ => "",
+        };
+        let reason = format!(
+            "its pull requests merged while the change is {state}{ticket_state}; the lifecycle \
+             declares no move from {state} that a merge makes, so the plan keeps it {state}"
+        );
+        // Said once for each state the change is in, whatever else was recorded since.
+        let opening = format!("its pull requests merged while the change is {state}");
+        let said = self.plan.history.iter().any(|event| {
+            event.item == ticket
+                && event
+                    .reason
+                    .as_deref()
+                    .is_some_and(|said| said.starts_with(&opening))
+        });
+        if !said {
+            self.plan.history.push(Event {
+                reason: Some(reason),
+                ..self.event(ticket)
+            });
+        }
+    }
+
     /// Closes the ticket in the tracker when the facts the pack names for it hold, and records
     /// that it did. The facts the pack declares false are true afterwards, so a move that waits
     /// for the ticket to be closed is due in the same run. A ticket that cannot be closed is
@@ -335,10 +402,10 @@ impl Editor<'_> {
         let Some(change) = self.plan.change(ticket) else {
             return Ok(());
         };
-        if change.status.wait.is_some()
-            || rules
-                .lifecycle(Kind::Change, ticket, &change.status)?
-                .is_final(&change.status.state)
+        let wait = change.status.wait.is_some();
+        if rules
+            .lifecycle(Kind::Change, ticket, &change.status)?
+            .is_final(&change.status.state)
         {
             return Ok(());
         }
@@ -351,6 +418,10 @@ impl Editor<'_> {
         let Ok(observed) = read else {
             return Ok(());
         };
+        self.note_merge_outside_the_plan(ticket, pack, observed);
+        if wait {
+            return Ok(());
+        }
         if !matches!(Self::due_by(&pack.closes_ticket, observed), Ok(true)) {
             return Ok(());
         }
