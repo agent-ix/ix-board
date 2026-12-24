@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Text output of the plan commands.
+
+use std::fmt::Write;
+
+use super::cli::{Changed, NextReport, ShowReport};
+use super::document::{Event, Kind, Plan, Status};
+use super::queue::{members, repository};
+use crate::work_scope::rfc3339;
+
+fn status_text(status: &Status) -> String {
+    let mut text = format!("{} since {}", status.state, rfc3339(status.since_ms));
+    if let Some(lane) = &status.lane {
+        let _ = write!(text, ", lane {lane}");
+    }
+    if let Some(wait) = &status.wait {
+        let _ = write!(text, ", waits: {}", wait.reason);
+        if let Some(on) = &wait.on {
+            let _ = write!(text, " (on {on})");
+        }
+        let _ = write!(text, ", returns to {}", wait.resumes_to);
+    }
+    text
+}
+
+fn event_text(event: &Event) -> String {
+    let mut text = format!(
+        "{} {} {} {}",
+        rfc3339(event.at_ms),
+        event.by,
+        event.command,
+        event.item
+    );
+    match (&event.operation, &event.from, &event.to) {
+        (Some(operation), Some(from), Some(to)) => {
+            let _ = write!(text, ": {operation}, {from} to {to}");
+        }
+        (_, _, Some(to)) => {
+            let _ = write!(text, ": starts in {to}");
+        }
+        _ => {}
+    }
+    if !event.members.is_empty() {
+        let _ = write!(text, " [{}]", event.members.join(", "));
+    }
+    if let Some(other) = &event.other {
+        let _ = write!(text, " ({other})");
+    }
+    if let Some(reason) = &event.reason {
+        let _ = write!(text, " reason: {reason}");
+    }
+    if let Some(guard) = &event.guard_not_checked {
+        let _ = write!(text, " GUARD NOT CHECKED: {guard}");
+    }
+    text
+}
+
+fn item_line(plan: &Plan, id: &str, status: &Status) -> String {
+    let members = members(plan, id);
+    let list = if members.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", members.join(", "))
+    };
+    format!(
+        "  {id} {}: {}{list}",
+        repository(plan, id),
+        status_text(status)
+    )
+}
+
+pub(super) fn show(report: &ShowReport) -> String {
+    let plan = &report.plan;
+    let mut lines = vec![format!(
+        "plan of program {} (revision {})",
+        report.program, report.revision
+    )];
+    if plan.is_empty() {
+        lines.push("nothing is planned".to_owned());
+    }
+    for (kind, title) in [
+        (Kind::LandingGroup, "Landing groups, in landing order:"),
+        (Kind::Batch, "Batches:"),
+        (Kind::Change, "Changes:"),
+    ] {
+        let ids = plan.ids(kind);
+        if ids.is_empty() {
+            continue;
+        }
+        lines.push(title.to_owned());
+        lines.extend(
+            ids.iter()
+                .filter_map(|id| Some(item_line(plan, id, plan.status(id)?))),
+        );
+    }
+    if !plan.history.is_empty() {
+        lines.push("History:".to_owned());
+        lines.extend(
+            plan.history
+                .iter()
+                .map(|event| format!("  {}", event_text(event))),
+        );
+    }
+    lines.join("\n")
+}
+
+pub(super) fn changed(report: &Changed) -> String {
+    let mut lines = vec![format!(
+        "program {} is at revision {}",
+        report.program, report.revision
+    )];
+    lines.extend(report.events.iter().map(event_text));
+    lines.extend(report.cannot_tell.iter().map(|untold| {
+        format!(
+            "CANNOT TELL {} of {}: missing {}",
+            untold.rule,
+            untold.item,
+            untold.missing.join(", ")
+        )
+    }));
+    lines.join("\n")
+}
+
+pub(super) fn next(report: &NextReport) -> String {
+    let mut lines = Vec::new();
+    for (index, item) in report.next.queue.iter().enumerate() {
+        let members = if item.members.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", item.members.join(", "))
+        };
+        lines.push(format!(
+            "{} {} {} {} in {}{}{members}",
+            if index == 0 { "NEXT" } else { "then" },
+            item.kind.as_str(),
+            item.item,
+            item.repository,
+            item.state,
+            if item.assigned { "" } else { ", no lane yet" },
+        ));
+        if index == 0 {
+            lines.push(format!("     operations: {}", item.operations.join(", ")));
+        }
+    }
+    if lines.is_empty() {
+        lines.push(format!("nothing for {} in the plan", report.lane));
+    }
+    for ended in &report.next.ended {
+        lines.push(format!(
+            "left out {}: its batch {} ended in {}",
+            ended.item, ended.batch, ended.batch_state
+        ));
+    }
+    for waiting in &report.next.waiting {
+        lines.push(match &waiting.wait {
+            Some(wait) => format!(
+                "waits {} in {} since {}: {}{}",
+                waiting.item,
+                waiting.state,
+                rfc3339(wait.since_ms),
+                wait.reason,
+                wait.on
+                    .as_ref()
+                    .map(|on| format!(" (on {on})"))
+                    .unwrap_or_default()
+            ),
+            None => format!("waits {} in {}", waiting.item, waiting.state),
+        });
+    }
+    lines.join("\n")
+}

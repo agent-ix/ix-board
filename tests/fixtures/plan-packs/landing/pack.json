@@ -1,0 +1,45 @@
+{
+  "format": "flow-rule-pack/1",
+  "lifecycle": "EXAMPLE-LORRY",
+  "lifecycle_file": "lifecycle.json",
+  "process": "EXAMPLE-PROCESS",
+  "domain": "example/lorry",
+  "model": "model.fsl",
+  "rules_file": "rules.fsl",
+  "limits_file": "limits.json",
+  "limit_type": "Bound",
+  "limit_population": "bounds",
+  "limit_field": "most",
+  "fact_types": { "boolean": "true or false", "integer": "whole number", "time": "RFC 3339, or null" },
+  "rules": [
+    {
+      "clause": "LorryNotTooFull",
+      "title": "A lorry holds no more crates than the bound",
+      "type": "LorryNotTooFullFacts",
+      "population": "lorryNotTooFull",
+      "facts": { "members": "integer" },
+      "limit": "lorry_crates"
+    },
+    {
+      "clause": "LorryCloses",
+      "title": "A lorry with a crate waiting closes within the bound",
+      "type": "LorryClosesFacts",
+      "population": "lorryCloses",
+      "facts": {
+        "taking_members": "boolean",
+        "members": "integer",
+        "observed_at": "time",
+        "first_member_at": "time"
+      },
+      "limit": "lorry_wait"
+    },
+    {
+      "clause": "LorryDriven",
+      "title": "A driver rests within the bound",
+      "type": "LorryDrivenFacts",
+      "population": "lorryDriven",
+      "facts": { "driver_hours": "integer" },
+      "limit": "driver_hours"
+    }
+  ]
+}

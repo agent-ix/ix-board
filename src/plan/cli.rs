@@ -1,0 +1,596 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The `plan` command line and its revision-checked writes.
+
+use std::process::ExitCode;
+
+use clap::{Args, Subcommand};
+use ix_trace_rs::implements;
+use serde::Serialize;
+
+use super::document::{Event, Plan};
+use super::edit::{Editor, Hold, Place};
+use super::queue::{Queue, next};
+use super::rules::{Fsl, PackDirs, Rules, Untold};
+use super::{PlanCode, PlanError, render};
+use crate::program_registry::{self, ProgramDefinition, RegistryError};
+use crate::program_review::ProgramScope;
+use crate::program_store::{ProgramStore, StoreError};
+use crate::work_scope::now_ms;
+
+/// Bytes of the relay's document bound a plan write leaves for the rest of the program.
+const RESERVE_BYTES: usize = 32 * 1024;
+
+const EXIT_HELP: &str = "\
+Exit status:
+  0  done
+  2  refused, nothing written: the lifecycle, a limit, the revision or the plan does not allow it
+  3  unknown item or program, a missing or malformed rule pack, or no evaluator
+  4  the program store or a rule run failed";
+
+/// `plan`: a program's stored plan.
+#[derive(Args, Debug)]
+#[command(after_help = EXIT_HELP)]
+pub struct Command {
+    #[command(flatten)]
+    pub(super) target: Target,
+    #[command(flatten)]
+    pub(super) packs: PackDirs,
+    #[command(subcommand)]
+    pub(super) action: Action,
+}
+
+#[derive(Args, Debug)]
+pub(super) struct Target {
+    /// The program; without it, the caller's program.
+    #[arg(long, global = true)]
+    pub(super) program: Option<String>,
+    /// Refuse to write unless the program is at this revision.
+    #[arg(long, global = true, value_name = "N")]
+    pub(super) revision: Option<u64>,
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum Action {
+    /// Print the plan, or one item with its history.
+    Show {
+        /// A ticket, batch or landing group.
+        item: Option<String>,
+    },
+    /// Print what a lane takes next.
+    Next {
+        /// Lane address server:workspace:tab; by default the caller's.
+        #[arg(long)]
+        lane: Option<String>,
+    },
+    /// Put tickets in the plan.
+    Add {
+        /// Ticket identifiers.
+        #[arg(required = true)]
+        tickets: Vec<String>,
+        /// The repository the change is made in, owner/name.
+        #[arg(long)]
+        repository: String,
+    },
+    /// Group changes of one repository that are worked as one unit.
+    Batch {
+        #[command(subcommand)]
+        action: BatchAction,
+    },
+    /// Group batches of one repository that land together.
+    Landing {
+        #[command(subcommand)]
+        action: LandingAction,
+    },
+    /// Move an item within its queue: its batch or landing group, else the items in its state.
+    Order {
+        /// The item to move.
+        item: String,
+        #[command(flatten)]
+        place: PlaceArgs,
+    },
+    /// Give an item to a lane.
+    Assign {
+        /// A ticket, batch or landing group.
+        item: String,
+        /// Lane address server:workspace:tab.
+        #[arg(required_unless_present = "none")]
+        lane: Option<String>,
+        /// Take the item back from its lane.
+        #[arg(long, conflicts_with = "lane")]
+        none: bool,
+    },
+    /// Make one move the item's lifecycle declares.
+    Move {
+        /// A ticket, batch or landing group.
+        item: String,
+        /// The operation, as the lifecycle names it.
+        operation: String,
+        /// The state to end in, when the operation is declared to several.
+        #[arg(long)]
+        to: Option<String>,
+    },
+    /// Put an item in a wait its lifecycle declares.
+    Hold {
+        /// A ticket, batch or landing group.
+        item: String,
+        /// Why it waits.
+        #[arg(long)]
+        reason: String,
+        /// The person, ticket or item it waits on.
+        #[arg(long)]
+        on: Option<String>,
+        /// The operation, when its state has several that lead to a wait.
+        #[arg(long)]
+        operation: Option<String>,
+    },
+    /// End an item's wait: it returns to the state it left.
+    Release {
+        /// A ticket, batch or landing group.
+        item: String,
+    },
+    /// Take a member that is not ready out of its batch or landing group; the rest go on.
+    Eject {
+        /// A ticket in a batch, or a batch in a landing group.
+        item: String,
+        /// Why.
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum BatchAction {
+    /// Create a batch of changes, in the order given.
+    Create {
+        /// Its name.
+        name: String,
+        /// Tickets already in the plan.
+        #[arg(required = true)]
+        tickets: Vec<String>,
+        /// The lane that owns it.
+        #[arg(long)]
+        lane: Option<String>,
+    },
+    /// Add changes at the end of a batch.
+    Add {
+        /// The batch.
+        name: String,
+        /// Tickets already in the plan.
+        #[arg(required = true)]
+        tickets: Vec<String>,
+    },
+    /// Take changes out of a batch that has not started.
+    Remove {
+        /// The batch.
+        name: String,
+        /// Tickets in the batch.
+        #[arg(required = true)]
+        tickets: Vec<String>,
+    },
+    /// Move changes of a batch to a new batch.
+    Split {
+        /// The batch.
+        name: String,
+        /// The name of the new batch.
+        #[arg(long)]
+        into: String,
+        /// Tickets in the batch.
+        #[arg(required = true)]
+        tickets: Vec<String>,
+    },
+    /// Append the changes of one batch to another and remove the emptied one.
+    Merge {
+        /// The batch that stays.
+        into: String,
+        /// The batch that is removed.
+        from: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(super) enum LandingAction {
+    /// Create an empty landing group.
+    Create {
+        /// Its name.
+        name: String,
+        /// The repository it lands in, owner/name.
+        #[arg(long)]
+        repository: String,
+        /// The lane that lands it.
+        #[arg(long)]
+        lane: Option<String>,
+    },
+    /// Add a batch at the end of a landing group.
+    Add {
+        /// The landing group.
+        group: String,
+        /// The batch.
+        batch: String,
+    },
+    /// Move a landing group within the landing order, which spans repositories.
+    Order {
+        /// The landing group.
+        group: String,
+        #[command(flatten)]
+        place: PlaceArgs,
+    },
+}
+
+#[derive(Args, Clone, Debug)]
+#[group(required = true, multiple = false)]
+pub(super) struct PlaceArgs {
+    /// Directly before this item.
+    #[arg(long, value_name = "ITEM")]
+    before: Option<String>,
+    /// Directly after this item.
+    #[arg(long, value_name = "ITEM")]
+    after: Option<String>,
+    /// Before the rest of its queue.
+    #[arg(long)]
+    first: bool,
+    /// After the rest of its queue.
+    #[arg(long)]
+    last: bool,
+}
+
+impl PlaceArgs {
+    fn place(&self) -> Place {
+        match (&self.before, &self.after) {
+            (Some(other), _) => Place::Before(id(other)),
+            (None, Some(other)) => Place::After(id(other)),
+            (None, None) if self.first => Place::First,
+            (None, None) => Place::Last,
+        }
+    }
+}
+
+/// An id as the plan spells it: a ticket identifier is upper case.
+fn id(text: &str) -> String {
+    if crate::work_scope::is_ticket_identifier(text) {
+        text.to_ascii_uppercase()
+    } else {
+        text.to_owned()
+    }
+}
+
+fn ids(texts: &[String]) -> Vec<String> {
+    texts.iter().map(|text| id(text)).collect()
+}
+
+/// `plan show`.
+#[derive(Debug, Serialize)]
+pub struct ShowReport {
+    /// `plan-show/1`.
+    pub format: &'static str,
+    /// The program.
+    pub program: String,
+    /// Its revision.
+    pub revision: u64,
+    /// The plan; for one item, only that item and the events that name it.
+    pub plan: Plan,
+}
+
+/// `plan next`.
+#[derive(Debug, Serialize)]
+pub struct NextReport {
+    /// `plan-next/1`.
+    pub format: &'static str,
+    /// The program.
+    pub program: String,
+    /// Its revision.
+    pub revision: u64,
+    /// The lane asked for.
+    pub lane: String,
+    /// What it may take, first first, and what waits.
+    #[serde(flatten)]
+    pub next: Queue,
+}
+
+/// The result of a command that changed the plan.
+#[derive(Debug, Serialize)]
+pub struct Changed {
+    /// `plan-change/1`.
+    pub format: &'static str,
+    /// The program.
+    pub program: String,
+    /// Its revision after the write.
+    pub revision: u64,
+    /// What the command did.
+    pub events: Vec<Event>,
+    /// Limit rules that could not be told.
+    pub cannot_tell: Vec<Untold>,
+}
+
+impl Action {
+    /// The command as the history names it.
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Show { .. } => "show",
+            Self::Next { .. } => "next",
+            Self::Add { .. } => "add",
+            Self::Batch { action } => match action {
+                BatchAction::Create { .. } => "batch create",
+                BatchAction::Add { .. } => "batch add",
+                BatchAction::Remove { .. } => "batch remove",
+                BatchAction::Split { .. } => "batch split",
+                BatchAction::Merge { .. } => "batch merge",
+            },
+            Self::Landing { action } => match action {
+                LandingAction::Create { .. } => "landing create",
+                LandingAction::Add { .. } => "landing add",
+                LandingAction::Order { .. } => "landing order",
+            },
+            Self::Order { .. } => "order",
+            Self::Assign { .. } => "assign",
+            Self::Move { .. } => "move",
+            Self::Hold { .. } => "hold",
+            Self::Release { .. } => "release",
+            Self::Eject { .. } => "eject",
+        }
+    }
+
+    /// Makes the command's change. `show` and `next` change nothing.
+    pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
+        match self {
+            Self::Show { .. } | Self::Next { .. } => Ok(()),
+            Self::Add {
+                tickets,
+                repository,
+            } => editor.add(&ids(tickets), repository),
+            Self::Batch { action } => match action {
+                BatchAction::Create {
+                    name,
+                    tickets,
+                    lane,
+                } => editor.batch_create(name, &ids(tickets), lane.as_deref()),
+                BatchAction::Add { name, tickets } => editor.batch_add(name, &ids(tickets)),
+                BatchAction::Remove { name, tickets } => editor.batch_remove(name, &ids(tickets)),
+                BatchAction::Split {
+                    name,
+                    into,
+                    tickets,
+                } => editor.batch_split(name, into, &ids(tickets)),
+                BatchAction::Merge { into, from } => editor.batch_merge(into, from),
+            },
+            Self::Landing { action } => match action {
+                LandingAction::Create {
+                    name,
+                    repository,
+                    lane,
+                } => editor.landing_create(name, repository, lane.as_deref()),
+                LandingAction::Add { group, batch } => editor.landing_add(group, batch),
+                LandingAction::Order { group, place } => {
+                    editor.order_landing(group, &place.place())
+                }
+            },
+            Self::Order { item, place } => editor.order(&id(item), &place.place()),
+            Self::Assign { item, lane, .. } => editor.assign(&id(item), lane.as_deref()),
+            Self::Move {
+                item,
+                operation,
+                to,
+            } => editor.move_item(&id(item), operation, to.as_deref()),
+            Self::Hold {
+                item,
+                reason,
+                on,
+                operation,
+            } => editor.hold(
+                &id(item),
+                operation.as_deref(),
+                Hold {
+                    reason: reason.clone(),
+                    on: on.clone(),
+                },
+            ),
+            Self::Release { item } => editor.release(&id(item)),
+            Self::Eject { item, reason } => editor.eject(&id(item), reason),
+        }
+    }
+}
+
+/// Who a write is recorded for, and the revision it insists on.
+#[derive(Clone, Debug)]
+pub(super) struct Write<'a> {
+    pub program: &'a str,
+    pub command: &'a str,
+    pub by: &'a str,
+    pub revision: Option<u64>,
+}
+
+/// Applies `change` to the program's plan and writes it with the revision check. Without a named
+/// revision a write that meets another writer is applied again to the program as it then is.
+#[implements("FR-075-AC-1", "FR-075-AC-13", "FR-075-AC-17")]
+pub(super) fn write_plan(
+    store: &mut dyn ProgramStore,
+    rules: &Rules,
+    write: &Write<'_>,
+    change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
+) -> Result<Changed, PlanError> {
+    let mut outcome = Err(PlanError::new(PlanCode::Store, "nothing was applied"));
+    let mut edit = |scope: &mut ProgramScope| -> Result<(), String> {
+        outcome = applied(scope, rules, write, &change);
+        outcome.as_ref().map(|_| ()).map_err(ToString::to_string)
+    };
+    let written = match write.revision {
+        None => {
+            program_registry::edit(store, write.program, write.by, &mut edit).map_err(|error| {
+                match error {
+                    RegistryError::Entry { .. } => {
+                        PlanError::new(PlanCode::Store, error.to_string())
+                    }
+                    other => other.into(),
+                }
+            })
+        }
+        Some(revision) => write_at(store, write, revision, &mut edit),
+    };
+    match (written, outcome) {
+        // The command itself was refused: its own error, not the store's.
+        (Err(_), Err(refused)) if refused.code != PlanCode::Store => Err(refused),
+        (Err(error), _) | (Ok(_), Err(error)) => Err(error),
+        (Ok(program), Ok((events, cannot_tell))) => Ok(Changed {
+            format: "plan-change/1",
+            program: program.name().to_owned(),
+            revision: program.revision(),
+            events,
+            cannot_tell,
+        }),
+    }
+}
+
+/// Applies `change` to `scope`, or leaves it as it was.
+#[implements("FR-075-AC-17")]
+fn applied(
+    scope: &mut ProgramScope,
+    rules: &Rules,
+    write: &Write<'_>,
+    change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
+) -> Result<(Vec<Event>, Vec<Untold>), PlanError> {
+    let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, now_ms());
+    change(&mut editor)?;
+    let events = editor.events().to_vec();
+    let mut edited = scope.clone();
+    edited.plan = editor.plan;
+    let size = serde_json::to_string(&edited)
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?
+        .len();
+    let bound = relay_core::program::MAX_PROGRAM_DOC_BYTES - RESERVE_BYTES;
+    if size > bound {
+        return Err(PlanError::refused(format!(
+            "the program document would be {size} bytes, over the {bound} a plan may fill"
+        )));
+    }
+    *scope = edited;
+    Ok((events, editor.untold))
+}
+
+/// One write at exactly `revision`.
+#[implements("FR-075-AC-13")]
+fn write_at(
+    store: &mut dyn ProgramStore,
+    write: &Write<'_>,
+    revision: u64,
+    edit: &mut dyn FnMut(&mut ProgramScope) -> Result<(), String>,
+) -> Result<ProgramDefinition, PlanError> {
+    let stale = |current: u64| {
+        PlanError::new(
+            PlanCode::StaleRevision,
+            format!(
+                "program {} is at revision {current}, not {revision}; nothing was written",
+                write.program
+            ),
+        )
+    };
+    let failed = |message: String| PlanError::new(PlanCode::Store, message);
+    let current = program_registry::fetch(store, write.program)?;
+    if current.revision() != revision {
+        return Err(stale(current.revision()));
+    }
+    let mut scope = current.scope().clone();
+    edit(&mut scope).map_err(failed)?;
+    let body = scope.to_body().map_err(|error| failed(error.to_string()))?;
+    match store.put(write.program, Some(revision), &body, write.by) {
+        Ok(record) => Ok(ProgramDefinition::new(record.revision, scope)),
+        Err(StoreError::RevisionMismatch { current }) => Err(stale(current)),
+        Err(error) => Err(failed(error.to_string())),
+    }
+}
+
+/// The plan of `program`, or the part that concerns `item`.
+#[implements("FR-075-AC-16")]
+pub(super) fn show(
+    program: &ProgramDefinition,
+    item: Option<&str>,
+) -> Result<ShowReport, PlanError> {
+    let mut plan = program.scope().plan.clone();
+    if let Some(item) = item {
+        let item = id(item);
+        plan.changes.retain(|change| change.ticket == item);
+        plan.batches.retain(|batch| batch.name == item);
+        plan.landing_groups.retain(|group| group.name == item);
+        plan.history.retain(|event| event.names(&item));
+        if plan.is_empty() {
+            return Err(PlanError::new(
+                PlanCode::UnknownItem,
+                format!("the plan has no item {item}"),
+            ));
+        }
+    }
+    Ok(ShowReport {
+        format: "plan-show/1",
+        program: program.name().to_owned(),
+        revision: program.revision(),
+        plan,
+    })
+}
+
+fn print(report: &impl Serialize, text: &str, json: bool) {
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(report).unwrap_or_default()
+        );
+    } else {
+        println!("{text}");
+    }
+}
+
+fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
+    let mut store = program_registry::connect()?;
+    let program = match &command.target.program {
+        Some(name) => program_registry::fetch(&mut store, name)?,
+        None => program_registry::select_configured(None)?,
+    };
+    if let Action::Show { item } = &command.action {
+        let report = show(&program, item.as_deref())?;
+        print(&report, &render::show(&report), json);
+        return Ok(());
+    }
+    let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
+    if let Action::Next { lane } = &command.action {
+        let lane = match lane {
+            Some(lane) => lane.clone(),
+            None => program_registry::caller_address()
+                .map_err(|reason| PlanError::refused(format!("pass --lane: {reason}")))?,
+        };
+        let report = NextReport {
+            format: "plan-next/1",
+            program: program.name().to_owned(),
+            revision: program.revision(),
+            next: next(&program.scope().plan, &rules, &lane)?,
+            lane,
+        };
+        print(&report, &render::next(&report), json);
+        return Ok(());
+    }
+    let by = program_registry::caller_address()
+        .unwrap_or_else(|_| std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned()));
+    let write = Write {
+        program: program.name(),
+        command: command.action.name(),
+        by: &by,
+        revision: command.target.revision,
+    };
+    let report = write_plan(&mut store, &rules, &write, |editor| {
+        command.action.apply(editor)
+    })?;
+    print(&report, &render::changed(&report), json);
+    Ok(())
+}
+
+/// Runs a plan command and prints its result.
+pub fn run(command: &Command, json: bool) -> ExitCode {
+    match execute(command, json) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            if json {
+                println!("{}", serde_json::to_string(&error).unwrap_or_default());
+            }
+            eprintln!("{error}");
+            ExitCode::from(error.code.exit())
+        }
+    }
+}

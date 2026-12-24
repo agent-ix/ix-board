@@ -1,0 +1,16 @@
+{
+  "format": "lifecycle/1",
+  "id": "EXAMPLE-LORRY",
+  "title": "Example lorry",
+  "states": ["Loading", "Inspecting", "Refused", "Cleared", "Gone", "Unloaded"],
+  "moves": [
+    { "from": "Loading", "to": "Loading", "operation": "add", "guard": null },
+    { "from": "Loading", "to": "Inspecting", "operation": "close", "guard": null },
+    { "from": "Inspecting", "to": "Refused", "operation": "refuse", "guard": null },
+    { "from": "Inspecting", "to": "Cleared", "operation": "clear", "guard": null },
+    { "from": "Refused", "to": "Refused", "operation": "eject", "guard": null },
+    { "from": "Refused", "to": "Inspecting", "operation": "retry", "guard": null },
+    { "from": "Refused", "to": "Unloaded", "operation": "unload", "guard": null },
+    { "from": "Cleared", "to": "Gone", "operation": "leave", "guard": null }
+  ]
+}

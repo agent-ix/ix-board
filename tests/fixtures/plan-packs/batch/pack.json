@@ -1,0 +1,24 @@
+{
+  "format": "flow-rule-pack/1",
+  "lifecycle": "EXAMPLE-CRATE",
+  "lifecycle_file": "lifecycle.json",
+  "process": "EXAMPLE-PROCESS",
+  "domain": "example/crate",
+  "model": "model.fsl",
+  "rules_file": "rules.fsl",
+  "limits_file": "limits.json",
+  "limit_type": "Bound",
+  "limit_population": "bounds",
+  "limit_field": "most",
+  "fact_types": { "boolean": "true or false", "integer": "whole number", "time": "RFC 3339, or null" },
+  "rules": [
+    {
+      "clause": "CrateNotTooFull",
+      "title": "A crate holds no more jobs than the bound",
+      "type": "CrateNotTooFullFacts",
+      "population": "crateNotTooFull",
+      "facts": { "members": "integer" },
+      "limit": "crate_jobs"
+    }
+  ]
+}
