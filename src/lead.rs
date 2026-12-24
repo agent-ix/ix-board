@@ -515,6 +515,42 @@ pub(crate) fn read_work_with_timeout(
     event: Option<&Event>,
     timeout: Duration,
 ) -> Result<Snapshot, &'static str> {
+    read_work_on(target, event, None, timeout)
+}
+
+/// Runs `agent-msg work --lead <lane> snapshot` at the SSH target `ssh` through `reader`.
+fn read_work_over(
+    reader: &impl crate::fleet::activity::Reader,
+    target: &Target,
+    ssh: &str,
+    timeout: Duration,
+) -> Result<Snapshot, &'static str> {
+    let output = reader
+        .read(
+            Some(ssh),
+            &["agent-msg", "work", "--lead", &target.lane, "snapshot"],
+            timeout,
+        )
+        .map_err(|_| "work snapshot unavailable")?;
+    serde_json::from_str(&output).map_err(|_| "invalid work snapshot")
+}
+
+/// [`read_work_with_timeout`] on the machine of a lane that is not this one: with `ssh` set,
+/// `agent-msg work` runs there, over the SSH target the fleet configuration names for that
+/// machine, so it needs no saved Herdr machine on this host to find the lane's foreground process.
+#[implements("FR-057-AC-2")]
+pub(crate) fn read_work_on(
+    target: &Target,
+    event: Option<&Event>,
+    ssh: Option<&str>,
+    timeout: Duration,
+) -> Result<Snapshot, &'static str> {
+    if let Some(ssh) = ssh.filter(|_| event.is_none()) {
+        let reader = crate::fleet::activity::SystemReader {
+            command_output_limit_bytes: 1024 * 1024,
+        };
+        return read_work_over(&reader, target, ssh, timeout);
+    }
     let mut command = std::process::Command::new("agent-msg");
     command.arg("work");
     if event.is_none() {
