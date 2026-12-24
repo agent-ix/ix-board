@@ -550,6 +550,40 @@ impl PullRequestReads {
         results
     }
 
+    /// The commit the default branch of `repository` (`owner/name`) points at now.
+    ///
+    /// # Errors
+    ///
+    /// The repository is malformed or not readable, or GitHub could not be asked.
+    pub fn main_head(&self, repository: &str) -> Result<String, String> {
+        let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
+        let (owner, name) = repository
+            .split_once('/')
+            .filter(|(owner, name)| valid_repository_part(owner) && valid_repository_part(name))
+            .ok_or_else(|| format!("{repository} is not owner/name"))?;
+        let query = format!(
+            "query {{ repository(owner: {}, name: {}) {{ defaultBranchRef {{ target {{ oid }} }} }} }}",
+            string_literal(owner),
+            string_literal(name)
+        );
+        let response = graphql.post(&query)?;
+        if let Some(error) = response.errors.first() {
+            return Err(format!("GitHub GraphQL error: {}", error.message));
+        }
+        response
+            .data
+            .as_ref()
+            .and_then(|data| data.get("repository"))
+            .and_then(|repository| repository.get("defaultBranchRef"))
+            .and_then(|branch| branch.get("target"))
+            .and_then(|target| target.get("oid"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                format!("GitHub did not give the head of the main branch of {repository}")
+            })
+    }
+
     /// Every open pull request in `repositories` (`owner/name`), one query per page across all
     /// repositories.
     #[implements("FR-041-AC-25")]

@@ -22,3 +22,9 @@ object LorryDrivenFacts {
   limits: Bound;
 }
 population lorryDriven: LorryDrivenFacts;
+object LorryClearedFacts {
+  cleared: Boolean;
+  inspected: Boolean;
+  base_is_main: Boolean;
+}
+population lorryCleared: LorryClearedFacts;

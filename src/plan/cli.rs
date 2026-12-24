@@ -9,8 +9,10 @@ use clap::{Args, Subcommand};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
-use super::document::{Event, Plan};
+use super::controller::{Request, Skipped};
+use super::document::{Event, Kind, Plan};
 use super::edit::{Editor, Hold, Place};
+use super::observe::Live;
 use super::queue::{Queue, next};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
 use super::{PlanCode, PlanError, render};
@@ -21,6 +23,9 @@ use crate::work_scope::now_ms;
 
 /// Bytes of the relay's document bound a plan write leaves for the rest of the program.
 const RESERVE_BYTES: usize = 32 * 1024;
+
+/// How long ago a pull request may have merged and still be read, when a command does not say.
+const DEFAULT_MERGED_WITHIN_SECONDS: u64 = 7 * 24 * 3600;
 
 const EXIT_HELP: &str = "\
 Exit status:
@@ -129,6 +134,13 @@ pub(super) enum Action {
     Release {
         /// A ticket, batch or landing group.
         item: String,
+    },
+    /// Make every move the rule pack declares due, on landing groups that are not waiting, and
+    /// report those it could not make.
+    Controller {
+        /// Read pull requests merged within this long, such as 168h.
+        #[arg(long, default_value = "168h", value_parser = crate::agents::parse_duration)]
+        merged_within: u64,
     },
     /// Take a member that is not ready out of its batch or landing group; the rest go on.
     Eject {
@@ -301,6 +313,12 @@ pub struct Changed {
     pub events: Vec<Event>,
     /// Limit rules that could not be told.
     pub cannot_tell: Vec<Untold>,
+    /// Due moves the controller did not make.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<Skipped>,
+    /// Tests the controller asked for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<Request>,
 }
 
 impl Action {
@@ -328,6 +346,7 @@ impl Action {
             Self::Hold { .. } => "hold",
             Self::Release { .. } => "release",
             Self::Eject { .. } => "eject",
+            Self::Controller { .. } => "controller",
         }
     }
 
@@ -387,6 +406,7 @@ impl Action {
             ),
             Self::Release { item } => editor.release(&id(item)),
             Self::Eject { item, reason } => editor.eject(&id(item), reason),
+            Self::Controller { .. } => editor.controller(),
         }
     }
 }
@@ -431,12 +451,14 @@ pub(super) fn write_plan(
         // The command itself was refused: its own error, not the store's.
         (Err(_), Err(refused)) if refused.code != PlanCode::Store => Err(refused),
         (Err(error), _) | (Ok(_), Err(error)) => Err(error),
-        (Ok(program), Ok((events, cannot_tell))) => Ok(Changed {
+        (Ok(program), Ok((events, cannot_tell, skipped, requests))) => Ok(Changed {
             format: "plan-change/1",
             program: program.name().to_owned(),
             revision: program.revision(),
             events,
             cannot_tell,
+            skipped,
+            requests,
         }),
     }
 }
@@ -448,7 +470,7 @@ fn applied(
     rules: &Rules,
     write: &Write<'_>,
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
-) -> Result<(Vec<Event>, Vec<Untold>), PlanError> {
+) -> Result<(Vec<Event>, Vec<Untold>, Vec<Skipped>, Vec<Request>), PlanError> {
     let mut editor = Editor::new(scope.plan.clone(), rules, write.command, write.by, now_ms());
     change(&mut editor)?;
     let events = editor.events().to_vec();
@@ -464,7 +486,7 @@ fn applied(
         )));
     }
     *scope = edited;
-    Ok((events, editor.untold))
+    Ok((events, editor.untold, editor.skipped, editor.requests))
 }
 
 /// One write at exactly `revision`.
@@ -538,6 +560,37 @@ fn print(report: &impl Serialize, text: &str, json: bool) {
     }
 }
 
+/// Runs the controller on a copy of the program's plan. When it makes no move the report is
+/// returned and nothing is to be written, so a schedule that finds nothing due leaves the
+/// program's revision alone.
+#[implements("FR-076-AC-9")]
+pub(super) fn idle_controller(
+    program: &ProgramDefinition,
+    rules: &Rules,
+    write: &Write<'_>,
+) -> Result<Option<Changed>, PlanError> {
+    let mut dry = Editor::new(
+        program.scope().plan.clone(),
+        rules,
+        write.command,
+        write.by,
+        now_ms(),
+    );
+    dry.controller()?;
+    if !dry.events().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(Changed {
+        format: "plan-change/1",
+        program: program.name().to_owned(),
+        revision: program.revision(),
+        events: Vec::new(),
+        cannot_tell: dry.untold,
+        skipped: dry.skipped,
+        requests: dry.requests,
+    }))
+}
+
 fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
     let mut store = program_registry::connect()?;
     let program = match &command.target.program {
@@ -550,6 +603,17 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         return Ok(());
     }
     let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
+    let merged_within = match &command.action {
+        Action::Controller { merged_within } => *merged_within,
+        _ => DEFAULT_MERGED_WITHIN_SECONDS,
+    };
+    let live = Live::new(
+        program.repositories(),
+        rules.of(Kind::Change).ok().map(|kind| kind.pack.clone()),
+        program.scope().plan.clone(),
+        i64::try_from(merged_within).unwrap_or(i64::MAX),
+    );
+    let rules = rules.with_observations(Box::new(live));
     if let Action::Next { lane } = &command.action {
         let lane = match lane {
             Some(lane) => lane.clone(),
@@ -574,6 +638,12 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         by: &by,
         revision: command.target.revision,
     };
+    if matches!(command.action, Action::Controller { .. })
+        && let Some(report) = idle_controller(&program, &rules, &write)?
+    {
+        print(&report, &render::changed(&report), json);
+        return Ok(());
+    }
     let report = write_plan(&mut store, &rules, &write, |editor| {
         command.action.apply(editor)
     })?;

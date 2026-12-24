@@ -454,6 +454,7 @@ and a move states what the caller did or saw.
 | `hold <item> --reason <text> [--on <what>] [--operation <name>]` | Puts an item in a wait |
 | `release <item>` | Ends the wait; the item returns to the state it left |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the rest go on |
+| `controller` | Makes the moves the landing group pack declares due, and lists those it could not make |
 
 ### Where states and limits come from
 
@@ -472,9 +473,37 @@ A move the lifecycle does not declare from the item's state is refused, naming
 the lifecycle. A command that would break a rule with a limit, such as the size
 of a batch, is refused, naming the limit, its amount and where it is declared.
 
-A guard is not checked yet. A move that has one is made, and the output and the
-history say `GUARD NOT CHECKED` with its name. Check it yourself before such a
-move.
+A guard of a landing group move is checked when the pack of landing groups
+declares the operation under `operations`: the pack names the yes-or-no facts the
+operation `sets`, and the guard runs on the facts as they are after the move. A
+broken guard, or one that cannot be told, refuses the move. For any other move
+that has a guard the output and the history say `GUARD NOT CHECKED` with its
+name. Check it yourself before such a move.
+
+`base_is_main` is not stored: it compares the main head a landing group recorded when it
+was closed with the head of the repository's main branch now, read from GitHub. A group
+that main has passed breaks the rule, and a main that cannot be read leaves the rule
+untold, so `land` is refused. Closing or rebuilding a group records the head and is
+refused when main cannot be read.
+
+`plan controller` makes the moves the packs declare due. It forms a batch of the ready
+changes of a repository (`formation` of the batch pack) and a landing group of the
+batches that wait to land (`formation` of the landing group pack); it closes a landing
+group whose rule is broken or whose `when` facts hold and prints the main head and
+batches of the test it asks for as `TEST ASKED` lines (and under `requests` in JSON),
+repeated on every run while the group waits for its result; and it makes the moves of a
+change that its sources say are due. It never closes a ticket: a change whose pull
+requests are merged and whose ticket is still open is listed as waiting for the ticket.
+A ticket's facts are those every one of its pull requests gives alike. A batch joins a
+landing group only while its pull requests are at the heads recorded when its test passed
+(`records_head`); a push keeps it out until the test passes again. A group or batch the
+controller forms takes the first free name, and a group no batch joined is not kept.
+`--merged-within` sets how
+far back merged pull requests are read (default 168h). Moves it could not make are listed
+as `NOT MADE` with the reason. A run that makes no move writes nothing. An operation
+without `when` or `when_broken` needs judgement and is never made by it. Run it on a
+schedule with a cadence job of kind `plan_controller`, whose command is
+`["plan", "--program", "<program>", "<pack flags>", "controller"]`.
 
 The members of a batch or landing group change freely while it is in its start
 state. After that they change only by an operation its lifecycle declares, which

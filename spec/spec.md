@@ -20,6 +20,9 @@ security_critical: false
 and landing groups, and changes it with `plan` commands that make only the moves
 the declared lifecycles allow.
 
+[FR-076](./functional/FR-076-landing-groups.md) checks a landing group's guards on the facts its
+operations set, and `plan controller` makes the moves a pack declares due.
+
 [FR-071](./functional/FR-071-flow-check.md) reports which changes break a rule
 of a declared rule pack, with `flow check`, and replays the pack's recorded
 cases with `flow replay`.
@@ -105,6 +108,8 @@ with the last successful report for that scope.
   the facts; the pack holds the rules and limits and `fsl` evaluates them.
 - A stored plan per program: changes, batches and landing groups with their order,
   lanes, waits and history, changed by commands along declared moves (FR-075).
+- Guards of landing group moves checked on declared facts, and a controller that makes
+  the moves a rule pack declares due (FR-076).
 - Scope hygiene findings for missing project/milestone assignment, overdue
   milestones, linked GitHub pull request status, stale issues, and duplicate
   title groups, plus a diff from the most recent successful report (FR-013).
