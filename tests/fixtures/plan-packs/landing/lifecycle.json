@@ -11,6 +11,7 @@
     { "from": "Refused", "to": "Refused", "operation": "eject", "guard": null },
     { "from": "Refused", "to": "Inspecting", "operation": "retry", "guard": null },
     { "from": "Refused", "to": "Unloaded", "operation": "unload", "guard": null },
-    { "from": "Cleared", "to": "Gone", "operation": "leave", "guard": null }
+    { "from": "Cleared", "to": "Gone", "operation": "leave", "guard": null },
+    { "from": "Cleared", "to": "Gone", "operation": "deliver", "guard": null }
   ]
 }

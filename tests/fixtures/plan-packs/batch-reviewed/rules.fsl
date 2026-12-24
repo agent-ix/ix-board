@@ -7,3 +7,6 @@ invariant CrateNotTooFull using P on M::CrateNotTooFullFacts at current {
 invariant LoadOnlySealed using P on M::LoadOnlySealedFacts at current {
   self.in_landing_group implies (self.checked and self.reviewed)
 }
+invariant ShipOnlyReviewed using P on M::ShipOnlyReviewedFacts at current {
+  self.shipped implies (self.checked and self.reviewed)
+}

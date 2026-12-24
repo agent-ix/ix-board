@@ -1347,6 +1347,7 @@ struct Sources {
     no_builder: Rc<RefCell<bool>>,
     build_state: Rc<RefCell<String>>,
     builds_read: Rc<RefCell<Vec<Vec<String>>>>,
+    merged_prs: Rc<RefCell<Vec<String>>>,
     no_tracker: Rc<RefCell<bool>>,
     refs_only: Rc<RefCell<Vec<String>>>,
 }
@@ -1423,6 +1424,19 @@ impl Observations for Sources {
         Ok(format!("req-{}", self.submitted.borrow().len()))
     }
 
+    fn open_pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
+        let mut heads = self.pull_request_heads(ticket)?;
+        if self
+            .merged_prs
+            .borrow()
+            .iter()
+            .any(|merged| merged == ticket)
+        {
+            heads.clear();
+        }
+        Ok(heads)
+    }
+
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
         let head = self
             .pushed
@@ -1460,6 +1474,11 @@ impl RuleRunner for Fixture {
                             !flag(job, "cleared").unwrap_or(false)
                                 || (flag(job, "inspected").unwrap_or(false)
                                     && flag(job, "base_is_main").unwrap_or(false))
+                        }
+                        "ShipOnlyReviewed" => {
+                            !flag(job, "shipped").unwrap_or(false)
+                                || (flag(job, "checked").unwrap_or(false)
+                                    && flag(job, "reviewed").unwrap_or(false))
                         }
                         "LoadOnlySealed" => {
                             !flag(job, "in_landing_group").unwrap_or(false)
@@ -2113,11 +2132,13 @@ fn a_merged_change_whose_ticket_is_open_and_whose_pack_does_not_close_it_waits_f
 }
 
 /// Runs one recorded sequence of plan commands against the fixture packs and the facts it says
-/// the sources give.
+/// the sources give. A step names its command and may say what it expects: `refused` is words of
+/// the refusal and `code` its stable code. The case ends with the states it expects, and may list
+/// the facts the plan gives for tickets (`facts`).
 fn replay_plan_case(case: &serde_json::Value) {
     let name = case["case"].as_str().unwrap();
     let sources = Sources::at("aaa");
-    for (ticket, facts) in case["say"].as_object().unwrap() {
+    for (ticket, facts) in case["say"].as_object().into_iter().flatten() {
         for (fact, value) in facts.as_object().unwrap() {
             sources.say(ticket, fact, value.as_bool().unwrap());
         }
@@ -2136,6 +2157,10 @@ fn replay_plan_case(case: &serde_json::Value) {
                         sources.say(ticket, fact, value.as_bool().unwrap());
                     }
                 }
+                continue;
+            }
+            "main" => {
+                sources.move_main(step["head"].as_str());
                 continue;
             }
             "advance" => {
@@ -2157,7 +2182,11 @@ fn replay_plan_case(case: &serde_json::Value) {
                     let count = step["count"].as_u64().unwrap() as usize;
                     e.add(&tickets(1..=count), REPO)
                 }
-                "batch create" => e.batch_create(&text("name"), &tickets(numbers("tickets")), None),
+                "batch create" => e.batch_create(
+                    &text("name"),
+                    &tickets(numbers("tickets")),
+                    step["lane"].as_str(),
+                ),
                 "move" => step["operations"]
                     .as_array()
                     .unwrap()
@@ -2165,7 +2194,7 @@ fn replay_plan_case(case: &serde_json::Value) {
                     .try_for_each(|op| e.move_item(&text("item"), op.as_str().unwrap(), None)),
                 "landing create" => e.landing_create(&text("group"), REPO, None),
                 "landing add" => e.landing_add(&text("group"), &text("batch")),
-                "assign" => e.assign(&text("item"), Some(LANE)),
+                "assign" => e.assign(&text("item"), Some(step["lane"].as_str().unwrap_or(LANE))),
                 "controller" => e.controller(),
                 "say" | "advance" => Ok(()),
 
@@ -2176,6 +2205,9 @@ fn replay_plan_case(case: &serde_json::Value) {
             Some(words) => {
                 let error = desk.refused(make);
                 assert!(error.message.contains(words), "{name}: {error}");
+                if let Some(code) = step["expect"]["code"].as_str() {
+                    assert_eq!(serde_json::to_value(error.code).unwrap(), code, "{name}");
+                }
             }
             None => {
                 desk.done(&text("cmd"), make);
@@ -2214,6 +2246,74 @@ fn replay_plan_case(case: &serde_json::Value) {
     for (item, state) in case["state"].as_object().unwrap() {
         assert_eq!(desk.state(item), state.as_str().unwrap(), "{name}: {item}");
     }
+    for (ticket, ended) in case["ended"].as_object().into_iter().flatten() {
+        assert_eq!(
+            desk.plan.status(ticket).unwrap().ended,
+            ended.as_bool().unwrap(),
+            "{name}: {ticket} ended"
+        );
+    }
+    replay_plan_facts(name, case, &desk);
+}
+
+/// The facts the plan gives for a set of tickets, as a recorded case lists them: a boolean is the
+/// fact, and a string is the reason it is not given.
+fn replay_plan_facts(name: &str, case: &serde_json::Value, desk: &Desk) {
+    let Some(wanted) = case["facts"].as_array() else {
+        return;
+    };
+    let pack = Pack::load(&packs().join("change")).unwrap();
+    for row in wanted {
+        let jobs = row["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_u64().unwrap() as usize)
+            .collect::<Vec<_>>();
+        let mut one = subject(&jobs);
+        facts::supply(&desk.plan, &pack, std::slice::from_mut(&mut one), 5);
+        for fact in ["ticket_ready", "assigned"] {
+            let given = match one.facts.get(fact).map(|f| f.value) {
+                Some(FactValue::Boolean(value)) => serde_json::json!(value),
+                _ => serde_json::json!(one.missing[fact]),
+            };
+            assert_eq!(given, row[fact], "{name}: {fact} of {jobs:?}");
+        }
+    }
+}
+
+/// Runs one recorded sequence of writes to a stored plan, each at the revision it names (or at
+/// whatever the program is at), and checks what the store holds at the end.
+fn replay_store_case(case: &serde_json::Value) {
+    let name = case["case"].as_str().unwrap();
+    let mut store = store();
+    let rules = rules();
+    for step in case["steps"].as_array().unwrap() {
+        let revision = step["revision"].as_u64();
+        let number = step["ticket"].as_u64().unwrap() as usize;
+        let result = write_plan(&mut store, &rules, &write("add", revision), |e| {
+            e.add(&tickets([number]), REPO)
+        });
+        match step["expect"]["refused"].as_str() {
+            Some(words) => {
+                let error = result.unwrap_err();
+                assert!(error.message.contains(words), "{name}: {error}");
+                assert_eq!(
+                    serde_json::to_value(error.code).unwrap(),
+                    step["expect"]["code"],
+                    "{name}"
+                );
+                assert_eq!(error.code.exit(), 2, "{name}");
+            }
+            None => {
+                result.unwrap();
+            }
+        }
+    }
+    let (revision, plan) = stored(&mut store);
+    assert_eq!(revision, case["revision"].as_u64().unwrap(), "{name}");
+    let held: Vec<_> = plan.ids(Kind::Change);
+    assert_eq!(serde_json::json!(held), case["changes"], "{name}");
 }
 
 #[test]
@@ -2228,8 +2328,13 @@ fn the_recorded_plan_cases_replay_as_they_expect() {
     files.sort();
     assert!(!files.is_empty());
     for file in files {
-        let case = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-        replay_plan_case(&case);
+        let case: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        if case["store"].as_bool().unwrap_or(false) {
+            replay_store_case(&case);
+        } else {
+            replay_plan_case(&case);
+        }
     }
 }
 
@@ -2405,4 +2510,75 @@ fn a_pack_that_reads_a_build_back_without_asking_for_one_is_refused() {
     std::fs::write(dir.path().join("pack.json"), without).unwrap();
     let error = crate::flow::pack::Pack::load(dir.path()).unwrap_err();
     assert!(error.message.contains("read a build back"), "{error}");
+#[trace("FR-076-AC-21")]
+fn a_group_test_reads_the_pull_requests_of_its_batches_on_its_recorded_main() {
+    let sources = Sources::at("aaa");
+    let desk = closed(&sources);
+    let tested = super::landing_test::heads(&desk.plan, &desk.rules, "L1").unwrap();
+    assert_eq!(
+        (tested.repository.as_str(), tested.base.as_str()),
+        (REPO, "aaa")
+    );
+    let merges = tested.merges;
+    let named = merges.iter().map(|(pr, _)| pr.as_str()).collect::<Vec<_>>();
+    assert_eq!(named, [format!("{REPO}#EX-1"), format!("{REPO}#EX-2")]);
+
+    // A pull request that is merged is on main already and is not merged again.
+    sources.merged_prs.borrow_mut().push("EX-1".to_owned());
+    let tested = super::landing_test::heads(&desk.plan, &desk.rules, "L1").unwrap();
+    let open = tested
+        .merges
+        .iter()
+        .map(|(pr, _)| pr.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(open, [format!("{REPO}#EX-2")]);
+    sources.merged_prs.borrow_mut().push("EX-2".to_owned());
+    let error = super::landing_test::heads(&desk.plan, &desk.rules, "L1").unwrap_err();
+    assert!(error.message.contains("no open pull request"), "{error}");
+    sources.merged_prs.borrow_mut().clear();
+
+    // A group without a recorded main head, or one that does not exist, is refused.
+    let loading = sealed(rules_over(&sources));
+    let error = super::landing_test::heads(&loading.plan, &loading.rules, "L1").unwrap_err();
+    assert!(error.message.contains("no recorded main head"), "{error}");
+    let error = super::landing_test::heads(&desk.plan, &desk.rules, "L9").unwrap_err();
+    assert!(error.message.contains("not a landing group"), "{error}");
+}
+
+#[test]
+#[trace("FR-076-AC-21")]
+fn a_group_test_result_is_recorded_with_its_reason_only_for_the_head_it_ran_on() {
+    let sources = Sources::at("aaa");
+    let mut desk = closed(&sources);
+    // The group was rebased onto another head, or moved on, while the test ran.
+    let error = desk.refused(|e| e.record_test("L1", "bbb", "Inspecting", "refuse", "failed"));
+    assert!(
+        error.message.contains("changed while its test ran"),
+        "{error}"
+    );
+    let error = desk.refused(|e| e.record_test("L1", "aaa", "Cleared", "refuse", "failed"));
+    assert!(
+        error.message.contains("changed while its test ran"),
+        "{error}"
+    );
+    assert_eq!(
+        desk.plan.landing_group("L1").unwrap().status.state,
+        "Inspecting"
+    );
+
+    let events = desk.done("landing test", |e| {
+        e.record_test(
+            "L1",
+            "aaa",
+            "Inspecting",
+            "refuse",
+            "PR EX-2 does not merge",
+        )
+    });
+    assert_eq!(events[0].operation.as_deref(), Some("refuse"));
+    assert_eq!(events[0].reason.as_deref(), Some("PR EX-2 does not merge"));
+    assert_eq!(
+        desk.plan.landing_group("L1").unwrap().status.state,
+        "Refused"
+    );
 }

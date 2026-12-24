@@ -21,7 +21,8 @@
     "refuse": { "sets": { "inspected": false } },
     "retry": { "sets": { "inspected": true }, "records_base": true },
     "clear": { "sets": { "cleared": true } },
-    "leave": { "members_make": "leave_landing" }
+    "leave": { "members_make": "leave_landing" },
+    "deliver": { "members_make": "ship" }
   },
   "formation": { "member_state": "Sealed", "name_prefix": "lorry" },
   "fact_types": { "boolean": "true or false", "integer": "whole number", "time": "RFC 3339, or null" },

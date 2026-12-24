@@ -654,13 +654,19 @@ change that its sources say are due. It closes the ticket of a merged change in 
 (`closes_ticket` of the change pack) when a pull request of it says `Closes`, `Fixes` or `Resolves`
 before the identifier in the same sentence without negating it (`Refs` does not close it), and
 submits the build a landing group waits for by running the command the landing pack declares as
-`asks` (`{group}`, `{repository}`, `{base}` and `{members}` are replaced), once for each recorded
-main head. On each later run it reads the build back with the `reads` command the pack declares
-(`{submitted}` is the id the ask printed): a build whose first line starts with `failed` is printed
-as a `TEST BUILD FAILED` line, and under `requests` in JSON, on every run while the group waits, and
-is not submitted again. `ix-board plan build-state <request>` is that command for ix-build: it
-prints the request's state from `ix-build status`, `failed` first when the build ended without
-passing.
+`asks` (`{program}`, `{group}`, `{repository}`, `{base}` and `{members}` are replaced), once for
+each recorded main head. On each later run it reads the build back with the `reads` command the
+pack declares (`{submitted}` is the id the ask printed): a build whose first line starts with
+`failed` is printed as a `TEST BUILD FAILED` line, and under `requests` in JSON, on every run while
+the group waits, and is not submitted again. `ix-board plan build-state <request>` is that command
+for ix-build: it prints the request's state from `ix-build status`, `failed` first when the build
+ended without passing.
+`ix-board plan landing test <group> [-- <program> <args>...]` is the build the kb pack asks for: it
+clones the group's repository with `gh`, merges the open pull requests of its batches onto the
+recorded main head in order in a scratch checkout, runs the gate (default `make test`, refused when
+the repository has no `test` target; the program and arguments after `--`) and records `pass_test`
+or `fail_test` for the head and state it ran on; a pull request that does not merge fails the test
+and is named.
 A ticket's facts are those every one of its pull requests gives alike. A batch joins a
 landing group only while its pull requests are at the heads recorded when its test passed
 (`records_head`); a push keeps it out until the test passes again. A group or batch the
@@ -2490,7 +2496,7 @@ ix-board flow snapshot --pack path/to/agent-session-traces --traces extract.json
 
 The window is `--from` to `--to` (RFC 3339), else the UTC day before today. The log is
 `--checkins`, else `~/.local/state/dev-team/<program>/checkins.md`. The trace has two
-facts: `longest_wake_gap_seconds`, the largest gap between consecutive wakes in the window,
+facts: `longest_wake_gap_seconds`, the longest stretch of the window with no wake (the quiet time before the first and after the last wake counts, so a silent coordinator gives the whole window),
 and `obligations_done`, the declared obligations check of `--role` at the end of the window
 (over `--actions`, else the program's own actions file). The command holds no rule or
 limit; the pack and the declared note decide. `make install-trace-extract PROGRAM=<name>`
