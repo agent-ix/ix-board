@@ -16,6 +16,10 @@ security_critical: false
 
 ## Purpose
 
+[FR-075](./functional/FR-075-stored-plan.md) stores a program's plan of changes, batches
+and landing groups, and changes it with `plan` commands that make only the moves
+the declared lifecycles allow.
+
 [FR-071](./functional/FR-071-flow-check.md) reports which changes break a rule
 of a declared rule pack, with `flow check`, and replays the pack's recorded
 cases with `flow replay`.
@@ -42,8 +46,10 @@ disposition round on the ticket in one command, and
 a pull request's review record allows a merge.
 [FR-072](./functional/FR-072-merge-gate.md) refuses a merge command that
 record does not allow, as a hook that runs before the command.
+[FR-073](./functional/FR-073-flow-snapshot-check.md) checks saved metric and trace
+snapshots against a rule pack.
 
-[FR-073](./functional/FR-073-review-schedule.md) reports which scheduled
+[FR-076](./functional/FR-076-review-schedule.md) reports which scheduled
 reviews are due or overdue from the declared review plans and results, and
 whether a role's declared obligations are done.
 
@@ -101,6 +107,8 @@ with the last successful report for that scope.
 - Findings of a declared rule pack for a program's open and recently merged
   changes, and a replay of the pack's recorded cases (FR-071). ix-board observes
   the facts; the pack holds the rules and limits and `fsl` evaluates them.
+- A stored plan per program: changes, batches and landing groups with their order,
+  lanes, waits and history, changed by commands along declared moves (FR-075).
 - Scope hygiene findings for missing project/milestone assignment, overdue
   milestones, linked GitHub pull request status, stale issues, and duplicate
   title groups, plus a diff from the most recent successful report (FR-013).

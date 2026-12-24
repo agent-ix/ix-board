@@ -1,0 +1,6 @@
+language "ix:native" edition "1-draft";
+profile P = "filament.model.complete/v1";
+model M = "example/crate";
+invariant CrateNotTooFull using P on M::CrateNotTooFullFacts at current {
+  self.members <= deref(self.limits).most
+}

@@ -87,6 +87,8 @@ enum Command {
         #[command(subcommand)]
         command: ix_board::schedule::Command,
     },
+    /// Show and change the stored plan of a program: its changes, batches and landing groups.
+    Plan(ix_board::plan::Command),
     /// Check scoped coordinator obligations and bounded Claude Stop reminders.
     Coordinator {
         #[command(subcommand)]
@@ -894,6 +896,7 @@ fn main() -> std::process::ExitCode {
         Command::Problem { command } => return ix_board::problem_report::run(command, cli.json),
         Command::Flow { command } => return ix_board::flow::run(command, cli.json),
         Command::Schedule { command } => return ix_board::schedule::run(command, cli.json),
+        Command::Plan(command) => return ix_board::plan::run(&command, cli.json),
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
@@ -3792,7 +3795,8 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         | Command::Review { .. }
         | Command::Problem { .. }
         | Command::Schedule { .. }
-        | Command::Flow { .. } => {
+        | Command::Flow { .. }
+        | Command::Plan(_) => {
             unreachable!("guards are handled before network dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),

@@ -111,7 +111,7 @@ fn status(schedule: &Schedule) -> &super::review::RecordStatus {
 }
 
 #[test]
-// FR-073-AC-2
+// FR-076-AC-2
 fn results_that_do_not_count_and_ties_by_id() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -127,7 +127,7 @@ fn results_that_do_not_count_and_ties_by_id() {
 }
 
 #[test]
-// FR-073-AC-3
+// FR-076-AC-3
 fn due_date_follows_the_cadence_not_next_review() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2030-01-01", &["c1"]);
@@ -139,7 +139,7 @@ fn due_date_follows_the_cadence_not_next_review() {
 }
 
 #[test]
-// FR-073-AC-3
+// FR-076-AC-3
 fn without_a_review_the_due_date_is_next_review() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-05-01", &["c1"]);
@@ -150,7 +150,7 @@ fn without_a_review_the_due_date_is_next_review() {
 }
 
 #[test]
-// FR-073-AC-3
+// FR-076-AC-3
 fn no_cadence_after_a_review_uses_a_later_next_review_or_is_unknown() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", None, "2026-08-01", &["c1"]);
@@ -163,7 +163,7 @@ fn no_cadence_after_a_review_uses_a_later_next_review_or_is_unknown() {
 }
 
 #[test]
-// FR-073-AC-4
+// FR-076-AC-4
 fn names_criteria_the_last_review_did_not_check() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1", "c2"]);
@@ -173,7 +173,7 @@ fn names_criteria_the_last_review_did_not_check() {
 }
 
 #[test]
-// FR-073-AC-5
+// FR-076-AC-5
 fn a_later_not_met_reopens_and_a_later_met_closes() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -189,7 +189,7 @@ fn a_later_not_met_reopens_and_a_later_met_closes() {
 }
 
 #[test]
-// FR-073-AC-5
+// FR-076-AC-5
 fn a_finding_of_a_result_that_does_not_count_is_marked() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -206,7 +206,7 @@ fn a_finding_of_a_result_that_does_not_count_is_marked() {
 }
 
 #[test]
-// FR-073-AC-6
+// FR-076-AC-6
 fn a_corrective_action_closes_only_when_closed_and_checked_after_the_review() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -221,7 +221,7 @@ fn a_corrective_action_closes_only_when_closed_and_checked_after_the_review() {
 }
 
 #[test]
-// FR-073-AC-7
+// FR-076-AC-7
 fn a_reference_that_does_not_resolve_is_reported_and_keeps_findings_open() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -234,7 +234,7 @@ fn a_reference_that_does_not_resolve_is_reported_and_keeps_findings_open() {
 }
 
 #[test]
-// FR-073-AC-8
+// FR-076-AC-8
 fn a_follow_up_that_names_no_earlier_finding_is_reported() {
     let dir = tempfile::tempdir().expect("dir");
     plan(dir.path(), "RP-1", Some("P1M"), "2026-01-01", &["c1"]);
@@ -262,7 +262,7 @@ fn at(text: &str) -> i64 {
 }
 
 #[test]
-// FR-073-AC-9
+// FR-076-AC-9
 fn obligations_are_done_within_their_interval() {
     let dir = tempfile::tempdir().expect("dir");
     let declared = declare(dir.path(), "PT30M", "coordinator-obligations/1");
@@ -284,7 +284,7 @@ fn obligations_are_done_within_their_interval() {
 }
 
 #[test]
-// FR-073-AC-10
+// FR-076-AC-10
 fn a_bad_declaration_is_refused() {
     let dir = tempfile::tempdir().expect("dir");
     let other = declare(dir.path(), "PT30M", "other/1");
@@ -294,7 +294,7 @@ fn a_bad_declaration_is_refused() {
 }
 
 #[test]
-// FR-073-AC-1
+// FR-076-AC-1
 fn a_date_must_be_a_day() {
     assert!(super::today(Some("2026-13-40")).is_err());
     assert_eq!(super::today(Some("2026-06-01")).expect("date"), day("2026-06-01"));

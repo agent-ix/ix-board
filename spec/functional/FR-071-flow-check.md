@@ -79,8 +79,8 @@ A fact carries its value, its source and the time the source was read. A fact th
 | `closed_at` | When the last completed ticket was completed; null while `closed` is false |
 | `cancelled` | Every ticket of the change is canceled or a duplicate |
 | `cancelled_at` | When the last of them entered that status, as Linear records it; null while `cancelled` is false |
-| `assigned` | True when a lane scope lists a ticket of the change. Missing when none does: a lane may hold a whole project, and earlier scopes are not kept. |
-| `ticket_ready` | Always missing: no source records whether the ticket was approved and unblocked when it was assigned |
+| `assigned` | True when a lane scope lists a ticket of the change. When none does, the stored plan (FR-075) gives it: true when a ticket of the change has a lane, false when none has. Missing when the plan does not hold the ticket: a lane may hold a whole project, and earlier scopes are not kept. |
+| `ticket_ready` | Given by the stored plan (FR-075): true when every ticket of the change has been in a state the pack names by `ticket_ready`, false when one has not. Missing, with the reason, when the plan does not hold the ticket or the pack names no such state. |
 | `blocked` | An open ticket of the change has a `blocked by` ticket outside the change that is not completed, canceled or a duplicate. Missing when no such ticket is known and the state of a blocking ticket was not read, as for an archived one. |
 | `wait_ended_at` | The latest end, since the pull request was opened, of a wait of a ticket of the change: when a blocking ticket was completed or canceled. Null when no wait ended. Missing when a wait may have ended at a time that is not recorded: a blocking ticket that ended without a time or whose state was not read, or a resolved escalation. |
 | `escalated` | The relay holds an unresolved escalation for a ticket of the change |

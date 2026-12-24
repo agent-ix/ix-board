@@ -92,6 +92,9 @@ pub struct ProgramScope {
     /// Planner-approved fixed queues and one-shot project starts.
     #[serde(default, skip_serializing_if = "crate::automation::Policy::is_empty")]
     pub automation: crate::automation::Policy,
+    /// The stored plan (FR-075), changed by `plan` commands only.
+    #[serde(default, skip_serializing_if = "crate::plan::document::Plan::is_empty")]
+    pub plan: crate::plan::document::Plan,
 }
 
 const GITHUB_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -360,6 +363,7 @@ impl ProgramScope {
     pub fn new(program: &str) -> Self {
         Self {
             automation: Default::default(),
+            plan: Default::default(),
             version: PROGRAM_SCHEMA_VERSION,
             program: program.to_owned(),
             enforce: false,
@@ -478,7 +482,7 @@ fn hash_parts(tag: &[u8], parts: impl IntoIterator<Item = String>) -> String {
     format!("{:x}", hasher.finalize())
 }
 
-fn valid_repo_path(path: &str) -> bool {
+pub(crate) fn valid_repo_path(path: &str) -> bool {
     let mut parts = path.split('/');
     let Some(owner) = parts.next() else {
         return false;

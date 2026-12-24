@@ -87,66 +87,73 @@ impl CheckReport {
         for source in &self.unavailable {
             lines.push(format!("NOT READ {}: {}", source.source, source.reason));
         }
-        lines.push("\nRules (holds / broken / cannot tell):".to_owned());
-        for rule in &self.assessment.rules {
-            lines.push(format!(
-                "  {:>4} {:>4} {:>4}  {}",
-                rule.holds, rule.broken, rule.cannot_tell, rule.title
-            ));
-        }
-        lines.push("\nFindings:".to_owned());
-        for finding in &self.assessment.findings {
-            lines.push(format!(
-                "  {} [{}] {}",
-                finding.subject,
-                finding.tickets.join(", "),
-                finding.title
-            ));
-            if !finding.witness.is_empty() {
-                lines.push(format!("    witness: {}", witness_text(&finding.witness)));
-            }
-            let facts = finding
-                .facts
-                .iter()
-                .map(|(name, fact)| format!("{name}={}", fact.value))
-                .collect::<Vec<_>>();
-            lines.push(format!("    facts: {}", facts.join(" ")));
-            for (name, fact) in &finding.facts {
-                if let Some(detail) = &fact.detail {
-                    lines.push(format!("    {name}: {detail}"));
-                }
-            }
-        }
-        if self.assessment.findings.is_empty() {
-            lines.push("  (none)".to_owned());
-        }
-        let mut grouped = BTreeMap::<(&str, &MissingFact), usize>::new();
-        let mut unexplained = BTreeMap::<(&str, &str), usize>::new();
-        for untold in &self.assessment.cannot_tell {
-            for missing in &untold.missing {
-                *grouped.entry((&untold.rule, missing)).or_default() += 1;
-            }
-            if untold.missing.is_empty() {
-                let code = untold
-                    .cause
-                    .as_ref()
-                    .map_or("no cause", |cause| &cause.code);
-                *unexplained.entry((&untold.rule, code)).or_default() += 1;
-            }
-        }
-        lines.push("\nCould not tell (changes, rule, missing fact):".to_owned());
-        for ((rule, missing), count) in &grouped {
-            lines.push(format!(
-                "  {count:>4}  {rule}: {}: {}",
-                missing.fact, missing.reason
-            ));
-        }
-        for ((rule, code), count) in &unexplained {
-            lines.push(format!("  {count:>4}  {rule}: FSL answered {code}"));
-        }
-        if self.assessment.cannot_tell.is_empty() {
-            lines.push("  (none)".to_owned());
-        }
+        lines.extend(assessment_lines(&self.assessment));
         lines.join("\n")
     }
+}
+
+/// The rule counts, findings and untold rules of an assessment, as text lines.
+pub(super) fn assessment_lines(assessment: &Assessment) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push("\nRules (holds / broken / cannot tell):".to_owned());
+    for rule in &assessment.rules {
+        lines.push(format!(
+            "  {:>4} {:>4} {:>4}  {}",
+            rule.holds, rule.broken, rule.cannot_tell, rule.title
+        ));
+    }
+    lines.push("\nFindings:".to_owned());
+    for finding in &assessment.findings {
+        lines.push(format!(
+            "  {} [{}] {}",
+            finding.subject,
+            finding.tickets.join(", "),
+            finding.title
+        ));
+        if !finding.witness.is_empty() {
+            lines.push(format!("    witness: {}", witness_text(&finding.witness)));
+        }
+        let facts = finding
+            .facts
+            .iter()
+            .map(|(name, fact)| format!("{name}={}", fact.value))
+            .collect::<Vec<_>>();
+        lines.push(format!("    facts: {}", facts.join(" ")));
+        for (name, fact) in &finding.facts {
+            if let Some(detail) = &fact.detail {
+                lines.push(format!("    {name}: {detail}"));
+            }
+        }
+    }
+    if assessment.findings.is_empty() {
+        lines.push("  (none)".to_owned());
+    }
+    let mut grouped = BTreeMap::<(&str, &MissingFact), usize>::new();
+    let mut unexplained = BTreeMap::<(&str, &str), usize>::new();
+    for untold in &assessment.cannot_tell {
+        for missing in &untold.missing {
+            *grouped.entry((&untold.rule, missing)).or_default() += 1;
+        }
+        if untold.missing.is_empty() {
+            let code = untold
+                .cause
+                .as_ref()
+                .map_or("no cause", |cause| &cause.code);
+            *unexplained.entry((&untold.rule, code)).or_default() += 1;
+        }
+    }
+    lines.push("\nCould not tell (changes, rule, missing fact):".to_owned());
+    for ((rule, missing), count) in &grouped {
+        lines.push(format!(
+            "  {count:>4}  {rule}: {}: {}",
+            missing.fact, missing.reason
+        ));
+    }
+    for ((rule, code), count) in &unexplained {
+        lines.push(format!("  {count:>4}  {rule}: FSL answered {code}"));
+    }
+    if assessment.cannot_tell.is_empty() {
+        lines.push("  (none)".to_owned());
+    }
+    lines
 }

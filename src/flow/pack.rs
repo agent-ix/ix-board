@@ -63,7 +63,7 @@ impl FactValue {
 
     /// Reads a JSON value as `kind`.
     #[implements("FR-071-AC-4")]
-    fn from_json(value: &serde_json::Value, kind: FactType) -> Result<Self, String> {
+    pub(super) fn from_json(value: &serde_json::Value, kind: FactType) -> Result<Self, String> {
         let parsed = match kind {
             FactType::Boolean => value.as_bool().map(Self::Boolean),
             FactType::Integer => value.as_i64().map(Self::Integer),
@@ -413,7 +413,7 @@ impl Pack {
     }
 
     /// The type the pack's rules declare for `fact`.
-    fn fact_type(&self, fact: &str) -> Option<FactType> {
+    pub(super) fn fact_type(&self, fact: &str) -> Option<FactType> {
         self.rules
             .iter()
             .find_map(|rule| rule.facts.get(fact).copied())
