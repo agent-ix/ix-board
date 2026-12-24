@@ -173,7 +173,7 @@ pub struct Operation {
     #[serde(default)]
     pub members_make: Option<String>,
     /// The command the controller runs to ask for the test of a landing group that waits for one,
-    /// as program and arguments. `{group}`, `{repository}`, `{base}` and `{members}` (the batches
+    /// as program and arguments. `{program}`, `{group}`, `{repository}`, `{base}` and `{members}` (the batches
     /// in merge order, joined by commas) are replaced. Without one the request is only reported.
     #[serde(default)]
     pub asks: Vec<String>,

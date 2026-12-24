@@ -87,6 +87,7 @@ A cadence job of kind `plan_controller` ([FR-049](./FR-049-cadence.md)) runs `pl
 | FR-076-AC-18 | The controller submits the build a landing group waits for by running the command its pack declares, once for each recorded main head, prints the build it submitted, and lists a command that failed and tries it again on the next run. | Test |
 | FR-076-AC-19 | A batch moved by hand runs its guard on the facts its members' sources give and the facts the plan records, and is refused when the guard is broken or cannot be told; a move that its landing group makes on its batches (`members_make`) is refused on a batch alone. | Test |
 | FR-076-AC-20 | The recorded sequences of plan commands under `tests/fixtures/plan-cases` replay against the fixture packs with the outcomes they record. | Test |
+| FR-076-AC-21 | `plan landing test <group>` merges the pull requests of the group's batches onto the main head the group recorded, in a scratch checkout, runs the gate there, and records the result as the group's pass or fail move; a pull request that does not merge fails the test and is named. | Test |
 
 ## Dependencies
 

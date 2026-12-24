@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! `plan landing test`: the test of a landing group on the main head it recorded. The pull
+//! requests of its batches are merged onto that head in landing order, in a scratch checkout,
+//! and the repository's own gate runs on the result.
+
+use std::path::{Path, PathBuf};
+use std::process::Command as Process;
+
+use ix_trace_rs::implements;
+
+use super::document::Plan;
+use super::queue::members;
+use super::rules::Rules;
+use super::{PlanCode, PlanError};
+
+/// What the test found.
+#[derive(Debug, Eq, PartialEq)]
+pub(super) struct Outcome {
+    /// Whether the merged pull requests passed the gate.
+    pub passed: bool,
+    /// What happened, in a line.
+    pub detail: String,
+}
+
+/// The pull requests to merge, in order, as `(pull request, head commit)`.
+fn heads(
+    plan: &Plan,
+    rules: &Rules,
+    group: &str,
+) -> Result<(String, String, Vec<(String, String)>), PlanError> {
+    let found = plan
+        .landing_group(group)
+        .ok_or_else(|| PlanError::refused(format!("{group} is not a landing group of the plan")))?;
+    let base = found.base.clone().ok_or_else(|| {
+        PlanError::refused(format!("{group} has no recorded main head to test on"))
+    })?;
+    let sources = rules
+        .observations()
+        .ok_or_else(|| PlanError::refused("no source of the pull requests was given"))?;
+    let mut merges = Vec::new();
+    for batch in members(plan, group) {
+        let tickets = members(plan, &batch);
+        let read = sources.pull_request_heads(&tickets).map_err(|reason| {
+            PlanError::refused(format!(
+                "the pull requests of {batch} cannot be read: {reason}"
+            ))
+        })?;
+        merges.extend(read);
+    }
+    let prefix = format!("{}#", found.repository);
+    merges.retain(|(pull_request, _)| pull_request.starts_with(&prefix));
+    if merges.is_empty() {
+        return Err(PlanError::refused(format!(
+            "{group} holds no pull request of {}",
+            found.repository
+        )));
+    }
+    Ok((found.repository.clone(), base, merges))
+}
+
+fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
+    let output = Process::new("git")
+        .current_dir(dir)
+        .args(arguments)
+        .env("GIT_AUTHOR_NAME", "ix-board landing test")
+        .env("GIT_AUTHOR_EMAIL", "landing-test@localhost")
+        .env("GIT_COMMITTER_NAME", "ix-board landing test")
+        .env("GIT_COMMITTER_EMAIL", "landing-test@localhost")
+        .output()
+        .map_err(|error| format!("git: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(format!(
+            "git {} failed: {}",
+            arguments.join(" "),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
+
+/// Removes the scratch checkout when the test is over, whatever it found.
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Clones `repository` with `gh`, which carries the credentials of the host.
+fn gh_clone(repository: &str) -> impl Fn(&Path) -> Result<(), String> + '_ {
+    move |scratch| {
+        let clone = Process::new("gh")
+            .args(["repo", "clone", repository])
+            .arg(scratch)
+            .output()
+            .map_err(|error| format!("gh: {error}"))?;
+        if clone.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "gh repo clone {repository} failed: {}",
+                String::from_utf8_lossy(&clone.stderr).trim()
+            ))
+        }
+    }
+}
+
+/// Merges `merges` onto `base` in a clone of `repository` and runs `gate` there. A merge that
+/// conflicts or a gate that fails is a failed test, not an error.
+fn test(
+    clone: &dyn Fn(&Path) -> Result<(), String>,
+    base: &str,
+    merges: &[(String, String)],
+    gate: &[String],
+    scratch: &Path,
+) -> Result<Outcome, String> {
+    clone(scratch)?;
+    git(scratch, &["checkout", "--detach", base])?;
+    for (pull_request, head) in merges {
+        git(scratch, &["fetch", "origin", head])?;
+        if let Err(reason) = git(scratch, &["merge", "--no-edit", head]) {
+            return Ok(Outcome {
+                passed: false,
+                detail: format!("{pull_request} does not merge onto the others: {reason}"),
+            });
+        }
+    }
+    let (program, arguments) = gate
+        .split_first()
+        .ok_or_else(|| "the gate is empty".to_owned())?;
+    let status = Process::new(program)
+        .args(arguments)
+        .current_dir(scratch)
+        .status()
+        .map_err(|error| format!("{program}: {error}"))?;
+    Ok(Outcome {
+        passed: status.success(),
+        detail: if status.success() {
+            format!(
+                "{} merged onto {base} and passed {}",
+                merges.len(),
+                gate.join(" ")
+            )
+        } else {
+            format!(
+                "{} failed on {} merged onto {base}",
+                gate.join(" "),
+                merges.len()
+            )
+        },
+    })
+}
+
+/// Tests landing group `group`: reads what it holds from the plan and the pull request heads from
+/// the sources, merges them onto its recorded main head in a scratch checkout under the system
+/// temporary directory, and runs `gate` in it.
+///
+/// # Errors
+///
+/// The group, its recorded head or its pull requests cannot be read, or the checkout cannot be
+/// made.
+#[implements("FR-076-AC-21")]
+pub(super) fn run(
+    plan: &Plan,
+    rules: &Rules,
+    group: &str,
+    gate: &[String],
+) -> Result<Outcome, PlanError> {
+    let (repository, base, merges) = heads(plan, rules, group)?;
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ix-board-landing-test-{group}-{}",
+        std::process::id()
+    )));
+    test(&gh_clone(&repository), &base, &merges, gate, &scratch.0)
+        .map_err(|reason| PlanError::new(PlanCode::Store, reason))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    /// A repository with `main` and one branch that adds a file, as a local remote.
+    fn remote() -> (tempdir_lite::Dir, String, String) {
+        let dir = tempdir_lite::Dir::new("remote");
+        let path = dir.path();
+        let run = |arguments: &[&str]| {
+            let status = Command::new("git")
+                .current_dir(path)
+                .args(arguments)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()
+                .unwrap();
+            assert!(status.success(), "{arguments:?}");
+        };
+        run(&["init", "-q", "-b", "main"]);
+        std::fs::write(path.join("base.txt"), "base\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "base"]);
+        let base = git(path, &["rev-parse", "HEAD"]).unwrap();
+        run(&["checkout", "-q", "-b", "feature"]);
+        std::fs::write(path.join("feature.txt"), "feature\n").unwrap();
+        run(&["add", "."]);
+        run(&["commit", "-q", "-m", "feature"]);
+        let head = git(path, &["rev-parse", "HEAD"]).unwrap();
+        run(&["checkout", "-q", "main"]);
+        (dir, base, head)
+    }
+
+    fn local_clone(remote: &Path) -> impl Fn(&Path) -> Result<(), String> + '_ {
+        move |scratch| {
+            let status = Command::new("git")
+                .args(["clone", "-q"])
+                .arg(remote)
+                .arg(scratch)
+                .status()
+                .map_err(|error| error.to_string())?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("clone failed".to_owned())
+            }
+        }
+    }
+
+    fn gate(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
+    }
+
+    #[test]
+    #[ix_trace_rs::trace("FR-076-AC-21")]
+    fn the_merged_pull_requests_are_what_the_gate_runs_on() {
+        let (remote, base, head) = remote();
+        let merges = vec![("example-org/parcels#7".to_owned(), head)];
+        let work = tempdir_lite::Dir::new("work");
+        let seen = test(
+            &local_clone(remote.path()),
+            &base,
+            &merges,
+            &gate(&["test", "-f", "feature.txt"]),
+            &work.path().join("a"),
+        )
+        .unwrap();
+        assert!(seen.passed, "{}", seen.detail);
+        // A gate that the merged tree does not satisfy is a failed test, not an error.
+        let missing = test(
+            &local_clone(remote.path()),
+            &base,
+            &merges,
+            &gate(&["test", "-f", "other.txt"]),
+            &work.path().join("b"),
+        )
+        .unwrap();
+        assert!(!missing.passed);
+        assert!(missing.detail.contains("failed on 1"), "{}", missing.detail);
+    }
+
+    #[test]
+    #[ix_trace_rs::trace("FR-076-AC-21")]
+    fn a_pull_request_that_does_not_merge_fails_the_test_and_names_itself() {
+        let (remote, base, head) = remote();
+        // Main moves and edits the same file the branch adds, so the branch no longer merges.
+        let path = remote.path();
+        std::fs::write(path.join("feature.txt"), "main\n").unwrap();
+        git(path, &["add", "."]).unwrap();
+        git(path, &["commit", "-q", "-m", "main takes the file"]).unwrap();
+        let moved = git(path, &["rev-parse", "HEAD"]).unwrap();
+        let merges = vec![("example-org/parcels#7".to_owned(), head)];
+        let work = tempdir_lite::Dir::new("work2");
+        let found = test(
+            &local_clone(remote.path()),
+            &moved,
+            &merges,
+            &gate(&["true"]),
+            &work.path().join("c"),
+        )
+        .unwrap();
+        assert!(!found.passed);
+        assert!(
+            found.detail.contains("example-org/parcels#7"),
+            "{}",
+            found.detail
+        );
+        let _ = base;
+    }
+
+    /// A scratch directory removed on drop, without a new dependency.
+    mod tempdir_lite {
+        use std::path::{Path, PathBuf};
+
+        pub(super) struct Dir(PathBuf);
+
+        impl Dir {
+            pub(super) fn new(name: &str) -> Self {
+                let path = std::env::temp_dir().join(format!(
+                    "ix-board-landing-test-unit-{name}-{}",
+                    std::process::id()
+                ));
+                let _ = std::fs::remove_dir_all(&path);
+                std::fs::create_dir_all(&path).unwrap();
+                Self(path)
+            }
+
+            pub(super) fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+    }
+}

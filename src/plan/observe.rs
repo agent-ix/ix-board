@@ -75,6 +75,7 @@ pub trait Observations {
 
 /// The live sources: GitHub, the tracker and the relay, read once per run and only when asked.
 pub struct Live {
+    program: String,
     repositories: Vec<String>,
     pack: Option<Pack>,
     plan: Plan,
@@ -94,12 +95,14 @@ impl Live {
     /// seconds are read.
     #[must_use]
     pub fn new(
+        program: String,
         repositories: Vec<String>,
         pack: Option<Pack>,
         plan: Plan,
         merged_within: i64,
     ) -> Self {
         Self {
+            program,
             repositories,
             pack,
             plan,
@@ -110,6 +113,14 @@ impl Live {
             closed: RefCell::new(BTreeMap::new()),
             submitted: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// `command` with `{program}` replaced by the program the controller runs for.
+    fn with_program(&self, command: &[String]) -> Vec<String> {
+        command
+            .iter()
+            .map(|part| part.replace("{program}", &self.program))
+            .collect()
     }
 
     fn observed(&self) -> &Result<ObservedChanges, String> {
@@ -199,7 +210,7 @@ impl Observations for Live {
         self.submitted
             .borrow_mut()
             .entry(command.to_vec())
-            .or_insert_with(|| run_command(command))
+            .or_insert_with(|| run_command(&self.with_program(command)))
             .clone()
     }
 }
@@ -240,7 +251,8 @@ pub(super) fn agree(parts: &[&BTreeMap<String, Observed>]) -> BTreeMap<String, F
 
 #[cfg(test)]
 mod tests {
-    use super::run_command;
+    use super::{Live, Observations, run_command};
+    use crate::plan::document::Plan;
 
     fn command(parts: &[&str]) -> Vec<String> {
         parts.iter().map(|part| (*part).to_owned()).collect()
@@ -254,5 +266,13 @@ mod tests {
         let missing = run_command(&command(&["no-such-program-ix-board"]));
         assert!(missing.unwrap_err().contains("no-such-program-ix-board"));
         assert!(run_command(&[]).is_err());
+    }
+
+    #[test]
+    #[ix_trace_rs::trace("FR-076-AC-21")]
+    fn the_program_the_controller_runs_for_replaces_its_placeholder_in_a_submitted_command() {
+        let live = Live::new("FPC".to_owned(), Vec::new(), None, Plan::default(), 0);
+        let printed = live.submit(&command(&["echo", "{program}"])).unwrap();
+        assert_eq!(printed, "FPC");
     }
 }

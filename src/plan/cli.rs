@@ -12,6 +12,7 @@ use serde::Serialize;
 use super::controller::{Request, Skipped};
 use super::document::{Event, Kind, Plan};
 use super::edit::{Editor, Hold, Place};
+use super::landing_test;
 use super::observe::Live;
 use super::queue::{Queue, next};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
@@ -221,6 +222,22 @@ pub(super) enum LandingAction {
         /// The batch.
         batch: String,
     },
+    /// Test a landing group on the main head it recorded: merge the pull requests of its batches
+    /// onto it in a scratch checkout, run the gate there, and record the result as the move that
+    /// passes or fails the group's test.
+    Test {
+        /// The landing group.
+        group: String,
+        /// The gate to run in the merged checkout, program and arguments.
+        #[arg(long, num_args = 1.., default_values_t = ["make".to_owned(), "test".to_owned()])]
+        gate: Vec<String>,
+        /// The operation recorded when the gate passes.
+        #[arg(long, default_value = "pass_test")]
+        pass_operation: String,
+        /// The operation recorded when the gate fails or a pull request does not merge.
+        #[arg(long, default_value = "fail_test")]
+        fail_operation: String,
+    },
     /// Move a landing group within the landing order, which spans repositories.
     Order {
         /// The landing group.
@@ -339,6 +356,7 @@ impl Action {
                 LandingAction::Create { .. } => "landing create",
                 LandingAction::Add { .. } => "landing add",
                 LandingAction::Order { .. } => "landing order",
+                LandingAction::Test { .. } => "landing test",
             },
             Self::Order { .. } => "order",
             Self::Assign { .. } => "assign",
@@ -380,6 +398,9 @@ impl Action {
                     lane,
                 } => editor.landing_create(name, repository, lane.as_deref()),
                 LandingAction::Add { group, batch } => editor.landing_add(group, batch),
+                LandingAction::Test { .. } => Err(PlanError::refused(
+                    "landing test runs a gate and is made by `ix-board plan landing test`",
+                )),
                 LandingAction::Order { group, place } => {
                     editor.order_landing(group, &place.place())
                 }
@@ -628,6 +649,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         _ => DEFAULT_MERGED_WITHIN_SECONDS,
     };
     let live = Live::new(
+        program.name().to_owned(),
         program.repositories(),
         rules.of(Kind::Change).ok().map(|kind| kind.pack.clone()),
         program.scope().plan.clone(),
@@ -658,6 +680,32 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         by: &by,
         revision: command.target.revision,
     };
+    if let Action::Landing {
+        action:
+            LandingAction::Test {
+                group,
+                gate,
+                pass_operation,
+                fail_operation,
+            },
+    } = &command.action
+    {
+        let outcome = landing_test::run(&program.scope().plan, &rules, group, gate)?;
+        let operation = if outcome.passed {
+            pass_operation
+        } else {
+            fail_operation
+        };
+        let report = write_plan(&mut store, &rules, &write, |editor| {
+            editor.move_item(group, operation, None)
+        })?;
+        eprintln!(
+            "landing test of {group}: {}; recorded {operation}",
+            outcome.detail
+        );
+        print(&report, &render::changed(&report), json);
+        return Ok(());
+    }
     if matches!(command.action, Action::Controller { .. })
         && let Some(report) = idle_controller(&program, &rules, &write)?
     {
