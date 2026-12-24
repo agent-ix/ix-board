@@ -39,6 +39,7 @@ fn pull_request(at: char) -> ChangePullRequest {
         created_at: 0,
         merged_at: Some(1),
         draft_change: None,
+        updated_at: 1,
     }
 }
 

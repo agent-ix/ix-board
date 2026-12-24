@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ix_trace_rs::implements;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{FlowCode, FlowError};
 
@@ -111,6 +111,19 @@ impl Serialize for FactValue {
     }
 }
 
+impl<'de> Deserialize<'de> for FactValue {
+    /// Reads a value as [`FactValue::to_json`] spells it.
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let kind = match &value {
+            serde_json::Value::Bool(_) => FactType::Boolean,
+            serde_json::Value::Number(_) => FactType::Integer,
+            _ => FactType::Time,
+        };
+        Self::from_json(&value, kind).map_err(serde::de::Error::custom)
+    }
+}
+
 /// One rule as `pack.json` lists it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -202,6 +215,80 @@ impl RequiredReviewsFile {
     }
 }
 
+/// What a measure reads from the observation log.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasureKind {
+    /// The median seconds a subject stayed in `state`.
+    DwellMedian,
+    /// The longest seconds a subject stayed in `state`.
+    DwellMax,
+    /// How many subjects broke `rule`.
+    ViolatingItems,
+}
+
+/// One measure the pack declares. The report holds no target of its own; a missing owner, source,
+/// target or reading is shown as missing.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measure {
+    /// Its id.
+    pub id: String,
+    /// What it measures.
+    pub title: String,
+    /// What it reads.
+    pub kind: MeasureKind,
+    /// The state of a dwell measure.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// The rule's clause of a violation measure.
+    #[serde(default)]
+    pub rule: Option<String>,
+    /// Who answers for it.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// Where its reading comes from.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The most it may be: seconds for a dwell, a count for violations.
+    #[serde(default)]
+    pub target: Option<i64>,
+}
+
+/// The part of an exported lifecycle the report reads.
+#[derive(Debug, Deserialize)]
+struct LifecycleFile {
+    states: Vec<String>,
+    moves: Vec<LifecycleMove>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LifecycleMove {
+    from: String,
+    #[serde(rename = "to")]
+    _to: String,
+}
+
+impl LifecycleFile {
+    /// The states no move leaves.
+    fn finals(&self) -> BTreeSet<String> {
+        self.states
+            .iter()
+            .filter(|state| !self.moves.iter().any(|step| &step.from == *state))
+            .cloned()
+            .collect()
+    }
+}
+
+const MEASURES_FORMAT: &str = "flow-measures/1";
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MeasuresFile {
+    format: String,
+    measures: Vec<Measure>,
+}
+
 /// How a pack names the state of a subject from its facts.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -230,7 +317,7 @@ pub struct StatePattern {
 impl StatePattern {
     /// Whether `facts` match; `None` when that depends on a fact that was not read. A fact that
     /// was read and differs settles it, whatever else is missing.
-    fn matches(&self, facts: &BTreeMap<String, FactValue>) -> Option<bool> {
+    pub(super) fn matches(&self, facts: &BTreeMap<String, FactValue>) -> Option<bool> {
         let mut unread = false;
         for (name, wanted) in &self.when {
             match facts.get(name) {
@@ -263,6 +350,8 @@ struct PackFile {
     states: Option<StatesFile>,
     #[serde(default)]
     required_reviews: Option<RequiredReviewsFile>,
+    #[serde(default)]
+    measures_file: Option<String>,
     #[serde(default)]
     operations: BTreeMap<String, Operation>,
     #[serde(default)]
@@ -323,6 +412,10 @@ pub struct Pack {
     /// The review methods every change must have a record of for its head; empty when the pack
     /// names none.
     pub required_reviews: Vec<String>,
+    /// The states of the lifecycle file that no move leaves; empty without a lifecycle file.
+    pub final_states: BTreeSet<String>,
+    /// The measures the report reads; empty when the pack declares none.
+    pub measures: Vec<Measure>,
     /// What the pack declares about operations, by operation name.
     pub operations: BTreeMap<String, Operation>,
     /// How the controller forms this kind of container, when the pack says so.
@@ -421,6 +514,59 @@ impl Pack {
             .transpose()
             .map_err(|reason| invalid(&path, reason))?
             .unwrap_or_default();
+        let measures = match &file.measures_file {
+            Some(name) => {
+                let path = dir.join(name);
+                let measures: MeasuresFile = read_json(&path)?;
+                if measures.format != MEASURES_FORMAT {
+                    return Err(invalid(
+                        &path,
+                        format!("format {} is not {MEASURES_FORMAT}", measures.format),
+                    ));
+                }
+                let mut ids = BTreeSet::new();
+                for measure in &measures.measures {
+                    let known = |wanted: &Option<String>, found: bool, what: &str| match wanted {
+                        Some(_) if found => Ok(()),
+                        Some(name) => Err(invalid(
+                            &path,
+                            format!(
+                                "measure {} names {what} {name}, which the pack lacks",
+                                measure.id
+                            ),
+                        )),
+                        None => Err(invalid(
+                            &path,
+                            format!("measure {} needs a {what}", measure.id),
+                        )),
+                    };
+                    if !ids.insert(measure.id.as_str()) {
+                        return Err(invalid(
+                            &path,
+                            format!("measure {} is listed twice", measure.id),
+                        ));
+                    }
+                    match measure.kind {
+                        MeasureKind::ViolatingItems => known(
+                            &measure.rule,
+                            file.rules
+                                .iter()
+                                .any(|rule| Some(&rule.clause) == measure.rule.as_ref()),
+                            "rule",
+                        )?,
+                        MeasureKind::DwellMedian | MeasureKind::DwellMax => known(
+                            &measure.state,
+                            states
+                                .iter()
+                                .any(|entry| Some(&entry.state) == measure.state.as_ref()),
+                            "state",
+                        )?,
+                    }
+                }
+                measures.measures
+            }
+            None => Vec::new(),
+        };
         let source = |name: &str| {
             let path = dir.join(name);
             if path.is_file() {
@@ -429,10 +575,16 @@ impl Pack {
                 Err(invalid(&path, "no such file"))
             }
         };
+        let lifecycle_file = file.lifecycle_file.as_deref().map(source).transpose()?;
+        let final_states = match &lifecycle_file {
+            Some(path) => read_json::<LifecycleFile>(path)?.finals(),
+            None => BTreeSet::new(),
+        };
         Ok(Self {
             model: source(&file.model)?,
             rules_file: source(&file.rules_file)?,
-            lifecycle_file: file.lifecycle_file.as_deref().map(source).transpose()?,
+            lifecycle_file,
+            final_states,
             lifecycle: file.lifecycle,
             process: file.process,
             domain: file.domain,
@@ -444,6 +596,7 @@ impl Pack {
             states,
             entered_as,
             required_reviews,
+            measures,
             operations: file.operations,
             formation: file.formation,
             dir,

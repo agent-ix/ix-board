@@ -8,9 +8,11 @@
 //! branch scan reads every configured repository in one query per page.
 
 mod changes;
+mod drafts;
 mod files;
 
-pub use changes::ChangePullRequest;
+pub use changes::{ChangePullRequest, Push};
+pub use drafts::DraftChanges;
 pub use files::MarkdownFile;
 
 use ix_trace_rs::implements;

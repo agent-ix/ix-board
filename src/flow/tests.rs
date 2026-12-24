@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
+mod history;
+mod report;
+mod watch;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::check::CheckReport;
 use super::evaluate::{Subject, evaluate, name_state};
-use super::fsl::{Evaluator, Job, Verdict, bounded, evaluation, snapshot, witness_text};
+use super::fsl::{Evaluator, Job, Verdict, bounded, distinct, evaluation, snapshot, witness_text};
 use super::log;
 use super::observe::{Escalation, Evidence, PullRequestRead, Read, cancelled_tickets, observe};
 use super::pack::{FactValue, Pack, StatePattern, load_cases};
@@ -112,6 +116,10 @@ fn the_pack_and_the_binary_are_named_by_the_caller() {
 
     for command in Cli::command().get_subcommands() {
         for (argument, variable) in [("pack", "IX_BOARD_FLOW_PACK"), ("fsl", "IX_BOARD_FSL")] {
+            // A report reads a log and runs no evaluator.
+            if command.get_name() == "report" && argument == "fsl" {
+                continue;
+            }
             let found = command
                 .get_arguments()
                 .find(|found| found.get_id() == argument)
@@ -273,6 +281,57 @@ fn a_snapshot_holds_the_observed_facts_of_the_rule_and_its_limit() {
     assert_eq!(
         weight["populations"][1]["objects"][0]["fields"]["parcel_weight"],
         json!({ "integer": "3" })
+    );
+}
+
+#[test]
+#[trace("FR-071-AC-8")]
+fn jobs_that_ask_the_same_share_one_run_and_each_gets_its_own_answer() {
+    let pack = example();
+    let weighing = |weight: i64, merged: bool| {
+        facts(&[
+            ("parcel_weight", FactValue::Integer(weight)),
+            ("merged", FactValue::Boolean(merged)),
+        ])
+    };
+    let (heavy, light) = (weighing(25, true), weighing(5, true));
+    // The weight rule does not read `merged`, so this asks it what `heavy` does.
+    let heavy_open = weighing(25, false);
+    let job = |rule: usize, facts| Job {
+        rule: &pack.rules[rule],
+        facts,
+    };
+    let jobs = [
+        job(2, &heavy),
+        job(2, &light),
+        job(0, &heavy),
+        job(2, &heavy_open),
+        job(0, &heavy_open),
+        job(2, &light),
+    ];
+    let (asked, runs) = distinct(&pack, &jobs);
+    assert_eq!(runs, [0, 1, 2, 0, 3, 1]);
+    assert_eq!(
+        asked
+            .iter()
+            .map(|job| job.rule.clause.as_str())
+            .collect::<Vec<_>>(),
+        [2, 2, 0, 0].map(|rule: usize| pack.rules[rule].clause.as_str())
+    );
+
+    let Some(evaluator) = fsl("shared runs") else {
+        return;
+    };
+    let answers = evaluator.run_all(&pack, &jobs).unwrap();
+    let weighed = [0, 1, 3, 5].map(|index: usize| answers[index].verdict);
+    assert_eq!(
+        weighed,
+        [
+            Verdict::Broken,
+            Verdict::Holds,
+            Verdict::Broken,
+            Verdict::Holds
+        ]
     );
 }
 
@@ -445,6 +504,7 @@ fn pull_request(number: u64) -> ChangePullRequest {
         created_at: DAY,
         merged_at: None,
         draft_change: None,
+        updated_at: DAY,
     }
 }
 
@@ -593,6 +653,7 @@ fn escalation(ticket: &str, resolved: bool) -> Escalation {
     Escalation {
         id: "e1".into(),
         ticket: ticket.into(),
+        filed_at: DAY + 200,
         resolved,
     }
 }
