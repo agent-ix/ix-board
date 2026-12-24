@@ -71,7 +71,11 @@ fn fsl_rules(test: &str) -> Option<Rules> {
         eprintln!("SKIPPED {test}: {error}");
         return None;
     }
-    Some(Rules::load(&dirs(&packs()), Box::new(Fsl(path))).unwrap())
+    Some(
+        Rules::load(&dirs(&packs()), Box::new(Fsl(path)))
+            .unwrap()
+            .with_observations(Box::new(Sources::at("aaa"))),
+    )
 }
 
 /// A plan with a clock that ticks one second for each command.
@@ -782,10 +786,14 @@ fn an_older_ended_batch_does_not_hide_a_change_whose_later_batch_was_merged_away
     desk.done("batch create", |e| {
         e.batch_create("B3", &tickets([4]), None)
     });
+    // EX-1 leaves B2 first, so it is in no batch and its last event names a batch that is gone.
+    desk.done("batch remove", |e| e.batch_remove("B2", &tickets([1])));
     // B2 is removed by the merge: the last event that names EX-1 is of a batch that is gone.
     desk.done("batch merge", |e| e.batch_merge("B3", "B2"));
     let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
     let ended: Vec<_> = next.ended.iter().map(|e| e.item.as_str()).collect();
+    let offered: Vec<_> = next.queue.iter().map(|t| t.item.as_str()).collect();
+    assert!(offered.contains(&"EX-1"), "{offered:?}");
     assert_eq!(ended, ["EX-2"]);
 }
 #[test]
