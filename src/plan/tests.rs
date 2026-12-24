@@ -23,6 +23,7 @@ use crate::flow::pack::{FactValue, Pack};
 use crate::program_registry;
 use crate::program_review::ProgramScope;
 use crate::program_store::{MemoryStore, ProgramStore, StoreError};
+use crate::tracker::Completion;
 
 const PROGRAM: &str = "DEMO";
 const REPO: &str = "example-org/parcels";
@@ -1343,6 +1344,7 @@ struct Sources {
     changes: Rc<RefCell<BTreeMap<String, BTreeMap<String, FactValue>>>>,
     pushed: Rc<RefCell<BTreeMap<String, String>>>,
     closed: Rc<RefCell<Vec<String>>>,
+    already_closed: Rc<RefCell<Vec<String>>>,
     submitted: Rc<RefCell<Vec<Vec<String>>>>,
     no_builder: Rc<RefCell<bool>>,
     build_state: Rc<RefCell<String>>,
@@ -1399,12 +1401,20 @@ impl Observations for Sources {
         Ok(!self.refs_only.borrow().iter().any(|other| other == ticket))
     }
 
-    fn close_ticket(&self, ticket: &str) -> Result<(), String> {
+    fn close_ticket(&self, ticket: &str) -> Result<Completion, String> {
         if *self.no_tracker.borrow() {
             return Err("the tracker refused".to_owned());
         }
         self.closed.borrow_mut().push(ticket.to_owned());
-        Ok(())
+        if self
+            .already_closed
+            .borrow()
+            .iter()
+            .any(|other| other == ticket)
+        {
+            return Ok(Completion::Already);
+        }
+        Ok(Completion::Now)
     }
 
     fn read_build(&self, command: &[String]) -> Result<String, String> {
@@ -2686,4 +2696,95 @@ fn a_recorded_test_failure_exits_one_and_prints_no_second_json_document() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     assert_eq!(finish(Ok(()), true, &mut out, &mut err), 0);
     assert!(out.is_empty() && err.is_empty());
+}
+
+#[test]
+#[trace("FR-076-AC-17")]
+fn a_ticket_the_tracker_had_already_closed_is_recorded_as_already_closed() {
+    let sources = Sources::at("aaa");
+    // The cached read still shows the ticket open; the tracker, read fresh, has it completed.
+    sources.already_closed.borrow_mut().push("EX-1".to_owned());
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", true);
+    sources.say("EX-1", "closed", false);
+    let events = desk.done("controller", |e| e.controller());
+    let reasons = events
+        .iter()
+        .filter_map(|e| e.reason.as_deref())
+        .collect::<Vec<_>>();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("EX-1 was already closed in the tracker")),
+        "{reasons:?}"
+    );
+    assert!(
+        !reasons
+            .iter()
+            .any(|r| r.contains("closed EX-1 in the tracker")),
+        "{reasons:?}"
+    );
+    // The change still moves on: the ticket is closed, whoever closed it.
+    assert_eq!(desk.state("EX-1"), "Done");
+}
+
+#[test]
+#[trace("FR-076-AC-17")]
+fn an_already_closed_ticket_is_recorded_once_even_when_the_facts_still_read_it_open() {
+    let sources = Sources::at("aaa");
+    // The pull request also names an open second ticket, so the facts keep reading `closed`
+    // false, while the tracker, read fresh, has this ticket completed.
+    sources.already_closed.borrow_mut().push("EX-1".to_owned());
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(1);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin", "present"]);
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "reviewed", false);
+    sources.say("EX-1", "closed", false);
+    let lines = |desk: &Desk| {
+        desk.plan
+            .history
+            .iter()
+            .filter(|e| {
+                e.reason
+                    .as_deref()
+                    .is_some_and(|r| r.contains("EX-1 was already closed in the tracker"))
+            })
+            .count()
+    };
+    desk.done("controller", |e| e.controller());
+    assert_eq!(lines(&desk), 1);
+    let asked = sources.closed.borrow().len();
+    for _ in 0..2 {
+        desk.done("controller", |e| e.controller());
+    }
+    assert_eq!(lines(&desk), 1, "said once");
+    assert_eq!(sources.closed.borrow().len(), asked, "not asked again");
+}
+
+#[test]
+#[trace("FR-076-AC-23")]
+fn the_note_of_a_merge_outside_the_plan_says_the_ticket_is_closed_when_the_tracker_has_it_closed() {
+    let sources = Sources::at("aaa");
+    sources.already_closed.borrow_mut().push("EX-1".to_owned());
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(1);
+    // Never walked through the plan; its facts read the ticket open (another ticket of its pull
+    // request is open) but the tracker has it closed.
+    sources.say("EX-1", "checked", true);
+    sources.say("EX-1", "closed", false);
+    let events = desk.done("controller", |e| e.controller());
+    let note = events
+        .iter()
+        .filter_map(|e| e.reason.as_deref())
+        .find(|r| r.contains("merged while the change is"))
+        .expect("the merge is noted");
+    assert!(note.contains("its ticket is already closed"), "{note}");
 }
