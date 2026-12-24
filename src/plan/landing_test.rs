@@ -199,6 +199,24 @@ fn test(
     })
 }
 
+/// How the command ends once the result is recorded: a test that failed is recorded and still
+/// exits non-zero, so the build that ran it does not show success.
+///
+/// # Errors
+///
+/// [`PlanCode::TestFailed`] when the test did not pass.
+#[implements("FR-076-AC-21")]
+pub(super) fn exit(passed: bool, group: &str, operation: &str) -> Result<(), PlanError> {
+    if passed {
+        Ok(())
+    } else {
+        Err(PlanError::new(
+            PlanCode::TestFailed,
+            format!("the test of {group} failed and {operation} is recorded"),
+        ))
+    }
+}
+
 /// Tests landing group `group`: reads what it holds from the plan and the pull request heads from
 /// the sources, merges them onto its recorded main head in a scratch checkout under the system
 /// temporary directory, and runs `gate` in it.
@@ -393,6 +411,17 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("no `test` target"), "{error}");
         assert!(error.contains("after `--`"), "{error}");
+    }
+
+    #[test]
+    #[trace("FR-076-AC-21")]
+    fn a_recorded_failure_exits_non_zero_and_a_recorded_pass_exits_zero() {
+        assert!(exit(true, "L1", "pass_test").is_ok());
+        let error = exit(false, "L1", "fail_test").unwrap_err();
+        assert_eq!(error.code, PlanCode::TestFailed);
+        assert_eq!(error.code.exit(), 1);
+        assert!(error.message.contains("L1"), "{error}");
+        assert!(error.message.contains("fail_test"), "{error}");
     }
 
     /// A scratch directory removed on drop, without a new dependency.

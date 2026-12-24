@@ -31,6 +31,7 @@ const DEFAULT_MERGED_WITHIN_SECONDS: u64 = 7 * 24 * 3600;
 const EXIT_HELP: &str = "\
 Exit status:
   0  done
+  1  a landing group's test ran and failed: the failure is recorded
   2  refused, nothing written: the lifecycle, a limit, the revision or the plan does not allow it
   3  unknown item or program, a missing or malformed rule pack, or no evaluator
   4  the program store or a rule run failed";
@@ -723,7 +724,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             outcome.detail
         );
         print(&report, &render::changed(&report), json);
-        return Ok(());
+        return landing_test::exit(outcome.passed, group, operation);
     }
     if matches!(command.action, Action::Controller { .. })
         && let Some(report) = idle_controller(&program, &rules, &write)?
@@ -740,14 +741,33 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
 
 /// Runs a plan command and prints its result.
 pub fn run(command: &Command, json: bool) -> ExitCode {
-    match execute(command, json) {
-        Ok(()) => ExitCode::SUCCESS,
+    let status = finish(
+        execute(command, json),
+        json,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    );
+    ExitCode::from(status)
+}
+
+/// The exit status of a command's result, and what an error prints: the JSON error on `out` with
+/// `--json`, its text on `err`. A test that failed was recorded and its report printed, so it
+/// exits 1 without a second JSON document.
+#[implements("FR-076-AC-21")]
+pub(super) fn finish(
+    result: Result<(), PlanError>,
+    json: bool,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> u8 {
+    match result {
+        Ok(()) => 0,
         Err(error) => {
-            if json {
-                println!("{}", serde_json::to_string(&error).unwrap_or_default());
+            if json && error.code != PlanCode::TestFailed {
+                let _ = writeln!(out, "{}", serde_json::to_string(&error).unwrap_or_default());
             }
-            eprintln!("{error}");
-            ExitCode::from(error.code.exit())
+            let _ = writeln!(err, "{error}");
+            error.code.exit()
         }
     }
 }

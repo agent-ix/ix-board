@@ -665,7 +665,7 @@ ended without passing.
 clones the group's repository with `gh`, merges the open pull requests of its batches onto the
 recorded main head in order in a scratch checkout, runs the gate (default `make test`, refused when
 the repository has no `test` target; the program and arguments after `--`) and records `pass_test`
-or `fail_test` for the head and state it ran on; a pull request that does not merge fails the test
+or `fail_test` for the head and state it ran on, and exits 1 after recording a failure; a pull request that does not merge fails the test
 and is named.
 A ticket's facts are those every one of its pull requests gives alike. A batch joins a
 landing group only while its pull requests are at the heads recorded when its test passed
@@ -717,7 +717,7 @@ With `--json` a change prints `plan-change/1` with the new `revision`, the
 `plan-show/1` and `next` prints `plan-next/1` with `queue` and `waiting`. An
 error is an object with `error`, a stable code, and `message`.
 
-Exit status is 0 when done, 2 when the command is refused, 3 for an unknown
+Exit status is 0 when done, 1 when `plan landing test` recorded a failed test, 2 when the command is refused, 3 for an unknown
 item or program, a missing or malformed pack or a missing `fsl`, and 4 when the
 relay or a rule run failed.
 [FR-075](../spec/functional/FR-075-stored-plan.md) states every rule.
