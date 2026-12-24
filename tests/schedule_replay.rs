@@ -477,3 +477,157 @@ fn replay_a_follow_up_that_names_no_earlier_finding_is_reported() {
     );
     let _ = fs::remove_dir_all(dir.path());
 }
+
+/// A scratch directory like [`corpus`], whose plan RP-001 is the one of the module's invalid
+/// case `case` (a plan that Quire accepts only without strict validation).
+fn corpus_with_case_plan(module: &Path, case: &str, ids: &[&str]) -> tempfile::TempDir {
+    let dir = corpus(module, ids);
+    let plan = module.join(format!(
+        "tests/fixtures/invalid/{case}/quality/spec/reviews/RP-001.md"
+    ));
+    std::os::unix::fs::symlink(&plan, dir.path().join("RP-001.md")).expect("link");
+    dir
+}
+
+#[test]
+#[trace("FR-079-AC-17")]
+fn replay_a_plan_without_a_next_review_has_no_due_date_before_a_review() {
+    let module = module_or_skip!();
+    let dir = corpus_with_case_plan(&module, "plan-next-review-left-out", &["RR-001"]);
+    let schedule = read(&dir, TODAY);
+    // RR-001 reviewed the role; nothing reviewed the incident, and there is no date to start from.
+    assert_eq!(last(&schedule, "RP-001", INCIDENT), None);
+    assert_eq!(due(&schedule, "RP-001", INCIDENT), None);
+    assert!(
+        status(&schedule, "RP-001", INCIDENT)
+            .next_due_unknown
+            .is_some()
+    );
+    assert_eq!(
+        due(&schedule, "RP-001", ROLE).as_deref(),
+        Some("2026-07-06")
+    );
+}
+
+#[test]
+#[trace("FR-079-AC-17")]
+fn replay_a_plan_without_a_cadence_uses_a_later_next_review_or_has_no_due_date() {
+    let module = module_or_skip!();
+    // next_review is 2026-07-06, later than the review of 2026-06-01 and earlier than the one
+    // of 2026-09-20.
+    let dir = corpus_with_case_plan(&module, "plan-cadence-left-out", &["RR-001"]);
+    let schedule = read(&dir, TODAY);
+    assert_eq!(last(&schedule, "RP-001", ROLE).as_deref(), Some("RR-001"));
+    assert_eq!(
+        due(&schedule, "RP-001", ROLE).as_deref(),
+        Some("2026-07-06")
+    );
+    let both = corpus_with_case_plan(&module, "plan-cadence-left-out", &["RR-001", "RR-104"]);
+    let schedule = read(&both, "2026-12-22");
+    assert_eq!(last(&schedule, "RP-001", ROLE).as_deref(), Some("RR-104"));
+    assert_eq!(due(&schedule, "RP-001", ROLE), None);
+}
+
+fn kb() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("IX_BOARD_KB")?);
+    path.join("rules/coordinator-obligations/cases")
+        .is_dir()
+        .then_some(path)
+}
+
+/// The declared obligations and the recorded cases of the knowledge base, replayed through
+/// `schedule obligations` with the actions written to a file and with each recorded by
+/// `schedule record`.
+#[test]
+#[trace("FR-079-AC-19")]
+fn replay_the_recorded_cases_of_the_coordinator_obligations() {
+    let Some(kb) = kb() else {
+        eprintln!(
+            "SKIPPED: IX_BOARD_KB does not name a kb checkout with rules/coordinator-obligations"
+        );
+        return;
+    };
+    let declared = kb.join("company/handbook/engineering/Coordinator obligations.md");
+    let mut names: Vec<PathBuf> = fs::read_dir(kb.join("rules/coordinator-obligations/cases"))
+        .expect("cases")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    names.sort();
+    assert!(names.len() >= 10, "{} cases", names.len());
+    for path in names {
+        let case: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("case")).expect("json");
+        let name = case["case"].as_str().expect("name").to_owned();
+        let now = ix_board::flow::pack::time_seconds(case["checked_at"].as_str().expect("time"))
+            .expect("time");
+        let actions: Vec<(String, i64)> = case["actions"]
+            .as_array()
+            .expect("actions")
+            .iter()
+            .map(|a| {
+                let at =
+                    ix_board::flow::pack::time_seconds(a["at"].as_str().expect("at")).expect("at");
+                (a["obligation"].as_str().expect("id").to_owned(), at)
+            })
+            .collect();
+        let expect_done = case["expect"]["done"].as_object().expect("done");
+        let expect_unknown: Vec<String> = case["expect"]["unknown_actions"]
+            .as_array()
+            .expect("unknown")
+            .iter()
+            .map(|id| id.as_str().expect("id").to_owned())
+            .collect();
+        let scratch = tempfile::tempdir().expect("scratch");
+
+        // The actions as a file.
+        let file = scratch.path().join("written.jsonl");
+        let text: String = actions
+            .iter()
+            .map(|(id, at)| {
+                format!(
+                    "{{\"obligation\":\"{id}\",\"at\":\"{}\"}}\n",
+                    ix_board::flow::pack::time_text(*at)
+                )
+            })
+            .collect();
+        fs::write(&file, text).expect("write");
+        // The actions the declaration knows, recorded one by one; one it does not know is refused.
+        let recorded = scratch.path().join("deep/recorded.jsonl");
+        let known: Vec<_> = actions
+            .iter()
+            .filter(|(id, _)| !expect_unknown.contains(id))
+            .collect();
+        for (id, at) in &actions {
+            let result = ix_board::schedule::obligations::record(&declared, &recorded, id, *at);
+            assert_eq!(
+                result.is_ok(),
+                known.iter().any(|(k, a)| k == id && a == at),
+                "{name}: record {id}"
+            );
+        }
+        for (how, path, wants_unknown) in [("written", &file, true), ("recorded", &recorded, false)]
+        {
+            let report = ix_board::schedule::obligations::check(&declared, Some(path), now, None)
+                .unwrap_or_else(|e| panic!("{name} ({how}): {e}"));
+            for (id, wanted) in expect_done {
+                let row = report
+                    .obligations
+                    .iter()
+                    .find(|o| &o.id == id)
+                    .unwrap_or_else(|| panic!("{name}: no duty {id}"));
+                assert_eq!(Some(row.done), wanted.as_bool(), "{name} ({how}): {id}");
+            }
+            assert_eq!(
+                report.obligations.len(),
+                expect_done.len(),
+                "{name} ({how})"
+            );
+            let unknown = if wants_unknown {
+                expect_unknown.clone()
+            } else {
+                Vec::new()
+            };
+            assert_eq!(report.unknown_actions, unknown, "{name} ({how})");
+        }
+    }
+}
