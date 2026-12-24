@@ -1425,6 +1425,11 @@ impl RuleRunner for Fixture {
                                 || (flag(job, "inspected").unwrap_or(false)
                                     && flag(job, "base_is_main").unwrap_or(false))
                         }
+                        "ShipOnlyReviewed" => {
+                            !flag(job, "shipped").unwrap_or(false)
+                                || (flag(job, "checked").unwrap_or(false)
+                                    && flag(job, "reviewed").unwrap_or(false))
+                        }
                         "LoadOnlySealed" => {
                             !flag(job, "in_landing_group").unwrap_or(false)
                                 || (flag(job, "checked").unwrap_or(false)
@@ -1883,11 +1888,13 @@ fn a_change_in_a_state_no_move_leaves_is_stored_as_ended() {
 }
 
 /// Runs one recorded sequence of plan commands against the fixture packs and the facts it says
-/// the sources give.
+/// the sources give. A step names its command and may say what it expects: `refused` is words of
+/// the refusal and `code` its stable code. The case ends with the states it expects, and may list
+/// the facts the plan gives for tickets (`facts`).
 fn replay_plan_case(case: &serde_json::Value) {
     let name = case["case"].as_str().unwrap();
     let sources = Sources::at("aaa");
-    for (ticket, facts) in case["say"].as_object().unwrap() {
+    for (ticket, facts) in case["say"].as_object().into_iter().flatten() {
         for (fact, value) in facts.as_object().unwrap() {
             sources.say(ticket, fact, value.as_bool().unwrap());
         }
@@ -1906,6 +1913,21 @@ fn replay_plan_case(case: &serde_json::Value) {
                 .map(|all| all.iter().map(|n| n.as_u64().unwrap() as usize).collect())
                 .unwrap_or_default()
         };
+        match text("cmd").as_str() {
+            "say" => {
+                sources.say(
+                    &text("ticket"),
+                    &text("fact"),
+                    step["value"].as_bool().unwrap(),
+                );
+                continue;
+            }
+            "main" => {
+                sources.move_main(step["head"].as_str());
+                continue;
+            }
+            _ => {}
+        }
         let make = |e: &mut Editor<'_>| -> Result<(), PlanError> {
             match text("cmd").as_str() {
                 "add" => {
@@ -1918,6 +1940,7 @@ fn replay_plan_case(case: &serde_json::Value) {
                     .unwrap()
                     .iter()
                     .try_for_each(|op| e.move_item(&text("item"), op.as_str().unwrap(), None)),
+                "assign" => e.assign(&text("item"), Some(&text("lane"))),
                 "landing create" => e.landing_create(&text("group"), REPO, None),
                 "landing add" => e.landing_add(&text("group"), &text("batch")),
                 other => panic!("{name}: no command {other}"),
@@ -1927,6 +1950,9 @@ fn replay_plan_case(case: &serde_json::Value) {
             Some(words) => {
                 let error = desk.refused(make);
                 assert!(error.message.contains(words), "{name}: {error}");
+                if let Some(code) = step["expect"]["code"].as_str() {
+                    assert_eq!(serde_json::to_value(error.code).unwrap(), code, "{name}");
+                }
             }
             None => {
                 desk.done(&text("cmd"), make);
@@ -1936,6 +1962,74 @@ fn replay_plan_case(case: &serde_json::Value) {
     for (item, state) in case["state"].as_object().unwrap() {
         assert_eq!(desk.state(item), state.as_str().unwrap(), "{name}: {item}");
     }
+    for (ticket, ended) in case["ended"].as_object().into_iter().flatten() {
+        assert_eq!(
+            desk.plan.status(ticket).unwrap().ended,
+            ended.as_bool().unwrap(),
+            "{name}: {ticket} ended"
+        );
+    }
+    replay_plan_facts(name, case, &desk);
+}
+
+/// The facts the plan gives for a set of tickets, as a recorded case lists them: a boolean is the
+/// fact, and a string is the reason it is not given.
+fn replay_plan_facts(name: &str, case: &serde_json::Value, desk: &Desk) {
+    let Some(wanted) = case["facts"].as_array() else {
+        return;
+    };
+    let pack = Pack::load(&packs().join("change")).unwrap();
+    for row in wanted {
+        let jobs = row["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n.as_u64().unwrap() as usize)
+            .collect::<Vec<_>>();
+        let mut one = subject(&jobs);
+        facts::supply(&desk.plan, &pack, std::slice::from_mut(&mut one), 5);
+        for fact in ["ticket_ready", "assigned"] {
+            let given = match one.facts.get(fact).map(|f| f.value) {
+                Some(FactValue::Boolean(value)) => serde_json::json!(value),
+                _ => serde_json::json!(one.missing[fact]),
+            };
+            assert_eq!(given, row[fact], "{name}: {fact} of {jobs:?}");
+        }
+    }
+}
+
+/// Runs one recorded sequence of writes to a stored plan, each at the revision it names (or at
+/// whatever the program is at), and checks what the store holds at the end.
+fn replay_store_case(case: &serde_json::Value) {
+    let name = case["case"].as_str().unwrap();
+    let mut store = store();
+    let rules = rules();
+    for step in case["steps"].as_array().unwrap() {
+        let revision = step["revision"].as_u64();
+        let number = step["ticket"].as_u64().unwrap() as usize;
+        let result = write_plan(&mut store, &rules, &write("add", revision), |e| {
+            e.add(&tickets([number]), REPO)
+        });
+        match step["expect"]["refused"].as_str() {
+            Some(words) => {
+                let error = result.unwrap_err();
+                assert!(error.message.contains(words), "{name}: {error}");
+                assert_eq!(
+                    serde_json::to_value(error.code).unwrap(),
+                    step["expect"]["code"],
+                    "{name}"
+                );
+                assert_eq!(error.code.exit(), 2, "{name}");
+            }
+            None => {
+                result.unwrap();
+            }
+        }
+    }
+    let (revision, plan) = stored(&mut store);
+    assert_eq!(revision, case["revision"].as_u64().unwrap(), "{name}");
+    let held: Vec<_> = plan.ids(Kind::Change);
+    assert_eq!(serde_json::json!(held), case["changes"], "{name}");
 }
 
 #[test]
@@ -1950,7 +2044,12 @@ fn the_recorded_plan_cases_replay_as_they_expect() {
     files.sort();
     assert!(!files.is_empty());
     for file in files {
-        let case = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
-        replay_plan_case(&case);
+        let case: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
+        if case["store"].as_bool().unwrap_or(false) {
+            replay_store_case(&case);
+        } else {
+            replay_plan_case(&case);
+        }
     }
 }

@@ -27,9 +27,17 @@
       "type": "LoadOnlySealedFacts",
       "population": "loadOnlySealed",
       "facts": { "in_landing_group": "boolean", "checked": "boolean", "reviewed": "boolean" }
+    },
+    {
+      "clause": "ShipOnlyReviewed",
+      "title": "A shipped crate was checked and reviewed",
+      "type": "ShipOnlyReviewedFacts",
+      "population": "shipOnlyReviewed",
+      "facts": { "shipped": "boolean", "checked": "boolean", "reviewed": "boolean" }
     }
   ],
   "operations": {
+    "ship": { "sets": { "shipped": true } },
     "seal": { "sets": { "checked": true }, "records_head": true },
     "eject": { "sets": { "checked": false } },
     "join_landing": { "sets": { "in_landing_group": true } }

@@ -83,8 +83,8 @@ A cadence job of kind `plan_controller` ([FR-049](./FR-049-cadence.md)) runs `pl
 | FR-076-AC-14 | A ticket with several pull requests has a fact only when all of them give the same value, so one part merged and another open makes the ticket neither merged nor open. | Test |
 | FR-076-AC-15 | A change whose pull requests are merged but whose ticket is still open is not closed in the plan and is listed as waiting for the ticket. | Test |
 | FR-076-AC-16 | The test a controller run asks for is printed in the text output, and asked for again on every run until the group leaves the state that waits for it. | Test |
-| FR-076-AC-19 | A batch moved by hand runs its guard on the facts its members' sources give and the facts the plan records, and is refused when the guard is broken or cannot be told; a move that its landing group makes on its batches (`members_make`) is refused on a batch alone. | Test |
-| FR-076-AC-20 | The recorded sequences of plan commands under `tests/fixtures/plan-cases` replay against the fixture packs with the outcomes they record. | Test |
+| FR-076-AC-19 | A batch moved by hand runs its guard on the facts its members' sources give and the facts the plan records, and is refused when the guard is broken or cannot be told; a move that its landing group makes on its batches (`members_make`) is refused on a batch while a landing group holds it (once the group has ended, the batch may make the move itself). | Test |
+| FR-076-AC-20 | The recorded sequences of plan commands under `tests/fixtures/plan-cases` replay against the fixture packs with the outcomes they record: refused and made moves of a change, a batch and a landing group (including a batch's move made by its group), undeclared moves, a write at an old revision, the `ticket_ready` and `assigned` facts the plan gives, and the changes that have ended (those that get no planned bar). | Test |
 
 ## Dependencies
 

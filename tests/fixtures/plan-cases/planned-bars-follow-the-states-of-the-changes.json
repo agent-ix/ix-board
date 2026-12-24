@@ -1,0 +1,15 @@
+{
+  "case": "planned-bars-follow-the-states-of-the-changes",
+  "source": "Fixture packs. The plan shows a planned bar for each change that has not ended; a change moved to a state no move leaves is stored as ended, and the panel draws no bar for it.",
+  "say": { "EX-2": { "checked": true } },
+  "steps": [
+    { "cmd": "add", "count": 3 },
+    { "cmd": "move", "item": "EX-1", "operations": ["clear"] },
+    { "cmd": "move", "item": "EX-2", "operations": ["clear"] },
+    { "cmd": "assign", "item": "EX-2", "lane": "host-a:demo:one" },
+    { "cmd": "move", "item": "EX-2", "operations": ["begin", "present", "finish"] },
+    { "cmd": "move", "item": "EX-3", "operations": ["drop"] }
+  ],
+  "state": { "EX-1": "Cleared", "EX-2": "Done", "EX-3": "Dropped" },
+  "ended": { "EX-1": false, "EX-2": true, "EX-3": true }
+}
