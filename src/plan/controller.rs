@@ -240,6 +240,7 @@ impl Editor<'_> {
     }
 
     /// Runs the declared command for `request` and records that it was submitted.
+    #[implements("FR-076-AC-18")]
     fn submit_test(&mut self, request: &Request, asks: &[String]) -> Result<String, String> {
         let command = asks
             .iter()
@@ -269,6 +270,7 @@ impl Editor<'_> {
     /// that it did. The facts the pack declares false are true afterwards, so a move that waits
     /// for the ticket to be closed is due in the same run. A ticket that cannot be closed is
     /// listed in `skipped` and tried again on the next run.
+    #[implements("FR-076-AC-17")]
     fn close_ticket_after_merge(
         &mut self,
         ticket: &str,
@@ -279,9 +281,10 @@ impl Editor<'_> {
         let Some(change) = self.plan.change(ticket) else {
             return Ok(());
         };
-        if rules
-            .lifecycle(Kind::Change, ticket, &change.status)?
-            .is_final(&change.status.state)
+        if change.status.wait.is_some()
+            || rules
+                .lifecycle(Kind::Change, ticket, &change.status)?
+                .is_final(&change.status.state)
         {
             return Ok(());
         }

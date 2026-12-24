@@ -72,6 +72,10 @@ pub struct Live {
     github: PullRequestReads,
     observed: OnceCell<Result<ObservedChanges, String>>,
     heads: RefCell<BTreeMap<String, Result<String, String>>>,
+    /// What closing a ticket and submitting a command gave, so a run that is repeated in this
+    /// process (the dry run, then the write, then a retry) does each only once.
+    closed: RefCell<BTreeMap<String, Result<(), String>>>,
+    submitted: RefCell<BTreeMap<Vec<String>, Result<String, String>>>,
 }
 
 impl Live {
@@ -93,6 +97,8 @@ impl Live {
             github: PullRequestReads::live(GITHUB_TIMEOUT),
             observed: OnceCell::new(),
             heads: RefCell::new(BTreeMap::new()),
+            closed: RefCell::new(BTreeMap::new()),
+            submitted: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -152,29 +158,44 @@ impl Observations for Live {
     }
 
     fn close_ticket(&self, ticket: &str) -> Result<(), String> {
-        let source = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
-        crate::tracker::LinearTracker(source).complete(ticket)
+        self.closed
+            .borrow_mut()
+            .entry(ticket.to_owned())
+            .or_insert_with(|| {
+                let source =
+                    crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
+                crate::tracker::LinearTracker(source).complete(ticket)
+            })
+            .clone()
     }
 
     fn submit(&self, command: &[String]) -> Result<String, String> {
-        let (program, arguments) = command
-            .split_first()
-            .ok_or_else(|| "the pack declares an empty command".to_owned())?;
-        let output = std::process::Command::new(program)
-            .args(arguments)
-            .output()
-            .map_err(|error| format!("{program}: {error}"))?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        } else {
-            Err(format!(
-                "{program} failed: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            ))
-        }
+        self.submitted
+            .borrow_mut()
+            .entry(command.to_vec())
+            .or_insert_with(|| run_command(command))
+            .clone()
     }
 }
 
+/// Runs `command`, a program and its arguments, without a shell, and returns what it printed.
+pub(super) fn run_command(command: &[String]) -> Result<String, String> {
+    let (program, arguments) = command
+        .split_first()
+        .ok_or_else(|| "the pack declares an empty command".to_owned())?;
+    let output = std::process::Command::new(program)
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("{program}: {error}"))?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(format!(
+            "{program} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))
+    }
+}
 /// The facts of one ticket from the facts of each of its pull requests: a fact is the ticket's
 /// when every pull request gives the same value, and is left out when they differ.
 pub(super) fn agree(parts: &[&BTreeMap<String, Observed>]) -> BTreeMap<String, FactValue> {
@@ -189,4 +210,23 @@ pub(super) fn agree(parts: &[&BTreeMap<String, Observed>]) -> BTreeMap<String, F
         })
         .map(|(name, fact)| (name.clone(), fact.value))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_command;
+
+    fn command(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| (*part).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_command_gives_what_it_printed_and_a_failure_gives_its_reason() {
+        assert_eq!(run_command(&command(&["echo", "r-12"])).unwrap(), "r-12");
+        let failed = run_command(&command(&["sh", "-c", "echo no queue >&2; exit 3"]));
+        assert!(failed.unwrap_err().contains("no queue"));
+        let missing = run_command(&command(&["no-such-program-ix-board"]));
+        assert!(missing.unwrap_err().contains("no-such-program-ix-board"));
+        assert!(run_command(&[]).is_err());
+    }
 }

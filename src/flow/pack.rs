@@ -505,6 +505,12 @@ impl Pack {
                     format!("operation {name} is due when {clause} is broken, and no rule has it"),
                 ));
             }
+            if !operation.asks.is_empty() && !operation.records_base {
+                return Err(invalid(
+                    &path,
+                    format!("operation {name} declares a command to ask with and records no base"),
+                ));
+            }
         }
         let (states, entered_as) = file.states.map_or_else(
             || (Vec::new(), None),

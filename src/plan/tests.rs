@@ -1348,6 +1348,7 @@ struct Sources {
     closed: Rc<RefCell<Vec<String>>>,
     submitted: Rc<RefCell<Vec<Vec<String>>>>,
     no_builder: Rc<RefCell<bool>>,
+    no_tracker: Rc<RefCell<bool>>,
 }
 
 impl Sources {
@@ -1394,6 +1395,9 @@ impl Observations for Sources {
     }
 
     fn close_ticket(&self, ticket: &str) -> Result<(), String> {
+        if *self.no_tracker.borrow() {
+            return Err("the tracker refused".to_owned());
+        }
         self.closed.borrow_mut().push(ticket.to_owned());
         Ok(())
     }
@@ -2013,4 +2017,51 @@ fn a_build_that_could_not_be_submitted_is_listed_and_tried_again() {
     *sources.no_builder.borrow_mut() = false;
     desk.done("controller", |e| e.controller());
     assert_eq!(sources.submitted.borrow().len(), 1);
+}
+
+#[test]
+#[trace("FR-076-AC-17", "FR-076-AC-15")]
+fn a_ticket_that_cannot_be_closed_is_listed_and_its_change_waits_for_it() {
+    let sources = Sources::at("aaa");
+    *sources.no_tracker.borrow_mut() = true;
+    let mut desk = Desk::new(rules_over(&sources));
+    desk.add(2);
+    for ticket in ["EX-1", "EX-2"] {
+        desk.moves(ticket, &["clear"]);
+        desk.done("assign", |e| e.assign(ticket, Some(LANE)));
+        desk.moves(ticket, &["begin", "present"]);
+        sources.say(ticket, "checked", true);
+        sources.say(ticket, "reviewed", false);
+        sources.say(ticket, "closed", false);
+    }
+    // A change on hold is left alone.
+    desk.done("hold", |e| {
+        e.hold(
+            "EX-2",
+            Some("pause"),
+            Hold {
+                reason: "waits".to_owned(),
+                on: None,
+            },
+        )
+    });
+    let mut skipped = Vec::new();
+    desk.done("controller", |e| {
+        e.controller()?;
+        skipped = std::mem::take(&mut e.skipped);
+        Ok(())
+    });
+    assert!(sources.closed.borrow().is_empty());
+    let refused = skipped
+        .iter()
+        .filter(|s| s.operation == "close ticket")
+        .collect::<Vec<_>>();
+    // Only the change that is not on hold is tried.
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0].item, "EX-1");
+    assert!(refused[0].reason.contains("refused"));
+    // The move that follows the ticket was made on the facts as read: still open and not closed.
+    *sources.no_tracker.borrow_mut() = false;
+    desk.done("controller", |e| e.controller());
+    assert_eq!(*sources.closed.borrow(), ["EX-1"]);
 }
