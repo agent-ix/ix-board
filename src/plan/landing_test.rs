@@ -41,13 +41,14 @@ fn heads(
         .ok_or_else(|| PlanError::refused("no source of the pull requests was given"))?;
     let mut merges = Vec::new();
     for batch in members(plan, group) {
-        let tickets = members(plan, &batch);
-        let read = sources.pull_request_heads(&tickets).map_err(|reason| {
-            PlanError::refused(format!(
-                "the pull requests of {batch} cannot be read: {reason}"
-            ))
-        })?;
-        merges.extend(read);
+        for ticket in members(plan, &batch) {
+            let read = sources.pull_request_heads(&ticket).map_err(|reason| {
+                PlanError::refused(format!(
+                    "the pull requests of {ticket} in {batch} cannot be read: {reason}"
+                ))
+            })?;
+            merges.extend(read);
+        }
     }
     let prefix = format!("{}#", found.repository);
     merges.retain(|(pull_request, _)| pull_request.starts_with(&prefix));
@@ -300,8 +301,11 @@ mod tests {
 
         impl Dir {
             pub(super) fn new(name: &str) -> Self {
+                static NEXT: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 let path = std::env::temp_dir().join(format!(
-                    "ix-board-landing-test-unit-{name}-{}",
+                    "ix-board-landing-test-unit-{name}-{n}-{}",
                     std::process::id()
                 ));
                 let _ = std::fs::remove_dir_all(&path);
