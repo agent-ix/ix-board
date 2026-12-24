@@ -197,6 +197,15 @@ impl GraphQl for LinearGraphQlSource {
     }
 }
 
+/// What completing a ticket did.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Completion {
+    /// The call moved the ticket to a completed state.
+    Now,
+    /// The ticket was already completed when it was read: nothing was changed.
+    Already,
+}
+
 /// The Linear tracker through the repository's GraphQL client.
 pub struct LinearTracker<G = LinearGraphQlSource>(pub G);
 
@@ -370,13 +379,13 @@ impl<G: GraphQl> LinearTracker<G> {
     /// # Errors
     ///
     /// The ticket or its states cannot be read, or the tracker refuses the update.
-    pub fn complete(&self, key: &str) -> Result<(), String> {
+    pub fn complete(&self, key: &str) -> Result<Completion, String> {
         let data: StatesData = self.call(COMPLETE_STATES, json!({"id": key}))?;
         let issue = data
             .issue
             .ok_or_else(|| format!("ticket {key} not found"))?;
         match issue.state.kind.as_str() {
-            "completed" => return Ok(()),
+            "completed" => return Ok(Completion::Already),
             "canceled" | "duplicate" => {
                 return Err(format!(
                     "{key} was cancelled or is a duplicate, and is left as it is"
@@ -402,7 +411,7 @@ impl<G: GraphQl> LinearTracker<G> {
             json!({"id": issue.id, "stateId": state.id}),
         )?;
         if updated.issue_update.success {
-            Ok(())
+            Ok(Completion::Now)
         } else {
             Err(format!("tracker did not complete {key}"))
         }
@@ -462,7 +471,10 @@ mod complete_tests {
             Ok(states("started", done_states())),
             Ok(json!({"issueUpdate": {"success": true}})),
         ]);
-        LinearTracker(&replies).complete("EX-1").unwrap();
+        assert_eq!(
+            LinearTracker(&replies).complete("EX-1").unwrap(),
+            Completion::Now
+        );
         let asked = replies.asked.borrow();
         assert_eq!(asked[1].1, json!({"id": "issue-1", "stateId": "s-1"}));
     }
@@ -471,7 +483,10 @@ mod complete_tests {
     #[trace("FR-076-AC-17")]
     fn complete_leaves_a_done_ticket_alone_and_refuses_a_cancelled_one() {
         let replies = Replies::new(vec![Ok(states("completed", done_states()))]);
-        LinearTracker(&replies).complete("EX-1").unwrap();
+        assert_eq!(
+            LinearTracker(&replies).complete("EX-1").unwrap(),
+            Completion::Already
+        );
         assert_eq!(replies.asked.borrow().len(), 1);
         for kind in ["canceled", "duplicate"] {
             let replies = Replies::new(vec![Ok(states(kind, done_states()))]);

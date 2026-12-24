@@ -5,6 +5,7 @@
 //! head of a repository's main branch. A command that needs one asks here; without an answer the
 //! fact is missing and the move that needs it is not made.
 
+use crate::tracker::Completion;
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -69,7 +70,7 @@ pub trait Observations {
     /// # Errors
     ///
     /// Why it could not be closed.
-    fn close_ticket(&self, _ticket: &str) -> Result<(), String> {
+    fn close_ticket(&self, _ticket: &str) -> Result<Completion, String> {
         Err("no tracker was given".to_owned())
     }
 
@@ -106,7 +107,7 @@ pub struct Live {
     heads: RefCell<BTreeMap<String, Result<String, String>>>,
     /// What closing a ticket and submitting a command gave, so a run that is repeated in this
     /// process (the dry run, then the write, then a retry) does each only once.
-    closed: RefCell<BTreeMap<String, Result<(), String>>>,
+    closed: RefCell<BTreeMap<String, Result<Completion, String>>>,
     submitted: RefCell<BTreeMap<Vec<String>, Result<String, String>>>,
 }
 
@@ -222,7 +223,7 @@ impl Observations for Live {
             .any(|body| crate::flow::observe::closes(body, ticket)))
     }
 
-    fn close_ticket(&self, ticket: &str) -> Result<(), String> {
+    fn close_ticket(&self, ticket: &str) -> Result<Completion, String> {
         self.closed
             .borrow_mut()
             .entry(ticket.to_owned())

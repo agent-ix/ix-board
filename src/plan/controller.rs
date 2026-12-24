@@ -3,6 +3,7 @@
 
 //! The controller: makes the moves a pack declares due, with no judgement (FR-076).
 
+use crate::tracker::Completion;
 use std::collections::BTreeMap;
 
 use ix_trace_rs::implements;
@@ -378,14 +379,21 @@ impl Editor<'_> {
             .ok_or_else(|| "no tracker was given".to_owned())
             .and_then(|sources| sources.close_ticket(ticket));
         match closed {
-            Ok(()) => {
+            Ok(done) => {
                 for (name, wanted) in &pack.closes_ticket {
                     if !wanted {
                         observed.insert(name.clone(), FactValue::Boolean(true));
                     }
                 }
                 self.plan.history.push(Event {
-                    reason: Some(format!("closed {ticket} in the tracker after its merge")),
+                    reason: Some(match done {
+                        Completion::Now => {
+                            format!("closed {ticket} in the tracker after its merge")
+                        }
+                        Completion::Already => format!(
+                            "{ticket} was already closed in the tracker when its merge was seen"
+                        ),
+                    }),
                     ..self.event(ticket)
                 });
             }
