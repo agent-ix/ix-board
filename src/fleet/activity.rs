@@ -402,9 +402,21 @@ pub fn idle_proof(input: &Input, observed_ms: i64, recent_build_secs: u64) -> Op
         {
             return None;
         }
-        watermark = watermark
-            .max(worker.last_activity_at?)
-            .max(worker.state_changed_at?);
+        // A finished Claude subagent records that it finished and never when; its last
+        // activity is then all the proof can use. Any other missing time gives no proof.
+        let changed = match worker.state_changed_at {
+            Some(changed) => changed,
+            None if matches!(
+                worker.state,
+                crate::agents::WorkerState::Completed | crate::agents::WorkerState::Stopped
+            ) && worker.timestamp_unavailable_reason.as_deref()
+                == Some(crate::agents::CLAUDE_METADATA_NO_TIMESTAMP) =>
+            {
+                0
+            }
+            None => return None,
+        };
+        watermark = watermark.max(worker.last_activity_at?).max(changed);
     }
     let builds = input.builds.value.as_ref()?;
     if builds.running > 0 || builds.queued > 0 || builds.processes > 0 {
