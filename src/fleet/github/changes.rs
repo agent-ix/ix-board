@@ -11,8 +11,8 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::{
-    GraphQl, MAX_SCAN_PAGES, PageInfo, PullRequestReads, USER_AGENT, parse_time_ms, string_literal,
-    valid_repository_part,
+    GraphQl, MAX_SCAN_PAGES, PageInfo, PullRequestReads, parse_pull_request_url, parse_time_ms,
+    string_literal, valid_repository_part,
 };
 
 /// Pull requests read per page. `mergeable` makes GitHub compute a merge, so pages are small.
@@ -162,6 +162,12 @@ impl Node {
     }
 }
 
+/// The fields of [`Node`].
+const NODE_FIELDS: &str = "number url title headRefName headRefOid isDraft mergeable createdAt \
+     mergedAt updatedAt headRepository { nameWithOwner } \
+     timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) { nodes { __typename \
+     ... on ReadyForReviewEvent { createdAt } ... on ConvertToDraftEvent { createdAt } } }";
+
 impl GraphQl {
     /// One page of a repository's pull requests in `state`: merged ones most recently updated
     /// first, open ones by creation, so an update during the scan does not reorder them.
@@ -181,11 +187,8 @@ impl GraphQl {
         };
         let query = format!(
             "query {{ repository(owner: {}, name: {}) {{ pullRequests(states: {state}, first: {PAGE}{after}, \
-             orderBy: {{field: {order}, direction: DESC}}) {{ pageInfo {{ hasNextPage endCursor }} nodes {{ \
-             number url title headRefName headRefOid isDraft mergeable createdAt mergedAt updatedAt \
-             headRepository {{ nameWithOwner }} \
-             timelineItems(last: 1, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {{ nodes {{ __typename \
-             ... on ReadyForReviewEvent {{ createdAt }} ... on ConvertToDraftEvent {{ createdAt }} }} }} }} }} }} }}",
+             orderBy: {{field: {order}, direction: DESC}}) {{ pageInfo {{ hasNextPage endCursor }} \
+             nodes {{ {NODE_FIELDS} }} }} }} }}",
             string_literal(owner),
             string_literal(name),
         );
@@ -250,6 +253,32 @@ pub(super) fn repository_parts(repository: &str) -> Result<(&str, &str), String>
 }
 
 impl PullRequestReads {
+    /// Pull request `number` of `repository` (`owner/name`), under the name GitHub gives the
+    /// repository, which review records carry.
+    ///
+    /// # Errors
+    ///
+    /// It could not be read or decoded, or does not exist.
+    #[implements("FR-072-AC-4", "FR-072-AC-5")]
+    pub fn change_pull_request(
+        &self,
+        repository: &str,
+        number: u64,
+    ) -> Result<ChangePullRequest, String> {
+        let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
+        let found = graphql.repository(
+            repository_parts(repository)?,
+            &format!("pullRequest(number: {number}) {{ {NODE_FIELDS} }}"),
+        )?;
+        let node = found
+            .get("pullRequest")
+            .ok_or_else(|| "GitHub pull request not readable".to_owned())?;
+        let node = Node::deserialize(node)
+            .map_err(|error| format!("GitHub pull request response: {error}"))?;
+        let key = parse_pull_request_url(&node.url)?;
+        node.read(&format!("{}/{}", key.owner, key.name))
+    }
+
     /// Every open pull request of `repository` (`owner/name`) and every one merged at or after
     /// `merged_since` (Unix seconds), ordered by number.
     ///
@@ -325,29 +354,14 @@ impl PullRequestReads {
     pub fn pushes(&self, repository: &str, branch: &str) -> Result<Vec<Push>, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         repository_parts(repository)?;
-        let base = graphql
-            .endpoint
-            .strip_suffix("/graphql")
-            .ok_or("GitHub endpoint has no REST base")?;
-        let response = graphql
-            .client
-            .get(format!("{base}/repos/{repository}/activity"))
-            .query(&[
+        let entries: Vec<Activity> = graphql.rest(
+            repository,
+            "activity",
+            &[
                 ("ref", format!("refs/heads/{branch}").as_str()),
                 ("per_page", ACTIVITY_ENTRIES),
-            ])
-            .bearer_auth(&graphql.token)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .send()
-            .map_err(|error| format!("GitHub activity read: {error}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(format!("GitHub activity read: HTTP {status}"));
-        }
-        let entries: Vec<Activity> = response
-            .json()
-            .map_err(|error| format!("GitHub activity response: {error}"))?;
+            ],
+        )?;
         let mut pushes = entries
             .into_iter()
             // GitHub lists the newest first; two in one second keep their order.
@@ -460,6 +474,32 @@ mod tests {
         );
         assert!(requests[0].contains("states: OPEN"));
         assert!(requests[1].contains("states: MERGED"));
+    }
+
+    #[test]
+    #[trace("FR-072-AC-4", "FR-072-AC-5")]
+    fn one_pull_request_is_read_under_the_name_github_gives_its_repository() {
+        let answer =
+            |node: &str| format!(r#"{{"data":{{"repository":{{"pullRequest":{node}}}}}}}"#);
+        let (address, server) = fixture::serve(vec![
+            answer(&node(1, "MERGEABLE", None, "2026-01-03T00:00:00Z")),
+            answer("null"),
+            r#"{"data":null,"errors":[{"message":"no such repository"}]}"#.to_owned(),
+        ]);
+        let reads = reads(address);
+        let read = |repository: &str| reads.change_pull_request(repository, 1);
+        // The caller spelled the repository in another case, or by its name before a rename.
+        let found = read("Example-Org/Old-Name").unwrap();
+        assert_eq!(found.repository, "example-org/example");
+        assert_eq!((found.number, found.head), (1, "a".repeat(40)));
+        assert!(read("example-org/example").is_err());
+        assert!(
+            read("example-org/example")
+                .unwrap_err()
+                .contains("no such repository")
+        );
+        assert!(read("no-owner").is_err());
+        assert_eq!(server.join().unwrap().len(), 3);
     }
 
     #[test]

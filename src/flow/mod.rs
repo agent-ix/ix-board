@@ -17,7 +17,7 @@ pub(crate) mod observe;
 pub mod pack;
 mod past;
 pub mod replay;
-mod sources;
+pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
 pub mod watch;
@@ -90,6 +90,10 @@ pub struct Unavailable {
     pub reason: String,
 }
 
+/// What a command that cannot do without a pack says when none is named.
+pub(crate) const NO_PACK: &str =
+    "no rule pack: name its directory with --pack or IX_BOARD_FLOW_PACK";
+
 const EXIT_HELP: &str = "\
 Exit status:
   0  replay: every result matched   check: every rule holds and every source was read
@@ -115,12 +119,32 @@ pub enum Command {
     Watch(watch::WatchArgs),
 }
 
-/// Where the pack and the evaluator are.
-#[derive(Args, Debug)]
-pub struct PackArgs {
+/// Where the pack is, for every command that reads one.
+#[derive(Args, Clone, Debug, Default)]
+pub struct PackDir {
     /// Rule pack directory.
     #[arg(long, value_name = "DIR", env = "IX_BOARD_FLOW_PACK")]
     pub pack: Option<PathBuf>,
+}
+
+impl PackDir {
+    /// Loads the pack the flag or the environment names; `None` when neither does.
+    ///
+    /// # Errors
+    ///
+    /// The named pack is missing or malformed.
+    #[implements("FR-071-AC-1", "FR-067-AC-9")]
+    pub fn load(&self) -> Result<Option<Pack>, FlowError> {
+        self.pack.as_deref().map(Pack::load).transpose()
+    }
+}
+
+/// Where the pack and the evaluator are.
+#[derive(Args, Debug)]
+pub struct PackArgs {
+    /// The pack.
+    #[command(flatten)]
+    pub dir: PackDir,
     /// The fsl binary: a path, or a name on PATH.
     #[arg(long, value_name = "PATH", env = "IX_BOARD_FSL", default_value = "fsl")]
     pub fsl: PathBuf,
@@ -147,13 +171,11 @@ impl PackArgs {
     /// Loads the pack the flag or the environment names, and finds the evaluator.
     #[implements("FR-071-AC-1")]
     fn open(&self) -> Result<(Pack, Evaluator), FlowError> {
-        let dir = self.pack.as_deref().ok_or_else(|| {
-            FlowError::new(
-                FlowCode::Pack,
-                "no rule pack: name its directory with --pack or IX_BOARD_FLOW_PACK",
-            )
-        })?;
-        Ok((Pack::load(dir)?, Evaluator::open(&self.fsl)?))
+        let pack = self
+            .dir
+            .load()?
+            .ok_or_else(|| FlowError::new(FlowCode::Pack, NO_PACK))?;
+        Ok((pack, Evaluator::open(&self.fsl)?))
     }
 }
 
@@ -166,6 +188,7 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let repositories = program.repositories();
     let mut unavailable = Vec::new();
     let evidence = sources::live(&repositories, observed_at, window, &mut unavailable)?;
+    let required = crate::review::ready::declared(&pack);
     let report = check::CheckReport {
         format: "flow-check/1",
         program: program.name().to_owned(),
@@ -173,7 +196,7 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         merged_within_seconds: args.merged_within,
         repositories,
         pack: (&pack).into(),
-        assessment: evaluate::evaluate(&pack, &evaluator, observe::observe(&evidence))?,
+        assessment: evaluate::evaluate(&pack, &evaluator, observe::observe(&evidence, &required))?,
         evaluator,
         unavailable,
     };

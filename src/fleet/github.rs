@@ -9,9 +9,11 @@
 
 mod changes;
 mod drafts;
+mod files;
 
 pub use changes::{ChangePullRequest, Push};
 pub use drafts::DraftChanges;
+pub use files::MarkdownFile;
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
@@ -38,14 +40,14 @@ const USER_AGENT: &str = "ix-board (https://github.com/agent-ix/ix-board)";
 
 /// One GitHub pull request named by a `https://github.com/<owner>/<name>/pull/<n>` URL.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct PullRequestKey {
-    owner: String,
-    name: String,
-    number: u64,
+pub(crate) struct PullRequestKey {
+    pub(crate) owner: String,
+    pub(crate) name: String,
+    pub(crate) number: u64,
 }
 
 #[implements("FR-041-AC-25")]
-fn parse_pull_request_url(url: &str) -> Result<PullRequestKey, String> {
+pub(crate) fn parse_pull_request_url(url: &str) -> Result<PullRequestKey, String> {
     let rest = url
         .strip_prefix("https://github.com/")
         .ok_or_else(|| "unsupported pull request URL".to_owned())?;

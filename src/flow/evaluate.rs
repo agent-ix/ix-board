@@ -27,6 +27,9 @@ pub struct Observed {
     pub source: String,
     /// When that source was read.
     pub read_at: String,
+    /// What a reader needs to know besides the value, such as why it is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// One thing a pack is evaluated on, with the facts a source gave for it.
@@ -63,8 +66,16 @@ impl Subject {
                 value,
                 source: source.into(),
                 read_at: time_text(read_at),
+                detail: None,
             },
         );
+    }
+
+    /// Adds what a reader needs to know besides the value to an observed fact.
+    pub fn explain(&mut self, fact: &str, detail: impl Into<String>) {
+        if let Some(observed) = self.facts.get_mut(fact) {
+            observed.detail = Some(detail.into());
+        }
     }
 
     /// Records why `fact` could not be read.
@@ -199,6 +210,7 @@ fn entered(entry: Option<&StatePattern>, subject: &Subject) -> Result<Observed, 
             value: FactValue::Time(None),
             source: format!("the pack names no start for {}", entry.state),
             read_at: read_at.cloned().unwrap_or_default(),
+            detail: None,
         });
     }
     let mut latest: Option<(i64, Observed)> = None;

@@ -22,6 +22,7 @@ use crate::fleet::HookKind;
 use crate::fleet::contract::relay;
 use crate::fleet::github::{ChangePullRequest, PullRequestReads};
 use crate::fleet::lane_scope;
+use crate::review::ready;
 
 pub(super) const EXIT_HELP: &str = "\
 Exit status:
@@ -302,7 +303,8 @@ impl<'a, S: Source> Watch<'a, S> {
         let read = moved.iter().map(|(_, pr)| pr.clone()).collect::<Vec<_>>();
         let mut failed = Vec::new();
         let evidence = self.source.read(moved, now, &mut failed);
-        let assessment = evaluate(self.pack, self.evaluator, observe(&evidence))?;
+        let required = ready::declared(self.pack);
+        let assessment = evaluate(self.pack, self.evaluator, observe(&evidence, &required))?;
         let lines = log::observations(self.pack, &assessment, now)
             .into_iter()
             .filter(|line| {

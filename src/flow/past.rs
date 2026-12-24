@@ -16,6 +16,7 @@ use super::observe::{self, Evidence, PullRequestRead, Read, observe};
 use super::pack::{Pack, time_seconds, time_text};
 use super::sources::{Comments, Connection, PageInfo, TICKETS_PER_QUERY, TicketRef};
 use crate::fleet::github::{ChangePullRequest, DraftChanges, Push};
+use crate::review::ready::{self, Required};
 use crate::review::record;
 use crate::tracker::GraphQl;
 use crate::{Issue, IssueId, WorkflowStateType, WorkspaceSnapshot};
@@ -282,6 +283,8 @@ pub(super) struct PastReading {
 /// The records of one change.
 struct Change<'a> {
     records: &'a Records,
+    /// The review methods the pack requires.
+    required: &'a [Required],
     read: &'a PullRequestRead,
     pushes: &'a Read<Vec<Push>>,
     drafts: &'a DraftChanges,
@@ -307,13 +310,16 @@ pub(super) fn readings(pack: &Pack, records: &Records, since: i64) -> Vec<Vec<Pa
         .iter()
         .map(|issue| (&issue.id, *issue))
         .collect::<BTreeMap<_, _>>();
+    let required = ready::declared(pack);
     let mut changes = records
         .evidence
         .pull_requests
         .iter()
         .zip(&records.pushes)
         .zip(&records.drafts)
-        .map(|((read, pushes), drafts)| Change::new(records, read, pushes, drafts, &issues, &by_id))
+        .map(|((read, pushes), drafts)| {
+            Change::new(records, &required, read, pushes, drafts, &issues, &by_id)
+        })
         .collect::<Vec<_>>();
     changes.sort_by_key(|change| (&change.read.pr.repository, change.read.pr.number));
     changes
@@ -325,6 +331,7 @@ pub(super) fn readings(pack: &Pack, records: &Records, since: i64) -> Vec<Vec<Pa
 impl<'a> Change<'a> {
     fn new(
         records: &'a Records,
+        required: &'a [Required],
         read: &'a PullRequestRead,
         pushes: &'a Read<Vec<Push>>,
         drafts: &'a DraftChanges,
@@ -343,6 +350,7 @@ impl<'a> Change<'a> {
         let comments = records.comments.value.iter().flatten();
         Self {
             records,
+            required,
             read,
             pushes,
             drafts,
@@ -448,7 +456,7 @@ impl<'a> Change<'a> {
             },
             escalations: self.escalations_at(at, &mut unknown),
         };
-        let mut subject = observe(&evidence).pop().unwrap_or_default();
+        let mut subject = observe(&evidence, self.required).pop().unwrap_or_default();
         for (fact, reason) in unknown.0 {
             subject.facts.remove(fact);
             subject.leave_out(fact, reason);

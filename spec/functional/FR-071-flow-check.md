@@ -45,6 +45,8 @@ A pack is a directory:
 
 The object type of a rule with a limit refers to it in the field `limits`.
 
+`pack.json` may have a `required_reviews` section: `methods` lists the review methods every change must have a record of for its head. When the section is present the list holds at least one method, each once and without blanks. `flow check`, [FR-067](./FR-067-review-merge-ready.md) and [FR-072](./FR-072-merge-gate.md) read it.
+
 A fact is `boolean`, `integer` or `time`. A time is RFC 3339 text, or null when the event has not happened.
 
 ## Behavior
@@ -82,7 +84,7 @@ A fact carries its value, its source and the time the source was read. A fact th
 | `blocked` | An open ticket of the change has a `blocked by` ticket outside the change that is not completed, canceled or a duplicate. Missing when no such ticket is known and the state of a blocking ticket was not read, as for an archived one. |
 | `wait_ended_at` | The latest end, since the pull request was opened, of a wait of a ticket of the change: when a blocking ticket was completed or canceled. Null when no wait ended. Missing when a wait may have ended at a time that is not recorded: a blocking ticket that ended without a time or whose state was not read, or a resolved escalation. |
 | `escalated` | The relay holds an unresolved escalation for a ticket of the change |
-| `review_recorded` | A review record names the pull request and covers its current head under the coverage rule of FR-067 |
+| `review_recorded` | A review record names the pull request and covers its current head under the coverage rule of FR-067, and every method the pack's `required_reviews` names has a record for that head as FR-067 defines it, on any ticket. While a required method has none, the fact's `detail` names it. |
 | `findings_resolved` | A review is recorded and no finding of it is open under FR-067 |
 | `review_rounds` | The number of distinct heads the review and disposition records name; a push adds none |
 | `review_passed_at` | When the last record of a review with no open finding was posted; null while there is none |
@@ -95,7 +97,7 @@ A change's tickets are the ones FR-069 matches to its pull request, else the tic
 
 Linear tickets come from the shared cache while it is within its configured age. A copy that is kept only because Linear could not be read is not a reading: the ticket facts are missing with the reason, and the source is listed as not read. Cancel times are not in that cache, so they are read from Linear for the canceled tickets the check needs, as a source of their own.
 
-Review records are found by the pull request their marker names, on any ticket. A review written as a comment without that marker is not a review record, so a change reviewed only that way has `review_recorded` false. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when coverage depends on a `final-fix` record whose diff was not measured, the review facts are missing.
+Review records are found by the pull request their marker names, on any ticket. A review written as a comment without that marker is not a review record, so a change reviewed only that way has `review_recorded` false. `flow check` does not read assurance profiles, which would add a read at the head of every change, so methods that only a profile requires are not part of the fact. When a record of the pull request is incomplete, lost its SR identifier or binds to no review, or when the coverage of the head or of a required method depends on a `final-fix` record whose diff was not measured, the review facts are missing.
 
 ### Changes observed
 
@@ -120,7 +122,7 @@ With `--log <file>` a check also appends one JSON line per change, so state over
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-071-AC-1 | The pack directory and the `fsl` binary are the flag, then the environment; the binary then defaults to `fsl` on `PATH`. No named pack, a missing or malformed pack file, an unknown field or format, a rule naming an unknown limit, and a missing `fsl` binary are each an error naming the file or binary, with exit 3 and no result. | Test |
+| FR-071-AC-1 | The pack directory and the `fsl` binary are the flag, then the environment; the binary then defaults to `fsl` on `PATH`. No named pack, a missing or malformed pack file, an unknown field or format, a rule naming an unknown limit, a `required_reviews` list that is empty, repeats a method or holds a blank one, and a missing `fsl` binary are each an error naming the file or binary, with exit 3 and no result. | Test |
 | FR-071-AC-2 | The snapshot object holds exactly the rule's facts that were observed: a boolean, an integer, a time as whole seconds, a null time as 0, and no member for a missing fact. A rule with a limit gets the pack's amount and a reference to it. | Test |
 | FR-071-AC-3 | Exit 0 is holds, 10 is broken with FSL's operands, 20 and 22 are cannot tell with FSL's cause and the missing member. Any other exit, or an outcome that contradicts the exit, is an error and never a result. | Test |
 | FR-071-AC-4 | `flow replay` runs every case against every clause it expects a result for, prints expected against actual with totals, and exits 1 on any mismatch. A pack without cases, a case naming an unknown clause, fact or category, and a value that does not fit its fact type are errors. | Test |
@@ -133,6 +135,7 @@ With `--log <file>` a check also appends one JSON line per change, so state over
 | FR-071-AC-11 | `--log` creates the file or appends to it, one line per change in one write each, and leaves earlier lines unchanged. A file that cannot be written is an error with exit 4, after the report is printed. | Test |
 | FR-071-AC-12 | The state of each subject is the first entry of the pack's `states` whose facts all match, and is null when an unread fact decides an earlier entry, when no entry matches and when the pack has no `states`. A log line with a null state gives the reason in `state_reason`. | Test |
 | FR-071-AC-13 | The fact `entered_as` names is the latest time in `entered_from` of the entry that names the state, whatever the source supplies under that name. It is null for an entry without `entered_from`, and missing with the reason when the state or one of those times is unknown. | Test |
+| FR-071-AC-14 | With `required_reviews` in the pack, `review_recorded` is true only when every required method has a record for the current head; otherwise it is false, its `detail` names each method without one, and the text report prints that detail with the finding. Without the section the facts are those of FR-071-AC-6. | Test |
 
 ## Dependencies
 

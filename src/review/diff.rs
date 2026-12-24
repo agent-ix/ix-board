@@ -16,6 +16,58 @@ pub trait Diff {
 /// `git diff --numstat` in one directory.
 pub struct GitDiff(pub std::path::PathBuf);
 
+impl GitDiff {
+    /// A diff in the checkout `dir` of `repository` (`owner/name`, or `name` alone).
+    ///
+    /// # Errors
+    ///
+    /// No remote of `dir` is that repository on GitHub.
+    #[implements("FR-067-AC-12", "FR-072-AC-5")]
+    pub fn of(dir: &std::path::Path, repository: &str) -> Result<Self, String> {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["remote", "-v"])
+            .output()
+            .map_err(|e| format!("git remote: {e}"))?;
+        let listed = String::from_utf8_lossy(&output.stdout);
+        let is_remote = output.status.success()
+            && listed
+                .lines()
+                .filter_map(|line| line.split_whitespace().nth(1))
+                .filter_map(github_repository)
+                .any(|name| {
+                    let name = if repository.contains('/') {
+                        name
+                    } else {
+                        name.rsplit('/').next().unwrap_or_default()
+                    };
+                    name.eq_ignore_ascii_case(repository)
+                });
+        if is_remote {
+            Ok(Self(dir.to_owned()))
+        } else {
+            Err(format!(
+                "{} is not a checkout of {repository}: no remote names it",
+                dir.display()
+            ))
+        }
+    }
+}
+
+/// The `owner/name` a git remote URL on GitHub names.
+fn github_repository(url: &str) -> Option<&str> {
+    let path = [
+        "https://github.com/",
+        "git@github.com:",
+        "ssh://git@github.com/",
+    ]
+    .iter()
+    .find_map(|prefix| url.strip_prefix(prefix))?;
+    let path = path.trim_end_matches('/');
+    Some(path.strip_suffix(".git").unwrap_or(path))
+}
+
 impl Diff for GitDiff {
     #[implements("FR-067-AC-4")]
     fn numstat(&self, from: &str, to: &str) -> Result<(u64, u64), String> {

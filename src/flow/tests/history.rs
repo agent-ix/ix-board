@@ -442,7 +442,9 @@ fn an_existing_log_is_left_alone() {
         log: path.clone(),
         // Not reached: the log is looked at before the pack is loaded.
         pack: PackArgs {
-            pack: Some("/nonexistent/pack".into()),
+            dir: PackDir {
+                pack: Some("/nonexistent/pack".into()),
+            },
             fsl: "/nonexistent/fsl".into(),
         },
     };
