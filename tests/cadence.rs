@@ -133,6 +133,7 @@ fn cadence_hygiene_check_resolves_local_host_and_records_the_check() {
         .env("IX_BOARD_CONFIG_PATH", &config)
         .envs(relay_vars())
         .env("IX_BOARD_HOST", "fixture-host")
+        .env("HOME", directory.path())
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);

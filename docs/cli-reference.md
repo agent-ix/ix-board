@@ -1789,7 +1789,9 @@ and depth three for grouped checkouts. It skips symlinks, backups and unexpected
 Only each checkout's direct `target/` is included; source subdirectories are preserved.
 `--root` overrides `hygiene.worktree_root`; both accept these layouts.
 Hygiene also cleans the output directories ix-build keeps its cargo targets in, one level below
-`hygiene.build_target_root`, which defaults to `target_root` in `~/.ix/ix-build/policy.json`. They
+`hygiene.build_target_root`, which defaults to `target_root` in `~/.ix/ix-build/policy.json` (a
+relative value is taken from that file's directory). Only names ix-build gives its output
+(`<worktree>-<16 hex>-<16 hex>`) are candidates. They
 get the same idle-age, owner, filesystem and live-process checks; ix-build starts cargo with
 `CARGO_TARGET_DIR` set to its directory, so a running build keeps it.
 On macOS and Linux, install `lsof` and `ps`; inspection runs without elevated rights.

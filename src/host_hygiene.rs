@@ -1322,12 +1322,32 @@ pub fn discover_targets(
 }
 
 /// The directory ix-build keeps its cargo target directories in: `target_root` of its policy
-/// file under `home`, or none when the policy does not name one.
+/// file under `home`, or none when the policy does not name one. A relative `target_root` is
+/// taken from the policy file's directory, as ix-build does.
 pub fn ix_build_target_root(home: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(home.join(".ix/ix-build/policy.json")).ok()?;
+    let directory = home.join(".ix/ix-build");
+    let text = std::fs::read_to_string(directory.join("policy.json")).ok()?;
     let policy: serde_json::Value = serde_json::from_str(&text).ok()?;
     let root = policy.get("target_root")?.as_str()?;
-    (!root.is_empty()).then(|| PathBuf::from(root))
+    (!root.is_empty()).then(|| directory.join(root))
+}
+
+/// Whether `name` is a directory name ix-build gives its own output, `<worktree>-<16 hex>-<16 hex>`.
+/// Nothing else under the target root (ticket folders, cargo homes, temp state) is ix-build's
+/// to clean, so nothing else is a candidate.
+fn is_ix_build_key(name: &str) -> bool {
+    let mut parts = name.rsplitn(3, '-');
+    let (Some(second), Some(first), Some(prefix)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    let hex = |part: &str| {
+        part.len() == 16
+            && part
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    };
+    !prefix.is_empty() && hex(first) && hex(second)
 }
 
 /// Discovers the output directories ix-build keeps under `root`: each directory one level
@@ -1350,6 +1370,7 @@ pub fn discover_build_targets(
         }
         let path = entry.path();
         if !entry.file_type()?.is_dir()
+            || !entry.file_name().to_str().is_some_and(is_ix_build_key)
             || mount_filesystem_matches(&path, root, mounts) != MountSafety::Safe
         {
             continue;
@@ -2284,12 +2305,21 @@ mod tests {
     fn ix_build_directories_are_found_one_level_down_without_symlinks_or_other_filesystems() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        for name in ["owner-a-1", "TICKET/nested", "mounted/inner"] {
+        for name in [
+            "a-0123456789abcdef-fedcba9876543210",
+            "TICKET/nested",
+            "cargo-home-std702",
+            "b-0123456789abcdef-0123456789abcdef/inner",
+        ] {
             std::fs::create_dir_all(root.join(name)).unwrap();
         }
         std::fs::write(root.join("loose-file"), b"x").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(root.join("owner-a-1"), root.join("linked")).unwrap();
+        std::os::unix::fs::symlink(
+            root.join("a-0123456789abcdef-fedcba9876543210"),
+            root.join("linked"),
+        )
+        .unwrap();
         let mounts = vec![
             MountEntry {
                 source: "root".into(),
@@ -2298,7 +2328,7 @@ mod tests {
             },
             MountEntry {
                 source: "other".into(),
-                mount_point: root.join("mounted"),
+                mount_point: root.join("b-0123456789abcdef-0123456789abcdef"),
                 fs_type: "fixture".into(),
             },
         ];
@@ -2307,11 +2337,85 @@ mod tests {
             .targets;
         assert_eq!(
             found,
-            vec![
-                (root.join("TICKET"), root.clone()),
-                (root.join("owner-a-1"), root.clone())
-            ]
+            vec![(
+                root.join("a-0123456789abcdef-fedcba9876543210"),
+                root.clone()
+            )]
         );
+    }
+
+    #[test]
+    #[trace("FR-048-AC-26")]
+    fn only_names_ix_build_gives_its_output_are_candidates() {
+        for name in [
+            "peterterraix-board-0123456789abcdef-fedcba9876543210",
+            "x-0123456789abcdef-0123456789abcdef",
+        ] {
+            assert!(is_ix_build_key(name), "{name}");
+        }
+        for name in [
+            "IR-1677",
+            "cargo-home-std702",
+            "ib-tmp-1000",
+            "-0123456789abcdef-0123456789abcdef",
+            "x-0123456789ABCDEF-0123456789abcdef",
+            "x-0123456789abcde-0123456789abcdef",
+            "x-0123456789abcdef-0123456789abcdef0",
+            "targets",
+        ] {
+            assert!(!is_ix_build_key(name), "{name}");
+        }
+    }
+
+    #[test]
+    #[trace("FR-048-AC-26")]
+    fn a_relative_target_root_is_taken_from_the_policy_files_directory() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".ix/ix-build")).unwrap();
+        std::fs::write(
+            home.path().join(".ix/ix-build/policy.json"),
+            br#"{"target_root": "targets"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            ix_build_target_root(home.path()),
+            Some(home.path().join(".ix/ix-build/targets"))
+        );
+    }
+
+    #[test]
+    #[trace("FR-048-AC-26")]
+    fn an_ix_build_directory_named_by_command_line_or_mapping_is_in_use() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let output = root.join("a-0123456789abcdef-fedcba9876543210");
+        std::fs::create_dir_all(&output).unwrap();
+        let policy = HostPolicy {
+            free_floor_bytes: 1,
+            idle_age_secs: 3600,
+        };
+        let now = std::time::UNIX_EPOCH + Duration::from_secs(10_000);
+        let idle_since = now - Duration::from_secs(3601);
+        let by_command = ProcessTable {
+            processes: vec![ProcessEvidence {
+                pid: 1,
+                cmdline: format!("rustc --out-dir {}/debug/deps\0", output.display()).into_bytes(),
+                ..Default::default()
+            }],
+            complete: true,
+        };
+        let by_mapping = ProcessTable {
+            processes: vec![ProcessEvidence {
+                pid: 2,
+                maps: vec![output.join("debug/deps/libx.so")],
+                ..Default::default()
+            }],
+            complete: true,
+        };
+        for live in [by_command, by_mapping] {
+            let decision = build_output_decision(&output, &root, now, idle_since, &policy, &live);
+            assert_eq!(decision.reason, "process_in_use");
+        }
     }
 
     #[test]
@@ -2319,7 +2423,7 @@ mod tests {
     fn an_idle_ix_build_directory_is_cleaned_only_when_no_process_names_it() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        let output = root.join("owner-a-1");
+        let output = root.join("a-0123456789abcdef-fedcba9876543210");
         std::fs::create_dir_all(output.join("debug")).unwrap();
         let policy = HostPolicy {
             free_floor_bytes: 1,

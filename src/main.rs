@@ -4083,14 +4083,16 @@ fn run_hygiene(
     let mtime_scan_entries = config.mtime_scan_entries.unwrap_or(100_000);
     let mtime_scan_duration = Duration::from_millis(config.mtime_scan_duration_ms.unwrap_or(2_000));
     let free_bytes = free_disk_bytes(&root).ok();
-    let build_root = config
-        .build_target_root
-        .clone()
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .and_then(|home| ix_build_target_root(std::path::Path::new(&home)))
-        })
-        .and_then(|configured| canonicalize_worktree_root(&configured).ok());
+    let build_root = match &config.build_target_root {
+        Some(configured) => Some(canonicalize_worktree_root(configured).map_err(|error| {
+            Error::ProgramReview {
+                message: format!("cannot canonicalize hygiene.build_target_root: {error}"),
+            }
+        })?),
+        None => std::env::var_os("HOME")
+            .and_then(|home| ix_build_target_root(std::path::Path::new(&home)))
+            .and_then(|policy_root| canonicalize_worktree_root(&policy_root).ok()),
+    };
     let protected_roots: Vec<PathBuf> = std::iter::once(root.clone())
         .chain(build_root.clone())
         .collect();
@@ -4166,6 +4168,14 @@ fn run_hygiene(
                 .map_err(|error| Error::ProgramReview {
                     message: format!("cannot discover build targets: {error}"),
                 })?
+        }
+        Some(build_root) if config.build_target_root.is_some() => {
+            return Err(Error::ProgramReview {
+                message: format!(
+                    "hygiene.build_target_root {} is not on a filesystem the mount table covers",
+                    build_root.display()
+                ),
+            });
         }
         _ => ix_board::host_hygiene::Discovery::default(),
     };
