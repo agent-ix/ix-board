@@ -681,11 +681,18 @@ pub(crate) mod fixture {
 
     /// Serves one canned body per connection, in order, and returns each raw request.
     pub(crate) fn serve(bodies: Vec<String>) -> (SocketAddr, JoinHandle<Vec<String>>) {
+        serve_with_status(bodies.into_iter().map(|body| (200, body)).collect())
+    }
+
+    /// `serve` with the HTTP status of each answer.
+    pub(crate) fn serve_with_status(
+        answers: Vec<(u16, String)>,
+    ) -> (SocketAddr, JoinHandle<Vec<String>>) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
         let address = listener.local_addr().expect("fixture address");
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
-            for body in bodies {
+            for (status, body) in answers {
                 let (mut stream, _) = listener.accept().expect("accept fixture request");
                 let mut request = Vec::new();
                 let mut chunk = [0_u8; 4096];
@@ -713,11 +720,12 @@ pub(crate) mod fixture {
                 }
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )
-                .expect("write fixture response");
+                // A client may hang up on an answer it refuses (a file over its limit).
+                .ok();
                 requests.push(String::from_utf8(request).expect("UTF-8 request"));
             }
             requests
