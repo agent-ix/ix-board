@@ -582,7 +582,6 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
 }
 
 /// Runs a plan command and prints its result.
-#[must_use]
 pub fn run(command: &Command, json: bool) -> ExitCode {
     match execute(command, json) {
         Ok(()) => ExitCode::SUCCESS,
