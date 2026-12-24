@@ -11,8 +11,8 @@ use ix_trace_rs::implements;
 use serde::Deserialize;
 
 use super::{
-    GraphQl, MAX_SCAN_PAGES, PageInfo, PullRequestReads, USER_AGENT, parse_pull_request_url,
-    parse_time_ms, string_literal, valid_repository_part,
+    GraphQl, MAX_SCAN_PAGES, PageInfo, PullRequestReads, parse_pull_request_url, parse_time_ms,
+    string_literal, valid_repository_part,
 };
 
 /// Pull requests read per page. `mergeable` makes GitHub compute a merge, so pages are small.
@@ -232,7 +232,7 @@ impl GraphQl {
     }
 }
 
-fn repository_parts(repository: &str) -> Result<(&str, &str), String> {
+pub(super) fn repository_parts(repository: &str) -> Result<(&str, &str), String> {
     repository
         .split_once('/')
         .filter(|(owner, name)| valid_repository_part(owner) && valid_repository_part(name))
@@ -253,20 +253,12 @@ impl PullRequestReads {
         number: u64,
     ) -> Result<ChangePullRequest, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
-        let (owner, name) = repository_parts(repository)?;
-        let response = graphql.post(&format!(
-            "query {{ repository(owner: {}, name: {}) {{ pullRequest(number: {number}) {{ {NODE_FIELDS} }} }} }}",
-            string_literal(owner),
-            string_literal(name)
-        ))?;
-        if let Some(error) = response.errors.first() {
-            return Err(format!("GitHub GraphQL error: {}", error.message));
-        }
-        let node = response
-            .data
-            .as_ref()
-            .and_then(|data| data.get("repository"))
-            .and_then(|repository| repository.get("pullRequest"))
+        let found = graphql.repository(
+            repository_parts(repository)?,
+            &format!("pullRequest(number: {number}) {{ {NODE_FIELDS} }}"),
+        )?;
+        let node = found
+            .get("pullRequest")
             .ok_or_else(|| "GitHub pull request not readable".to_owned())?;
         let node = Node::deserialize(node)
             .map_err(|error| format!("GitHub pull request response: {error}"))?;
@@ -349,29 +341,14 @@ impl PullRequestReads {
     pub fn last_push(&self, repository: &str, branch: &str) -> Result<Option<i64>, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         repository_parts(repository)?;
-        let base = graphql
-            .endpoint
-            .strip_suffix("/graphql")
-            .ok_or("GitHub endpoint has no REST base")?;
-        let response = graphql
-            .client
-            .get(format!("{base}/repos/{repository}/activity"))
-            .query(&[
+        let entries: Vec<Activity> = graphql.rest(
+            repository,
+            "activity",
+            &[
                 ("ref", format!("refs/heads/{branch}").as_str()),
                 ("per_page", ACTIVITY_ENTRIES),
-            ])
-            .bearer_auth(&graphql.token)
-            .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .send()
-            .map_err(|error| format!("GitHub activity read: {error}"))?;
-        let status = response.status();
-        if !status.is_success() {
-            return Err(format!("GitHub activity read: HTTP {status}"));
-        }
-        let entries: Vec<Activity> = response
-            .json()
-            .map_err(|error| format!("GitHub activity response: {error}"))?;
+            ],
+        )?;
         entries
             .iter()
             .filter(|entry| entry.activity_type != "branch_deletion")

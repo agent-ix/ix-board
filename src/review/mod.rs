@@ -10,19 +10,20 @@ mod post;
 mod profile;
 pub(crate) mod ready;
 pub(crate) mod record;
-mod shell;
 mod sr_file;
 
 use std::{
     io::Write,
     path::{Path, PathBuf},
     process::ExitCode,
+    time::Duration,
 };
 
 use clap::{Args, Subcommand, ValueEnum};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
+use crate::fleet::github::{MarkdownFile, PullRequestReads};
 use crate::flow::PackDir;
 use crate::tracker::{LinearTracker, Tracker};
 
@@ -34,6 +35,9 @@ pub use ready::{
 };
 pub use record::Provenance;
 pub(crate) use record::{Carrier, sr_id_losers};
+
+/// Longest one GitHub request may take.
+const GITHUB_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Why a review command stopped before or while writing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -55,6 +59,8 @@ pub enum Code {
     Tracker,
     /// The posted comment did not read back as sent.
     ReadBack,
+    /// The repository's assurance profiles could not be read.
+    AssuranceProfile,
 }
 
 impl Code {
@@ -68,7 +74,7 @@ impl Code {
             | Self::NoReview
             | Self::Round => 2,
             Self::Invalid => 3,
-            Self::Tracker | Self::ReadBack => 4,
+            Self::Tracker | Self::ReadBack | Self::AssuranceProfile => 4,
         }
     }
 }
@@ -110,9 +116,9 @@ Exit status:
   1  post: -                                   merge-ready: not ready
   2  post: refused, nothing posted             merge-ready: refused (GitHub target)
   3  post: invalid input, nothing posted       merge-ready: invalid input, pack or
-                                               assurance profile
-  4  post: tracker failure, or posted and the  merge-ready: tracker failure
-     read-back failed (comment id given)
+                                               --repo-dir
+  4  post: tracker failure, or posted and the  merge-ready: tracker failure, or the
+     read-back failed (comment id given)       assurance profiles were not read
   6  post: posted, SR id collision             merge-ready: -
   7  post: posted, SR file id not written      merge-ready: -"
     };
@@ -212,12 +218,14 @@ Required methods ('required_methods', each with where it is 'from'):
   pack               'required_reviews' of the rule pack --pack or
                      IX_BOARD_FLOW_PACK names
   assurance_profile  the review_policy operations of the active AssuranceProfile
-                     records in mode 'require' under spec/ of --repo-dir; read only
-                     with a pack and an explicit --repo-dir
+                     records in mode 'require' under spec/ of the repository, read
+                     from GitHub at --head; read only with a pack, and then --pr
+                     is <owner>/<repo>#<n>
   flag               --method; it adds a method and never removes one
 'required_from' is 'pack' or, when no pack is named, 'flags': then only --method
 counts. A declared method (pack or profile) needs a record for --head: its review
-head, or the head of a disposition round recorded after it, covers --head.
+head, or the head of a disposition round recorded after it, covers --head. A
+method matches a record whose method is the same text.
 
 Live records: a reviewer record that lost its SR id to an earlier reviewer record
 of the same repository (a collision loser) is ignored as a review and reported
@@ -231,7 +239,8 @@ Coverage: the reviewed head is the head= of the latest-created reviewer or bound
 reviewer-dispositions record of this PR. A head is covered when it is the
 reviewed head, or one step from a covered commit C by a rebase record with
 exit=0 from C, or by a final-fix record from C whose `git diff --numstat` in
---repo-dir adds at most one line and deletes at most one. Commit values must be
+--repo-dir (a checkout of the PR's repository, by default the working directory)
+adds at most one line and deletes at most one. Commit values must be
 full hashes. A final-fix record closes the findings it names only when it is a
 step of the chain that covers --head.
 
@@ -348,7 +357,6 @@ pub struct ReadyArgs {
     #[arg(long = "method")]
     pub methods: Vec<String>,
     /// Checkout of the pull request's repository, where final-fix diffs are measured [default: .].
-    /// When given with a pack, its assurance profiles add required methods.
     #[arg(long)]
     pub repo_dir: Option<PathBuf>,
 }
@@ -443,6 +451,8 @@ fn fail(out: &mut dyn Write, err: &mut dyn Write, error: &ReviewError) -> u8 {
 pub(crate) struct Env<'a> {
     pub tracker: &'a dyn Fn() -> Result<Box<dyn Tracker + 'a>, ReviewError>,
     pub diff: &'a dyn Fn(&Path) -> Box<dyn Diff>,
+    /// The `.md` files under `spec/` of a repository (`owner/name`) at a commit.
+    pub records: &'a dyn Fn(&str, &str) -> Result<Vec<MarkdownFile>, String>,
     pub gate: &'a dyn Fn(&GateArgs, &mut dyn Write) -> u8,
 }
 
@@ -487,20 +497,44 @@ fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
     Ok(posted)
 }
 
-#[implements("FR-067-AC-5", "FR-067-AC-9", "FR-067-AC-11")]
+#[implements("FR-067-AC-5", "FR-067-AC-9", "FR-067-AC-11", "FR-067-AC-12")]
 fn run_ready(args: ReadyArgs, env: &Env<'_>) -> Result<Readiness, ReviewError> {
     post::check_ticket_key(&args.ticket)?;
     let pack = args
         .pack
         .load()
         .map_err(|error| ReviewError::new(Code::Invalid, error.to_string()))?;
+    let invalid = |error: String| ReviewError::new(Code::Invalid, error);
+    let repository = args.pr.split('#').next().unwrap_or_default().to_owned();
+    if pack.is_some() && !repository.contains('/') {
+        return Err(invalid(format!(
+            "--pr {} does not say whose repository it is: with a pack name it as <owner>/<repo>#<n>",
+            args.pr
+        )));
+    }
+    if pack.is_some() && !record::is_full_hash(&args.head) {
+        return Err(invalid(
+            "head must be a full lowercase 40-character commit hash".to_owned(),
+        ));
+    }
+    let diff = match &args.repo_dir {
+        Some(dir) => {
+            GitDiff::of(dir, &repository).map_err(invalid)?;
+            (env.diff)(dir)
+        }
+        None => (env.diff)(Path::new(".")),
+    };
+    let requirements = Requirements::read(
+        pack.as_ref(),
+        || (env.records)(&repository, &args.head),
+        &args.methods,
+    )?;
     let request = ReadyRequest {
         ticket: args.ticket,
         pr: args.pr,
         head: args.head,
-        requirements: Requirements::read(pack.as_ref(), args.repo_dir.as_deref(), &args.methods)?,
+        requirements,
     };
-    let diff = (env.diff)(args.repo_dir.as_deref().unwrap_or(Path::new(".")));
     ready::merge_ready(&request, (env.tracker)()?.as_ref(), diff.as_ref())
 }
 
@@ -552,9 +586,13 @@ pub fn run(command: Command) -> ExitCode {
             .map_err(|e| ReviewError::new(Code::Tracker, e.to_string()))
     };
     let diff = |dir: &Path| -> Box<dyn Diff> { Box::new(GitDiff(dir.to_path_buf())) };
+    let records = |repository: &str, commit: &str| {
+        PullRequestReads::live(GITHUB_TIMEOUT).markdown_files(repository, commit, profile::RECORDS)
+    };
     let env = Env {
         tracker: &tracker,
         diff: &diff,
+        records: &records,
         gate: &|args, err| gate::run(args, err),
     };
     ExitCode::from(run_with(

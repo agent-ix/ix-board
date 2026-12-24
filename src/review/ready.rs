@@ -6,7 +6,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
-    path::Path,
 };
 
 use ix_trace_rs::implements;
@@ -19,6 +18,7 @@ use super::{
     profile,
     record::{self, LeadKind, Outcome, Records, ReviewRecord, pr_key, sr_id},
 };
+use crate::fleet::github::MarkdownFile;
 use crate::flow::pack::Pack;
 use crate::tracker::Tracker;
 
@@ -63,7 +63,7 @@ pub struct Requirements {
     /// The methods, each once.
     #[serde(rename = "required_methods")]
     pub methods: Vec<Required>,
-    /// Whether a checkout was searched for the repository's own assurance profiles.
+    /// Whether the repository's own assurance profiles were read.
     pub assurance_profile_read: bool,
 }
 
@@ -80,24 +80,29 @@ pub(crate) fn declared(pack: &Pack) -> Vec<Required> {
 }
 
 impl Requirements {
-    /// The methods of `pack` and of the assurance profiles in `checkout`, then `flags`. Without a
-    /// pack only the flags count. A flag adds a method and never replaces a declared one.
+    /// The methods of `pack` and of the assurance profiles among the files `records` reads, then
+    /// `flags`. Without a pack only the flags count and `records` is not called. A flag adds a
+    /// method and never replaces a declared one.
     #[implements("FR-067-AC-9", "FR-067-AC-11")]
     pub(crate) fn read(
         pack: Option<&Pack>,
-        checkout: Option<&Path>,
+        records: impl FnOnce() -> Result<Vec<MarkdownFile>, String>,
         flags: &[String],
     ) -> Result<Self, ReviewError> {
         let mut requirements = Self::default();
         if let Some(pack) = pack {
             requirements.from = RequiredFrom::Pack;
             requirements.methods = declared(pack);
-            if let Some(checkout) = checkout {
-                let operations = profile::required_operations(checkout)
-                    .map_err(|error| ReviewError::new(Code::Invalid, error))?;
-                requirements.add(&operations, RequiredBy::AssuranceProfile);
-                requirements.assurance_profile_read = true;
-            }
+            let operations = records()
+                .and_then(|files| profile::required_operations(&files))
+                .map_err(|error| {
+                    ReviewError::new(
+                        Code::AssuranceProfile,
+                        format!("the assurance profiles were not read: {error}"),
+                    )
+                })?;
+            requirements.add(&operations, RequiredBy::AssuranceProfile);
+            requirements.assurance_profile_read = true;
         }
         requirements.add(flags, RequiredBy::Flag);
         Ok(requirements)

@@ -186,8 +186,8 @@ Output is one JSON object with `outcome`, `sr_id`, `comment_id`, `label`,
 | 0 | posted, read back, SR id unique | ready |
 | 1 | - | not ready |
 | 2 | refused, nothing posted | refused (GitHub target) |
-| 3 | invalid input, nothing posted | invalid input, pack or assurance profile |
-| 4 | tracker failure, or posted and the read-back failed (comment id given) | tracker failure |
+| 3 | invalid input, nothing posted | invalid input, pack or `--repo-dir` |
+| 4 | tracker failure, or posted and the read-back failed (comment id given) | tracker failure, or the assurance profiles were not read |
 | 6 | posted, SR id collision | - |
 | 7 | posted, SR file id not written | - |
 
@@ -196,8 +196,8 @@ Output is one JSON object with `outcome`, `sr_id`, `comment_id`, `label`,
 Say whether a pull request's review record allows a merge.
 
 ```bash
-ix-board review merge-ready --ticket TEAM-12 --pr example-repo#42 \
-  --head <full sha to merge> --pack path/to/pack --repo-dir path/to/checkout
+ix-board review merge-ready --ticket TEAM-12 --pr example-org/example-repo#42 \
+  --head <full sha to merge> --pack path/to/pack
 ```
 
 The required review methods are declared, not chosen by the caller:
@@ -205,16 +205,22 @@ The required review methods are declared, not chosen by the caller:
 | `from` | Methods |
 |--------|---------|
 | `pack` | `required_reviews.methods` of the rule pack given with `--pack` or `IX_BOARD_FLOW_PACK` |
-| `assurance_profile` | `review_policy.operations` of each active `AssuranceProfile` record in mode `require` under `spec/` of `--repo-dir`; read only with a pack and an explicit `--repo-dir` |
+| `assurance_profile` | `review_policy.operations` of each active `AssuranceProfile` record in mode `require` under `spec/` of the repository, read from GitHub at `--head`; read only with a pack |
 | `flag` | each `--method`, which adds a method and never removes one |
 
 The JSON lists them in `required_methods` and says `required_from: "pack"`, or
 `"flags"` when no pack is named. Without a pack only `--method` counts.
-`assurance_profile_read` says whether a checkout was searched.
+`assurance_profile_read` says whether the profiles were read.
+
+With a pack, name the pull request as `<owner>/<repo>#<n>`. The command exits 4
+when a profile may be unread: GitHub does not answer, a profile does not parse, a
+file is not whole text, `spec/` holds more than 5000 `.md` files, or one lies
+more than 8 directories deep. Links and submodules are not followed.
 
 A method from the pack or a profile needs a record for the head to merge. Its
 review, or a disposition round recorded after it, must cover that head. A later
-review by another method does not carry it.
+review by another method does not carry it. A method matches a record whose method
+is the same text: `spec-review/integrity` does not stand for `spec-review`.
 
 The result is not ready, with each reason named, when the ticket has:
 
@@ -241,7 +247,8 @@ loser or not, carries that repository and SR id. The reviewed head is the `head`
 latest reviewer or bound dispositions record of the pull request. It covers the
 merge head directly, or through a chain of `rebase` lead records with `exit=0`
 and `final-fix` lead records whose diff, measured with `git diff --numstat` in
-`--repo-dir`, adds and deletes at most one line each. Lead-record commit values
+`--repo-dir`, adds and deletes at most one line each. `--repo-dir` defaults to the
+working directory; a given one must have a remote of the pull request's repository. Lead-record commit values
 must be full hashes. A `final-fix` record closes findings only when it is on
 the chain to the merge head.
 
@@ -259,43 +266,76 @@ ix-board review gate --pack path/to/pack \
   --command 'gh pr merge 42 -R example-org/example-repo --squash --match-head-commit <full sha>'
 ```
 
-Without `--command` it reads the hook event on standard input. It finds each
-`gh pr merge` in the command, also behind `&&`, in a subshell or in `bash -c`,
-and judges it as `review merge-ready` does, on every ticket that has a review
-record of the pull request. A command that merges nothing is allowed at once.
+Without `--command` it reads the hook event on standard input. It then does one
+of three things:
 
-A merge must name the pull request by number with `-R <owner>/<repo>` or by URL,
-and the head with `--match-head-commit <full sha>`. Write each value out: a shell
-variable is refused, because its value is not known.
+| The command | Result |
+|-------------|--------|
+| does not mention a merge | allowed at once, without reading the pack or the network |
+| is a merge in the plain form | judged as `review merge-ready` does |
+| mentions a merge in any other way | refused, with the plain form to use |
 
-The gate refuses when it cannot tell: no pack, an unreadable event, pull request
-or record, or no answer within `--timeout` (default `45s`).
+A command mentions a merge when, with quotes, backslashes and line continuations
+removed, it has the word `gh` and one of the word `merge`, the text `/merge` or a
+GitHub merge mutation. That also refuses a command that only speaks of one, such
+as a search, a commit message, or `git merge` in one command with `gh`. Run the
+parts apart.
+
+The plain form is:
+
+```text
+gh pr merge <N> -R <owner>/<repo> [--squash | --merge | --rebase] [--admin] --match-head-commit <full sha>
+```
+
+It stands alone or is the last step of an `&&` chain of plain commands, and may
+follow `NAME=value` words. Write each value out: nothing on the line may be
+quoted, expanded, redirected or piped. `--auto` is refused, because it merges
+later at a head nobody judged.
+
+The sha must be the pull request's current head. The review records of every
+ticket that names the pull request are judged. The required methods are those of
+the pack and of the repository's assurance profiles at that head.
+
+The gate refuses when it cannot tell: no pack, an unreadable event, pull request,
+assurance profile or record, or no answer within `--timeout` (default `45s`).
 
 | Input | Flag | Environment | Default |
 |-------|------|-------------|---------|
 | Rule pack directory | `--pack` | `IX_BOARD_FLOW_PACK` | none, which refuses |
 | Mode, `enforce` or `report-only` | `--mode` | `IX_BOARD_MERGE_GATE` | `enforce` |
-| Checkout for assurance profiles and `final-fix` diffs | `--repo-dir` | none | no profile is read; diffs are measured in the working directory |
+| Checkout where `final-fix` diffs are measured | `--repo-dir` | none | the working directory |
 
 It prints one line per reason on standard error. Exit status is 0 when the
 command is allowed and 2 when it is refused, which makes Claude Code block the
 tool call. In `report-only` mode it prints the same lines and exits 0.
+
+### What it does not see
+
+The gate guards the direct path only. It does not see a merge whose words come
+from variables, expansions or escape codes, an alias defined elsewhere, a script,
+another program or tool, or the web page. It is not a security boundary, and a
+command it allowed is no proof that a merge was reviewed.
+
+[`flow check`](#ix-board-flow-check) gives that proof when its pack has a rule
+that ties a merge to its review, such as `MergeNeedsReview`. It reads the merged
+head and the review records whatever path the merge took, for the program's
+repositories and the period asked for. It does not judge methods that only an
+assurance profile requires.
 
 ### Add the hook
 
 The plugin does not activate this hook. To use it, merge
 [the example](../plugin/hooks/merge-gate.example.json) into the `PreToolUse` list
 of the `.claude/settings.local.json` of the project that merges, with the
-absolute path of the pack. Start with `IX_BOARD_MERGE_GATE=report-only`.
+absolute path of the pack. The example sets `IX_BOARD_MERGE_GATE=report-only`, so
+it blocks nothing; remove that word to enforce.
 
 - Install an `ix-board` that has `review gate` first. An older one exits 2 for
-  the unknown command, which blocks every `Bash` call.
+  the unknown command, which blocks every `Bash` call, in `report-only` mode too.
 - Keep the hook's `timeout` above `--timeout`. Claude Code runs the command when
   a hook times out, so the gate must answer first.
-
-It does not recognise a merge by an alias, a script, `gh api`, another tool or a
-command whose words come from variables. It keeps a cooperating lead from merging
-too early. It is not a security boundary.
+- Leave `--repo-dir` out of a hook that serves several repositories. A checkout
+  of another repository than the pull request's is refused.
 
 ## ix-board flow check
 
@@ -346,8 +386,8 @@ derived.
 
 When the pack has `required_reviews`, `review_recorded` is true only when every
 method in it has a record for the current head. The fact's `detail` names the
-methods without one. `flow check` has no checkout, so it does not see methods
-that only a repository's assurance profile requires.
+methods without one. `flow check` does not read assurance profiles, so it does not
+see methods that only a profile requires.
 
 Only records written by `ix-board review post` count as reviews. A change whose
 review was posted as a plain comment is reported as not reviewed.

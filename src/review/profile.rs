@@ -4,17 +4,14 @@
 //! The review methods a repository's own assurance profiles require: the frontmatter of its
 //! `AssuranceProfile` records, which the engineering-assurance module defines.
 
-use std::fs;
-use std::path::{Path, PathBuf};
-
 use ix_trace_rs::implements;
 use serde::Deserialize;
 
+use crate::fleet::github::MarkdownFile;
+
 /// Where a repository keeps its typed records.
-const RECORDS: &str = "spec";
+pub(super) const RECORDS: &str = "spec";
 const PROFILE_TYPE: &str = "AssuranceProfile";
-/// Directories below [`RECORDS`] a search enters.
-const MAX_DEPTH: usize = 8;
 
 /// The members of the record that decide its review methods. The module's schema owns the rest.
 #[derive(Deserialize)]
@@ -82,49 +79,17 @@ fn operations(text: &str) -> Result<Vec<String>, String> {
     })
 }
 
-/// The Markdown files under `dir`, in name order. Links are not followed.
-fn markdown(dir: &Path, depth: usize, found: &mut Vec<PathBuf>) -> Result<(), String> {
-    let unread = |error: std::io::Error| format!("cannot read {}: {error}", dir.display());
-    let mut entries = fs::read_dir(dir)
-        .and_then(Iterator::collect::<Result<Vec<_>, _>>)
-        .map_err(unread)?;
-    entries.sort_by_key(fs::DirEntry::file_name);
-    for entry in entries {
-        let kind = entry.file_type().map_err(unread)?;
-        let path = entry.path();
-        if kind.is_dir() {
-            if depth == 0 {
-                return Err(format!("{} is nested too deep to search", path.display()));
-            }
-            markdown(&path, depth - 1, found)?;
-        } else if kind.is_file() && path.extension().is_some_and(|extension| extension == "md") {
-            found.push(path);
-        }
-    }
-    Ok(())
-}
-
-/// The operations every active profile in `require` mode of `checkout` names, each once.
+/// The operations every active profile in `require` mode among `files` names, each once.
 ///
 /// # Errors
 ///
-/// The checkout is missing or a profile cannot be read; the message names the file.
+/// A profile cannot be parsed; the message names the file.
 #[implements("FR-067-AC-11")]
-pub(super) fn required_operations(checkout: &Path) -> Result<Vec<String>, String> {
-    if !checkout.is_dir() {
-        return Err(format!("no checkout at {}", checkout.display()));
-    }
-    let records = checkout.join(RECORDS);
-    let mut files = Vec::new();
-    if records.is_dir() {
-        markdown(&records, MAX_DEPTH, &mut files)?;
-    }
+pub(super) fn required_operations(files: &[MarkdownFile]) -> Result<Vec<String>, String> {
     let mut required = Vec::new();
     for file in files {
-        let text = fs::read_to_string(&file)
-            .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
-        for operation in operations(&text)
-            .map_err(|error| format!("assurance profile {}: {error}", file.display()))?
+        for operation in
+            operations(&file.text).map_err(|error| format!("{}: {error}", file.path))?
         {
             if !required.contains(&operation) {
                 required.push(operation);

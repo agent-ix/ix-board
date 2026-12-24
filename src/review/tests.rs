@@ -18,6 +18,7 @@ use super::{
     sr_file::SrFile,
 };
 use crate::MarkerComment;
+use crate::fleet::github::MarkdownFile;
 use crate::tracker::{GraphQl, LabelChange, LinearTracker, Ticket, Tracker};
 
 fn head(c: char) -> String {
@@ -151,6 +152,12 @@ struct Fake {
     identifier: Option<String>,
     /// Make every ticket read fail.
     down: bool,
+    /// The Markdown files of the repository's `spec/`.
+    files: Vec<MarkdownFile>,
+    /// Make every read of them fail.
+    github_down: bool,
+    /// The repository and commit of each read of them.
+    reads: RefCell<Vec<String>>,
 }
 
 impl Tracker for Fake {
@@ -1529,6 +1536,16 @@ fn run(fake: &Fake, args: &[&str]) -> (u8, serde_json::Value) {
     let env = super::Env {
         tracker: &tracker,
         diff: &diff,
+        records: &|repository, commit| {
+            fake.reads
+                .borrow_mut()
+                .push(format!("{repository} {commit}"));
+            if fake.github_down {
+                Err("HTTP 502".to_owned())
+            } else {
+                Ok(fake.files.clone())
+            }
+        },
         gate: &|_, _| panic!("not a gate test"),
     };
     let cli = Cli::try_parse_from(std::iter::once("review").chain(args.iter().copied())).unwrap();
@@ -1952,7 +1969,7 @@ fn a_pack_requires_its_methods_and_a_flag_only_adds() {
                 { "method": "gap-analysis", "from": "pack" },
             ])
         );
-        assert_eq!(json["assurance_profile_read"], false);
+        assert_eq!(json["assurance_profile_read"], true);
     }
 
     let both = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
@@ -2027,17 +2044,63 @@ fn a_declared_method_needs_a_record_for_the_head() {
     );
     let (code, json) = ready_run(&fake, 'b', &pack);
     assert_eq!(code, 0, "{json}");
+
+    // A review of the older head posted after that round is not carried by it.
+    posted(&fake, &review_request("spec-review", 'a'), &clean("SR-003"));
+    let mut fake = fake;
+    fake.files = vec![record_file(
+        "spec/AP-001.md",
+        &profile("active", "require", "[spec-review]"),
+    )];
+    let (code, json) = ready_run(&fake, 'b', &pack);
+    assert_eq!(code, 1);
+    assert!(
+        json["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!({
+                "reason": "method_not_reviewed",
+                "method": "spec-review",
+                "reviewed_head": head('a'),
+            })),
+        "{json}"
+    );
 }
 
-/// A checkout whose `spec/` holds these records.
-fn checkout(records: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
-    for (path, text) in records {
-        let path = dir.path().join(path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
+#[test]
+#[trace("FR-067-AC-10")]
+fn a_required_method_matches_only_a_record_with_the_same_text() {
+    let mut fake = holding(recorded(&[
+        ("code-review", 'a'),
+        ("gap-analysis", 'a'),
+        ("spec-review/integrity", 'a'),
+    ]));
+    for (required, code) in [("spec-review/integrity", 0), ("spec-review", 1)] {
+        fake.files = vec![record_file(
+            "spec/AP-001.md",
+            &profile("active", "require", &format!("[{required}]")),
+        )];
+        let (found, json) = ready_run(&fake, 'a', &["--pack", pack_dir()]);
+        assert_eq!(found, code, "{json}");
+        let (found, json) = ready_run(&fake, 'a', &["--method", required]);
+        assert_eq!(found, code, "{json}");
     }
-    dir
+    assert_eq!(
+        ready_run(
+            &holding(recorded(&[("spec-review", 'a')])),
+            'a',
+            &["--method", "spec-review/integrity"]
+        )
+        .0,
+        1
+    );
+}
+
+fn record_file(path: &str, text: &str) -> MarkdownFile {
+    MarkdownFile {
+        path: path.to_owned(),
+        text: text.to_owned(),
+    }
 }
 
 fn profile(status: &str, mode: &str, operations: &str) -> String {
@@ -2049,14 +2112,11 @@ fn profile(status: &str, mode: &str, operations: &str) -> String {
 #[test]
 #[trace("FR-067-AC-11")]
 fn an_active_assurance_profile_in_require_mode_adds_its_operations() {
-    let fake = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
+    let mut fake = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
+    let pack = ["--pack", pack_dir()];
     let requires = profile("active", "require", "[code-review, spec-review]");
-    let run = |dir: &tempfile::TempDir| {
-        let dir = dir.path().to_str().unwrap();
-        ready_run(&fake, 'a', &["--pack", pack_dir(), "--repo-dir", dir])
-    };
-
-    let (code, json) = run(&checkout(&[("spec/assurance/AP-001.md", &requires)]));
+    fake.files = vec![record_file("spec/assurance/AP-001.md", &requires)];
+    let (code, json) = ready_run(&fake, 'a', &pack);
     assert_eq!(code, 1);
     assert_eq!(json["reasons"], serde_json::json!([missing("spec-review")]));
     assert_eq!(json["assurance_profile_read"], true);
@@ -2064,49 +2124,108 @@ fn an_active_assurance_profile_in_require_mode_adds_its_operations() {
         json["required_methods"][2],
         serde_json::json!({ "method": "spec-review", "from": "assurance_profile" })
     );
+    // It is read from the pull request's repository at the head to merge.
+    assert_eq!(
+        *fake.reads.borrow(),
+        [format!("example-org/example-repo {}", head('a'))]
+    );
 
-    let recommends = profile("active", "recommend", "[spec-review]");
-    let proposed = profile("proposed", "require", "[spec-review]");
-    let retired = profile("retired", "require", "[spec-review]");
-    let mention = "---\ntitle: a note\n---\n\ntype: AssuranceProfile\nmode: require\n";
-    let (code, json) = run(&checkout(&[
-        ("spec/AP-001.md", &recommends),
-        ("spec/AP-002.md", &proposed),
-        ("spec/AP-003.md", &retired),
-        ("spec/note.md", mention),
-        ("spec/AP-004.txt", &requires),
-        ("tests/fixtures/AP-005.md", &requires),
-    ]));
-    assert_eq!((code, &json["assurance_profile_read"]), (0, &true.into()));
-    assert_eq!(run(&checkout(&[])).0, 0);
-
-    // Without a pack, and without a named checkout, no profile is read.
-    let dir = checkout(&[("spec/AP-001.md", &requires)]);
-    let path = dir.path().to_str().unwrap();
-    let (code, json) = ready_run(&fake, 'a', &["--repo-dir", path]);
+    // Without a pack nothing is read.
+    fake.reads.borrow_mut().clear();
+    let (code, json) = ready_run(&fake, 'a', &[]);
     assert_eq!((code, &json["assurance_profile_read"]), (0, &false.into()));
+    assert!(fake.reads.borrow().is_empty());
+
+    let mention = "---\ntitle: a note\n---\n\ntype: AssuranceProfile\nmode: require\n";
+    fake.files = vec![
+        record_file(
+            "spec/AP-001.md",
+            &profile("active", "recommend", "[spec-review]"),
+        ),
+        record_file(
+            "spec/AP-002.md",
+            &profile("proposed", "require", "[spec-review]"),
+        ),
+        record_file(
+            "spec/AP-003.md",
+            &profile("retired", "require", "[spec-review]"),
+        ),
+        record_file("spec/note.md", mention),
+    ];
+    let (code, json) = ready_run(&fake, 'a', &pack);
+    assert_eq!((code, &json["assurance_profile_read"]), (0, &true.into()));
 }
 
 #[test]
 #[trace("FR-067-AC-11")]
-fn a_profile_or_checkout_that_cannot_be_read_is_an_error() {
-    let fake = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
+fn a_profile_that_may_be_unread_is_an_error() {
+    let mut fake = holding(recorded(&[("code-review", 'a'), ("gap-analysis", 'a')]));
     let broken = "---\ntype: AssuranceProfile\nstatus: [active\n---\n";
     let unknown = profile("active", "sometimes", "[spec-review]");
-    for text in [broken, unknown.as_str()] {
-        let dir = checkout(&[("spec/AP-001.md", text)]);
-        let path = dir.path().to_str().unwrap();
-        let (code, json) = ready_run(&fake, 'a', &["--pack", pack_dir(), "--repo-dir", path]);
-        assert_eq!(code, 3, "{json}");
-        assert!(json["message"].as_str().unwrap().contains("AP-001.md"));
+    for (files, down, named) in [
+        (
+            vec![record_file("spec/AP-001.md", broken)],
+            false,
+            "spec/AP-001.md",
+        ),
+        (
+            vec![record_file("spec/AP-002.md", &unknown)],
+            false,
+            "spec/AP-002.md",
+        ),
+        (Vec::new(), true, "HTTP 502"),
+    ] {
+        (fake.files, fake.github_down) = (files, down);
+        let (code, json) = ready_run(&fake, 'a', &["--pack", pack_dir()]);
+        assert_eq!((code, &json["error"]), (4, &"assurance_profile".into()));
+        assert!(json["message"].as_str().unwrap().contains(named), "{json}");
     }
-    let gone = ["--pack", pack_dir(), "--repo-dir", "/nonexistent/repo"];
-    let (code, json) = ready_run(&fake, 'a', &gone);
+
+    // Without an owner the repository is not known.
+    let at = head('a');
+    let short = ["--ticket", "EX-7", "--pr", "example-repo#42", "--head", &at];
+    let short = [&["merge-ready"], &short[..]].concat();
+    let (code, json) = run(&fake, &[&short[..], &["--pack", pack_dir()]].concat());
     assert_eq!(code, 3);
-    assert!(
-        json["message"]
-            .as_str()
-            .unwrap()
-            .contains("/nonexistent/repo")
-    );
+    assert!(json["message"].as_str().unwrap().contains("<owner>/<repo>"));
+    assert_eq!(run(&fake, &short).0, 0);
+}
+
+#[test]
+#[trace("FR-067-AC-12")]
+fn a_checkout_of_another_repository_is_an_error() {
+    let fake = holding(recorded(&[("code-review", 'a')]));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+    let git = |args: &[&str]| {
+        let done = std::process::Command::new("git")
+            .args(["-C", path])
+            .args(args)
+            .status();
+        assert!(done.unwrap().success());
+    };
+    let ready = |dir: &str| ready_run(&fake, 'a', &["--repo-dir", dir]);
+    git(&["init", "-q"]);
+    let other = "https://github.com/example-org/other-example-repo";
+    git(&["remote", "add", "origin", other]);
+    for wrong in [path, "/nonexistent/repo"] {
+        let (code, json) = ready(wrong);
+        assert_eq!(code, 3, "{json}");
+        let message = json["message"].as_str().unwrap();
+        assert!(message.contains(wrong) && message.contains("example-org/example-repo"));
+    }
+    for right in [
+        "https://github.com/example-org/example-repo",
+        "https://github.com/example-org/example-repo.git",
+        "git@github.com:example-org/example-repo.git",
+        "ssh://git@github.com/Example-Org/example-repo.git/",
+    ] {
+        git(&["remote", "set-url", "origin", right]);
+        assert_eq!(ready(path).0, 0, "{right}");
+    }
+    // Any remote may name it.
+    git(&["remote", "set-url", "origin", other]);
+    let upstream = "https://github.com/example-org/example-repo";
+    git(&["remote", "add", "upstream", upstream]);
+    assert_eq!(ready(path).0, 0);
 }

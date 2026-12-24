@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ix-board review gate --pack /absolute/path/to/pack --timeout 45s",
+            "command": "IX_BOARD_MERGE_GATE=report-only ix-board review gate --pack /absolute/path/to/pack --timeout 45s",
             "timeout": 60
           }
         ]
