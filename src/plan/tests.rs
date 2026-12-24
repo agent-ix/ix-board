@@ -181,7 +181,7 @@ fn a_declared_move_changes_the_state_and_records_who_when_what_from_and_to() {
         to: Some("Cleared".to_owned()),
         ..Event::default()
     };
-    assert_eq!(events, [expected.clone()]);
+    assert_eq!(events, std::slice::from_ref(&expected));
     assert_eq!(desk.plan.history.last(), Some(&expected));
     let status = desk.plan.status("EX-1").unwrap();
     assert_eq!(
