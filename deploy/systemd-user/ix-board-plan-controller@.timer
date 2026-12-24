@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=Run the ix-board plan controller for program %i every five minutes
+
+[Timer]
+OnStartupSec=60s
+OnUnitInactiveSec=300s
+AccuracySec=1s
+Unit=ix-board-plan-controller@%i.service
+
+[Install]
+WantedBy=timers.target

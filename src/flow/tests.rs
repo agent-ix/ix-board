@@ -1519,3 +1519,45 @@ fn the_pack_names_the_state_from_the_facts() {
     let dir = edited("pack.json", |text| text.replace("\"when\"", "\"if\""));
     assert_eq!(Pack::load(dir.path()).unwrap_err().code, FlowCode::Pack);
 }
+
+#[test]
+#[trace("FR-067-AC-13")]
+fn the_pack_comes_from_the_flag_else_the_configuration_file() {
+    let config: toml::Value = toml::from_str("[flow]\npack = \"/declared\"\n").unwrap();
+    let unnamed = PackDir::default();
+    assert_eq!(
+        unnamed.resolved(Some(&config)).unwrap(),
+        Some("/declared".into())
+    );
+    assert_eq!(unnamed.resolved(None).unwrap(), None);
+    let other: toml::Value = toml::from_str("[cache]\nttl = 1\n").unwrap();
+    assert_eq!(unnamed.resolved(Some(&other)).unwrap(), None);
+    let named = PackDir {
+        pack: Some("/flag".into()),
+    };
+    assert_eq!(named.resolved(Some(&config)).unwrap(), Some("/flag".into()));
+    let wrong: toml::Value = toml::from_str("[flow]\npack = 3\n").unwrap();
+    assert_eq!(
+        unnamed.resolved(Some(&wrong)).unwrap_err().code,
+        FlowCode::Pack
+    );
+}
+
+#[test]
+#[trace("FR-067-AC-13")]
+fn a_pack_the_configuration_file_declares_is_loaded_and_the_file_is_read_only_without_a_flag() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs/change");
+    let config =
+        toml::from_str::<toml::Value>(&format!("[flow]\npack = {:?}\n", dir.to_str().unwrap()))
+            .unwrap();
+    let pack = PackDir::default()
+        .load_with(|| Ok(Some(config.clone())))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pack.lifecycle, "EXAMPLE-JOB");
+    // A flag is read without the file.
+    let named = PackDir { pack: Some(dir) };
+    let unread =
+        || -> Result<Option<toml::Value>, super::FlowError> { panic!("the file was read") };
+    assert!(named.load_with(unread).unwrap().is_some());
+}

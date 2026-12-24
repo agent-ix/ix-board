@@ -206,12 +206,12 @@ The required review methods are declared, not chosen by the caller:
 
 | `from` | Methods |
 |--------|---------|
-| `pack` | `required_reviews.methods` of the rule pack given with `--pack` or `IX_BOARD_FLOW_PACK` |
+| `pack` | `required_reviews.methods` of the rule pack given with `--pack` or `IX_BOARD_FLOW_PACK`, else the directory `[flow] pack` names in `~/.config/ix-board/config.toml` |
 | `assurance_profile` | `review_policy.operations` of each active `AssuranceProfile` record in mode `require` under `spec/` of the repository, read from GitHub at `--head`; read only with a pack |
 | `flag` | each `--method`, which adds a method and never removes one |
 
 The JSON lists them in `required_methods` and says `required_from: "pack"`, or
-`"flags"` when no pack is named. Without a pack only `--method` counts.
+`"flags"` when no pack is named by the flag, the environment or the configuration file. Without a pack only `--method` counts.
 `assurance_profile_read` says whether the profiles were read.
 
 With a pack, name the pull request as `<owner>/<repo>#<n>`. The command exits 4
@@ -659,6 +659,18 @@ as `NOT MADE` with the reason. A run that makes no move writes nothing. An opera
 without `when` or `when_broken` needs judgement and is never made by it. Run it on a
 schedule with a cadence job of kind `plan_controller`, whose command is
 `["plan", "--program", "<program>", "<pack flags>", "controller"]`.
+
+The repository ships a systemd user timer that runs it every five minutes, without a cadence
+manifest. Write the pack settings into `~/.config/ix-board/plan-controller.env`, one
+`NAME=value` per line (`IX_BOARD_PLAN_CHANGE_PACK`, `IX_BOARD_PLAN_BATCH_PACK`,
+`IX_BOARD_PLAN_LANDING_PACK`, `IX_BOARD_FLOW_PACK`, `IX_BOARD_FSL`), then install it:
+
+```bash
+make install-plan-controller PROGRAM=<program>
+```
+
+It copies `deploy/systemd-user/ix-board-plan-controller@.{service,timer}` to
+`~/.config/systemd/user/` and enables `ix-board-plan-controller@<program>.timer`.
 
 The members of a batch or landing group change freely while it is in its start
 state. After that they change only by an operation its lifecycle declares, which
