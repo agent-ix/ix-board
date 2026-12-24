@@ -1,0 +1,24 @@
+language "ix:native" edition "1-draft";
+domain "example/lorry";
+object Bound {
+  most: Integer;
+}
+population bounds: Bound;
+object LorryNotTooFullFacts {
+  members: Integer;
+  limits: Bound;
+}
+population lorryNotTooFull: LorryNotTooFullFacts;
+object LorryClosesFacts {
+  taking_members: Boolean;
+  members: Integer;
+  observed_at: Integer;
+  first_member_at: Integer;
+  limits: Bound;
+}
+population lorryCloses: LorryClosesFacts;
+object LorryDrivenFacts {
+  driver_hours: Integer;
+  limits: Bound;
+}
+population lorryDriven: LorryDrivenFacts;

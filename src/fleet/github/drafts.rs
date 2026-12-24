@@ -30,7 +30,7 @@ impl DraftChanges {
     /// Whether the pull request, which is a draft now if `draft`, was one at `at`; `None` when
     /// that is before the earliest change known.
     #[must_use]
-    #[implements("FR-073-AC-2")]
+    #[implements("FR-078-AC-2")]
     pub fn draft_at(&self, draft: bool, at: i64) -> Option<bool> {
         match self.last(at) {
             Some((ready, _)) => Some(!ready),
@@ -90,7 +90,7 @@ impl PullRequestReads {
     /// # Errors
     ///
     /// They could not be read or decoded; nothing partial is returned.
-    #[implements("FR-073-AC-1")]
+    #[implements("FR-078-AC-1")]
     pub fn draft_changes(
         &self,
         repository: &str,
@@ -168,7 +168,7 @@ mod tests {
     use super::*;
 
     #[test]
-    #[trace("FR-073-AC-1", "FR-073-AC-2")]
+    #[trace("FR-078-AC-1", "FR-078-AC-2")]
     fn the_draft_state_of_a_moment_comes_from_the_events_before_it() {
         let event = |kind: &str, minute: u32| {
             format!(r#"{{"__typename":"{kind}","createdAt":"2026-01-01T00:0{minute}:00Z"}}"#)

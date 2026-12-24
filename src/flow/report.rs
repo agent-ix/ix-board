@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Agent-IX
 
 //! `flow report`: the pack's measures, the bottlenecks and the standing of each owner, read from
-//! an observation log (FR-075). The pack declares every measure, owner, source and target.
+//! an observation log (FR-077). The pack declares every measure, owner, source and target.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -361,11 +361,13 @@ fn owners(measures: &[MeasureReading]) -> Vec<OwnerStanding> {
 /// The readings from `start` up to, not including, `until`, and how many there are. A log holds a
 /// line only when something changed, so a change that rests in a state has none inside the
 /// window: its last reading before `start` stands in as a reading at `start`, with its findings,
-/// because a rule it breaks is still broken.
+/// because a rule it breaks is still broken. A change in a state in `finished` has ended, and a
+/// rule it broke does not count in a later window.
 fn window(
     readings: &Readings,
     start: Option<i64>,
     until: Option<i64>,
+    finished: &BTreeSet<String>,
 ) -> (Vec<(i64, Observation)>, usize) {
     let mut carried = BTreeMap::<&str, &(i64, Observation)>::new();
     let mut inside = Vec::new();
@@ -383,7 +385,15 @@ fn window(
     let count = inside.len();
     let mut all = Vec::with_capacity(carried.len() + count);
     for (_, observation) in carried.into_values() {
-        all.push((start.unwrap_or_default(), observation.clone()));
+        let mut stands_in = observation.clone();
+        if observation
+            .state
+            .as_ref()
+            .is_some_and(|state| finished.contains(state))
+        {
+            stands_in.findings.clear();
+        }
+        all.push((start.unwrap_or_default(), stands_in));
     }
     all.extend(inside);
     (all, count)
@@ -397,11 +407,11 @@ fn window(
 ///
 /// [`FlowCode::Log`] when there is no reading to report on.
 #[implements(
-    "FR-075-AC-1",
-    "FR-075-AC-2",
-    "FR-075-AC-3",
-    "FR-075-AC-4",
-    "FR-075-AC-5"
+    "FR-077-AC-1",
+    "FR-077-AC-2",
+    "FR-077-AC-3",
+    "FR-077-AC-4",
+    "FR-077-AC-5"
 )]
 pub fn report(
     pack: &Pack,
@@ -411,7 +421,7 @@ pub fn report(
 ) -> Result<Report, FlowError> {
     let end = readings.last().map_or(0, |(at, _)| *at);
     let start = baseline_until.or(from);
-    let (current, current_new) = window(readings, start, None);
+    let (current, current_new) = window(readings, start, None, &pack.final_states);
     if current_new == 0 {
         return Err(FlowError::new(
             FlowCode::Log,
@@ -424,7 +434,7 @@ pub fn report(
     let stays = stays_in(readings, start, None, end);
     let measures = readings_of(pack, &current, &stays);
     let improvement = baseline_until.map(|until| {
-        let (before, _) = window(readings, from, Some(until));
+        let (before, _) = window(readings, from, Some(until), &pack.final_states);
         let before_stays = stays_in(readings, from, Some(until), until);
         let earlier = readings_of(pack, &before, &before_stays);
         Improvement {
@@ -528,7 +538,7 @@ fn bottleneck_line(bottleneck: &Bottleneck) -> String {
 impl Report {
     /// The report as text; `brief` keeps what is out of range, incomplete or slowest.
     #[must_use]
-    #[implements("FR-075-AC-6")]
+    #[implements("FR-077-AC-6")]
     pub fn render_text(&self, brief: bool) -> String {
         let mut out = format!(
             "{} readings of {} items, {} to {}\n",
@@ -602,7 +612,7 @@ fn time_flag(name: &str, text: &str) -> Result<i64, FlowError> {
 /// # Errors
 ///
 /// The pack is missing or invalid, or the log cannot be read or has no reading to report on.
-#[implements("FR-075-AC-1", "FR-075-AC-7")]
+#[implements("FR-077-AC-1", "FR-077-AC-7")]
 pub fn run(args: &ReportArgs, json: bool) -> Result<bool, FlowError> {
     let pack = args.dir.load()?.ok_or_else(|| {
         FlowError::new(

@@ -30,3 +30,5 @@ An existing scheduled coordinator wake whose native Stop runs this program's con
 Guard outcomes and scope or ownership conflicts override unconditional staffing or queue-fill targets; `WAITING`, `UNKNOWN` and `NO_READY_WORK` do not justify an idle push or repeated task creation. An old parent turn-close needs trustworthy current worker/build coverage and the latest owned activity/completion before it can establish idle age; recent completion or unknown history prevents inheriting that old age.
 
 The shared check observes fleet evidence without consuming fleet tick actions or completing assignments. It writes only its own observation/cache/reminder state, alongside reuse of the fleet evidence cache. Keep minder and orchestrator action delivery in their established workflow.
+
+When the program has a stored plan, choose the work for an idle lane with `ix-board plan next --program <program> --lane <lane>`. Record decisions there: `plan assign` for a new owner, `plan hold --reason` for a wait, and `plan eject --reason` for a member that keeps its batch or landing group from going on. See the `ix-board-planning` skill, "Work from the stored plan".

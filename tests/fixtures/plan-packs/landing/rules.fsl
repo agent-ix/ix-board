@@ -1,0 +1,12 @@
+language "ix:native" edition "1-draft";
+profile P = "filament.model.complete/v1";
+model M = "example/lorry";
+invariant LorryNotTooFull using P on M::LorryNotTooFullFacts at current {
+  self.members <= deref(self.limits).most
+}
+invariant LorryCloses using P on M::LorryClosesFacts at current {
+  (self.taking_members and self.members >= 1) implies self.observed_at - self.first_member_at <= deref(self.limits).most
+}
+invariant LorryDriven using P on M::LorryDrivenFacts at current {
+  self.driver_hours <= deref(self.limits).most
+}

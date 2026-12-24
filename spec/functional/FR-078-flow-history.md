@@ -1,5 +1,5 @@
 ---
-id: FR-073
+id: FR-078
 title: Rebuild the past states of a program's changes as an observation log
 type: FR
 relationships:
@@ -12,7 +12,7 @@ relationships:
 provenance:
   source: SWM-1034
 ---
-# FR-073: Rebuild the past states of a program's changes as an observation log
+# FR-078: Rebuild the past states of a program's changes as an observation log
 
 ## Description
 
@@ -78,14 +78,14 @@ The command reports the window, the number of changes and lines, the number of l
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-073-AC-1 | A change whose records carry known times gives one reading at each moment its facts changed, in time order, with the state `flow check` derives from the facts of that moment. | Test |
-| FR-073-AC-2 | A fact whose value at a moment no record gives is missing with the reason. When such a fact decides the state, the line has a null `state` and a `state_reason` that names the fact and the reason. | Test |
-| FR-073-AC-3 | The head at a moment is the commit the last push up to then left, and review facts are those of the review comments up to then for that head. | Test |
-| FR-073-AC-4 | The state of a ticket at a moment comes from its Linear history, also for a ticket that was completed, reopened and completed again. A blocked-by relation counts from its creation. A ticket whose history needs more than one page is read to the end. | Test |
-| FR-073-AC-5 | `findings` of a past line lists each rule the facts of the moment break and no rule they cannot decide. | Test |
-| FR-073-AC-6 | The same records and window give the same bytes, ordered by time, repository and number. | Test |
-| FR-073-AC-7 | An existing log is left unchanged and is an error with exit 4 before any source is read. | Test |
-| FR-073-AC-8 | A source that was not read is listed in the report, its facts are missing with the reason in every reading it bears on, and the command exits 1. | Test |
+| FR-078-AC-1 | A change whose records carry known times gives one reading at each moment its facts changed, in time order, with the state `flow check` derives from the facts of that moment. | Test |
+| FR-078-AC-2 | A fact whose value at a moment no record gives is missing with the reason. When such a fact decides the state, the line has a null `state` and a `state_reason` that names the fact and the reason. | Test |
+| FR-078-AC-3 | The head at a moment is the commit the last push up to then left, and review facts are those of the review comments up to then for that head. | Test |
+| FR-078-AC-4 | The state of a ticket at a moment comes from its Linear history, also for a ticket that was completed, reopened and completed again. A blocked-by relation counts from its creation. A ticket whose history needs more than one page is read to the end. | Test |
+| FR-078-AC-5 | `findings` of a past line lists each rule the facts of the moment break and no rule they cannot decide. | Test |
+| FR-078-AC-6 | The same records and window give the same bytes, ordered by time, repository and number. | Test |
+| FR-078-AC-7 | An existing log is left unchanged and is an error with exit 4 before any source is read. | Test |
+| FR-078-AC-8 | A source that was not read is listed in the report, its facts are missing with the reason in every reading it bears on, and the command exits 1. | Test |
 
 ## Dependencies
 

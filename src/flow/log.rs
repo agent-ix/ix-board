@@ -143,7 +143,7 @@ fn failed(path: &Path, reason: impl std::fmt::Display) -> FlowError {
 /// # Errors
 ///
 /// [`FlowCode::Log`] when the path exists.
-#[implements("FR-073-AC-7")]
+#[implements("FR-078-AC-7")]
 pub(super) fn absent(path: &Path) -> Result<(), FlowError> {
     if path.symlink_metadata().is_ok() {
         return Err(failed(path, "it exists, and history starts a new log"));
@@ -156,7 +156,7 @@ pub(super) fn absent(path: &Path) -> Result<(), FlowError> {
 /// # Errors
 ///
 /// [`FlowCode::Log`] when the file exists or cannot be written.
-#[implements("FR-073-AC-6", "FR-073-AC-7")]
+#[implements("FR-078-AC-6", "FR-078-AC-7")]
 pub(super) fn create(path: &Path, observations: &[Observation]) -> Result<(), FlowError> {
     let mut lines = Vec::new();
     for observation in observations {
@@ -178,7 +178,7 @@ pub(super) fn create(path: &Path, observations: &[Observation]) -> Result<(), Fl
 ///
 /// [`FlowCode::Log`] when the file cannot be read or a line is not an observation. A last line
 /// without a line end is left out.
-#[implements("FR-075-AC-1")]
+#[implements("FR-077-AC-1")]
 pub(super) fn readings(path: &Path, lifecycle: &str) -> Result<Vec<(i64, Observation)>, FlowError> {
     let file = std::fs::File::open(path).map_err(|error| failed(path, error))?;
     let mut lines = BufReader::new(file);

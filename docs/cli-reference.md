@@ -17,6 +17,7 @@ Commands:
   review         Record a review on the tracker ticket, or check whether a PR's review allows a merge
   problem        Report a broken tool, credential or host to the program's feedback project
   flow           Check a program's changes against a declared rule pack, or replay the pack's cases
+  plan           Show and change the stored plan of a program: its changes, batches and landing groups
   coordinator    Check scoped coordinator obligations and bounded Claude Stop reminders
   failures       Propose human-reviewed clusters for failed tests from stdin
   cache          Inspect shared cache and quota state without resolving credentials
@@ -447,7 +448,7 @@ Exit status is 0 when the log was written and every source was read, 1 when it
 was written and a source was not read, 3 when the pack, the program or the `fsl`
 binary is missing or invalid, and 4 when an `fsl` run failed, no repository could
 be read, or the log exists or could not be written.
-[FR-073](../spec/functional/FR-073-flow-history.md) gives the rule for each
+[FR-078](../spec/functional/FR-078-flow-history.md) gives the rule for each
 record.
 
 ## ix-board flow watch
@@ -521,7 +522,104 @@ not copied.
 Exit 0 when every measure is in range and complete, 1 when one is not, 3 when the
 pack is missing or invalid, 4 when the log cannot be read or has no reading in the
 window. With `--json` the report is one `flow-report/1` object.
-[FR-075](../spec/functional/FR-075-flow-report.md) gives the rules.
+[FR-077](../spec/functional/FR-077-flow-report.md) gives the rules.
+
+## ix-board plan
+
+Show and change the stored plan of a program: its changes, batches and landing
+groups, their order, lanes and waits, and the history of every command.
+
+```bash
+ix-board plan add TEAM-1 TEAM-2 TEAM-3 --repository example-org/example-repo
+ix-board plan batch create parser-fixes TEAM-1 TEAM-2 TEAM-3 --lane host-a:demo:one
+ix-board plan next --lane host-a:demo:one
+ix-board plan move TEAM-1 <operation>
+ix-board plan eject TEAM-3 --reason "waits for a decision"
+ix-board plan show parser-fixes
+```
+
+The plan is kept in the program document in the relay, so every host sees the
+same one. An `ix-board` older than this command cannot read a program document
+that holds a plan. Upgrade every host before you add the first item.
+
+Risk: an older `ix-board` calls a program document with a plan invalid and
+suggests `program delete`. Following that advice deletes the program and its
+plan, and the plan cannot be recovered. Do not delete a program on that advice;
+upgrade the `ix-board` instead.
+
+`plan` reads neither Linear nor GitHub. It does not check that a ticket exists,
+and a move states what the caller did or saw.
+
+| Command | Does |
+|---------|------|
+| `show [item]` | Prints the plan, or one item with its history |
+| `next [--lane <lane>]` | Prints what the lane takes next, then the rest of its queue and what waits |
+| `add <ticket>… --repository <owner/name>` | Puts tickets in the plan |
+| `batch create <name> <ticket>… [--lane <lane>]` | Groups changes of one repository into a batch |
+| `batch add`, `batch remove <name> <ticket>…` | Changes the members of a batch |
+| `batch split <name> --into <new> <ticket>…` | Moves members to a new batch |
+| `batch merge <into> <from>` | Appends one batch to another |
+| `landing create <name> --repository <owner/name> [--lane <lane>]` | Creates a landing group |
+| `landing add <group> <batch>` | Adds a batch to a landing group |
+| `landing order <group>`, `order <item>` with `--before <item>`, `--after <item>`, `--first` or `--last` | Moves an item within its queue |
+| `assign <item> <lane>`, `assign <item> --none` | Gives an item to a lane, or takes it back |
+| `move <item> <operation> [--to <state>]` | Makes one move of the item's lifecycle |
+| `hold <item> --reason <text> [--on <what>] [--operation <name>]` | Puts an item in a wait |
+| `release <item>` | Ends the wait; the item returns to the state it left |
+| `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the rest go on |
+
+### Where states and limits come from
+
+`ix-board` holds no state, move or limit of its own. Each kind of item has a
+rule pack whose `lifecycle_file` declares its states and moves. Name each pack
+that a command needs; `show` needs none.
+
+| Input | Flag | Environment | Default |
+|-------|------|-------------|---------|
+| Pack of changes | `--change-pack` | `IX_BOARD_PLAN_CHANGE_PACK` | none |
+| Pack of batches | `--batch-pack` | `IX_BOARD_PLAN_BATCH_PACK` | none |
+| Pack of landing groups | `--landing-pack` | `IX_BOARD_PLAN_LANDING_PACK` | none |
+| `fsl` binary, which checks the limits | `--fsl` | `IX_BOARD_FSL` | `fsl` on `PATH` |
+
+A move the lifecycle does not declare from the item's state is refused, naming
+the lifecycle. A command that would break a rule with a limit, such as the size
+of a batch, is refused, naming the limit, its amount and where it is declared.
+
+A guard is not checked yet. A move that has one is made, and the output and the
+history say `GUARD NOT CHECKED` with its name. Check it yourself before such a
+move.
+
+The members of a batch or landing group change freely while it is in its start
+state. After that they change only by an operation its lifecycle declares, which
+the command makes. Such operations, and `assign`, are not made with `plan move`.
+
+### Order
+
+`plan next` offers the lane's own items first, then items without a lane. Within
+those it goes from landing groups to batches to changes, from the state furthest
+along to the first, and then by the plan order. A batch is offered as one unit.
+An item that waits is listed with its reason and never offered. A change whose
+last batch ended is never offered either: it is listed as `left out`, with the
+batch and its final state. A change is judged by the batch of the last batch
+command that put it in or took it out: one that went on to a later batch, or was
+removed or ejected from it, is offered again. An ended landing group leaves out
+nothing, because its batches may still land.
+
+### Writes and output
+
+Each command is one write. It is checked again when another writer changed the
+program meanwhile. With `--revision <n>` it is refused unless the program is at
+that revision. A refused command writes nothing.
+
+With `--json` a change prints `plan-change/1` with the new `revision`, the
+`events` it recorded and the limit rules it `cannot_tell`. `show` prints
+`plan-show/1` and `next` prints `plan-next/1` with `queue` and `waiting`. An
+error is an object with `error`, a stable code, and `message`.
+
+Exit status is 0 when done, 2 when the command is refused, 3 for an unknown
+item or program, a missing or malformed pack or a missing `fsl`, and 4 when the
+relay or a rule run failed.
+[FR-075](../spec/functional/FR-075-stored-plan.md) states every rule.
 
 ## ix-board problem report
 
@@ -2268,3 +2366,19 @@ The `owners` table maps a lane to one or more ix-build owners when the formats d
 Linear attribution requires a lane-exclusive author ID; a shared human account cannot
 prove which lane wrote a comment. Missing mappings remain unknown. GitHub failures also
 remain unknown.
+
+## ix-board flow snapshot
+
+Check saved Prometheus query results and nightly trace extracts against the
+pack's rules. Stream monitors are not part of it.
+
+```bash
+ix-board flow snapshot --pack path/to/pack --metrics metrics.json --traces traces.json
+```
+
+`--metrics` takes a `flow-metrics/1` file: the query, the fact it fills, the
+label that names the subject and the `/api/v1/query` response. `--traces` takes
+a `flow-traces/1` file with one entry per trace. Both may repeat. The report has
+format `flow-snapshot-check/1`; exit status is as for `flow check`, and a query
+that could not be used is listed as not used.
+[FR-073](../spec/functional/FR-073-flow-snapshot-check.md) states the files.

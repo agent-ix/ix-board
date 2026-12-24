@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `flow check` and `flow replay` (FR-071), `flow history` (FR-073) and `flow watch` (FR-074).
+//! `flow check` and `flow replay` (FR-071), `flow history` (FR-078) and `flow watch` (FR-074).
 //!
 //! Two layers. [`pack`], [`fsl`], [`evaluate`] and [`replay`] take any rule pack and any facts
 //! and know neither a rule nor a fact by name; [`evaluate::evaluate`] is the entry. `observe`
-//! is one fact source, a program's pull requests. Another source fills
+//! is one fact source, a program's pull requests; the program's plan adds the facts it holds
+//! ([`crate::plan::facts`]). Another source fills
 //! [`evaluate::Subject`]s and calls the same function.
 
 pub mod check;
@@ -13,6 +14,9 @@ pub mod evaluate;
 pub mod fsl;
 pub mod history;
 pub mod log;
+pub mod measured;
+#[cfg(test)]
+mod measured_tests;
 pub(crate) mod observe;
 pub mod pack;
 mod past;
@@ -121,6 +125,23 @@ pub enum Command {
     /// Print the pack's measures against their targets, the bottlenecks and each owner's standing from a log.
     #[command(after_help = report::EXIT_HELP)]
     Report(report::ReportArgs),
+    /// Check saved Prometheus query results and nightly trace extracts against the pack's rules.
+    #[command(after_help = EXIT_HELP)]
+    Snapshot(SnapshotArgs),
+}
+
+/// `flow snapshot` inputs.
+#[derive(Args, Debug)]
+pub struct SnapshotArgs {
+    /// A `flow-metrics/1` file of saved Prometheus instant-query responses; repeatable.
+    #[arg(long, value_name = "FILE")]
+    pub metrics: Vec<PathBuf>,
+    /// A `flow-traces/1` nightly trace extract; repeatable.
+    #[arg(long, value_name = "FILE")]
+    pub traces: Vec<PathBuf>,
+    /// The pack and the evaluator.
+    #[command(flatten)]
+    pub pack: PackArgs,
 }
 
 /// Where the pack is, for every command that reads one.
@@ -183,7 +204,7 @@ impl PackArgs {
     }
 }
 
-#[implements("FR-071-AC-8", "FR-071-AC-9")]
+#[implements("FR-071-AC-8", "FR-071-AC-9", "FR-075-AC-15")]
 fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let (pack, evaluator) = args.pack.open()?;
     let program = resolve_program(&args.program)?;
@@ -193,6 +214,8 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
     let mut unavailable = Vec::new();
     let evidence = sources::live(&repositories, observed_at, window, &mut unavailable)?;
     let required = crate::review::ready::declared(&pack);
+    let mut subjects = observe::observe(&evidence, &required);
+    crate::plan::facts::supply(&program.scope().plan, &pack, &mut subjects, observed_at);
     let report = check::CheckReport {
         format: "flow-check/1",
         program: program.name().to_owned(),
@@ -200,7 +223,7 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
         merged_within_seconds: args.merged_within,
         repositories,
         pack: (&pack).into(),
-        assessment: evaluate::evaluate(&pack, &evaluator, observe::observe(&evidence, &required))?,
+        assessment: evaluate::evaluate(&pack, &evaluator, subjects)?,
         evaluator,
         unavailable,
     };
@@ -217,6 +240,21 @@ fn check_live(args: &CheckArgs, json: bool) -> Result<bool, FlowError> {
 fn resolve_program(name: &str) -> Result<crate::program_registry::ProgramDefinition, FlowError> {
     crate::program_registry::resolve_configured(name)
         .map_err(|error| FlowError::new(FlowCode::Program, error.to_string()))
+}
+
+#[implements("FR-073-AC-4")]
+fn check_snapshots(args: &SnapshotArgs, json: bool) -> Result<bool, FlowError> {
+    if args.metrics.is_empty() && args.traces.is_empty() {
+        return Err(FlowError::new(
+            FlowCode::Source,
+            "no snapshot: name one with --metrics or --traces",
+        ));
+    }
+    let (pack, evaluator) = args.pack.open()?;
+    let observed_at = crate::work_scope::now_ms().div_euclid(1000);
+    let report = measured::check(&pack, evaluator, &args.metrics, &args.traces, observed_at)?;
+    print(&report, report.render_text(), json);
+    Ok(report.clean())
 }
 
 fn print(report: &impl Serialize, text: String, json: bool) {
@@ -244,6 +282,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::History(args) => history::run(&args, json),
         Command::Watch(args) => watch::run(&args, json),
         Command::Report(args) => report::run(&args, json),
+        Command::Snapshot(args) => check_snapshots(&args, json),
     };
     match clean {
         Ok(true) => ExitCode::SUCCESS,

@@ -46,7 +46,7 @@ A repository or source that could not be read is reported and the pass goes on. 
 
 ### After a rebuilt log
 
-A past line (FR-073) does not list the rules that could not be told, and a present reading does. The first full read of a change after such a line can therefore append a reading with the same state.
+A past line (FR-078) does not list the rules that could not be told, and a present reading does. The first full read of a change after such a line can therefore append a reading with the same state.
 
 ### Changes the list no longer has
 

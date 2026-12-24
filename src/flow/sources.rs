@@ -152,7 +152,7 @@ pub(super) fn records(comments: &Comments) -> BTreeMap<String, Records> {
 }
 
 /// The comments [`review_records`] reads, by native ticket id.
-#[implements("FR-071-AC-6", "FR-073-AC-3")]
+#[implements("FR-071-AC-6", "FR-078-AC-3")]
 pub(super) fn review_comments(
     linear: &dyn GraphQl,
     prs: &[ChangePullRequest],
@@ -312,7 +312,7 @@ pub(super) fn listed(
 }
 
 /// The recorded pushes to the head branch of each pull request, oldest first; never empty.
-#[implements("FR-071-AC-5", "FR-073-AC-3")]
+#[implements("FR-071-AC-5", "FR-078-AC-3")]
 pub(super) fn pushes(
     github: &PullRequestReads,
     listed: &[(i64, ChangePullRequest)],

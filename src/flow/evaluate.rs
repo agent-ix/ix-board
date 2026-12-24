@@ -237,7 +237,7 @@ fn entered(entry: Option<&StatePattern>, subject: &Subject) -> Result<Observed, 
 }
 
 /// Why [`name_state`] gave `subject` no state; `None` when it has one.
-#[implements("FR-071-AC-12", "FR-073-AC-2")]
+#[implements("FR-071-AC-12", "FR-078-AC-2")]
 pub(super) fn unknown_state(pack: &Pack, subject: &Subject) -> Option<String> {
     if subject.state.is_some() {
         return None;

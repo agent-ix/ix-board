@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `flow report` (FR-075) on a log whose readings have known times.
+//! `flow report` (FR-077) on a log whose readings have known times.
 
 use std::collections::BTreeMap;
 
@@ -70,7 +70,7 @@ fn pack_with(measures: Vec<Measure>) -> Pack {
 }
 
 #[test]
-#[trace("FR-075-AC-3")]
+#[trace("FR-077-AC-3")]
 fn the_state_with_the_most_time_is_the_first_bottleneck_and_open_stays_run_to_the_log_end() {
     let report = report(&pack_with(vec![]), &log(), None, None).unwrap();
     let asked = &report.bottlenecks[0];
@@ -88,7 +88,7 @@ fn the_state_with_the_most_time_is_the_first_bottleneck_and_open_stays_run_to_th
 }
 
 #[test]
-#[trace("FR-075-AC-2", "FR-075-AC-4")]
+#[trace("FR-077-AC-2", "FR-077-AC-4")]
 fn a_measure_is_in_range_out_of_range_or_incomplete_and_names_what_is_missing() {
     let mut unowned = measure("m-own", MeasureKind::DwellMax, "Rework", Some(600));
     unowned.owner = None;
@@ -138,7 +138,7 @@ fn a_measure_is_in_range_out_of_range_or_incomplete_and_names_what_is_missing() 
 }
 
 #[test]
-#[trace("FR-075-AC-5")]
+#[trace("FR-077-AC-5")]
 fn the_improvement_run_compares_the_readings_since_a_time_with_those_before() {
     let pack = pack_with(vec![
         measure(
@@ -167,7 +167,7 @@ fn the_improvement_run_compares_the_readings_since_a_time_with_those_before() {
 }
 
 #[test]
-#[trace("FR-075-AC-1")]
+#[trace("FR-077-AC-1")]
 fn a_window_without_a_reading_is_refused_and_from_leaves_out_earlier_ones() {
     let pack = pack_with(vec![]);
     let kept = report(&pack, &log(), Some(400), None).unwrap();
@@ -177,7 +177,7 @@ fn a_window_without_a_reading_is_refused_and_from_leaves_out_earlier_ones() {
 }
 
 #[test]
-#[trace("FR-075-AC-6")]
+#[trace("FR-077-AC-6")]
 fn the_brief_leaves_out_what_is_in_range_and_all_but_the_three_slowest_states() {
     let mut fine = measure("m-fine", MeasureKind::DwellMax, "S1", Some(100));
     fine.owner = Some("calm".into());
@@ -208,7 +208,7 @@ fn the_brief_leaves_out_what_is_in_range_and_all_but_the_three_slowest_states() 
 }
 
 #[test]
-#[trace("FR-075-AC-3")]
+#[trace("FR-077-AC-3")]
 fn a_stay_that_began_before_the_window_counts_from_the_start_of_it() {
     let pack = pack_with(vec![measure(
         "m-asked",
@@ -232,7 +232,7 @@ fn a_stay_that_began_before_the_window_counts_from_the_start_of_it() {
 }
 
 #[test]
-#[trace("FR-075-AC-1")]
+#[trace("FR-077-AC-1")]
 fn the_log_is_read_back_by_time_and_an_unfinished_last_line_is_left_out() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.jsonl");
@@ -257,7 +257,7 @@ fn the_log_is_read_back_by_time_and_an_unfinished_last_line_is_left_out() {
 }
 
 #[test]
-#[trace("FR-075-AC-7")]
+#[trace("FR-077-AC-7")]
 fn a_pack_measure_must_name_a_state_or_rule_the_pack_has() {
     let with = |measures: &str| {
         let dir = edited("pack.json", |text| {
@@ -303,7 +303,7 @@ fn a_pack_measure_must_name_a_state_or_rule_the_pack_has() {
 }
 
 #[test]
-#[trace("FR-075-AC-3")]
+#[trace("FR-077-AC-3")]
 fn the_states_no_move_leaves_are_not_bottlenecks() {
     let mut pack = pack_with(vec![]);
     pack.final_states = ["Closed".to_owned()].into();
@@ -322,7 +322,7 @@ fn the_states_no_move_leaves_are_not_bottlenecks() {
 }
 
 #[test]
-#[trace("FR-075-AC-5")]
+#[trace("FR-077-AC-5")]
 fn a_change_that_never_moves_does_not_make_the_improvement_run_better() {
     let pack = pack_with(vec![
         measure(
@@ -352,7 +352,7 @@ fn a_change_that_never_moves_does_not_make_the_improvement_run_better() {
 }
 
 #[test]
-#[trace("FR-075-AC-4", "FR-075-AC-6")]
+#[trace("FR-077-AC-4", "FR-077-AC-6")]
 fn a_measure_without_an_owner_or_source_is_incomplete_shown_in_the_brief_and_not_clean() {
     let mut unowned = measure("m-own", MeasureKind::DwellMax, "Rework", Some(600));
     unowned.owner = None;
@@ -373,4 +373,30 @@ fn a_measure_without_an_owner_or_source_is_incomplete_shown_in_the_brief_and_not
     );
     assert!(brief.contains("missing: owner"), "{brief}");
     assert!(!brief.contains("every measure is in range"), "{brief}");
+}
+
+#[test]
+#[trace("FR-077-AC-5")]
+fn a_rule_a_finished_change_broke_before_the_split_does_not_count_after_it() {
+    let mut pack = pack_with(vec![measure(
+        "m-rule",
+        MeasureKind::ViolatingItems,
+        "SealedBeforeSent",
+        Some(0),
+    )]);
+    pack.final_states = ["Closed".to_owned()].into();
+    // C broke the rule and closed at 200; its closing line still lists the finding. D breaks the
+    // rule and has no later line.
+    let log = vec![
+        reading(100, "C", Some("Asked"), &["SealedBeforeSent"]),
+        reading(200, "C", Some("Closed"), &["SealedBeforeSent"]),
+        reading(250, "D", Some("Asked"), &["SealedBeforeSent"]),
+        reading(500, "Z", Some("Asked"), &[]),
+    ];
+    let report = report(&pack, &log, None, Some(300)).unwrap();
+    // After the split only D, which still stands, counts: C is finished.
+    assert_eq!(report.measures[0].value, Some(1));
+    let change = &report.improvement.unwrap().measures[0];
+    assert_eq!((change.before, change.after), (Some(2), Some(1)));
+    assert_eq!(change.better, Some(true));
 }

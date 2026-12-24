@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `flow history`: the past states of a program's changes as a new observation log (FR-073).
+//! `flow history`: the past states of a program's changes as a new observation log (FR-078).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -97,12 +97,12 @@ pub struct HistoryReport {
 
 impl HistoryReport {
     /// Whether every source was read.
-    #[implements("FR-073-AC-8")]
+    #[implements("FR-078-AC-8")]
     pub(super) fn clean(&self) -> bool {
         self.unavailable.is_empty()
     }
 
-    #[implements("FR-073-AC-8")]
+    #[implements("FR-078-AC-8")]
     pub(super) fn render_text(&self) -> String {
         let mut lines = vec![format!(
             "{} from {} to {}: {} readings of {} changes written to {}",
@@ -138,7 +138,7 @@ impl HistoryReport {
 
 /// Runs the pack on every reading and returns the lines in time order. A finding is a rule the
 /// facts of the moment break; one they cannot decide is left out.
-#[implements("FR-073-AC-1", "FR-073-AC-5", "FR-073-AC-6")]
+#[implements("FR-078-AC-1", "FR-078-AC-5", "FR-078-AC-6")]
 pub(super) fn observations(
     pack: &Pack,
     evaluator: &Evaluator,
@@ -178,7 +178,7 @@ pub(super) fn observations(
 
 /// The draft changes of each listed pull request. One that never changed needs no read. When the
 /// others cannot be read, the last change is known from the list and none before it.
-#[implements("FR-073-AC-2", "FR-073-AC-8")]
+#[implements("FR-078-AC-2", "FR-078-AC-8")]
 fn drafts(
     github: &PullRequestReads,
     listed: &[(i64, ChangePullRequest)],
@@ -215,7 +215,7 @@ fn drafts(
 }
 
 /// Reads every record once. A source that fails is listed in `unavailable`.
-#[implements("FR-073-AC-8")]
+#[implements("FR-078-AC-8")]
 fn live(
     repositories: &[String],
     checked_at: i64,
@@ -270,7 +270,7 @@ fn count(names: impl Iterator<Item = String>) -> BTreeMap<String, usize> {
 }
 
 /// Writes the log and prints the report; false when a source was not read.
-#[implements("FR-073-AC-7", "FR-073-AC-8")]
+#[implements("FR-078-AC-7", "FR-078-AC-8")]
 pub(super) fn run(args: &HistoryArgs, json: bool) -> Result<bool, FlowError> {
     log::absent(&args.log)?;
     let (pack, evaluator) = args.pack.open()?;

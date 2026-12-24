@@ -350,7 +350,7 @@ impl PullRequestReads {
     /// # Errors
     ///
     /// The record could not be read or decoded.
-    #[implements("FR-071-AC-5", "FR-073-AC-3")]
+    #[implements("FR-071-AC-5", "FR-078-AC-3")]
     pub fn pushes(&self, repository: &str, branch: &str) -> Result<Vec<Push>, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         repository_parts(repository)?;
@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-071-AC-5", "FR-073-AC-3")]
+    #[trace("FR-071-AC-5", "FR-078-AC-3")]
     fn the_last_push_is_the_newest_activity_that_moved_the_branch() {
         let entry = |kind: &str, at: &str| {
             format!(

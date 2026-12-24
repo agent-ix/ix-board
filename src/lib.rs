@@ -28,6 +28,7 @@ mod linear;
 pub mod linear_summary;
 mod model;
 pub mod orphans;
+pub mod plan;
 pub mod problem_report;
 pub mod program_registry;
 pub mod program_review;

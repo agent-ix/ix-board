@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! `flow history` (FR-073) on a change whose records carry known times.
+//! `flow history` (FR-078) on a change whose records carry known times.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -103,7 +103,7 @@ fn placed(readings: &[PastReading]) -> Vec<(i64, Option<&str>)> {
 }
 
 #[test]
-#[trace("FR-073-AC-1", "FR-073-AC-3", "FR-073-AC-4")]
+#[trace("FR-078-AC-1", "FR-078-AC-3", "FR-078-AC-4")]
 fn a_change_with_known_times_replays_its_states_in_order() {
     let pack = states();
     let records = recorded();
@@ -156,7 +156,7 @@ fn a_change_with_known_times_replays_its_states_in_order() {
 }
 
 #[test]
-#[trace("FR-073-AC-1")]
+#[trace("FR-078-AC-1")]
 fn the_last_reading_has_the_facts_a_check_observes_now() {
     let pack = states();
     let records = recorded();
@@ -192,7 +192,7 @@ fn open() -> Past {
 }
 
 #[test]
-#[trace("FR-073-AC-2")]
+#[trace("FR-078-AC-2")]
 fn a_moment_its_records_do_not_decide_has_no_state_and_says_why() {
     let pack = states();
     let mut records = open();
@@ -254,7 +254,7 @@ fn a_moment_its_records_do_not_decide_has_no_state_and_says_why() {
 }
 
 #[test]
-#[trace("FR-073-AC-2", "FR-073-AC-3")]
+#[trace("FR-078-AC-2", "FR-078-AC-3")]
 fn the_time_before_the_earliest_record_read_is_not_known() {
     let pack = states();
     let mut records = open();
@@ -286,7 +286,7 @@ fn the_time_before_the_earliest_record_read_is_not_known() {
 }
 
 #[test]
-#[trace("FR-073-AC-4")]
+#[trace("FR-078-AC-4")]
 fn a_blocked_by_relation_counts_from_its_creation_to_the_end_of_the_blocking_ticket() {
     let pack = states();
     let mut records = open();
@@ -332,7 +332,7 @@ fn a_blocked_by_relation_counts_from_its_creation_to_the_end_of_the_blocking_tic
 }
 
 #[test]
-#[trace("FR-073-AC-8")]
+#[trace("FR-078-AC-8")]
 fn an_unread_source_leaves_the_state_unknown_until_another_decides_it() {
     let pack = states();
     let mut records = recorded();
@@ -365,7 +365,7 @@ fn an_unread_source_leaves_the_state_unknown_until_another_decides_it() {
 }
 
 #[test]
-#[trace("FR-073-AC-6")]
+#[trace("FR-078-AC-6")]
 fn the_same_records_give_the_same_lines_ordered_by_time_and_change() {
     let (pack, evaluator) = unruled(states());
     let both = |reversed: bool| {
@@ -411,7 +411,7 @@ fn the_same_records_give_the_same_lines_ordered_by_time_and_change() {
 }
 
 #[test]
-#[trace("FR-073-AC-5")]
+#[trace("FR-078-AC-5")]
 fn a_past_line_lists_the_rules_the_moment_breaks_and_none_it_cannot_decide() {
     let Some(evaluator) = fsl("past findings") else {
         return;
@@ -433,7 +433,7 @@ fn a_past_line_lists_the_rules_the_moment_breaks_and_none_it_cannot_decide() {
 }
 
 #[test]
-#[trace("FR-073-AC-7")]
+#[trace("FR-078-AC-7")]
 fn an_existing_log_is_left_alone() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("log.jsonl");
@@ -457,7 +457,7 @@ fn an_existing_log_is_left_alone() {
 }
 
 #[test]
-#[trace("FR-073-AC-6")]
+#[trace("FR-078-AC-6")]
 fn the_window_can_be_given_in_days() {
     let since = |text: &str| {
         Cli::try_parse_from([
@@ -483,7 +483,7 @@ fn the_window_can_be_given_in_days() {
 }
 
 #[test]
-#[trace("FR-073-AC-4")]
+#[trace("FR-078-AC-4")]
 fn a_ticket_history_is_read_to_its_last_page() {
     let event = |at: &str, from: &str, to: &str| json!({ "createdAt": at, "fromState": { "type": from }, "toState": { "type": to } });
     let page = |nodes: Value, next: Option<&str>| json!({ "nodes": nodes, "pageInfo": { "hasNextPage": next.is_some(), "endCursor": next } });
@@ -530,7 +530,7 @@ fn a_ticket_history_is_read_to_its_last_page() {
 }
 
 #[test]
-#[trace("FR-073-AC-3")]
+#[trace("FR-078-AC-3")]
 fn a_review_comment_counts_from_the_time_it_was_posted() {
     let pack = states();
     let mut records = open();
@@ -549,7 +549,7 @@ fn a_review_comment_counts_from_the_time_it_was_posted() {
 }
 
 #[test]
-#[trace("FR-073-AC-8")]
+#[trace("FR-078-AC-8")]
 fn a_source_that_was_not_read_is_listed_in_the_report_and_the_run_is_not_clean() {
     use crate::flow::Unavailable;
     use crate::flow::history::HistoryReport;

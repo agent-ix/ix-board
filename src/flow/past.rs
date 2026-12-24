@@ -134,7 +134,7 @@ pub(super) struct TicketPast {
 impl TicketPast {
     /// The state type at `at` and when it was entered, for a ticket that is in `now`. A state it
     /// was created in has no entry time.
-    #[implements("FR-073-AC-4")]
+    #[implements("FR-078-AC-4")]
     fn state(&self, now: WorkflowStateType, at: i64) -> (WorkflowStateType, Option<i64>) {
         match self.states.iter().rev().find(|(change, ..)| *change <= at) {
             Some((change, _, to)) => (*to, Some(*change)),
@@ -149,7 +149,7 @@ fn seconds(text: &str) -> Result<i64, String> {
 
 impl TicketRecord {
     /// Adds the remaining pages of the history and the relations.
-    #[implements("FR-073-AC-4")]
+    #[implements("FR-078-AC-4")]
     fn complete(mut self, linear: &dyn GraphQl) -> Result<Self, String> {
         let cursor = |page: &PageInfo| page.end_cursor.clone();
         for _ in 0..MAX_TICKET_PAGES {
@@ -222,7 +222,7 @@ fn decoded<T: serde::de::DeserializeOwned>(data: Value) -> Result<T, String> {
 }
 
 /// The past of each of `tickets`, by native id. A ticket Linear does not have is absent.
-#[implements("FR-073-AC-4")]
+#[implements("FR-078-AC-4")]
 pub(super) fn ticket_pasts(
     linear: &dyn GraphQl,
     tickets: &BTreeSet<String>,
@@ -298,7 +298,7 @@ struct Change<'a> {
 
 /// The readings of every change of `records` from `since` to the time they were read, each at a
 /// moment its facts changed, ordered by change and then time.
-#[implements("FR-073-AC-1")]
+#[implements("FR-078-AC-1")]
 pub(super) fn readings(pack: &Pack, records: &Records, since: i64) -> Vec<Vec<PastReading>> {
     let issues = records
         .evidence
@@ -374,7 +374,7 @@ impl<'a> Change<'a> {
     }
 
     /// The moments from `since` on at which a record of the change begins.
-    #[implements("FR-073-AC-1")]
+    #[implements("FR-078-AC-1")]
     fn moments(&self, since: i64) -> BTreeSet<i64> {
         let pr = &self.read.pr;
         let mut moments = BTreeSet::from([since, pr.created_at]);
@@ -410,7 +410,7 @@ impl<'a> Change<'a> {
         })
     }
 
-    #[implements("FR-073-AC-1", "FR-073-AC-6")]
+    #[implements("FR-078-AC-1", "FR-078-AC-6")]
     fn readings(&self, pack: &Pack, since: i64) -> Vec<PastReading> {
         let known = |subject: &Subject| {
             subject
@@ -435,7 +435,7 @@ impl<'a> Change<'a> {
     }
 
     /// The facts at `at`.
-    #[implements("FR-073-AC-1", "FR-073-AC-2")]
+    #[implements("FR-078-AC-1", "FR-078-AC-2")]
     fn at(&self, at: i64) -> Subject {
         let mut unknown = Unknown::default();
         let evidence = Evidence {
@@ -464,7 +464,7 @@ impl<'a> Change<'a> {
         subject
     }
 
-    #[implements("FR-073-AC-2", "FR-073-AC-3")]
+    #[implements("FR-078-AC-2", "FR-078-AC-3")]
     fn pull_request(&self, at: i64, unknown: &mut Unknown) -> PullRequestRead {
         let now = &self.read.pr;
         let merged_at = now.merged_at.filter(|merged| *merged <= at);
@@ -523,7 +523,7 @@ impl<'a> Change<'a> {
     }
 
     /// The tickets of the change and those that block them, as they were at `at`.
-    #[implements("FR-073-AC-4")]
+    #[implements("FR-078-AC-4")]
     fn snapshot(&self, at: i64) -> Result<WorkspaceSnapshot, String> {
         let own = self.tickets.as_ref().map_err(Clone::clone)?;
         if let Err(error) = &self.records.tickets.value {
@@ -563,7 +563,7 @@ impl<'a> Change<'a> {
     }
 
     /// When each involved ticket that was canceled at `at` had been.
-    #[implements("FR-073-AC-4")]
+    #[implements("FR-078-AC-4")]
     fn cancel_times(&self, at: i64) -> Read<BTreeMap<String, i64>> {
         let now = &self.records.evidence.cancel_times;
         let mut times = BTreeMap::new();
@@ -584,7 +584,7 @@ impl<'a> Change<'a> {
     }
 
     /// The review records posted by `at`.
-    #[implements("FR-073-AC-3")]
+    #[implements("FR-078-AC-3")]
     fn reviews(&self, at: i64) -> BTreeMap<String, record::Records> {
         self.comments
             .iter()
@@ -602,7 +602,7 @@ impl<'a> Change<'a> {
 
     /// The escalations filed by `at`. One that is resolved now was open when it was filed, and
     /// the relay does not record until when.
-    #[implements("FR-073-AC-2")]
+    #[implements("FR-078-AC-2")]
     fn escalations_at(&self, at: i64, unknown: &mut Unknown) -> Read<Vec<observe::Escalation>> {
         let now = &self.records.evidence.escalations;
         let value = now.value.as_ref().map_err(Clone::clone).map(|_| {
