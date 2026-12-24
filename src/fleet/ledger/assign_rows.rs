@@ -165,12 +165,24 @@ pub fn record_action_sends(
     drop(ledger);
     let registry = bus.registry()?;
     let (receipts, gaps) = bus.receipt_history(since.saturating_sub(1_000))?;
-    if !gaps.is_empty() {
-        return Err(format!("receipt history is partial: {}", gaps.join("; ")));
+    let lost = unrecoverable_gaps(&gaps);
+    if !lost.is_empty() {
+        return Err(format!("receipt history is partial: {}", lost.join("; ")));
     }
     let ledger = Ledger::open(&path, config).map_err(|e| e.to_string())?;
     write_action_sends(&ledger.connection, settings, &registry, &receipts)
         .map_err(|e| e.to_string())
+}
+
+/// The coverage gaps that lose receipts the tick could still match. A retention gap only says
+/// the relay no longer holds receipts older than its boundary: an action that old can never be
+/// matched, and failing on it would fail every later tick too.
+#[implements("FR-039-AC-13")]
+fn unrecoverable_gaps(gaps: &[String]) -> Vec<&str> {
+    gaps.iter()
+        .map(String::as_str)
+        .filter(|gap| !gap.starts_with("retention:"))
+        .collect()
 }
 
 #[implements("FR-039-AC-13")]
@@ -272,6 +284,18 @@ mod tests {
     use ix_trace_rs::trace;
     use relay_core::AgentName;
     use relay_core::receipts::{ReceiptEvent, ReceiptOutcome};
+
+    #[test]
+    #[trace("FR-039-AC-13")]
+    fn a_retention_gap_does_not_fail_the_read_but_another_gap_does() {
+        let retention = "retention: requested_since_ms=1, retention_boundary_ms=2".to_owned();
+        let recording = "recording_gap: start_ms=Some(1), end_ms=Some(2)".to_owned();
+        assert!(unrecoverable_gaps(std::slice::from_ref(&retention)).is_empty());
+        assert_eq!(
+            unrecoverable_gaps(&[retention, recording.clone()]),
+            [recording.as_str()]
+        );
+    }
 
     fn test_ledger() -> (tempfile::TempDir, std::path::PathBuf) {
         let directory = tempfile::tempdir().unwrap();
