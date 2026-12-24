@@ -650,7 +650,7 @@ batches that wait to land (`formation` of the landing group pack); it closes a l
 group whose rule is broken or whose `when` facts hold and prints the main head and
 batches of the test it asks for as `TEST ASKED` lines (and under `requests` in JSON),
 repeated on every run while the group waits for its result; and it makes the moves of a
-change that its sources say are due. It closes the ticket of a merged change in the tracker
+change that its sources say are due. It closes the ticket of a merged change in the tracker, when a pull request of it says `Closes` (or `Fixes`, `Resolves`) before the identifier in the same sentence and does not negate it; `Refs` does not close it
 (`closes_ticket` of the change pack), and submits the build a landing group waits for by
 running the command the landing pack declares as `asks` (`{group}`, `{repository}`, `{base}`
 and `{members}` are replaced), once for each recorded main head.
