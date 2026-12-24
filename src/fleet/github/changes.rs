@@ -5,11 +5,13 @@
 //! requests, and the last push to a branch from the repository's activity record.
 
 use std::collections::BTreeMap;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use ix_trace_rs::implements;
 use serde::Deserialize;
 
+use super::files::Conditional;
 use super::{
     GraphQl, MAX_SCAN_PAGES, PageInfo, PullRequestReads, parse_pull_request_url, parse_time_ms,
     string_literal, valid_repository_part,
@@ -359,28 +361,108 @@ impl PullRequestReads {
     pub fn pushes(&self, repository: &str, branch: &str) -> Result<Vec<Push>, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         repository_parts(repository)?;
-        let entries: Vec<Activity> = graphql.rest(
+        let key = format!("{repository}#{branch}");
+        let kept = self.push_cache.entry(&key);
+        let answer = graphql.rest_if_changed::<Vec<Activity>>(
             repository,
             "activity",
             &[
                 ("ref", format!("refs/heads/{branch}").as_str()),
                 ("per_page", ACTIVITY_ENTRIES),
             ],
+            kept.as_ref().map(|kept| kept.etag.as_str()),
         )?;
-        let mut pushes = entries
-            .into_iter()
-            // GitHub lists the newest first; two in one second keep their order.
-            .rev()
-            .filter(|entry| entry.activity_type != "branch_deletion")
-            .map(|entry| {
-                Ok(Push {
-                    at: seconds(&entry.timestamp)?,
-                    head: entry.after,
+        match answer {
+            Conditional::Unchanged => kept
+                .map(|kept| {
+                    kept.pushes
+                        .into_iter()
+                        .map(|(at, head)| Push { at, head })
+                        .collect()
                 })
+                .ok_or_else(|| "GitHub answered not modified to a read with nothing kept".into()),
+            Conditional::Changed(entries, etag) => {
+                let pushes = to_pushes(entries)?;
+                if let Some(etag) = etag {
+                    self.push_cache.keep(
+                        key,
+                        KeptPushes {
+                            etag,
+                            pushes: pushes.iter().map(|p| (p.at, p.head.clone())).collect(),
+                        },
+                    );
+                }
+                Ok(pushes)
+            }
+        }
+    }
+}
+
+/// The pushes of an activity record, oldest first. A branch deletion is not a move.
+fn to_pushes(entries: Vec<Activity>) -> Result<Vec<Push>, String> {
+    let mut pushes = entries
+        .into_iter()
+        // GitHub lists the newest first; two in one second keep their order.
+        .rev()
+        .filter(|entry| entry.activity_type != "branch_deletion")
+        .map(|entry| {
+            Ok(Push {
+                at: seconds(&entry.timestamp)?,
+                head: entry.after,
             })
-            .collect::<Result<Vec<_>, String>>()?;
-        pushes.sort_by_key(|push| push.at);
-        Ok(pushes)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    pushes.sort_by_key(|push| push.at);
+    Ok(pushes)
+}
+
+/// What was read of one branch's activity record and the tag GitHub gave it.
+#[derive(Clone, Deserialize, serde::Serialize)]
+struct KeptPushes {
+    etag: String,
+    pushes: Vec<(i64, String)>,
+}
+
+/// The activity records read so far, kept in a file between runs. A branch whose record has not
+/// changed is read with a conditional request, which GitHub answers without counting it against
+/// the rate limit. The file is only a saving: one that cannot be read or written is no error.
+#[derive(Default)]
+pub(super) struct PushCache {
+    path: Option<std::path::PathBuf>,
+    entries: std::sync::Mutex<BTreeMap<String, KeptPushes>>,
+}
+
+impl PushCache {
+    /// A cache kept in `path`, with what the file holds.
+    pub(super) fn at(path: std::path::PathBuf) -> Self {
+        let entries = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            path: Some(path),
+            entries: std::sync::Mutex::new(entries),
+        }
+    }
+
+    fn entry(&self, key: &str) -> Option<KeptPushes> {
+        let entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.get(key).cloned()
+    }
+
+    fn keep(&self, key: String, kept: KeptPushes) {
+        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        entries.insert(key, kept);
+        let Some(path) = &self.path else {
+            return;
+        };
+        // Written whole beside the file and moved over it, so a reader never sees half a file.
+        if let Ok(bytes) = serde_json::to_vec(&*entries) {
+            let temporary = path.with_extension("tmp");
+            if std::fs::write(&temporary, bytes).is_ok() {
+                let _ = std::fs::rename(&temporary, path);
+            }
+        }
     }
 }
 
@@ -546,5 +628,103 @@ mod tests {
             "{}",
             requests[0]
         );
+    }
+
+    fn record(after: &str, at: &str) -> String {
+        format!(
+            r#"[{{"id":1,"ref":"refs/heads/dev/x","activity_type":"push","timestamp":"{at}","after":"{after}"}}]"#
+        )
+    }
+
+    fn sent_tag(request: &str) -> Option<&str> {
+        request
+            .lines()
+            .find_map(|line| line.strip_prefix("if-none-match: "))
+    }
+
+    #[test]
+    #[trace("FR-071-AC-5")]
+    fn a_branch_that_has_not_moved_is_asked_with_its_tag_and_costs_nothing() {
+        let (address, server) = fixture::serve_tagged(vec![
+            (200, Some("\"v1\""), record("one", "2026-01-01T00:00:00Z")),
+            (304, None, String::new()),
+            (200, Some("\"v2\""), record("two", "2026-01-02T00:00:00Z")),
+            (304, None, String::new()),
+        ]);
+        let reads = reads(address);
+        let push = |head: &str, day: &str| {
+            Ok(vec![Push {
+                at: seconds(&format!("2026-01-0{day}T00:00:00Z")).unwrap(),
+                head: head.to_owned(),
+            }])
+        };
+        assert_eq!(
+            reads.pushes("example-org/example", "dev/x"),
+            push("one", "1")
+        );
+        // Unchanged: the answer kept is the answer.
+        assert_eq!(
+            reads.pushes("example-org/example", "dev/x"),
+            push("one", "1")
+        );
+        // The branch moved: GitHub sends the new record and its new tag.
+        assert_eq!(
+            reads.pushes("example-org/example", "dev/x"),
+            push("two", "2")
+        );
+        assert_eq!(
+            reads.pushes("example-org/example", "dev/x"),
+            push("two", "2")
+        );
+        let requests = server.join().unwrap();
+        let tags: Vec<_> = requests
+            .iter()
+            .map(|r| sent_tag(&r.to_lowercase()).map(str::to_owned))
+            .collect();
+        assert_eq!(
+            tags,
+            [
+                None,
+                Some("\"v1\"".to_owned()),
+                Some("\"v1\"".to_owned()),
+                Some("\"v2\"".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    #[trace("FR-071-AC-5")]
+    fn what_was_read_is_kept_between_runs() {
+        let file =
+            std::env::temp_dir().join(format!("ix-board-pushes-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&file);
+        let (first, server) = fixture::serve_tagged(vec![(
+            200,
+            Some("\"v1\""),
+            record("one", "2026-01-01T00:00:00Z"),
+        )]);
+        let mut run = reads(first);
+        run.push_cache = PushCache::at(file.clone());
+        let read = run.pushes("example-org/example", "dev/x").unwrap();
+        server.join().unwrap();
+        // A later run: a new reader finds the tag in the file and GitHub answers not modified.
+        let (second, server) = fixture::serve_tagged(vec![(304, None, String::new())]);
+        let mut later = reads(second);
+        later.push_cache = PushCache::at(file.clone());
+        assert_eq!(later.pushes("example-org/example", "dev/x"), Ok(read));
+        let requests = server.join().unwrap();
+        assert_eq!(sent_tag(&requests[0].to_lowercase()), Some("\"v1\""));
+        // A file that is not a cache is no error: the branch is read as if nothing were kept.
+        std::fs::write(&file, "not json").unwrap();
+        let (third, server) = fixture::serve_tagged(vec![(
+            200,
+            Some("\"v3\""),
+            record("three", "2026-01-03T00:00:00Z"),
+        )]);
+        let mut broken = reads(third);
+        broken.push_cache = PushCache::at(file.clone());
+        assert!(broken.pushes("example-org/example", "dev/x").is_ok());
+        assert_eq!(sent_tag(&server.join().unwrap()[0].to_lowercase()), None);
+        let _ = std::fs::remove_file(&file);
     }
 }

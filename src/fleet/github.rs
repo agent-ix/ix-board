@@ -383,6 +383,8 @@ pub struct PullRequestReads {
     done: Condvar,
     /// End of the source budget; a reader waiting on another reader's read stops here.
     deadline: Instant,
+    /// Activity records already read, kept between runs by [`Self::live`].
+    push_cache: changes::PushCache,
 }
 
 /// The slots one reader claimed. Dropping it, after an answer, an error or a panic, marks every
@@ -433,16 +435,23 @@ impl PullRequestReads {
             slots: Mutex::new(BTreeMap::new()),
             done: Condvar::new(),
             deadline: Instant::now() + timeout,
+            push_cache: changes::PushCache::default(),
         }
     }
 
-    /// A reader for github.com with the configured GitHub token.
+    /// A reader for github.com with the configured GitHub token. It keeps the activity records it
+    /// reads in a file, so a later run asks GitHub only about what may have changed.
     pub fn live(timeout: Duration) -> Self {
-        Self::new(
+        let mut reads = Self::new(
             GITHUB_GRAPHQL_URL,
             crate::fleet::capacity::github_token(),
             timeout,
-        )
+        );
+        // Kept beside the tracker cache, so `IX_BOARD_CACHE_PATH` moves both.
+        if let Ok(path) = crate::default_cache_path() {
+            reads.push_cache = changes::PushCache::at(path.with_file_name("github-pushes.json"));
+        }
+        reads
     }
 
     /// Facts for each URL. A URL already read or being read in this tick is not read again.
@@ -688,11 +697,30 @@ pub(crate) mod fixture {
     pub(crate) fn serve_with_status(
         answers: Vec<(u16, String)>,
     ) -> (SocketAddr, JoinHandle<Vec<String>>) {
+        serve_tagged(
+            answers
+                .into_iter()
+                .map(|(status, body)| (status, None, body))
+                .collect(),
+        )
+    }
+
+    /// `serve_with_status` with an `ETag` header on the answers that name one.
+    pub(crate) fn serve_tagged(
+        answers: Vec<(u16, Option<&str>, String)>,
+    ) -> (SocketAddr, JoinHandle<Vec<String>>) {
+        let answers: Vec<(u16, Option<String>, String)> = answers
+            .into_iter()
+            .map(|(status, tag, body)| (status, tag.map(str::to_owned), body))
+            .collect();
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fixture");
         let address = listener.local_addr().expect("fixture address");
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
-            for (status, body) in answers {
+            for (status, tag, body) in answers {
+                let tag = tag
+                    .map(|tag| format!("ETag: {tag}\r\n"))
+                    .unwrap_or_default();
                 let (mut stream, _) = listener.accept().expect("accept fixture request");
                 let mut request = Vec::new();
                 let mut chunk = [0_u8; 4096];
@@ -720,7 +748,7 @@ pub(crate) mod fixture {
                 }
                 write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n{tag}Content-Length: {}\r\nConnection: close\r\n\r\n{}",
                     body.len(),
                     body
                 )

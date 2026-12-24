@@ -26,6 +26,14 @@ const LINK_MODE: &str = "120000";
 /// read through REST up to this size.
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
+/// What a conditional read of GitHub answered.
+pub(super) enum Conditional<T> {
+    /// The answer is the one the caller kept.
+    Unchanged,
+    /// A new answer, with the tag GitHub gave it.
+    Changed(T, Option<String>),
+}
+
 /// One Markdown file.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MarkdownFile {
@@ -87,26 +95,56 @@ impl GraphQl {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, String> {
+        match self.rest_if_changed(repository, path, query, None)? {
+            Conditional::Changed(value, _) => Ok(value),
+            Conditional::Unchanged => {
+                Err("GitHub answered not modified to an unconditional read".into())
+            }
+        }
+    }
+
+    /// [`Self::rest`] that sends `etag` as `If-None-Match`. GitHub does not count a `304 Not
+    /// Modified` answer to an authenticated request against the rate limit.
+    pub(super) fn rest_if_changed<T: DeserializeOwned>(
+        &self,
+        repository: &str,
+        path: &str,
+        query: &[(&str, &str)],
+        etag: Option<&str>,
+    ) -> Result<Conditional<T>, String> {
         let base = self
             .endpoint
             .strip_suffix("/graphql")
             .ok_or("GitHub endpoint has no REST base")?;
         let what = path.split('/').next().unwrap_or_default();
-        let response = self
+        let mut request = self
             .client
             .get(format!("{base}/repos/{repository}/{path}"))
             .query(query)
             .bearer_auth(&self.token)
             .header(reqwest::header::USER_AGENT, USER_AGENT)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
+        let response = request
             .send()
             .map_err(|error| format!("GitHub {what} read: {error}"))?;
         let status = response.status();
+        if etag.is_some() && status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(Conditional::Unchanged);
+        }
         if !status.is_success() {
             return Err(format!("GitHub {what} read: HTTP {status}"));
         }
+        let tag = response
+            .headers()
+            .get(reqwest::header::ETAG)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
         response
             .json()
+            .map(|value| Conditional::Changed(value, tag))
             .map_err(|error| format!("GitHub {what} response: {error}"))
     }
 
