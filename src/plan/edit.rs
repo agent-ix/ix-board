@@ -284,13 +284,25 @@ impl<'a> Editor<'a> {
         let (kind, status) = item(&self.plan, &id)?;
         let lifecycle = self.rules.lifecycle(kind, &id, status)?;
         let step = declared(lifecycle, &id, status, operation, to)?;
-        let read;
+        let (read, batch_read);
         let observed = if observed.is_none()
             && kind == Kind::Change
             && self.rules.of(kind)?.pack.operations.contains_key(operation)
         {
             read = self.change_guard_facts(&id, step.guard.as_deref(), operation)?;
             Some(&read)
+        } else {
+            observed
+        };
+        let observed = if observed.is_none()
+            && kind == Kind::Batch
+            && step.guard.is_some()
+            && self.rules.of(kind)?.pack.operations.contains_key(operation)
+        {
+            // A batch moved by hand is checked on what its members' sources give; facts that
+            // cannot be read leave the guard untold, and the move is refused.
+            batch_read = self.batch_facts(&id).unwrap_or_default();
+            Some(&batch_read)
         } else {
             observed
         };
@@ -1207,6 +1219,20 @@ impl<'a> Editor<'a> {
         {
             return Err(PlanError::refused(format!(
                 "landing group {group} still holds {id}; {LEAVE} is for a group that has ended"
+            )));
+        }
+        if kind == Kind::Batch
+            && let Ok(landing) = self.rules.of(Kind::LandingGroup)
+            && let Some((group_operation, _)) = landing
+                .pack
+                .operations
+                .iter()
+                .find(|(_, declared)| declared.members_make.as_deref() == Some(operation))
+            && let Some((_, group)) = container(&self.plan, self.rules, id)?
+        {
+            return Err(PlanError::refused(format!(
+                "landing group {group} holds {id}, and {operation} is made on it by its group: \
+                 use `ix-board plan move {group} {group_operation}`"
             )));
         }
         self.step(self.event(id), operation, to, None)

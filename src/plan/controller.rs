@@ -433,7 +433,7 @@ impl Editor<'_> {
     /// The facts a batch has for the guard of joining a landing group: each fact its members'
     /// sources give, true when it is true for every member. A fact some member's sources do not
     /// give is left out, so a guard that needs it cannot be told.
-    fn batch_facts(&self, batch: &str) -> Result<BTreeMap<String, FactValue>, String> {
+    pub(super) fn batch_facts(&self, batch: &str) -> Result<BTreeMap<String, FactValue>, String> {
         let sources = self
             .rules()
             .observations()
