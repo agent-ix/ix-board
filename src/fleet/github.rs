@@ -412,6 +412,13 @@ impl Drop for Claim<'_> {
     }
 }
 
+impl Drop for PullRequestReads {
+    /// The activity records read in this run are written once, when the run is done.
+    fn drop(&mut self) {
+        self.push_cache.flush();
+    }
+}
+
 impl PullRequestReads {
     /// A reader for `endpoint` whose source budget is `timeout` from now; without a token every
     /// read is unavailable.
@@ -447,10 +454,8 @@ impl PullRequestReads {
             crate::fleet::capacity::github_token(),
             timeout,
         );
-        // Kept beside the tracker cache, so `IX_BOARD_CACHE_PATH` moves both.
-        if let Ok(path) = crate::default_cache_path() {
-            reads.push_cache = changes::PushCache::at(path.with_file_name("github-pushes.json"));
-        }
+        // Kept beside the tracker cache, so `IX_BOARD_CACHE_PATH` moves both; loaded when first used.
+        reads.push_cache = changes::PushCache::in_default_place();
         reads
     }
 
