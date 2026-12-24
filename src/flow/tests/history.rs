@@ -16,6 +16,8 @@ use WorkflowStateType::{Backlog, Completed, Started};
 /// The states of [`pull_request_states`] after those of a finished and an escalated change.
 fn states() -> Pack {
     let mut pack = pull_request_states();
+    // The fixtures record one method; the replay rules are under test, not the required methods.
+    pack.required_reviews.clear();
     let state = |state: &str, fact: &str, from: &str| StatePattern {
         state: state.into(),
         when: BTreeMap::from([(fact.to_owned(), json!(true))]),
