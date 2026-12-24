@@ -243,7 +243,6 @@ fn github_pull_request_args(repository: &str, selection: PullRequestSelection) -
     vec![
         "api".to_owned(),
         "--paginate".to_owned(),
-        "--slurp".to_owned(),
         "--method".to_owned(),
         "GET".to_owned(),
         format!("repos/{repository}/pulls"),
@@ -272,13 +271,28 @@ struct GithubRestPullRequestHead {
     branch: String,
 }
 
+/// One value `gh api --paginate` prints. Without `--slurp`, which gh 2.46.0 does not know, each
+/// page is its own JSON array and the output is their sequence; the one array of pages that
+/// `--slurp` makes is read as well.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum PullRequestPage {
+    Page(Vec<GithubRestPullRequest>),
+    Pages(Vec<Vec<GithubRestPullRequest>>),
+}
+
 fn decode_paged_pull_requests(
     input: &[u8],
 ) -> Result<Vec<ReconcilePullRequest>, serde_json::Error> {
-    let pages: Vec<Vec<GithubRestPullRequest>> = serde_json::from_slice(input)?;
-    Ok(pages
+    let mut pull_requests = Vec::new();
+    for page in serde_json::Deserializer::from_slice(input).into_iter::<PullRequestPage>() {
+        match page? {
+            PullRequestPage::Page(page) => pull_requests.extend(page),
+            PullRequestPage::Pages(pages) => pull_requests.extend(pages.into_iter().flatten()),
+        }
+    }
+    Ok(pull_requests
         .into_iter()
-        .flatten()
         .map(|pull_request| ReconcilePullRequest {
             number: pull_request.number,
             url: pull_request.html_url,
@@ -807,7 +821,7 @@ mod tests {
     fn github_pull_request_query_uses_api_pagination_without_a_fixed_count() {
         let args = github_pull_request_args("agent-ix/ix-board", PullRequestSelection::All);
         assert!(args.iter().any(|arg| arg == "--paginate"));
-        assert!(args.iter().any(|arg| arg == "--slurp"));
+        assert!(!args.iter().any(|arg| arg == "--slurp"));
         assert!(args.iter().any(|arg| arg == "per_page=100"));
         assert!(
             args.iter()
@@ -825,8 +839,25 @@ mod tests {
         assert!(args.iter().any(|arg| arg == "state=open"));
         assert!(!args.iter().any(|arg| arg == "state=all"));
         assert!(args.iter().any(|arg| arg == "--paginate"));
-        assert!(args.iter().any(|arg| arg == "--slurp"));
+        assert!(!args.iter().any(|arg| arg == "--slurp"));
         assert!(args.iter().any(|arg| arg == "per_page=100"));
+    }
+
+    #[test]
+    #[trace("FR-054-AC-2")]
+    fn pages_printed_one_array_after_another_decode_like_a_slurped_array() {
+        let page = |n: u64| {
+            format!(
+                r#"[{{"number":{n},"html_url":"u","state":"open","draft":false,"updated_at":"2026-10-20T00:00:00Z","merged_at":null,"head":{{"ref":"b"}},"title":"t"}}]"#
+            )
+        };
+        let printed = format!("{}\n{}\n[]", page(1), page(2));
+        let numbers: Vec<u64> = decode_paged_pull_requests(printed.as_bytes())
+            .unwrap()
+            .iter()
+            .map(|pull_request| pull_request.number)
+            .collect();
+        assert_eq!(numbers, [1, 2]);
     }
 
     #[test]
