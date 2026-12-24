@@ -2248,3 +2248,60 @@ fn a_ticket_that_its_pull_request_only_refers_to_is_not_closed() {
         "{skipped:?}"
     );
 }
+
+#[test]
+#[trace("FR-076-AC-21")]
+fn a_group_test_reads_the_pull_requests_of_its_batches_on_its_recorded_main() {
+    let sources = Sources::at("aaa");
+    let desk = closed(&sources);
+    let (repository, base, merges) =
+        super::landing_test::heads(&desk.plan, &desk.rules, "L1").unwrap();
+    assert_eq!((repository.as_str(), base.as_str()), (REPO, "aaa"));
+    let named = merges.iter().map(|(pr, _)| pr.as_str()).collect::<Vec<_>>();
+    assert_eq!(named, [format!("{REPO}#EX-1"), format!("{REPO}#EX-2")]);
+
+    // A group without a recorded main head, or one that does not exist, is refused.
+    let loading = sealed(rules_over(&sources));
+    let error = super::landing_test::heads(&loading.plan, &loading.rules, "L1").unwrap_err();
+    assert!(error.message.contains("no recorded main head"), "{error}");
+    let error = super::landing_test::heads(&desk.plan, &desk.rules, "L9").unwrap_err();
+    assert!(error.message.contains("not a landing group"), "{error}");
+}
+
+#[test]
+#[trace("FR-076-AC-21")]
+fn a_group_test_result_is_recorded_with_its_reason_only_for_the_head_it_ran_on() {
+    let sources = Sources::at("aaa");
+    let mut desk = closed(&sources);
+    // The group was rebased onto another head, or moved on, while the test ran.
+    let error = desk.refused(|e| e.record_test("L1", "bbb", "Inspecting", "refuse", "failed"));
+    assert!(
+        error.message.contains("changed while its test ran"),
+        "{error}"
+    );
+    let error = desk.refused(|e| e.record_test("L1", "aaa", "Cleared", "refuse", "failed"));
+    assert!(
+        error.message.contains("changed while its test ran"),
+        "{error}"
+    );
+    assert_eq!(
+        desk.plan.landing_group("L1").unwrap().status.state,
+        "Inspecting"
+    );
+
+    let events = desk.done("landing test", |e| {
+        e.record_test(
+            "L1",
+            "aaa",
+            "Inspecting",
+            "refuse",
+            "PR EX-2 does not merge",
+        )
+    });
+    assert_eq!(events[0].operation.as_deref(), Some("refuse"));
+    assert_eq!(events[0].reason.as_deref(), Some("PR EX-2 does not merge"));
+    assert_eq!(
+        desk.plan.landing_group("L1").unwrap().status.state,
+        "Refused"
+    );
+}

@@ -20,12 +20,16 @@ use super::{PlanCode, PlanError};
 pub(super) struct Outcome {
     /// Whether the merged pull requests passed the gate.
     pub passed: bool,
+    /// The main head it ran on.
+    pub base: String,
+    /// The state the group was in when it began.
+    pub state: String,
     /// What happened, in a line.
     pub detail: String,
 }
 
 /// The pull requests to merge, in order, as `(pull request, head commit)`.
-fn heads(
+pub(super) fn heads(
     plan: &Plan,
     rules: &Rules,
     group: &str,
@@ -126,6 +130,8 @@ fn test(
         if let Err(reason) = git(scratch, &["merge", "--no-edit", head]) {
             return Ok(Outcome {
                 passed: false,
+                base: base.to_owned(),
+                state: String::new(),
                 detail: format!("{pull_request} does not merge onto the others: {reason}"),
             });
         }
@@ -138,7 +144,13 @@ fn test(
         .current_dir(scratch)
         .status()
         .map_err(|error| format!("{program}: {error}"))?;
+    // A gate the system ended (a signal, a memory cap, a cancel) has no result to record.
+    if status.code().is_none() {
+        return Err(format!("{program} was ended by a signal: no test result"));
+    }
     Ok(Outcome {
+        base: base.to_owned(),
+        state: String::new(),
         passed: status.success(),
         detail: if status.success() {
             format!(
@@ -172,17 +184,25 @@ pub(super) fn run(
     gate: &[String],
 ) -> Result<Outcome, PlanError> {
     let (repository, base, merges) = heads(plan, rules, group)?;
+    let state = plan
+        .landing_group(group)
+        .map(|found| found.status.state.clone())
+        .unwrap_or_default();
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ix-board-landing-test-{group}-{}",
         std::process::id()
     )));
-    test(&gh_clone(&repository), &base, &merges, gate, &scratch.0)
-        .map_err(|reason| PlanError::new(PlanCode::Store, reason))
+    let mut outcome = test(&gh_clone(&repository), &base, &merges, gate, &scratch.0)
+        .map_err(|reason| PlanError::new(PlanCode::Store, reason))?;
+    outcome.state = state;
+    Ok(outcome)
 }
 
 #[cfg(test)]
 mod tests {
     use std::process::Command;
+
+    use ix_trace_rs::trace;
 
     use super::*;
 
@@ -237,7 +257,7 @@ mod tests {
     }
 
     #[test]
-    #[ix_trace_rs::trace("FR-076-AC-21")]
+    #[trace("FR-076-AC-21")]
     fn the_merged_pull_requests_are_what_the_gate_runs_on() {
         let (remote, base, head) = remote();
         let merges = vec![("example-org/parcels#7".to_owned(), head)];
@@ -265,7 +285,7 @@ mod tests {
     }
 
     #[test]
-    #[ix_trace_rs::trace("FR-076-AC-21")]
+    #[trace("FR-076-AC-21")]
     fn a_pull_request_that_does_not_merge_fails_the_test_and_names_itself() {
         let (remote, base, head) = remote();
         // Main moves and edits the same file the branch adds, so the branch no longer merges.
@@ -290,7 +310,6 @@ mod tests {
             "{}",
             found.detail
         );
-        let _ = base;
     }
 
     /// A scratch directory removed on drop, without a new dependency.

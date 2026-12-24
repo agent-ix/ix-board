@@ -229,7 +229,7 @@ pub(super) enum LandingAction {
         /// The landing group.
         group: String,
         /// The gate to run in the merged checkout, program and arguments.
-        #[arg(long, num_args = 1.., default_values_t = ["make".to_owned(), "test".to_owned()])]
+        #[arg(long, num_args = 1.., allow_hyphen_values = true, default_values_t = ["make".to_owned(), "test".to_owned()])]
         gate: Vec<String>,
         /// The operation recorded when the gate passes.
         #[arg(long, default_value = "pass_test")]
@@ -697,7 +697,13 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             fail_operation
         };
         let report = write_plan(&mut store, &rules, &write, |editor| {
-            editor.move_item(group, operation, None)
+            editor.record_test(
+                group,
+                &outcome.base,
+                &outcome.state,
+                operation,
+                &outcome.detail,
+            )
         })?;
         eprintln!(
             "landing test of {group}: {}; recorded {operation}",

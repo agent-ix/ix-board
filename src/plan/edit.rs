@@ -1239,6 +1239,38 @@ impl<'a> Editor<'a> {
         self.step(self.event(id), operation, to, None)
     }
 
+    /// Records the result of a landing group's test as `operation`, with `reason` in the history,
+    /// when the group is still in `state` on `base`, the head and state the test ran for. A group
+    /// that was rebased or moved while the test ran is refused, so a result is never recorded for
+    /// a head it was not measured on.
+    ///
+    /// # Errors
+    ///
+    /// The group changed since the test began, or the move is not declared from its state.
+    #[implements("FR-076-AC-21")]
+    pub fn record_test(
+        &mut self,
+        group: &str,
+        base: &str,
+        state: &str,
+        operation: &str,
+        reason: &str,
+    ) -> Result<(), PlanError> {
+        let found = self
+            .plan
+            .landing_group(group)
+            .ok_or_else(|| PlanError::refused(format!("{group} is not a landing group")))?;
+        if found.base.as_deref() != Some(base) || found.status.state != state {
+            return Err(PlanError::refused(format!(
+                "{group} changed while its test ran (tested on {base} in {state}): the result is \
+                 not recorded"
+            )));
+        }
+        let mut event = self.event(group);
+        event.reason = Some(reason.to_owned());
+        self.step(event, operation, None, None)
+    }
+
     /// Puts an item in a wait its lifecycle declares.
     ///
     /// # Errors
