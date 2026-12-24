@@ -2229,3 +2229,32 @@ fn a_checkout_of_another_repository_is_an_error() {
     git(&["remote", "add", "upstream", upstream]);
     assert_eq!(ready(path).0, 0);
 }
+
+#[test]
+#[trace("FR-066-AC-11")]
+fn the_module_comes_from_its_own_entry_even_when_another_entry_has_no_ref() {
+    let listing = |plugins: &str| format!(r#"{{"plugins": [{plugins}]}}"#);
+    let process = r#"{"name": "spec-artifacts-process", "ref": "v0.39.0"}"#;
+    // Another module without a `ref` of its own (SWM-1007).
+    let bare = r#"{"name": "spec-objects-local", "source": {"type": "path", "path": "x"}}"#;
+    assert_eq!(
+        super::module_from_list(&listing(&format!("{bare}, {process}"))).unwrap(),
+        "spec-artifacts-process@v0.39.0"
+    );
+    // An npm module has a version and no ref; another source type's `version` is not a ref.
+    let npm = r#"{"name": "spec-artifacts-process", "source": {"type": "npm", "package": "@agent-ix/spec-artifacts-process", "version": "0.44.0"}}"#;
+    assert_eq!(
+        super::module_from_list(&listing(npm)).unwrap(),
+        "spec-artifacts-process@0.44.0"
+    );
+    let other = r#"{"name": "spec-artifacts-process", "source": {"type": "path", "version": "9"}}"#;
+    assert!(super::module_from_list(&listing(other)).is_err());
+    // The module is missing, or has no ref anywhere: refused, saying which.
+    let error = super::module_from_list(&listing(bare)).unwrap_err();
+    assert!(error.contains("no spec-artifacts-process"), "{error}");
+    let error =
+        super::module_from_list(&listing(r#"{"name": "spec-artifacts-process"}"#)).unwrap_err();
+    assert!(error.contains("no ref or version"), "{error}");
+    assert!(error.contains("--module"), "{error}");
+    assert!(super::module_from_list("not json").is_err());
+}
