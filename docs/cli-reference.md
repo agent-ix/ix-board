@@ -717,7 +717,7 @@ With `--json` a change prints `plan-change/1` with the new `revision`, the
 `plan-show/1` and `next` prints `plan-next/1` with `queue` and `waiting`. An
 error is an object with `error`, a stable code, and `message`.
 
-Exit status is 0 when done, 2 when the command is refused, 3 for an unknown
+Exit status is 0 when done, 1 when `plan landing test` recorded a failed test, 2 when the command is refused, 3 for an unknown
 item or program, a missing or malformed pack or a missing `fsl`, and 4 when the
 relay or a rule run failed.
 [FR-075](../spec/functional/FR-075-stored-plan.md) states every rule.

@@ -741,15 +741,33 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
 
 /// Runs a plan command and prints its result.
 pub fn run(command: &Command, json: bool) -> ExitCode {
-    match execute(command, json) {
-        Ok(()) => ExitCode::SUCCESS,
+    let status = finish(
+        execute(command, json),
+        json,
+        &mut std::io::stdout(),
+        &mut std::io::stderr(),
+    );
+    ExitCode::from(status)
+}
+
+/// The exit status of a command's result, and what an error prints: the JSON error on `out` with
+/// `--json`, its text on `err`. A test that failed was recorded and its report printed, so it
+/// exits 1 without a second JSON document.
+#[implements("FR-076-AC-21")]
+pub(super) fn finish(
+    result: Result<(), PlanError>,
+    json: bool,
+    out: &mut dyn std::io::Write,
+    err: &mut dyn std::io::Write,
+) -> u8 {
+    match result {
+        Ok(()) => 0,
         Err(error) => {
-            // A failed test is already in the report that was printed.
             if json && error.code != PlanCode::TestFailed {
-                println!("{}", serde_json::to_string(&error).unwrap_or_default());
+                let _ = writeln!(out, "{}", serde_json::to_string(&error).unwrap_or_default());
             }
-            eprintln!("{error}");
-            ExitCode::from(error.code.exit())
+            let _ = writeln!(err, "{error}");
+            error.code.exit()
         }
     }
 }

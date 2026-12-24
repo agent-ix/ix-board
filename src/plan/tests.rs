@@ -2585,3 +2585,33 @@ fn a_group_test_result_is_recorded_with_its_reason_only_for_the_head_it_ran_on()
         "Refused"
     );
 }
+
+#[test]
+#[trace("FR-076-AC-21")]
+fn a_recorded_test_failure_exits_one_and_prints_no_second_json_document() {
+    use super::cli::finish;
+    let failed = || {
+        Err(PlanError::new(
+            PlanCode::TestFailed,
+            "the test of L1 failed and fail_test is recorded",
+        ))
+    };
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(finish(failed(), true, &mut out, &mut err), 1);
+    assert!(out.is_empty(), "the report was printed already");
+    assert!(
+        String::from_utf8(err)
+            .unwrap()
+            .contains("fail_test is recorded")
+    );
+
+    // A refusal is still one JSON error on stdout and exits 2.
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let refused = Err(PlanError::refused("no"));
+    assert_eq!(finish(refused, true, &mut out, &mut err), 2);
+    assert!(String::from_utf8(out).unwrap().contains("\"error\""));
+
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    assert_eq!(finish(Ok(()), true, &mut out, &mut err), 0);
+    assert!(out.is_empty() && err.is_empty());
+}
