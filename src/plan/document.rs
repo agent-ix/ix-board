@@ -182,7 +182,7 @@ pub struct Plan {
 impl Plan {
     /// Whether nothing was ever planned; the program document then leaves the plan out.
     #[must_use]
-    #[implements("FR-074-AC-1")]
+    #[implements("FR-075-AC-1")]
     pub fn is_empty(&self) -> bool {
         self.changes.is_empty()
             && self.batches.is_empty()

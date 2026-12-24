@@ -57,7 +57,7 @@ impl Lifecycle {
     /// # Errors
     ///
     /// [`PlanCode::Rules`] naming the file and what is wrong with it.
-    #[implements("FR-074-AC-4")]
+    #[implements("FR-075-AC-4")]
     pub fn load(pack: &Pack) -> Result<Self, PlanError> {
         let path = pack.lifecycle_file.as_deref().ok_or_else(|| {
             PlanError::new(
@@ -73,7 +73,7 @@ impl Lifecycle {
         })
     }
 
-    #[implements("FR-074-AC-4")]
+    #[implements("FR-075-AC-4")]
     fn read(path: &Path, id: &str) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
         let file: LifecycleFile = serde_json::from_str(&text).map_err(|error| error.to_string())?;

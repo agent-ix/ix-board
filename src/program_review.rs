@@ -92,7 +92,7 @@ pub struct ProgramScope {
     /// Planner-approved fixed queues and one-shot project starts.
     #[serde(default, skip_serializing_if = "crate::automation::Policy::is_empty")]
     pub automation: crate::automation::Policy,
-    /// The stored plan (FR-074), changed by `plan` commands only.
+    /// The stored plan (FR-075), changed by `plan` commands only.
     #[serde(default, skip_serializing_if = "crate::plan::document::Plan::is_empty")]
     pub plan: crate::plan::document::Plan,
 }

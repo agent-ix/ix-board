@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
-//! The program's plan and the `plan` commands (FR-074).
+//! The program's plan and the `plan` commands (FR-075).
 //!
 //! [`document`] is what the program document stores. [`lifecycle`] reads the declared states and
 //! moves, [`rules`] the packs of the three kinds. [`edit`] holds every change of the plan; the
@@ -50,7 +50,7 @@ pub enum PlanCode {
 }
 
 impl PlanCode {
-    /// The process exit status, per the exit table of FR-074.
+    /// The process exit status, per the exit table of FR-075.
     #[must_use]
     pub fn exit(self) -> u8 {
         match self {

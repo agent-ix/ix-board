@@ -17,7 +17,7 @@ const SOURCE: &str = "program plan";
 
 /// Gives each change the facts the plan holds and its source did not give. `read_at` is the
 /// Unix time the plan was read.
-#[implements("FR-074-AC-15")]
+#[implements("FR-075-AC-15")]
 pub fn supply(plan: &Plan, pack: &Pack, subjects: &mut [Subject], read_at: i64) {
     let ready_states = pack
         .states

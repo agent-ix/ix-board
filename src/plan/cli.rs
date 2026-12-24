@@ -34,25 +34,25 @@ Exit status:
 #[command(after_help = EXIT_HELP)]
 pub struct Command {
     #[command(flatten)]
-    target: Target,
+    pub(super) target: Target,
     #[command(flatten)]
-    packs: PackDirs,
+    pub(super) packs: PackDirs,
     #[command(subcommand)]
-    action: Action,
+    pub(super) action: Action,
 }
 
 #[derive(Args, Debug)]
-struct Target {
+pub(super) struct Target {
     /// The program; without it, the caller's program.
     #[arg(long, global = true)]
-    program: Option<String>,
+    pub(super) program: Option<String>,
     /// Refuse to write unless the program is at this revision.
     #[arg(long, global = true, value_name = "N")]
-    revision: Option<u64>,
+    pub(super) revision: Option<u64>,
 }
 
 #[derive(Debug, Subcommand)]
-enum Action {
+pub(super) enum Action {
     /// Print the plan, or one item with its history.
     Show {
         /// A ticket, batch or landing group.
@@ -141,7 +141,7 @@ enum Action {
 }
 
 #[derive(Debug, Subcommand)]
-enum BatchAction {
+pub(super) enum BatchAction {
     /// Create a batch of changes, in the order given.
     Create {
         /// Its name.
@@ -190,7 +190,7 @@ enum BatchAction {
 }
 
 #[derive(Debug, Subcommand)]
-enum LandingAction {
+pub(super) enum LandingAction {
     /// Create an empty landing group.
     Create {
         /// Its name.
@@ -220,7 +220,7 @@ enum LandingAction {
 
 #[derive(Args, Clone, Debug)]
 #[group(required = true, multiple = false)]
-struct PlaceArgs {
+pub(super) struct PlaceArgs {
     /// Directly before this item.
     #[arg(long, value_name = "ITEM")]
     before: Option<String>,
@@ -305,7 +305,7 @@ pub struct Changed {
 
 impl Action {
     /// The command as the history names it.
-    fn name(&self) -> &'static str {
+    pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Show { .. } => "show",
             Self::Next { .. } => "next",
@@ -332,7 +332,7 @@ impl Action {
     }
 
     /// Makes the command's change. `show` and `next` change nothing.
-    fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
+    pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
             Self::Show { .. } | Self::Next { .. } => Ok(()),
             Self::Add {
@@ -402,7 +402,7 @@ pub(super) struct Write<'a> {
 
 /// Applies `change` to the program's plan and writes it with the revision check. Without a named
 /// revision a write that meets another writer is applied again to the program as it then is.
-#[implements("FR-074-AC-1", "FR-074-AC-13", "FR-074-AC-17")]
+#[implements("FR-075-AC-1", "FR-075-AC-13", "FR-075-AC-17")]
 pub(super) fn write_plan(
     store: &mut dyn ProgramStore,
     rules: &Rules,
@@ -442,7 +442,7 @@ pub(super) fn write_plan(
 }
 
 /// Applies `change` to `scope`, or leaves it as it was.
-#[implements("FR-074-AC-17")]
+#[implements("FR-075-AC-17")]
 fn applied(
     scope: &mut ProgramScope,
     rules: &Rules,
@@ -468,7 +468,7 @@ fn applied(
 }
 
 /// One write at exactly `revision`.
-#[implements("FR-074-AC-13")]
+#[implements("FR-075-AC-13")]
 fn write_at(
     store: &mut dyn ProgramStore,
     write: &Write<'_>,
@@ -500,7 +500,7 @@ fn write_at(
 }
 
 /// The plan of `program`, or the part that concerns `item`.
-#[implements("FR-074-AC-16")]
+#[implements("FR-075-AC-16")]
 pub(super) fn show(
     program: &ProgramDefinition,
     item: Option<&str>,

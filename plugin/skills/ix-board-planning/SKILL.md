@@ -136,6 +136,28 @@ Reconcile is read-only. It groups merged PRs with open tickets, completed ticket
 - Do not implement a handoff chunk unless the user also asked you to do the work.
 - ix-board project mutations are limited to project status and priority. Run them only when the user explicitly asks for that change; use no other Linear write path for planning.
 
+## Work from the stored plan
+
+A program can hold a stored plan: its changes, batches and landing groups, with their order, lanes and waits. When `ix-board plan show --program <P>` lists items, work from it and record what happens in it. Do not keep a second list in notes or messages.
+
+A coordinator or planner sets it up: `plan add` the tickets, group those that share files or one cause with `plan batch create`, give each batch a lane with `plan assign`, and sort the queues with `plan order`. Batches that are tested and reviewed go into one landing group with `plan landing add`.
+
+A code lead takes and reports work with three commands:
+
+```bash
+ix-board plan next --program <P> --lane <server:workspace:tab>
+ix-board plan move <ITEM> <OPERATION> --program <P>
+ix-board plan eject <ITEM> --program <P> --reason "<why it is not ready>"
+```
+
+- Take the first item `plan next` gives. A batch is one unit: one branch, one test run for each head, one review. Do not take its tickets apart. `plan next` also lists the operations its state allows.
+- Record a move when it has happened, not before. A refused move names the lifecycle and what it does declare; do that, and do not try other operations until one works.
+- Read `GUARD NOT CHECKED` as an open question. Check that rule yourself before you go on, for example with `ix-board review merge-ready` before a merge.
+- When one member holds up a batch or landing group, eject it and go on with the rest. Record a wait of the whole item with `plan hold <ITEM> --reason "<why>"`, and end it with `plan release <ITEM>`.
+- A command refused by a limit names the limit. Split the batch or start another landing group; do not work around it.
+
+See [the plan commands](../../../docs/cli-reference.md#ix-board-plan).
+
 ## Troubleshooting
 
 ### Fleet lane summaries

@@ -16,7 +16,7 @@ security_critical: false
 
 ## Purpose
 
-[FR-074](./functional/FR-074-stored-plan.md) stores a program's plan of changes, batches
+[FR-075](./functional/FR-075-stored-plan.md) stores a program's plan of changes, batches
 and landing groups, and changes it with `plan` commands that make only the moves
 the declared lifecycles allow.
 
@@ -100,7 +100,7 @@ with the last successful report for that scope.
   changes, and a replay of the pack's recorded cases (FR-071). ix-board observes
   the facts; the pack holds the rules and limits and `fsl` evaluates them.
 - A stored plan per program: changes, batches and landing groups with their order,
-  lanes, waits and history, changed by commands along declared moves (FR-074).
+  lanes, waits and history, changed by commands along declared moves (FR-075).
 - Scope hygiene findings for missing project/milestone assignment, overdue
   milestones, linked GitHub pull request status, stale issues, and duplicate
   title groups, plus a diff from the most recent successful report (FR-013).

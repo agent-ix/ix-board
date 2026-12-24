@@ -101,7 +101,7 @@ fn undeclared(lifecycle: &Lifecycle, id: &str, state: &str, operation: &str) -> 
 }
 
 /// The one move `operation` makes from `status`, or why there is none.
-#[implements("FR-074-AC-3", "FR-074-AC-6")]
+#[implements("FR-075-AC-3", "FR-075-AC-6")]
 fn declared<'a>(
     lifecycle: &'a Lifecycle,
     id: &str,
@@ -203,7 +203,7 @@ impl<'a> Editor<'a> {
     }
 
     /// The kind and lifecycle of an item that is not in a final state.
-    #[implements("FR-074-AC-14")]
+    #[implements("FR-075-AC-14")]
     fn open(&self, id: &str) -> Result<(Kind, &'a Lifecycle), PlanError> {
         let (kind, status) = item(&self.plan, id)?;
         let rules = self.rules;
@@ -232,7 +232,7 @@ impl<'a> Editor<'a> {
 
     /// Makes one declared move of the item `event` names and records it: the only place a state
     /// changes.
-    #[implements("FR-074-AC-2", "FR-074-AC-3", "FR-074-AC-5", "FR-074-AC-6")]
+    #[implements("FR-075-AC-2", "FR-075-AC-3", "FR-075-AC-5", "FR-075-AC-6")]
     fn step(
         &mut self,
         event: Event,
@@ -293,7 +293,7 @@ impl<'a> Editor<'a> {
 
     /// Makes `operation` when the item's lifecycle declares it anywhere, else only records the
     /// event.
-    #[implements("FR-074-AC-9", "FR-074-AC-14")]
+    #[implements("FR-075-AC-9", "FR-075-AC-14")]
     fn own_step(&mut self, event: Event, operation: &str) -> Result<(), PlanError> {
         let (_, lifecycle) = self.open(&event.item)?;
         if lifecycle.declared_from(operation).is_empty() {
@@ -306,7 +306,7 @@ impl<'a> Editor<'a> {
 
     /// Records that the members of a container change: by `operation` when its lifecycle declares
     /// it from the container's state, else only while the container is in its start state.
-    #[implements("FR-074-AC-8")]
+    #[implements("FR-075-AC-8")]
     fn member_step(&mut self, event: Event, operation: &str) -> Result<(), PlanError> {
         let id = event.item.clone();
         let (kind, lifecycle) = self.open(&id)?;
@@ -338,7 +338,7 @@ impl<'a> Editor<'a> {
     }
 
     /// Checks the limits of the container `id` as it now is.
-    #[implements("FR-074-AC-12")]
+    #[implements("FR-075-AC-12")]
     fn check_limits(&mut self, id: &str) -> Result<(), PlanError> {
         let (kind, status) = item(&self.plan, id)?;
         let lifecycle = self.rules.lifecycle(kind, id, status)?;
@@ -367,7 +367,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// A malformed ticket or repository, or a ticket already in the plan.
-    #[implements("FR-074-AC-1")]
+    #[implements("FR-075-AC-1")]
     pub fn add(&mut self, tickets: &[String], repository: &str) -> Result<(), PlanError> {
         check_repository(repository)?;
         for ticket in tickets {
@@ -420,7 +420,7 @@ impl<'a> Editor<'a> {
     }
 
     /// Refuses tickets that cannot join a batch of `repository`.
-    #[implements("FR-074-AC-7")]
+    #[implements("FR-075-AC-7")]
     fn check_joining(&self, tickets: &[String], repository: &str) -> Result<(), PlanError> {
         for (index, ticket) in tickets.iter().enumerate() {
             self.open_as(ticket, Kind::Change)?;
@@ -448,7 +448,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The name or a ticket cannot be used, or a limit is exceeded.
-    #[implements("FR-074-AC-7", "FR-074-AC-12")]
+    #[implements("FR-075-AC-7", "FR-075-AC-12")]
     pub fn batch_create(
         &mut self,
         name: &str,
@@ -498,7 +498,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The batch takes no members now, a ticket cannot join, or a limit is exceeded.
-    #[implements("FR-074-AC-7", "FR-074-AC-12")]
+    #[implements("FR-075-AC-7", "FR-075-AC-12")]
     pub fn batch_add(&mut self, name: &str, tickets: &[String]) -> Result<(), PlanError> {
         self.open_as(name, Kind::Batch)?;
         let repository = repository(&self.plan, name).to_owned();
@@ -514,7 +514,7 @@ impl<'a> Editor<'a> {
 
     /// Takes `tickets` out of a batch's list; the others keep their order. Returns them in the
     /// order the batch had.
-    #[implements("FR-074-AC-7")]
+    #[implements("FR-075-AC-7")]
     fn take(&mut self, name: &str, tickets: &[String]) -> Result<Vec<String>, PlanError> {
         let batch = self.batch_mut(name)?;
         if let Some(stranger) = tickets.iter().find(|t| !batch.members.contains(t)) {
@@ -541,7 +541,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// A ticket is not in it, none would be left, or its members do not change now.
-    #[implements("FR-074-AC-7")]
+    #[implements("FR-075-AC-7")]
     pub fn batch_remove(&mut self, name: &str, tickets: &[String]) -> Result<(), PlanError> {
         self.open_as(name, Kind::Batch)?;
         let taken = self.take(name, tickets)?;
@@ -557,7 +557,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// As [`Self::batch_remove`], or the new name cannot be used.
-    #[implements("FR-074-AC-7")]
+    #[implements("FR-075-AC-7")]
     pub fn batch_split(
         &mut self,
         name: &str,
@@ -604,7 +604,7 @@ impl<'a> Editor<'a> {
     ///
     /// The members of one of them do not change now, they are of two repositories, or a limit is
     /// exceeded.
-    #[implements("FR-074-AC-7", "FR-074-AC-12")]
+    #[implements("FR-075-AC-7", "FR-075-AC-12")]
     pub fn batch_merge(&mut self, into: &str, from: &str) -> Result<(), PlanError> {
         self.open_as(into, Kind::Batch)?;
         self.open_as(from, Kind::Batch)?;
@@ -672,7 +672,7 @@ impl<'a> Editor<'a> {
     ///
     /// The batch may not join or the group takes no batch, by their lifecycles, or a limit is
     /// exceeded.
-    #[implements("FR-074-AC-9", "FR-074-AC-12")]
+    #[implements("FR-075-AC-9", "FR-075-AC-12")]
     pub fn landing_add(&mut self, group: &str, batch: &str) -> Result<(), PlanError> {
         self.open_as(group, Kind::LandingGroup)?;
         self.open_as(batch, Kind::Batch)?;
@@ -718,7 +718,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The item is in neither, or a lifecycle does not declare the operation now.
-    #[implements("FR-074-AC-7", "FR-074-AC-9")]
+    #[implements("FR-075-AC-7", "FR-075-AC-9")]
     pub fn eject(&mut self, id: &str, reason: &str) -> Result<(), PlanError> {
         let (kind, _) = self.open(id)?;
         let Some((_, holder)) = container(&self.plan, self.rules, id)? else {
@@ -757,7 +757,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The lifecycle declares the operation and not from this state, or the lane is malformed.
-    #[implements("FR-074-AC-14")]
+    #[implements("FR-075-AC-14")]
     pub fn assign(&mut self, id: &str, lane: Option<&str>) -> Result<(), PlanError> {
         self.open(id)?;
         let lane = lane.map(checked_lane).transpose()?;
@@ -778,7 +778,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The lifecycle does not declare it from this state, or another command makes it.
-    #[implements("FR-074-AC-2", "FR-074-AC-8")]
+    #[implements("FR-075-AC-2", "FR-075-AC-8")]
     pub fn move_item(
         &mut self,
         id: &str,
@@ -809,7 +809,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The state has no such move, or several and `operation` names none.
-    #[implements("FR-074-AC-6")]
+    #[implements("FR-075-AC-6")]
     pub fn hold(&mut self, id: &str, operation: Option<&str>, hold: Hold) -> Result<(), PlanError> {
         let (_, lifecycle) = self.open(id)?;
         let state = item(&self.plan, id)?.1.state.clone();
@@ -857,7 +857,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The item does not wait.
-    #[implements("FR-074-AC-6")]
+    #[implements("FR-075-AC-6")]
     pub fn release(&mut self, id: &str) -> Result<(), PlanError> {
         let (_, lifecycle) = self.open(id)?;
         let state = &item(&self.plan, id)?.1.state;
@@ -872,7 +872,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The item is not a landing group, or as [`Self::order`].
-    #[implements("FR-074-AC-10")]
+    #[implements("FR-075-AC-10")]
     pub fn order_landing(&mut self, group: &str, place: &Place) -> Result<(), PlanError> {
         self.open_as(group, Kind::LandingGroup)?;
         self.order(group, place)
@@ -883,7 +883,7 @@ impl<'a> Editor<'a> {
     /// # Errors
     ///
     /// The other item is not in the queue, or there is no other.
-    #[implements("FR-074-AC-10")]
+    #[implements("FR-075-AC-10")]
     pub fn order(&mut self, id: &str, place: &Place) -> Result<(), PlanError> {
         let (kind, _) = self.open(id)?;
         let queue = queue_of(&self.plan, self.rules, id)?;

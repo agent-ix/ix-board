@@ -3,9 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
+use clap::{CommandFactory, Parser};
 use ix_trace_rs::trace;
 
-use super::cli::{Changed, Write, show, write_plan};
+use super::cli::{Changed, Command, Write, show, write_plan};
 use super::document::{Event, Kind, Plan};
 use super::edit::{Editor, Hold, Place};
 use super::rules::{Fsl, PackDirs, RuleRunner, Rules};
@@ -164,7 +165,7 @@ fn waits(reason: &str) -> Hold {
 }
 
 #[test]
-#[trace("FR-074-AC-2", "FR-074-AC-5")]
+#[trace("FR-075-AC-2", "FR-075-AC-5")]
 fn a_declared_move_changes_the_state_and_records_who_when_what_from_and_to() {
     let mut desk = Desk::with_jobs(1);
     assert_eq!(desk.state("EX-1"), "Listed");
@@ -208,7 +209,7 @@ fn a_declared_move_changes_the_state_and_records_who_when_what_from_and_to() {
 }
 
 #[test]
-#[trace("FR-074-AC-3")]
+#[trace("FR-075-AC-3")]
 fn an_undeclared_move_and_a_move_from_a_wrong_state_are_refused() {
     let mut desk = Desk::with_jobs(1);
     let error = desk.refused(|e| e.move_item("EX-1", "teleport", None));
@@ -237,7 +238,7 @@ fn an_undeclared_move_and_a_move_from_a_wrong_state_are_refused() {
 }
 
 #[test]
-#[trace("FR-074-AC-4")]
+#[trace("FR-075-AC-4")]
 fn a_malformed_or_foreign_lifecycle_is_an_error_and_a_missing_pack_is_named() {
     for (from, to, expected) in [
         ("lifecycle/1", "lifecycle/2", "format lifecycle/2"),
@@ -292,7 +293,7 @@ fn a_malformed_or_foreign_lifecycle_is_an_error_and_a_missing_pack_is_named() {
 }
 
 #[test]
-#[trace("FR-074-AC-6")]
+#[trace("FR-075-AC-6")]
 fn a_hold_keeps_its_reason_and_returns_to_the_state_it_left_only() {
     let mut desk = Desk::with_jobs(1);
     let error = desk.refused(|e| e.hold("EX-1", None, waits("early")));
@@ -357,7 +358,7 @@ fn members(desk: &Desk, name: &str) -> Vec<String> {
 }
 
 #[test]
-#[trace("FR-074-AC-7")]
+#[trace("FR-075-AC-7")]
 fn batch_commands_keep_the_member_order_and_record_what_moved() {
     let mut desk = batched();
     assert_eq!(desk.plan.batch("B1").unwrap().repository, REPO);
@@ -399,7 +400,7 @@ fn batch_commands_keep_the_member_order_and_record_what_moved() {
 }
 
 #[test]
-#[trace("FR-074-AC-7")]
+#[trace("FR-075-AC-7")]
 fn a_batch_refuses_foreign_taken_repeated_and_last_members() {
     let mut desk = batched();
     desk.done("add", |e| e.add(&tickets([7]), "example-org/other"));
@@ -435,7 +436,7 @@ fn a_batch_refuses_foreign_taken_repeated_and_last_members() {
 }
 
 #[test]
-#[trace("FR-074-AC-8")]
+#[trace("FR-075-AC-8")]
 fn members_of_a_started_batch_change_only_by_a_declared_operation() {
     let mut desk = batched();
     // Named is the start state: the split changes the data and makes no move.
@@ -496,7 +497,7 @@ fn landing(desk: &Desk) -> Vec<&str> {
 }
 
 #[test]
-#[trace("FR-074-AC-9", "FR-074-AC-8")]
+#[trace("FR-075-AC-9", "FR-075-AC-8")]
 fn landing_add_and_eject_move_the_group_and_the_batch_together() {
     let mut desk = sealed(rules());
     let events = desk.done("landing add", |e| e.landing_add("L1", "B1"));
@@ -545,7 +546,7 @@ fn landing_add_and_eject_move_the_group_and_the_batch_together() {
 }
 
 #[test]
-#[trace("FR-074-AC-9")]
+#[trace("FR-075-AC-9")]
 fn a_batch_that_is_not_ready_or_of_another_repository_does_not_join() {
     let mut desk = sealed(rules());
     desk.done("batch create", |e| {
@@ -568,7 +569,7 @@ fn a_batch_that_is_not_ready_or_of_another_repository_does_not_join() {
 }
 
 #[test]
-#[trace("FR-074-AC-10")]
+#[trace("FR-075-AC-10")]
 fn order_moves_an_item_within_its_queue_only() {
     let mut desk = Desk::with_jobs(6);
     let place = |place: Place| move |e: &mut Editor<'_>| e.order("EX-4", &place);
@@ -624,7 +625,7 @@ fn order_moves_an_item_within_its_queue_only() {
 }
 
 #[test]
-#[trace("FR-074-AC-11")]
+#[trace("FR-075-AC-11")]
 fn next_follows_the_queues_and_skips_what_a_lane_cannot_take() {
     let mut desk = Desk::with_jobs(8);
     // Listed jobs cannot be assigned yet, so no lane is offered one.
@@ -668,7 +669,7 @@ fn next_follows_the_queues_and_skips_what_a_lane_cannot_take() {
 }
 
 #[test]
-#[trace("FR-074-AC-12")]
+#[trace("FR-075-AC-12")]
 fn a_command_over_a_limit_is_refused_naming_the_limit_and_its_source() {
     let Some(rules) = fsl_rules("a_command_over_a_limit") else {
         return;
@@ -698,7 +699,7 @@ fn a_command_over_a_limit_is_refused_naming_the_limit_and_its_source() {
 }
 
 #[test]
-#[trace("FR-074-AC-12")]
+#[trace("FR-075-AC-12")]
 fn a_landing_group_is_limited_in_size_and_in_waiting() {
     let Some(rules) = fsl_rules("a_landing_group_is_limited") else {
         return;
@@ -727,7 +728,7 @@ fn a_landing_group_is_limited_in_size_and_in_waiting() {
 }
 
 #[test]
-#[trace("FR-074-AC-14")]
+#[trace("FR-075-AC-14")]
 fn assign_makes_the_operation_a_lifecycle_declares_and_else_sets_the_lane() {
     let mut desk = batched();
     let error = desk.refused(|e| e.assign("EX-5", Some(LANE)));
@@ -769,7 +770,7 @@ fn subject(jobs: &[usize]) -> Subject {
 }
 
 #[test]
-#[trace("FR-074-AC-15")]
+#[trace("FR-075-AC-15")]
 fn the_plan_gives_ticket_ready_and_assigned_and_replaces_no_fact_that_was_read() {
     let mut desk = Desk::with_jobs(4);
     desk.moves("EX-1", &["clear"]);
@@ -839,7 +840,7 @@ fn stored(store: &mut MemoryStore) -> (u64, Plan) {
 }
 
 #[test]
-#[trace("FR-074-AC-1")]
+#[trace("FR-075-AC-1")]
 fn the_plan_is_stored_in_the_program_document_and_kept_by_other_edits() {
     let mut store = store();
     assert!(
@@ -914,7 +915,7 @@ impl ProgramStore for Contended {
 }
 
 #[test]
-#[trace("FR-074-AC-13", "FR-074-AC-3")]
+#[trace("FR-075-AC-13", "FR-075-AC-3")]
 fn a_stale_revision_is_refused_and_an_unnamed_one_is_applied_again() {
     let mut store = store();
     let rules = rules();
@@ -955,7 +956,7 @@ fn a_stale_revision_is_refused_and_an_unnamed_one_is_applied_again() {
 }
 
 #[test]
-#[trace("FR-074-AC-16")]
+#[trace("FR-075-AC-16")]
 fn show_gives_the_plan_or_one_item_with_its_events() {
     let mut store = store();
     write_plan(&mut store, &rules(), &write("batch create", None), |e| {
@@ -995,7 +996,7 @@ fn show_gives_the_plan_or_one_item_with_its_events() {
 }
 
 #[test]
-#[trace("FR-074-AC-17")]
+#[trace("FR-075-AC-17")]
 fn a_plan_leaves_room_for_the_rest_of_the_program() {
     let mut store = store();
     let rules = rules();
@@ -1021,4 +1022,127 @@ fn a_plan_leaves_room_for_the_rest_of_the_program() {
     assert!(error.message.contains("over the 229376"), "{error}");
     assert_eq!(stored(&mut store).0, 1);
     write_plan(&mut store, &rules, &write("hold", None), hold(&long)).unwrap();
+}
+
+#[derive(Debug, Parser)]
+struct Cli {
+    #[command(flatten)]
+    command: Command,
+}
+
+impl Desk {
+    /// Runs one command line as the binary would.
+    fn line(&mut self, line: &str) -> Result<Vec<Event>, PlanError> {
+        let words = std::iter::once("plan").chain(line.split_whitespace());
+        let command = Cli::try_parse_from(words).unwrap().command;
+        self.try_as(command.action.name(), |editor| command.action.apply(editor))
+    }
+}
+
+#[test]
+#[trace("FR-075-AC-4", "FR-075-AC-13")]
+fn the_packs_the_program_and_the_revision_are_named_by_the_caller() {
+    Cli::command().debug_assert();
+    let command = Cli::parse_from([
+        "plan",
+        "--batch-pack",
+        "/b",
+        "release",
+        "EX-1",
+        "--program",
+        "P",
+        "--revision",
+        "7",
+    ])
+    .command;
+    assert_eq!(command.target.program.as_deref(), Some("P"));
+    assert_eq!(command.target.revision, Some(7));
+    assert_eq!(command.packs.batch_pack, Some("/b".into()));
+    for (argument, variable) in [
+        ("change_pack", "IX_BOARD_PLAN_CHANGE_PACK"),
+        ("batch_pack", "IX_BOARD_PLAN_BATCH_PACK"),
+        ("landing_pack", "IX_BOARD_PLAN_LANDING_PACK"),
+        ("fsl", "IX_BOARD_FSL"),
+    ] {
+        let cli = Cli::command();
+        let found = cli
+            .get_arguments()
+            .find(|found| found.get_id() == argument)
+            .and_then(clap::Arg::get_env);
+        assert_eq!(found, Some(variable.as_ref()), "{argument}");
+    }
+    for refused in [
+        "order EX-1",
+        "order EX-1 --first --last",
+        "assign EX-1",
+        "assign EX-1 host-a:demo:one --none",
+        "hold EX-1",
+        "eject EX-1",
+    ] {
+        let words = std::iter::once("plan").chain(refused.split_whitespace());
+        assert!(Cli::try_parse_from(words).is_err(), "{refused}");
+    }
+}
+
+#[test]
+#[trace(
+    "FR-075-AC-2",
+    "FR-075-AC-6",
+    "FR-075-AC-7",
+    "FR-075-AC-9",
+    "FR-075-AC-10",
+    "FR-075-AC-14"
+)]
+fn each_command_line_makes_its_change_and_is_recorded_under_its_name() {
+    let mut desk = Desk::new(rules());
+    let other = "example-org/other";
+    for (line, command) in [
+        (
+            "add ex-1 EX-2 EX-3 EX-4 --repository example-org/parcels",
+            "add",
+        ),
+        ("order ex-4 --before ex-1", "order before"),
+        ("order EX-4 --after EX-3", "order after"),
+        ("order EX-4 --first", "order first, before"),
+        ("order EX-4 --last", "order last, after"),
+        (
+            "batch create B1 ex-1 EX-2 --lane host-a:demo:one",
+            "batch create",
+        ),
+        ("batch add B1 EX-3 EX-4", "batch add"),
+        ("batch remove B1 EX-4", "batch remove"),
+        ("batch split B1 --into B2 EX-3", "batch split"),
+        ("batch merge B1 B2", "batch merge"),
+        ("eject EX-3 --reason late", "eject"),
+        ("assign B1 host-a:demo:two", "assign"),
+        ("assign B1 --none", "assign"),
+        ("move B1 pack", "move"),
+        ("hold B1 --reason stock --on EX-9", "hold"),
+        ("release B1", "release"),
+        ("move B1 weigh", "move"),
+        ("move B1 seal", "move"),
+        (
+            "landing create L1 --repository example-org/parcels",
+            "landing create",
+        ),
+        (
+            "landing create L2 --repository example-org/other",
+            "landing create",
+        ),
+        ("landing add L1 B1", "landing add"),
+        ("landing order L2 --before L1", "landing order before"),
+    ] {
+        let events = desk
+            .line(line)
+            .unwrap_or_else(|error| panic!("{line}: {error}"));
+        assert!(!events.is_empty(), "{line}");
+        for event in events {
+            assert_eq!(event.command, command, "{line}");
+        }
+    }
+    assert_eq!(members(&desk, "B1"), tickets([1, 2]));
+    assert_eq!(landing(&desk), ["B1"]);
+    assert_eq!(desk.plan.ids(Kind::LandingGroup), ["L2", "L1"]);
+    assert_eq!(desk.plan.landing_group("L2").unwrap().repository, other);
+    assert_eq!(desk.plan.ids(Kind::Change), tickets([1, 2, 3, 4]));
 }

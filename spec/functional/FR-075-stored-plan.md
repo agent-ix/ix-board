@@ -1,5 +1,5 @@
 ---
-id: FR-074
+id: FR-075
 title: Store a program's plan and change it only by declared moves
 type: FR
 relationships:
@@ -14,7 +14,7 @@ relationships:
 provenance:
   source: SWM-1022
 ---
-# FR-074: Store a program's plan and change it only by declared moves
+# FR-075: Store a program's plan and change it only by declared moves
 
 ## Description
 
@@ -152,23 +152,23 @@ A write names who made it: the caller's verified lane address, else the local us
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-074-AC-1 | The plan is stored in the program document and read back unchanged; an empty plan leaves the document without the field; other program edits keep the plan. | Test |
-| FR-074-AC-2 | A declared move changes the state and its time and records one event with who, when, the command, the operation and both states. | Test |
-| FR-074-AC-3 | An operation the lifecycle does not declare is refused naming the lifecycle, and one declared from other states only is refused naming the item's state and those states. Nothing is written. | Test |
-| FR-074-AC-4 | A lifecycle with another format, an unknown field, an id other than the pack's, a move to an undeclared state or no single start state is an error with exit 3, as is an item of another lifecycle and a pack that is needed and not named. | Test |
-| FR-074-AC-5 | A move with a guard is recorded and printed as not checked, naming the guard. | Test |
-| FR-074-AC-6 | `hold` records the reason, what is waited on and the state left; `release` returns to that state only; a wait entered from a wait keeps it. `move` into a wait is refused. | Test |
-| FR-074-AC-7 | Batch create, add, remove, split, merge and eject keep the order of the members and record an event naming those moved. Members of two repositories, a member of another live batch and removing the last member are refused. | Test |
-| FR-074-AC-8 | Members of a container past its start state change only by a declared operation, which is made with the change; `plan move` refuses that operation and names the command. | Test |
-| FR-074-AC-9 | `landing add` moves the group and the batch by their declared operations in one write, and `eject` takes the batch out by its own while the others stay in order. A batch of another repository is refused. | Test |
-| FR-074-AC-10 | `order` moves an item within its queue only; the other items keep their order. | Test |
-| FR-074-AC-11 | `next` gives the lane's own items before unassigned ones, follows the state and plan order, lists waiting items with their reason, and offers no item that is final, in a live container, held by another lane or not assignable from its state. | Test |
-| FR-074-AC-12 | A command that would break a limit rule of the pack is refused naming the limit, its amount and its source, and nothing is written. A limit rule that cannot be told is listed with its missing facts. | Test |
-| FR-074-AC-13 | With `--revision` a command is refused when the program is at another revision, also when it changes while the command runs. Without it the command is applied to the program as it then is. | Test |
-| FR-074-AC-14 | `assign` makes the lifecycle's operation when it declares one and only sets the lane when it does not; an item in a final state is refused. | Test |
-| FR-074-AC-15 | The plan gives `ticket_ready` and `assigned` as stated, never replaces a fact that was read, and leaves a fact missing with the reason when a ticket is not in the plan. | Test |
-| FR-074-AC-16 | `show` prints the plan or one item with its events as text and as JSON, without a pack. | Test |
-| FR-074-AC-17 | A write that would leave less than the reserve of the document bound is refused. | Test |
+| FR-075-AC-1 | The plan is stored in the program document and read back unchanged; an empty plan leaves the document without the field; other program edits keep the plan. | Test |
+| FR-075-AC-2 | A declared move changes the state and its time and records one event with who, when, the command, the operation and both states. | Test |
+| FR-075-AC-3 | An operation the lifecycle does not declare is refused naming the lifecycle, and one declared from other states only is refused naming the item's state and those states. Nothing is written. | Test |
+| FR-075-AC-4 | A lifecycle with another format, an unknown field, an id other than the pack's, a move to an undeclared state or no single start state is an error with exit 3, as is an item of another lifecycle and a pack that is needed and not named. | Test |
+| FR-075-AC-5 | A move with a guard is recorded and printed as not checked, naming the guard. | Test |
+| FR-075-AC-6 | `hold` records the reason, what is waited on and the state left; `release` returns to that state only; a wait entered from a wait keeps it. `move` into a wait is refused. | Test |
+| FR-075-AC-7 | Batch create, add, remove, split, merge and eject keep the order of the members and record an event naming those moved. Members of two repositories, a member of another live batch and removing the last member are refused. | Test |
+| FR-075-AC-8 | Members of a container past its start state change only by a declared operation, which is made with the change; `plan move` refuses that operation and names the command. | Test |
+| FR-075-AC-9 | `landing add` moves the group and the batch by their declared operations in one write, and `eject` takes the batch out by its own while the others stay in order. A batch of another repository is refused. | Test |
+| FR-075-AC-10 | `order` moves an item within its queue only; the other items keep their order. | Test |
+| FR-075-AC-11 | `next` gives the lane's own items before unassigned ones, follows the state and plan order, lists waiting items with their reason, and offers no item that is final, in a live container, held by another lane or not assignable from its state. | Test |
+| FR-075-AC-12 | A command that would break a limit rule of the pack is refused naming the limit, its amount and its source, and nothing is written. A limit rule that cannot be told is listed with its missing facts. | Test |
+| FR-075-AC-13 | With `--revision` a command is refused when the program is at another revision, also when it changes while the command runs. Without it the command is applied to the program as it then is. | Test |
+| FR-075-AC-14 | `assign` makes the lifecycle's operation when it declares one and only sets the lane when it does not; an item in a final state is refused. | Test |
+| FR-075-AC-15 | The plan gives `ticket_ready` and `assigned` as stated, never replaces a fact that was read, and leaves a fact missing with the reason when a ticket is not in the plan. | Test |
+| FR-075-AC-16 | `show` prints the plan or one item with its events as text and as JSON, without a pack. | Test |
+| FR-075-AC-17 | A write that would leave less than the reserve of the document bound is refused. | Test |
 
 ## Dependencies
 

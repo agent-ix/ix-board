@@ -57,7 +57,7 @@ pub(super) fn container(
 }
 
 /// The ids in the queue of `id`, itself included, in order.
-#[implements("FR-074-AC-10")]
+#[implements("FR-075-AC-10")]
 pub(super) fn queue_of(plan: &Plan, rules: &Rules, id: &str) -> Result<Vec<String>, PlanError> {
     let (kind, status) = item(plan, id)?;
     if let Some((_, holder)) = container(plan, rules, id)? {
@@ -126,7 +126,7 @@ pub struct Queue {
 /// # Errors
 ///
 /// A pack of a kind the plan holds is not named or is for another lifecycle.
-#[implements("FR-074-AC-11")]
+#[implements("FR-075-AC-11")]
 pub fn next(plan: &Plan, rules: &Rules, lane: &str) -> Result<Queue, PlanError> {
     let mut found = Vec::new();
     let mut waiting = Vec::new();

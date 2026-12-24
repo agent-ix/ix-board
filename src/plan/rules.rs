@@ -109,7 +109,7 @@ impl Rules {
     /// # Errors
     ///
     /// A named pack or its lifecycle is missing or malformed.
-    #[implements("FR-074-AC-4")]
+    #[implements("FR-075-AC-4")]
     pub fn load(dirs: &PackDirs, runner: Box<dyn RuleRunner>) -> Result<Self, PlanError> {
         let mut kinds = BTreeMap::new();
         for (kind, dir) in [
@@ -131,7 +131,7 @@ impl Rules {
     /// # Errors
     ///
     /// None was named.
-    #[implements("FR-074-AC-4")]
+    #[implements("FR-075-AC-4")]
     pub fn of(&self, kind: Kind) -> Result<&KindRules, PlanError> {
         self.kinds.get(&kind).ok_or_else(|| {
             let (flag, variable) = match kind {
@@ -154,7 +154,7 @@ impl Rules {
     /// # Errors
     ///
     /// No pack is named, or the item has another lifecycle or a state it does not list.
-    #[implements("FR-074-AC-4")]
+    #[implements("FR-075-AC-4")]
     pub fn lifecycle(
         &self,
         kind: Kind,
@@ -191,7 +191,7 @@ impl Rules {
     ///
     /// [`PlanCode::Limit`] for a broken one, naming its limit and source, or the evaluator gave
     /// no answer.
-    #[implements("FR-074-AC-12")]
+    #[implements("FR-075-AC-12")]
     pub(super) fn check_limits(
         &self,
         kind: Kind,
