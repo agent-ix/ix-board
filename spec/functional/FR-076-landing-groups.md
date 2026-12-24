@@ -83,6 +83,7 @@ A cadence job of kind `plan_controller` ([FR-049](./FR-049-cadence.md)) runs `pl
 | FR-076-AC-14 | A ticket with several pull requests has a fact only when all of them give the same value, so one part merged and another open makes the ticket neither merged nor open. | Test |
 | FR-076-AC-15 | A change whose pull requests are merged but whose ticket is still open is not closed in the plan and is listed as waiting for the ticket. | Test |
 | FR-076-AC-16 | The test a controller run asks for is printed in the text output, and asked for again on every run until the group leaves the state that waits for it. | Test |
+| FR-076-AC-17 | A change moved by hand runs its guard on the facts its sources give, and is refused when the guard is broken or cannot be told from them; it is printed as not checked only when the sources give it nothing. | Test |
 
 ## Dependencies
 

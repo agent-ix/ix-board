@@ -76,6 +76,7 @@ The reviewed head is the `head` of the latest-created `reviewer` or bound `revie
 | FR-067-AC-10 | A declared method without a record for the merge head is named as `method_not_reviewed`, with the head it was reviewed at when it has an older record. A review by another method at the merge head does not stand in for it; a disposition round recorded after its review does, and one recorded before it does not. A method matches only a record with the same text. | Test |
 | FR-067-AC-11 | With a pack, the operations of every active assurance profile in `require` mode are required too, read from GitHub at the merge head. A profile in `recommend` mode, one that is not active, one outside `spec/` and one behind a link add nothing. Each case in which a profile may be unread is an error with exit 4 that names it. `assurance_profile_read` is true with a pack and false without one, when GitHub is not read. | Test |
 | FR-067-AC-12 | A given `--repo-dir` without a remote of the pull request's repository is an error with exit 3 that names both. | Test |
+| FR-067-AC-13 | A command that reads the pack of changes takes the directory from `--pack`, else `IX_BOARD_FLOW_PACK`, else `[flow] pack` of the configuration file, and the flag or environment wins over the file. | Test |
 
 ## Dependencies
 

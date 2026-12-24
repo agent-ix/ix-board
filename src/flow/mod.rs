@@ -96,8 +96,7 @@ pub struct Unavailable {
 }
 
 /// What a command that cannot do without a pack says when none is named.
-pub(crate) const NO_PACK: &str =
-    "no rule pack: name its directory with --pack or IX_BOARD_FLOW_PACK";
+pub(crate) const NO_PACK: &str = "no rule pack: name its directory with --pack or IX_BOARD_FLOW_PACK, or declare `[flow] pack` in the configuration file";
 
 const EXIT_HELP: &str = "\
 Exit status:
@@ -153,14 +152,35 @@ pub struct PackDir {
 }
 
 impl PackDir {
-    /// Loads the pack the flag or the environment names; `None` when neither does.
+    /// Loads the pack the flag or the environment names, else the one the configuration file
+    /// declares (`[flow] pack = "<dir>"`); `None` when none does.
     ///
     /// # Errors
     ///
-    /// The named pack is missing or malformed.
-    #[implements("FR-071-AC-1", "FR-067-AC-9")]
+    /// The named pack is missing or malformed, or the configuration file is unreadable.
+    #[implements("FR-071-AC-1", "FR-067-AC-9", "FR-067-AC-13")]
     pub fn load(&self) -> Result<Option<Pack>, FlowError> {
-        self.pack.as_deref().map(Pack::load).transpose()
+        let config = if self.pack.is_some() {
+            None
+        } else {
+            crate::settings::load()
+                .map_err(|error| FlowError::new(FlowCode::Pack, error.to_string()))?
+        };
+        self.resolved(config.as_ref())
+            .as_deref()
+            .map(Pack::load)
+            .transpose()
+    }
+
+    /// The directory of the pack: the flag or environment, else `[flow] pack` of `config`.
+    fn resolved(&self, config: Option<&toml::Value>) -> Option<PathBuf> {
+        self.pack.clone().or_else(|| {
+            config?
+                .get("flow")?
+                .get("pack")?
+                .as_str()
+                .map(PathBuf::from)
+        })
     }
 }
 

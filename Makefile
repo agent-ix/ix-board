@@ -89,3 +89,17 @@ figures:
 .PHONY: figures-check
 figures-check:
 	$(IXD) build docs/images/figures.json --out docs/images --check
+
+# =============================================================================
+# Scheduled jobs
+# =============================================================================
+
+# Install the plan controller timer for one program: make install-plan-controller PROGRAM=FPC
+# Put the pack directories in ~/.config/ix-board/plan-controller.env first (see docs/cli-reference.md).
+.PHONY: install-plan-controller
+install-plan-controller:
+	@test -n "$(PROGRAM)" || { echo "name the program: make install-plan-controller PROGRAM=<name>"; exit 2; }
+	mkdir -p $(HOME)/.config/systemd/user
+	cp deploy/systemd-user/ix-board-plan-controller@.service deploy/systemd-user/ix-board-plan-controller@.timer $(HOME)/.config/systemd/user/
+	systemctl --user daemon-reload
+	systemctl --user enable --now ix-board-plan-controller@$(PROGRAM).timer

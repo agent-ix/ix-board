@@ -1519,3 +1519,18 @@ fn the_pack_names_the_state_from_the_facts() {
     let dir = edited("pack.json", |text| text.replace("\"when\"", "\"if\""));
     assert_eq!(Pack::load(dir.path()).unwrap_err().code, FlowCode::Pack);
 }
+
+#[test]
+#[trace("FR-067-AC-13")]
+fn the_pack_comes_from_the_flag_else_the_configuration_file() {
+    let config: toml::Value = toml::from_str("[flow]\npack = \"/declared\"\n").unwrap();
+    let unnamed = PackDir::default();
+    assert_eq!(unnamed.resolved(Some(&config)), Some("/declared".into()));
+    assert_eq!(unnamed.resolved(None), None);
+    let other: toml::Value = toml::from_str("[cache]\nttl = 1\n").unwrap();
+    assert_eq!(unnamed.resolved(Some(&other)), None);
+    let named = PackDir {
+        pack: Some("/flag".into()),
+    };
+    assert_eq!(named.resolved(Some(&config)), Some("/flag".into()));
+}
