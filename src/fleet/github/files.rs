@@ -1,0 +1,402 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The Markdown files under one directory of a repository at one commit.
+
+use ix_trace_rs::implements;
+use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+use super::changes::repository_parts;
+use super::{GraphQl, PullRequestReads, USER_AGENT, string_literal};
+
+/// Directories below the searched one a file may lie in.
+const MAX_DEPTH: usize = 8;
+/// Files read from one directory.
+const MAX_FILES: usize = 5000;
+/// Files read by one query, and queries sent at once.
+const FILES_PER_QUERY: usize = 100;
+const QUERIES_AT_ONCE: usize = 4;
+/// Git's file mode of a symbolic link.
+const LINK_MODE: &str = "120000";
+
+/// One Markdown file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MarkdownFile {
+    /// Its path in the repository.
+    pub path: String,
+    /// Its whole text.
+    pub text: String,
+}
+
+/// A directory listing with everything below it. GitHub sends more fields.
+#[derive(Deserialize)]
+struct Tree {
+    truncated: bool,
+    tree: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    path: String,
+    mode: String,
+    #[serde(rename = "type")]
+    kind: String,
+    sha: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Blob {
+    text: Option<String>,
+    is_truncated: Option<bool>,
+}
+
+impl GraphQl {
+    /// `query` inside `repository`, as the object it answers.
+    pub(super) fn repository(
+        &self,
+        (owner, name): (&str, &str),
+        query: &str,
+    ) -> Result<Value, String> {
+        let response = self.post(&format!(
+            "query {{ repository(owner: {}, name: {}) {{ {query} }} }}",
+            string_literal(owner),
+            string_literal(name)
+        ))?;
+        if let Some(error) = response.errors.first() {
+            return Err(format!("GitHub GraphQL error: {}", error.message));
+        }
+        response
+            .data
+            .and_then(|mut data| data.remove("repository"))
+            .filter(Value::is_object)
+            .ok_or_else(|| "GitHub repository not readable".to_owned())
+    }
+
+    /// One read of GitHub's REST interface below the repository `repository`.
+    pub(super) fn rest<T: DeserializeOwned>(
+        &self,
+        repository: &str,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<T, String> {
+        let base = self
+            .endpoint
+            .strip_suffix("/graphql")
+            .ok_or("GitHub endpoint has no REST base")?;
+        let what = path.split('/').next().unwrap_or_default();
+        let response = self
+            .client
+            .get(format!("{base}/repos/{repository}/{path}"))
+            .query(query)
+            .bearer_auth(&self.token)
+            .header(reqwest::header::USER_AGENT, USER_AGENT)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .send()
+            .map_err(|error| format!("GitHub {what} read: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(format!("GitHub {what} read: HTTP {status}"));
+        }
+        response
+            .json()
+            .map_err(|error| format!("GitHub {what} response: {error}"))
+    }
+
+    fn texts(
+        &self,
+        parts: (&str, &str),
+        directory: &str,
+        files: &[Entry],
+    ) -> Result<Vec<MarkdownFile>, String> {
+        let mut query = String::new();
+        for (at, file) in files.iter().enumerate() {
+            query.push_str(&format!(
+                "f{at}: object(oid: {}) {{ ... on Blob {{ text isTruncated }} }} ",
+                string_literal(&file.sha)
+            ));
+        }
+        let mut answer = self.repository(parts, &query)?;
+        files
+            .iter()
+            .enumerate()
+            .map(|(at, file)| {
+                let path = format!("{directory}/{}", file.path);
+                let blob = answer
+                    .get_mut(format!("f{at}"))
+                    .map(Value::take)
+                    .ok_or_else(|| format!("{path} was not read"))?;
+                let blob: Option<Blob> = serde_json::from_value(blob)
+                    .map_err(|error| format!("{path} was not read: {error}"))?;
+                match blob {
+                    Some(Blob {
+                        text: Some(text),
+                        is_truncated: Some(false),
+                    }) => Ok(MarkdownFile { path, text }),
+                    _ => Err(format!("{path} cannot be read whole and as text")),
+                }
+            })
+            .collect()
+    }
+}
+
+/// The `.md` files of a listing. A link or a submodule is not followed.
+fn markdown(listing: Tree, directory: &str) -> Result<Vec<Entry>, String> {
+    if listing.truncated {
+        return Err(format!("{directory}/ has more entries than GitHub lists"));
+    }
+    let files: Vec<Entry> = listing
+        .tree
+        .into_iter()
+        .filter(|entry| {
+            entry.kind == "blob" && entry.mode != LINK_MODE && entry.path.ends_with(".md")
+        })
+        .collect();
+    if files.len() > MAX_FILES {
+        return Err(format!(
+            "{directory}/ holds more than {MAX_FILES} .md files"
+        ));
+    }
+    match files
+        .iter()
+        .find(|file| file.path.matches('/').count() > MAX_DEPTH)
+    {
+        Some(file) => Err(format!(
+            "{directory}/{} lies more than {MAX_DEPTH} directories deep",
+            file.path
+        )),
+        None => Ok(files),
+    }
+}
+
+impl PullRequestReads {
+    /// Every `.md` file under `directory` of `repository` (`owner/name`) at `commit`; none when
+    /// the commit has no such directory.
+    ///
+    /// # Errors
+    ///
+    /// A file may exist and was not read: GitHub did not answer, the commit is unknown, a limit
+    /// was passed or a file is not whole text. Nothing partial is returned.
+    #[implements("FR-067-AC-11", "FR-072-AC-5")]
+    pub fn markdown_files(
+        &self,
+        repository: &str,
+        commit: &str,
+        directory: &str,
+    ) -> Result<Vec<MarkdownFile>, String> {
+        let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
+        let parts = repository_parts(repository)?;
+        let found = graphql.repository(
+            parts,
+            &format!(
+                "commit: object(oid: {}) {{ oid }} directory: object(expression: {}) {{ __typename oid }}",
+                string_literal(commit),
+                string_literal(&format!("{commit}:{directory}"))
+            ),
+        )?;
+        if found.get("commit").is_none_or(Value::is_null) {
+            return Err(format!("{repository} has no commit {commit}"));
+        }
+        let root = found
+            .get("directory")
+            .ok_or_else(|| format!("{directory}/ was not read"))?;
+        if root.is_null() {
+            return Ok(Vec::new());
+        }
+        let oid = match (root["__typename"].as_str(), root["oid"].as_str()) {
+            (Some("Tree"), Some(oid)) => oid,
+            // A file or a link of that name is no directory.
+            (Some(_), Some(_)) => return Ok(Vec::new()),
+            _ => return Err(format!("{directory}/ was not read")),
+        };
+        let listing: Tree = graphql.rest(
+            repository,
+            &format!("git/trees/{oid}"),
+            &[("recursive", "1")],
+        )?;
+        let entries = markdown(listing, directory)?;
+        let batches: Vec<&[Entry]> = entries.chunks(FILES_PER_QUERY).collect();
+        let mut files = Vec::with_capacity(entries.len());
+        for round in batches.chunks(QUERIES_AT_ONCE) {
+            let answers = std::thread::scope(|scope| {
+                let running: Vec<_> = round
+                    .iter()
+                    .map(|batch| scope.spawn(|| graphql.texts(parts, directory, batch)))
+                    .collect();
+                running
+                    .into_iter()
+                    .map(|read| {
+                        read.join()
+                            .unwrap_or_else(|_| Err("a file read stopped".to_owned()))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })?;
+            files.extend(answers.into_iter().flatten());
+        }
+        Ok(files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use ix_trace_rs::trace;
+    use serde_json::json;
+
+    use super::super::fixture;
+    use super::*;
+
+    fn read(bodies: Vec<Value>) -> (Result<Vec<MarkdownFile>, String>, Vec<String>) {
+        let (address, server) =
+            fixture::serve(bodies.iter().map(ToString::to_string).collect::<Vec<_>>());
+        let reads = PullRequestReads::new(
+            &format!("http://{address}/graphql"),
+            Some("test-token".to_owned()),
+            Duration::from_secs(5),
+        );
+        let files = reads.markdown_files("example-org/example", &"a".repeat(40), "spec");
+        (files, server.join().unwrap())
+    }
+
+    fn found(commit: Value, directory: Value) -> Value {
+        json!({"data": {"repository": {"commit": commit, "directory": directory}}})
+    }
+
+    fn root() -> Value {
+        found(
+            json!({"oid": "c"}),
+            json!({"__typename": "Tree", "oid": "t"}),
+        )
+    }
+
+    fn entry(path: &str, mode: &str, kind: &str) -> Value {
+        json!({"path": path, "mode": mode, "type": kind, "sha": path, "size": 1, "url": "u"})
+    }
+
+    fn file(path: &str) -> Value {
+        entry(path, "100644", "blob")
+    }
+
+    fn listing(truncated: bool, tree: &[Value]) -> Value {
+        json!({"sha": "t", "url": "u", "truncated": truncated, "tree": tree})
+    }
+
+    fn texts(blobs: Value) -> Value {
+        json!({"data": {"repository": blobs}})
+    }
+
+    #[test]
+    #[trace("FR-067-AC-11")]
+    fn every_markdown_file_below_the_directory_is_read_and_no_link_is_followed() {
+        let deep = "a/".repeat(8) + "deep.md";
+        let (files, requests) = read(vec![
+            root(),
+            listing(
+                false,
+                &[
+                    entry("assurance", "040000", "tree"),
+                    file("assurance/AP-001.md"),
+                    entry("link.md", "120000", "blob"),
+                    entry("module.md", "160000", "commit"),
+                    file("notes.txt"),
+                    file(&deep),
+                ],
+            ),
+            texts(json!({
+                "f0": {"text": "one", "isTruncated": false},
+                "f1": {"text": "two", "isTruncated": false},
+            })),
+        ]);
+        let named: Vec<_> = files
+            .unwrap()
+            .into_iter()
+            .map(|file| (file.path, file.text))
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("spec/assurance/AP-001.md".to_owned(), "one".to_owned()),
+                (format!("spec/{deep}"), "two".to_owned()),
+            ]
+        );
+        assert!(requests[0].contains(&format!("{}:spec", "a".repeat(40))));
+        assert!(
+            requests[1].starts_with("GET /repos/example-org/example/git/trees/t?recursive=1 "),
+            "{}",
+            requests[1]
+        );
+        assert!(!requests[2].contains("link.md") && !requests[2].contains("module.md"));
+    }
+
+    #[test]
+    #[trace("FR-067-AC-11")]
+    fn a_repository_without_the_directory_has_no_file() {
+        for directory in [Value::Null, json!({"__typename": "Blob", "oid": "b"})] {
+            let (files, _) = read(vec![found(json!({"oid": "c"}), directory)]);
+            assert_eq!(files, Ok(Vec::new()));
+        }
+    }
+
+    #[test]
+    #[trace("FR-067-AC-11", "FR-072-AC-5")]
+    fn a_file_that_may_be_unread_is_an_error() {
+        let one = |blob: Value| vec![root(), listing(false, &[file("x.md")]), texts(blob)];
+        let too_many: Vec<_> = (0..=MAX_FILES)
+            .map(|at| file(&format!("{at}.md")))
+            .collect();
+        let too_deep = "a/".repeat(MAX_DEPTH + 1) + "x.md";
+        for (bodies, reason) in [
+            (vec![found(Value::Null, Value::Null)], "has no commit"),
+            (
+                vec![json!({"data": null, "errors": [{"message": "no such repository"}]})],
+                "no such repository",
+            ),
+            (vec![json!({"data": {"repository": null}})], "not readable"),
+            (vec![root(), json!({"message": "x"})], "GitHub git response"),
+            (vec![root(), listing(true, &[])], "more entries"),
+            (vec![root(), listing(false, &too_many)], "more than 5000"),
+            (
+                vec![root(), listing(false, &[file(&too_deep)])],
+                "more than 8 directories",
+            ),
+            (one(json!({})), "spec/x.md was not read"),
+            (one(json!({"f0": null})), "spec/x.md cannot be read"),
+            (
+                one(json!({"f0": {"text": null, "isTruncated": false}})),
+                "spec/x.md cannot be read",
+            ),
+            (
+                one(json!({"f0": {"text": "half", "isTruncated": true}})),
+                "spec/x.md cannot be read",
+            ),
+        ] {
+            let (files, _) = read(bodies);
+            let error = files.expect_err(reason);
+            assert!(error.contains(reason), "{reason}: {error}");
+        }
+    }
+
+    #[test]
+    #[trace("FR-067-AC-11")]
+    fn files_beyond_one_query_are_all_read() {
+        let entries: Vec<_> = (0..FILES_PER_QUERY + 1)
+            .map(|at| file(&format!("{at}.md")))
+            .collect();
+        // The two queries may arrive in either order, so both get the longer answer.
+        let answer: serde_json::Map<String, Value> = (0..FILES_PER_QUERY)
+            .map(|at| (format!("f{at}"), json!({"text": "t", "isTruncated": false})))
+            .collect();
+        let answer = texts(Value::Object(answer));
+        let (files, requests) = read(vec![
+            root(),
+            listing(false, &entries),
+            answer.clone(),
+            answer,
+        ]);
+        assert_eq!(files.unwrap().len(), FILES_PER_QUERY + 1);
+        assert_eq!(requests.len(), 4);
+    }
+}

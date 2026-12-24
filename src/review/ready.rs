@@ -3,7 +3,10 @@
 
 //! `review merge-ready`: whether a pull request's review record allows a merge.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
 
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -12,9 +15,110 @@ use super::{
     Code, ReviewError,
     diff::Diff,
     post::check_ticket_key,
+    profile,
     record::{self, LeadKind, Outcome, Records, ReviewRecord, pr_key, sr_id},
 };
+use crate::fleet::github::MarkdownFile;
+use crate::flow::pack::Pack;
 use crate::tracker::Tracker;
+
+/// Where a required method comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequiredBy {
+    /// The rule pack's `required_reviews`.
+    Pack,
+    /// An assurance profile of the repository.
+    AssuranceProfile,
+    /// A `--method` flag.
+    Flag,
+}
+
+/// A method the review must have run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Required {
+    /// The method, as review records name it.
+    pub method: String,
+    /// What requires it.
+    pub from: RequiredBy,
+}
+
+/// Whether the required methods are declared or only what the caller named.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequiredFrom {
+    /// A rule pack was read.
+    Pack,
+    /// No pack was named.
+    #[default]
+    Flags,
+}
+
+/// The methods a review must have run, and what they were read from.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct Requirements {
+    /// Whether a rule pack was read.
+    #[serde(rename = "required_from")]
+    pub from: RequiredFrom,
+    /// The methods, each once.
+    #[serde(rename = "required_methods")]
+    pub methods: Vec<Required>,
+    /// Whether the repository's own assurance profiles were read.
+    pub assurance_profile_read: bool,
+}
+
+/// The methods `pack` requires of every change.
+#[implements("FR-067-AC-9", "FR-071-AC-14")]
+pub(crate) fn declared(pack: &Pack) -> Vec<Required> {
+    pack.required_reviews
+        .iter()
+        .map(|method| Required {
+            method: method.clone(),
+            from: RequiredBy::Pack,
+        })
+        .collect()
+}
+
+impl Requirements {
+    /// The methods of `pack` and of the assurance profiles among the files `records` reads, then
+    /// `flags`. Without a pack only the flags count and `records` is not called. A flag adds a
+    /// method and never replaces a declared one.
+    #[implements("FR-067-AC-9", "FR-067-AC-11")]
+    pub(crate) fn read(
+        pack: Option<&Pack>,
+        records: impl FnOnce() -> Result<Vec<MarkdownFile>, String>,
+        flags: &[String],
+    ) -> Result<Self, ReviewError> {
+        let mut requirements = Self::default();
+        if let Some(pack) = pack {
+            requirements.from = RequiredFrom::Pack;
+            requirements.methods = declared(pack);
+            let operations = records()
+                .and_then(|files| profile::required_operations(&files))
+                .map_err(|error| {
+                    ReviewError::new(
+                        Code::AssuranceProfile,
+                        format!("the assurance profiles were not read: {error}"),
+                    )
+                })?;
+            requirements.add(&operations, RequiredBy::AssuranceProfile);
+            requirements.assurance_profile_read = true;
+        }
+        requirements.add(flags, RequiredBy::Flag);
+        Ok(requirements)
+    }
+
+    fn add(&mut self, methods: &[String], from: RequiredBy) {
+        for method in methods {
+            if self.methods.iter().all(|known| known.method != *method) {
+                self.methods.push(Required {
+                    method: method.clone(),
+                    from,
+                });
+            }
+        }
+    }
+}
 
 /// One `review merge-ready` invocation.
 #[derive(Clone, Debug)]
@@ -26,7 +130,7 @@ pub struct ReadyRequest {
     /// The head to merge.
     pub head: String,
     /// Methods the review must have run.
-    pub methods: Vec<String>,
+    pub requirements: Requirements,
 }
 
 /// Why a pull request is not ready to merge.
@@ -35,10 +139,14 @@ pub struct ReadyRequest {
 pub enum Reason {
     /// No `reviewer` record names the pull request.
     NoReviewRecord,
-    /// A required method has no `reviewer` record for the pull request.
+    /// A required method has no `reviewer` record for the pull request, or a declared one has
+    /// none for the head.
     MethodNotReviewed {
         /// The method.
         method: String,
+        /// The head of its latest review, when there is one that does not cover the head.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reviewed_head: Option<String>,
     },
     /// A record for the pull request cannot be read as a complete record.
     InvalidRecord {
@@ -89,6 +197,61 @@ pub enum Reason {
     },
 }
 
+impl fmt::Display for Reason {
+    #[implements("FR-072-AC-4")]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoReviewRecord => f.write_str("no review record names the pull request"),
+            Self::MethodNotReviewed {
+                method,
+                reviewed_head: None,
+            } => write!(f, "the required review {method} has no record"),
+            Self::MethodNotReviewed {
+                method,
+                reviewed_head: Some(head),
+            } => write!(
+                f,
+                "the required review {method} has no record for this head, only for {head}"
+            ),
+            Self::InvalidRecord { comment_id, detail } => {
+                write!(f, "review record {comment_id} is not valid: {detail}")
+            }
+            Self::SrIdLost {
+                sr,
+                comment_id,
+                winner_comment_id,
+            } => write!(
+                f,
+                "review record {comment_id} lost {sr} to {winner_comment_id}: post it again"
+            ),
+            Self::UnboundDispositions { sr, comment_id } => {
+                write!(f, "dispositions {comment_id} of {sr} bind to no review")
+            }
+            Self::ArtifactWithoutDispositions { sr } => {
+                write!(f, "{sr} has findings and no dispositions")
+            }
+            Self::FindingOpen { sr, fnd, latest } => match latest {
+                Some(outcome) => write!(f, "finding {sr}/{fnd} is {}", outcome.as_str()),
+                None => write!(f, "finding {sr}/{fnd} has no outcome"),
+            },
+            Self::HeadNotCovered {
+                reviewed_head,
+                detail,
+                ..
+            } => {
+                write!(
+                    f,
+                    "the head is not covered: the review is of {reviewed_head}"
+                )?;
+                for why in detail {
+                    write!(f, "; {why}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 /// One review artifact of the pull request.
 #[derive(Clone, Debug, Serialize)]
 pub struct Artifact {
@@ -125,6 +288,9 @@ pub struct Readiness {
     pub artifacts: Vec<Artifact>,
     /// Every reason the pull request is not ready.
     pub reasons: Vec<Reason>,
+    /// The methods that were required.
+    #[serde(flatten)]
+    pub requirements: Requirements,
 }
 
 /// Coverage from the reviewed head through passing rebase and one-line final-fix
@@ -196,6 +362,103 @@ fn covers(
     Ok(closes)
 }
 
+/// Whether some review of `reviews` by `method` reaches the head: `None` when one does, else the
+/// head of the latest. A disposition round checks the whole pull request, so it stands for every
+/// review recorded before it; a review by another method does not.
+#[implements("FR-067-AC-10")]
+fn unreached<'a>(
+    method: &str,
+    reviews: &[&'a ReviewRecord],
+    records: &'a Records,
+    reaches: &dyn Fn(&str) -> bool,
+) -> Option<&'a str> {
+    let rounds: Vec<_> = reviews
+        .iter()
+        .flat_map(|review| record::bound(records, review))
+        .collect();
+    let mut latest: Option<&ReviewRecord> = None;
+    for review in reviews.iter().filter(|review| review.method == method) {
+        let later = rounds
+            .iter()
+            .filter(|round| round.stamp.at_ms >= review.stamp.at_ms)
+            .map(|round| round.head.as_str());
+        if std::iter::once(review.head.as_str())
+            .chain(later)
+            .any(reaches)
+        {
+            return None;
+        }
+        if latest.is_none_or(|other| review.stamp.at_ms >= other.stamp.at_ms) {
+            latest = Some(*review);
+        }
+    }
+    latest.map(|review| review.head.as_str())
+}
+
+/// The required methods that no ticket has a record of, each with the head of an older record
+/// when a ticket has one. `judged` holds the reasons of each ticket.
+#[implements("FR-071-AC-14", "FR-072-AC-4")]
+pub(crate) fn unreviewed(
+    required: &[Required],
+    judged: &[Vec<Reason>],
+) -> Vec<(String, Option<String>)> {
+    required
+        .iter()
+        .filter_map(|required| {
+            let mut older = None;
+            for reasons in judged {
+                let head = reasons.iter().find_map(|reason| match reason {
+                    Reason::MethodNotReviewed {
+                        method,
+                        reviewed_head,
+                    } if *method == required.method => Some(reviewed_head),
+                    _ => None,
+                })?;
+                older = older.or_else(|| head.clone());
+            }
+            Some((required.method.clone(), older))
+        })
+        .collect()
+}
+
+/// Why the pull request is not ready, judged on every ticket whose records name it. A review on
+/// one ticket is not missing on another.
+#[implements("FR-072-AC-4")]
+pub(crate) fn reasons_across(
+    request: &ReadyRequest,
+    tickets: &BTreeMap<String, Records>,
+    diff: &dyn Diff,
+) -> Result<Vec<Reason>, ReviewError> {
+    let judged = tickets
+        .iter()
+        .map(|(ticket, records)| {
+            evaluate(request, ticket, records, diff).map(|readiness| readiness.reasons)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut reasons = Vec::new();
+    if judged
+        .iter()
+        .all(|reasons| reasons.contains(&Reason::NoReviewRecord))
+    {
+        reasons.push(Reason::NoReviewRecord);
+    }
+    reasons.extend(
+        unreviewed(&request.requirements.methods, &judged)
+            .into_iter()
+            .map(|(method, reviewed_head)| Reason::MethodNotReviewed {
+                method,
+                reviewed_head,
+            }),
+    );
+    reasons.extend(judged.into_iter().flatten().filter(|reason| {
+        !matches!(
+            reason,
+            Reason::NoReviewRecord | Reason::MethodNotReviewed { .. }
+        )
+    }));
+    Ok(reasons)
+}
+
 /// Judge the pull request from the ticket's records.
 #[implements(
     "FR-067-AC-1",
@@ -203,7 +466,9 @@ fn covers(
     "FR-067-AC-3",
     "FR-067-AC-4",
     "FR-067-AC-7",
-    "FR-067-AC-8"
+    "FR-067-AC-8",
+    "FR-067-AC-9",
+    "FR-067-AC-10"
 )]
 pub(crate) fn evaluate(
     request: &ReadyRequest,
@@ -249,12 +514,22 @@ pub(crate) fn evaluate(
     if reviews.is_empty() {
         reasons.insert(0, Reason::NoReviewRecord);
     }
-    for method in &request.methods {
-        if !reviews.iter().any(|r| &r.method == method) {
-            reasons.push(Reason::MethodNotReviewed {
-                method: method.clone(),
-            });
-        }
+    for Required { method, from } in &request.requirements.methods {
+        let older = if !reviews.iter().any(|r| &r.method == method) {
+            None
+        } else if *from == RequiredBy::Flag {
+            continue;
+        } else {
+            let reaches = |from: &str| covers(from, &request.head, &pr, records, diff).is_ok();
+            let Some(older) = unreached(method, &reviews, records, &reaches) else {
+                continue;
+            };
+            Some(older.to_owned())
+        };
+        reasons.push(Reason::MethodNotReviewed {
+            method: method.clone(),
+            reviewed_head: older,
+        });
     }
     for lost in &records.lost {
         let ours =
@@ -345,6 +620,7 @@ pub(crate) fn evaluate(
         reviewed_head,
         artifacts: summary,
         reasons,
+        requirements: request.requirements.clone(),
     })
 }
 
