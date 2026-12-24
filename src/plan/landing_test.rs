@@ -29,6 +29,7 @@ pub(super) struct Outcome {
 }
 
 /// What a landing group test runs on.
+#[derive(Debug)]
 pub(super) struct Tested {
     /// The repository, owner/name.
     pub repository: String,
