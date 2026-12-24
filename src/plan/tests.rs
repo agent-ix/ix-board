@@ -1345,6 +1345,7 @@ struct Sources {
     closed: Rc<RefCell<Vec<String>>>,
     submitted: Rc<RefCell<Vec<Vec<String>>>>,
     no_builder: Rc<RefCell<bool>>,
+    merged_prs: Rc<RefCell<Vec<String>>>,
     no_tracker: Rc<RefCell<bool>>,
     refs_only: Rc<RefCell<Vec<String>>>,
 }
@@ -1410,6 +1411,19 @@ impl Observations for Sources {
         }
         self.submitted.borrow_mut().push(command.to_vec());
         Ok(format!("req-{}", self.submitted.borrow().len()))
+    }
+
+    fn open_pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
+        let mut heads = self.pull_request_heads(ticket)?;
+        if self
+            .merged_prs
+            .borrow()
+            .iter()
+            .any(|merged| merged == ticket)
+        {
+            heads.clear();
+        }
+        Ok(heads)
     }
 
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
@@ -2254,11 +2268,28 @@ fn a_ticket_that_its_pull_request_only_refers_to_is_not_closed() {
 fn a_group_test_reads_the_pull_requests_of_its_batches_on_its_recorded_main() {
     let sources = Sources::at("aaa");
     let desk = closed(&sources);
-    let (repository, base, merges) =
-        super::landing_test::heads(&desk.plan, &desk.rules, "L1").unwrap();
-    assert_eq!((repository.as_str(), base.as_str()), (REPO, "aaa"));
+    let tested = super::landing_test::heads(&desk.plan, &desk.rules, "L1").unwrap();
+    assert_eq!(
+        (tested.repository.as_str(), tested.base.as_str()),
+        (REPO, "aaa")
+    );
+    let merges = tested.merges;
     let named = merges.iter().map(|(pr, _)| pr.as_str()).collect::<Vec<_>>();
     assert_eq!(named, [format!("{REPO}#EX-1"), format!("{REPO}#EX-2")]);
+
+    // A pull request that is merged is on main already and is not merged again.
+    sources.merged_prs.borrow_mut().push("EX-1".to_owned());
+    let tested = super::landing_test::heads(&desk.plan, &desk.rules, "L1").unwrap();
+    let open = tested
+        .merges
+        .iter()
+        .map(|(pr, _)| pr.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(open, [format!("{REPO}#EX-2")]);
+    sources.merged_prs.borrow_mut().push("EX-2".to_owned());
+    let error = super::landing_test::heads(&desk.plan, &desk.rules, "L1").unwrap_err();
+    assert!(error.message.contains("no open pull request"), "{error}");
+    sources.merged_prs.borrow_mut().clear();
 
     // A group without a recorded main head, or one that does not exist, is refused.
     let loading = sealed(rules_over(&sources));

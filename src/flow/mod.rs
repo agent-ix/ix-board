@@ -300,6 +300,8 @@ pub struct ObservedChanges {
     pub heads: std::collections::BTreeMap<String, String>,
     /// The description of each pull request, by subject id.
     pub bodies: std::collections::BTreeMap<String, String>,
+    /// The pull requests that are merged, by subject id.
+    pub merged: std::collections::BTreeSet<String>,
 }
 
 /// The subjects `flow check` would evaluate for `repositories`, and the heads of their pull
@@ -340,10 +342,17 @@ pub fn observe_changes(
             )
         })
         .collect();
+    let merged = evidence
+        .pull_requests
+        .iter()
+        .filter(|read| read.pr.merged_at.is_some())
+        .map(|read| format!("{}#{}", read.pr.repository, read.pr.number))
+        .collect();
     Ok(ObservedChanges {
         subjects,
         heads,
         bodies,
+        merged,
     })
 }
 

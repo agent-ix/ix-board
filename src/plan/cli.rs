@@ -235,7 +235,7 @@ pub(super) enum LandingAction {
         #[arg(long, default_value = "fail_test")]
         fail_operation: String,
         /// After `--`: the gate to run in the merged checkout, program and arguments. Without it,
-        /// `make test`.
+        /// `make test`, and a repository with no `test` target is refused, not failed.
         #[arg(last = true)]
         gate: Vec<String>,
     },
@@ -691,8 +691,6 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             },
     } = &command.action
     {
-        let default = ["make".to_owned(), "test".to_owned()];
-        let gate = if gate.is_empty() { &default[..] } else { gate };
         let outcome = landing_test::run(&program.scope().plan, &rules, group, gate)?;
         let operation = if outcome.passed {
             pass_operation

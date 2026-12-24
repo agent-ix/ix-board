@@ -43,6 +43,17 @@ pub trait Observations {
     /// Why none could be read, or that the ticket has no pull request.
     fn pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String>;
 
+    /// The heads of the pull requests of `ticket` that are still open: those a merge of the
+    /// ticket's work has yet to bring to main. A merged pull request is already on main.
+    ///
+    /// # Errors
+    ///
+    /// Why none could be read, or that the ticket has no pull request. A ticket whose pull requests
+    /// are all merged has no open head: an empty map.
+    fn open_pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
+        self.pull_request_heads(ticket)
+    }
+
     /// Whether the pull requests of `ticket` say they close it, and not only refer to it: a
     /// ticket that a pull request names after `Refs` is not closed by the merge.
     ///
@@ -176,6 +187,13 @@ impl Observations for Live {
         } else {
             Ok(heads)
         }
+    }
+
+    fn open_pull_request_heads(&self, ticket: &str) -> Result<BTreeMap<String, String>, String> {
+        let observed = self.observed().as_ref().map_err(Clone::clone)?;
+        let mut heads = self.pull_request_heads(ticket)?;
+        heads.retain(|subject, _| !observed.merged.contains(subject));
+        Ok(heads)
     }
 
     fn closes_ticket(&self, ticket: &str) -> Result<bool, String> {

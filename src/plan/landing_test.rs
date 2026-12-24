@@ -28,12 +28,18 @@ pub(super) struct Outcome {
     pub detail: String,
 }
 
-/// The pull requests to merge, in order, as `(pull request, head commit)`.
-pub(super) fn heads(
-    plan: &Plan,
-    rules: &Rules,
-    group: &str,
-) -> Result<(String, String, Vec<(String, String)>), PlanError> {
+/// What a landing group test runs on.
+pub(super) struct Tested {
+    /// The repository, owner/name.
+    pub repository: String,
+    /// The main head it was recorded for.
+    pub base: String,
+    /// The open pull requests to merge, in order, as `(pull request, head commit)`.
+    pub merges: Vec<(String, String)>,
+}
+
+/// The open pull requests of the group, in landing order. A merged one is on main already.
+pub(super) fn heads(plan: &Plan, rules: &Rules, group: &str) -> Result<Tested, PlanError> {
     let found = plan
         .landing_group(group)
         .ok_or_else(|| PlanError::refused(format!("{group} is not a landing group of the plan")))?;
@@ -46,7 +52,7 @@ pub(super) fn heads(
     let mut merges = Vec::new();
     for batch in members(plan, group) {
         for ticket in members(plan, &batch) {
-            let read = sources.pull_request_heads(&ticket).map_err(|reason| {
+            let read = sources.open_pull_request_heads(&ticket).map_err(|reason| {
                 PlanError::refused(format!(
                     "the pull requests of {ticket} in {batch} cannot be read: {reason}"
                 ))
@@ -58,11 +64,15 @@ pub(super) fn heads(
     merges.retain(|(pull_request, _)| pull_request.starts_with(&prefix));
     if merges.is_empty() {
         return Err(PlanError::refused(format!(
-            "{group} holds no pull request of {}",
+            "{group} holds no open pull request of {}",
             found.repository
         )));
     }
-    Ok((found.repository.clone(), base, merges))
+    Ok(Tested {
+        repository: found.repository.clone(),
+        base,
+        merges,
+    })
 }
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
@@ -118,6 +128,7 @@ fn gh_clone(repository: &str) -> impl Fn(&Path) -> Result<(), String> + '_ {
 /// conflicts or a gate that fails is a failed test, not an error.
 fn test(
     clone: &dyn Fn(&Path) -> Result<(), String>,
+    repository: &str,
     base: &str,
     merges: &[(String, String)],
     gate: &[String],
@@ -136,6 +147,25 @@ fn test(
             });
         }
     }
+    let default = ["make".to_owned(), "test".to_owned()];
+    let gate = if gate.is_empty() {
+        // The gate nobody named is the repository's `test` target; without one there is no
+        // test result to record.
+        let probe = Process::new("make")
+            .args(["-n", "test"])
+            .current_dir(scratch)
+            .output()
+            .map_err(|error| format!("make: {error}"))?;
+        if !probe.status.success() {
+            return Err(format!(
+                "{repository} has no `test` target to run and no gate was named: name its gate \
+                 after `--` in the command the pack asks with"
+            ));
+        }
+        &default[..]
+    } else {
+        gate
+    };
     let (program, arguments) = gate
         .split_first()
         .ok_or_else(|| "the gate is empty".to_owned())?;
@@ -183,7 +213,11 @@ pub(super) fn run(
     group: &str,
     gate: &[String],
 ) -> Result<Outcome, PlanError> {
-    let (repository, base, merges) = heads(plan, rules, group)?;
+    let Tested {
+        repository,
+        base,
+        merges,
+    } = heads(plan, rules, group)?;
     let state = plan
         .landing_group(group)
         .map(|found| found.status.state.clone())
@@ -192,8 +226,15 @@ pub(super) fn run(
         "ix-board-landing-test-{group}-{}",
         std::process::id()
     )));
-    let mut outcome = test(&gh_clone(&repository), &base, &merges, gate, &scratch.0)
-        .map_err(|reason| PlanError::new(PlanCode::Store, reason))?;
+    let mut outcome = test(
+        &gh_clone(&repository),
+        &repository,
+        &base,
+        &merges,
+        gate,
+        &scratch.0,
+    )
+    .map_err(|reason| PlanError::new(PlanCode::Store, reason))?;
     outcome.state = state;
     Ok(outcome)
 }
@@ -264,6 +305,7 @@ mod tests {
         let work = tempdir_lite::Dir::new("work");
         let seen = test(
             &local_clone(remote.path()),
+            "example-org/parcels",
             &base,
             &merges,
             &gate(&["test", "-f", "feature.txt"]),
@@ -274,6 +316,7 @@ mod tests {
         // A gate that the merged tree does not satisfy is a failed test, not an error.
         let missing = test(
             &local_clone(remote.path()),
+            "example-org/parcels",
             &base,
             &merges,
             &gate(&["test", "-f", "other.txt"]),
@@ -298,6 +341,7 @@ mod tests {
         let work = tempdir_lite::Dir::new("work2");
         let found = test(
             &local_clone(remote.path()),
+            "example-org/parcels",
             &moved,
             &merges,
             &gate(&["true"]),
@@ -320,6 +364,7 @@ mod tests {
         let work = tempdir_lite::Dir::new("work3");
         let error = test(
             &local_clone(remote.path()),
+            "example-org/parcels",
             &base,
             &merges,
             &gate(&["sh", "-c", "kill -KILL $$"]),
@@ -327,6 +372,26 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("signal"), "{error}");
+    }
+
+    #[test]
+    #[trace("FR-076-AC-21")]
+    fn a_repository_without_a_test_target_has_no_result_to_record_unless_a_gate_is_named() {
+        let (remote, base, head) = remote();
+        let merges = vec![("example-org/parcels#7".to_owned(), head)];
+        let work = tempdir_lite::Dir::new("work4");
+        // No Makefile in the fixture: `make test` is not a result, it is an absent gate.
+        let error = test(
+            &local_clone(remote.path()),
+            "example-org/parcels",
+            &base,
+            &merges,
+            &[],
+            &work.path().join("e"),
+        )
+        .unwrap_err();
+        assert!(error.contains("no `test` target"), "{error}");
+        assert!(error.contains("after `--`"), "{error}");
     }
 
     /// A scratch directory removed on drop, without a new dependency.
