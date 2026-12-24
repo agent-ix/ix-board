@@ -534,7 +534,10 @@ fn a_review_comment_counts_from_the_time_it_was_posted() {
     let comments = records.comments.value.as_mut().unwrap();
     let mut broken: MarkerComment = comments["native-1"][0].clone();
     broken.id = Some("broken".into());
-    broken.body = broken.body.replace("clean:", "cleaned:");
+    broken.body = broken
+        .body
+        .replace("clean:", "cleaned:")
+        .replace("SR-001", "SR-002");
     broken.created_at = Some("2026-01-01T00:04:00Z".into());
     comments.get_mut("native-1").unwrap().push(broken);
     let all = past(&pack, &records, 0);

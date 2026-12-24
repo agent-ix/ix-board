@@ -144,7 +144,7 @@ pub(super) fn review_records(
 }
 
 /// The records in the comments of each ticket.
-fn records(comments: &Comments) -> BTreeMap<String, Records> {
+pub(super) fn records(comments: &Comments) -> BTreeMap<String, Records> {
     comments
         .iter()
         .map(|(ticket, comments)| (ticket.clone(), record::read(comments)))
@@ -153,7 +153,10 @@ fn records(comments: &Comments) -> BTreeMap<String, Records> {
 
 /// The comments [`review_records`] reads, by native ticket id.
 #[implements("FR-071-AC-6", "FR-073-AC-3")]
-fn review_comments(linear: &dyn GraphQl, prs: &[ChangePullRequest]) -> Result<Comments, String> {
+pub(super) fn review_comments(
+    linear: &dyn GraphQl,
+    prs: &[ChangePullRequest],
+) -> Result<Comments, String> {
     let is_record = json!(
         RECORD_PREFIXES
             .iter()
@@ -433,7 +436,8 @@ pub(super) fn live(
         checked_at.saturating_sub(merged_within),
         unavailable,
     )?;
-    Ok(of_changes(pull_requests, checked_at, unavailable).0)
+    let reviews = of_tickets(&pull_requests, review_records);
+    Ok(of_changes(pull_requests, reviews, checked_at, unavailable))
 }
 
 /// GitHub with this process's credentials.
@@ -441,26 +445,32 @@ pub(super) fn github() -> PullRequestReads {
     PullRequestReads::live(GITHUB_TIMEOUT)
 }
 
-/// Reads the tracker and the relay for `pull_requests`. The comments are the ones the review
-/// records of the evidence were read from.
+/// What `from` reads of `pull_requests` in the tracker: [`review_records`] or
+/// [`review_comments`].
+pub(super) fn of_tickets<T>(
+    pull_requests: &[PullRequestRead],
+    from: fn(&dyn GraphQl, &[ChangePullRequest]) -> Result<T, String>,
+) -> Read<T> {
+    let prs = pull_requests
+        .iter()
+        .map(|read| read.pr.clone())
+        .collect::<Vec<_>>();
+    read(
+        LinearGraphQlSource::from_env()
+            .map_err(|error| error.to_string())
+            .and_then(|linear| from(&linear, &prs)),
+    )
+}
+
+/// Reads the tracker and the relay for `pull_requests`, whose review records are `reviews`.
 #[implements("FR-071-AC-9")]
 pub(super) fn of_changes(
     pull_requests: Vec<PullRequestRead>,
+    reviews: Read<BTreeMap<String, Records>>,
     checked_at: i64,
     unavailable: &mut Vec<Unavailable>,
-) -> (Evidence, Read<Comments>) {
+) -> Evidence {
     let linear = LinearGraphQlSource::from_env().map_err(|error| error.to_string());
-    let comments = read(linear.as_ref().map_err(Clone::clone).and_then(|linear| {
-        let prs = pull_requests
-            .iter()
-            .map(|read| read.pr.clone())
-            .collect::<Vec<_>>();
-        review_comments(linear, &prs)
-    }));
-    let reviews = Read {
-        at: comments.at,
-        value: comments.value.as_ref().map(records).map_err(Clone::clone),
-    };
     let snapshot = linear.clone().and_then(|linear| {
         ReadService::open_default(linear)
             .map_err(|error| error.to_string())
@@ -492,5 +502,5 @@ pub(super) fn of_changes(
         escalations,
     };
     unavailable.extend(unread(&evidence));
-    (evidence, comments)
+    evidence
 }

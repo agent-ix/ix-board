@@ -217,7 +217,16 @@ fn live(
     let drafts = drafts(&github, &listed, unavailable);
     let pushes = sources::pushes(&github, &listed);
     let pull_requests = sources::with_last_push(listed, &pushes);
-    let (evidence, comments) = sources::of_changes(pull_requests, checked_at, unavailable);
+    let comments = sources::of_tickets(&pull_requests, sources::review_comments);
+    let reviews = Read {
+        at: comments.at,
+        value: comments
+            .value
+            .as_ref()
+            .map(sources::records)
+            .map_err(Clone::clone),
+    };
+    let evidence = sources::of_changes(pull_requests, reviews, checked_at, unavailable);
     let involved = evidence.snapshot.as_ref().map_or_else(
         |_| BTreeSet::new(),
         |snapshot| past::involved_tickets(&evidence.pull_requests, snapshot),

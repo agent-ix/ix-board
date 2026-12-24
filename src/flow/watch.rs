@@ -109,7 +109,8 @@ impl Source for Live {
     ) -> Evidence {
         let pushes = sources::pushes(&self.github, &listed);
         let pull_requests = sources::with_last_push(listed, &pushes);
-        sources::of_changes(pull_requests, checked_at, unavailable).0
+        let reviews = sources::of_tickets(&pull_requests, sources::review_records);
+        sources::of_changes(pull_requests, reviews, checked_at, unavailable)
     }
 }
 
