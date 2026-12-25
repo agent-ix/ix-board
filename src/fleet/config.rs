@@ -19,8 +19,8 @@ const RELAY_OWNED: [&str; 6] = [
     "no_events_after",
     "no_events_after_secs",
 ];
-/// Default orchestrator cycle, ten minutes (FR-039).
-const DEFAULT_CYCLE_SECS: u64 = 600;
+/// Default orchestrator cycle, thirty minutes (FR-039).
+const DEFAULT_CYCLE_SECS: u64 = 1800;
 const KNOWN: [&str; 20] = [
     "command_output_limit_bytes",
     "activity",

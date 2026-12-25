@@ -646,9 +646,9 @@ pub fn views() -> Vec<String> {
         "CREATE VIEW lane_tick_rows AS
            SELECT t.*, t.observed_ms AS at_ms,
                   COALESCE(r.tick_interval_s, 300) * 1000 AS tick_ms,
-                  COALESCE(r.cycle_interval_s, 600) * 1000 AS cycle_ms,
+                  COALESCE(r.cycle_interval_s, 1800) * 1000 AS cycle_ms,
                   COALESCE(r.grace_s,
-                           COALESCE(r.cycle_interval_s, 600) + COALESCE(r.tick_interval_s, 300))
+                           COALESCE(r.cycle_interval_s, 1800) + COALESCE(r.tick_interval_s, 300))
                     * 1000 AS grace_ms
            FROM lane_tick t JOIN run r ON r.sequence = t.run_seq
            WHERE t.id = (SELECT x.id FROM lane_tick x
@@ -924,10 +924,10 @@ pub fn views() -> Vec<String> {
                   COALESCE(closed_at,opened_at) AS at_ms,
                   max(1, (COALESCE(closed_at,(SELECT MAX(relay_ms) FROM run)) - opened_at -
                     COALESCE((SELECT grace_s FROM run ORDER BY sequence DESC LIMIT 1),
-                      COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600) +
+                      COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800) +
                       COALESCE((SELECT tick_interval_s FROM run ORDER BY sequence DESC LIMIT 1),300))*1000 +
-                    COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000 - 1) /
-                    (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000))
+                    COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000 - 1) /
+                    (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000))
                     AS open_cycles
            FROM plan_coverage_gap"
             .to_owned(),
@@ -944,10 +944,10 @@ pub fn views() -> Vec<String> {
                   COALESCE(closed_at,opened_at) AS at_ms,
                   max(1, (COALESCE(closed_at,(SELECT MAX(relay_ms) FROM run)) - opened_at -
                     COALESCE((SELECT grace_s FROM run ORDER BY sequence DESC LIMIT 1),
-                      COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600) +
+                      COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800) +
                       COALESCE((SELECT tick_interval_s FROM run ORDER BY sequence DESC LIMIT 1),300))*1000 +
-                    COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000 - 1) /
-                    (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000))
+                    COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000 - 1) /
+                    (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000))
                     AS open_cycles
            FROM drift_finding"
             .to_owned(),
@@ -965,8 +965,8 @@ pub fn views() -> Vec<String> {
             .to_owned(),
         "CREATE VIEW orchestrator_rung_open_cycles_max AS
            SELECT MAX(max(1,(COALESCE(resolved_at,(SELECT MAX(relay_ms) FROM run))-emitted_at+
-             COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000-1)/
-             (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000)))
+             COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000-1)/
+             (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000)))
              AS open_cycles, MAX(COALESCE(resolved_at,emitted_at)) AS at_ms
            FROM orchestrator_rungs_emitted"
             .to_owned(),
@@ -974,9 +974,9 @@ pub fn views() -> Vec<String> {
            SELECT CASE WHEN COUNT(*)=0 THEN NULL ELSE MAX(
                     CASE WHEN sent_at IS NULL THEN
                       (COALESCE((SELECT MAX(relay_ms) FROM run),emitted_at)-emitted_at) /
-                      (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000.0)
+                      (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000.0)
                     ELSE (sent_at-emitted_at) /
-                      (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000.0)
+                      (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000.0)
                     END) END AS max_cycles,
                   COUNT(*) AS sample_count,MAX(COALESCE(sent_at,emitted_at)) AS at_ms
            FROM escalation_rung"
@@ -988,8 +988,8 @@ pub fn views() -> Vec<String> {
             .to_owned(),
         "CREATE VIEW add_lane_action_open_cycles_max AS
            SELECT MAX(max(1,(COALESCE(resolved_at,(SELECT MAX(relay_ms) FROM run))-emitted_at+
-             COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000-1)/
-             (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),600)*1000)))
+             COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000-1)/
+             (COALESCE((SELECT cycle_interval_s FROM run ORDER BY sequence DESC LIMIT 1),1800)*1000)))
              AS open_cycles,MAX(COALESCE(resolved_at,emitted_at)) AS at_ms
            FROM action WHERE kind='add_lane'"
             .to_owned(),

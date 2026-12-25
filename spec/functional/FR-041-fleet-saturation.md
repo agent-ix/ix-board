@@ -234,7 +234,7 @@ watcher behavior.
 | `discovery_runs_ended` | `capacity_run` rows with `ended_at` |
 | `discovery_runs_without_recorded_level` | ended runs with a non-empty `found_level` and no `capacity_level` row of the same `run_id`; a run ending with no new level is excluded |
 | `unrecorded_hosts_with_demand` | per-sample rows with complete ready-buffer, assignment and registry evidence and no capacity level at that sample time; positive-lane samples require `supplied_lanes + ready_share >= active_lanes`, while a current-lease zero-lane sample requires `bootstrap_ticket_pool >= 1` |
-| `unrecorded_hosts_without_discovery_run` | mature `unrecorded_hosts_with_demand` sample rows with no run started during the following 10-minute cycle, no run open at sample time, fewer than two starts on that sample's UTC day by sample time, and no active cool-off at sample time; it is evaluated per sample over the query window |
+| `unrecorded_hosts_without_discovery_run` | mature `unrecorded_hosts_with_demand` sample rows with no run started during the following 30-minute cycle, no run open at sample time, fewer than two starts on that sample's UTC day by sample time, and no active cool-off at sample time; it is evaluated per sample over the query window |
 | `unrecorded_hosts_ready_for_discovery` | current start candidates: each host's latest non-future `unrecorded_hosts_with_demand` sample no older than 600 seconds, with no current level, open run, second daily run or active cool-off |
 | `hosts_with_recorded_level` | `capacity_level` rows with `superseded_at` empty |
 | `host_minutes_above_recorded_level_outside_bounded_discovery` | minutes in which the host's non-draining `lane_tick` count exceeds its `capacity_level.level` and no run with 8 or fewer steps was open |

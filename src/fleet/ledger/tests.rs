@@ -462,13 +462,13 @@ fn idle_with_ready_work_views_equal_the_hand_computed_values() {
     assert_eq!(rows(&path, "lanes_with_ready_work").len(), 8);
     let episodes = rows(&path, "idle_lane_episodes_with_ready_work");
     assert_eq!(episodes.len(), 2);
-    // First: 0 to 35 minutes, (35 - 15) / 10 = 2 cycles. Second: one tick, floor of 1.
-    assert_eq!(episodes[0]["open_cycles"], 2);
+    // First: 0 to 35 minutes, (35 - 15) / 30 rounds up to 1 cycle. Second: one tick, floor of 1.
+    assert_eq!(episodes[0]["open_cycles"], 1);
     assert_eq!(episodes[0]["ticks"], 7);
     assert_eq!(episodes[1]["open_cycles"], 1);
     assert_eq!(
         rows(&path, "idle_lane_episode_with_ready_work_max")[0]["open_cycles"],
-        2
+        1
     );
     let idle = rows(&path, "idle_minutes");
     let a = idle.iter().find(|r| r["lane"] == "a").unwrap();

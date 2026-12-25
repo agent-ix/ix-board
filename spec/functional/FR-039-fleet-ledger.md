@@ -164,7 +164,7 @@ UTC day. `--since` filters each view by its UTC day or event `at_ms`.
   tick whose list is `unavailable` neither opens nor closes the gaps of that list.
   `open_cycles` of any row with an open time and a close time is
   `max(1, ceil((close_or_now - open - grace) / cycle_interval))`, where `cycle_interval`
-  is the configured orchestrator cycle (default 10 minutes, the same value
+  is the configured orchestrator cycle (default 30 minutes, the same value
   `fleet cycle` records as `interval_s`) and `grace` is one cycle of phase plus one tick of
   lag (default `cycle_interval` plus the tick interval, configurable). The grace exists because a gap
   can open just after a cycle began and the tick that reports its closing runs up to a tick after the
