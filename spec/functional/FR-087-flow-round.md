@@ -74,7 +74,7 @@ A round always reads the tracker, for the pull requests attached to each ticket 
 | FR-087-AC-5 | Measures by risk level carry the delta against the previous round, logjams list the longest waits first, and a batch whose members or state changed is reported as re-planned. | Test |
 | FR-087-AC-6 | `--json` carries the documented fields, including those of `measures`, `logjams`, `replanned`, `rule_changes`, `effects` and `plan`. | Test |
 | FR-087-AC-7 | A ticket is finished when the plan holds its change in a final state or its stays, from the log or the plan's history, reach a final state of the lifecycle: a change merged outside the plan stays Planned there and is still finished. | Test |
-| FR-087-AC-8 | A source the caller leaves out is read from `[flow]` of the configuration file (`log`, `builds`, `tokens`, and `pack` for the change pack; `{program}` in a value is the program), else for `builds` and `tokens` from `~/.ix/ix-build/state/builds.jsonl` and `~/.local/state/ix-team-exporter/session-cost.json`; a flag wins. A `[flow]` key that is not text is an error. | Test |
+| FR-087-AC-8 | A source the caller leaves out is read from `[flow]` of the configuration file (`log`, `builds`, `tokens`, and `pack` for the change pack; `{program}` in a value is the program), else for `builds` and `tokens` from `~/.ix/ix-build/state/builds.jsonl` and `~/.local/state/ix-team-exporter/session-cost.json`; `builds` and `tokens` may each be one file or a list of files, one per host; a flag wins. A `[flow]` key that is not text (for `builds` and `tokens`, text or a list of text) is an error. | Test |
 
 ## Dependencies
 
