@@ -27,7 +27,7 @@ States are never defined here or in ix-board. A lifecycle is a record of the kno
 | Concept | Owner | Identity | Lifecycle (kb) | Kept, replaced or new |
 |---------|-------|----------|----------------|------------------------|
 | Program | ix-board program document ([FR-019](./FR-019-program-scope-check.md)) | `ProgramId` | none | kept |
-| Plan | the program document | program and revision | none | kept; its `history` and states are events in the log, the plan keeps the intent |
+| Plan | the program document | program and revision | none | kept; the plan keeps the intent, and its commands append the plan's events to the log: the plan holds no history and no states ([FR-088](./FR-088-factory-event-log.md)) |
 | Change (one ticket in one repository) | the plan | `Ticket` | `SM-CODE-FACTORY-CHANGE` | kept; gains triggers |
 | Batch | the plan | `BatchName` | `SM-CODE-FACTORY-BATCH` | kept; gains triggers |
 | Landing group (merge queue) | the plan | `GroupName` | `SM-CODE-FACTORY-LANDING-GROUP` | kept; gains triggers |
@@ -39,7 +39,7 @@ States are never defined here or in ix-board. A lifecycle is a record of the kno
 | Token usage | the collector ([FR-065](./FR-065-retro-cost-per-pr.md)) | `TokenSeries` (labels, `born`) | none | kept; names its tickets and host |
 | Hold or wait | the plan's item status | item and since | in each lifecycle | kept |
 | Forecast | the forecast store ([FR-091](./FR-091-forecasts-and-resource-scheduling.md)) | `ForecastId` | `SM-CODE-FACTORY-FORECAST` | new |
-| Round and intervention | the round store ([FR-092](./FR-092-stalls-and-interventions.md)) | `InterventionId`, round number | `SM-CODE-FACTORY-INTERVENTION` | new; extends [FR-087](./FR-087-flow-round.md) |
+| Round and intervention | the round store ([FR-087](./FR-087-flow-round.md)) | round number and intervention `id` | `SM-CODE-FACTORY-INTERVENTION` | kept as built: one intervention per round, judged by a later one; gains the lifecycle and its events; `flow-round/2` adds live stalls ([FR-092](./FR-092-stalls-and-interventions.md)) |
 | Event | the factory log | `EventId` | none | new |
 
 ### Resources
@@ -63,7 +63,7 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 | Contract | Version | Writer | Reader | Rejects |
 |----------|---------|--------|--------|---------|
 | `factory-event` | 1 | ix-board ingest | ix-board folds | unknown field, kind, format |
-| `plan-show` | 1 | ix-board | ix-board ingest, ix-display | unknown field, format |
+| `plan-show` | 1 | ix-board | agents | unknown field, format |
 | `factory-view` | 1 | ix-board | ix-display | unknown field, format |
 | `forecast-issued`, `forecast-score` | 1 | ix-board | ix-board, ix-display | unknown field, format |
 | `flow-round` | 2 | ix-board | ix-board, ix-display | unknown field, format |
@@ -96,7 +96,7 @@ An error crossing a contract is a `FactoryErrorCode` (a `Copy` enum) in an envel
 
 | Kept | Replaced | Deleted |
 |------|----------|---------|
-| The stored plan, its commands and intent (FR-075, FR-081); landing groups (FR-076); `plan next`'s withholding rules; `fleet assign` and its baseline; `logjam`; the ticket, batch and round reports; the build and token records | Plan `history` and stored states, by events (the plan's recorded state stays the plan's own and is compared with the fold); `plan project` and its backtest, by the forecasts of FR-091; `plan show`'s explanation, by the why-not-moving view; `flow round`'s accumulated waits, by live stalls and interventions | `flow history`, `flow watch`, their observation logs and the FR-078 and FR-074 requirements; the leave-one-out backtest of FR-083; the stored copies of any derived view |
+| The stored plan, its commands and intent (FR-075, FR-081); landing groups (FR-076); `plan next`'s withholding rules; `fleet assign` and its baseline; `logjam`; the ticket, batch and round reports; the build and token records | Plan `history` and stored states, by events (the plan's recorded state stays the plan's own and is compared with the fold); `plan project` and its backtest, by the forecasts of FR-091; `plan show`'s explanation, by the why-not-moving view; `flow round`'s accumulated waits are kept and live stalls are added | `flow history`, `flow watch`, their observation logs and the FR-078 and FR-074 requirements; the leave-one-out backtest of FR-083; the stored copies of any derived view |
 
 ### Applying this
 

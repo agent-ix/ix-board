@@ -16,7 +16,7 @@ provenance:
 
 ## Description
 
-`ix-board plan project --program <P> [--change-pack <DIR>] [--log <FILE>]… [--lanes <N>] [--no-pull-requests] [--merged-within <T>] [--no-record]` SHALL print, for the program's stored plan (FR-075), its landing groups, batches and tickets with the pull requests of each ticket, each one's merge order, its current stage, what it waits for, and when it is projected to start and finish, as a median and a range. It writes no plan, program or log. It appends each finish range it issues (the plan's and each batch's), with the plan revision, the observation cutoff and the inputs it was made under, to a forecast history (`IX_BOARD_FORECAST_PATH`, else next to the fleet ledger), and scores a saved range unchanged once its subject has a recorded finish; a range with the same program, subject, revision and cutoff is saved once and scored once. `--no-record` leaves the history untouched. A history that cannot be read or written is a failed run.
+`ix-board plan project --program <P> [--change-pack <DIR>] [--lanes <N>] [--no-pull-requests] [--merged-within <T>] [--no-record]` SHALL print, for the program's stored plan (FR-075), its landing groups, batches and tickets with the pull requests of each ticket, each one's merge order, its current stage, what it waits for, and when it is projected to start and finish, as a median and a range. It writes no plan, program or log. It appends each finish range it issues (the plan's and each batch's), with the plan revision, the observation cutoff and the inputs it was made under, to a forecast history (`IX_BOARD_FORECAST_PATH`, else next to the fleet ledger), and scores a saved range unchanged once its subject has a recorded finish; a range with the same program, subject, revision and cutoff is saved once and scored once. `--no-record` leaves the history untouched. A history that cannot be read or written is a failed run.
 
 `--change-pack` may be given as `IX_BOARD_PLAN_CHANGE_PACK`. `--no-pull-requests` skips the GitHub read, and `--merged-within` bounds the merged pull requests read. The projection reports where its lanes came from as `lanes_source`: `flag`, `roster`, or `assumed` when the program names no lanes.
 
@@ -26,7 +26,7 @@ The same projection is printed as JSON with `--json`: one type, `plan-projection
 
 ### Where the estimates come from
 
-A stage's duration for a ticket is the time the ticket spent in the state, revisits added, taken from the tickets that have left it. The tickets are those of the plan's history and of each observation log given (FR-088). A state needs three tickets for an estimate: its median and the first and third quartile. Fewer give `no estimate` with the number found. The state a ticket is in is not part of any estimate, as it is not over.
+A stage's duration for a ticket is the time the ticket spent in the state, revisits added, taken from the tickets that have left it. The tickets are those whose stays the factory log of the program holds ([FR-088](./FR-088-factory-event-log.md)); `plan project` takes no other history. A state needs three tickets for an estimate: its median and the first and third quartile. Fewer give `no estimate` with the number found. The state a ticket is in is not part of any estimate, as it is not over.
 
 ### What is left of a ticket
 
@@ -56,7 +56,7 @@ A pull request belongs to a ticket of the plan when its title, branch or descrip
 |------|---------|
 | 0 | the projection was printed |
 | 3 | the program is unknown, or the change pack is missing or malformed |
-| 4 | the program store or an observation log could not be read |
+| 4 | the program store or the factory log could not be read |
 
 ## Acceptance Criteria
 

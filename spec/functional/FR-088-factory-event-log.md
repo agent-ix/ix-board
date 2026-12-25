@@ -18,7 +18,7 @@ provenance:
 
 `ix-board factory` SHALL keep, for each program, one append-only log of typed events, `factory-event/1`, that holds every fact about the program's work that a read model needs: what the plan says, what the code host, tracker, review records, build service, token collector and lanes did, and what the factory itself issued (forecasts, interventions). A read model ([FR-090](./FR-090-factory-read-models.md)) is a pure fold of the log. Nothing a read model derives is stored, apart from a cache that can be deleted without loss.
 
-Each source keeps its own durable record, and the log is the normalised union of them: the plan keeps its history in the program document, ix-build its `builds.jsonl`, the collector its token records, the tracker its review comments. The log copies no source's record. It holds an event naming the source record by its id.
+Each source keeps its own durable record, and the log is the normalised union of them: ix-build its `builds.jsonl`, the collector its token records, the tracker its review comments, the code host its pull requests. The log copies no source's record. It holds an event naming the source record by its id. The plan and the factory's own commands are not read from anywhere: they append their events to the log themselves, and the plan keeps its intent (items, order, waits, groups) and no history.
 
 `ix-board flow history` (the former FR-078) and `flow watch` (the former FR-074) are replaced by `factory ingest`. Their separate observation logs are deleted: a past state is a replay of events whose times the sources recorded, not a second derivation.
 
@@ -56,14 +56,16 @@ An event with a field the format does not name, a kind it does not know, a paylo
 | `token` | `usage_recorded` (series, role, model, counts) |
 | `lane` | `assigned`, `turn_ended`, `went_quiet` |
 | `controller` | `merge_observed`, `close_observed` |
-| `factory` | `forecast_issued`, `intervention_proposed`, `intervention_applied`, `intervention_outcome`, `round_recorded` |
+| `factory` | `forecast_issued`, `forecast_voided`, `intervention_applied`, `intervention_outcome` (verdict), `round_recorded` |
 | `log` | `source_gap`, `source_resumed`, `source_conflict` |
 
 ### Ingest
 
-`ix-board factory ingest --program <P> [--source <name>]… [--since <duration>]` reads each named source (all configured ones by default) from where it lives, turns each new fact into an event, and appends it. It is the only writer. It takes one lock on the log, so a second ingest waits.
+`ix-board factory ingest --program <P> [--source <name>]… [--since <duration>]` reads each named source (all configured ones by default: `repo`, `tracker`, `review`, `build`, `token`, `lane`, `controller`) from where it lives, turns each new fact into an event, and appends it. It is the only writer of events a source made. Two other writers append to the same log, under the same lock, each only its own source: the plan's commands append `plan` events (`item_added`, `moved`, `assigned`, ...) as they change the plan, and `plan project` and `flow round --record` append `factory` events. Ingest has no `plan` or `factory` adapter and reads no plan history, so a plan event has one writer and the plan holds no history for ingest to read. Every writer takes one lock on the log, so a second writer waits.
 
 A source's facts are read by an adapter that ix-board owns and that defines no state of its own. `--since` makes an adapter read a source's history as well as its new facts. A fact the source gives a time for is appended with that time and `exact`, so a rebuilt past is not a guess.
+
+The `id` is `<source>:<source_id>`. A source that gives its records an id (a build's `event_id`, a token record's `series` and `born`, a review's record id) gives it. For one that does not, the adapter forms it from the subject, the kind and the fact's own discriminator, so that two different facts differ and one fact read twice does not: `repo:<repository>#<number>:pushed:<head>`, `repo:<repository>#<number>:draft_changed:<draft>:<updated_at>`, `repo:<repository>#<number>:checks_changed:<head>:<state>:<completed_at>`, `repo:<repository>#<number>:pull_merged:<merge_commit>`, `tracker:<ticket>:ticket_state_changed:<state>:<at>`, `tracker:<ticket>:blocker_added:<blocker>:<at>`, `plan:<program>:<revision>:<sequence>` for a plan command. A change of the same record is a new fact, so it has a new `id`, and is not a `source_conflict`.
 
 A fact whose `id` is in the log with the same payload is dropped and counted as a duplicate. The same `id` with another payload is not appended over the first: a `source_conflict` event names both, the first stays, and the reading is reported. A source that cannot be read gives a `source_gap` event (the source, since when, the code) once, and a `source_resumed` event when it is read again.
 
@@ -79,15 +81,47 @@ A **missing event** is a gap. A stay that overlaps a `source_gap` of a source th
 
 ### Moves from events
 
-The fold makes the moves the declared lifecycles allow ([FR-075](./FR-075-stored-plan.md)). A lifecycle move names its operation and guard ([FR-075](./FR-075-stored-plan.md)); the rule pack of the lifecycle names, for each operation, the event kinds that trigger it (`on`, as `<source>.<kind>`; none means only a command or a person makes it), in `flow-rule-pack/2` of the knowledge base. For an event, the fold finds a move of the subject's lifecycle from the subject's state whose trigger names the event's kind and whose guard holds on the facts as they are after it. No such move leaves the state as it is and records why: no move from the state, or the guard that did not hold.
+The fold makes the moves the declared lifecycles allow ([FR-075](./FR-075-stored-plan.md)). A lifecycle move names its operation and guard ([FR-075](./FR-075-stored-plan.md)); the rule pack of the lifecycle names, for each operation, the triggers that make it (`on`) and the derived facts that must hold (`when`), in `flow-rule-pack/2` of the knowledge base; no `on` means only a command or a person makes it. A trigger is `<source>.<kind>`, which matches every event of that kind, or `{event, payload}`, which matches an event of that kind whose payload fields equal the values named (a list means any of them). Operations from one state that share an event kind are told apart by the payload, so one event matches one operation.
 
-A fact seen after the state it follows is a **late discovery**. The pack declares it in `late_discovery`: the operation, the states it may be made from, the state it leads to and the events that show it. It is outside the proven path of the lifecycle: it records an outcome and does not decide one, and a rule broken by the state it reaches (a merge without a review) is a finding. The fold makes that one move when no declared move of the lifecycle applies, marks it `observed_after`, and makes no intermediate move. A pack that declares none leaves the item where it is, and the read model shows the disagreement ([FR-090](./FR-090-factory-read-models.md)).
+The payload fields a trigger names:
 
-An approval is never inferred. A review, a pass of a test or a merge is a move only when its own event is in the log at the head it names; a `pushed` event at another head clears the test and the review facts, as the pack's operations say.
+| Event | Field | Values |
+|-------|-------|--------|
+| `build.ended` | `outcome` | `succeeded`, `failed`, `timed_out`, `cancelled` |
+| `build.ended` | `ran` | true when the request had started |
+| `review.review_recorded` | `verdict` | `clean`, `findings` |
+| `repo.draft_changed` | `draft` | true or false |
+| `plan.moved` | `operation`, `final`, `origin` | the plan operation made; true when the state reached has no move out; `command` or `advance` |
+| `plan.dispatch_recorded` | `stage` | `spec`, `code` |
+| `factory.intervention_outcome` | `verdict` | `helped`, `did_not`, `not_yet_measurable` ([FR-087](./FR-087-flow-round.md)) |
+
+**Routing.** An event reaches the lifecycle subject that owns it by one rule for each subject kind. The fold computes the route from the plan and the event's own fields; nothing else.
+
+| Event subject | Reaches | Found by |
+|---------------|---------|----------|
+| `pull_request` | the change | the ticket the pull request names ([FR-084](./FR-084-flow-ticket-report.md)) |
+| `pull_request` | the batch and the landing group | the change's batch in the plan, and the batch's group |
+| `build` | the batches, groups and changes it served | the `subjects` of the build's events; a subject is matched when the `head` it names is the head the fold holds for it |
+| `review` | the change, and its batch | the ticket of the review's pull request |
+| `forecast` | the forecast | its id; `plan.moved` and `repo.pull_merged` reach every open forecast whose items include the moved or merged item |
+| `intervention` | the intervention | its id |
+| `change`, `batch`, `landing_group` | itself | the plan |
+
+An event that reaches no subject is recorded with `FE_NO_MOVE` and the reason `no subject`.
+
+**Derived facts.** The fold computes these from the log and the plan, and a pack's `when` and rules read them: `members`, `members_done`, `all_members_merged` (every pull request of the batch or group is merged), `all_items_ended` (every item of a forecast has reached a final state), `tested_head` (a `build.ended` with `outcome` `succeeded` whose subject `head` is the head of the batch or group now), `review_recorded` and `findings_resolved` (a `review_recorded` at the head now), and the other facts the packs' rules name. A `pushed` event at a head other than the one a test or review covers clears the fact.
+
+**Plan moves.** A `plan.moved` event with `origin` `command` is the plan's own command making the move named in `operation`, and the fold applies that operation when the lifecycle allows it. A `plan.moved` with `origin` `advance` was made by `factory advance` to follow a move the fold had already made; it is kept for the record and triggers no move, so a move the fold makes never causes another through `advance`.
+
+For an event, the fold finds the moves of the routed subject's lifecycle from its state whose trigger matches the event and whose `when` holds on the derived facts as they are after it, and its guard holds. No such move leaves the state as it is and records why: no move from the state, or the guard that did not hold.
+
+A fact seen after the state it follows is a **late discovery**. The pack declares it in `late_discovery`: the operation, the states it may be made from, the state it leads to, the events that show it and a `when` that must hold. For a batch and a landing group `when` is `all_members_merged`, so one merged pull request of five makes no move. It is outside the proven path of the lifecycle: it records an outcome and does not decide one, and a rule broken by the state it reaches (a merge without a review) is a finding. The fold makes that one move when no declared move of the lifecycle applies, marks it `observed_after`, and makes no intermediate move. A pack that declares none leaves the item where it is, and the read model shows the disagreement ([FR-090](./FR-090-factory-read-models.md)).
+
+An approval is never inferred. A review, a pass of a test or a merge is a move only when its own event is in the log at the head it names (a build's `head` comes from the request's `--head`, [ix-build FR-025](https://github.com/agent-ix/ix-build); a build with no `head` for a subject covers no head and passes no test); a `pushed` event at another head clears the test and the review facts, as the pack's operations say.
 
 ### Writing back
 
-The fold only reads. `ix-board factory advance --program <P>` makes the plan's recorded state follow the fold by making through the plan's own commands the moves the fold made and the plan lacks, and only while the program's `[factory] advance` is set. It is off by default. It sends no assignment, writes to no tracker and starts no build. A replay in which a case of the lifecycle's pack fails keeps it off: `advance` refuses and names the case.
+The fold only reads. `ix-board factory advance --program <P>` makes the plan's recorded state follow the fold by making through the plan's own commands the moves the fold made and the plan lacks (each recorded as a `plan.moved` with `origin` `advance`), and only while the program's `[factory] advance` is set. It is off by default. It sends no assignment, writes to no tracker and starts no build. A replay in which a case of the lifecycle's pack fails keeps it off: `advance` refuses and names the case.
 
 ### Exit status
 
@@ -115,7 +149,13 @@ The fold only reads. `ix-board factory advance --program <P>` makes the plan's r
 | FR-088-AC-10 | An event with a null `event_time` is used for state and for no duration. | Test |
 | FR-088-AC-11 | `ingest --since` writes the facts a source dates with their own times and `exact`, and rebuilds the same events a live ingest would have written. | Test |
 | FR-088-AC-12 | `advance` makes only moves the fold made, through the plan's commands; it sends no assignment, writes to no tracker, starts no build; it is refused while it is off or a replay case fails. | Test |
-| FR-088-AC-13 | Two concurrent ingests append each event once and leave the log with whole lines. | Test |
+| FR-088-AC-13 | Two concurrent writers (ingests, or an ingest and a plan command) append each event once and leave the log with whole lines. | Test |
+| FR-088-AC-14 | A `build.ended` for a running build makes the one move its `outcome` and `ran` name (success, failure, timeout, abandon or cancel); a `review_recorded` makes the one move its `verdict` names; an `intervention_outcome` the one its `verdict` names; no event matches two operations of one state. | Test |
+| FR-088-AC-15 | A `pull_merged` of a pull request reaches its change, its batch and its landing group; a `build.ended` reaches each subject it names; an event that reaches no subject is recorded with its reason. | Test |
+| FR-088-AC-16 | One merged pull request of a batch or group of two makes no move and no late discovery; the second makes the move. | Test |
+| FR-088-AC-17 | A succeeded build whose subject `head` is not the head now, or has none, passes no test; a later push at another head clears a pass. | Test |
+| FR-088-AC-18 | A `plan.moved` with `origin` `advance` triggers no move; `advance` run twice makes the plan's moves once. | Test |
+| FR-088-AC-19 | Two facts of one record that differ (a draft changed twice, checks that changed) get two ids and give no `source_conflict`; one fact read twice gives one. | Test |
 
 ## Dependencies
 

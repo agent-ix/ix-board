@@ -18,7 +18,7 @@ provenance:
 
 ## Description
 
-`ix-board flow round` SHALL, on each wake of the program's coordinator, list the live stalls of the plan's work with cause, owner and next action, and carry one intervention at a time through proposal, application and outcome, each as an event of the log ([FR-088](./FR-088-factory-event-log.md)). A weekly review of repeated causes and rule proposals stays separate ([FR-087](./FR-087-flow-round.md)).
+`ix-board flow round` SHALL, on each wake of the program's coordinator, list the live stalls of the plan's work with cause, owner and next action, and carry the intervention of [FR-087](./FR-087-flow-round.md) through its application and outcome, each as an event of the log ([FR-088](./FR-088-factory-event-log.md)). A weekly review of repeated causes and rule proposals stays separate ([FR-087](./FR-087-flow-round.md)).
 
 ## Behavior
 
@@ -32,13 +32,16 @@ Stalls are separate from accumulated waits. The round shows both, and a historic
 
 ### Interventions
 
-An intervention is a record with `SM-CODE-FACTORY-INTERVENTION`: `Proposed`, `Applied`, `Measuring`, then `Helped`, `DidNotHelp` or `InsufficientEvidence`. Its record, `intervention/1`, holds: id, the stall or measure it addresses, the action, the owner, the measure and window of its baseline with the sample count, the expected change (direction and size), and the wake that applied it. At most one intervention is applied for a program at a time.
+There is one intervention model, the one `flow round` has: [FR-087](./FR-087-flow-round.md) defines the record (`interventions[]` of the round, with `id`, `action`, `owner`, `target` and `expected_fall`), the flags (`--intervene`, `--owner`, `--measure`, `--level`, `--expect-fall`), the refusal of an incomplete one, and the judgement by a later round: `helped`, `did_not`, `not_yet_measurable` (printed as insufficient evidence, and judged again by the next round) and `no_baseline`. This requirement changes none of that. It adds the intervention's life in the log and in the knowledge base:
 
-On the next wake the round reads the same measure over the new window. The outcome is `Helped` or `DidNotHelp` when the window holds at least `MIN_SAMPLES` finished items with the measure recorded and the figure is compared with the baseline, and `InsufficientEvidence` otherwise. An outcome is never judged again. An intervention without a baseline is refused. An intervention does not need a forecast.
+- `flow round --record` appends an `intervention_applied` event for the intervention it records, and one `intervention_outcome` event, carrying the `verdict`, each time a later round judges one. The lifecycle is `SM-CODE-FACTORY-INTERVENTION` of the knowledge base: `Applied`, then `Helped` or `DidNotHelp`; `not_yet_measurable` leaves it `Applied`.
+- The round store is the record of the intervention and the log holds its events; the log copies no figure of the store.
+
+Nothing of this adds a rule. A round makes at most one intervention, as FR-087 says; a program may have several that are not yet judged.
 
 ### Rounds
 
-The round record, `flow-round/2`, adds to [FR-087](./FR-087-flow-round.md) the live stalls, the intervention of the wake and the outcome of the earlier one. The wake that applies an intervention and the wake that judges it are two rounds; the check across the two is part of the coordinator's duty in the pack.
+The round record, `flow-round/2`, is `flow-round/1` of [FR-087](./FR-087-flow-round.md) with one more field, `stalls[]`: the live stalls of the wake, each with `item`, `state`, `cause`, `evidence`, `owner`, `action` and `quiet_seconds`. Its other fields and the verdict words are unchanged. A stall and an accumulated wait are separate lists of the same round.
 
 ## Acceptance Criteria
 
@@ -48,11 +51,9 @@ The round record, `flow-round/2`, adds to [FR-087](./FR-087-flow-round.md) the l
 | FR-092-AC-2 | A quiet item is a stall and an item with a running build is not; a wait whose cause resolved is not a stall. | Test |
 | FR-092-AC-3 | A plan item started while the tracker shows Backlog is found; a historical wait is never listed as a live stall. | Test |
 | FR-092-AC-4 | A cause that no source gives reads `not recorded`. | Test |
-| FR-092-AC-5 | An intervention records action, owner, baseline with window and sample count, and expected change, and one is applied at a time. | Test |
-| FR-092-AC-6 | An intervention without a baseline is refused with its code. | Test |
-| FR-092-AC-7 | The next wake judges the intervention `Helped`, `DidNotHelp` or `InsufficientEvidence`, never twice, and `InsufficientEvidence` when the window has fewer than `MIN_SAMPLES` samples. | Test |
-| FR-092-AC-8 | Two consecutive wakes in a test apply an intervention and judge it, and the second round shows its outcome. | Test |
-| FR-092-AC-9 | `flow-round/2` reads back as the same value and refuses an unknown field. | Test |
+| FR-092-AC-5 | An intervention made by `flow round --record` appends one `intervention_applied` event; a later round that judges it appends one `intervention_outcome` event with the verdict, and the lifecycle moves `Applied` to `Helped` or `DidNotHelp`, or stays `Applied` for `not_yet_measurable`. | Test |
+| FR-092-AC-6 | The intervention, its flags, its refusals and its verdicts are those of FR-087-AC-10; no second record or verdict word exists. | Test |
+| FR-092-AC-7 | `flow-round/2` carries `stalls[]` and every field of `flow-round/1`, reads back as the same value and refuses an unknown field. | Test |
 
 ## Dependencies
 

@@ -57,7 +57,7 @@ A hold is one of a closed set, each with the evidence that gives it:
 | `manual_hold` | the reason and who is waited on |
 | `source_missing` | the source whose silence leaves the cause unknown |
 
-The holds come from the one function `eligibility` that `plan next` uses to withhold work, extended by the plan's holds and by capacity and merge facts. `plan next` and this view call it; neither models it again. A dependency that was met releases only the work that waited on it: a ticket whose own prerequisites are done is offered without waiting for unrelated members of its batch. A source that could not be read gives `source_missing` and never an empty list.
+The holds come from one function, `eligibility`, that the build of this requirement extracts from `plan next` (`plan/queue.rs`) and the two `explain()` functions of `plan show`, which hold today's withholding rules; it is extended by the plan's holds and by capacity and merge facts. `plan next` and this view call it; neither models it again. A dependency that was met releases only the work that waited on it: a ticket whose own prerequisites are done is offered without waiting for unrelated members of its batch. A source that could not be read gives `source_missing` and never an empty list.
 
 ### Waves, overlap and observed work
 
