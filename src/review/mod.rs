@@ -33,8 +33,7 @@ pub use gate::GateArgs;
 pub use post::{Collision, Kind, PostOutcome, PostRequest, Posted};
 pub(crate) use profile::frontmatter;
 pub use ready::{
-    AppliedRisk, Artifact, Readiness, ReadyRequest, Reason, Required, RequiredBy, RequiredFrom,
-    Requirements,
+    Artifact, Readiness, ReadyRequest, Reason, Required, RequiredBy, RequiredFrom, Requirements,
 };
 pub use record::Provenance;
 pub(crate) use record::{Carrier, sr_id_losers};

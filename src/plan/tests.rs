@@ -2891,7 +2891,7 @@ fn radius_set_records_the_parts_named_and_keeps_the_earlier_radius_in_the_histor
                 depends_on: tickets([1]),
                 ..Radius::default()
             },
-            "cannot depend on itself",
+            "EX-1 would depend on itself: EX-1 -> EX-1",
         ),
         (
             Radius {
@@ -3141,4 +3141,132 @@ fn a_batch_spans_repositories_and_does_not_join_a_landing_group() {
         "{error}"
     );
     assert!(error.message.contains("one repository"), "{error}");
+}
+
+#[test]
+#[trace("FR-081-AC-2")]
+fn radius_set_refuses_a_chain_of_dependencies_back_to_the_ticket() {
+    let mut desk = Desk::with_jobs(3);
+    let on = |ticket: usize| Radius {
+        depends_on: tickets([ticket]),
+        ..Radius::default()
+    };
+    desk.done("radius set", |e| e.radius_set("EX-1", on(2)));
+    desk.done("radius set", |e| e.radius_set("EX-2", on(3)));
+    let error = desk.refused(|e| e.radius_set("EX-3", on(1)));
+    assert!(
+        error
+            .message
+            .contains("EX-3 would depend on itself: EX-3 -> EX-1 -> EX-2 -> EX-3"),
+        "{error}"
+    );
+    // A dependency outside the chain is fine.
+    desk.done("radius set", |e| e.radius_set("EX-3", radius(&["x"])));
+}
+
+#[test]
+#[trace("FR-081-AC-2")]
+fn radius_set_runs_from_the_command_line_and_clears_a_list() {
+    let mut desk = Desk::with_jobs(2);
+    let events = desk
+        .line(
+            "radius set ex-1 --depends-on ex-2 --repo example-org/parcels --repo example-org/other \
+             --file src/a.rs --file src/b.rs --risk wide --reason format --builds 4",
+        )
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].command, "radius set");
+    let recorded = desk.plan.change("EX-1").unwrap().radius.clone().unwrap();
+    assert_eq!(
+        recorded,
+        Radius {
+            depends_on: tickets([2]),
+            repositories: vec![REPO.to_owned(), "example-org/other".to_owned()],
+            files: vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
+            risk: Some(Risk {
+                level: "wide".to_owned(),
+                reason: "format".to_owned(),
+            }),
+            expected_builds: Some(4),
+        }
+    );
+
+    desk.line("radius set EX-1 --clear-depends-on --clear-files")
+        .unwrap();
+    let cleared = desk.plan.change("EX-1").unwrap().radius.clone().unwrap();
+    assert!(cleared.depends_on.is_empty() && cleared.files.is_empty());
+    assert_eq!(cleared.repositories, recorded.repositories);
+    assert_eq!(cleared.risk, recorded.risk);
+    desk.line("radius set EX-1 --clear-repo").unwrap();
+    assert!(
+        desk.plan
+            .change("EX-1")
+            .unwrap()
+            .radius
+            .as_ref()
+            .unwrap()
+            .repositories
+            .is_empty()
+    );
+    let error = desk.line("radius set EX-1 --clear-repo").unwrap_err();
+    assert!(error.message.contains("already that"), "{error}");
+    let error = desk.line("radius set EX-1").unwrap_err();
+    assert!(error.message.contains("name a part"), "{error}");
+
+    // The command line refuses a risk without a reason, a reason without a risk, and a list
+    // given and cleared at once.
+    for refused in [
+        "radius set EX-1 --risk wide",
+        "radius set EX-1 --reason format",
+        "radius set EX-1 --file a --clear-files",
+        "radius set EX-1 --depends-on EX-2 --clear-depends-on",
+        "radius set EX-1 --repo a/b --clear-repo",
+        "radius show",
+    ] {
+        let words = std::iter::once("plan").chain(refused.split_whitespace());
+        assert!(Cli::try_parse_from(words).is_err(), "{refused}");
+    }
+
+    // `radius show` changes nothing and reads the ticket as the plan spells it.
+    let before = desk.plan.clone();
+    let words = ["plan", "radius", "show", "ex-1"];
+    let command = Cli::try_parse_from(words).unwrap().command;
+    assert_eq!(command.action.name(), "radius show");
+    assert!(desk.line("radius show ex-1").unwrap().is_empty());
+    assert_eq!(desk.plan, before);
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = desk.plan.clone();
+    let program = program_registry::ProgramDefinition::new(3, scope);
+    let super::cli::Action::Radius {
+        action: super::cli::RadiusAction::Show { ticket },
+    } = &command.action
+    else {
+        panic!("radius show parses as the show action");
+    };
+    let report = super::cli::radius(&program, ticket).unwrap();
+    assert_eq!(report.ticket, "EX-1");
+    assert_eq!(report.history.len(), 3);
+    assert_eq!(report.history[0].to.as_ref(), Some(&recorded));
+}
+
+#[test]
+#[trace("FR-081-AC-5")]
+fn a_batch_takes_the_repository_of_its_first_remaining_member() {
+    let mut desk = sealed(rules());
+    desk.done("add", |e| e.add(&tickets([5]), REPO));
+    desk.done("add", |e| e.add(&tickets([8]), "example-org/other"));
+    desk.done("batch create", |e| {
+        e.batch_create("Mixed", &tickets([5]), None)
+    });
+    desk.done("batch add", |e| e.batch_add("Mixed", &tickets([8])));
+    desk.done("batch remove", |e| e.batch_remove("Mixed", &tickets([5])));
+    let mixed = desk.plan.batch("Mixed").unwrap();
+    assert_eq!(mixed.repository, "example-org/other");
+    assert!(mixed.other_repositories.is_empty());
+    desk.moves("Mixed", &["pack", "weigh", "seal"]);
+    desk.done("landing create", |e| {
+        e.landing_create("L2", "example-org/other", None)
+    });
+    desk.done("landing add", |e| e.landing_add("L2", "Mixed"));
+    assert_eq!(desk.state("Mixed"), "Loaded");
 }

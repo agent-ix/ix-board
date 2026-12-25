@@ -269,7 +269,10 @@ impl RiskFile {
         let mut names = BTreeSet::new();
         for level in &self.levels {
             if level.name.is_empty() || level.name.contains(char::is_whitespace) {
-                return Err(format!("the risk level name {:?} is blank", level.name));
+                return Err(format!(
+                    "the risk level name {:?} is blank or holds a space",
+                    level.name
+                ));
             }
             if !names.insert(level.name.as_str()) {
                 return Err(format!("risk level {} is declared twice", level.name));

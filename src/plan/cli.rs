@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use super::controller::{Request, Skipped};
 use super::document::{Event, Kind, Plan, Radius, Risk};
-use super::edit::{Editor, Hold, Place, RADIUS_SET};
+use super::edit::{Editor, Hold, Place, RADIUS_SET, RadiusEdit};
 use super::landing_test;
 use super::observe::Live;
 use super::queue::{Queue, next};
@@ -169,28 +169,7 @@ pub(super) enum Action {
 pub(super) enum RadiusAction {
     /// Record parts of a change's blast radius; a part not named stays as it was. The history
     /// keeps the radius before and after.
-    Set {
-        /// The ticket of a change in the plan.
-        ticket: String,
-        /// A ticket that must be finished first; repeat for each.
-        #[arg(long = "depends-on", value_name = "TICKET")]
-        depends_on: Vec<String>,
-        /// A repository the change touches, owner/name; repeat for each.
-        #[arg(long = "repo", value_name = "OWNER/NAME")]
-        repositories: Vec<String>,
-        /// A file the change touches, by its path in the repository; repeat for each.
-        #[arg(long = "file", value_name = "PATH")]
-        files: Vec<String>,
-        /// Its risk level, one the change pack's risk record declares.
-        #[arg(long, requires = "reason")]
-        risk: Option<String>,
-        /// Why it is at that level.
-        #[arg(long, requires = "risk")]
-        reason: Option<String>,
-        /// How many builds it is expected to take.
-        #[arg(long)]
-        builds: Option<u32>,
-    },
+    Set(RadiusSet),
     /// Print a change's blast radius and the earlier ones its history keeps.
     Show {
         /// The ticket of a change in the plan.
@@ -198,32 +177,64 @@ pub(super) enum RadiusAction {
     },
 }
 
-impl RadiusAction {
-    /// The radius `set` names.
-    fn given(&self) -> Option<(String, Radius)> {
-        let Self::Set {
-            ticket,
-            depends_on,
-            repositories,
-            files,
-            risk,
-            reason,
-            builds,
-        } = self
-        else {
-            return None;
+/// `plan radius set`.
+#[derive(Args, Debug)]
+pub(super) struct RadiusSet {
+    /// The ticket of a change in the plan.
+    ticket: String,
+    /// A ticket that must be finished first; repeat for each. Replaces the recorded list.
+    #[arg(long = "depends-on", value_name = "TICKET")]
+    depends_on: Vec<String>,
+    /// Empty the recorded list of tickets it depends on.
+    #[arg(long, conflicts_with = "depends_on")]
+    clear_depends_on: bool,
+    /// A repository the change touches, owner/name; repeat for each. Replaces the recorded list.
+    #[arg(long = "repo", value_name = "OWNER/NAME")]
+    repositories: Vec<String>,
+    /// Empty the recorded list of repositories.
+    #[arg(long, conflicts_with = "repositories")]
+    clear_repo: bool,
+    /// A file the change touches, by its path in the repository; repeat for each. Replaces the
+    /// recorded list.
+    #[arg(long = "file", value_name = "PATH")]
+    files: Vec<String>,
+    /// Empty the recorded list of files.
+    #[arg(long, conflicts_with = "files")]
+    clear_files: bool,
+    /// Its risk level, one the change pack's risk record declares.
+    #[arg(long, requires = "reason")]
+    risk: Option<String>,
+    /// Why it is at that level.
+    #[arg(long, requires = "risk")]
+    reason: Option<String>,
+    /// How many builds it is expected to take.
+    #[arg(long)]
+    builds: Option<u32>,
+}
+
+impl RadiusSet {
+    /// The ticket and what the command changes of its radius.
+    #[implements("FR-081-AC-2")]
+    fn edit(&self) -> (String, RadiusEdit) {
+        let list = |given: Vec<String>, clear: bool| {
+            if clear {
+                Some(Vec::new())
+            } else {
+                (!given.is_empty()).then_some(given)
+            }
         };
-        let radius = Radius {
-            depends_on: ids(depends_on),
-            repositories: repositories.clone(),
-            files: files.clone(),
-            risk: risk
+        let edit = RadiusEdit {
+            depends_on: list(ids(&self.depends_on), self.clear_depends_on),
+            repositories: list(self.repositories.clone(), self.clear_repo),
+            files: list(self.files.clone(), self.clear_files),
+            risk: self
+                .risk
                 .clone()
-                .zip(reason.clone())
+                .zip(self.reason.clone())
                 .map(|(level, reason)| Risk { level, reason }),
-            expected_builds: *builds,
+            expected_builds: self.builds,
         };
-        Some((id(ticket), radius))
+        (id(&self.ticket), edit)
     }
 }
 
@@ -489,7 +500,7 @@ impl Action {
             Self::Eject { .. } => "eject",
             Self::Controller { .. } => "controller",
             Self::Radius { action } => match action {
-                RadiusAction::Set { .. } => RADIUS_SET,
+                RadiusAction::Set(_) => RADIUS_SET,
                 RadiusAction::Show { .. } => "radius show",
             },
         }
@@ -499,9 +510,12 @@ impl Action {
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
             Self::Show { .. } | Self::Next { .. } | Self::BuildState { .. } => Ok(()),
-            Self::Radius { action } => match action.given() {
-                Some((ticket, radius)) => editor.radius_set(&ticket, radius),
-                None => Ok(()),
+            Self::Radius { action } => match action {
+                RadiusAction::Set(set) => {
+                    let (ticket, edit) = set.edit();
+                    editor.radius_set(&ticket, edit)
+                }
+                RadiusAction::Show { .. } => Ok(()),
             },
             Self::Add {
                 tickets,

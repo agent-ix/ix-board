@@ -500,8 +500,9 @@ pub fn resolve_configured(program: &str) -> Result<ProgramDefinition, RegistryEr
     fetch(&mut connect()?, program)
 }
 
-/// A risk level a program's plan records for a change.
-#[derive(Clone, Debug, Eq, PartialEq)]
+/// A risk level a program's plan records for a change; `review merge-ready` prints the one that
+/// sized the review.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct RecordedRisk {
     /// The program.
     pub program: String,

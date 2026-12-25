@@ -614,7 +614,7 @@ and a move states what the caller did or saw.
 | `release <item>` | Ends the wait; the item returns to the state it left |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the rest go on |
 | `controller` | Makes the moves the landing group pack declares due, and lists those it could not make |
-| `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>]` | Records parts of a change's blast radius; parts not named stay |
+| `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>] [--clear-depends-on] [--clear-repo] [--clear-files]` | Records parts of a change's blast radius; a list given replaces the recorded one, a clear flag empties it, parts not named stay |
 | `radius show <ticket>` | Prints a change's blast radius and the earlier ones |
 
 ### Blast radius and risk
@@ -638,8 +638,12 @@ A program document with a radius, or a batch with changes in several
 repositories, cannot be read by an older `ix-board`. Upgrade every host before
 the first `radius set`.
 
-A batch may hold changes of several repositories; it lists the others under
-`other_repositories`. A landing group lands in one repository and takes no such
+A dependency that leads back to the change, directly or through recorded
+dependencies, is refused and the chain is named.
+
+A batch may hold changes of several repositories. Its `repository` is that of
+its first member, and it lists the others under `other_repositories`; both
+follow every change of its members. A landing group lands in one repository and takes no such
 batch.
 
 ### Where states and limits come from

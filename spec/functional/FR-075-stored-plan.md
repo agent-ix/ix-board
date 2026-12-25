@@ -31,9 +31,9 @@ The plan is the field `plan` of the program document ([FR-019](./FR-019-program-
 | Part | Holds |
 |------|-------|
 | `changes` | The ticket, which is the id, one repository, and its blast radius once one is recorded ([FR-081](./FR-081-blast-radius-and-risk.md)) |
-| `batches` | A name, the repository of the change it was made with, the other repositories of its members ([FR-081](./FR-081-blast-radius-and-risk.md)), and its member tickets in order |
+| `batches` | A name, the repository of its first member and the other repositories of its members ([FR-081](./FR-081-blast-radius-and-risk.md)), and its member tickets in order |
 | `landing_groups` | A name, one repository and its member batches in merge order, each with the time it joined |
-| `history` | One event per item a command changed: when, who, the command, the item, the operation, the state before and after, the other items, the reason, and a guard that was not checked |
+| `history` | One event per item a command changed: when, who, the command, the item, the operation, `from` and `to` (the state before and after; for a `radius set`, the earlier and the new blast radius as JSON text, [FR-081](./FR-081-blast-radius-and-risk.md)), the other items, the reason, and a guard that was not checked |
 
 Every item also has a `status`: the id of its lifecycle, its state, when it entered it, its lane, and while it waits the reason, what it waits on, since when, who recorded it and the state it returns to.
 

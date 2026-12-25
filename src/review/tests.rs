@@ -2518,6 +2518,22 @@ fn a_risk_record_that_drops_a_required_method_or_is_malformed_fails_the_pack() {
             serde_json::json!([{ "name": "low", "review_methods": [] }]),
             "missing field",
         ),
+        (
+            {
+                let mut extra = level("low", &["code-review", "gap-analysis"]);
+                extra["threshold"] = 3.into();
+                serde_json::json!([extra])
+            },
+            "unknown field `threshold`",
+        ),
+        (
+            serde_json::json!([level("", &["code-review", "gap-analysis"])]),
+            "the risk level name \"\" is blank",
+        ),
+        (
+            serde_json::json!([level("very high", &["code-review", "gap-analysis"])]),
+            "holds a space",
+        ),
     ] {
         let dir = risk_pack(&levels);
         let error = crate::flow::pack::Pack::load(dir.path()).unwrap_err();

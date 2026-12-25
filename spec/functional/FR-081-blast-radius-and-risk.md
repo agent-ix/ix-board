@@ -49,8 +49,9 @@ A level that leaves out a method of the pack's `required_reviews` makes the pack
 | `--file <path>`, repeated | Files the change touches, by their path in the repository |
 | `--risk <level> --reason <text>`, together | The risk level, one the change pack's risk record declares, and why |
 | `--builds <n>` | Builds the change is expected to take |
+| `--clear-depends-on`, `--clear-repo`, `--clear-files` | Empties that list; not together with the flag that gives it |
 
-A ticket that is not a change of the plan, a malformed part, a repeated entry, a change depending on itself, a level the change pack does not declare (or a change pack with no risk record) and a set that names nothing or nothing new are refused, and nothing is written. Every set appends one event to the history with the radius before in `from` (none for the first) and the radius after in `to`, as JSON text, so what was planned can be compared with what was done.
+A list that is given replaces the recorded one. A ticket that is not a change of the plan, a malformed part, a repeated entry, a dependency that leads back to the ticket (itself, or a chain of recorded dependencies, named in the refusal), a level the change pack does not declare (or a change pack with no risk record) and a set that names nothing or nothing new are refused, and nothing is written. Every set appends one event to the history with the radius before in `from` (none for the first) and the radius after in `to`, as JSON text, so what was planned can be compared with what was done.
 
 `plan radius show <ticket>` prints the radius and every radius the history recorded for it. `plan show` prints each change's radius. A change that is not finished and has none is printed as `not recorded; needs blast radius before coding`, and listed in `radius_not_recorded` of the JSON output with the same text.
 
@@ -58,7 +59,7 @@ A field that was never given is left out of the document, and a batch with no me
 
 ### Batches across repositories
 
-A batch takes changes of any repository. Its `repository` is that of the change it was made with (for a split, the first change moved), and `other_repositories` lists the repositories of its other members in member order, kept as members change. A landing group lands in one repository: a batch with members in another repository does not join one.
+A batch takes changes of any repository. Whenever its members change (create, add, remove, split, merge, eject), its `repository` becomes that of its first member, and `other_repositories` lists the other repositories of the rest, in member order, each once. A landing group lands in one repository: a batch with members in another repository does not join one.
 
 ### Order
 
@@ -86,10 +87,10 @@ A pack without a risk record reads no program, as before.
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-081-AC-1 | The pack reads its levels from `risk_file`, lowest first. A level that leaves out a `required_reviews` method, an empty list, a repeated or blank name or method, and an unknown field make the pack fail to load. Editing the record changes the methods `merge-ready` requires with no change of code. | Test |
-| FR-081-AC-2 | `plan radius set` records the parts named and keeps the rest; each set appends one event with the radius before in `from` and after in `to`. A level the change pack does not declare, a pack with no risk record, a dependency on itself, a malformed part and a set that changes nothing are refused and nothing is written. A plan document without a radius or other repositories reads and writes back unchanged. | Test |
+| FR-081-AC-2 | `plan radius set` records the parts named, empties a list a clear flag names, and keeps the rest; each set appends one event with the radius before in `from` and after in `to`. A level the change pack does not declare, a pack with no risk record, a dependency that leads back to the ticket, a malformed part and a set that changes nothing are refused and nothing is written. A plan document without a radius or other repositories reads and writes back unchanged. | Test |
 | FR-081-AC-3 | `plan show` prints a change's files, dependencies, risk with reason and expected builds; a change that is not finished and has none shows `not recorded; needs blast radius before coding` in text and JSON. `plan radius show` prints the radius and its earlier values. | Test |
 | FR-081-AC-4 | `plan next` withholds an item whose dependency the plan holds and is not final, and offers two batches that share a file of a repository one at a time and two that share none together. | Test |
-| FR-081-AC-5 | A batch takes changes of several repositories and lists the others in `other_repositories` as its members change; such a batch does not join a landing group. | Test |
+| FR-081-AC-5 | A batch takes changes of several repositories; as its members change its `repository` is that of its first member and `other_repositories` lists the others. A batch with members in another repository does not join a landing group. | Test |
 | FR-081-AC-6 | `merge-ready` and the gate require the methods of the highest level a plan records for the change, on top of those every change needs, and name each one missing; a change in no plan or with no level needs only those; a program that cannot be read is an error for `merge-ready` and a refusal for the gate. | Test |
 
 ## Dependencies

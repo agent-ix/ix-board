@@ -37,17 +37,6 @@ pub enum RequiredBy {
     Flag,
 }
 
-/// The risk level that sized the review, and the plan that records it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct AppliedRisk {
-    /// The level, as the pack's risk record declares it.
-    pub level: String,
-    /// The change whose radius records it.
-    pub ticket: String,
-    /// The program whose plan holds that change.
-    pub program: String,
-}
-
 /// The highest of the levels `risks` records, by the rank the pack's risk record gives; none when
 /// `risks` is empty.
 ///
@@ -58,7 +47,7 @@ pub struct AppliedRisk {
 pub(crate) fn highest<'p>(
     pack: &'p Pack,
     risks: &[RecordedRisk],
-) -> Result<Option<(&'p RiskLevel, AppliedRisk)>, String> {
+) -> Result<Option<(&'p RiskLevel, RecordedRisk)>, String> {
     let mut best: Option<(usize, &'p RiskLevel, &RecordedRisk)> = None;
     for risk in risks {
         let (rank, level) = pack.risk_level(&risk.level).ok_or_else(|| {
@@ -72,16 +61,7 @@ pub(crate) fn highest<'p>(
             best = Some((rank, level, risk));
         }
     }
-    Ok(best.map(|(_, level, risk)| {
-        (
-            level,
-            AppliedRisk {
-                level: level.name.clone(),
-                ticket: risk.ticket.clone(),
-                program: risk.program.clone(),
-            },
-        )
-    }))
+    Ok(best.map(|(_, level, risk)| (level, risk.clone())))
 }
 
 /// A method the review must have run.
@@ -117,7 +97,7 @@ pub struct Requirements {
     pub assurance_profile_read: bool,
     /// The risk level whose methods were added, when a plan records one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub risk_level: Option<AppliedRisk>,
+    pub risk_level: Option<RecordedRisk>,
 }
 
 /// The methods `pack` requires of every change.

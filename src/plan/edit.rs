@@ -3,13 +3,13 @@
 
 //! Every change of a plan. [`Editor::step`] is the only place an item's state changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
 
 use super::controller::{Request, Skipped};
 use super::document::{
-    Batch, Change, Event, Kind, Landing, LandingGroup, Plan, Radius, Status, Wait,
+    Batch, Change, Event, Kind, Landing, LandingGroup, Plan, Radius, Risk, Status, Wait,
 };
 use super::lifecycle::{Lifecycle, Move};
 use super::queue::{container, item, members, queue_of, repository};
@@ -70,6 +70,36 @@ pub struct Hold {
     pub reason: String,
     /// What it waits on.
     pub on: Option<String>,
+}
+
+/// What `radius set` changes of a blast radius. A part that is `None` stays as it was; a list
+/// that is given replaces the one recorded, and an empty one clears it.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RadiusEdit {
+    /// The tickets that must be finished first.
+    pub depends_on: Option<Vec<String>>,
+    /// The repositories the change touches.
+    pub repositories: Option<Vec<String>>,
+    /// The files the change touches.
+    pub files: Option<Vec<String>>,
+    /// The risk level and its reason.
+    pub risk: Option<Risk>,
+    /// The builds it is expected to take.
+    pub expected_builds: Option<u32>,
+}
+
+impl From<Radius> for RadiusEdit {
+    /// The parts of `radius` that are given: its lists that are not empty, and the rest.
+    fn from(radius: Radius) -> Self {
+        let given = |list: Vec<String>| (!list.is_empty()).then_some(list);
+        Self {
+            depends_on: given(radius.depends_on),
+            repositories: given(radius.repositories),
+            files: given(radius.files),
+            risk: radius.risk,
+            expected_builds: radius.expected_builds,
+        }
+    }
 }
 
 /// One command at work on a copy of the plan. A command that fails leaves the copy half changed:
@@ -859,8 +889,9 @@ impl<'a> Editor<'a> {
         Ok(())
     }
 
-    /// Sets the other repositories of the batch `name` from its members as they now are: each
-    /// repository of a member that is not the batch's own, in member order.
+    /// Sets the repositories of the batch `name` from its members as they now are: its
+    /// repository is that of its first member, and its other repositories those of the rest that
+    /// differ, in member order, each once.
     #[implements("FR-081-AC-5")]
     fn follow_repositories(&mut self, name: &str) -> Result<(), PlanError> {
         let batch = self.plan.batch(name).ok_or_else(|| {
@@ -869,14 +900,22 @@ impl<'a> Editor<'a> {
                 format!("the plan has no batch {name}"),
             )
         })?;
+        let mut repositories = batch
+            .members
+            .iter()
+            .map(|member| repository(&self.plan, member).to_owned());
+        let Some(first) = repositories.next() else {
+            return Ok(());
+        };
         let mut others: Vec<String> = Vec::new();
-        for member in &batch.members {
-            let own = repository(&self.plan, member);
-            if own != batch.repository && !others.iter().any(|other| other == own) {
-                others.push(own.to_owned());
+        for own in repositories {
+            if own != first && !others.contains(&own) {
+                others.push(own);
             }
         }
-        self.batch_mut(name)?.other_repositories = others;
+        let batch = self.batch_mut(name)?;
+        batch.repository = first;
+        batch.other_repositories = others;
         Ok(())
     }
 
@@ -1379,92 +1418,85 @@ impl<'a> Editor<'a> {
         self.step(self.event(id), operation, None, None)
     }
 
-    /// Records the blast radius of the change `ticket`: each part `given` names replaces the one
-    /// recorded, and the rest stay. The event keeps the radius before in `from` and the radius
-    /// after in `to`, so what was planned can be compared with what was done.
+    /// Records the blast radius of the change `ticket`: each part `edit` names replaces the one
+    /// recorded (an empty list clears it), and the rest stay. The event keeps the radius before
+    /// in `from` and the radius after in `to`, so what was planned can be compared with what was
+    /// done.
     ///
     /// # Errors
     ///
-    /// The ticket is not a change of the plan, `given` names nothing or nothing new, a part is
-    /// malformed, or the risk level is not one the change pack declares.
+    /// The ticket is not a change of the plan, `edit` names nothing or nothing new, a part is
+    /// malformed, a dependency leads back to the ticket, or the risk level is not one the change
+    /// pack declares.
     #[implements("FR-081-AC-2")]
-    pub fn radius_set(&mut self, ticket: &str, given: Radius) -> Result<(), PlanError> {
+    pub fn radius_set(
+        &mut self,
+        ticket: &str,
+        edit: impl Into<RadiusEdit>,
+    ) -> Result<(), PlanError> {
+        let edit = edit.into();
         let change = self.plan.change(ticket).ok_or_else(|| {
             PlanError::new(
                 PlanCode::UnknownItem,
                 format!("the plan has no change {ticket}; `ix-board plan add` puts it in"),
             )
         })?;
-        if given == Radius::default() {
+        if edit == RadiusEdit::default() {
             return Err(PlanError::refused(
-                "name a part of the radius: --depends-on, --repo, --file, --risk or --builds",
+                "name a part of the radius: --depends-on, --repo, --file, --risk, --builds or a \
+                 --clear flag",
             ));
         }
-        check_distinct("--depends-on", &given.depends_on)?;
-        check_distinct("--repo", &given.repositories)?;
-        check_distinct("--file", &given.files)?;
-        for dependency in &given.depends_on {
-            if !crate::work_scope::is_ticket_identifier(dependency) {
-                return Err(PlanError::refused(format!(
-                    "{dependency} is not a ticket identifier such as TEAM-12"
-                )));
-            }
-            if dependency == ticket {
-                return Err(PlanError::refused(format!(
-                    "{ticket} cannot depend on itself"
-                )));
-            }
+        let none = Vec::new();
+        let depends_on = edit.depends_on.as_ref().unwrap_or(&none);
+        let repositories = edit.repositories.as_ref().unwrap_or(&none);
+        let files = edit.files.as_ref().unwrap_or(&none);
+        check_distinct("--depends-on", depends_on)?;
+        check_distinct("--repo", repositories)?;
+        check_distinct("--file", files)?;
+        if let Some(dependency) = depends_on
+            .iter()
+            .find(|dependency| !crate::work_scope::is_ticket_identifier(dependency))
+        {
+            return Err(PlanError::refused(format!(
+                "{dependency} is not a ticket identifier such as TEAM-12"
+            )));
         }
-        for repository in &given.repositories {
+        for repository in repositories {
             check_repository(repository)?;
         }
-        if given.files.iter().any(|file| file.trim().is_empty()) {
+        if files.iter().any(|file| file.trim().is_empty()) {
             return Err(PlanError::refused("a --file is blank"));
         }
-        if let Some(risk) = &given.risk {
-            let pack = &self.rules.of(Kind::Change)?.pack;
-            if pack.risk_levels.is_empty() {
-                return Err(PlanError::refused(format!(
-                    "the change pack {} names no risk record, so no risk level can be recorded",
-                    pack.dir.display()
-                )));
-            }
-            if pack.risk_level(&risk.level).is_none() {
-                let declared = pack
-                    .risk_levels
-                    .iter()
-                    .map(|level| level.name.as_str())
-                    .collect::<Vec<_>>();
-                return Err(PlanError::refused(format!(
-                    "{} is not a risk level the change pack declares; it declares {}",
-                    risk.level,
-                    declared.join(", ")
-                )));
-            }
-            if risk.reason.trim().is_empty() {
-                return Err(PlanError::refused("a risk level needs a --reason"));
-            }
+        if let Some(risk) = &edit.risk {
+            self.check_risk(risk)?;
         }
         let before = change.radius.clone();
         let mut after = before.clone().unwrap_or_default();
-        if !given.depends_on.is_empty() {
-            after.depends_on = given.depends_on;
+        if let Some(depends_on) = edit.depends_on {
+            after.depends_on = depends_on;
         }
-        if !given.repositories.is_empty() {
-            after.repositories = given.repositories;
+        if let Some(repositories) = edit.repositories {
+            after.repositories = repositories;
         }
-        if !given.files.is_empty() {
-            after.files = given.files;
+        if let Some(files) = edit.files {
+            after.files = files;
         }
-        if given.risk.is_some() {
-            after.risk = given.risk;
+        if edit.risk.is_some() {
+            after.risk = edit.risk;
         }
-        if given.expected_builds.is_some() {
-            after.expected_builds = given.expected_builds;
+        if edit.expected_builds.is_some() {
+            after.expected_builds = edit.expected_builds;
         }
-        if before.as_ref() == Some(&after) {
+        if before.clone().unwrap_or_default() == after {
             return Err(PlanError::refused(format!(
                 "the radius of {ticket} is already that; nothing was written"
+            )));
+        }
+        if let Some(cycle) = dependency_cycle(&self.plan, ticket, &after.depends_on) {
+            return Err(PlanError::refused(format!(
+                "{ticket} would depend on itself: {}",
+                cycle.join(" -> ")
             )));
         }
         let text = |radius: &Radius| {
@@ -1481,6 +1513,33 @@ impl<'a> Editor<'a> {
             change.radius = Some(after);
         }
         self.plan.history.push(event);
+        Ok(())
+    }
+
+    /// Refuses a risk level the change pack does not declare, or one without a reason.
+    fn check_risk(&self, risk: &Risk) -> Result<(), PlanError> {
+        let pack = &self.rules.of(Kind::Change)?.pack;
+        if pack.risk_levels.is_empty() {
+            return Err(PlanError::refused(format!(
+                "the change pack {} names no risk record, so no risk level can be recorded",
+                pack.dir.display()
+            )));
+        }
+        if pack.risk_level(&risk.level).is_none() {
+            let declared = pack
+                .risk_levels
+                .iter()
+                .map(|level| level.name.as_str())
+                .collect::<Vec<_>>();
+            return Err(PlanError::refused(format!(
+                "{} is not a risk level the change pack declares; it declares {}",
+                risk.level,
+                declared.join(", ")
+            )));
+        }
+        if risk.reason.trim().is_empty() {
+            return Err(PlanError::refused("a risk level needs a --reason"));
+        }
         Ok(())
     }
 
@@ -1572,6 +1631,40 @@ fn reorder<T>(list: &mut Vec<T>, id: &str, anchor: &str, after: bool, name: impl
         .position(|other| name(other) == anchor)
         .map_or(from, |index| index + usize::from(after));
     list.insert(to, entry);
+}
+
+/// The chain of recorded dependencies that leads from `ticket` back to itself when it depends on
+/// `depends_on`, starting and ending with `ticket`; `None` when there is none.
+#[implements("FR-081-AC-2")]
+fn dependency_cycle(plan: &Plan, ticket: &str, depends_on: &[String]) -> Option<Vec<String>> {
+    let of = |node: &str| -> Vec<String> {
+        if node == ticket {
+            return depends_on.to_vec();
+        }
+        plan.change(node)
+            .and_then(|change| change.radius.as_ref())
+            .map(|radius| radius.depends_on.clone())
+            .unwrap_or_default()
+    };
+    let mut seen = BTreeSet::new();
+    let mut path = vec![ticket.to_owned()];
+    let mut stack = vec![of(ticket).into_iter()];
+    while let Some(next) = stack.last_mut() {
+        let Some(node) = next.next() else {
+            stack.pop();
+            path.pop();
+            continue;
+        };
+        if node == ticket {
+            path.push(node);
+            return Some(path);
+        }
+        if seen.insert(node.clone()) {
+            stack.push(of(&node).into_iter());
+            path.push(node);
+        }
+    }
+    None
 }
 
 /// Refuses a list that names one entry twice.
