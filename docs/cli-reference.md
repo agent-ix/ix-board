@@ -611,7 +611,7 @@ ix-board flow ticket-report --ticket SWM-1078 \
 
 With `--builds` the report also gives `build_sources`: the requests matched to an asked ticket and
 those not, the latest record time of each host and of each file, and each file's modification
-time. `flow batch-report` also shows a build submitted with a landing group as its ticket against
+time. `flow batch-report` also shows a build submitted with a batch or a landing group as its ticket against
 each member ticket, counted once in the matched total.
 
 Exit 0 when every source named was read, 1 when one was not, 4 when an argument is

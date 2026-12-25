@@ -255,33 +255,36 @@ fn a_group_build_counts_once_in_the_batch_and_shows_against_each_member() {
         .unwrap(),
     ];
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("builds.jsonl");
-    let line = serde_json::json!({
-        "store_id": "s", "request_id": "r1", "ticket": "L1", "host": "titan",
-        "queue_wait_seconds": 1.0, "run_seconds": 2.0, "failure_code": null,
-        "wait_cause": null, "queued_at_ms": 1, "ended_at_ms": 3,
-    });
-    std::fs::write(&file, line.to_string()).unwrap();
-    let report = report_of(
-        &args(
-            &[],
-            SourceArgs {
-                builds: vec![file],
-                ..sources()
-            },
-        ),
-        &plan,
-    )
-    .unwrap();
-    let batch = &report.batches[0];
     let actual = |figure: &Figure<u64>| match figure {
         Figure::Recorded { value } => *value,
         Figure::NotRecorded { reason } => panic!("not recorded: {reason}"),
     };
-    assert_eq!(actual(&batch.comparison.builds.actual), 1);
-    for ticket in &batch.tickets {
-        assert_eq!(actual(&ticket.comparison.builds.actual), 1);
+    for submitted_as in ["L1", "B"] {
+        let file = dir.path().join(format!("builds-{submitted_as}.jsonl"));
+        let line = serde_json::json!({
+            "store_id": "s", "request_id": "r1", "ticket": submitted_as, "host": "titan",
+            "queue_wait_seconds": 1.0, "run_seconds": 2.0, "failure_code": null,
+            "wait_cause": null, "queued_at_ms": 1, "ended_at_ms": 3,
+        });
+        std::fs::write(&file, line.to_string()).unwrap();
+        let report = report_of(
+            &args(
+                &[],
+                SourceArgs {
+                    builds: vec![file],
+                    ..sources()
+                },
+            ),
+            &plan,
+        )
+        .unwrap();
+        let batch = &report.batches[0];
+        assert_eq!(actual(&batch.comparison.builds.actual), 1, "{submitted_as}");
+        assert_eq!(batch.tickets.len(), 2, "{submitted_as}");
+        for ticket in &batch.tickets {
+            assert_eq!(actual(&ticket.comparison.builds.actual), 1, "{submitted_as}");
+        }
+        let sources = report.build_sources.as_ref().unwrap();
+        assert_eq!((sources.matched, sources.unmatched), (1, 0), "{submitted_as}");
     }
-    let sources = report.build_sources.as_ref().unwrap();
-    assert_eq!((sources.matched, sources.unmatched), (1, 0));
 }
