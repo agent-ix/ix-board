@@ -98,15 +98,15 @@ files for a stated window, without Prometheus or collector state.
   With no role skill, a lane session is named by its address or its first
   order: `You are <host>:<TEAM>:<lane>` within the first 300 characters gives
   `lead`, or `coordinator` when the lane contains `plan`, `minder` or `coord`;
-  a first line that starts `COORDINATOR:` gives `lead`. Otherwise the role is
+  a first line that starts `COORDINATOR` followed by `:`, `,` or a space gives `lead`. Otherwise the role is
   `unknown`. A role word that is only the subject of the work, such as
   `minder`, gives no role. Codex's own injected user messages (project
   instructions and environment context) are not dispatch text.
 - A series dropped after `retention_seconds` is first appended, as one JSON line
   with its labels, tokens by kind, calls, dispatches, `born` and last growth, to
   `<state stem>.records.jsonl` beside the state file; if the append fails the
-  series stays and the pass fails. `read_token_records` returns those records,
-  a line written twice once. The file is never rewritten and no pass reads it.
+  series stays and the pass fails; a torn last line is ended before the next append. `read_token_records` returns those records,
+  a series life (labels and `born`) written twice once, as the later record, and skips a torn line. The file is never rewritten and no pass reads it.
 - The exporter serves `ix_session_tokens_total` labelled `key`, `ticket`,
   `role`, `model`, `harness`, `born` (the Unix second the series began
   counting) and `kind` (`input`, `cache_write`,
@@ -266,7 +266,7 @@ files for a stated window, without Prometheus or collector state.
 | FR-065-AC-13 | A configuration with no scopes, a `session_cost` object and `programs` loads in cost-only mode, with any number of programs including more than 16; its tracker keys are the `linear_team` keys of the named programs resolved from the program registry, with an empty `scopes` list read as absent. | Test |
 | FR-065-AC-14 | A configuration with neither scopes nor `session_cost`, cost-only mode without `programs`, a repeated or unregistered program, a program without `linear_team`, a key other than `version`, `listen`, `activity_interval_seconds`, `session_cost` and `programs` in cost-only mode, `programs` with scopes, or scopes without `state_path` is refused. | Test |
 | FR-065-AC-15 | An exporter started in cost-only mode serves only `ix_session_*` series on `/metrics` and constructs no team collector or tracker worker, so it opens no team journal and makes no tracker or GitHub request. | Test |
-| FR-065-AC-16 | A series dropped after the retention is appended to the durable record file before it leaves the state, readable with its labels, tokens, calls and dates, a line written twice reads once, and a record that cannot be written keeps the series and fails the pass. | Test |
+| FR-065-AC-16 | A series dropped after the retention is appended to the durable record file before it leaves the state, readable with its labels, tokens, calls and dates, a series life written twice reads once as the later record, a torn line is skipped and the next append starts on its own line, and a record that cannot be written keeps the series and fails the pass. | Test |
 
 ## Dependencies
 

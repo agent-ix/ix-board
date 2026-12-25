@@ -292,7 +292,7 @@ impl Collector {
     /// # Errors
     ///
     /// The state file cannot be written. Source failures mark the harness down instead.
-    #[implements("FR-065-AC-1", "FR-065-AC-5", "FR-065-AC-6")]
+    #[implements("FR-065-AC-1", "FR-065-AC-5", "FR-065-AC-6", "FR-065-AC-16")]
     pub fn pass(&mut self, now: i64) -> Result<(), SessionCostError> {
         let oldest = now.saturating_sub(self.retention_secs);
         let mut calls = Vec::new();
@@ -530,7 +530,8 @@ impl Collector {
     }
 
     /// Appends records to the durable file, one JSON line each.
-    fn append_records(&self, records: &[TokenRecord]) -> Result<(), SessionCostError> {
+    #[implements("FR-065-AC-16")]
+    pub(super) fn append_records(&self, records: &[TokenRecord]) -> Result<(), SessionCostError> {
         use std::io::Write as _;
         if records.is_empty() {
             return Ok(());
@@ -552,11 +553,19 @@ impl Collector {
             text.push_str(&line);
             text.push('\n');
         }
+        // A crash mid-write can leave a last line with no newline; end it so the new records
+        // start on their own line.
+        let torn = std::fs::read(&path)
+            .map(|bytes| bytes.last().is_some_and(|b| *b != b'\n'))
+            .unwrap_or(false);
         let mut file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&path)
             .map_err(io)?;
+        if torn {
+            text.insert(0, '\n');
+        }
         file.write_all(text.as_bytes()).map_err(io)?;
         file.sync_data().map_err(io)
     }
@@ -694,12 +703,14 @@ fn records_path(state_path: &Path) -> PathBuf {
     state_path.with_extension("records.jsonl")
 }
 
-/// Reads the durable token records next to a collector state file. A record written twice,
-/// after a crash between the append and the state save, is returned once.
+/// Reads the durable token records next to a collector state file. A series life (its labels and
+/// `born`) written twice, after a crash between the append and the state save, is returned once,
+/// with the later record; a line torn by a crash is skipped.
 ///
 /// # Errors
 ///
-/// The file exists but cannot be read, or a line is not a record.
+/// The file exists but cannot be read.
+#[implements("FR-065-AC-16")]
 pub fn read_token_records(state_path: &Path) -> Result<Vec<TokenRecord>, SessionCostError> {
     let path = records_path(state_path);
     let text = match std::fs::read_to_string(&path) {
@@ -708,14 +719,20 @@ pub fn read_token_records(state_path: &Path) -> Result<Vec<TokenRecord>, Session
         Err(source) => return Err(SessionCostError::Io { path, source }),
     };
     let mut records: Vec<TokenRecord> = Vec::new();
-    for line in text.lines().filter(|line| !line.trim().is_empty()) {
-        let record: TokenRecord =
-            serde_json::from_str(line).map_err(|source| SessionCostError::Json {
-                path: path.clone(),
-                source,
-            })?;
-        if !records.contains(&record) {
-            records.push(record);
+    let mut at: HashMap<(SeriesKey, i64), usize> = HashMap::new();
+    for line in text.lines() {
+        // A line torn by a crash during an append does not parse and holds no complete record.
+        let Ok(record) = serde_json::from_str::<TokenRecord>(line) else {
+            continue;
+        };
+        match at.get(&(record.series.clone(), record.born)) {
+            // The same series life written again after it grew: the later record holds more.
+            Some(&index) if records[index].last_grew < record.last_grew => records[index] = record,
+            Some(_) => {}
+            None => {
+                at.insert((record.series.clone(), record.born), records.len());
+                records.push(record);
+            }
         }
     }
     Ok(records)

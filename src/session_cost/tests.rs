@@ -327,6 +327,16 @@ fn role_comes_from_the_role_line_and_the_opening_refines_it() {
             "COORDINATOR: do not stop on QSL-4947".to_owned(),
             Role::Lead,
         ),
+        ("COORDINATOR, next task".to_owned(), Role::Lead),
+        ("COORDINATOR next task".to_owned(), Role::Lead),
+        (
+            "You are terra:QSL:minder-2, the minder".to_owned(),
+            Role::Coordinator,
+        ),
+        (
+            "You are luna:SWM:coord, the lane".to_owned(),
+            Role::Coordinator,
+        ),
         ("COORDINATORS keep the list".to_owned(), Role::Unknown),
         ("You are terra:QSL, a session".to_owned(), Role::Unknown),
         ("You are a careful reviewer".to_owned(), Role::Unknown),
@@ -363,6 +373,34 @@ fn a_codex_lane_session_is_not_hidden_by_the_injected_instructions() {
         series(&collector).keys().collect::<Vec<_>>(),
         [&key("QSL", "", Role::Lead, "gpt-6.1-sol", Harness::Codex)]
     );
+}
+
+#[trace("FR-065-AC-4")]
+#[test]
+fn a_codex_approval_guardian_has_the_guardian_role_and_another_subagent_has_none() {
+    let rig = Rig::new();
+    let mut collector = rig.open();
+    collector.pass(now()).unwrap();
+    let day = rig.codex.join("2026").join("12").join("14");
+    append(
+        &day.join("rollout-a-guardian.jsonl"),
+        &[
+            codex_meta("T1", json!({"subagent": {"other": "guardian"}})),
+            codex_model("m"),
+            token_count(Some([30, 0, 0, 3])),
+        ],
+    );
+    append(
+        &day.join("rollout-b-other.jsonl"),
+        &[
+            codex_meta("T2", json!({"subagent": {"other": "memory"}})),
+            codex_model("m"),
+            token_count(Some([20, 0, 0, 2])),
+        ],
+    );
+    collector.pass(now()).unwrap();
+    let roles: BTreeSet<Role> = collector.series.keys().map(|k| k.role).collect();
+    assert_eq!(roles, BTreeSet::from([Role::Guardian, Role::Unknown]));
 }
 
 #[trace("FR-065-AC-16")]
@@ -405,6 +443,27 @@ fn a_series_leaving_the_retention_is_kept_in_the_durable_record() {
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, format!("{text}{text}")).unwrap();
     assert_eq!(read_token_records(&config.state_path).unwrap().len(), 1);
+
+    // The same series life written again after it grew reads once, as the later record.
+    let mut grown = records[0].clone();
+    grown.counts.usage.input += 5;
+    grown.last_grew += 60;
+    let grown_line = serde_json::to_string(&grown).unwrap();
+    std::fs::write(&path, format!("{text}{grown_line}\n{text}")).unwrap();
+    assert_eq!(read_token_records(&config.state_path).unwrap(), [grown]);
+
+    // A line torn by a crash is skipped, and the next append starts on its own line.
+    std::fs::write(&path, format!("{text}{{\"series\":{{\"key\":\"SW")).unwrap();
+    assert_eq!(read_token_records(&config.state_path).unwrap(), records);
+    let mut next = records[0].clone();
+    next.born += 1;
+    collector
+        .append_records(std::slice::from_ref(&next))
+        .unwrap();
+    assert_eq!(
+        read_token_records(&config.state_path).unwrap(),
+        [records[0].clone(), next]
+    );
 }
 
 #[trace("FR-065-AC-16")]

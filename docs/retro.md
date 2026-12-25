@@ -187,7 +187,13 @@ How usage is attributed:
   `/code-lead`, or a coordinator skill (`/coordinator`, `/program-manager`, `/team-minder`,
   `/fleet-orchestrator`, `/qsl-minder`). A skill also matches as `dev-team:<skill>`. `fix round`
   or `disposition` in the first 300 characters make the role `fix_round` or `disposition`.
-  Anything else is `unknown`.
+  With no role skill, a session addressed `You are <host>:<TEAM>:<lane>` is `lead` (or
+  `coordinator` when the lane contains `plan`, `minder` or `coord`), and one whose first line
+  starts `COORDINATOR:` is `lead`. A Codex approval guardian is `guardian`. Anything else is
+  `unknown`.
+- A series that has not grown within `retention_seconds` is appended to
+  `<state stem>.records.jsonl` beside `state_path` before it is dropped: its labels, tokens by
+  kind, calls and dispatches, so a ticket's tokens by role and model outlive the exporter state.
 
 The collector saves its counters, each file's read position, the request ids it has seen and any
 held source event to `state_path`, so a restart neither loses nor recounts lines. A file keeps
