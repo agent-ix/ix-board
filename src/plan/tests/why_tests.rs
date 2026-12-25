@@ -165,3 +165,86 @@ fn a_dependency_dispatch_holds_on_and_the_projection_does_not_is_a_disagreement(
         report.disagreements
     );
 }
+
+fn projected(desk: &Desk, lanes: u32, source: &'static str) -> crate::project::Projection {
+    let pack = Pack::load(&packs().join("change")).unwrap();
+    let lifecycle = Lifecycle::load(&pack).unwrap();
+    crate::project::build(&crate::project::Input {
+        program: "DEMO",
+        revision: 1,
+        plan: &desk.plan,
+        lifecycle: &lifecycle,
+        lanes,
+        lanes_source: source,
+        plan_journeys: samples::from_plan(&desk.plan),
+        log_journeys: Vec::new(),
+        pull_requests: &[],
+        notes: Vec::new(),
+        now_ms: desk.now_ms,
+    })
+}
+
+#[test]
+fn a_full_roster_blocks_an_unassigned_item_and_an_assumed_one_does_not() {
+    let mut desk = desk_with(&[]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin"]);
+    let with = |source| Observed {
+        now_ms: desk.now_ms,
+        builds: Ok(BTreeMap::new()),
+        projection: Ok(projected(&desk, 1, source)),
+    };
+    let report = why(&desk, &with("roster"));
+    let ex2 = report.items.iter().find(|i| i.item == "EX-2").unwrap();
+    assert_eq!(
+        ex2.blockers,
+        [Blocker::LaneLimit {
+            lanes: 1,
+            running: 1
+        }]
+    );
+    let report = why(&desk, &with("assumed"));
+    let ex2 = report.items.iter().find(|i| i.item == "EX-2").unwrap();
+    assert!(ex2.blockers.is_empty());
+    assert_eq!(report.lanes, None);
+}
+
+#[test]
+fn a_hold_is_a_blocker_with_its_reason() {
+    let mut desk = desk_with(&[]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    desk.moves("EX-1", &["begin"]);
+    desk.done("hold", |e| {
+        e.hold("EX-1", Some("pause"), waits("parts missing"))
+    });
+    let observed = Observed {
+        now_ms: desk.now_ms,
+        builds: Ok(BTreeMap::new()),
+        projection: Ok(projected(&desk, 2, "flag")),
+    };
+    let report = why(&desk, &observed);
+    let ex1 = report.items.iter().find(|i| i.item == "EX-1").unwrap();
+    assert_eq!(ex1.motion, Motion::Held);
+    assert_eq!(
+        ex1.blockers,
+        [Blocker::Hold {
+            on: Some("EX-99".to_owned()),
+            reason: "parts missing".to_owned()
+        }]
+    );
+}
+
+#[test]
+fn an_unknown_item_is_refused_and_a_member_can_be_asked_for_by_id() {
+    let mut desk = desk_with(&[("EX-1", &["EX-3"], &[])]);
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets([1, 2]), None)
+    });
+    let observed = observed(&desk, Ok(BTreeMap::new()));
+    let error = explain(&desk.plan, &desk.rules, "DEMO", 1, Some("EX-77"), &observed).unwrap_err();
+    assert!(error.message.contains("EX-77"), "{error}");
+    let report = explain(&desk.plan, &desk.rules, "DEMO", 1, Some("EX-1"), &observed).unwrap();
+    assert_eq!(report.items.len(), 1);
+    assert_eq!(report.items[0].item, "EX-1");
+    assert!(!report.items[0].blockers.is_empty());
+}

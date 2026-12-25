@@ -379,9 +379,19 @@ pub fn explain(
     only: Option<&str>,
     observed: &Observed,
 ) -> Result<Why, PlanError> {
+    if let Some(only) = only {
+        super::queue::item(plan, only)?;
+    }
     let busy = in_progress(plan, rules)?;
     let mut notes = Vec::new();
     let lanes = match &observed.projection {
+        Ok(projection) if projection.inputs.lanes_source == "assumed" => {
+            notes.push(
+                "lane limit not judged: the program names no lanes and --lanes was not given"
+                    .to_owned(),
+            );
+            None
+        }
         Ok(projection) => Some(projection.inputs.lanes),
         Err(reason) => {
             notes.push(format!(
@@ -393,17 +403,21 @@ pub fn explain(
     if let Err(reason) = &observed.builds {
         notes.push(format!("build queue not read: {reason}"));
     }
-    let running = u32::try_from(
-        plan.changes
-            .iter()
-            .filter(|change| {
-                change.status.lane.is_some()
-                    && change.status.wait.is_none()
-                    && is_final(plan, rules, Kind::Change, &change.ticket).is_ok_and(|done| !done)
-            })
-            .count(),
-    )
-    .unwrap_or(u32::MAX);
+    let mut running = 0_u32;
+    for change in &plan.changes {
+        if change.status.lane.is_some()
+            && change.status.wait.is_none()
+            && !is_final(plan, rules, Kind::Change, &change.ticket)?
+        {
+            running = running.saturating_add(1);
+        }
+    }
+    // What dispatch offers an unassigned lane: the same rules, so "eligible now" is its answer.
+    let offered = super::queue::next(plan, rules, "")?
+        .queue
+        .into_iter()
+        .map(|takeable| takeable.item)
+        .collect::<BTreeSet<_>>();
     let cx = Context {
         plan,
         rules,
@@ -416,7 +430,7 @@ pub fn explain(
         for id in plan.ids(kind) {
             if only.is_some_and(|only| !only.eq_ignore_ascii_case(id))
                 || is_final(plan, rules, kind, id)?
-                || container(plan, rules, id)?.is_some()
+                || (only.is_none() && container(plan, rules, id)?.is_some())
             {
                 continue;
             }
@@ -424,9 +438,7 @@ pub fn explain(
             let judged = judge(&cx, id, &footprint)?;
             let status = plan.status(id);
             let motion = motion(plan, id, &footprint, observed);
-            let eligible_now = judged.blockers.is_empty()
-                && matches!(motion, Motion::NotStarted)
-                && status.is_some_and(|status| status.lane.is_none());
+            let eligible_now = offered.contains(id);
             items.push(ItemWhy {
                 item: id.to_owned(),
                 kind,
@@ -508,6 +520,27 @@ fn disagreements(
         if let Some(on) = change.status.wait.as_ref().and_then(|wait| wait.on.clone()) {
             dispatch.insert(on);
         }
+        // A held batch holds its members: the projection waits on what the batch waits on, and
+        // on the open members of a batch it is held on.
+        for wait in plan
+            .batches
+            .iter()
+            .filter(|batch| !batch.status.ended && batch.members.contains(&change.ticket))
+            .filter_map(|batch| batch.status.wait.as_ref())
+        {
+            let Some(on) = &wait.on else { continue };
+            dispatch.insert(on.clone());
+            if let Some(batch) = plan.batch(on) {
+                dispatch.extend(
+                    batch
+                        .members
+                        .iter()
+                        .filter(|member| plan.change(member).is_some_and(|c| !c.status.ended))
+                        .cloned(),
+                );
+            }
+        }
+        dispatch.remove(id);
         let scheduled = projection_waits(ticket);
         for held in dispatch
             .iter()
