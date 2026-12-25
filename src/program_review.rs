@@ -333,6 +333,14 @@ impl ProgramScope {
         Ok(())
     }
 
+    /// The session that assigns lanes: the orchestrator, or the coordinator when the program
+    /// names no orchestrator.
+    #[must_use]
+    #[implements("FR-035-AC-17")]
+    pub fn assigner(&self) -> Option<&str> {
+        self.orchestrator.as_deref().or(self.coordinator.as_deref())
+    }
+
     /// The configured role addresses as `(field, address)` pairs, in a fixed order.
     #[implements("FR-019-AC-6")]
     pub fn roles(&self) -> impl Iterator<Item = (&'static str, &str)> {
@@ -1329,6 +1337,17 @@ mod tests {
     use super::*;
     use crate::{IssueId, ProjectId, TeamKey};
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-035-AC-17")]
+    fn the_assigner_is_the_orchestrator_else_the_coordinator() {
+        let mut program = scope();
+        assert_eq!(program.assigner(), None);
+        program.coordinator = Some("host-c:QSL:arch".into());
+        assert_eq!(program.assigner(), Some("host-c:QSL:arch"));
+        program.orchestrator = Some("host-c:QSL:orch".into());
+        assert_eq!(program.assigner(), Some("host-c:QSL:orch"));
+    }
 
     fn scope() -> ProgramScope {
         serde_json::from_value(serde_json::json!({

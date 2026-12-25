@@ -2164,7 +2164,7 @@ fn assign_inputs(
             .is_some_and(|freshness| freshness.stale),
         ix_board::work_scope::now_ms() / 1000,
     )?;
-    let orchestrator = program.orchestrator.clone();
+    let orchestrator = program.assigner().map(str::to_owned);
     let mut relay =
         relay_core::Relay::connect(&settings.url.value, std::time::Duration::from_secs(5))
             .map_err(|e| assign::AssignError::Relay(format!("connect: {e}")))?

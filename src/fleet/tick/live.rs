@@ -502,8 +502,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(45);
 const COMMIT_RESERVE: Duration = Duration::from_secs(5);
 
 /// How a tick spends its command deadline. The engine keeps the configured host budget, as
-/// `fleet status` does; the fact sources share what the engine leaves, less the commit reserve,
-/// capped at the host budget; the commit gets the rest.
+/// `fleet status` does; the fact sources share what the engine leaves, less the commit reserve;
+/// the commit gets the rest.
 #[derive(Clone, Copy, Debug)]
 struct TickBudget {
     started: Instant,
@@ -528,7 +528,6 @@ impl TickBudget {
     fn sources(&self, now: Instant) -> Duration {
         self.remaining(now)
             .saturating_sub(COMMIT_RESERVE.min(self.timeout / 2))
-            .min(self.host_timeout)
             .max(Duration::from_millis(1))
     }
 
