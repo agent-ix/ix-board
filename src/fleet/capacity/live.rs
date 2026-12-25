@@ -666,6 +666,7 @@ fn linear_output(
 
 /// What one read may spend: the host timeout, cut to the time left before `deadline`. `None` once
 /// the deadline has passed.
+#[implements("FR-038-AC-25")]
 fn remaining_budget(timeout: Duration, deadline: Option<Instant>) -> Option<Duration> {
     let Some(deadline) = deadline else {
         return Some(timeout);
@@ -675,7 +676,8 @@ fn remaining_budget(timeout: Duration, deadline: Option<Instant>) -> Option<Dura
 }
 
 /// The workspace snapshot, read within the time left before `deadline`; unbounded by it when none.
-fn workspace_snapshot_within(
+#[implements("FR-038-AC-25")]
+pub(crate) fn workspace_snapshot_within(
     service: &mut ReadService<LinearGraphQlSource>,
     deadline: Option<Instant>,
 ) -> Result<crate::WorkspaceSnapshot, crate::Error> {
@@ -1351,8 +1353,10 @@ mod tests {
 #[cfg(test)]
 mod deadline_tests {
     use super::*;
+    use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-038-AC-25")]
     fn a_read_gets_the_time_left_before_the_deadline_never_more_than_its_timeout() {
         let timeout = Duration::from_secs(20);
         assert_eq!(remaining_budget(timeout, None), Some(timeout));

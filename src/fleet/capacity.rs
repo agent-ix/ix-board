@@ -9,6 +9,7 @@ use thiserror::Error as ThisError;
 
 mod live;
 pub(crate) use live::github_token;
+pub(crate) use live::workspace_snapshot_within;
 pub use live::{HostHeadroom, LiveMeasurementSource};
 
 /// Whether a source supplied usable coverage for a capacity field.

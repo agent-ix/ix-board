@@ -192,6 +192,7 @@ impl TickSources for LiveSources {
             &self.settings,
             &self.report,
             self.leases.as_ref(),
+            Some(self.deadline),
         )
         .map_err(|error| Unread::Failed(SourceError(error.to_string())))?;
         let mut needs = Vec::new();
