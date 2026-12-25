@@ -972,15 +972,19 @@ fn report_sources_in(
     config: Option<&toml::Value>,
     home: Option<&Path>,
 ) -> Result<SourceArgs, FlowError> {
-    let mut sources = with_defaults(flags.clone(), program.unwrap_or_default(), config, home)?;
-    if flags.builds.is_empty() {
-        sources.builds.retain(|path| path.exists());
-    }
-    if flags.tokens.is_empty() {
-        sources.tokens.retain(|path| path.exists());
-    }
+    let default_builds = home.map(|home| home.join(".ix/ix-build/state/builds.jsonl"));
+    let default_tokens =
+        home.map(|home| home.join(".local/state/ix-team-exporter/session-cost.json"));
+    let mut sources = with_defaults(flags, program.unwrap_or_default(), config, home)?;
+    sources
+        .builds
+        .retain(|path| Some(path) != default_builds.as_ref() || path.exists());
+    sources
+        .tokens
+        .retain(|path| Some(path) != default_tokens.as_ref() || path.exists());
     Ok(sources)
 }
+
 /// The records of the hosts `[flow] hosts` lists, fetched and added to the `builds` and `tokens`
 /// the caller did not name by flag.
 ///

@@ -614,8 +614,9 @@ those not, the latest record time of each host and of each file, and each file's
 time. `flow batch-report` also shows a build submitted with a batch or a landing group as its ticket against
 each member ticket, counted once in the matched total.
 
-A source left out of `ticket-report` and `batch-report` is filled in as `flow round` fills it: the `[flow]`
-key, else where ix-build and ix-team-exporter write it.
+A builds or token source left out of `ticket-report` is read from where ix-build and ix-team-exporter
+write it, and left out when that location holds no file. `batch-report` fills it as `flow round` does:
+the `[flow]` key, else that location; a `[flow]` path that holds no file is unavailable.
 
 Exit 0 when every source named was read, 1 when one was not, 4 when an argument is
 invalid. With `--json` the report is one `flow-ticket-report/1` object.
