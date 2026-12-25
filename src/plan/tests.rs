@@ -11,7 +11,7 @@ use ix_trace_rs::trace;
 
 use super::cli::{Changed, Command, Write, show, write_plan};
 use super::controller::Request;
-use super::document::{Event, Kind, Plan};
+use super::document::{Event, Kind, Plan, Radius, Risk};
 use super::edit::{Editor, Hold, Place};
 use super::observe::Observations;
 use super::rules::{Fsl, PackDirs, RuleRunner, Rules};
@@ -446,12 +446,10 @@ fn batch_commands_keep_the_member_order_and_record_what_moved() {
 
 #[test]
 #[trace("FR-075-AC-7")]
-fn a_batch_refuses_foreign_taken_repeated_and_last_members() {
+fn a_batch_refuses_taken_repeated_and_last_members() {
     let mut desk = batched();
-    desk.done("add", |e| e.add(&tickets([7]), "example-org/other"));
     desk.moves("EX-6", &["drop"]);
     for (ticket, expected) in [
-        (7, "one repository"),
         (1, "already in batch B1"),
         (6, "final"),
         (9, "no item EX-9"),
@@ -470,9 +468,6 @@ fn a_batch_refuses_foreign_taken_repeated_and_last_members() {
     let error = desk.refused(|e| e.batch_create("EX-8", &tickets([5]), None));
     assert!(error.message.contains("not a name"), "{error}");
     desk.done("batch create", |e| e.batch_create("X", &tickets([5]), None));
-    desk.plan.batches[1].repository = "example-org/other".to_owned();
-    let error = desk.refused(|e| e.batch_merge("B1", "X"));
-    assert!(error.message.contains("one repository"), "{error}");
 
     // A batch in a final state no longer holds its tickets.
     desk.moves("X", &["empty"]);
@@ -2217,6 +2212,22 @@ fn replay_plan_case(case: &serde_json::Value) {
                     *left.borrow_mut() = std::mem::take(&mut e.skipped);
                     Ok(())
                 }
+                "radius set" => {
+                    let strings = |key: &str| -> Vec<String> {
+                        step[key]
+                            .as_array()
+                            .map(|all| all.iter().map(|s| s.as_str().unwrap().to_owned()).collect())
+                            .unwrap_or_default()
+                    };
+                    e.radius_set(
+                        &text("item"),
+                        Radius {
+                            depends_on: strings("depends_on"),
+                            files: strings("files"),
+                            ..Radius::default()
+                        },
+                    )
+                }
                 "say" | "advance" => Ok(()),
 
                 other => panic!("{name}: no command {other}"),
@@ -2285,6 +2296,29 @@ fn replay_plan_case(case: &serde_json::Value) {
             desk.plan.status(ticket).unwrap().ended,
             ended.as_bool().unwrap(),
             "{name}: {ticket} ended"
+        );
+    }
+    if let Some(next) = case["next"].as_object() {
+        let lane = next
+            .get("lane")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or(LANE);
+        let queue = queue::next(&desk.plan, &desk.rules, lane).unwrap();
+        let offered = queue
+            .queue
+            .iter()
+            .map(|t| t.item.clone())
+            .collect::<Vec<_>>();
+        let withheld = queue
+            .withheld
+            .iter()
+            .map(|w| w.item.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(serde_json::json!(offered), next["queue"], "{name}: queue");
+        assert_eq!(
+            serde_json::json!(withheld),
+            next["withheld"],
+            "{name}: withheld"
         );
     }
     replay_plan_facts(name, case, &desk);
@@ -2368,7 +2402,7 @@ fn replay_store_case(case: &serde_json::Value) {
 }
 
 #[test]
-#[trace("FR-076-AC-20")]
+#[trace("FR-076-AC-20", "FR-081-AC-4")]
 fn the_recorded_plan_cases_replay_as_they_expect() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-cases");
     let mut files = std::fs::read_dir(dir)
@@ -2826,4 +2860,627 @@ fn the_note_of_a_merge_outside_the_plan_says_the_ticket_is_closed_when_the_track
         .find(|r| r.contains("merged while the change is"))
         .expect("the merge is noted");
     assert!(note.contains("its ticket is already closed"), "{note}");
+}
+
+fn radius(files: &[&str]) -> Radius {
+    Radius {
+        files: files.iter().map(|file| (*file).to_owned()).collect(),
+        ..Radius::default()
+    }
+}
+
+fn wide(reason: &str) -> Radius {
+    Radius {
+        risk: Some(Risk {
+            level: "wide".to_owned(),
+            reason: reason.to_owned(),
+        }),
+        ..Radius::default()
+    }
+}
+
+#[test]
+#[trace("FR-081-AC-2")]
+fn radius_set_records_the_parts_named_and_keeps_the_earlier_radius_in_the_history() {
+    let mut desk = Desk::with_jobs(2);
+    let first = Radius {
+        depends_on: tickets([2]),
+        repositories: vec![REPO.to_owned()],
+        files: vec!["src/a.rs".to_owned()],
+        risk: Some(Risk {
+            level: "routine".to_owned(),
+            reason: "one repository".to_owned(),
+        }),
+        expected_builds: Some(2),
+        ..Radius::default()
+    };
+    let events = desk.done("radius set", |e| e.radius_set("EX-1", first.clone()));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].item, "EX-1");
+    assert_eq!(events[0].from, None);
+    let to: Radius = serde_json::from_str(events[0].to.as_deref().unwrap()).unwrap();
+    assert_eq!(to, first);
+
+    // A later set replaces what it names and keeps the rest; the event holds both.
+    let events = desk.done("radius set", |e| {
+        e.radius_set("EX-1", wide("it changes a stored format"))
+    });
+    let from: Radius = serde_json::from_str(events[0].from.as_deref().unwrap()).unwrap();
+    let to: Radius = serde_json::from_str(events[0].to.as_deref().unwrap()).unwrap();
+    assert_eq!(from, first);
+    assert_eq!(to.files, first.files);
+    assert_eq!(to.depends_on, first.depends_on);
+    assert_eq!(to.risk.as_ref().unwrap().level, "wide");
+    assert_eq!(desk.plan.change("EX-1").unwrap().radius.as_ref(), Some(&to));
+
+    let enormous = Radius {
+        risk: Some(Risk {
+            level: "enormous".to_owned(),
+            reason: "x".to_owned(),
+        }),
+        ..Radius::default()
+    };
+    for (given, expected) in [
+        (
+            enormous,
+            "is not a risk level the change pack declares; it declares routine, wide",
+        ),
+        (Radius::default(), "name a part"),
+        (
+            Radius {
+                depends_on: tickets([1]),
+                ..Radius::default()
+            },
+            "EX-1 would depend on itself: EX-1 -> EX-1",
+        ),
+        (
+            Radius {
+                repositories: vec!["no-owner".to_owned()],
+                ..Radius::default()
+            },
+            "owner/name",
+        ),
+        (radius(&["a", "a"]), "named twice"),
+        (radius(&["src/a.rs"]), "already that"),
+    ] {
+        let error = desk.refused(|e| e.radius_set("EX-1", given));
+        assert_eq!(error.code, PlanCode::Refused, "{error}");
+        assert!(error.message.contains(expected), "{expected}: {error}");
+    }
+    let error = desk.refused(|e| e.radius_set("EX-9", radius(&["x"])));
+    assert_eq!(error.code, PlanCode::UnknownItem);
+    let error = desk.refused(|e| e.radius_set("EX-1", wide("")));
+    assert!(error.message.contains("--reason"), "{error}");
+}
+
+#[test]
+#[trace("FR-081-AC-2", "FR-081-AC-7")]
+fn a_change_pack_without_a_risk_record_takes_no_risk_level() {
+    let root = tempfile::tempdir().unwrap();
+    for kind in ["change", "batch", "landing"] {
+        let to = root.path().join(kind);
+        std::fs::create_dir(&to).unwrap();
+        for entry in std::fs::read_dir(packs().join(kind)).unwrap() {
+            let path = entry.unwrap().path();
+            std::fs::copy(&path, to.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    let pack = root.path().join("change/pack.json");
+    let mut json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&pack).unwrap()).unwrap();
+    json.as_object_mut().unwrap().remove("risk_file");
+    std::fs::write(&pack, json.to_string()).unwrap();
+    let rules = Rules::load(&dirs(root.path()), Box::new(Always(Verdict::Holds))).unwrap();
+    let mut desk = Desk::new(rules);
+    desk.add(1);
+    let error = desk.refused(|e| e.radius_set("EX-1", wide("x")));
+    assert!(error.message.contains("names no risk record"), "{error}");
+    let error = desk.line("radius set EX-1 --size files=2").unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("names no risk record, so no size input can be named"),
+        "{error}"
+    );
+    // The rest of a radius needs no risk record.
+    desk.done("radius set", |e| e.radius_set("EX-1", radius(&["a"])));
+}
+
+#[test]
+#[trace("FR-081-AC-2", "FR-081-AC-7")]
+fn a_document_without_radius_or_other_repositories_writes_back_unchanged() {
+    let text = concat!(
+        r#"{"changes":[{"ticket":"EX-1","repository":"example-org/parcels","#,
+        r#""status":{"lifecycle":"EXAMPLE-JOB","state":"Listed","since_ms":1}}],"#,
+        r#""batches":[{"name":"B1","repository":"example-org/parcels","members":["EX-1"],"#,
+        r#""status":{"lifecycle":"EXAMPLE-CRATE","state":"Named","since_ms":2,"lane":"host-a:demo:one"}}],"#,
+        r#""landing_groups":[{"name":"L1","repository":"example-org/parcels","#,
+        r#""members":[{"batch":"B1","joined_ms":3}],"#,
+        r#""status":{"lifecycle":"EXAMPLE-DOCK","state":"Loading","since_ms":3}}],"#,
+        r#""history":[{"at_ms":1,"by":"tester","command":"add","item":"EX-1","to":"Listed"}]}"#
+    );
+    let plan: Plan = serde_json::from_str(text).unwrap();
+    assert_eq!(serde_json::to_string(&plan).unwrap(), text);
+
+    // A plan the commands build without a radius writes neither field either.
+    let mut desk = batched();
+    desk.done("batch split", |e| e.batch_split("B1", "B2", &tickets([4])));
+    let written = serde_json::to_string(&desk.plan).unwrap();
+    assert!(!written.contains("radius"), "{written}");
+    assert!(!written.contains("other_repositories"), "{written}");
+    // A radius with no size, complexity, consequence, estimate or actuals writes none of them.
+    desk.done("radius set", |e| e.radius_set("EX-5", radius(&["a"])));
+    let written = serde_json::to_string(&desk.plan.change("EX-5").unwrap().radius).unwrap();
+    assert_eq!(written, r#"{"files":["a"]}"#);
+}
+
+#[test]
+#[trace("FR-081-AC-3")]
+fn show_prints_the_radius_and_flags_a_change_without_one() {
+    let mut store = store();
+    write_plan(&mut store, &rules(), &write("add", None), |e| {
+        e.add(&tickets([1, 2]), REPO)?;
+        e.radius_set(
+            "EX-1",
+            Radius {
+                depends_on: tickets([2]),
+                files: vec!["src/a.rs".to_owned()],
+                expected_builds: Some(6),
+                ..wide("a stored format")
+            },
+        )
+    })
+    .unwrap();
+    let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
+    let all = show(&program, None).unwrap();
+    let text = render::show(&all);
+    for line in [
+        "radius: depends on EX-2; repositories none; files src/a.rs; risk wide (a stored \
+         format); expected builds 6",
+        "  EX-2 example-org/parcels: Listed since",
+        "radius: not recorded; needs blast radius before coding",
+    ] {
+        assert!(text.contains(line), "{line} in {text}");
+    }
+    let json = serde_json::to_value(&all).unwrap();
+    assert_eq!(
+        json["radius_not_recorded"],
+        serde_json::json!([{
+            "ticket": "EX-2",
+            "radius": "not recorded; needs blast radius before coding"
+        }])
+    );
+    assert_eq!(
+        json["plan"]["changes"][0]["radius"]["risk"]["level"],
+        "wide"
+    );
+    assert_eq!(json["plan"]["changes"][0]["radius"]["expected_builds"], 6);
+
+    let report = super::cli::radius(&program, "ex-1").unwrap();
+    assert_eq!(report.history.len(), 1);
+    assert_eq!(report.history[0].from, None);
+    assert_eq!(report.history[0].to.as_ref(), report.radius.as_ref());
+    assert_eq!(report.note, None);
+    let unplanned = super::cli::radius(&program, "EX-2").unwrap();
+    assert_eq!(
+        unplanned.note,
+        Some("not recorded; needs blast radius before coding")
+    );
+    assert!(render::radius(&unplanned).contains("needs blast radius"));
+    assert_eq!(
+        super::cli::radius(&program, "EX-9").unwrap_err().code,
+        PlanCode::UnknownItem
+    );
+}
+
+#[test]
+#[trace("FR-081-AC-4")]
+fn next_withholds_open_dependencies_and_offers_batches_that_share_a_file_one_at_a_time() {
+    let mut desk = Desk::with_jobs(5);
+    for (ticket, files) in [
+        ("EX-1", &["src/a.rs", "src/b.rs"][..]),
+        ("EX-2", &["src/b.rs"][..]),
+        ("EX-3", &["src/c.rs"][..]),
+    ] {
+        desk.done("radius set", |e| e.radius_set(ticket, radius(files)));
+    }
+    for (name, ticket) in [("B1", 1), ("B2", 2), ("B3", 3)] {
+        desk.done("batch create", |e| {
+            e.batch_create(name, &tickets([ticket]), None)
+        });
+    }
+    // B1 and B2 share src/b.rs: one at a time. B3 shares nothing: side by side.
+    let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+    let offered = next
+        .queue
+        .iter()
+        .map(|t| t.item.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(offered, ["B1", "B3"]);
+    assert_eq!(
+        next.withheld,
+        [queue::Withheld {
+            item: "B2".to_owned(),
+            why: queue::Withhold::SharedFiles {
+                with: "B1".to_owned(),
+                files: vec!["src/b.rs".to_owned()],
+            },
+        }]
+    );
+    // Once B1 is in progress at another lane, B2 still waits; when B1 ends, B2 is offered.
+    desk.done("assign", |e| e.assign("B1", Some(OTHER_LANE)));
+    assert_eq!(desk.queue(LANE), ["B3"]);
+    desk.moves("B1", &["empty"]);
+    assert_eq!(desk.queue(LANE), ["B2", "B3"]);
+
+    // The same file in another repository is not shared.
+    desk.done("add", |e| e.add(&tickets([6]), "example-org/other"));
+    desk.done("radius set", |e| {
+        e.radius_set("EX-6", radius(&["src/b.rs"]))
+    });
+    desk.done("batch create", |e| {
+        e.batch_create("B6", &tickets([6]), None)
+    });
+    assert_eq!(desk.queue(LANE), ["B2", "B3", "B6"]);
+
+    // A dependency the plan holds and that is not final withholds; one outside the plan does not.
+    desk.done("radius set", |e| {
+        e.radius_set(
+            "EX-3",
+            Radius {
+                depends_on: vec!["EX-4".to_owned(), "EX-77".to_owned()],
+                ..Radius::default()
+            },
+        )
+    });
+    let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+    assert!(next.withheld.contains(&queue::Withheld {
+        item: "B3".to_owned(),
+        why: queue::Withhold::OpenDependency {
+            ticket: "EX-4".to_owned(),
+            state: "Listed".to_owned(),
+        },
+    }));
+    let text = render::next(&super::cli::NextReport {
+        format: "plan-next/1",
+        program: PROGRAM.to_owned(),
+        revision: 1,
+        lane: LANE.to_owned(),
+        next,
+    });
+    assert!(
+        text.contains("withheld B3: it depends on EX-4, which is Listed"),
+        "{text}"
+    );
+    desk.moves("EX-4", &["drop"]);
+    assert_eq!(desk.queue(LANE), ["B2", "B3", "B6"]);
+}
+
+#[test]
+#[trace("FR-081-AC-5")]
+fn a_batch_spans_repositories_and_does_not_join_a_landing_group() {
+    let mut desk = sealed(rules());
+    desk.done("add", |e| e.add(&tickets([5]), REPO));
+    desk.done("add", |e| e.add(&tickets([7, 8]), "example-org/other"));
+    desk.done("batch create", |e| e.batch_create("X", &tickets([7]), None));
+    desk.done("batch create", |e| {
+        e.batch_create("Mixed", &tickets([5]), None)
+    });
+    desk.done("batch add", |e| e.batch_add("Mixed", &tickets([8])));
+    let mixed = desk.plan.batch("Mixed").unwrap();
+    assert_eq!(mixed.repository, REPO);
+    assert_eq!(mixed.other_repositories, ["example-org/other"]);
+    desk.done("batch merge", |e| e.batch_merge("Mixed", "X"));
+    assert_eq!(members(&desk, "Mixed"), tickets([5, 8, 7]));
+    desk.done("batch remove", |e| {
+        e.batch_remove("Mixed", &tickets([7, 8]))
+    });
+    assert!(
+        desk.plan
+            .batch("Mixed")
+            .unwrap()
+            .other_repositories
+            .is_empty()
+    );
+    desk.done("batch add", |e| e.batch_add("Mixed", &tickets([7])));
+    desk.moves("Mixed", &["pack", "weigh", "seal"]);
+    let error = desk.refused(|e| e.landing_add("L1", "Mixed"));
+    assert!(
+        error
+            .message
+            .contains("also has changes in example-org/other"),
+        "{error}"
+    );
+    assert!(error.message.contains("one repository"), "{error}");
+}
+
+#[test]
+#[trace("FR-081-AC-2")]
+fn radius_set_refuses_a_chain_of_dependencies_back_to_the_ticket() {
+    let mut desk = Desk::with_jobs(3);
+    let on = |ticket: usize| Radius {
+        depends_on: tickets([ticket]),
+        ..Radius::default()
+    };
+    desk.done("radius set", |e| e.radius_set("EX-1", on(2)));
+    desk.done("radius set", |e| e.radius_set("EX-2", on(3)));
+    let error = desk.refused(|e| e.radius_set("EX-3", on(1)));
+    assert!(
+        error
+            .message
+            .contains("EX-3 would depend on itself: EX-3 -> EX-1 -> EX-2 -> EX-3"),
+        "{error}"
+    );
+    // A dependency outside the chain is fine.
+    desk.done("radius set", |e| e.radius_set("EX-3", radius(&["x"])));
+}
+
+#[test]
+#[trace("FR-081-AC-2")]
+fn radius_set_runs_from_the_command_line_and_clears_a_list() {
+    let mut desk = Desk::with_jobs(2);
+    let events = desk
+        .line(
+            "radius set ex-1 --depends-on ex-2 --repo example-org/parcels --repo example-org/other \
+             --file src/a.rs --file src/b.rs --risk wide --reason format --builds 4",
+        )
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].command, "radius set");
+    let recorded = desk.plan.change("EX-1").unwrap().radius.clone().unwrap();
+    assert_eq!(
+        recorded,
+        Radius {
+            depends_on: tickets([2]),
+            repositories: vec![REPO.to_owned(), "example-org/other".to_owned()],
+            files: vec!["src/a.rs".to_owned(), "src/b.rs".to_owned()],
+            risk: Some(Risk {
+                level: "wide".to_owned(),
+                reason: "format".to_owned(),
+            }),
+            expected_builds: Some(4),
+            ..Radius::default()
+        }
+    );
+
+    desk.line("radius set EX-1 --clear-depends-on --clear-files")
+        .unwrap();
+    let cleared = desk.plan.change("EX-1").unwrap().radius.clone().unwrap();
+    assert!(cleared.depends_on.is_empty() && cleared.files.is_empty());
+    assert_eq!(cleared.repositories, recorded.repositories);
+    assert_eq!(cleared.risk, recorded.risk);
+    desk.line("radius set EX-1 --clear-repo").unwrap();
+    assert!(
+        desk.plan
+            .change("EX-1")
+            .unwrap()
+            .radius
+            .as_ref()
+            .unwrap()
+            .repositories
+            .is_empty()
+    );
+    let error = desk.line("radius set EX-1 --clear-repo").unwrap_err();
+    assert!(error.message.contains("already that"), "{error}");
+    let error = desk.line("radius set EX-1").unwrap_err();
+    assert!(error.message.contains("name a part"), "{error}");
+
+    // The command line refuses a risk without a reason, a reason without a risk, and a list
+    // given and cleared at once.
+    for refused in [
+        "radius set EX-1 --risk wide",
+        "radius set EX-1 --reason format",
+        "radius set EX-1 --file a --clear-files",
+        "radius set EX-1 --depends-on EX-2 --clear-depends-on",
+        "radius set EX-1 --repo a/b --clear-repo",
+        "radius show",
+    ] {
+        let words = std::iter::once("plan").chain(refused.split_whitespace());
+        assert!(Cli::try_parse_from(words).is_err(), "{refused}");
+    }
+
+    // `radius show` changes nothing and reads the ticket as the plan spells it.
+    let before = desk.plan.clone();
+    let words = ["plan", "radius", "show", "ex-1"];
+    let command = Cli::try_parse_from(words).unwrap().command;
+    assert_eq!(command.action.name(), "radius show");
+    assert!(desk.line("radius show ex-1").unwrap().is_empty());
+    assert_eq!(desk.plan, before);
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = desk.plan.clone();
+    let program = program_registry::ProgramDefinition::new(3, scope);
+    let super::cli::Action::Radius {
+        action: super::cli::RadiusAction::Show { ticket },
+    } = &command.action
+    else {
+        panic!("radius show parses as the show action");
+    };
+    let report = super::cli::radius(&program, ticket).unwrap();
+    assert_eq!(report.ticket, "EX-1");
+    assert_eq!(report.history.len(), 3);
+    assert_eq!(report.history[0].to.as_ref(), Some(&recorded));
+}
+
+#[test]
+#[trace("FR-081-AC-5")]
+fn a_batch_takes_the_repository_of_its_first_remaining_member() {
+    let mut desk = sealed(rules());
+    desk.done("add", |e| e.add(&tickets([5]), REPO));
+    desk.done("add", |e| e.add(&tickets([8]), "example-org/other"));
+    desk.done("batch create", |e| {
+        e.batch_create("Mixed", &tickets([5]), None)
+    });
+    desk.done("batch add", |e| e.batch_add("Mixed", &tickets([8])));
+    desk.done("batch remove", |e| e.batch_remove("Mixed", &tickets([5])));
+    let mixed = desk.plan.batch("Mixed").unwrap();
+    assert_eq!(mixed.repository, "example-org/other");
+    assert!(mixed.other_repositories.is_empty());
+    desk.moves("Mixed", &["pack", "weigh", "seal"]);
+    desk.done("landing create", |e| {
+        e.landing_create("L2", "example-org/other", None)
+    });
+    desk.done("landing add", |e| e.landing_add("L2", "Mixed"));
+    assert_eq!(desk.state("Mixed"), "Loaded");
+}
+
+#[test]
+#[trace("FR-081-AC-7")]
+fn radius_set_records_size_complexity_consequence_estimate_and_actuals_by_declared_names() {
+    let mut desk = Desk::with_jobs(1);
+    desk.line(
+        "radius set EX-1 --size files=3 --size diff_lines=120 --complexity migration=true \
+         --consequence parsers --file src/a.rs",
+    )
+    .unwrap();
+    let radius = desk.plan.change("EX-1").unwrap().radius.clone().unwrap();
+    assert_eq!(
+        radius.size,
+        BTreeMap::from([("diff_lines".to_owned(), 120), ("files".to_owned(), 3)])
+    );
+    assert_eq!(
+        radius.complexity,
+        BTreeMap::from([("migration".to_owned(), true)])
+    );
+    assert_eq!(radius.consequence.as_deref(), Some("parsers"));
+    assert_eq!(radius.estimate, None);
+
+    // Without an estimate there is no basis, and it says so.
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = desk.plan.clone();
+    let program = program_registry::ProgramDefinition::new(2, scope);
+    let report = super::cli::radius(&program, "EX-1").unwrap();
+    assert_eq!(report.estimate_note, Some("no basis"));
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["estimate_note"],
+        "no basis"
+    );
+    let text = render::radius(&report);
+    assert!(text.contains("; estimate no basis"), "{text}");
+
+    // Named parts only: one size input changes, the other stays; the event keeps both radii.
+    let events = desk
+        .line(
+            "radius set EX-1 --size files=4 --complexity concurrency=false --estimate-time \
+             600,1800 --estimate-tokens 1000,5000",
+        )
+        .unwrap();
+    let from: Radius = serde_json::from_str(events[0].from.as_deref().unwrap()).unwrap();
+    assert_eq!(from, radius);
+    let after = desk.plan.change("EX-1").unwrap().radius.clone().unwrap();
+    assert_eq!(after.size["files"], 4);
+    assert_eq!(after.size["diff_lines"], 120);
+    assert_eq!(after.complexity.len(), 2);
+    assert_eq!(
+        after.estimate,
+        Some(super::document::Estimate {
+            time_likely_s: Some(600),
+            time_high_s: Some(1800),
+            tokens_likely: Some(1000),
+            tokens_high: Some(5000),
+        })
+    );
+    desk.line("radius set EX-1 --actual-time 900 --actual-tokens 2000")
+        .unwrap();
+    let actuals = desk
+        .plan
+        .change("EX-1")
+        .unwrap()
+        .radius
+        .clone()
+        .unwrap()
+        .actuals
+        .unwrap();
+    assert_eq!((actuals.time_s, actuals.tokens), (Some(900), Some(2000)));
+    desk.line("radius set EX-1 --clear-estimate").unwrap();
+    assert_eq!(
+        desk.plan
+            .change("EX-1")
+            .unwrap()
+            .radius
+            .as_ref()
+            .unwrap()
+            .estimate,
+        None
+    );
+
+    // A name the risk record does not declare is refused, naming the declared ones.
+    let error = desk.line("radius set EX-1 --size modules=2").unwrap_err();
+    assert!(
+        error.message.contains(
+            "modules is not a size input the change pack's risk record declares; it declares \
+             files, diff_lines"
+        ),
+        "{error}"
+    );
+    let error = desk
+        .line("radius set EX-1 --complexity unknown=true")
+        .unwrap_err();
+    assert!(
+        error.message.contains("declares migration, concurrency"),
+        "{error}"
+    );
+    let error = desk
+        .line("radius set EX-1 --estimate-time 900,600")
+        .unwrap_err();
+    assert!(error.message.contains("likely amount is above"), "{error}");
+    for refused in [
+        "radius set EX-1 --size files",
+        "radius set EX-1 --size files=many",
+        "radius set EX-1 --complexity migration=maybe",
+        "radius set EX-1 --estimate-time 600",
+        "radius set EX-1 --estimate-tokens 1,x",
+        "radius set EX-1 --clear-estimate --estimate-time 1,2",
+    ] {
+        let words = std::iter::once("plan").chain(refused.split_whitespace());
+        assert!(Cli::try_parse_from(words).is_err(), "{refused}");
+    }
+}
+
+#[test]
+#[trace("FR-081-AC-2", "FR-081-AC-3")]
+fn a_radius_emptied_of_every_part_is_not_recorded_again() {
+    let mut desk = Desk::with_jobs(1);
+    desk.line("radius set EX-1 --file a").unwrap();
+    let events = desk.line("radius set EX-1 --clear-files").unwrap();
+    assert_eq!(desk.plan.change("EX-1").unwrap().radius, None);
+    assert!(events[0].from.is_some());
+    assert_eq!(events[0].to, None);
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = desk.plan.clone();
+    let program = program_registry::ProgramDefinition::new(2, scope);
+    let shown = show(&program, None).unwrap();
+    assert_eq!(
+        shown.radius_not_recorded,
+        [super::cli::Unrecorded {
+            ticket: "EX-1".to_owned(),
+            radius: "not recorded; needs blast radius before coding",
+        }]
+    );
+    let report = super::cli::radius(&program, "EX-1").unwrap();
+    assert_eq!(report.history.len(), 2);
+    assert_eq!(report.history[1].to, None);
+}
+
+#[test]
+#[trace("FR-081-AC-7")]
+fn a_size_or_complexity_name_given_twice_is_refused() {
+    let mut desk = Desk::with_jobs(1);
+    let error = desk
+        .line("radius set EX-1 --size files=1 --size files=2")
+        .unwrap_err();
+    assert_eq!(error.code, PlanCode::Refused);
+    assert!(
+        error.message.contains("--size files is named twice"),
+        "{error}"
+    );
+    let error = desk
+        .line("radius set EX-1 --complexity migration=true --complexity migration=false")
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("--complexity migration is named twice"),
+        "{error}"
+    );
+    assert_eq!(desk.plan.change("EX-1").unwrap().radius, None);
 }

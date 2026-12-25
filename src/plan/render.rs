@@ -5,9 +5,10 @@
 
 use std::fmt::Write;
 
-use super::cli::{Changed, NextReport, ShowReport};
-use super::document::{Event, Kind, Plan, Status};
-use super::queue::{members, repository};
+use super::cli::{Changed, NO_BASIS, NOT_RECORDED, NextReport, RadiusReport, ShowReport};
+use super::document::{Event, Kind, Plan, Radius, Status};
+use super::edit::RADIUS_SET;
+use super::queue::{Withhold, members, repository};
 use crate::work_scope::rfc3339;
 
 fn status_text(status: &Status) -> String {
@@ -34,6 +35,14 @@ fn event_text(event: &Event) -> String {
         event.item
     );
     match (&event.operation, &event.from, &event.to) {
+        _ if event.command == RADIUS_SET => {
+            let _ = write!(
+                text,
+                ": radius {} to {}",
+                event.from.as_deref().unwrap_or("none"),
+                event.to.as_deref().unwrap_or("none")
+            );
+        }
         (Some(operation), Some(from), Some(to)) => {
             let _ = write!(text, ": {operation}, {from} to {to}");
         }
@@ -57,6 +66,76 @@ fn event_text(event: &Event) -> String {
     text
 }
 
+/// A blast radius in one line.
+fn radius_text(radius: &Radius) -> String {
+    let list = |entries: &[String]| {
+        if entries.is_empty() {
+            "none".to_owned()
+        } else {
+            entries.join(", ")
+        }
+    };
+    let risk = radius.risk.as_ref().map_or_else(
+        || "not recorded".to_owned(),
+        |risk| format!("{} ({})", risk.level, risk.reason),
+    );
+    let builds = radius
+        .expected_builds
+        .map_or_else(|| "not recorded".to_owned(), |builds| builds.to_string());
+    let mut text = format!(
+        "depends on {}; repositories {}; files {}; risk {risk}; expected builds {builds}",
+        list(&radius.depends_on),
+        list(&radius.repositories),
+        list(&radius.files),
+    );
+    if !radius.size.is_empty() {
+        let size = radius
+            .size
+            .iter()
+            .map(|(name, amount)| format!("{name}={amount}"))
+            .collect::<Vec<_>>();
+        let _ = write!(text, "; size {}", size.join(", "));
+    }
+    if !radius.complexity.is_empty() {
+        let factors = radius
+            .complexity
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>();
+        let _ = write!(text, "; complexity {}", factors.join(", "));
+    }
+    if let Some(consequence) = &radius.consequence {
+        let _ = write!(text, "; consequence: {consequence}");
+    }
+    let range = |likely: Option<u64>, high: Option<u64>, unit: &str| match (likely, high) {
+        (Some(likely), Some(high)) => format!("{likely}-{high} {unit}"),
+        _ => format!("{unit} {NO_BASIS}"),
+    };
+    let estimate = radius.estimate.as_ref().map_or_else(
+        || NO_BASIS.to_owned(),
+        |estimate| {
+            format!(
+                "{}, {}",
+                range(estimate.time_likely_s, estimate.time_high_s, "s"),
+                range(estimate.tokens_likely, estimate.tokens_high, "tokens")
+            )
+        },
+    );
+    let _ = write!(text, "; estimate {estimate}");
+    if let Some(actuals) = &radius.actuals {
+        let part = |value: Option<u64>, unit: &str| {
+            value.map_or_else(|| format!("{unit} not recorded"), |v| format!("{v} {unit}"))
+        };
+        let _ = write!(
+            text,
+            "; actual {}, {}",
+            part(actuals.time_s, "s"),
+            part(actuals.tokens, "tokens")
+        );
+    }
+    text
+}
+
 fn item_line(plan: &Plan, id: &str, status: &Status) -> String {
     let members = members(plan, id);
     let list = if members.is_empty() {
@@ -64,11 +143,54 @@ fn item_line(plan: &Plan, id: &str, status: &Status) -> String {
     } else {
         format!(" [{}]", members.join(", "))
     };
-    format!(
-        "  {id} {}: {}{list}",
+    let others = plan
+        .batch(id)
+        .filter(|batch| !batch.other_repositories.is_empty())
+        .map(|batch| format!(" and {}", batch.other_repositories.join(", ")))
+        .unwrap_or_default();
+    let mut line = format!(
+        "  {id} {}{others}: {}{list}",
         repository(plan, id),
         status_text(status)
-    )
+    );
+    if let Some(change) = plan.change(id) {
+        let radius = match &change.radius {
+            Some(radius) => radius_text(radius),
+            None if !status.ended => NOT_RECORDED.to_owned(),
+            None => "not recorded".to_owned(),
+        };
+        let _ = write!(line, "\n    radius: {radius}");
+    }
+    line
+}
+
+pub(super) fn radius(report: &RadiusReport) -> String {
+    let mut lines = vec![format!(
+        "radius of {} in program {} (revision {}): {}",
+        report.ticket,
+        report.program,
+        report.revision,
+        report
+            .radius
+            .as_ref()
+            .map_or_else(|| NOT_RECORDED.to_owned(), radius_text)
+    )];
+    for change in &report.history {
+        lines.push(format!(
+            "  {} {}: {} -> {}",
+            rfc3339(change.at_ms),
+            change.by,
+            change
+                .from
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), radius_text),
+            change
+                .to
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), radius_text),
+        ));
+    }
+    lines.join("\n")
 }
 
 pub(super) fn show(report: &ShowReport) -> String {
@@ -179,6 +301,19 @@ pub(super) fn next(report: &NextReport) -> String {
             "left out {}: its batch {} ended in {}",
             ended.item, ended.batch, ended.batch_state
         ));
+    }
+    for withheld in &report.next.withheld {
+        lines.push(match &withheld.why {
+            Withhold::OpenDependency { ticket, state } => format!(
+                "withheld {}: it depends on {ticket}, which is {state}",
+                withheld.item
+            ),
+            Withhold::SharedFiles { with, files } => format!(
+                "withheld {}: {with} also changes {}",
+                withheld.item,
+                files.join(", ")
+            ),
+        });
     }
     for waiting in &report.next.waiting {
         lines.push(match &waiting.wait {

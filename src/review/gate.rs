@@ -20,8 +20,10 @@ use super::profile;
 use super::ready::{self, ReadyRequest, Requirements};
 use super::record::{self, Records};
 use crate::fleet::github::{ChangePullRequest, MarkdownFile, PullRequestReads};
+use crate::fleet::pr_identity::contains_ticket;
 use crate::flow::pack::Pack;
 use crate::flow::{NO_PACK, PackDir, sources};
+use crate::program_registry::{Programs, recorded_risks};
 
 const INPUT_TIMEOUT: Duration = Duration::from_secs(5);
 const MODE_VARIABLE: &str = "IX_BOARD_MERGE_GATE";
@@ -50,10 +52,14 @@ Every other one is refused, also when it only speaks of a merge.
 
 The plain form is judged as `review merge-ready` does, with the review methods the
 rule pack and the repository's assurance profiles require, on every ticket that
-has a review record of the pull request. The sha must be its current head.
+has a review record of the pull request. When the pack names a risk record, the
+methods of the highest risk level the program plans record for a ticket the pull
+request's title or branch names are required too. The sha must be its current
+head.
 
 Refused when it cannot tell: no pack, an unreadable event, pull request, assurance
-profile or record, or no answer in --timeout.
+profile, program plan or record, a recorded risk level the pack does not declare,
+or no answer in --timeout.
 
 The gate guards the direct path only. It does not see a merge whose words come
 from variables, an alias, a script, another program or the web page. `flow check`
@@ -118,6 +124,8 @@ pub(super) trait Reads {
     fn profiles(&self, repository: &str, commit: &str) -> Result<Vec<MarkdownFile>, String>;
     /// The records of every ticket with a record that names it, by ticket.
     fn records(&self, pr: &ChangePullRequest) -> Result<BTreeMap<String, Records>, String>;
+    /// Every program document, whose plans record the risk levels of changes.
+    fn programs(&self) -> Result<Programs, String>;
 }
 
 struct Live(PullRequestReads);
@@ -134,6 +142,10 @@ impl Reads for Live {
     fn records(&self, pr: &ChangePullRequest) -> Result<BTreeMap<String, Records>, String> {
         let linear = crate::LinearGraphQlSource::from_env().map_err(|error| error.to_string())?;
         sources::review_records(&linear, std::slice::from_ref(pr))
+    }
+
+    fn programs(&self) -> Result<Programs, String> {
+        Programs::load().map_err(|error| error.to_string())
     }
 }
 
@@ -235,7 +247,7 @@ fn plain_line(line: &str) -> Option<Merge> {
 
 /// Why `asked` may not run, one line per reason; empty when it may. An error is what could not be
 /// told.
-#[implements("FR-072-AC-4", "FR-072-AC-5", "FR-072-AC-9")]
+#[implements("FR-072-AC-4", "FR-072-AC-5", "FR-072-AC-9", "FR-081-AC-6")]
 fn refusals(
     asked: &Merge,
     pack: &Pack,
@@ -258,6 +270,13 @@ fn refusals(
     let requirements = Requirements::read(
         Some(pack),
         || reads.profiles(&pr.repository, &asked.head),
+        || {
+            // The changes of the pull request are the tickets its title or branch names.
+            let named = |ticket: &str| {
+                contains_ticket(&pr.title, ticket) || contains_ticket(&pr.head_ref, ticket)
+            };
+            recorded_risks(&reads.programs()?, named).map_err(|error| error.to_string())
+        },
         &[],
     )
     .map_err(|error| error.to_string())?;

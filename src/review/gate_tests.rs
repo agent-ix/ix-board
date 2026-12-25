@@ -12,7 +12,7 @@ use crate::MarkerComment;
 use crate::flow::evaluate::Subject;
 use crate::flow::observe::{Evidence, PullRequestRead, Read as SourceRead, observe};
 use crate::flow::pack::{FactValue, Pack};
-use crate::review::tests::{pack_dir, recorded, recorded_review};
+use crate::review::tests::{pack_dir, planned, recorded, recorded_review, risk_pack, two_levels};
 
 fn head(c: char) -> String {
     c.to_string().repeat(40)
@@ -49,6 +49,7 @@ struct Canned {
     pull_request: Result<ChangePullRequest, String>,
     profiles: Result<Vec<MarkdownFile>, String>,
     records: Result<Vec<Vec<MarkerComment>>, String>,
+    programs: Result<Programs, String>,
     delay: Duration,
 }
 
@@ -58,6 +59,7 @@ impl Canned {
             pull_request: Ok(pull_request('a')),
             profiles: Ok(Vec::new()),
             records: Ok(tickets),
+            programs: Ok(Programs::default()),
             delay: Duration::ZERO,
         }
     }
@@ -96,6 +98,10 @@ impl Reads for Canned {
     fn records(&self, _: &ChangePullRequest) -> Result<BTreeMap<String, Records>, String> {
         std::thread::sleep(self.delay);
         self.records.clone().map(|tickets| by_ticket(&tickets))
+    }
+
+    fn programs(&self) -> Result<Programs, String> {
+        self.programs.clone()
     }
 }
 
@@ -710,4 +716,47 @@ fn the_gate_and_flow_check_agree_on_the_same_records() {
             "{lines:?}"
         );
     }
+}
+
+#[test]
+#[trace("FR-081-AC-6")]
+fn the_gate_requires_the_methods_of_the_level_the_plan_records_for_the_pull_request() {
+    let dir = risk_pack(&two_levels());
+    let pack = dir.path().to_str().unwrap();
+    let line = merge_line('a');
+    let titled = |programs: Result<Programs, String>| Canned {
+        pull_request: Ok(ChangePullRequest {
+            title: "EX-7: a change".into(),
+            ..pull_request('a')
+        }),
+        programs,
+        ..reviewed_by(&[("code-review", 'a'), ("gap-analysis", 'a')])
+    };
+    let run = |reads: Canned| gate(&args(&["--pack", pack, "--command", &line]), "", reads);
+
+    let (code, lines) = run(titled(Ok(Programs::of([planned(
+        "DEMO",
+        "EX-7",
+        Some("high"),
+    )]))));
+    assert_eq!(code, 2);
+    assert_eq!(
+        lines,
+        ["example-org/example-repo#42: the required review security-review has no record"]
+    );
+    // A ticket the pull request does not name, or one with a lower level, needs the floor only.
+    for programs in [
+        Programs::of([planned("DEMO", "EX-8", Some("high"))]),
+        Programs::of([planned("DEMO", "EX-7", Some("low"))]),
+        Programs::default(),
+    ] {
+        assert_eq!(run(titled(Ok(programs))), (0, Vec::new()));
+    }
+    // Plans that cannot be read refuse.
+    let (code, lines) = run(titled(Err("the relay cannot be reached".into())));
+    assert_eq!(code, 2);
+    assert!(
+        lines[0].contains("program plans that record risk levels were not read"),
+        "{lines:?}"
+    );
 }

@@ -4,6 +4,7 @@
 //! Queues: which items are worked next to each other, and what a lane takes next.
 
 use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 use ix_trace_rs::implements;
 use serde::Serialize;
@@ -154,6 +155,37 @@ pub struct Ended {
     pub batch_state: String,
 }
 
+/// Why an item a lane could take is not offered now.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "reason", rename_all = "snake_case")]
+pub enum Withhold {
+    /// A ticket its blast radius depends on is in the plan and not in a final state.
+    OpenDependency {
+        /// The ticket.
+        ticket: String,
+        /// Its state.
+        state: String,
+    },
+    /// It changes files of a repository that an item in progress, or offered before it, also
+    /// changes.
+    SharedFiles {
+        /// That item.
+        with: String,
+        /// The files both change.
+        files: Vec<String>,
+    },
+}
+
+/// An item left out until what it waits for is done.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Withheld {
+    /// Its id.
+    pub item: String,
+    /// Why.
+    #[serde(flatten)]
+    pub why: Withhold,
+}
+
 /// What a lane may take, first first, and what waits.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Queue {
@@ -163,6 +195,137 @@ pub struct Queue {
     pub waiting: Vec<Waiting>,
     /// Changes left out because their last batch ended.
     pub ended: Vec<Ended>,
+    /// Items left out because of an open dependency or a file an item in progress shares.
+    pub withheld: Vec<Withheld>,
+}
+
+/// The tickets, repositories and files an item reaches, by the blast radius of its changes.
+#[derive(Clone, Debug, Default)]
+struct Footprint {
+    tickets: BTreeSet<String>,
+    repositories: BTreeSet<String>,
+    files: BTreeSet<String>,
+}
+
+impl Footprint {
+    /// What the changes of `id` reach: the change itself, or the members of a batch.
+    fn of(plan: &Plan, id: &str) -> Self {
+        let tickets = if plan.change(id).is_some() {
+            vec![id.to_owned()]
+        } else {
+            members(plan, id)
+        };
+        let mut footprint = Self::default();
+        for change in tickets.iter().filter_map(|ticket| plan.change(ticket)) {
+            footprint.tickets.insert(change.ticket.clone());
+            footprint
+                .repositories
+                .extend(change.repositories().into_iter().map(str::to_owned));
+            if let Some(radius) = &change.radius {
+                footprint.files.extend(radius.files.iter().cloned());
+            }
+        }
+        footprint
+    }
+
+    /// The files both change in a repository both change; none for items that share a change,
+    /// which are one piece of work.
+    fn shared(&self, other: &Self) -> Vec<String> {
+        if !self.tickets.is_disjoint(&other.tickets)
+            || self.repositories.is_disjoint(&other.repositories)
+        {
+            return Vec::new();
+        }
+        self.files.intersection(&other.files).cloned().collect()
+    }
+}
+
+/// The first ticket an item's changes depend on that the plan holds and that is not in a final
+/// state, with its state. A ticket the plan does not hold is not judged.
+#[implements("FR-081-AC-4")]
+fn open_dependency(
+    plan: &Plan,
+    rules: &Rules,
+    footprint: &Footprint,
+) -> Result<Option<(String, String)>, PlanError> {
+    let depends_on = footprint
+        .tickets
+        .iter()
+        .filter_map(|ticket| plan.change(ticket)?.radius.as_ref())
+        .flat_map(|radius| &radius.depends_on)
+        .filter(|ticket| !footprint.tickets.contains(*ticket));
+    for ticket in depends_on {
+        let Some(change) = plan.change(ticket) else {
+            continue;
+        };
+        let lifecycle = rules.lifecycle(Kind::Change, ticket, &change.status)?;
+        if !lifecycle.is_final(&change.status.state) {
+            return Ok(Some((ticket.clone(), change.status.state.clone())));
+        }
+    }
+    Ok(None)
+}
+
+/// The changes and batches in progress, with what they reach: not in a final state, and held
+/// by a lane or by a landing group that is not.
+fn in_progress(plan: &Plan, rules: &Rules) -> Result<Vec<(String, Footprint)>, PlanError> {
+    let mut busy = Vec::new();
+    for kind in [Kind::Batch, Kind::Change] {
+        for id in plan.ids(kind) {
+            let (_, status) = item(plan, id)?;
+            if rules.lifecycle(kind, id, status)?.is_final(&status.state) {
+                continue;
+            }
+            let landing = kind == Kind::Batch && container(plan, rules, id)?.is_some();
+            if status.lane.is_some() || landing {
+                busy.push((id.to_owned(), Footprint::of(plan, id)));
+            }
+        }
+    }
+    Ok(busy)
+}
+
+/// Leaves out of `found`, which is in queue order, every item with an open dependency, and every
+/// item the lane does not hold yet that shares files with an item in progress or offered before
+/// it. Items that share nothing are offered side by side.
+#[implements("FR-081-AC-4")]
+fn withhold(
+    plan: &Plan,
+    rules: &Rules,
+    found: Vec<Takeable>,
+) -> Result<(Vec<Takeable>, Vec<Withheld>), PlanError> {
+    let mut busy = in_progress(plan, rules)?;
+    let mut offered = Vec::new();
+    let mut withheld = Vec::new();
+    for takeable in found {
+        if takeable.kind == Kind::LandingGroup {
+            offered.push(takeable);
+            continue;
+        }
+        let footprint = Footprint::of(plan, &takeable.item);
+        if let Some((ticket, state)) = open_dependency(plan, rules, &footprint)? {
+            withheld.push(Withheld {
+                item: takeable.item,
+                why: Withhold::OpenDependency { ticket, state },
+            });
+            continue;
+        }
+        let clash = busy.iter().find_map(|(with, other)| {
+            let files = footprint.shared(other);
+            (!files.is_empty()).then(|| (with.clone(), files))
+        });
+        match clash {
+            Some((with, files)) if !takeable.assigned => withheld.push(Withheld {
+                item: takeable.item,
+                why: Withhold::SharedFiles { with, files },
+            }),
+            _ => {
+                busy.push((takeable.item.clone(), footprint));
+                offered.push(takeable);
+            }
+        }
+    }
+    Ok((offered, withheld))
 }
 
 /// The items `lane` may take, in order.
@@ -170,7 +333,7 @@ pub struct Queue {
 /// # Errors
 ///
 /// A pack of a kind the plan holds is not named or is for another lifecycle.
-#[implements("FR-075-AC-11")]
+#[implements("FR-075-AC-11", "FR-081-AC-4")]
 pub fn next(plan: &Plan, rules: &Rules, lane: &str) -> Result<Queue, PlanError> {
     let mut found = Vec::new();
     let mut waiting = Vec::new();
@@ -228,10 +391,16 @@ pub fn next(plan: &Plan, rules: &Rules, lane: &str) -> Result<Queue, PlanError> 
     }
     // The sort is stable, so items equal in all three stay in plan order.
     found.sort_by_key(|(key, _)| *key);
+    let (queue, withheld) = withhold(
+        plan,
+        rules,
+        found.into_iter().map(|(_, takeable)| takeable).collect(),
+    )?;
     Ok(Queue {
-        queue: found.into_iter().map(|(_, takeable)| takeable).collect(),
+        queue,
         waiting,
         ended,
+        withheld,
     })
 }
 

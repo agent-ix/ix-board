@@ -26,6 +26,7 @@ use serde::Serialize;
 
 use crate::fleet::github::{MarkdownFile, PullRequestReads};
 use crate::flow::PackDir;
+use crate::program_registry::{Programs, recorded_risks};
 use crate::tracker::{LinearTracker, Tracker};
 
 pub use diff::{Diff, GitDiff};
@@ -64,6 +65,8 @@ pub enum Code {
     ReadBack,
     /// The repository's assurance profiles could not be read.
     AssuranceProfile,
+    /// The program plans that record the change's risk level could not be read.
+    Plan,
 }
 
 impl Code {
@@ -77,7 +80,7 @@ impl Code {
             | Self::NoReview
             | Self::Round => 2,
             Self::Invalid => 3,
-            Self::Tracker | Self::ReadBack | Self::AssuranceProfile => 4,
+            Self::Tracker | Self::ReadBack | Self::AssuranceProfile | Self::Plan => 4,
         }
     }
 }
@@ -121,7 +124,8 @@ Exit status:
   3  post: invalid input, nothing posted       merge-ready: invalid input, pack or
                                                --repo-dir
   4  post: tracker failure, or posted and the  merge-ready: tracker failure, or the
-     read-back failed (comment id given)       assurance profiles were not read
+     read-back failed (comment id given)       assurance profiles or the program
+                                               plans were not read
   6  post: posted, SR id collision             merge-ready: -
   7  post: posted, SR file id not written      merge-ready: -"
     };
@@ -224,6 +228,11 @@ Required methods ('required_methods', each with where it is 'from'):
                      records in mode 'require' under spec/ of the repository, read
                      from GitHub at --head; read only with a pack, and then --pr
                      is <owner>/<repo>#<n>
+  risk_level         the review_methods of the risk level the program plans record
+                     for --ticket (`plan radius set --risk`), read only when the
+                     pack names a risk record; the highest level when several plans
+                     record one. A ticket no plan holds, or one with no level, adds
+                     none. 'risk_level' names the level, ticket and program
   flag               --method; it adds a method and never removes one
 'required_from' is 'pack' or, when no pack is named, 'flags': then only --method
 counts. A declared method (pack or profile) needs a record for --head: its review
@@ -249,7 +258,7 @@ step of the chain that covers --head.
 
 Output: one JSON object {\"ready\",\"ticket\",\"pr\",\"head\",\"reviewed_head\",
 \"artifacts\",\"reasons\",\"required_from\",\"required_methods\",
-\"assurance_profile_read\"}, on stdout whether ready or not.
+\"assurance_profile_read\",\"risk_level\"?}, on stdout whether ready or not.
 
 ",
     exit_table!()
@@ -514,6 +523,7 @@ pub(crate) struct Env<'a> {
     pub tracker: &'a dyn Fn() -> Result<Box<dyn Tracker + 'a>, ReviewError>,
     pub diff: &'a dyn Fn(&Path) -> Box<dyn Diff>,
     pub records: ReadRecords<'a>,
+    pub programs: &'a dyn Fn() -> Result<Programs, String>,
     pub gate: &'a dyn Fn(&GateArgs, &mut dyn Write) -> u8,
 }
 
@@ -558,7 +568,13 @@ fn run_post(args: &PostArgs, env: &Env<'_>) -> Result<Posted, ReviewError> {
     Ok(posted)
 }
 
-#[implements("FR-067-AC-5", "FR-067-AC-9", "FR-067-AC-11", "FR-067-AC-12")]
+#[implements(
+    "FR-067-AC-5",
+    "FR-067-AC-9",
+    "FR-067-AC-11",
+    "FR-067-AC-12",
+    "FR-081-AC-6"
+)]
 fn run_ready(args: ReadyArgs, env: &Env<'_>) -> Result<Readiness, ReviewError> {
     post::check_ticket_key(&args.ticket)?;
     let pack = args
@@ -585,9 +601,15 @@ fn run_ready(args: ReadyArgs, env: &Env<'_>) -> Result<Readiness, ReviewError> {
         }
         None => (env.diff)(Path::new(".")),
     };
+    let ticket = args.ticket.clone();
     let requirements = Requirements::read(
         pack.as_ref(),
         || (env.records)(&repository, &args.head),
+        || {
+            let programs = (env.programs)()?;
+            recorded_risks(&programs, |planned| planned.eq_ignore_ascii_case(&ticket))
+                .map_err(|error| error.to_string())
+        },
         &args.methods,
     )?;
     let request = ReadyRequest {
@@ -666,10 +688,12 @@ pub fn run(command: Command) -> ExitCode {
     let records = |repository: &str, commit: &str| {
         PullRequestReads::live(GITHUB_TIMEOUT).markdown_files(repository, commit, profile::RECORDS)
     };
+    let programs = || Programs::load().map_err(|error| error.to_string());
     let env = Env {
         tracker: &tracker,
         diff: &diff,
         records: &records,
+        programs: &programs,
         gate: &|args, err| gate::run(args, err),
     };
     ExitCode::from(run_with(

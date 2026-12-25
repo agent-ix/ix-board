@@ -1,0 +1,24 @@
+{
+  "source": "EXAMPLE-PROCESS",
+  "about": "Two example levels, lowest first.",
+  "size_inputs": ["files", "diff_lines"],
+  "complexity_factors": ["migration", "concurrency"],
+  "levels": [
+    {
+      "name": "routine",
+      "any_of": ["one repository"],
+      "design_check": false,
+      "review_methods": ["code-review"],
+      "coder": "routine",
+      "reviewer": "routine"
+    },
+    {
+      "name": "wide",
+      "any_of": ["a format another tool reads"],
+      "design_check": true,
+      "review_methods": ["code-review", "gap-analysis"],
+      "coder": "hard",
+      "reviewer": "strongest"
+    }
+  ]
+}

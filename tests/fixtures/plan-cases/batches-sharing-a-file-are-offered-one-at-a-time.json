@@ -1,0 +1,18 @@
+{
+  "case": "batches-sharing-a-file-are-offered-one-at-a-time",
+  "source": "Fixture packs. Five tickets in four batches: B1 and B2 change src/b.rs, B3 changes only src/c.rs, and B4 depends on EX-5, which is still listed.",
+  "steps": [
+    { "cmd": "add", "count": 5 },
+    { "cmd": "radius set", "item": "EX-1", "files": ["src/a.rs", "src/b.rs"] },
+    { "cmd": "radius set", "item": "EX-2", "files": ["src/b.rs"] },
+    { "cmd": "radius set", "item": "EX-3", "files": ["src/c.rs"] },
+    { "cmd": "radius set", "item": "EX-4", "depends_on": ["EX-5"] },
+    { "cmd": "batch create", "name": "B1", "tickets": [1] },
+    { "cmd": "batch create", "name": "B2", "tickets": [2] },
+    { "cmd": "batch create", "name": "B3", "tickets": [3] },
+    { "cmd": "batch create", "name": "B4", "tickets": [4] },
+    { "cmd": "radius set", "item": "EX-1", "files": ["src/a.rs", "src/b.rs"], "expect": { "refused": "already that", "code": "refused" } }
+  ],
+  "state": { "B1": "Named", "B2": "Named", "B3": "Named", "B4": "Named" },
+  "next": { "queue": ["B1", "B3"], "withheld": ["B2", "B4"] }
+}

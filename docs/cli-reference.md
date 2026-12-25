@@ -208,11 +208,18 @@ The required review methods are declared, not chosen by the caller:
 |--------|---------|
 | `pack` | `required_reviews.methods` of the rule pack given with `--pack` or `IX_BOARD_FLOW_PACK`, else the directory `[flow] pack` names in `~/.config/ix-board/config.toml` |
 | `assurance_profile` | `review_policy.operations` of each active `AssuranceProfile` record in mode `require` under `spec/` of the repository, read from GitHub at `--head`; read only with a pack |
+| `risk_level` | `review_methods` of the risk level a program's plan records for `--ticket` (`plan radius set --risk`); read only when the pack names a `risk_file`. When several plans record one, the highest level counts |
 | `flag` | each `--method`, which adds a method and never removes one |
 
 The JSON lists them in `required_methods` and says `required_from: "pack"`, or
 `"flags"` when no pack is named by the flag, the environment or the configuration file. Without a pack only `--method` counts.
-`assurance_profile_read` says whether the profiles were read.
+`assurance_profile_read` says whether the profiles were read, and `risk_level`
+names the level, ticket and program whose methods were added. A ticket no plan
+holds, or one with no level recorded, needs only the pack's and the profiles'
+methods. When the program plans cannot be read the command exits 4; a recorded
+level the risk record does not declare exits 3. `review gate` applies the level
+of each ticket the pull request's title or branch names, and refuses when the
+plans cannot be read.
 
 With a pack, name the pull request as `<owner>/<repo>#<n>`. The command exits 4
 when a profile may be unread: GitHub does not answer, a profile does not parse, a
@@ -610,7 +617,7 @@ and a move states what the caller did or saw.
 | `show [item]` | Prints the plan, or one item with its history |
 | `next [--lane <lane>]` | Prints what the lane takes next, then the rest of its queue and what waits |
 | `add <ticket>… --repository <owner/name>` | Puts tickets in the plan |
-| `batch create <name> <ticket>… [--lane <lane>]` | Groups changes of one repository into a batch |
+| `batch create <name> <ticket>… [--lane <lane>]` | Groups changes into a batch; they may be of several repositories |
 | `batch add`, `batch remove <name> <ticket>…` | Changes the members of a batch |
 | `batch split <name> --into <new> <ticket>…` | Moves members to a new batch |
 | `batch merge <into> <from>` | Appends one batch to another |
@@ -623,6 +630,45 @@ and a move states what the caller did or saw.
 | `release <item>` | Ends the wait; the item returns to the state it left |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the rest go on |
 | `controller` | Makes the moves the landing group pack declares due, and lists those it could not make |
+| `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>] [--clear-depends-on] [--clear-repo] [--clear-files]` | Records parts of a change's blast radius; a list given replaces the recorded one, a clear flag empties it, parts not named stay |
+| `radius show <ticket>` | Prints a change's blast radius and the earlier ones |
+
+### Blast radius and risk
+
+Record what a change reaches before it is coded:
+
+```bash
+ix-board plan radius set TEAM-1 --depends-on TEAM-0 --repo example-org/example-repo \
+  --file src/parser.rs --risk high --reason "changes a stored format" --builds 3
+```
+
+`--risk` must name a level of the change pack's risk record (`risk_file` in its
+`pack.json`); `ix-board` knows no level by name. Each `radius set` adds an event
+to the history with the radius before in `from` and after in `to`, so the
+planned radius can be compared with what the change turned out to touch.
+`plan show` prints each change's radius, and a change that is not finished and
+has none as `not recorded; needs blast radius before coding` (in JSON, under
+`radius_not_recorded`).
+
+A program document with a radius, or a batch with changes in several
+repositories, cannot be read by an older `ix-board`. Upgrade every host before
+the first `radius set`.
+
+A dependency that leads back to the change, directly or through recorded
+dependencies, is refused and the chain is named.
+
+The radius also stores, each only once given: `--size name=N` and
+`--complexity name=true|false` (repeatable, by the names the risk record
+declares under `size_inputs` and `complexity_factors`), `--consequence <text>`,
+`--estimate-time LIKELY,HIGH` (seconds) and `--estimate-tokens LIKELY,HIGH`,
+`--clear-estimate`, and `--actual-time S` and `--actual-tokens N` when the
+ticket closes. `ix-board` computes no estimate; a radius without one shows
+`no basis`.
+
+A batch may hold changes of several repositories. Its `repository` is that of
+its first member, and it lists the others under `other_repositories`; both
+follow every change of its members. A landing group lands in one repository and takes no such
+batch.
 
 ### Where states and limits come from
 
@@ -721,6 +767,17 @@ batch and its final state. A change is judged by the batch of the last batch
 command that put it in or took it out: one that went on to a later batch, or was
 removed or ejected from it, is offered again. An ended landing group leaves out
 nothing, because its batches may still land.
+
+By the blast radius, `plan next` also lists as `withheld`, and does not offer:
+
+- an item whose change depends on a ticket the plan holds that is not finished
+  (a ticket the plan does not hold is not judged);
+- an item without a lane that changes a file, in a repository both change, that
+  an item in progress (not finished, with a lane or in a live landing group)
+  changes, or that an item offered before it changes.
+
+Two batches that share a file are offered one at a time; two that share none are
+offered together.
 
 ### Writes and output
 
