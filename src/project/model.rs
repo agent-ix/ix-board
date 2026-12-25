@@ -230,6 +230,9 @@ pub struct Inputs {
     pub log_stays: usize,
     /// Finished stays read from the plan's own history.
     pub history_stays: usize,
+    /// The newest observation the estimates could see, Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_cutoff_ms: Option<i64>,
     /// Pull requests matched to tickets.
     pub pull_requests: usize,
     /// How many tickets may work at once.
