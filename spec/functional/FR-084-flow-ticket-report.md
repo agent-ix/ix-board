@@ -1,5 +1,5 @@
 ---
-id: FR-083
+id: FR-084
 title: Report each ticket's stage time, builds, review rounds and tokens
 type: FR
 relationships:
@@ -12,7 +12,7 @@ relationships:
 provenance:
   source: SWM-1078
 ---
-# FR-083: Report each ticket's stage time, builds, review rounds and tokens
+# FR-084: Report each ticket's stage time, builds, review rounds and tokens
 
 ## Description
 
@@ -30,12 +30,12 @@ provenance:
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-083-AC-1 | Time per stage is the time between state changes, summed over the ticket's changes; repeated readings of a state do not split it. | Test |
-| FR-083-AC-2 | A change the log never read gives `not recorded` for stages. | Test |
-| FR-083-AC-3 | Builds are counted per ticket from `builds.jsonl`, once per request, and an unparseable line is skipped and counted nowhere. | Test |
-| FR-083-AC-4 | Tokens of a ticket are summed by role and model from the durable records and from the live series, listed apart. | Test |
-| FR-083-AC-5 | A token source that was not named, not read, or holds nothing for the ticket gives `not recorded` with the reason. | Test |
-| FR-083-AC-6 | The exit status is 0 when every named source was read and 1 when one was not. | Inspection |
+| FR-084-AC-1 | Time per stage is the time between state changes, summed over the ticket's changes; repeated readings of a state do not split it. | Test |
+| FR-084-AC-2 | A change the log never read gives `not recorded` for stages. | Test |
+| FR-084-AC-3 | Builds are counted per ticket from `builds.jsonl`, once per request, and an unparseable line is skipped and counted nowhere. | Test |
+| FR-084-AC-4 | Tokens of a ticket are summed by role and model from the durable records and from the live series, listed apart. | Test |
+| FR-084-AC-5 | A token source that was not named, not read, or holds nothing for the ticket gives `not recorded` with the reason. | Test |
+| FR-084-AC-6 | The exit status is 0 when every named source was read and 1 when one was not. | Inspection |
 
 ## Dependencies
 

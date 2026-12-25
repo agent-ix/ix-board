@@ -603,7 +603,7 @@ ix-board flow ticket-report --ticket SWM-1078 \
 
 Exit 0 when every source named was read, 1 when one was not, 4 when an argument is
 invalid. With `--json` the report is one `flow-ticket-report/1` object.
-[FR-083](../spec/functional/FR-083-flow-ticket-report.md) gives the rules.
+[FR-084](../spec/functional/FR-084-flow-ticket-report.md) gives the rules.
 
 ## ix-board plan
 

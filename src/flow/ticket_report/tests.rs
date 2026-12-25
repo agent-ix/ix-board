@@ -37,7 +37,7 @@ fn recorded<T>(figure: Figure<T>) -> T {
 }
 
 #[test]
-#[trace("FR-083-AC-1")]
+#[trace("FR-084-AC-1")]
 fn stage_time_is_the_time_between_state_changes_and_repeats_do_not_split_it() {
     let log = [
         reading(100, "r#1", Some("coding")),
@@ -54,7 +54,7 @@ fn stage_time_is_the_time_between_state_changes_and_repeats_do_not_split_it() {
 }
 
 #[test]
-#[trace("FR-083-AC-1")]
+#[trace("FR-084-AC-1")]
 fn stage_time_sums_the_changes_of_one_ticket() {
     let log = [
         reading(0, "r#1", Some("coding")),
@@ -67,7 +67,7 @@ fn stage_time_sums_the_changes_of_one_ticket() {
 }
 
 #[test]
-#[trace("FR-083-AC-2")]
+#[trace("FR-084-AC-2")]
 fn a_change_the_log_never_read_is_not_recorded() {
     let log = [reading(0, "r#1", Some("coding"))];
     assert!(matches!(
@@ -88,7 +88,7 @@ fn build_line(request: &str, ticket: &str, code: Option<&str>, cause: Option<&st
 }
 
 #[test]
-#[trace("FR-083-AC-3")]
+#[trace("FR-084-AC-3")]
 fn builds_are_counted_per_ticket_once_and_a_torn_line_is_skipped() {
     let text = [
         build_line("a", "SWM-1", None, Some("queue_hold")),
@@ -135,7 +135,7 @@ fn counts(input: u64, output: u64, calls: u64) -> Counts {
 }
 
 #[test]
-#[trace("FR-083-AC-4")]
+#[trace("FR-084-AC-4")]
 fn tokens_join_durable_records_and_live_series_by_role_and_model() {
     let records = [
         TokenRecord {
@@ -172,7 +172,7 @@ fn tokens_join_durable_records_and_live_series_by_role_and_model() {
 }
 
 #[test]
-#[trace("FR-083-AC-5")]
+#[trace("FR-084-AC-5")]
 fn a_source_that_was_not_read_or_holds_nothing_for_the_ticket_is_not_recorded() {
     let live = BTreeMap::new();
     let joined = tokens("SWM-1", Err("no --tokens named"), Ok(&live));

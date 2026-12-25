@@ -3,7 +3,7 @@
 
 //! `flow ticket-report`: per ticket, the time in each stage, the builds, the review rounds and the
 //! tokens, each read from its own record. A figure with no record prints "not recorded" and the
-//! reason; nothing is guessed or defaulted to zero (FR-083).
+//! reason; nothing is guessed or defaulted to zero (FR-084).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -194,7 +194,7 @@ const NOTE: &str = "durable and live cover different spans and may overlap; they
 
 /// Seconds per state of the readings of `items`, from a log's readings (any item, any lifecycle
 /// already filtered).
-#[implements("FR-083-AC-1", "FR-083-AC-2")]
+#[implements("FR-084-AC-1", "FR-084-AC-2")]
 pub(crate) fn stage_times(
     readings: &[(i64, Observation)],
     items: &BTreeSet<String>,
@@ -253,7 +253,7 @@ struct BuildLine {
 
 /// Build figures per ticket from the text of a `builds.jsonl`. A request written twice counts
 /// once; a line that does not parse is left out and counted in the second value.
-#[implements("FR-083-AC-3")]
+#[implements("FR-084-AC-3")]
 pub(crate) fn builds(text: &str, tickets: &[String]) -> (BTreeMap<String, Builds>, usize) {
     let wanted: BTreeSet<String> = tickets.iter().map(|ticket| ticket.to_uppercase()).collect();
     let mut seen = BTreeSet::new();
@@ -320,7 +320,7 @@ fn rows_of<'a>(
 
 /// A ticket's tokens by role and model: the durable records and the live series, side by side.
 /// `None` for a source means it was not read, and says so.
-#[implements("FR-083-AC-4", "FR-083-AC-5")]
+#[implements("FR-084-AC-4", "FR-084-AC-5")]
 pub(crate) fn tokens(
     ticket: &str,
     durable: Result<&[TokenRecord], &str>,
@@ -457,7 +457,7 @@ fn duration(seconds: u64) -> String {
 }
 
 /// Reads the named sources and prints the report; false when a source named was not read.
-#[implements("FR-083-AC-6")]
+#[implements("FR-084-AC-6")]
 pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError> {
     let changes = changes_by_ticket(&args.changes)?;
     let mut unavailable = Vec::new();
