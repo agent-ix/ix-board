@@ -940,6 +940,47 @@ pub(super) fn with_defaults(
     Ok(sources)
 }
 
+/// `sources` for `flow ticket-report` and `flow batch-report`: as `with_defaults` fills them, but a
+/// default location that holds no file is left out rather than reported unread, so a host that
+/// keeps no records still exits 0. The `[flow]` keys fill only when a program is known, since
+/// their `{program}` placeholder has no value otherwise.
+///
+/// # Errors
+///
+/// A `[flow]` key is not text.
+#[implements("FR-084-AC-6")]
+pub(super) fn report_sources(
+    flags: SourceArgs,
+    program: Option<&str>,
+) -> Result<SourceArgs, FlowError> {
+    let config = match program {
+        Some(_) => super::declared_config()?,
+        None => None,
+    };
+    report_sources_in(
+        flags,
+        program,
+        config.as_ref(),
+        std::env::home_dir().as_deref(),
+    )
+}
+
+/// `report_sources` with the configuration and home directory given.
+fn report_sources_in(
+    flags: SourceArgs,
+    program: Option<&str>,
+    config: Option<&toml::Value>,
+    home: Option<&Path>,
+) -> Result<SourceArgs, FlowError> {
+    let mut sources = with_defaults(flags.clone(), program.unwrap_or_default(), config, home)?;
+    if flags.builds.is_empty() {
+        sources.builds.retain(|path| path.exists());
+    }
+    if flags.tokens.is_empty() {
+        sources.tokens.retain(|path| path.exists());
+    }
+    Ok(sources)
+}
 /// The records of the hosts `[flow] hosts` lists, fetched and added to the `builds` and `tokens`
 /// the caller did not name by flag.
 ///

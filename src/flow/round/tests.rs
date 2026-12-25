@@ -679,3 +679,33 @@ fn a_bad_hosts_entry_is_an_error() {
         assert!(error.message.contains("hosts"), "{error}");
     }
 }
+
+#[trace("FR-084-AC-6")]
+#[test]
+fn a_report_leaves_out_a_default_file_the_host_does_not_have_and_needs_a_program_for_config() {
+    let home = tempfile::tempdir().unwrap();
+    let builds = home.path().join(".ix/ix-build/state/builds.jsonl");
+    let bare = SourceArgs {
+        changes: Vec::new(),
+        log: None,
+        lifecycle: None,
+        change_pack: None,
+        builds: Vec::new(),
+        tokens: Vec::new(),
+        live_since: None,
+        reviews: false,
+    };
+    let none = report_sources_in(bare.clone(), Some("FPC"), None, Some(home.path())).unwrap();
+    assert!(none.builds.is_empty() && none.tokens.is_empty());
+
+    std::fs::create_dir_all(builds.parent().unwrap()).unwrap();
+    std::fs::write(&builds, "").unwrap();
+    let found = report_sources_in(bare.clone(), Some("FPC"), None, Some(home.path())).unwrap();
+    assert_eq!(found.builds, vec![builds]);
+
+    let config = flow_config("[flow]\nlog = \"/c/flow-{program}.jsonl\"\n");
+    let with = report_sources_in(bare.clone(), Some("FPC"), Some(&config), None).unwrap();
+    assert_eq!(with.log, Some("/c/flow-FPC.jsonl".into()));
+    let without = report_sources_in(bare, None, None, None).unwrap();
+    assert_eq!(without.log, None);
+}

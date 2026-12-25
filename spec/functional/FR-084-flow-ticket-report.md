@@ -28,6 +28,7 @@ provenance:
 - Tokens read the collector state files named by `--tokens`, one per host (FR-065): the live series each holds and the durable records of the series that expired. A series life (labels and `born`) found in several files, or live and later expired, counts once, and with `--live-since` the live series is read from this host's session files. The two are listed side by side and are not added, because they cover different spans and may overlap.
 - With `--change-pack` the stages are also split into working and waiting time and listed as segments, as [FR-086](./FR-086-flow-measures.md) says.
 - Build records are reported with the requests matched to an asked ticket or landing group and those not, the latest record time of each host and each file, and each file's modification time; token files with the latest record growth of each. A build submitted with a batch or a landing group as its ticket is shown against each asked member and counts once, also in a batch's total.
+- A builds or token source left out of the command is read from the `[flow]` key of the configuration file (`{program}` filled only when a program is known, as in `flow batch-report`), else from where ix-build and ix-team-exporter write it (FR-087-AC-8); a default location that holds no file is left out and is not unavailable.
 - A source that was named and could not be read is listed under `unavailable`, the figures that needed it say `not recorded`, and the exit status is 1.
 
 ## Acceptance Criteria
@@ -38,8 +39,8 @@ provenance:
 | FR-084-AC-2 | A change the log never read gives `not recorded` for stages. | Test |
 | FR-084-AC-3 | Builds are counted per ticket from `builds.jsonl`, once per request, and an unparseable line is skipped and counted nowhere. | Test |
 | FR-084-AC-4 | Tokens of a ticket are summed by role and model from the durable records and from the live series, listed apart. | Test |
-| FR-084-AC-5 | A token source that was not named, not read, or holds nothing for the ticket gives `not recorded` with the reason. | Test |
-| FR-084-AC-6 | The exit status is 0 when every named source was read and 1 when one was not. | Inspection |
+| FR-084-AC-5 | A token source that was not named and has no default file, not read, or holds nothing for the ticket gives `not recorded` with the reason. | Test |
+| FR-084-AC-6 | The exit status is 0 when every named or defaulted source that exists was read and 1 when one was not. | Inspection |
 | FR-084-AC-7 | With the tracker read, a ticket no `--change` names takes the pull requests attached to it as its changes, a `--change` is kept over them, a ticket with none attached has no change, and a ticket the tracker cannot read is listed as unread. | Test |
 | FR-084-AC-8 | A build whose ticket is a batch or a landing group is shown against each asked member ticket of the group, and counts once in the matched total and once in the builds of a batch that holds several members. | Test |
 | FR-084-AC-9 | The report gives the number of build requests matched to an asked ticket or group and the number not matched, each request once. | Test |
