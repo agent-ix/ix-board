@@ -63,6 +63,9 @@ pub fn append(path: &Path, round: &Round) -> Result<(), FlowError> {
     round.validate()?;
     let mut line = serde_json::to_vec(round).map_err(|error| failed(path, error))?;
     line.push(b'\n');
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|error| failed(parent, error))?;
+    }
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

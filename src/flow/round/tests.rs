@@ -212,7 +212,7 @@ fn a_proposal_without_evidence_is_refused_and_never_stored() {
 #[trace("FR-087-AC-4")]
 fn the_store_round_trips_and_the_next_round_numbers_from_the_last_line() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("rounds.jsonl");
+    let path = dir.path().join("state/rounds/rounds.jsonl");
     assert!(store::read(&path, "p").unwrap().is_empty());
     let first = round(&slow(), &[], 1_000);
     store::append(&path, &first).unwrap();
