@@ -51,7 +51,7 @@ An event with a field the format does not name, a kind it does not know, a paylo
 | `plan` | `item_added`, `moved` (operation, `from`, `to`, guard not checked), `assigned`, `order_set`, `waits_set`, `radius_set`, `verify_set`, `dispatch_recorded`, `reconciled`, `hold_set`, `hold_released` |
 | `repo` | `pull_opened`, `draft_changed`, `pushed` (head), `pull_merged`, `pull_closed`, `conflict_changed`, `checks_changed` |
 | `tracker` | `ticket_state_changed`, `blocker_added`, `blocker_removed`, `ticket_closed` |
-| `review` | `review_recorded` (pull request, head, method, verdict, findings), `disposition_recorded` |
+| `review` | `review_requested`, `review_recorded` (pull request, head, method, verdict, findings), `disposition_recorded` |
 | `build` | `queued`, `admitted`, `started`, `ended` (outcome, failure code), `capacity_sampled` ([ix-build FR-023, FR-024](https://github.com/agent-ix/ix-build)) |
 | `token` | `usage_recorded` (series, role, model, counts) |
 | `lane` | `assigned`, `turn_ended`, `went_quiet` |
@@ -79,9 +79,9 @@ A **missing event** is a gap. A stay that overlaps a `source_gap` of a source th
 
 ### Moves from events
 
-The fold makes the moves the declared lifecycles allow ([FR-075](./FR-075-stored-plan.md)). A move of a kb lifecycle names the event kinds that trigger it and its guard (`lifecycle/2`, [kb](https://github.com/agent-ix/kb)). For an event, the fold finds a move of the subject's lifecycle from the subject's state whose trigger names the event's kind and whose guard holds on the facts as they are after it. No such move leaves the state as it is and records why: no move from the state, or the guard that did not hold.
+The fold makes the moves the declared lifecycles allow ([FR-075](./FR-075-stored-plan.md)). A lifecycle move names its operation and guard ([FR-075](./FR-075-stored-plan.md)); the rule pack of the lifecycle names, for each operation, the event kinds that trigger it (`on`, as `<source>.<kind>`; none means only a command or a person makes it), in `flow-rule-pack/2` of the knowledge base. For an event, the fold finds a move of the subject's lifecycle from the subject's state whose trigger names the event's kind and whose guard holds on the facts as they are after it. No such move leaves the state as it is and records why: no move from the state, or the guard that did not hold.
 
-A fact seen after the state it follows is a **late discovery**. The lifecycle declares a move for it (a `reconcile` move: its from-states, its target, its trigger). The fold makes that one move, marks it `observed_after`, and makes no intermediate move. A lifecycle that declares none leaves the item where it is, and the read model shows the disagreement ([FR-090](./FR-090-factory-read-models.md)).
+A fact seen after the state it follows is a **late discovery**. The pack declares it in `late_discovery`: the operation, the states it may be made from, the state it leads to and the events that show it. It is outside the proven path of the lifecycle: it records an outcome and does not decide one, and a rule broken by the state it reaches (a merge without a review) is a finding. The fold makes that one move when no declared move of the lifecycle applies, marks it `observed_after`, and makes no intermediate move. A pack that declares none leaves the item where it is, and the read model shows the disagreement ([FR-090](./FR-090-factory-read-models.md)).
 
 An approval is never inferred. A review, a pass of a test or a merge is a move only when its own event is in the log at the head it names; a `pushed` event at another head clears the test and the review facts, as the pack's operations say.
 
@@ -110,7 +110,7 @@ The fold only reads. `ix-board factory advance --program <P>` makes the plan's r
 | FR-088-AC-5 | A late event is appended, changes the replay, and is listed with its delay. | Test |
 | FR-088-AC-6 | A source that could not be read gives one `source_gap` and one `source_resumed`; a stay that overlaps the gap is `incomplete` and counted in no duration. | Test |
 | FR-088-AC-7 | A move is made only when a move of the lifecycle from the state names the event's kind and its guard holds; otherwise the state stays and the reason is listed. | Test |
-| FR-088-AC-8 | A merge seen while the change is Planned makes the one reconcile move the lifecycle declares, marked `observed_after`, with no intermediate move and no approval; with no such move the item stays and the disagreement is listed. | Test |
+| FR-088-AC-8 | A merge seen while the change is Planned makes the one `late_discovery` move the pack declares, marked `observed_after`, with no intermediate move and no approval; with no such declaration the item stays and the disagreement is listed. | Test |
 | FR-088-AC-9 | A push at another head clears the tested and reviewed facts of the change and the batch before any later merge move is judged. | Test |
 | FR-088-AC-10 | An event with a null `event_time` is used for state and for no duration. | Test |
 | FR-088-AC-11 | `ingest --since` writes the facts a source dates with their own times and `exact`, and rebuilds the same events a live ingest would have written. | Test |

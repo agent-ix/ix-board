@@ -70,8 +70,8 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 | `build-event`, `build-record`, `host-capacity` | 1 | ix-build | ix-board ingest | unknown field, format |
 | `token-record` | 2 | the collector | ix-board ingest | unknown field, format |
 | `review-record` | 1 | `review post` | ix-board ingest | unknown field, format |
-| `lifecycle` | 2 | kb | ix-board | unknown field, format |
-| `flow-rule-pack` | 1 | kb | ix-board | unknown field, format |
+| `lifecycle` | 1 | kb | ix-board | unknown field, format |
+| `flow-rule-pack` | 2 | kb | ix-board | unknown field, format |
 
 ### Error codes
 
@@ -99,6 +99,8 @@ An error crossing a contract is a `FactoryErrorCode` (a `Copy` enum) in an envel
 | The stored plan, its commands and intent (FR-075, FR-081); landing groups (FR-076); `plan next`'s withholding rules; `fleet assign` and its baseline; `logjam`; the ticket, batch and round reports; the build and token records | Plan `history` and stored states, by events (the plan's recorded state stays the plan's own and is compared with the fold); `plan project` and its backtest, by the forecasts of FR-091; `plan show`'s explanation, by the why-not-moving view; `flow round`'s accumulated waits, by live stalls and interventions | `flow history`, `flow watch`, their observation logs and the FR-078 and FR-074 requirements; the leave-one-out backtest of FR-083; the stored copies of any derived view |
 
 ### Applying this
+
+A pack may declare no rule: the build and review packs are lifecycles with the events that move them.
 
 Nothing here edits a lifecycle or a rule pack from ix-board. A new state, move, trigger, guard, timer or limit is added to the lifecycle or pack in the knowledge base, which is the owner.
 
