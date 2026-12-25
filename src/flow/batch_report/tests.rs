@@ -225,6 +225,18 @@ fn a_landing_group_maps_to_the_tickets_of_its_batches() {
 
 #[test]
 #[trace("FR-084-AC-8")]
+fn a_batch_maps_to_its_own_tickets() {
+    let plan = plan();
+    let want: std::collections::BTreeSet<String> = plan.batches[0]
+        .members
+        .iter()
+        .map(|ticket| ticket.to_uppercase())
+        .collect();
+    assert_eq!(group_members(&plan)[&plan.batches[0].name.to_uppercase()], want);
+}
+
+#[test]
+#[trace("FR-084-AC-8")]
 fn a_group_build_counts_once_in_the_batch_and_shows_against_each_member() {
     let mut plan = plan();
     plan.changes = ["SWM-1", "SWM-2"]
