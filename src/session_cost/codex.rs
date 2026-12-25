@@ -36,6 +36,13 @@ struct Totals {
     output_tokens: u64,
 }
 
+/// Starts of the user messages Codex adds itself: project instructions and the environment.
+const INJECTED_CONTEXT: [&str; 3] = [
+    "# AGENTS.md instructions",
+    "<environment_context>",
+    "<user_instructions>",
+];
+
 /// What started a thread, from the rollout's first `session_meta`.
 #[derive(Clone, Debug, PartialEq)]
 enum Origin {
@@ -45,7 +52,9 @@ enum Origin {
     Main,
     /// A spawned subagent with its agent path and parent thread.
     Spawned { path: String, parent: String },
-    /// Any other subagent, such as an approval guardian.
+    /// An approval guardian, which judges another agent's action.
+    Guardian,
+    /// Any other subagent.
     Other,
 }
 
@@ -85,7 +94,7 @@ impl CodexFile {
     /// The thread id and tracker key, once the thread's first call fixed its attribution. A
     /// spawned thread with no ticket keeps the key of the thread that started it.
     pub(super) fn thread_key(&self) -> Option<(String, String)> {
-        if matches!(self.origin, Origin::Other) {
+        if matches!(self.origin, Origin::Other | Origin::Guardian) {
             return None;
         }
         Some((self.thread.clone()?, self.attribution.as_ref()?.key.clone()))
@@ -207,6 +216,11 @@ impl CodexFile {
             .filter_map(|block| block.get("text").and_then(|t| t.as_str()))
             .collect::<Vec<_>>()
             .join("\n");
+        // Context Codex injects before the first prompt is not a dispatch: it would hide the
+        // prompt's own role line and ticket.
+        if INJECTED_CONTEXT.iter().any(|p| text.starts_with(p)) {
+            return;
+        }
         push_dispatch_text(&mut self.pending, &text);
     }
 
@@ -232,6 +246,11 @@ impl CodexFile {
                         .unwrap_or_default()
                         .to_owned(),
                 },
+                None if source.pointer("/subagent/other").and_then(|o| o.as_str())
+                    == Some("guardian") =>
+                {
+                    Origin::Guardian
+                }
                 None => Origin::Other,
             },
             None => Origin::Other,
@@ -277,10 +296,14 @@ impl CodexFile {
                 &self.pending,
                 thread_keys.get(parent).map(String::as_str),
             ),
-            Origin::Other => Attribution {
+            Origin::Guardian | Origin::Other => Attribution {
                 key: super::UNATTRIBUTED_KEY.to_owned(),
                 ticket: None,
-                role: Role::Unknown,
+                role: if self.origin == Origin::Guardian {
+                    Role::Guardian
+                } else {
+                    Role::Unknown
+                },
             },
             Origin::Main | Origin::Unknown => main_attribution(keys, &self.pending),
         });

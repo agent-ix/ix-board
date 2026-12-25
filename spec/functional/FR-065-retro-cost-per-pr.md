@@ -65,8 +65,8 @@ files for a stated window, without Prometheus or collector state.
   `output_tokens`. The model is the latest `turn_context` model. A thread whose
   first `session_meta` source is `cli` is a main session; a `thread_spawn`
   thread is a subagent whose dispatch description is its agent path; any other
-  subagent source (such as an approval guardian) has role `unknown`, no ticket
-  and key `unattributed`. A spawned thread's own items start at its first
+  subagent source (such as an approval guardian, role `guardian`) has no ticket
+  and key `unattributed`; its role is `unknown` unless it is a guardian. A spawned thread's own items start at its first
   `agent_message` whose `recipient` is the thread's own agent path: totals
   before it are a base and are not counted, and user messages before it are
   inherited and are not dispatch text. Inherited `agent_message` items
@@ -95,8 +95,18 @@ files for a stated window, without Prometheus or collector state.
   other words). `fix round` (or `fix-round`) within the first 300 characters of
   the dispatch gives `fix_round`, and otherwise `disposition` within them gives
   `disposition`; the same words later in the body do not change the role.
-  Otherwise the role is `unknown`. A role word that is only the subject of the
-  work, such as `minder`, gives no role.
+  With no role skill, a lane session is named by its address or its first
+  order: `You are <host>:<TEAM>:<lane>` within the first 300 characters gives
+  `lead`, or `coordinator` when the lane contains `plan`, `minder` or `coord`;
+  a first line that starts `COORDINATOR:` gives `lead`. Otherwise the role is
+  `unknown`. A role word that is only the subject of the work, such as
+  `minder`, gives no role. Codex's own injected user messages (project
+  instructions and environment context) are not dispatch text.
+- A series dropped after `retention_seconds` is first appended, as one JSON line
+  with its labels, tokens by kind, calls, dispatches, `born` and last growth, to
+  `<state stem>.records.jsonl` beside the state file; if the append fails the
+  series stays and the pass fails. `read_token_records` returns those records,
+  a line written twice once. The file is never rewritten and no pass reads it.
 - The exporter serves `ix_session_tokens_total` labelled `key`, `ticket`,
   `role`, `model`, `harness`, `born` (the Unix second the series began
   counting) and `kind` (`input`, `cache_write`,
@@ -244,7 +254,7 @@ files for a stated window, without Prometheus or collector state.
 | FR-065-AC-1 | Given synthetic Claude sessions whose files repeat requests on several lines, whose fork repeats inherited requests, a resumed session whose new file repeats earlier requests before and after a restart, and a resumed copy of a session that existed before the first run, each request is counted once; a call whose timestamp is older than the retention is not counted while recent and undated calls are in the four token kinds, inherited requests stay with the main session or lower-depth subagent, and `<synthetic>` lines add nothing. | Test |
 | FR-065-AC-2 | Given a synthetic Codex rollout with cumulative `token_count` events, repeated totals and events without `info`, the counted usage is the sum of positive deltas with fresh input excluding cached input, and the model is the latest `turn_context` model; in a fork rollout with two `session_meta` lines and an inherited `agent_message` addressed to the parent, the inherited totals are not counted. | Test |
 | FR-065-AC-3 | The ticket comes from the dispatch description before the dispatch text and matches only configured tracker keys, with the same result whatever order the keys are configured in; series carry the ticket's tracker key; a Claude fork's ticket comes from its own directive and a Codex fork's from its own first `session_meta` and the first `agent_message` addressed to its agent path, not the inherited prompt or messages addressed to the parent; a fork with no ticket keeps the parent's key without changing it; main-session usage carries no ticket. | Test |
-| FR-065-AC-4 | The role is the role skill first named in the dispatch, recognising `/<skill>` and `dev-team:<skill>` including `coordinator`; `fix round` or `disposition` within the first 300 characters refine it and later in the body do not; a word that only names the subject of the work or a path gives no role. | Test |
+| FR-065-AC-4 | The role is the role skill first named in the dispatch, recognising `/<skill>` and `dev-team:<skill>` including `coordinator`; `fix round` or `disposition` within the first 300 characters refine it and later in the body do not; a word that only names the subject of the work or a path gives no role. A session with no role skill is a `lead` when addressed `You are <host>:<TEAM>:<lane>` or when its first line starts `COORDINATOR:`, a `coordinator` when the lane contains `plan`, `minder` or `coord`, and a Codex approval guardian is `guardian`; Codex-injected instructions and environment context do not hide the prompt. | Test |
 | FR-065-AC-5 | Exported series carry only the `key`, `ticket`, `role`, `model`, `harness`, `born` and `kind` labels and the retention is exported; a `retention_seconds` below the minimum is refused; an unreadable source sets `ix_session_cost_source_up` to 0; a missing directory sets it to 1 with no usage; exceeding `max_series` sets it to 0 without adding series; a 0 stays for `down_hold_secs`, across a restart, before it returns to 1. | Test |
 | FR-065-AC-6 | After a restart from the persisted state, lines appended while the collector was stopped are counted once and earlier lines are not counted again; on a first run existing lines are not counted; a partial trailing line is counted only after it is completed; a file that changes after its series left the retention is counted only beyond its read position; a file shorter than its read position counts nothing and holds the source down. | Test |
 | FR-065-AC-7 | A ticket attached to a pull request merged in the window yields a row with the merged pull request, token kinds, calls, dispatches, mean first-call input and mean context per call by role, model and harness, and notional cost from the price table, where usage is the counter value at the end minus the value at the start, a series born inside the range counts its whole value, and a series dropped after its retention and born again counts only its new life; a model without a price has tokens and a null cost with its reason; a merged ticket with no usage series, or with a counter that went down, stopped being served or has no starting value, has null tokens and cost with the reason. | Test |
@@ -256,6 +266,7 @@ files for a stated window, without Prometheus or collector state.
 | FR-065-AC-13 | A configuration with no scopes, a `session_cost` object and `programs` loads in cost-only mode, with any number of programs including more than 16; its tracker keys are the `linear_team` keys of the named programs resolved from the program registry, with an empty `scopes` list read as absent. | Test |
 | FR-065-AC-14 | A configuration with neither scopes nor `session_cost`, cost-only mode without `programs`, a repeated or unregistered program, a program without `linear_team`, a key other than `version`, `listen`, `activity_interval_seconds`, `session_cost` and `programs` in cost-only mode, `programs` with scopes, or scopes without `state_path` is refused. | Test |
 | FR-065-AC-15 | An exporter started in cost-only mode serves only `ix_session_*` series on `/metrics` and constructs no team collector or tracker worker, so it opens no team journal and makes no tracker or GitHub request. | Test |
+| FR-065-AC-16 | A series dropped after the retention is appended to the durable record file before it leaves the state, readable with its labels, tokens, calls and dates, a line written twice reads once, and a record that cannot be written keeps the series and fails the pass. | Test |
 
 ## Dependencies
 
