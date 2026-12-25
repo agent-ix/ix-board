@@ -283,3 +283,70 @@ fn the_ticket_report_reads_back_as_the_same_value() {
     assert_eq!(back.unavailable, report.unavailable);
     assert_eq!(serde_json::to_string(&back).unwrap(), json);
 }
+
+/// A tracker that lists attached pull requests per ticket; `SWM-9` cannot be read.
+struct Attached;
+
+impl Tracker for Attached {
+    fn ticket(&self, _: &str) -> Result<Ticket, String> {
+        unreachable!()
+    }
+    fn post_comment(&self, _: &str, _: &str) -> Result<String, String> {
+        unreachable!()
+    }
+    fn comment_body(&self, _: &str) -> Result<String, String> {
+        unreachable!()
+    }
+    fn ensure_label(&self, _: &Ticket, _: &str) -> Result<LabelChange, String> {
+        unreachable!()
+    }
+    fn remove_label(&self, _: &Ticket, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+    fn pull_requests(&self, key: &str) -> Result<Vec<String>, String> {
+        match key {
+            "SWM-1" => Ok(vec![
+                "agent-ix/ix-board#7".into(),
+                "agent-ix/ix-board#9".into(),
+            ]),
+            "SWM-2" => Ok(vec!["agent-ix/other#1".into()]),
+            "SWM-3" => Ok(Vec::new()),
+            _ => Err(format!("no such issue {key}")),
+        }
+    }
+}
+
+#[test]
+#[trace("FR-087-AC-1")]
+fn a_ticket_with_no_change_flag_takes_the_pull_requests_attached_to_it() {
+    let mut changes = BTreeMap::from([("SWM-2".to_owned(), items(&["named#5"]))]);
+    let mut unread = Vec::new();
+    let tickets: Vec<String> = ["SWM-1", "SWM-2", "SWM-3", "SWM-9"]
+        .map(str::to_owned)
+        .to_vec();
+    super::derive_changes(&mut changes, &Attached, &tickets, &mut |source, reason| {
+        unread.push(format!("{source}: {reason}"));
+    });
+    assert_eq!(
+        changes.get("SWM-1"),
+        Some(&items(&["agent-ix/ix-board#7", "agent-ix/ix-board#9"]))
+    );
+    assert_eq!(changes.get("SWM-2"), Some(&items(&["named#5"])));
+    assert!(!changes.contains_key("SWM-3"));
+    assert_eq!(unread, ["ticket attachments: SWM-9: no such issue SWM-9"]);
+}
+
+#[test]
+#[trace("FR-087-AC-1")]
+fn only_github_pull_request_urls_become_changes() {
+    let urls = [
+        "https://github.com/agent-ix/ix-board/pull/12",
+        "https://github.com/agent-ix/ix-board/pull/12#issuecomment-1",
+        "https://github.com/agent-ix/ix-board/issues/3",
+        "https://example.com/other",
+    ];
+    assert_eq!(
+        crate::tracker::pull_request_changes(urls),
+        ["agent-ix/ix-board#12"]
+    );
+}

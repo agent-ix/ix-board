@@ -48,6 +48,55 @@ pub trait Tracker {
     fn ensure_label(&self, ticket: &Ticket, name: &str) -> Result<LabelChange, String>;
     /// Take a label off the ticket; a label the ticket does not carry is left alone.
     fn remove_label(&self, ticket: &Ticket, name: &str) -> Result<(), String>;
+    /// The pull requests attached to the ticket, as `owner/name#number`.
+    fn pull_requests(&self, key: &str) -> Result<Vec<String>, String> {
+        Err(format!(
+            "this tracker does not list the attachments of {key}"
+        ))
+    }
+}
+
+/// Reads the `owner/name#number` of each GitHub pull request URL, in order, without repeats.
+pub(crate) fn pull_request_changes<'a>(urls: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for url in urls {
+        if let Some((repository, number)) = crate::retro::metrics::pull_request_ref(url) {
+            let change = format!("{repository}#{number}");
+            if !found.contains(&change) {
+                found.push(change);
+            }
+        }
+    }
+    found
+}
+
+const ATTACHMENTS_QUERY: &str = r#"
+query ReviewTicketAttachments($id: String!, $after: String) {
+  issue(id: $id) {
+    attachments(first: 100, after: $after) {
+      nodes { url }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}"#;
+
+#[derive(Deserialize)]
+struct UrlNode {
+    url: String,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AttachmentPage {
+    nodes: Vec<UrlNode>,
+    page_info: PageInfo,
+}
+#[derive(Deserialize)]
+struct AttachmentIssue {
+    attachments: AttachmentPage,
+}
+#[derive(Deserialize)]
+struct AttachmentData {
+    issue: Option<AttachmentIssue>,
 }
 
 const TICKET_QUERY: &str = r#"
@@ -249,6 +298,31 @@ impl<G: GraphQl> Tracker for LinearTracker<G> {
         }
         Err(format!(
             "ticket {key} has more than {PAGE_LIMIT} comment pages"
+        ))
+    }
+
+    fn pull_requests(&self, key: &str) -> Result<Vec<String>, String> {
+        let mut urls: Vec<String> = Vec::new();
+        let mut after: Option<String> = None;
+        for _ in 0..PAGE_LIMIT {
+            let data: AttachmentData =
+                self.call(ATTACHMENTS_QUERY, json!({"id": key, "after": after}))?;
+            let page = data
+                .issue
+                .ok_or_else(|| format!("ticket {key} not found"))?
+                .attachments;
+            urls.extend(page.nodes.into_iter().map(|node| node.url));
+            if !page.page_info.has_next_page {
+                return Ok(pull_request_changes(urls.iter().map(String::as_str)));
+            }
+            after = Some(
+                page.page_info
+                    .end_cursor
+                    .ok_or("attachment page has no cursor")?,
+            );
+        }
+        Err(format!(
+            "ticket {key} has more than {PAGE_LIMIT} attachment pages"
         ))
     }
 

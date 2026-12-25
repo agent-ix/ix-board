@@ -45,7 +45,8 @@ pub struct TicketReportArgs {
 #[derive(Args, Clone, Debug)]
 pub struct SourceArgs {
     /// The change a ticket's stage time is read from, `TICKET=repository#number`; repeatable. The
-    /// observation log names changes, not tickets.
+    /// observation log names changes, not tickets. A ticket with no `--change` takes the pull
+    /// requests attached to it in the tracker, when `--reviews` reads the tracker.
     #[arg(long = "change", value_name = "TICKET=CHANGE")]
     pub changes: Vec<String>,
     /// An observation log written by `flow history` or `flow watch`.
@@ -564,13 +565,35 @@ fn gather_pack(
     }
 }
 
+/// Gives each ticket no `--change` names the pull requests attached to it in the tracker.
+pub(super) fn derive_changes(
+    changes: &mut BTreeMap<String, BTreeSet<String>>,
+    tracker: &dyn Tracker,
+    tickets: &[String],
+    note: &mut dyn FnMut(&str, &str),
+) {
+    for ticket in tickets {
+        let key = ticket.to_uppercase();
+        if changes.contains_key(&key) {
+            continue;
+        }
+        match tracker.pull_requests(ticket) {
+            Ok(found) if !found.is_empty() => {
+                changes.insert(key, found.into_iter().collect());
+            }
+            Ok(_) => {}
+            Err(reason) => note("ticket attachments", &format!("{ticket}: {reason}")),
+        }
+    }
+}
+
 /// Reads the named sources.
 ///
 /// # Errors
 ///
 /// A `--change` that is not `TICKET=CHANGE`.
 pub(super) fn gather(args: &SourceArgs, tickets: &[String]) -> Result<Gathered, FlowError> {
-    let changes = changes_by_ticket(&args.changes)?;
+    let mut changes = changes_by_ticket(&args.changes)?;
     let mut unavailable = Vec::new();
     let mut note = |source: &str, reason: &str| {
         unavailable.push(Unavailable {
@@ -650,6 +673,9 @@ pub(super) fn gather(args: &SourceArgs, tickets: &[String]) -> Result<Gathered, 
     } else {
         Err("no --reviews named".to_owned())
     };
+    if let Ok(tracker) = &tracker {
+        derive_changes(&mut changes, tracker.as_ref(), tickets, &mut note);
+    }
     Ok(Gathered {
         lifecycle,
         changes,
