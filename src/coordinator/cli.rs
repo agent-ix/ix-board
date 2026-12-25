@@ -498,18 +498,39 @@ fn supervise(program: &str, timeout: Duration) -> Result<Report, GuardError> {
     let executable =
         std::env::current_exe().map_err(|error| GuardError::Source(error.to_string()))?;
     let mut command = ProcessCommand::new(executable);
-    command.args([
+    command.args(worker_args(program, timeout));
+    command.env("IX_BOARD_COORDINATOR_ATTEMPT", attempt);
+    supervise_command(command, timeout)
+}
+
+/// The command line of the check worker the supervisor starts: its `--timeout` is the worker
+/// budget, not the supervisor's deadline.
+#[implements("FR-054-AC-8")]
+fn worker_args(program: &str, timeout: Duration) -> Vec<String> {
+    [
         "coordinator",
         "check",
         "--program",
         program,
         "--timeout",
-        &format!("{}s", timeout.as_secs()),
+        &format!("{}s", worker_budget(timeout).as_secs()),
         "--deadline-worker",
         "--json",
-    ]);
-    command.env("IX_BOARD_COORDINATOR_ATTEMPT", attempt);
-    supervise_command(command, timeout)
+    ]
+    .map(str::to_owned)
+    .to_vec()
+}
+
+/// The collection budget of the check worker: the supervisor's deadline less a reserve of a sixth
+/// (at most five seconds) in which the worker writes its report. A worker given the whole
+/// deadline is killed at the instant it would finish, so a slow program fails every run.
+#[implements("FR-054-AC-8")]
+fn worker_budget(timeout: Duration) -> Duration {
+    let reserve = (timeout / 6).min(Duration::from_secs(5));
+    timeout
+        .saturating_sub(reserve)
+        .max(Duration::from_secs(1))
+        .min(timeout)
 }
 
 #[implements("FR-054-AC-8")]
@@ -618,6 +639,34 @@ mod tests {
     use super::*;
     use crate::hook_input::MAX_HOOK_BYTES;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-054-AC-8")]
+    fn the_worker_budget_leaves_the_supervisor_time_to_receive_the_report() {
+        assert_eq!(
+            worker_budget(Duration::from_secs(30)),
+            Duration::from_secs(25)
+        );
+        assert_eq!(
+            worker_budget(Duration::from_secs(120)),
+            Duration::from_secs(115)
+        );
+        assert_eq!(
+            worker_budget(Duration::from_secs(12)),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            worker_budget(Duration::from_secs(1)),
+            Duration::from_secs(1)
+        );
+        let args = worker_args("QSL", Duration::from_secs(30));
+        let at = args.iter().position(|arg| arg == "--timeout").unwrap();
+        assert_eq!(
+            args[at + 1],
+            "25s",
+            "the worker is not given the whole deadline"
+        );
+    }
 
     #[test]
     #[trace("FR-054-AC-7", "FR-054-AC-8")]

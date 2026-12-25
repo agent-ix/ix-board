@@ -183,7 +183,10 @@ pub fn record_action_sends(
 fn unrecoverable_gaps(gaps: &[String]) -> Vec<&str> {
     gaps.iter()
         .map(String::as_str)
-        .filter(|gap| !crate::fleet::live::is_retention_gap(gap))
+        .filter(|gap| {
+            !crate::fleet::live::is_retention_gap(gap)
+                && !crate::fleet::live::is_unsettled_or_unrecorded_gap(gap)
+        })
         .collect()
 }
 
@@ -366,6 +369,24 @@ mod tests {
         let retention = crate::fleet::live::retention_gap_text(1, 2);
         assert!(crate::fleet::live::is_retention_gap(&retention));
         assert_eq!(sends_after_reading_with(vec![retention]), (Ok(1), 1));
+    }
+
+    #[test]
+    #[trace("FR-039-AC-13")]
+    fn a_pending_observation_still_records_the_settled_sends() {
+        let pending = "observation_pending: pending_observations=1; inspect unsettled delivery attempts and watcher recovery".to_owned();
+        assert_eq!(sends_after_reading_with(vec![pending]), (Ok(1), 1));
+        let before = "before_instrumentation: requested_since_ms=1, instrumentation_start_ms=Some(2); request an instrumented interval".to_owned();
+        assert_eq!(sends_after_reading_with(vec![before]), (Ok(1), 1));
+    }
+
+    #[test]
+    #[trace("FR-039-AC-13")]
+    fn a_relay_with_no_instrumentation_start_fails_the_read() {
+        let none = "no_instrumentation_start: requested_since_ms=1; the relay has not recorded receipts, so no send can be matched".to_owned();
+        let (result, rows) = sends_after_reading_with(vec![none]);
+        assert!(result.is_err());
+        assert_eq!(rows, 0);
     }
 
     #[test]

@@ -1035,6 +1035,31 @@ pub fn is_retention_gap(gap: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(':'))
 }
 
+/// Whether `gap` leaves every recorded receipt readable and only withholds receipts that do not
+/// exist yet or never existed: a delivery still unsettled, or an interval before the relay
+/// recorded receipts. The send of such an action is matched on a later read; a recording gap is
+/// not of this kind.
+#[must_use]
+pub fn is_unsettled_or_unrecorded_gap(gap: &str) -> bool {
+    [UNSETTLED_GAP, BEFORE_INSTRUMENTATION_GAP]
+        .iter()
+        .any(|lead| {
+            gap.strip_prefix(lead)
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+}
+
+/// Leads the text of a gap for deliveries still unsettled.
+const UNSETTLED_GAP: &str = "observation_pending";
+
+/// Leads the text of a gap for an interval before the relay's instrumentation start. A relay
+/// with no instrumentation start has recorded nothing, so its gap leads with
+/// [`NO_INSTRUMENTATION_GAP`] and is not tolerated.
+const BEFORE_INSTRUMENTATION_GAP: &str = "before_instrumentation";
+
+/// Leads the text of the gap of a relay that has no instrumentation start.
+const NO_INSTRUMENTATION_GAP: &str = "no_instrumentation_start";
+
 /// The most pages the retained receipt history can fill: its event cap over the page size, plus
 /// the final partial page.
 const RECEIPT_MAX_PAGES: usize = RECEIPT_EVENT_CAP / RECEIPT_PAGE_CAP + 1;
@@ -1073,13 +1098,21 @@ pub fn collect_receipts(
                     page.recording_gap_start_ms, page.recording_gap_end_ms
                 ),
                 ReceiptCoverageReason::ObservationPending => format!(
-                    "observation_pending: pending_observations={}; inspect unsettled delivery attempts and watcher recovery",
+                    "{UNSETTLED_GAP}: pending_observations={}; inspect unsettled delivery attempts and watcher recovery",
                     page.pending_observations
                 ),
-                ReceiptCoverageReason::BeforeInstrumentation => format!(
-                    "before_instrumentation: requested_since_ms={}, instrumentation_start_ms={:?}; request an instrumented interval",
-                    page.requested_since_ms, page.instrumentation_start_ms
-                ),
+                ReceiptCoverageReason::BeforeInstrumentation => {
+                    match page.instrumentation_start_ms {
+                        Some(start) => format!(
+                            "{BEFORE_INSTRUMENTATION_GAP}: requested_since_ms={}, instrumentation_start_ms={start}; request an instrumented interval",
+                            page.requested_since_ms
+                        ),
+                        None => format!(
+                            "{NO_INSTRUMENTATION_GAP}: requested_since_ms={}; the relay has not recorded receipts, so no send can be matched",
+                            page.requested_since_ms
+                        ),
+                    }
+                }
             };
             if !seen_reasons.contains(reason) {
                 gaps.push(detail);

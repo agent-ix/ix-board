@@ -86,6 +86,7 @@ and is not stored in the fleet ledger.
 | FR-049-AC-11 | `cadence due --alert` reports the alert in its output without starting any transport, and a manifest that names an `alert_recipient` is refused. | Test |
 | FR-049-AC-13 | A cadence job names only its registered `program`; loading the manifest sets each job's ledger team key to the lower-case registered program name, whatever the program's `linear_team`, and the ledger keys runs by program, that key and job id, so runs recorded under the lower-case name stay current. A job with `team` or an unregistered program is refused before any job runs. `cadence due` takes `--program` only, and generated retro jobs use `--program`. | Test |
 | FR-049-AC-14 | A hygiene job accepts `hygiene clean` with or without `--apply`, and still refuses `hygiene check --apply`. | Test |
+| FR-049-AC-15 | A hygiene job whose command is `hygiene check` or `hygiene clean` records a run that exits 0 or 1 as succeeded, because exit 1 reports findings (an orphan build process, a prunable worktree) and not a failed run; exit 2, exit 3 and a signal record a failed run, and every other job kind records any nonzero exit as failed. | Test |
 
 ## Deployment
 

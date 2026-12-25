@@ -495,10 +495,21 @@ pub fn run_job(
 ) -> Result<JobRunReport, CadenceError> {
     run_job_with_executor(manifest, open_ledger, job_id, now_ms, |job| {
         execute(job, manifest_path).map(|status| RunOutcome {
-            succeeded: status.success(),
+            succeeded: job_succeeded(job, status.code(), status.success()),
             exit_status: status.code(),
         })
     })
+}
+
+/// Whether a finished job run counts as succeeded. `hygiene check` and `hygiene clean` exit 1
+/// for findings (an orphan build process, a prunable worktree): the command ran and reported, so
+/// the job did not fail. Only 2 (missing evidence), 3 (unsupported) or a signal fails it.
+#[implements("FR-049-AC-15")]
+fn job_succeeded(job: &Job, code: Option<i32>, success: bool) -> bool {
+    let reports_findings = job.kind == JobKind::Hygiene
+        && matches!(job.command.as_slice(), [root, sub, ..]
+            if root == "hygiene" && (sub == "check" || sub == "clean"));
+    success || (reports_findings && code == Some(1))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -756,6 +767,25 @@ mod tests {
     use crate::fleet::FleetConfig;
     use crate::fleet::ledger::Ledger;
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-049-AC-15")]
+    fn a_hygiene_job_that_reports_findings_is_a_succeeded_run() {
+        let mut generated = job("hygiene-check");
+        generated.kind = JobKind::Hygiene;
+        generated.command = vec!["hygiene".into(), "clean".into(), "--apply".into()];
+        assert!(super::job_succeeded(&generated, Some(1), false));
+        let mut check = job("hygiene-check");
+        check.kind = JobKind::Hygiene;
+        check.command = vec!["hygiene".into(), "check".into(), "--json".into()];
+        assert!(super::job_succeeded(&check, Some(0), true));
+        assert!(super::job_succeeded(&check, Some(1), false), "findings");
+        assert!(!super::job_succeeded(&check, Some(2), false), "no evidence");
+        assert!(!super::job_succeeded(&check, None, false), "signal");
+        let mut tick = job("tick");
+        tick.command = vec!["fleet".into(), "tick".into()];
+        assert!(!super::job_succeeded(&tick, Some(1), false));
+    }
 
     #[test]
     #[trace("FR-048-AC-25")]
