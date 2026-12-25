@@ -588,3 +588,90 @@ fn builds_and_tokens_in_the_configuration_may_be_lists_one_per_host() {
     let error = with_defaults(bare, "FPC", Some(&wrong), Some(home)).unwrap_err();
     assert!(error.message.contains("[flow] tokens"), "{error}");
 }
+
+fn host_fetch(host: &str, tail: &str) -> Result<String, String> {
+    if host == "down" {
+        return Err("unreachable".to_owned());
+    }
+    Ok(format!("{host} {tail}\n"))
+}
+
+#[test]
+#[trace("FR-087-AC-9")]
+fn host_files_are_added_per_kind_unless_a_flag_names_that_kind() {
+    let home = tempfile::tempdir().unwrap();
+    let config = flow_config("[flow]\nhosts = [\"titan\", \"down\"]\n");
+    let cache = home.path().join(".cache/ix-board/hosts");
+
+    let mut filled = sources();
+    add_host_files(
+        &mut filled,
+        &sources(),
+        Some(&config),
+        Some(home.path()),
+        &host_fetch,
+    )
+    .unwrap();
+    assert_eq!(filled.builds, vec![cache.join("titan/builds.jsonl")]);
+    assert_eq!(filled.tokens, vec![cache.join("titan/session-cost.json")]);
+
+    let flagged = SourceArgs {
+        builds: vec!["/mine".into()],
+        ..sources()
+    };
+    let mut filled = flagged.clone();
+    add_host_files(
+        &mut filled,
+        &flagged,
+        Some(&config),
+        Some(home.path()),
+        &host_fetch,
+    )
+    .unwrap();
+    assert_eq!(filled.builds, vec![PathBuf::from("/mine")]);
+    assert_eq!(filled.tokens, vec![cache.join("titan/session-cost.json")]);
+}
+
+#[test]
+#[trace("FR-087-AC-9")]
+fn no_host_is_contacted_when_both_kinds_are_flagged_or_there_is_no_home() {
+    let home = tempfile::tempdir().unwrap();
+    let config = flow_config("[flow]\nhosts = [\"titan\"]\n");
+    let refuse = |_: &str, _: &str| -> Result<String, String> { panic!("a host was contacted") };
+    let both = SourceArgs {
+        builds: vec!["/b".into()],
+        tokens: vec!["/t".into()],
+        ..sources()
+    };
+    let mut filled = both.clone();
+    add_host_files(
+        &mut filled,
+        &both,
+        Some(&config),
+        Some(home.path()),
+        &refuse,
+    )
+    .unwrap();
+    let mut filled = sources();
+    add_host_files(&mut filled, &sources(), Some(&config), None, &refuse).unwrap();
+    assert!(filled.builds.is_empty() && filled.tokens.is_empty());
+    assert!(!home.path().join(".cache").exists());
+}
+
+#[test]
+#[trace("FR-087-AC-9")]
+fn a_bad_hosts_entry_is_an_error() {
+    let home = tempfile::tempdir().unwrap();
+    for text in ["hosts = 3", "hosts = [\"..\"]"] {
+        let config = flow_config(&format!("[flow]\n{text}\n"));
+        let error = add_host_files(
+            &mut sources(),
+            &sources(),
+            Some(&config),
+            Some(home.path()),
+            &host_fetch,
+        )
+        .unwrap_err();
+        assert!(error.message.contains("hosts"), "{error}");
+    }
+}

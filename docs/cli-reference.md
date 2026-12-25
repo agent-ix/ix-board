@@ -646,7 +646,10 @@ round reads that file. Nothing edits a rule. `--json` is the `flow-round/1` reco
 A source the command line leaves out is read from `[flow]` of `~/.config/ix-board/config.toml`:
 `log`, `builds`, `tokens`, and `pack` for the change pack, with `{program}` in a value standing for
 the program. Without a key, `builds` is `~/.ix/ix-build/state/builds.jsonl` and `tokens` is
-`~/.local/state/ix-team-exporter/session-cost.json`. A ticket is finished when the plan holds it
+`~/.local/state/ix-team-exporter/session-cost.json`. `hosts = ["titan", "luna"]` names other
+hosts: the round fetches each one's `builds.jsonl` and token records over SSH into
+`~/.cache/ix-board/hosts/<host>/` and reads them too, unless both `--builds` and `--tokens` are
+given. A ticket is finished when the plan holds it
 in a final state or its stays reach one, so a change merged outside the plan counts. See
 [FR-087](../spec/functional/FR-087-flow-round.md).
 

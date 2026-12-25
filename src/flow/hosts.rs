@@ -19,8 +19,6 @@ const BUILDS_AT: [&str; 2] = [
 ];
 /// The collector's durable token records.
 const RECORDS_AT: &str = ".local/state/ix-team-exporter/session-cost.records.jsonl";
-/// The collector's state file, next to the records.
-const STATE_AT: &str = ".local/state/ix-team-exporter/session-cost.json";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const FETCH_LIMIT: usize = 256 * 1024 * 1024;
 
@@ -36,8 +34,7 @@ pub(super) type Fetch<'a> = dyn Fn(&str, &str) -> Result<String, String> + 'a;
 
 /// A name `ssh` takes as a host, never an option.
 fn plain_target(host: &str) -> bool {
-    !host.is_empty()
-        && !host.starts_with('-')
+    host.starts_with(|c: char| c.is_ascii_alphanumeric())
         && host
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@'))
@@ -81,16 +78,32 @@ pub(super) fn gather(
             std::fs::write(&path, text).map_err(|error| io(&path, &error))?;
             Ok::<PathBuf, FlowError>(path)
         };
-        match BUILDS_AT.iter().find_map(|tail| fetch(host, tail).ok()) {
+        let mut reasons = Vec::new();
+        let mut builds = None;
+        for tail in BUILDS_AT {
+            match fetch(host, tail) {
+                Ok(text) => {
+                    builds = Some(text);
+                    break;
+                }
+                Err(reason) => reasons.push(format!("{tail}: {reason}")),
+            }
+        }
+        match builds {
             Some(text) => gathered.builds.push(keep("builds.jsonl", text)?),
-            None => note(&format!("{host}: no builds.jsonl could be fetched")),
+            None => note(&format!(
+                "{host}: no builds.jsonl could be fetched ({})",
+                reasons.join("; ")
+            )),
         }
         match fetch(host, RECORDS_AT) {
             Ok(text) => {
                 keep("session-cost.records.jsonl", text)?;
-                // The records are read by the name of the state file they sit next to.
-                let state = fetch(host, STATE_AT).unwrap_or_default();
-                gathered.tokens.push(keep("session-cost.json", state)?);
+                // The records are read by the name of the state file they sit next to; only the
+                // name is used, so the file is left empty.
+                gathered
+                    .tokens
+                    .push(keep("session-cost.json", String::new())?);
             }
             Err(reason) => note(&format!(
                 "{host}: no token records could be fetched: {reason}"

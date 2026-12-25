@@ -73,7 +73,7 @@ fn an_unreachable_host_is_noted_and_the_others_are_still_read() {
 #[trace("FR-087-AC-9")]
 fn a_host_name_that_could_be_an_ssh_option_is_refused() {
     let cache = tempfile::tempdir().unwrap();
-    for bad in ["-oProxyCommand=x", "", "a b", "h;rm"] {
+    for bad in ["-oProxyCommand=x", "", "a b", "h;rm", ".", "..", ".hidden"] {
         let error = gather(&[bad.to_owned()], cache.path(), &fetch, &mut |_| {}).unwrap_err();
         assert!(error.message.contains("[flow] hosts"), "{error}");
     }

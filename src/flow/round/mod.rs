@@ -952,6 +952,7 @@ fn add_host_files(
     flags: &SourceArgs,
     config: Option<&toml::Value>,
     home: Option<&Path>,
+    fetch: &super::hosts::Fetch<'_>,
 ) -> Result<(), FlowError> {
     let hosts: Vec<String> = declared_list(config, "hosts", "")?
         .iter()
@@ -960,8 +961,12 @@ fn add_host_files(
     let (Some(home), false) = (home, hosts.is_empty()) else {
         return Ok(());
     };
+    // Both kinds named by flag: nothing fetched would be used, so no host is asked.
+    if !flags.builds.is_empty() && !flags.tokens.is_empty() {
+        return Ok(());
+    }
     let cache = home.join(".cache/ix-board/hosts");
-    let gathered = super::hosts::gather(&hosts, &cache, &super::hosts::ssh_cat, &mut |note| {
+    let gathered = super::hosts::gather(&hosts, &cache, fetch, &mut |note| {
         eprintln!("flow round: {note}")
     })?;
     if flags.builds.is_empty() {
@@ -1003,6 +1008,7 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
         &args.sources,
         config.as_ref(),
         home.as_deref(),
+        &super::hosts::ssh_cat,
     )?;
     let report = batch_report::report_of(
         &BatchReportArgs {
