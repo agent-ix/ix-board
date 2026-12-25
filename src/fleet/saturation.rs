@@ -1065,7 +1065,7 @@ pub fn read_live(
     };
     // Saturation reads lane classes from the one fleet engine.
     let report = crate::fleet::status_report(config, &sources, now_ms());
-    read_with_report(config, settings, &report, leases.as_ref())
+    read_with_report(config, settings, &report, leases.as_ref(), None)
 }
 
 fn saturation_projects_missing() -> crate::fleet::FleetError {
@@ -1096,6 +1096,7 @@ pub fn read_with_report(
     settings: &crate::fleet::tick::TickSettings,
     report: &crate::fleet::FleetReport,
     leases: Option<&crate::fleet::RelaySnapshot>,
+    deadline: Option<std::time::Instant>,
 ) -> Result<SaturationReport, crate::fleet::FleetError> {
     use crate::fleet::Coverage;
     use crate::fleet::live::PromHttp;
@@ -1138,8 +1139,7 @@ pub fn read_with_report(
         .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?;
     let mut service = ReadService::open_default(source)
         .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?;
-    let workspace = service
-        .workspace_snapshot()
+    let workspace = crate::fleet::capacity::workspace_snapshot_within(&mut service, deadline)
         .map_err(|error| crate::fleet::FleetError::Tick(error.to_string()))?;
     let (selected_ids, missing_projects) =
         crate::work_scope::expand_selectors(&workspace, &config.saturation_projects);

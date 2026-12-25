@@ -2119,6 +2119,7 @@ fn run_fleet_capacity_window(
     let source = LiveMeasurementSource {
         config: &config,
         github: None,
+        deadline: None,
         prometheus: prometheus
             .as_ref()
             .map(|query| query as &dyn ix_board::fleet::live::PromQuery),

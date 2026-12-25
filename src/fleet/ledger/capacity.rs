@@ -379,6 +379,7 @@ pub fn record_event(
     let live = crate::fleet::capacity::LiveMeasurementSource {
         config,
         github: None,
+        deadline: None,
         prometheus: prometheus
             .as_ref()
             .map(|query| query as &dyn crate::fleet::live::PromQuery),
@@ -455,6 +456,7 @@ pub fn mark_draining(
     let live = crate::fleet::capacity::LiveMeasurementSource {
         config,
         github: None,
+        deadline: None,
         prometheus: prometheus
             .as_ref()
             .map(|query| query as &dyn crate::fleet::live::PromQuery),

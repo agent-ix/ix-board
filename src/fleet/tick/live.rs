@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 /// `fleet status`; each other unwired source reports why it is unread.
 struct LiveSources {
     timeout: Duration,
+    /// When the tick's source deadline passes; reads that run longer are discarded, so they stop
+    /// at it instead.
+    deadline: Instant,
     config: FleetConfig,
     settings: super::TickSettings,
     host_busy: BTreeMap<String, f64>,
@@ -44,6 +47,7 @@ fn live_sources(
 ) -> LiveSources {
     LiveSources {
         timeout: config.host_timeout,
+        deadline: Instant::now() + config.host_timeout,
         config: config.clone(),
         settings: settings.clone(),
         host_busy: report.host_busy.clone(),
@@ -188,6 +192,7 @@ impl TickSources for LiveSources {
             &self.settings,
             &self.report,
             self.leases.as_ref(),
+            Some(self.deadline),
         )
         .map_err(|error| Unread::Failed(SourceError(error.to_string())))?;
         let mut needs = Vec::new();
@@ -328,6 +333,7 @@ impl TickSources for LiveSources {
         let source = LiveMeasurementSource {
             config: &self.config,
             github: Some(&self.github),
+            deadline: Some(self.deadline),
             prometheus: prometheus
                 .as_ref()
                 .map(|query| query as &dyn live::PromQuery),
@@ -386,6 +392,7 @@ impl TickSources for LiveSources {
             &crate::fleet::capacity::LiveMeasurementSource {
                 config: &self.config,
                 github: None,
+                deadline: None,
                 prometheus: prometheus
                     .as_ref()
                     .map(|query| query as &dyn live::PromQuery),

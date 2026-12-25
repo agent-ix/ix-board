@@ -436,6 +436,8 @@ pub struct TickFacts {
     pub overload_events: Vec<OverloadEventSample>,
     /// Sources that failed, with the reason.
     pub unavailable: Vec<Unavailable>,
+    /// How long each source that finished before the deadline took to read, in milliseconds.
+    pub source_elapsed_ms: BTreeMap<String, u64>,
 }
 
 impl TickFacts {
@@ -607,6 +609,9 @@ pub struct TickOutput {
     pub suppressed: Vec<Suppressed>,
     /// Sources the tick could not read.
     pub unavailable: Vec<Unavailable>,
+    /// Read time of each source that finished before the deadline, in milliseconds.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub source_elapsed_ms: BTreeMap<String, u64>,
 }
 
 impl TickOutput {
@@ -655,6 +660,9 @@ impl TickOutput {
         }
         for u in &self.unavailable {
             let _ = writeln!(out, "unavailable {}: {}", u.source, u.reason);
+        }
+        for (source, elapsed) in &self.source_elapsed_ms {
+            let _ = writeln!(out, "source {source}: {elapsed}ms");
         }
         if !self.incomplete_lanes.is_empty() {
             let _ = writeln!(out, "incomplete lanes: {}", self.incomplete_lanes.join(","));
