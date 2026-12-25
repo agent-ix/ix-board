@@ -32,7 +32,7 @@ A pack is a directory:
 
 | File | Holds |
 |------|-------|
-| `pack.json` | Format `flow-rule-pack/1`; the FSL domain, the names of the model, rules and limits files, how a limit is given to a rule, and per rule its clause, title, object type, population, typed facts and optional limit name |
+| `pack.json` | Format `flow-rule-pack/2`; the FSL domain, the names of the model, rules and limits files, how a limit is given to a rule, and per rule its clause, title, object type, population, typed facts and optional limit name |
 | the model and rules files | The FSL source `fsl` reads |
 | the limits file | `source` and `values`: whole numbers by limit name |
 | `cases/*.json` | Format `flow-case/1`: the facts of one change at one moment and the expected result category per clause |

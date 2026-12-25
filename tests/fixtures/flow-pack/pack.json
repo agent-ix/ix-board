@@ -1,5 +1,5 @@
 {
-  "format": "flow-rule-pack/1",
+  "format": "flow-rule-pack/2",
   "lifecycle": "example lifecycle",
   "process": "example process",
   "domain": "example/parcel",

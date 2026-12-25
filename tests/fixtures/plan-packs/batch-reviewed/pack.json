@@ -1,5 +1,5 @@
 {
-  "format": "flow-rule-pack/1",
+  "format": "flow-rule-pack/2",
   "lifecycle": "EXAMPLE-CRATE",
   "lifecycle_file": "lifecycle.json",
   "process": "EXAMPLE-PROCESS",

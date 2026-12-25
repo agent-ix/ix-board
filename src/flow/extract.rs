@@ -361,7 +361,7 @@ a continuation line without a time
             ("limits.json", r#"{"source":"s","values":{}}"#),
             (
                 "pack.json",
-                r#"{"format":"flow-rule-pack/1","lifecycle":"l","process":"p","domain":"d",
+                r#"{"format":"flow-rule-pack/2","lifecycle":"l","process":"p","domain":"d",
                 "model":"model.fsl","rules_file":"rules.fsl","limits_file":"limits.json",
                 "limit_type":"L","limit_population":"limits","limit_field":"amount",
                 "fact_types":{},

@@ -154,8 +154,8 @@ fn a_missing_or_malformed_pack_or_binary_is_an_error_that_names_it() {
     for (file, from, to, expected) in [
         (
             "pack.json",
-            "flow-rule-pack/1",
             "flow-rule-pack/2",
+            "flow-rule-pack/1",
             "format",
         ),
         (
@@ -1571,4 +1571,77 @@ fn a_pack_the_configuration_file_declares_is_loaded_and_the_file_is_read_only_wi
     let unread =
         || -> Result<Option<toml::Value>, super::FlowError> { panic!("the file was read") };
     assert!(named.load_with(unread).unwrap().is_some());
+}
+
+#[test]
+#[trace("FR-088-AC-8")]
+fn a_pack_reads_triggers_late_discovery_and_returns_to_previous() {
+    let dir = edited("pack.json", |text| {
+        text.replacen(
+            "\"rules\": [",
+            r#""operations": {
+    "pass": {"on": ["build.queued", {"event": "build.ended", "payload": {"outcome": ["failed", "timed_out"]}}]},
+    "unblock": {"returns_to_previous": true, "on": ["tracker.blocker_removed"]}
+  },
+  "late_discovery": [
+    {"operation": "observe_merge", "from": ["Planned", "Ready"], "to": "Merged",
+     "when": {"all_members_merged": true}, "on": ["repo.pull_merged"], "sets": {"merged": true}}
+  ],
+  "rules": ["#,
+            1,
+        )
+    });
+    let pack = Pack::load(dir.path()).unwrap();
+    let pass = &pack.operations["pass"];
+    assert!(pass.on[0].matches("build.queued", &json!({})));
+    assert!(!pass.on[0].matches("build.started", &json!({})));
+    assert!(pass.on[1].matches("build.ended", &json!({"outcome": "timed_out", "ran": true})));
+    assert!(!pass.on[1].matches("build.ended", &json!({"outcome": "succeeded"})));
+    assert!(!pass.on[1].matches("build.ended", &json!({})));
+    assert!(pack.operations["unblock"].returns_to_previous);
+    assert!(pack.operations["pass"].on.len() == 2 && !pack.operations["pass"].returns_to_previous);
+    let late = &pack.late_discovery[0];
+    assert_eq!(
+        (late.operation.as_str(), late.to.as_str()),
+        ("observe_merge", "Merged")
+    );
+    assert_eq!(late.from, ["Planned", "Ready"]);
+    assert!(late.when["all_members_merged"]);
+    assert_eq!(late.on[0].event(), "repo.pull_merged");
+}
+
+#[test]
+#[trace("FR-088-AC-8")]
+fn a_malformed_trigger_or_late_discovery_is_a_pack_error() {
+    for (operations, expected) in [
+        (
+            r#""operations": {"a": {"on": ["merged"]}},"#,
+            "<source>.<kind>",
+        ),
+        (
+            r#""operations": {"a": {"on": [{"event": "x.y", "payload": {}}]}},"#,
+            "no payload",
+        ),
+        (
+            r#""operations": {"a": {"on": [{"event": "x.y", "payload": {"k": []}}]}},"#,
+            "no value",
+        ),
+        (r#""operations": {"a": {"on": [{"event": "x.y"}]}},"#, "on"),
+        (
+            r#""late_discovery": [{"operation": "o", "from": [], "to": "S", "on": ["x.y"]}],"#,
+            "needs from",
+        ),
+        (
+            r#""late_discovery": [{"operation": "o", "from": ["A"], "to": "S", "on": ["x.y"]},
+                                 {"operation": "o", "from": ["A"], "to": "S", "on": ["x.y"]}],"#,
+            "repeats",
+        ),
+    ] {
+        let dir = edited("pack.json", |text| {
+            text.replacen("\"rules\": [", &format!("{operations} \"rules\": ["), 1)
+        });
+        let error = Pack::load(dir.path()).unwrap_err();
+        assert_eq!(error.code, FlowCode::Pack);
+        assert!(error.message.contains(expected), "{expected}: {error}");
+    }
 }

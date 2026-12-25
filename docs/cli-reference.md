@@ -377,6 +377,13 @@ the facts from GitHub, Linear and the relay, and the `fsl` binary answers each
 rule. A rule that needs a fact that was not read is listed as "could not tell"
 with the reason. It is never counted as holding.
 
+A pack has format `flow-rule-pack/2`; a `flow-rule-pack/1` pack is refused. An
+operation names the events that make it in `on`: a kind `<source>.<kind>`, or
+`{event, payload}` with a value or a list of values, and `returns_to_previous`
+marks a move back to the state held before a block. `late_discovery` lists the
+single moves made when a fact is seen after the state it follows: the
+operation, `from` states, `to` state, `when`, `on` events and `sets`.
+
 | Input | Flag | Environment | Default |
 |-------|------|-------------|---------|
 | Rule pack directory | `--pack` | `IX_BOARD_FLOW_PACK` | none |

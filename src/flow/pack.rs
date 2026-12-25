@@ -14,7 +14,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{FlowCode, FlowError};
 
-const PACK_FORMAT: &str = "flow-rule-pack/1";
+const PACK_FORMAT: &str = "flow-rule-pack/2";
 const CASE_FORMAT: &str = "flow-case/1";
 
 /// The type a rule declares for a fact.
@@ -144,6 +144,97 @@ pub struct Rule {
     pub limit: Option<String>,
 }
 
+/// An event trigger of an operation: `<source>.<kind>`, matching every event of that kind, or
+/// an event of that kind whose payload fields equal the values named.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(untagged)]
+pub enum Trigger {
+    /// Every event of this kind.
+    Kind(String),
+    /// An event of `event` whose payload matches.
+    Payload(PayloadTrigger),
+}
+
+/// A trigger that names payload values.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PayloadTrigger {
+    /// The event kind, `<source>.<kind>`.
+    pub event: String,
+    /// The payload fields that must equal a value; a list means any of its values.
+    pub payload: BTreeMap<String, serde_json::Value>,
+}
+
+impl Trigger {
+    /// The event kind the trigger matches.
+    #[must_use]
+    pub fn event(&self) -> &str {
+        match self {
+            Self::Kind(event) => event,
+            Self::Payload(trigger) => &trigger.event,
+        }
+    }
+
+    /// Whether an event of `kind` with `payload` makes this trigger fire.
+    #[must_use]
+    pub fn matches(&self, kind: &str, payload: &serde_json::Value) -> bool {
+        match self {
+            Self::Kind(event) => event == kind,
+            Self::Payload(trigger) => {
+                trigger.event == kind
+                    && trigger.payload.iter().all(|(field, wanted)| {
+                        payload.get(field).is_some_and(|actual| match wanted {
+                            serde_json::Value::Array(any_of) => any_of.contains(actual),
+                            value => value == actual,
+                        })
+                    })
+            }
+        }
+    }
+
+    /// What is wrong with the trigger, if anything.
+    fn problem(&self) -> Option<String> {
+        let event = self.event();
+        let named = event
+            .split_once('.')
+            .is_some_and(|(source, kind)| !source.is_empty() && !kind.is_empty());
+        if !named {
+            return Some(format!("trigger {event:?} is not <source>.<kind>"));
+        }
+        match self {
+            Self::Payload(trigger) if trigger.payload.is_empty() => {
+                Some(format!("trigger {event} names no payload value"))
+            }
+            Self::Payload(trigger) => trigger.payload.iter().find_map(|(field, wanted)| {
+                matches!(wanted, serde_json::Value::Array(any_of) if any_of.is_empty())
+                    .then(|| format!("trigger {event} lists no value for {field}"))
+            }),
+            Self::Kind(_) => None,
+        }
+    }
+}
+
+/// A move made when a fact is seen after the state it follows: one move from any of `from` to
+/// `to`, outside the proven path of the lifecycle.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LateDiscovery {
+    /// The operation's name.
+    pub operation: String,
+    /// The states it may be made from.
+    pub from: Vec<String>,
+    /// The state it leads to.
+    pub to: String,
+    /// Derived facts that must hold for the move.
+    #[serde(default)]
+    pub when: BTreeMap<String, bool>,
+    /// The events that show the fact.
+    pub on: Vec<Trigger>,
+    /// The facts the move sets or clears.
+    #[serde(default)]
+    pub sets: BTreeMap<String, bool>,
+}
+
 /// What a pack declares about one lifecycle operation.
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -193,6 +284,12 @@ pub struct Operation {
     /// known of when it was reached.
     #[serde(default)]
     pub observes: bool,
+    /// The events that make the operation; empty means only a command or a person makes it.
+    #[serde(default)]
+    pub on: Vec<Trigger>,
+    /// Whether the move leads to the state the item held before it was blocked.
+    #[serde(default)]
+    pub returns_to_previous: bool,
 }
 
 /// How the controller forms the container of an item kind from items that are not in one.
@@ -480,6 +577,8 @@ struct PackFile {
     #[serde(default)]
     formation: Option<Formation>,
     #[serde(default)]
+    late_discovery: Vec<LateDiscovery>,
+    #[serde(default)]
     closes_ticket: BTreeMap<String, bool>,
     /// Prose for the reader of the pack.
     #[serde(rename = "fact_types")]
@@ -552,6 +651,9 @@ pub struct Pack {
     pub operations: BTreeMap<String, Operation>,
     /// How the controller forms this kind of container, when the pack says so.
     pub formation: Option<Formation>,
+    /// The moves made when a fact is seen after the state it follows; empty when the pack
+    /// declares none.
+    pub late_discovery: Vec<LateDiscovery>,
     /// Facts that, all holding as the sources read them, make the controller close the ticket
     /// of a change in the tracker; empty when it never does.
     pub closes_ticket: BTreeMap<String, bool>,
@@ -643,6 +745,28 @@ impl Pack {
                     &path,
                     format!("operation {name} declares a command to ask with and records no base"),
                 ));
+            }
+            if let Some(problem) = operation.on.iter().find_map(Trigger::problem) {
+                return Err(invalid(&path, format!("operation {name}: {problem}")));
+            }
+        }
+        let mut late = BTreeSet::new();
+        for entry in &file.late_discovery {
+            let name = &entry.operation;
+            if !late.insert(name.as_str()) || file.operations.contains_key(name) {
+                return Err(invalid(
+                    &path,
+                    format!("late discovery {name} repeats an operation name"),
+                ));
+            }
+            if entry.from.is_empty() || entry.on.is_empty() {
+                return Err(invalid(
+                    &path,
+                    format!("late discovery {name} needs from states and on events"),
+                ));
+            }
+            if let Some(problem) = entry.on.iter().find_map(Trigger::problem) {
+                return Err(invalid(&path, format!("late discovery {name}: {problem}")));
             }
         }
         let (states, entered_as) = file.states.map_or_else(
@@ -760,6 +884,7 @@ impl Pack {
             measures,
             operations: file.operations,
             formation: file.formation,
+            late_discovery: file.late_discovery,
             closes_ticket: file.closes_ticket,
             dir,
         })
