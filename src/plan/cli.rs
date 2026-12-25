@@ -1169,6 +1169,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
                     lanes: None,
                     merged_within: DEFAULT_MERGED_WITHIN_SECONDS,
                     no_pull_requests: true,
+                    no_record: true,
                 },
             )
             .map_err(|error| error.to_string()),

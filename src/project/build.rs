@@ -641,6 +641,15 @@ pub fn build(input: &Input<'_>) -> Projection {
         inputs: Inputs {
             log_stays: count(&input.log_journeys),
             history_stays: count(&input.plan_journeys),
+            observation_cutoff_ms: input
+                .log_journeys
+                .iter()
+                .chain(&input.plan_journeys)
+                .flat_map(|journey| &journey.visits)
+                .flat_map(|visit| [Some(visit.start), visit.end])
+                .flatten()
+                .max()
+                .map(|seconds| seconds * 1000),
             pull_requests: matched,
             lanes: input.lanes,
             lanes_source: input.lanes_source.to_owned(),

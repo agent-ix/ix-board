@@ -362,3 +362,79 @@ fn a_batch_lane_does_not_make_every_member_run() {
     let second = finish_of(&projection, "X-2").span().unwrap();
     assert!(first.median_ms < second.median_ms);
 }
+
+fn history_file(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("ix-board-forecast-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir.join("forecasts.jsonl")
+}
+
+fn with_finish(mut projection: Projection, ms: i64) -> Projection {
+    projection.finish = Instant::actual(ms);
+    projection.batches[0].finish = Instant::actual(ms);
+    projection
+}
+
+#[test]
+fn an_issued_range_is_saved_once_with_its_revision_cutoff_and_assumptions() {
+    let path = history_file("save");
+    let projection = project(&plan_of_two(), four_finished(), 1);
+    let first = super::forecast::update(&path, &projection).unwrap();
+    assert_eq!((first.saved, first.scored), (2, 0));
+    let again = super::forecast::update(&path, &projection).unwrap();
+    assert_eq!((again.saved, again.scored), (0, 0));
+    let history = super::forecast::read(&path).unwrap();
+    let super::forecast::Entry::Forecast {
+        subject,
+        plan_revision,
+        observation_cutoff_ms,
+        range,
+        assumptions,
+        ..
+    } = &history[0]
+    else {
+        panic!("a forecast comes first");
+    };
+    assert_eq!((subject.as_str(), *plan_revision), ("plan", 7));
+    assert!(observation_cutoff_ms.is_some());
+    assert_eq!(Some(*range), projection.finish.span());
+    assert_eq!(
+        (
+            assumptions.lanes,
+            assumptions.log_stays + assumptions.history_stays
+        ),
+        (1, 20)
+    );
+    let mut revised = projection;
+    revised.revision = 8;
+    assert_eq!(super::forecast::update(&path, &revised).unwrap().saved, 2);
+}
+
+#[test]
+fn a_saved_range_is_scored_unchanged_against_the_later_finish() {
+    let path = history_file("score");
+    let projection = project(&plan_of_two(), four_finished(), 1);
+    let range = projection.finish.span().unwrap();
+    super::forecast::update(&path, &projection).unwrap();
+    let mut later = project(&plan_of_two(), four_finished(), 2);
+    later.revision = 9;
+    let actual = range.high_ms + 60_000;
+    let done = with_finish(later, actual);
+    let update = super::forecast::update(&path, &done).unwrap();
+    assert_eq!((update.scored, update.saved), (2, 0));
+    assert_eq!(super::forecast::update(&path, &done).unwrap().scored, 0);
+    let history = super::forecast::read(&path).unwrap();
+    let summary = super::forecast::summarize(&history, "P");
+    assert_eq!(
+        (summary.scored, summary.within_range, summary.open),
+        (2, 0, 0)
+    );
+    assert_eq!(
+        summary.median_abs_error_seconds,
+        Some((actual - range.median_ms) / 1000)
+    );
+    let missed = history.iter().any(|entry| {
+        matches!(entry, super::forecast::Entry::Score { error_seconds, within_range: false, .. } if *error_seconds < 0)
+    });
+    assert!(missed);
+}

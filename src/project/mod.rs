@@ -10,6 +10,7 @@
 pub mod backtest;
 mod build;
 pub mod estimate;
+pub mod forecast;
 pub mod model;
 pub mod read;
 mod render;
@@ -32,12 +33,15 @@ pub enum ProjectError {
     /// The change pack or its lifecycle is missing.
     #[error("{0}")]
     Rules(String),
+    /// The forecast history could not be read or written.
+    #[error("{0}")]
+    Forecasts(String),
 }
 
 impl From<ProjectError> for PlanError {
     fn from(error: ProjectError) -> Self {
         let code = match error {
-            ProjectError::Log(_) => PlanCode::Run,
+            ProjectError::Log(_) | ProjectError::Forecasts(_) => PlanCode::Run,
             ProjectError::Rules(_) => PlanCode::Rules,
         };
         Self::new(code, error.to_string())

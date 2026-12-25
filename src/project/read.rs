@@ -14,7 +14,7 @@ use crate::plan::PlanError;
 use crate::plan::lifecycle::Lifecycle;
 use crate::program_registry::ProgramDefinition;
 
-use super::{Input, ProjectError, Projection, build, render, samples};
+use super::{Input, ProjectError, Projection, build, forecast, render, samples};
 
 /// `plan project` inputs.
 #[derive(Args, Debug)]
@@ -32,6 +32,9 @@ pub struct ProjectArgs {
     /// Do not read GitHub: tickets are listed without pull requests.
     #[arg(long)]
     pub no_pull_requests: bool,
+    /// Do not save the issued ranges or score earlier ones.
+    #[arg(long)]
+    pub no_record: bool,
 }
 
 fn lanes_of(program: &ProgramDefinition, flag: Option<u32>) -> (u32, &'static str, Option<String>) {
@@ -152,6 +155,24 @@ pub fn run(
     json: bool,
 ) -> Result<(), PlanError> {
     let projection = project(program, change_pack, args)?;
+    if !args.no_record {
+        let forecasts = |error: forecast::ForecastError| ProjectError::Forecasts(error.to_string());
+        let path = forecast::default_path().map_err(forecasts)?;
+        forecast::update(&path, &projection).map_err(forecasts)?;
+        let history = forecast::read(&path).map_err(forecasts)?;
+        let summary = forecast::summarize(&history, &projection.program);
+        if !json {
+            println!(
+                "forecast history: {} scored ({} within range, median error {}s), {} open",
+                summary.scored,
+                summary.within_range,
+                summary
+                    .median_abs_error_seconds
+                    .map_or_else(|| "n/a".to_owned(), |s| s.to_string()),
+                summary.open
+            );
+        }
+    }
     if json {
         println!(
             "{}",
