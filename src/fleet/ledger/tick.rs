@@ -493,6 +493,7 @@ impl Ledger {
             actions,
             suppressed: planned.suppressed,
             unavailable: facts.unavailable.clone(),
+            source_elapsed_ms: facts.source_elapsed_ms.clone(),
         })
     }
 }

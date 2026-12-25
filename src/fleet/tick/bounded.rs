@@ -59,8 +59,9 @@ impl TickFacts {
                 pending.insert($name);
                 let (tx, sources) = (tx.clone(), Arc::clone(&sources));
                 std::thread::spawn(move || {
+                    let started = Instant::now();
                     let result = sources.$call($($arg),*);
-                    let _ = tx.send(($name, Reading::$variant(result)));
+                    let _ = tx.send(($name, started.elapsed(), Reading::$variant(result)));
                 });
             }};
         }
@@ -82,12 +83,16 @@ impl TickFacts {
         drop(tx);
         let mut facts = Self::default();
         while !pending.is_empty() {
-            let Ok((source, reading)) =
+            let Ok((source, elapsed, reading)) =
                 rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             else {
                 break;
             };
             pending.remove(source);
+            facts.source_elapsed_ms.insert(
+                source.to_owned(),
+                u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+            );
             match reading {
                 Reading::Assignments(value) => {
                     facts.assignments = take(source, value, &mut facts.unavailable)
@@ -199,6 +204,8 @@ mod tests {
             ["DEV-1"]
         );
         assert_eq!(facts.host_busy.as_ref().unwrap()["host-a"], 0.5);
+        assert!(facts.source_elapsed_ms.contains_key("assignments"));
+        assert!(!facts.source_elapsed_ms.contains_key("lane_prs"));
         assert_eq!(facts.ready.as_ref().unwrap().unassigned, 2);
         assert!(facts.prs.is_none());
         assert!(facts.unavailable.iter().any(|gap| gap.source == "lane_prs"

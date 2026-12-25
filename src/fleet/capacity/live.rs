@@ -17,7 +17,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Command;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Real host measurements from Prometheus and ix-relay, with Linear issue/PR output.
 pub struct LiveMeasurementSource<'a> {
@@ -27,6 +27,8 @@ pub struct LiveMeasurementSource<'a> {
     pub prometheus: Option<&'a dyn PromQuery>,
     /// Pull-request facts shared with the other readers of one tick; `None` reads its own.
     pub github: Option<&'a PullRequestReads>,
+    /// When the Linear and agent-msg reads must be finished; `None` bounds each by the host timeout.
+    pub deadline: Option<Instant>,
 }
 
 impl LiveMeasurementSource<'_> {
@@ -401,6 +403,7 @@ fn linear_output(
     request: &WindowRequest,
     config: &FleetConfig,
     github: Option<&PullRequestReads>,
+    deadline: Option<Instant>,
 ) -> LinearOutput {
     let timeout = config.host_timeout;
     let fail = |source: &str, reason: String| unavailable(source, reason);
@@ -434,7 +437,7 @@ fn linear_output(
             );
         }
     };
-    let snapshot = match service.workspace_snapshot() {
+    let snapshot = match workspace_snapshot_within(&mut service, deadline) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             return (
@@ -449,7 +452,7 @@ fn linear_output(
             );
         }
     };
-    let assignments = match lane_ticket_history(config, request) {
+    let assignments = match lane_ticket_history(config, request, deadline) {
         Ok(assignments) => assignments,
         Err(reason) => {
             return (
@@ -661,10 +664,40 @@ fn linear_output(
     )
 }
 
+/// What one read may spend: the host timeout, cut to the time left before `deadline`. `None` once
+/// the deadline has passed.
+fn remaining_budget(timeout: Duration, deadline: Option<Instant>) -> Option<Duration> {
+    let Some(deadline) = deadline else {
+        return Some(timeout);
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    (!left.is_zero()).then_some(left.min(timeout))
+}
+
+/// The workspace snapshot, read within the time left before `deadline`; unbounded by it when none.
+fn workspace_snapshot_within(
+    service: &mut ReadService<LinearGraphQlSource>,
+    deadline: Option<Instant>,
+) -> Result<crate::WorkspaceSnapshot, crate::Error> {
+    let Some(deadline) = deadline else {
+        return service.workspace_snapshot();
+    };
+    let policy = crate::ReadPolicy {
+        max_age: Duration::from_secs(u64::try_from(crate::CACHE_TTL_SECONDS).unwrap_or(300)),
+        deadline: remaining_budget(Duration::MAX, Some(deadline)).ok_or(
+            crate::Error::ReadTimeout {
+                deadline: Duration::ZERO,
+            },
+        )?,
+    };
+    service.workspace_snapshot_bounded(&policy)
+}
+
 #[implements("FR-041-AC-10")]
 fn lane_ticket_history(
     config: &FleetConfig,
     request: &WindowRequest,
+    deadline: Option<Instant>,
 ) -> Result<Vec<(String, String)>, String> {
     let path = crate::fleet::ledger::resolve_path(config).map_err(|error| error.to_string())?;
     if !path.exists() {
@@ -702,7 +735,9 @@ fn lane_ticket_history(
         if let Some(cursor) = &cursor {
             args.extend(["--after", cursor]);
         }
-        let bytes = crate::team_metrics::read_history("agent-msg", &args, config.host_timeout)
+        let page_timeout = remaining_budget(config.host_timeout, deadline)
+            .ok_or("agent-msg work-event read passed the source deadline")?;
+        let bytes = crate::team_metrics::read_history("agent-msg", &args, page_timeout)
             .map_err(|error| error.to_string())?;
         let page: EventPage = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
         if page.version != 1 || page.events.len() > 500 || page.truncated {
@@ -1001,7 +1036,7 @@ impl MeasurementSource for LiveMeasurementSource<'_> {
         };
         let headroom = self.read_headroom(&host, &span, span_secs, at);
         let (tickets_closed, prs_merged, commits_pushed, lane_output, output_attribution_basis) =
-            linear_output(request, self.config, self.github);
+            linear_output(request, self.config, self.github, self.deadline);
         let (host_output_per_hour, output_basis) =
             output_rate(request, &tickets_closed, &prs_merged, &commits_pushed);
         let slot_equal = match (busy.value, sustainable.value) {
@@ -1236,6 +1271,7 @@ mod tests {
         let source = LiveMeasurementSource {
             config: &config,
             github: None,
+            deadline: None,
             prometheus: Some(&prometheus),
         };
         let request = WindowRequest {
@@ -1291,6 +1327,7 @@ mod tests {
         let source = LiveMeasurementSource {
             config: &config,
             github: None,
+            deadline: None,
             prometheus: Some(&prometheus),
         };
         let headroom = source
@@ -1308,5 +1345,25 @@ mod tests {
             headroom.memory.source,
             "host_memory-ix_board_config.memory_reserve_bytes"
         );
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    #[test]
+    fn a_read_gets_the_time_left_before_the_deadline_never_more_than_its_timeout() {
+        let timeout = Duration::from_secs(20);
+        assert_eq!(remaining_budget(timeout, None), Some(timeout));
+        let far = Instant::now() + Duration::from_secs(600);
+        assert_eq!(remaining_budget(timeout, Some(far)), Some(timeout));
+        let near = Instant::now() + Duration::from_secs(5);
+        assert!(
+            remaining_budget(timeout, Some(near))
+                .is_some_and(|left| left <= Duration::from_secs(5))
+        );
+        let passed = Instant::now();
+        assert_eq!(remaining_budget(timeout, Some(passed)), None);
     }
 }

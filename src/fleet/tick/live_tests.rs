@@ -233,6 +233,7 @@ impl TickSources for TickSourcesWithReady<'_> {
 fn live_ready_buffer_requires_configured_projects() {
     let sources = LiveSources {
         timeout: Duration::from_secs(1),
+        deadline: Instant::now() + Duration::from_secs(1),
         config: FleetConfig::default(),
         report: Arc::new(empty_report()),
         leases: None,
@@ -335,6 +336,7 @@ fn live_busy_ratio_read_emits_add_lane_without_discarding_other_hosts() {
 fn live_tick_hosts_come_from_registry_lanes_without_fleet_hosts() {
     let sources = LiveSources {
         timeout: Duration::from_secs(1),
+        deadline: Instant::now() + Duration::from_secs(1),
         config: FleetConfig::default(),
         report: Arc::new(empty_report()),
         leases: None,
@@ -409,6 +411,7 @@ fn overload_events_read_only_headroom_series() {
     let source = crate::fleet::capacity::LiveMeasurementSource {
         config: &config,
         github: None,
+        deadline: None,
         prometheus: Some(&prometheus),
     };
     let at_ms = host_now_ms();
@@ -757,6 +760,7 @@ fn outside_the_ready_queue_the_need_read_is_complete_and_empty_without_projects(
     ] {
         let sources = LiveSources {
             timeout: Duration::from_secs(1),
+            deadline: Instant::now() + Duration::from_secs(1),
             config: FleetConfig {
                 assignment: mode,
                 ..FleetConfig::default()
