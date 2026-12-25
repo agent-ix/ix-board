@@ -256,6 +256,10 @@ mod tests {
             members: vec!["T-3".to_owned()],
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
+            waits_on: Vec::new(),
+            builds: Vec::new(),
+            dispatch: None,
+            verification: None,
             status: status("Held", Some(hold(Some("Owner")))),
         };
         let plan = Plan {
@@ -328,6 +332,10 @@ mod tests {
             members: vec!["T-1".to_owned(), "T-2".to_owned()],
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
+            waits_on: Vec::new(),
+            builds: Vec::new(),
+            dispatch: None,
+            verification: None,
             status: status("Held", Some(hold(Some("owner")))),
         };
         let plan = Plan {

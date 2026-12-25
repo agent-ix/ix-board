@@ -9,6 +9,7 @@
 //! limit by name.
 
 mod build_state;
+pub mod assign;
 pub mod cli;
 pub mod controller;
 pub mod document;
@@ -20,6 +21,7 @@ pub mod observe;
 pub mod queue;
 mod render;
 pub mod rules;
+pub mod waves;
 #[cfg(test)]
 mod tests;
 

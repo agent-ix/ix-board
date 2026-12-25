@@ -82,6 +82,15 @@ impl Editor<'_> {
         for ticket in tickets {
             self.settle_change(&ticket)?;
         }
+        let batches = self
+            .plan
+            .batches
+            .iter()
+            .map(|batch| batch.name.clone())
+            .collect::<Vec<_>>();
+        for batch in batches {
+            self.settle_batch(&batch)?;
+        }
         self.request_waiting_tests()
     }
 
@@ -504,8 +513,122 @@ impl Editor<'_> {
         }
     }
 
-    /// The moves of a change that are due on the facts its sources give, one after the other.
+    /// The moves of a change that are due on the facts its sources give, one after the other. A
+    /// change that makes several in one run reached the states between before the plan saw them:
+    /// those moves are marked so, as their times are only when they were seen.
+    #[implements("FR-076-AC-25")]
     fn settle_change(&mut self, ticket: &str) -> Result<(), PlanError> {
+        let from = self.plan.history.len();
+        self.settle_change_moves(ticket)?;
+        self.mark_caught_up(ticket, from);
+        Ok(())
+    }
+
+    /// Marks the moves of `item` recorded since `from` as reached before recording when there
+    /// are several: it was found already past the states between them.
+    fn mark_caught_up(&mut self, item: &str, from: usize) {
+        let moves = self.plan.history[from..]
+            .iter()
+            .filter(|event| event.item == item && event.operation.is_some())
+            .count();
+        if moves < 2 {
+            return;
+        }
+        for event in &mut self.plan.history[from..] {
+            if event.item == item && event.operation.is_some() {
+                event.reached_before_recording = true;
+            }
+        }
+    }
+
+    /// The moves of a batch that are due on the facts its members' sources give, one after the
+    /// other, by the `when` its pack declares for each operation. A batch whose members have all
+    /// merged and closed is carried through the moves its pack makes of that, so it is not left
+    /// in an early state.
+    #[implements("FR-076-AC-24", "FR-076-AC-25")]
+    fn settle_batch(&mut self, name: &str) -> Result<(), PlanError> {
+        let from = self.plan.history.len();
+        self.settle_batch_moves(name)?;
+        self.mark_caught_up(name, from);
+        Ok(())
+    }
+
+    fn settle_batch_moves(&mut self, name: &str) -> Result<(), PlanError> {
+        let rules = self.rules();
+        let Ok(kind) = rules.of(Kind::Batch) else {
+            return Ok(());
+        };
+        let pack = &kind.pack;
+        let mut observed: Option<Result<BTreeMap<String, FactValue>, String>> = None;
+        for _ in 0..MOST_MOVES_PER_CHANGE {
+            let Some(batch) = self.plan.batch(name) else {
+                return Ok(());
+            };
+            let lifecycle = rules.lifecycle(Kind::Batch, name, &batch.status)?;
+            let state = batch.status.state.clone();
+            if batch.status.wait.is_some() || lifecycle.is_final(&state) {
+                return Ok(());
+            }
+            let candidates = lifecycle
+                .operations(&state)
+                .into_iter()
+                .filter(|operation| {
+                    pack.operations
+                        .get(*operation)
+                        .is_some_and(|declared| !declared.when.is_empty())
+                })
+                .collect::<Vec<_>>();
+            if candidates.is_empty() {
+                return Ok(());
+            }
+            let read = observed.get_or_insert_with(|| self.batch_facts(name));
+            let facts = match read {
+                Ok(facts) => facts.clone(),
+                Err(reason) => {
+                    let reason = reason.clone();
+                    for operation in candidates {
+                        self.skip(name, operation, reason.clone());
+                    }
+                    return Ok(());
+                }
+            };
+            let mut moved = false;
+            for operation in candidates {
+                match Self::due_by(&pack.operations[operation].when, &facts) {
+                    Ok(true) => {
+                        match self.step_with(
+                            self.event(name),
+                            operation,
+                            None,
+                            None,
+                            Some(&facts),
+                        ) {
+                            Ok(()) => {
+                                moved = true;
+                                break;
+                            }
+                            Err(error) => self.skip(name, operation, error.message),
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(missing) => self.skip(
+                        name,
+                        operation,
+                        format!(
+                            "the sources do not supply {} for every member of {name}",
+                            missing.join(", ")
+                        ),
+                    ),
+                }
+            }
+            if !moved {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn settle_change_moves(&mut self, ticket: &str) -> Result<(), PlanError> {
         let rules = self.rules();
         if rules.of(Kind::Change).is_err() {
             return Ok(());

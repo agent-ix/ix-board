@@ -183,6 +183,16 @@ pub struct Operation {
     /// failure. Without one a submitted build is not read back.
     #[serde(default)]
     pub reads: Vec<String>,
+    /// Whether the move is made on an item when it is given to a lane, so recording an assignment
+    /// carries the item through the moves the assignment implies. The moves are made one after
+    /// another from the item's state, each only where the lifecycle declares it.
+    #[serde(default)]
+    pub on_assign: bool,
+    /// Whether the move records what happened outside the plan, so that the plan reached the
+    /// state after the fact: its event is marked as reached before recording, and nothing is
+    /// known of when it was reached.
+    #[serde(default)]
+    pub observes: bool,
 }
 
 /// How the controller forms the container of an item kind from items that are not in one.

@@ -330,6 +330,37 @@ fn default_worktree_root() -> PathBuf {
         .join("dev/worktrees")
 }
 
+/// What `fleet assign` records in the program's plan: the tickets are put in the plan as one batch
+/// for the lane, with its order, what it waits on and its risk, when the program has a plan or
+/// names rule packs.
+#[derive(clap::Args, Debug)]
+struct AssignPlan {
+    /// The repository of tickets not yet in the plan, owner/name; needed only for such a ticket.
+    #[arg(long, value_name = "OWNER/NAME")]
+    repository: Option<String>,
+    /// The batch the tickets are worked in; default `batch-` and the first ticket.
+    #[arg(long, value_name = "NAME")]
+    batch: Option<String>,
+    /// A batch that must be finished before this one starts; repeat for each.
+    #[arg(long = "waits-on", value_name = "BATCH")]
+    waits_on: Vec<String>,
+    /// A ticket the new tickets depend on; repeat for each.
+    #[arg(long = "depends-on", value_name = "TICKET")]
+    depends_on: Vec<String>,
+    /// The risk level of tickets that have none, one the change pack's risk record declares.
+    #[arg(long, requires = "reason")]
+    risk: Option<String>,
+    /// Why the tickets are at that level.
+    #[arg(long, requires = "risk")]
+    reason: Option<String>,
+    /// Refuse an assignment that cannot be recorded in the plan. Off by default: the assignment
+    /// is recorded when it can be, a warning says when it could not, and nothing is refused.
+    #[arg(long)]
+    require_plan: bool,
+    #[command(flatten)]
+    packs: ix_board::plan::rules::PackDirs,
+}
+
 #[derive(Subcommand, Debug)]
 enum FleetCommand {
     /// Classify every evaluated agent lane from session, relay and Prometheus evidence.
@@ -360,6 +391,9 @@ enum FleetCommand {
         /// The program whose roster lists the lane; refused when it is another program.
         #[arg(long)]
         program: Option<String>,
+        /// What the plan records of the assignment.
+        #[command(flatten)]
+        plan: Box<AssignPlan>,
     },
     /// Evaluate the fleet once and emit the minder's action list; records the tick in the ledger.
     ///
@@ -1267,6 +1301,7 @@ fn run(command: Command) -> Result<Output, Error> {
                     description,
                     block,
                     program,
+                    plan,
                 },
         } => run_fleet_assign(
             lane,
@@ -1274,6 +1309,7 @@ fn run(command: Command) -> Result<Output, Error> {
             description,
             block.as_deref(),
             program.as_deref(),
+            &plan,
         )
         .map(Output::FleetAssign),
         Command::Fleet {
@@ -2136,6 +2172,7 @@ struct AssignInputs {
     writer: ix_board::fleet::assign::AssignCaller,
     relay: relay_core::Relay,
     fleet: ix_board::fleet::FleetConfig,
+    program: ix_board::program_registry::ProgramDefinition,
 }
 
 /// Reads and checks what `fleet assign` and `scope set --lane --block` need: the roster program
@@ -2197,6 +2234,7 @@ fn assign_inputs(
         writer,
         relay,
         fleet,
+        program: definition,
     })
 }
 
@@ -2207,6 +2245,7 @@ fn run_fleet_assign(
     description: Option<String>,
     block: Option<&str>,
     program: Option<&str>,
+    plan: &AssignPlan,
 ) -> Result<ix_board::fleet::assign::AssignReport, Error> {
     use ix_board::fleet::assign;
     let AssignInputs {
@@ -2215,18 +2254,107 @@ fn run_fleet_assign(
         writer,
         mut relay,
         fleet,
+        program,
     } = assign_inputs(lane, refs, description, block, program)?;
     let mut sink = ix_board::fleet::ledger::AssignSink::resolve(&fleet)
         .map_err(|e| assign::AssignError::Ledger(e.to_string()))?;
-    if request.block.is_some() {
+    let mut recording = record_in_plan(&program, &request, &writer.name, plan)?;
+    let sent = if request.block.is_some() {
         let tracker = ix_board::tracker::LinearTracker(LinearGraphQlSource::from_env()?);
-        return Ok(assign::block::assign_block(
-            &mut relay, &mut sink, &tracker, &request, &batch, &writer,
-        )?);
+        assign::block::assign_block(&mut relay, &mut sink, &tracker, &request, &batch, &writer)
+    } else {
+        assign::assign(&mut relay, &mut sink, &request, &batch, &writer)
+    };
+    // A send whose outcome is unknown keeps the plan as recorded: the lane may hold the work.
+    let refused = sent
+        .as_ref()
+        .err()
+        .is_some_and(|error| !matches!(error, assign::AssignError::Send(_)));
+    if let Some((store, recorded)) = recording.as_mut() {
+        if refused {
+            if let Err(error) = ix_board::plan::assign::undo(store, &writer.name, recorded) {
+                eprintln!("plan: the assignment was refused and its record stays: {error}");
+            }
+        } else if let Ok(report) = &sent {
+            match ix_board::plan::assign::dispatched(
+                store,
+                &program,
+                &plan.packs,
+                &writer.name,
+                recorded,
+                &request.lane,
+                report.sent_at_ms,
+            ) {
+                Ok(()) => eprintln!("plan: recorded in batch {}", recorded.batch),
+                Err(error) => eprintln!("plan: the dispatch was not linked to its batch: {error}"),
+            }
+        }
     }
-    Ok(assign::assign(
-        &mut relay, &mut sink, &request, &batch, &writer,
-    )?)
+    Ok(sent?)
+}
+
+/// What the plan shows of an assignment before it is sent, once the program has a plan or names
+/// rule packs: the tickets are recorded when they can be. Without `--require-plan` a record that
+/// cannot be made is a warning and the assignment goes on; with it the assignment is refused.
+fn record_in_plan(
+    program: &ix_board::program_registry::ProgramDefinition,
+    request: &ix_board::fleet::assign::AssignRequest,
+    by: &str,
+    plan: &AssignPlan,
+) -> Result<
+    Option<(
+        ix_board::program_store::RelayStore,
+        ix_board::plan::assign::Recorded,
+    )>,
+    Error,
+> {
+    use ix_board::fleet::assign::AssignError;
+    use ix_board::plan::assign;
+    let unrecorded = |why: String| -> Result<_, Error> {
+        if plan.require_plan {
+            Err(AssignError::Refused(format!(
+                "the assignment cannot be recorded in the plan, so nothing was sent: {why}"
+            ))
+            .into())
+        } else {
+            eprintln!("plan: the assignment is not recorded in the plan: {why}");
+            Ok(None)
+        }
+    };
+    if !assign::configured(program, &plan.packs) {
+        return if plan.require_plan {
+            unrecorded("the program has no plan and no rule pack is named".to_owned())
+        } else {
+            Ok(None)
+        };
+    }
+    let upper = |tickets: &[String]| {
+        tickets
+            .iter()
+            .map(|ticket| ticket.to_ascii_uppercase())
+            .collect::<Vec<_>>()
+    };
+    let wanted = assign::Wanted {
+        tickets: upper(&request.scope.tickets()),
+        lane: request.lane.clone(),
+        repository: plan.repository.clone(),
+        batch: plan.batch.clone(),
+        waits_on: plan.waits_on.clone(),
+        depends_on: upper(&plan.depends_on),
+        risk: plan
+            .risk
+            .clone()
+            .zip(plan.reason.clone())
+            .map(|(level, reason)| ix_board::plan::document::Risk { level, reason }),
+    };
+    let mut store = match ix_board::program_registry::connect() {
+        Ok(store) => store,
+        Err(error) => return unrecorded(error.to_string()),
+    };
+    match assign::record(&mut store, program, &plan.packs, by, &wanted) {
+        Ok(recorded) => Ok(Some((store, recorded))),
+        Err(error) => unrecorded(error.to_string()),
+    }
 }
 
 /// `scope set --lane <lane> --block <slug> <refs>`: label the tickets and write the lane scope

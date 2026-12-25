@@ -8,6 +8,7 @@ use std::fmt::Write;
 use super::cli::{Changed, NO_BASIS, NOT_RECORDED, NextReport, RadiusReport, ShowReport};
 use super::document::{Event, Kind, Plan, Radius, Status};
 use super::edit::RADIUS_SET;
+use super::waves::{Constraint, QueueReport};
 use super::queue::{Withhold, members, repository};
 use crate::work_scope::rfc3339;
 
@@ -50,6 +51,9 @@ fn event_text(event: &Event) -> String {
             let _ = write!(text, ": starts in {to}");
         }
         _ => {}
+    }
+    if event.reached_before_recording {
+        text.push_str(" (reached before recording; time is when it was seen)");
     }
     if !event.members.is_empty() {
         let _ = write!(text, " [{}]", event.members.join(", "));
@@ -156,6 +160,30 @@ fn item_line(plan: &Plan, id: &str, status: &Status) -> String {
         repository(plan, id),
         status_text(status)
     );
+    if let Some(batch) = plan.batch(id) {
+        if !batch.waits_on.is_empty() {
+            let _ = write!(line, "\n    waits on: {}", batch.waits_on.join(", "));
+        }
+        for build in &batch.builds {
+            let _ = write!(
+                line,
+                "\n    build {} [{}]: {}",
+                build.purpose,
+                build.targets.join(", "),
+                build.request.as_deref().unwrap_or("not submitted")
+            );
+        }
+        if let Some(plan) = &batch.verification {
+            let _ = write!(
+                line,
+                "\n    verification: targets [{}], review methods [{}], scope {}, rounds {}",
+                plan.targets.join(", "),
+                plan.review_methods.join(", "),
+                plan.review_scope.as_deref().unwrap_or("not recorded"),
+                plan.review_rounds.map_or_else(|| "not recorded".to_owned(), |n| n.to_string())
+            );
+        }
+    }
     if let Some(change) = plan.change(id) {
         let radius = match &change.radius {
             Some(radius) => radius_text(radius),
@@ -220,6 +248,43 @@ pub(super) fn show(report: &ShowReport) -> String {
                 .filter_map(|id| Some(item_line(plan, id, plan.status(id)?))),
         );
     }
+    if !report.waves.waves.is_empty() {
+        lines.push("Waves, batches that may run together:".to_owned());
+        for wave in &report.waves.waves {
+            let waits = if wave.waits_on.is_empty() {
+                String::new()
+            } else {
+                format!(", after {}", wave.waits_on.join(", "))
+            };
+            lines.push(format!("  wave {}: {}{waits}", wave.wave, wave.batches.join(", ")));
+        }
+    }
+    for batch in &report.waves.cyclic {
+        lines.push(format!("CYCLE: batch {batch} waits on itself, directly or through others"));
+    }
+    for external in &report.waves.external {
+        lines.push(format!("UNRESOLVED WAIT: {external}, which the plan does not hold"));
+    }
+    for row in report.explain.iter().filter(|row| !row.dispatch.is_empty() || !row.projection.is_empty()) {
+        let list = |of: &[Constraint]| {
+            if of.is_empty() {
+                "nothing".to_owned()
+            } else {
+                of.iter().map(|c| format!("{} {}", c.kind, c.on)).collect::<Vec<_>>().join(", ")
+            }
+        };
+        lines.push(format!(
+            "why {}: next withholds for {}; projection delays for {}",
+            row.item,
+            list(&row.dispatch),
+            list(&row.projection)
+        ));
+    }
+    for row in &report.explain {
+        for line in &row.disagreements {
+            lines.push(format!("DISAGREE: {line}"));
+        }
+    }
     if !plan.history.is_empty() {
         lines.push("History:".to_owned());
         lines.extend(
@@ -227,6 +292,59 @@ pub(super) fn show(report: &ShowReport) -> String {
                 .iter()
                 .map(|event| format!("  {}", event_text(event))),
         );
+    }
+    lines.join("\n")
+}
+
+pub(super) fn queue(report: &QueueReport) -> String {
+    let mut lines = vec![format!(
+        "merge queue of program {} (revision {})",
+        report.program, report.revision
+    )];
+    for group in &report.landing {
+        let members = group
+            .members
+            .iter()
+            .map(|member| format!("{}. {} ({})", member.order, member.batch, member.state))
+            .collect::<Vec<_>>();
+        lines.push(format!(
+            "{}. landing group {} {} in {}{}: {}",
+            group.position,
+            group.group,
+            group.repository,
+            group.state,
+            if group.ended { " (ended)" } else { "" },
+            if members.is_empty() { "no batch".to_owned() } else { members.join(", ") }
+        ));
+    }
+    for batch in &report.waiting {
+        let waits = if batch.waits_on.is_empty() {
+            String::new()
+        } else {
+            format!(", waits on {}", batch.waits_on.join(", "))
+        };
+        lines.push(format!(
+            "waiting to merge: batch {} {} in {}{}{waits}",
+            batch.batch,
+            batch.repository,
+            batch.state,
+            batch.lane.as_ref().map_or_else(String::new, |lane| format!(", lane {lane}"))
+        ));
+    }
+    for build in &report.builds {
+        let state = match (&build.failed, &build.state, &build.unread, &build.request) {
+            (Some(failed), ..) => format!("FAILED: {failed}"),
+            (None, Some(state), ..) => state.clone(),
+            (None, None, Some(why), _) => format!("unread: {why}"),
+            (None, None, None, Some(_)) => "submitted".to_owned(),
+            (None, None, None, None) => "not submitted".to_owned(),
+        };
+        lines.push(format!(
+            "build of {} for {}{}: {state}",
+            build.owner,
+            build.purpose,
+            build.request.as_ref().map_or_else(String::new, |id| format!(" ({id})"))
+        ));
     }
     lines.join("\n")
 }

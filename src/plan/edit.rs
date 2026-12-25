@@ -9,7 +9,8 @@ use ix_trace_rs::implements;
 
 use super::controller::{Request, Skipped};
 use super::document::{
-    Batch, Change, Event, Kind, Landing, LandingGroup, Plan, Radius, Risk, Status, Wait,
+    Batch, BatchBuild, Change, Dispatch, Event, Kind, Landing, LandingGroup, Plan, Radius, Risk,
+    Status, Verification, Wait,
 };
 use super::lifecycle::{Lifecycle, Move};
 use super::queue::{container, item, members, queue_of, repository};
@@ -405,6 +406,14 @@ impl<'a> Editor<'a> {
             from: Some(step.from.clone()),
             to: Some(step.to.clone()),
             guard_not_checked: settled.guard_not_checked,
+            reached_before_recording: event.reached_before_recording
+                || self
+                    .rules
+                    .of(kind)?
+                    .pack
+                    .operations
+                    .get(operation)
+                    .is_some_and(|declared| declared.observes),
             ..event
         };
         let next = step.to.clone();
@@ -981,6 +990,10 @@ impl<'a> Editor<'a> {
             repository,
             other_repositories: Vec::new(),
             members: tickets.to_vec(),
+            waits_on: Vec::new(),
+            builds: Vec::new(),
+            dispatch: None,
+            verification: None,
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
             status,
@@ -1028,6 +1041,288 @@ impl<'a> Editor<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Records the batches that must be finished before the batch `name` starts, replacing the
+    /// recorded list; an empty list clears it. A wave is derived from these waits.
+    ///
+    /// # Errors
+    ///
+    /// The batch or one it waits on is not in the plan, a batch waits on itself or twice on one,
+    /// or the waits lead back to the batch.
+    #[implements("FR-075-AC-19")]
+    pub fn batch_waits_on(&mut self, name: &str, on: &[String]) -> Result<(), PlanError> {
+        let current = self
+            .plan
+            .batch(name)
+            .ok_or_else(|| {
+                PlanError::new(
+                    PlanCode::UnknownItem,
+                    format!("the plan has no batch {name}"),
+                )
+            })?
+            .waits_on
+            .clone();
+        check_distinct("--waits-on", on)?;
+        for other in on {
+            if other == name {
+                return Err(PlanError::refused(format!(
+                    "batch {name} cannot wait on itself"
+                )));
+            }
+            if self.plan.batch(other).is_none() {
+                return Err(PlanError::new(
+                    PlanCode::UnknownItem,
+                    format!("the plan has no batch {other} for {name} to wait on"),
+                ));
+            }
+        }
+        if let Some(cycle) = batch_cycle(&self.plan, name, on) {
+            return Err(PlanError::refused(format!(
+                "{name} would wait on itself through {}",
+                cycle.join(" -> ")
+            )));
+        }
+        if current == on {
+            return Err(PlanError::refused(format!(
+                "batch {name} already waits on exactly that"
+            )));
+        }
+        self.batch_mut(name)?.waits_on = on.to_vec();
+        let event = Event {
+            members: on.to_vec(),
+            reason: Some(if on.is_empty() {
+                "waits on no batch".to_owned()
+            } else {
+                "waits on the batches listed".to_owned()
+            }),
+            ..self.event(name)
+        };
+        self.plan.history.push(event);
+        Ok(())
+    }
+
+    /// Records a build the batch `name` needs, or the request ix-build gave it once submitted. A
+    /// purpose already recorded takes the request; a purpose that is new is added last.
+    ///
+    /// # Errors
+    ///
+    /// The batch is not in the plan, or the purpose or request is blank.
+    #[implements("FR-075-AC-20")]
+    pub fn batch_build(
+        &mut self,
+        name: &str,
+        purpose: &str,
+        targets: &[String],
+        request: Option<&str>,
+    ) -> Result<(), PlanError> {
+        if purpose.trim().is_empty() || request.is_some_and(|request| request.trim().is_empty()) {
+            return Err(PlanError::refused(
+                "a build needs a purpose, and a request id when given is not blank",
+            ));
+        }
+        let batch = self.batch_mut(name)?;
+        let found = batch.builds.iter_mut().find(|build| build.purpose == purpose);
+        let said = match (found, request) {
+            (Some(build), Some(request)) => {
+                if !targets.is_empty() {
+                    build.targets = targets.to_vec();
+                }
+                build.request = Some(request.to_owned());
+                build.failed = None;
+                format!("build {purpose} submitted as {request}")
+            }
+            (Some(_), None) => {
+                return Err(PlanError::refused(format!(
+                    "batch {name} already needs a build for {purpose}"
+                )));
+            }
+            (None, request) => {
+                batch.builds.push(BatchBuild {
+                    purpose: purpose.to_owned(),
+                    targets: targets.to_vec(),
+                    request: request.map(str::to_owned),
+                    failed: None,
+                });
+                format!("needs a build for {purpose}")
+            }
+        };
+        let event = Event {
+            reason: Some(said),
+            ..self.event(name)
+        };
+        self.plan.history.push(event);
+        Ok(())
+    }
+
+    /// Records how the batch `name` is to be tested and reviewed, replacing what was recorded.
+    ///
+    /// # Errors
+    ///
+    /// The batch is not in the plan, or nothing is named.
+    #[implements("FR-075-AC-26")]
+    pub fn batch_verify(
+        &mut self,
+        name: &str,
+        verification: Verification,
+    ) -> Result<(), PlanError> {
+        if verification == Verification::default() {
+            return Err(PlanError::refused(
+                "name a target, a review method, a review scope or a round limit",
+            ));
+        }
+        self.batch_mut(name)?.verification = Some(verification);
+        let event = Event {
+            reason: Some("recorded how it is tested and reviewed".to_owned()),
+            ..self.event(name)
+        };
+        self.plan.history.push(event);
+        Ok(())
+    }
+
+    /// Records the assignment that gave the batch `name` to `lane`, and the plan revision it was
+    /// made from, once: the first dispatch is the baseline.
+    ///
+    /// # Errors
+    ///
+    /// The batch is not in the plan.
+    #[implements("FR-075-AC-24")]
+    pub fn batch_dispatched(
+        &mut self,
+        name: &str,
+        lane: &str,
+        assignment_ms: i64,
+        plan_revision: u64,
+    ) -> Result<(), PlanError> {
+        let lane = checked_lane(lane)?;
+        let batch = self.batch_mut(name)?;
+        // The baseline is kept from the first dispatch: a retry of the same assignment adds
+        // nothing, and another lane is not a retry.
+        if let Some(first) = &batch.dispatch {
+            return if first.lane == lane {
+                Ok(())
+            } else {
+                Err(PlanError::refused(format!(
+                    "batch {name} was dispatched to {} as assignment {}; its baseline is kept",
+                    first.lane, first.assignment_ms
+                )))
+            };
+        }
+        batch.dispatch = Some(Dispatch {
+            lane: lane.clone(),
+            assignment_ms,
+            plan_revision,
+            members: batch.members.clone(),
+        });
+        let event = Event {
+            other: Some(lane),
+            reason: Some(format!(
+                "dispatched as assignment {assignment_ms} from plan revision {plan_revision}"
+            )),
+            ..self.event(name)
+        };
+        self.plan.history.push(event);
+        Ok(())
+    }
+
+    /// Records an outcome that the plan saw only after it happened, by one move the lifecycle
+    /// declares from the item's state: the evidence goes in the reason, the event is marked as
+    /// reached before recording, and its time is when it was seen. No intermediate move is made
+    /// and no guard is claimed to hold. A source id already recorded for the item records nothing.
+    ///
+    /// # Errors
+    ///
+    /// The lifecycle declares no such move from the item's state, so the pack must declare the
+    /// move before the outcome can be recorded.
+    #[implements("FR-076-AC-26")]
+    pub fn reconcile(
+        &mut self,
+        id: &str,
+        operation: &str,
+        source: Option<&str>,
+        evidence: &str,
+    ) -> Result<(), PlanError> {
+        if let Some(source) = source
+            && self
+                .plan
+                .history
+                .iter()
+                .any(|event| event.item == id && event.source.as_deref() == Some(source))
+        {
+            return Ok(());
+        }
+        let event = Event {
+            reason: Some(evidence.to_owned()),
+            source: source.map(str::to_owned),
+            reached_before_recording: true,
+            ..self.event(id)
+        };
+        self.step(event, operation, None, None)
+    }
+
+    /// Carries the item `id` through the moves a pack declares for giving it to `lane`
+    /// (`on_assign`), one after another from its state, each only where its lifecycle declares it;
+    /// then the lane is set. A move the guard refuses refuses the whole assignment.
+    ///
+    /// # Errors
+    ///
+    /// The item is final, the lane is malformed, or a move the pack declares is refused.
+    #[implements("FR-075-AC-23")]
+    pub fn assign_on(&mut self, id: &str, lane: &str) -> Result<(), PlanError> {
+        let (kind, _) = self.open(id)?;
+        let lane = checked_lane(lane)?;
+        let wanted: BTreeSet<String> = self
+            .rules
+            .of(kind)
+            .map(|kind| {
+                kind.pack
+                    .operations
+                    .iter()
+                    .filter(|(_, declared)| declared.on_assign)
+                    .map(|(name, _)| name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut made = BTreeSet::new();
+        let mut laned = false;
+        while let Some(operation) = self.next_on_assign(id, &wanted, &made)? {
+            if operation == ASSIGN {
+                self.assign(id, Some(&lane))?;
+                laned = true;
+            } else {
+                self.step(self.event(id), &operation, None, None)?;
+            }
+            made.insert(operation);
+        }
+        if !laned
+            && self
+                .plan
+                .status(id)
+                .is_some_and(|status| status.lane.as_deref() != Some(lane.as_str()))
+        {
+            self.assign(id, Some(&lane))?;
+        }
+        Ok(())
+    }
+
+    /// The operation in `wanted`, not yet `made`, that the lifecycle declares from the item's
+    /// state; none when the item waits, is final or has none.
+    fn next_on_assign(
+        &self,
+        id: &str,
+        wanted: &BTreeSet<String>,
+        made: &BTreeSet<String>,
+    ) -> Result<Option<String>, PlanError> {
+        let (kind, status) = item(&self.plan, id)?;
+        let lifecycle = self.rules.lifecycle(kind, id, status)?;
+        if status.wait.is_some() || lifecycle.is_final(&status.state) {
+            return Ok(None);
+        }
+        Ok(lifecycle
+            .operations(&status.state)
+            .into_iter()
+            .find(|operation| wanted.contains(*operation) && !made.contains(*operation))
+            .map(str::to_owned))
     }
 
     fn batch_mut(&mut self, name: &str) -> Result<&mut Batch, PlanError> {
@@ -1141,6 +1436,10 @@ impl<'a> Editor<'a> {
             repository: first.to_owned(),
             other_repositories: Vec::new(),
             members: taken,
+            waits_on: self.plan.batch(name).map(|old| old.waits_on.clone()).unwrap_or_default(),
+            builds: Vec::new(),
+            dispatch: None,
+            verification: None,
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
             status,
@@ -1180,7 +1479,28 @@ impl<'a> Editor<'a> {
             };
             self.member_step(event, MERGE)?;
         }
+        let from_waits = self
+            .plan
+            .batch(from)
+            .map(|batch| batch.waits_on.clone())
+            .unwrap_or_default();
         self.plan.batches.retain(|batch| batch.name != from);
+        // What waited on the removed batch waits on the one that took its members.
+        for batch in &mut self.plan.batches {
+            for wait in &mut batch.waits_on {
+                if wait == from {
+                    into.clone_into(wait);
+                }
+            }
+            if batch.name == into {
+                batch.waits_on.extend(from_waits.iter().cloned());
+            }
+            let own = batch.name.clone();
+            let mut seen = BTreeSet::new();
+            batch
+                .waits_on
+                .retain(|wait| *wait != own && seen.insert(wait.clone()));
+        }
         self.batch_mut(into)?.members.extend(moved);
         self.follow_repositories(into)?;
         self.check_limits(into)
@@ -1797,25 +2117,46 @@ fn reorder<T>(list: &mut Vec<T>, id: &str, anchor: &str, after: bool, name: impl
 /// `depends_on`, starting and ending with `ticket`; `None` when there is none.
 #[implements("FR-081-AC-2")]
 fn dependency_cycle(plan: &Plan, ticket: &str, depends_on: &[String]) -> Option<Vec<String>> {
-    let of = |node: &str| -> Vec<String> {
-        if node == ticket {
-            return depends_on.to_vec();
-        }
+    cycle_through(ticket, depends_on, |node| {
         plan.change(node)
             .and_then(|change| change.radius.as_ref())
             .map(|radius| radius.depends_on.clone())
             .unwrap_or_default()
+    })
+}
+
+/// The chain of waits that leads from the batch `name` back to itself when it waits on `on`.
+fn batch_cycle(plan: &Plan, name: &str, on: &[String]) -> Option<Vec<String>> {
+    cycle_through(name, on, |node| {
+        plan.batch(node)
+            .map(|batch| batch.waits_on.clone())
+            .unwrap_or_default()
+    })
+}
+
+/// The chain from `start` back to itself when `start` is given the edges `edges`, and every
+/// other node its own from `of`.
+fn cycle_through(
+    start: &str,
+    edges: &[String],
+    of: impl Fn(&str) -> Vec<String>,
+) -> Option<Vec<String>> {
+    let of = |node: &str| -> Vec<String> {
+        if node == start {
+            return edges.to_vec();
+        }
+        of(node)
     };
     let mut seen = BTreeSet::new();
-    let mut path = vec![ticket.to_owned()];
-    let mut stack = vec![of(ticket).into_iter()];
+    let mut path = vec![start.to_owned()];
+    let mut stack = vec![of(start).into_iter()];
     while let Some(next) = stack.last_mut() {
         let Some(node) = next.next() else {
             stack.pop();
             path.pop();
             continue;
         };
-        if node == ticket {
+        if node == start {
             path.push(node);
             return Some(path);
         }
