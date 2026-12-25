@@ -908,7 +908,7 @@ fn declared_list(
 ///
 /// A `[flow]` key is not text.
 #[implements("FR-087-AC-8")]
-fn with_defaults(
+pub(super) fn with_defaults(
     mut sources: SourceArgs,
     program: &str,
     config: Option<&toml::Value>,
