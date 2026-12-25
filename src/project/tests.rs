@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::path::Path;
+
+use ix_trace_rs::implements;
+
+use crate::flow::pack::Pack;
+use crate::plan::document::{Batch, Change, Landing, LandingGroup, Plan, Status, Wait};
+use crate::plan::lifecycle::Lifecycle;
+
+use super::model::{Instant, Projection};
+use super::samples::{Journey, Visit};
+use super::{Input, build};
+
+const NOW_MS: i64 = 1_000_000_000;
+
+fn lifecycle() -> Lifecycle {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs/change");
+    let pack = Pack::load(&dir).expect("the fixture pack loads");
+    Lifecycle::load(&pack).expect("the fixture lifecycle loads")
+}
+
+fn status(state: &str, since_ms: i64, lane: Option<&str>) -> Status {
+    Status {
+        lifecycle: "EXAMPLE-JOB".to_owned(),
+        state: state.to_owned(),
+        since_ms,
+        lane: lane.map(str::to_owned),
+        wait: None,
+        ended: state == "Done",
+    }
+}
+
+fn change(ticket: &str, state: &str, since_ms: i64, lane: Option<&str>) -> Change {
+    Change {
+        ticket: ticket.to_owned(),
+        repository: "o/r".to_owned(),
+        radius: None,
+        status: status(state, since_ms, lane),
+    }
+}
+
+fn batch(name: &str, members: &[&str]) -> Batch {
+    Batch {
+        name: name.to_owned(),
+        repository: "o/r".to_owned(),
+        other_repositories: Vec::new(),
+        members: members.iter().map(|m| (*m).to_owned()).collect(),
+        facts: Default::default(),
+        heads: Default::default(),
+        status: status("Listed", 0, None),
+    }
+}
+
+/// A journey through the whole lifecycle with `making` seconds in Making.
+fn finished(item: &str, making: i64) -> Journey {
+    let stays = [
+        ("Listed", 10),
+        ("Cleared", 20),
+        ("Taken", 30),
+        ("Making", making),
+        ("Checking", 40),
+    ];
+    let mut at = 0;
+    let mut visits = Vec::new();
+    for (stage, seconds) in stays {
+        visits.push(Visit {
+            stage: stage.to_owned(),
+            start: at,
+            end: Some(at + seconds),
+        });
+        at += seconds;
+    }
+    visits.push(Visit {
+        stage: "Done".to_owned(),
+        start: at,
+        end: None,
+    });
+    Journey {
+        item: item.to_owned(),
+        visits,
+    }
+}
+
+fn four_finished() -> Vec<Journey> {
+    [("p1", 100), ("p2", 110), ("p3", 120), ("p4", 130)]
+        .iter()
+        .map(|(item, making)| finished(item, *making))
+        .collect()
+}
+
+fn project(plan: &Plan, journeys: Vec<Journey>, lanes: u32) -> Projection {
+    build(&Input {
+        program: "P",
+        revision: 7,
+        plan,
+        lifecycle: &lifecycle(),
+        lanes,
+        lanes_source: "flag",
+        plan_journeys: Vec::new(),
+        log_journeys: journeys,
+        pull_requests: &[],
+        notes: Vec::new(),
+        now_ms: NOW_MS,
+    })
+}
+
+fn plan_of_two() -> Plan {
+    Plan {
+        changes: vec![
+            change("X-1", "Making", NOW_MS - 30_000, Some("lane-a")),
+            change("X-2", "Listed", NOW_MS - 5_000, None),
+        ],
+        batches: vec![batch("b", &["X-1", "X-2"])],
+        ..Plan::default()
+    }
+}
+
+fn finish_of(projection: &Projection, ticket: &str) -> Instant {
+    projection.batches[0]
+        .tickets
+        .iter()
+        .find(|t| t.ticket == ticket)
+        .unwrap()
+        .finish
+        .clone()
+}
+
+#[test]
+#[implements("FR-083-AC-3", "FR-083-AC-5")]
+fn one_lane_queues_the_second_ticket_behind_the_running_one() {
+    let projection = project(&plan_of_two(), four_finished(), 1);
+    // Making has stays 100..130 (median 115): 85 s left of it, then Checking 40 s.
+    let first = finish_of(&projection, "X-1").span().unwrap();
+    assert_eq!(first.median_ms, NOW_MS + 125_000);
+    // The second starts when the lane frees. It has sat 5 s in Listed, so it needs (10+20+30+115+40) - 5.
+    let second = finish_of(&projection, "X-2").span().unwrap();
+    assert_eq!(second.median_ms, NOW_MS + 125_000 + 210_000);
+    assert!(second.low_ms < second.median_ms && second.median_ms < second.high_ms);
+    assert_eq!(
+        projection.finish.span().unwrap().median_ms,
+        second.median_ms
+    );
+    let path = &projection.critical_path.steps;
+    assert_eq!(
+        path.iter().map(|s| s.ticket.as_str()).collect::<Vec<_>>(),
+        ["X-1", "X-2"]
+    );
+    assert_eq!(path[1].after_by.as_deref(), Some("lane"));
+}
+
+#[test]
+#[implements("FR-083-AC-3")]
+fn two_lanes_run_them_together() {
+    let projection = project(&plan_of_two(), four_finished(), 2);
+    let second = finish_of(&projection, "X-2").span().unwrap();
+    assert_eq!(second.median_ms, NOW_MS + 210_000);
+    assert_eq!(projection.critical_path.steps.len(), 1);
+}
+
+#[test]
+#[implements("FR-083-AC-4")]
+fn a_hold_on_a_ticket_makes_it_wait_for_that_ticket() {
+    let mut plan = plan_of_two();
+    plan.changes[1].status.wait = Some(Wait {
+        reason: "needs the API".to_owned(),
+        on: Some("X-1".to_owned()),
+        since_ms: NOW_MS,
+        by: "me".to_owned(),
+        resumes_to: "Cleared".to_owned(),
+    });
+    let projection = project(&plan, four_finished(), 4);
+    let second = projection.batches[0]
+        .tickets
+        .iter()
+        .find(|t| t.ticket == "X-2")
+        .unwrap();
+    assert!(second.waits_for.iter().any(|w| w.kind == "dependency"));
+    // Starts at X-1's finish, then Cleared, Taken, Making, Checking.
+    assert_eq!(
+        second.finish.span().unwrap().median_ms,
+        NOW_MS + 125_000 + 205_000
+    );
+}
+
+#[test]
+#[implements("FR-083-AC-4")]
+fn a_hold_on_a_person_has_no_estimate_and_says_why() {
+    let mut plan = plan_of_two();
+    plan.changes[1].status.wait = Some(Wait {
+        reason: "owner decides".to_owned(),
+        on: Some("peter".to_owned()),
+        since_ms: NOW_MS,
+        by: "me".to_owned(),
+        resumes_to: "Cleared".to_owned(),
+    });
+    let projection = project(&plan, four_finished(), 4);
+    let reason = finish_of(&projection, "X-2").reason().unwrap().to_owned();
+    assert!(reason.contains("held on peter"), "{reason}");
+    assert!(
+        projection
+            .finish
+            .reason()
+            .unwrap()
+            .contains("1 of 2 open tickets")
+    );
+}
+
+#[test]
+#[implements("FR-083-AC-2", "FR-083-AC-6")]
+fn thin_history_is_no_estimate_not_a_guess() {
+    let projection = project(&plan_of_two(), vec![finished("p1", 100)], 2);
+    let reason = finish_of(&projection, "X-1").reason().unwrap().to_owned();
+    assert!(reason.contains("needs 3"), "{reason}");
+    assert!(projection.backtest.no_estimate.is_some());
+    assert!(projection.critical_path.no_estimate.is_some());
+    let json = serde_json::to_string(&projection).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Projection>(&json).unwrap(),
+        projection
+    );
+}
+
+#[test]
+#[implements("FR-083-AC-6")]
+fn the_backtest_predicts_each_finished_journey_from_the_others() {
+    let projection = project(&plan_of_two(), four_finished(), 2);
+    let test = &projection.backtest;
+    assert_eq!(test.samples, 4);
+    // Actual times are 100 + making; each is predicted by the median of the other three, so the errors are 20, 10, 10 and 20 seconds.
+    assert_eq!(test.median_abs_error_seconds, Some(15));
+    assert_eq!(test.median_signed_error_seconds, Some(0));
+    // Of the four, the predicted ranges (low to high) hold the actual 210 and 220 s of the
+    // journeys with 110 and 120 s in Making, and miss 200 and 230.
+    assert_eq!(test.within_range, 2);
+}
+
+#[test]
+#[implements("FR-083-AC-1")]
+fn merge_order_numbers_tickets_across_batches_of_a_landing_group() {
+    let plan = Plan {
+        changes: vec![
+            change("A-1", "Making", NOW_MS - 1_000, Some("l")),
+            change("A-2", "Making", NOW_MS - 1_000, Some("l")),
+            change("B-1", "Making", NOW_MS - 1_000, Some("l")),
+        ],
+        batches: vec![batch("one", &["A-1", "A-2"]), batch("two", &["B-1"])],
+        landing_groups: vec![LandingGroup {
+            name: "g".to_owned(),
+            repository: "o/r".to_owned(),
+            members: vec![
+                Landing {
+                    batch: "one".to_owned(),
+                    joined_ms: 0,
+                },
+                Landing {
+                    batch: "two".to_owned(),
+                    joined_ms: 0,
+                },
+            ],
+            facts: Default::default(),
+            base: None,
+            requested: None,
+            submitted: None,
+            failed: None,
+            status: status("Listed", 0, None),
+        }],
+        ..Plan::default()
+    };
+    let projection = project(&plan, four_finished(), 3);
+    let orders = projection
+        .batches
+        .iter()
+        .flat_map(|b| &b.tickets)
+        .map(|t| (t.ticket.as_str(), t.merge_order.unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(orders, [("A-1", 1), ("A-2", 2), ("B-1", 3)]);
+    assert_eq!(projection.batches[1].merge_order, Some(2));
+    let last = projection.batches[1].tickets[0]
+        .waits_for
+        .iter()
+        .find(|w| w.kind == "merge_order");
+    assert_eq!(last.unwrap().on.as_deref(), Some("A-2"));
+}
+
+#[test]
+#[implements("FR-083-AC-7")]
+fn the_json_is_one_type_that_reads_back() {
+    let projection = project(&plan_of_two(), four_finished(), 1);
+    let json = serde_json::to_string(&projection).unwrap();
+    let back: Projection = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, projection);
+    assert!(json.contains("\"format\":\"plan-projection/1\""));
+}
+
+#[test]
+#[implements("FR-083-AC-3")]
+fn an_overrun_stage_leaves_the_later_stages_whole() {
+    let plan = Plan {
+        changes: vec![change("X-1", "Making", NOW_MS - 300_000, Some("lane-a"))],
+        batches: vec![batch("b", &["X-1"])],
+        ..Plan::default()
+    };
+    let projection = project(&plan, four_finished(), 1);
+    // Making (median 115 s) has run 300 s: it is due now, and Checking (40 s) is still ahead.
+    let span = finish_of(&projection, "X-1").span().unwrap();
+    assert_eq!(span.median_ms, NOW_MS + 40_000);
+    assert_eq!(span.low_ms, NOW_MS + 40_000);
+    assert_eq!(span.high_ms, NOW_MS + 40_000);
+}
+
+#[test]
+#[implements("FR-083-AC-4")]
+fn a_batch_hold_makes_members_wait_on_it_without_routing_through_the_batch_state() {
+    let mut plan = plan_of_two();
+    plan.batches[0].status.state = "Frozen".to_owned();
+    plan.batches[0].status.wait = Some(Wait {
+        reason: "batch waits for X-1".to_owned(),
+        on: Some("X-1".to_owned()),
+        since_ms: NOW_MS,
+        by: "me".to_owned(),
+        resumes_to: "Frozen".to_owned(),
+    });
+    let projection = project(&plan, four_finished(), 4);
+    let ticket = |id: &str| {
+        projection.batches[0]
+            .tickets
+            .iter()
+            .find(|t| t.ticket == id)
+            .unwrap()
+    };
+    // X-2 starts after X-1's finish
+    // and keeps its own state: 5 s of Listed taken off, then the rest of the path.
+    let second = ticket("X-2");
+    assert!(second.finish.reason().is_none(), "{:?}", second.finish);
+    assert!(second.waits_for.iter().any(|w| w.kind == "hold"));
+    assert_eq!(
+        second.finish.span().unwrap().median_ms,
+        NOW_MS + 125_000 + 210_000
+    );
+}
+
+#[test]
+#[implements("FR-083-AC-3")]
+fn a_batch_lane_does_not_make_every_member_run() {
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Making", NOW_MS - 30_000, None),
+            change("X-2", "Making", NOW_MS - 30_000, None),
+        ],
+        batches: vec![batch("b", &["X-1", "X-2"])],
+        ..Plan::default()
+    };
+    plan.batches[0].status.lane = Some("lane-a".to_owned());
+    let projection = project(&plan, four_finished(), 1);
+    let first = finish_of(&projection, "X-1").span().unwrap();
+    let second = finish_of(&projection, "X-2").span().unwrap();
+    assert!(first.median_ms < second.median_ms);
+}

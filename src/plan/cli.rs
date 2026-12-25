@@ -72,6 +72,9 @@ pub(super) enum Action {
         /// The request id the ask printed.
         request: String,
     },
+    /// Project when each batch of the plan starts and finishes, from the stays that finished.
+    /// Read-only. Needs the change pack; `--json` is the `plan-projection/1` the timeline draws.
+    Project(crate::project::ProjectArgs),
     /// Print what a lane takes next.
     Next {
         /// Lane address server:workspace:tab; by default the caller's.
@@ -570,6 +573,7 @@ impl Action {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Show { .. } => "show",
+            Self::Project(_) => "project",
             Self::BuildState { .. } => "build-state",
             Self::Next { .. } => "next",
             Self::Add { .. } => "add",
@@ -603,7 +607,9 @@ impl Action {
     /// Makes the command's change. `show` and `next` change nothing.
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
-            Self::Show { .. } | Self::Next { .. } | Self::BuildState { .. } => Ok(()),
+            Self::Show { .. } | Self::Next { .. } | Self::BuildState { .. } | Self::Project(_) => {
+                Ok(())
+            }
             Self::Radius { action } => match action {
                 RadiusAction::Set(set) => {
                     let (ticket, edit) = set.edit()?;
@@ -946,6 +952,9 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         let report = radius(&program, ticket)?;
         print(&report, &render::radius(&report), json);
         return Ok(());
+    }
+    if let Action::Project(args) = &command.action {
+        return crate::project::run(&program, command.packs.change_pack.as_deref(), args, json);
     }
     let rules = Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone())))?;
     let merged_within = match &command.action {
