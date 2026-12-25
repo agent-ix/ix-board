@@ -454,8 +454,8 @@ fn engine_keeps_configured_host_budget_and_sources_fit_the_deadline() {
     assert_eq!(budget.commit(commit_start), Duration::from_secs(5));
     assert!(Duration::from_secs(10) + sources + budget.commit(commit_start) <= budget.timeout);
 
-    // Early in a long deadline the sources are capped at the host budget.
-    assert_eq!(budget.sources(started), Duration::from_secs(20));
+    // Sources use the slack a fast engine leaves, not just one host budget.
+    assert_eq!(budget.sources(started), Duration::from_secs(25));
     // Past the deadline every phase gets the minimum, not a panic or an overflow.
     let late = started + Duration::from_secs(40);
     assert_eq!(budget.sources(late), Duration::from_millis(1));

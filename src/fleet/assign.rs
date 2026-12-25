@@ -813,7 +813,7 @@ fn prepare(
         (Some(orchestrator), Some(caller)) if same_lane(orchestrator, &caller.to_string()) => {}
         (None, _) => {
             return Err(AssignError::NotOrchestrator(format!(
-                "lane {} is in no program roster; add it with `ix-board program lane add`",
+                "the program listing lane {} names no orchestrator or coordinator to assign it",
                 request.lane
             )));
         }
