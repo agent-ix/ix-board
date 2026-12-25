@@ -64,6 +64,9 @@ pub struct Totals {
     pub reviews: u64,
     /// Disposition rounds over all reviews.
     pub rounds: u64,
+    /// Distinct heads the reviews and their dispositions name: the review rounds a change pack
+    /// counts.
+    pub heads: u64,
     /// Review records by method.
     pub methods: BTreeMap<String, u64>,
     /// Findings the reviews raised, by severity.
@@ -76,6 +79,7 @@ impl Totals {
     fn merge(&mut self, other: &Self) {
         self.reviews += other.reviews;
         self.rounds += other.rounds;
+        self.heads += other.heads;
         for (method, n) in &other.methods {
             *self.methods.entry(method.clone()).or_default() += n;
         }
@@ -139,12 +143,15 @@ pub struct Report {
 pub(crate) fn ticket_stats(ticket: &str, records: &Records) -> TicketStats {
     let mut reviews = Vec::new();
     let mut totals = Totals::default();
+    let mut heads: BTreeSet<&str> = BTreeSet::new();
     for review in &records.reviews {
         let mut findings = BySeverity::default();
         for f in &review.data.findings {
             findings.add(f.severity);
         }
         let bound = record::bound(records, review);
+        heads.insert(review.head.as_str());
+        heads.extend(bound.iter().map(|d| d.head.as_str()));
         let rounds: BTreeSet<u64> = bound.iter().map(|d| d.round).collect();
         // A finding id repeated in a later round counts once.
         let mut introduced: BTreeMap<&str, Severity> = BTreeMap::new();
@@ -168,6 +175,7 @@ pub(crate) fn ticket_stats(ticket: &str, records: &Records) -> TicketStats {
         totals.add(&stats);
         reviews.push(stats);
     }
+    totals.heads = heads.len() as u64;
     let mut skipped: Vec<Skipped> = records
         .invalid
         .iter()
@@ -271,6 +279,17 @@ mod tests {
     }
 
     fn review(id: &str, minute: u32, sr: &str, method: &str, found: Vec<Finding>) -> MarkerComment {
+        review_at(id, minute, sr, method, found, HEAD)
+    }
+
+    fn review_at(
+        id: &str,
+        minute: u32,
+        sr: &str,
+        method: &str,
+        found: Vec<Finding>,
+        head: &str,
+    ) -> MarkerComment {
         let kind = MarkerKind::Review {
             method,
             lang: "rust",
@@ -284,7 +303,7 @@ mod tests {
         };
         let body = format!(
             "{}\n\n{}",
-            marker(&provenance(), sr, HEAD, &kind).unwrap(),
+            marker(&provenance(), sr, head, &kind).unwrap(),
             data_section(&data).unwrap()
         );
         comment(id, minute, body)
@@ -402,6 +421,20 @@ mod tests {
         assert_eq!(stats.reviews[1].rounds, 0);
         assert_eq!(stats.totals.rounds, 2);
         assert_eq!(stats.totals.fix_introduced.medium, 1);
+    }
+
+    #[trace("FR-084-AC-13")]
+    #[test]
+    fn heads_are_the_distinct_heads_reviewed() {
+        const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let all = vec![
+            review("c1", 1, "SR-001", "code-review", vec![]),
+            review("c2", 2, "SR-002", "gap-analysis", vec![]),
+            review_at("c3", 3, "SR-003", "code-review", vec![], OTHER),
+        ];
+        let stats = ticket_stats("EX-1", &record::read(&all));
+        assert_eq!(stats.totals.reviews, 3);
+        assert_eq!(stats.totals.heads, 2);
     }
 
     #[trace("FR-082-AC-3")]

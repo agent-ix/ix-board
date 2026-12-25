@@ -644,9 +644,10 @@ impl Report {
             });
             lines.push(match &ticket.reviews {
                 Figure::Recorded { value } => format!(
-                    "  reviews: {} records, {} rounds, {} findings raised, {} introduced by fixes",
+                    "  reviews: {} records, {} rounds, {} heads reviewed, {} findings raised, {} introduced by fixes",
                     value.totals.reviews,
                     value.totals.rounds,
+                    value.totals.heads,
                     value.totals.findings.high
                         + value.totals.findings.medium
                         + value.totals.findings.low,

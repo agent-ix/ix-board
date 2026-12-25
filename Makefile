@@ -104,6 +104,16 @@ install-plan-controller:
 	systemctl --user daemon-reload
 	systemctl --user enable --now ix-board-plan-controller@$(PROGRAM).timer
 
+# Install the daily flow round timer for one program: make install-flow-round PROGRAM=FPC
+# The sources come from [flow] of ~/.config/ix-board/config.toml (see docs/cli-reference.md).
+.PHONY: install-flow-round
+install-flow-round:
+	@test -n "$(PROGRAM)" || { echo "name the program: make install-flow-round PROGRAM=<name>"; exit 2; }
+	mkdir -p $(HOME)/.config/systemd/user
+	cp deploy/systemd-user/ix-board-flow-round@.service deploy/systemd-user/ix-board-flow-round@.timer $(HOME)/.config/systemd/user/
+	systemctl --user daemon-reload
+	systemctl --user enable --now ix-board-flow-round@$(PROGRAM).timer
+
 # Install the nightly trace extract timer for one program: make install-trace-extract PROGRAM=FPC
 # Put IX_BOARD_OBLIGATIONS, IX_BOARD_FLOW_PACK, IX_BOARD_FSL and IX_BOARD_TRACE_ROLE in
 # ~/.config/ix-board/trace-extract.env first (see docs/cli-reference.md).

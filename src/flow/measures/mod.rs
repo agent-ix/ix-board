@@ -286,6 +286,8 @@ pub struct ReviewSum {
     pub reviews: u64,
     /// Disposition rounds.
     pub rounds: u64,
+    /// Distinct heads reviewed.
+    pub heads: u64,
     /// Findings raised.
     pub findings: u64,
     /// Findings the fix rounds introduced.
@@ -367,6 +369,7 @@ fn review_sum(figure: &Figure<crate::review::stats::TicketStats>) -> Figure<Revi
                 value: ReviewSum {
                     reviews: value.totals.reviews,
                     rounds: value.totals.rounds,
+                    heads: value.totals.heads,
                     findings: findings(&value.totals.findings),
                     fix_introduced: findings(&value.totals.fix_introduced),
                 },
@@ -561,6 +564,7 @@ fn sum_reviews(lines: &[&TicketLine]) -> Figure<ReviewSum> {
             Figure::Recorded { value } => {
                 total.reviews += value.reviews;
                 total.rounds += value.rounds;
+                total.heads += value.heads;
                 total.findings += value.findings;
                 total.fix_introduced += value.fix_introduced;
             }
