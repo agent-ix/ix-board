@@ -1,0 +1,44 @@
+---
+id: FR-084
+title: Report each ticket's stage time, builds, review rounds and tokens
+type: FR
+relationships:
+  - target: "ix://agent-ix/ix-board/FR-082"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-065"
+    type: depends_on
+  - target: "ix://agent-ix/ix-board/FR-078"
+    type: depends_on
+provenance:
+  source: SWM-1078
+---
+# FR-084: Report each ticket's stage time, builds, review rounds and tokens
+
+## Description
+
+`ix-board flow ticket-report --ticket <key>` (repeatable) SHALL print, per ticket, the time in each stage, the builds, the review rounds and findings, and the tokens by role and model, each read from the record that holds it. A figure with no record is printed as `not recorded` with the reason; it is never defaulted to zero or estimated. It writes nothing.
+
+## Behavior
+
+- Stage time reads an observation log (FR-078) named by `--log` and `--lifecycle`. The log is by change, so `--change TICKET=repository#number` names the changes of a ticket. Time in a state is the time between a reading that enters it and the reading that leaves it; repeated readings of the same state do not split it. The state a change is in now is listed with its start and its time so far is not counted.
+- Builds read ix-build's `builds.jsonl` named by `--builds`: finished requests, queue wait, run time, failures by code, wait causes and hosts. A request written twice counts once; a line that does not parse is left out.
+- Reviews read the review records on the ticket (FR-082) when `--reviews` is given.
+- Tokens read the durable token records of the collector state named by `--tokens` (FR-065) and, with `--live-since`, the live series read from this host's session files. The two are listed side by side and are not added, because they cover different spans and may overlap.
+- A source that was named and could not be read is listed under `unavailable`, the figures that needed it say `not recorded`, and the exit status is 1.
+
+## Acceptance Criteria
+
+| ID | Criteria | Verification |
+|----|----------|--------------|
+| FR-084-AC-1 | Time per stage is the time between state changes, summed over the ticket's changes; repeated readings of a state do not split it. | Test |
+| FR-084-AC-2 | A change the log never read gives `not recorded` for stages. | Test |
+| FR-084-AC-3 | Builds are counted per ticket from `builds.jsonl`, once per request, and an unparseable line is skipped and counted nowhere. | Test |
+| FR-084-AC-4 | Tokens of a ticket are summed by role and model from the durable records and from the live series, listed apart. | Test |
+| FR-084-AC-5 | A token source that was not named, not read, or holds nothing for the ticket gives `not recorded` with the reason. | Test |
+| FR-084-AC-6 | The exit status is 0 when every named source was read and 1 when one was not. | Inspection |
+
+## Dependencies
+
+- [FR-082](./FR-082-review-stats.md), the review figures.
+- [FR-065](./FR-065-retro-cost-per-pr.md), the durable token records and the live series.
+- [FR-078](./FR-078-flow-history.md), the observation log.

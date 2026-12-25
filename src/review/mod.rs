@@ -11,7 +11,7 @@ mod profile;
 pub(crate) mod ready;
 pub(crate) mod record;
 mod sr_file;
-mod stats;
+pub(crate) mod stats;
 
 use std::{
     io::Write,

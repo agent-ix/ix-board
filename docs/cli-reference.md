@@ -586,6 +586,32 @@ pack is missing or invalid, 4 when the log cannot be read or has no reading in t
 window. With `--json` the report is one `flow-report/1` object.
 [FR-077](../spec/functional/FR-077-flow-report.md) gives the rules.
 
+## ix-board flow ticket-report
+
+Print each ticket's time per stage, builds, review rounds and tokens by role and
+model. Each figure is read from its own record; one with no record prints `not
+recorded` and why.
+
+```bash
+ix-board flow ticket-report --ticket SWM-1078 \
+  --log flow.jsonl --lifecycle change --change SWM-1078=example-org/example-repo#42 \
+  --builds ~/.ix/locked-build/state/builds.jsonl \
+  --tokens collector-state.json --live-since 7d --reviews
+```
+
+| Flag | Meaning |
+|------|---------|
+| `--ticket` | the ticket; repeat for more |
+| `--log`, `--lifecycle`, `--change TICKET=CHANGE` | stage time from an observation log; the log is by change, so each ticket names its changes |
+| `--builds` | ix-build's `builds.jsonl`: count, queue wait, run time, failures, wait causes, hosts |
+| `--tokens` | the collector state file whose durable token records are read |
+| `--live-since` | also read this host's session files for that window: the live series, listed beside the durable records and not added to them |
+| `--reviews` | read the review records on each ticket from Linear |
+
+Exit 0 when every source named was read, 1 when one was not, 4 when an argument is
+invalid. With `--json` the report is one `flow-ticket-report/1` object.
+[FR-084](../spec/functional/FR-084-flow-ticket-report.md) gives the rules.
+
 ## ix-board plan
 
 Show and change the stored plan of a program: its changes, batches and landing
