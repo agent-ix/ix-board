@@ -636,7 +636,13 @@ the change since the previous stored round, the longest waits, the batches re-pl
 changes proposed with the figures behind each, and whether each earlier proposal or re-plan
 helped, did not, or is not yet measurable (fewer than 3 tickets finished since). Without
 `--record` it only prints; with it the round is appended as one JSON line to `FILE`, and the next
-round reads that file. Nothing edits a rule. `--json` is the `flow-round/1` record. See
+round reads that file. Nothing edits a rule. `--json` is the `flow-round/1` record.
+
+A source the command line leaves out is read from `[flow]` of `~/.config/ix-board/config.toml`:
+`log`, `builds`, `tokens`, and `pack` for the change pack, with `{program}` in a value standing for
+the program. Without a key, `builds` is `~/.ix/ix-build/state/builds.jsonl` and `tokens` is
+`~/.local/state/ix-team-exporter/session-cost.json`. A ticket is finished when the plan holds it
+in a final state or its stays reach one, so a change merged outside the plan counts. See
 [FR-087](../spec/functional/FR-087-flow-round.md).
 
 ## ix-board plan
@@ -670,7 +676,7 @@ and a move states what the caller did or saw.
 | `show [item]` | Prints the plan, or one item with its history |
 | `next [--lane <lane>]` | Prints what the lane takes next, then the rest of its queue and what waits |
 | `add <ticket>… --repository <owner/name>` | Puts tickets in the plan |
-| `batch create <name> <ticket>… [--lane <lane>]` | Groups changes into a batch; they may be of several repositories |
+| `batch create <name> <ticket>… [--lane <lane>] [--risk <level> --reason <text>]` | Groups changes into a batch; they may be of several repositories. `--risk` records that level on each member that has none, which a round reads |
 | `batch add`, `batch remove <name> <ticket>…` | Changes the members of a batch |
 | `batch split <name> --into <new> <ticket>…` | Moves members to a new batch |
 | `batch merge <into> <from>` | Appends one batch to another |

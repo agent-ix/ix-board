@@ -120,6 +120,11 @@ fn the_pack_and_the_binary_are_named_by_the_caller() {
         if command.get_name() == "extract-traces" {
             continue;
         }
+        // The reports read the change pack through `--change-pack`, for its lifecycle, and run no
+        // evaluator.
+        if ["ticket-report", "batch-report", "round"].contains(&command.get_name()) {
+            continue;
+        }
         for (argument, variable) in [("pack", "IX_BOARD_FLOW_PACK"), ("fsl", "IX_BOARD_FSL")] {
             // A report reads a log and runs no evaluator.
             if command.get_name() == "report" && argument == "fsl" {

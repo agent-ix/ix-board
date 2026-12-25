@@ -320,6 +320,10 @@ pub struct TicketLine {
     pub repository: String,
     /// The plan's risk level.
     pub risk: Figure<String>,
+    /// Whether its stays reach a final state of the lifecycle, whatever state the plan holds the
+    /// change in: a change merged outside the plan is still Planned there.
+    #[serde(default)]
+    pub ended: bool,
     /// Working and waiting time.
     pub work_wait: Figure<WorkWait>,
     /// Planned against actual.
@@ -447,6 +451,7 @@ pub fn ticket_line(
                 .map(|risk| risk.level.clone()),
             format!("the plan records no risk level for {ticket}"),
         ),
+        ended: span.is_some_and(|span| span.ended_at.is_some()),
         work_wait,
         comparison: Comparison {
             time_seconds: Side {

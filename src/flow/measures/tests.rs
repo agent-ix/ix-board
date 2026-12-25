@@ -233,6 +233,28 @@ fn a_finished_ticket_sets_planned_and_actual_files_and_risk_side_by_side() {
 }
 
 #[test]
+#[trace("FR-086-AC-4")]
+fn a_ticket_has_ended_when_its_stays_reach_a_final_state_whatever_the_plan_says() {
+    let mut planned = change("A-1", Some("high"), &[], &[]);
+    planned.status.ended = false;
+    let ended = ticket_line(
+        &planned,
+        &report(None),
+        Some(span_of(0, 500)),
+        Figure::missing("x"),
+    );
+    assert!(ended.ended);
+    let working = Span {
+        work_start: Some(0),
+        ended_at: None,
+    };
+    for span in [Some(working), None] {
+        let line = ticket_line(&planned, &report(None), span, Figure::missing("x"));
+        assert!(!line.ended);
+    }
+}
+
+#[test]
 #[trace("FR-086-AC-5")]
 fn files_never_recorded_and_missing_sources_are_not_recorded_never_zero() {
     let change = change("A-1", None, &["a.rs"], &[]);

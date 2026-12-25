@@ -2880,6 +2880,49 @@ fn wide(reason: &str) -> Radius {
 }
 
 #[test]
+#[trace("FR-081-AC-8")]
+fn a_batch_gives_its_members_without_a_level_the_level_and_keeps_the_others() {
+    let mut desk = Desk::with_jobs(3);
+    desk.done("radius set", |e| {
+        e.radius_set("EX-2", wide("it changes a stored format"))
+    });
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets(1..=3), None)
+    });
+    let level = |desk: &Desk, number: usize| {
+        desk.plan
+            .change(&format!("EX-{number}"))
+            .and_then(|change| change.radius.as_ref())
+            .and_then(|radius| radius.risk.clone())
+    };
+    let routine = Risk {
+        level: "routine".to_owned(),
+        reason: "one repository".to_owned(),
+    };
+    desk.done("batch risk", |e| e.batch_risk("B1", &routine));
+    assert_eq!(level(&desk, 1), Some(routine.clone()));
+    assert_eq!(level(&desk, 3), Some(routine));
+    assert_eq!(level(&desk, 2).unwrap().level, "wide");
+
+    let error = desk.refused(|e| {
+        e.batch_risk(
+            "B1",
+            &Risk {
+                level: "enormous".to_owned(),
+                reason: "x".to_owned(),
+            },
+        )
+    });
+    assert!(error.message.contains("is not a risk level"), "{error}");
+    let routine = Risk {
+        level: "routine".to_owned(),
+        reason: "x".to_owned(),
+    };
+    let error = desk.refused(|e| e.batch_risk("B9", &routine));
+    assert!(error.message.contains("no batch B9"), "{error}");
+}
+
+#[test]
 #[trace("FR-081-AC-2")]
 fn radius_set_records_the_parts_named_and_keeps_the_earlier_radius_in_the_history() {
     let mut desk = Desk::with_jobs(2);

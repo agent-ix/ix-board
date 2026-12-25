@@ -990,6 +990,46 @@ impl<'a> Editor<'a> {
         self.check_limits(name)
     }
 
+    /// Records `risk` as the risk level of each member of the batch `name` whose radius has none;
+    /// a member with a level keeps it. A round reads these levels, so a batch is planned with them.
+    ///
+    /// # Errors
+    ///
+    /// The batch is not in the plan, or the level is not one the change pack declares or has no
+    /// reason.
+    #[implements("FR-081-AC-8")]
+    pub fn batch_risk(&mut self, name: &str, risk: &Risk) -> Result<(), PlanError> {
+        self.check_risk(risk)?;
+        let members: Vec<String> = self
+            .plan
+            .batch(name)
+            .ok_or_else(|| {
+                PlanError::new(
+                    PlanCode::UnknownItem,
+                    format!("the plan has no batch {name}"),
+                )
+            })?
+            .members
+            .clone();
+        for ticket in members {
+            let has_level = self
+                .plan
+                .change(&ticket)
+                .and_then(|change| change.radius.as_ref())
+                .is_some_and(|radius| radius.risk.is_some());
+            if !has_level {
+                self.radius_set(
+                    &ticket,
+                    RadiusEdit {
+                        risk: Some(risk.clone()),
+                        ..RadiusEdit::default()
+                    },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     fn batch_mut(&mut self, name: &str) -> Result<&mut Batch, PlanError> {
         self.plan
             .batches
