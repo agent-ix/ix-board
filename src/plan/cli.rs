@@ -169,7 +169,7 @@ pub(super) enum Action {
 pub(super) enum RadiusAction {
     /// Record parts of a change's blast radius; a part not named stays as it was. The history
     /// keeps the radius before and after.
-    Set(RadiusSet),
+    Set(Box<RadiusSet>),
     /// Print a change's blast radius and the earlier ones its history keeps.
     Show {
         /// The ticket of a change in the plan.
