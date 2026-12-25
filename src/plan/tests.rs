@@ -2145,7 +2145,8 @@ fn a_merged_change_whose_ticket_is_open_and_whose_pack_does_not_close_it_waits_f
 
 /// Runs one recorded sequence of plan commands against the fixture packs and the facts it says
 /// the sources give. A step names its command and may say what it expects: `refused` is words of
-/// the refusal and `code` its stable code. The case ends with the states it expects, and may list
+/// the refusal and `code` its stable code; a `controller` step lists what it expects not made
+/// (`not_made`: item, operation, words of the reason, none when absent). The case ends with the states it expects, and may list
 /// every batch of the plan with its members (`batches`) and the facts the plan gives for tickets
 /// (`facts`).
 fn replay_plan_case(case: &serde_json::Value) {
@@ -2162,6 +2163,7 @@ fn replay_plan_case(case: &serde_json::Value) {
         .unwrap()
         .with_observations(Box::new(sources.clone()));
     let mut desk = Desk::new(rules);
+    let left = std::cell::RefCell::new(Vec::new());
     for step in case["steps"].as_array().unwrap() {
         match step["cmd"].as_str().unwrap_or_default() {
             "say" => {
@@ -2210,7 +2212,11 @@ fn replay_plan_case(case: &serde_json::Value) {
                 "landing create" => e.landing_create(&text("group"), REPO, None),
                 "landing add" => e.landing_add(&text("group"), &text("batch")),
                 "assign" => e.assign(&text("item"), Some(step["lane"].as_str().unwrap_or(LANE))),
-                "controller" => e.controller(),
+                "controller" => {
+                    e.controller()?;
+                    *left.borrow_mut() = std::mem::take(&mut e.skipped);
+                    Ok(())
+                }
                 "say" | "advance" => Ok(()),
 
                 other => panic!("{name}: no command {other}"),
@@ -2225,7 +2231,11 @@ fn replay_plan_case(case: &serde_json::Value) {
                 }
             }
             None => {
+                left.borrow_mut().clear();
                 desk.done(&text("cmd"), make);
+                if text("cmd") == "controller" {
+                    assert_not_made(name, &step["expect"]["not_made"], &left.borrow());
+                }
             }
         }
     }
@@ -2278,6 +2288,23 @@ fn replay_plan_case(case: &serde_json::Value) {
         );
     }
     replay_plan_facts(name, case, &desk);
+}
+
+/// The moves a controller step listed as not made against the case's `not_made`, absent for none:
+/// each has the item, the operation and words of the reason, in order.
+fn assert_not_made(name: &str, wanted: &serde_json::Value, listed: &[super::controller::Skipped]) {
+    let wanted = wanted.as_array().map(Vec::as_slice).unwrap_or_default();
+    assert_eq!(wanted.len(), listed.len(), "{name}: not made: {listed:?}");
+    for (want, got) in wanted.iter().zip(listed) {
+        assert_eq!(want["item"].as_str().unwrap(), got.item, "{name}: not made");
+        assert_eq!(
+            want["operation"].as_str().unwrap(),
+            got.operation,
+            "{name}: not made"
+        );
+        let words = want["reason"].as_str().unwrap();
+        assert!(got.reason.contains(words), "{name}: not made: {got:?}");
+    }
 }
 
 /// The facts the plan gives for a set of tickets, as a recorded case lists them: a boolean is the

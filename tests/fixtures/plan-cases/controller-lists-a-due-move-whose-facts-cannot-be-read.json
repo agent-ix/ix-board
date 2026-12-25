@@ -1,0 +1,13 @@
+{
+  "case": "controller-lists-a-due-move-whose-facts-cannot-be-read",
+  "source": "SWM-1024: a change at Checking whose facts the sources do not know. The controller makes no move, changes nothing, and lists the due move with the reason, as on the live Refs refusals.",
+  "say": {},
+  "steps": [
+    { "cmd": "add", "count": 1 },
+    { "cmd": "move", "item": "EX-1", "operations": ["clear"] },
+    { "cmd": "assign", "item": "EX-1" },
+    { "cmd": "move", "item": "EX-1", "operations": ["begin", "present"] },
+    { "cmd": "controller", "expect": { "not_made": [ { "item": "EX-1", "operation": "finish", "reason": "no pull request of EX-1 was read" } ] } }
+  ],
+  "state": { "EX-1": "Checking" }
+}
