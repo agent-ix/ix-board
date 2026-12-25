@@ -147,6 +147,9 @@ pub struct Actuals {
     /// Tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// The files it changed, by their paths in the repositories.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 /// One ticket and its pull request in one repository.

@@ -572,13 +572,43 @@ impl PullRequestReads {
     ///
     /// The repository is malformed or not readable, or GitHub could not be asked.
     pub fn main_head(&self, repository: &str) -> Result<String, String> {
+        self.main_target(repository, "oid")?
+            .get("oid")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                format!("GitHub did not give the head of the main branch of {repository}")
+            })
+    }
+
+    /// The state of the checks on the head of the default branch of `repository`
+    /// (`owner/name`), in one request: GitHub's rollup (`SUCCESS`, `FAILURE`, `ERROR`,
+    /// `PENDING` or `EXPECTED`), or `NONE` when the head has no checks.
+    ///
+    /// # Errors
+    ///
+    /// The repository is malformed or not readable, or GitHub could not be asked.
+    #[implements("FR-085-AC-8")]
+    pub fn main_check_state(&self, repository: &str) -> Result<String, String> {
+        let target =
+            self.main_target(repository, "... on Commit { statusCheckRollup { state } }")?;
+        Ok(target
+            .get("statusCheckRollup")
+            .and_then(|rollup| rollup.get("state"))
+            .and_then(serde_json::Value::as_str)
+            .map_or_else(|| "NONE".to_owned(), str::to_owned))
+    }
+
+    /// The target commit of the default branch of `repository`, with the fields `selection`
+    /// asks for.
+    fn main_target(&self, repository: &str, selection: &str) -> Result<Value, String> {
         let graphql = self.graphql.as_ref().map_err(Clone::clone)?;
         let (owner, name) = repository
             .split_once('/')
             .filter(|(owner, name)| valid_repository_part(owner) && valid_repository_part(name))
             .ok_or_else(|| format!("{repository} is not owner/name"))?;
         let query = format!(
-            "query {{ repository(owner: {}, name: {}) {{ defaultBranchRef {{ target {{ oid }} }} }} }}",
+            "query {{ repository(owner: {}, name: {}) {{ defaultBranchRef {{ target {{ {selection} }} }} }} }}",
             string_literal(owner),
             string_literal(name)
         );
@@ -592,12 +622,8 @@ impl PullRequestReads {
             .and_then(|data| data.get("repository"))
             .and_then(|repository| repository.get("defaultBranchRef"))
             .and_then(|branch| branch.get("target"))
-            .and_then(|target| target.get("oid"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                format!("GitHub did not give the head of the main branch of {repository}")
-            })
+            .cloned()
+            .ok_or_else(|| format!("GitHub did not give the main branch of {repository}"))
     }
 
     /// Every open pull request in `repositories` (`owner/name`), one query per page across all
@@ -798,6 +824,35 @@ mod tests {
             Some("test-token".to_owned()),
             Duration::from_secs(5),
         )
+    }
+
+    fn rollup(state: Option<&str>) -> String {
+        serde_json::json!({"data": {"repository": {"defaultBranchRef": {"target": {
+            "statusCheckRollup": state.map(|state| serde_json::json!({"state": state}))
+        }}}}})
+        .to_string()
+    }
+
+    #[trace("FR-085-AC-8")]
+    #[test]
+    fn the_check_state_of_main_is_one_request_and_no_checks_is_none() {
+        let bodies = vec![
+            rollup(Some("FAILURE")),
+            rollup(Some("ERROR")),
+            rollup(Some("SUCCESS")),
+            rollup(None),
+            serde_json::json!({"errors": [{"message": "rate limited"}]}).to_string(),
+        ];
+        let (address, server) = fixture::serve(bodies);
+        let reads = reads(address);
+        let state = |reads: &PullRequestReads| reads.main_check_state("agent-ix/ix-board");
+        assert_eq!(state(&reads).unwrap(), "FAILURE");
+        assert_eq!(state(&reads).unwrap(), "ERROR");
+        assert_eq!(state(&reads).unwrap(), "SUCCESS");
+        assert_eq!(state(&reads).unwrap(), "NONE");
+        assert!(state(&reads).unwrap_err().contains("rate limited"));
+        assert!(reads.main_check_state("not-a-repository").is_err());
+        assert_eq!(server.join().unwrap().len(), 5);
     }
 
     #[trace("FR-041-AC-25")]

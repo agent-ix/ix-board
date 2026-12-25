@@ -24,6 +24,7 @@ provenance:
 - Builds read ix-build's `builds.jsonl` named by `--builds`: finished requests, queue wait, run time, failures by code, wait causes and hosts. A request written twice counts once; a line that does not parse is left out.
 - Reviews read the review records on the ticket (FR-082) when `--reviews` is given.
 - Tokens read the durable token records of the collector state named by `--tokens` (FR-065) and, with `--live-since`, the live series read from this host's session files. The two are listed side by side and are not added, because they cover different spans and may overlap.
+- With `--change-pack` the stages are also split into working and waiting time and listed as segments, as [FR-086](./FR-086-flow-measures.md) says.
 - A source that was named and could not be read is listed under `unavailable`, the figures that needed it say `not recorded`, and the exit status is 1.
 
 ## Acceptance Criteria

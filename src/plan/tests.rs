@@ -3324,6 +3324,28 @@ fn a_batch_takes_the_repository_of_its_first_remaining_member() {
 }
 
 #[test]
+#[trace("FR-086-AC-7")]
+fn radius_set_records_the_files_a_change_changed_and_replaces_the_list() {
+    let mut desk = Desk::with_jobs(1);
+    desk.line("radius set EX-1 --actual-file src/a.rs --actual-file src/b.rs")
+        .unwrap();
+    let files = |desk: &Desk| {
+        desk.plan
+            .change("EX-1")
+            .unwrap()
+            .radius
+            .clone()
+            .unwrap()
+            .actuals
+            .unwrap()
+            .files
+    };
+    assert_eq!(files(&desk), ["src/a.rs", "src/b.rs"]);
+    desk.line("radius set EX-1 --actual-file src/c.rs").unwrap();
+    assert_eq!(files(&desk), ["src/c.rs"]);
+}
+
+#[test]
 #[trace("FR-081-AC-7")]
 fn radius_set_records_size_complexity_consequence_estimate_and_actuals_by_declared_names() {
     let mut desk = Desk::with_jobs(1);

@@ -102,6 +102,8 @@ pub struct RadiusEdit {
     pub actual_time: Option<u64>,
     /// The tokens it took.
     pub actual_tokens: Option<u64>,
+    /// The files it changed.
+    pub actual_files: Option<Vec<String>>,
 }
 
 #[cfg(test)]
@@ -125,6 +127,7 @@ impl From<Radius> for RadiusEdit {
             clear_estimate: false,
             actual_time: actuals.time_s,
             actual_tokens: actuals.tokens,
+            actual_files: given(actuals.files),
         }
     }
 }
@@ -1565,6 +1568,9 @@ impl<'a> Editor<'a> {
         }
         if edit.actual_tokens.is_some() {
             after.actuals.get_or_insert_default().tokens = edit.actual_tokens;
+        }
+        if let Some(files) = edit.actual_files {
+            after.actuals.get_or_insert_default().files = files;
         }
         if before.clone().unwrap_or_default() == after {
             return Err(PlanError::refused(format!(

@@ -237,3 +237,49 @@ fn a_ticket_with_no_review_record_is_not_recorded_rather_than_zero() {
     );
     assert_eq!(unread, None);
 }
+
+#[test]
+#[trace("FR-084-AC-4", "FR-086-AC-6")]
+fn the_ticket_report_reads_back_as_the_same_value() {
+    use crate::flow::measures;
+    use crate::project::samples::{Journey, Visit};
+    let journeys = [Journey {
+        item: "r#1".to_owned(),
+        visits: vec![Visit {
+            stage: "Making".to_owned(),
+            start: 10,
+            end: Some(70),
+        }],
+    }];
+    let found = measures::segments(&journeys, None, 100);
+    let report = super::Report {
+        format: "flow-ticket-report/1".to_owned(),
+        tickets: vec![super::TicketReport {
+            ticket: "T-1".to_owned(),
+            stages: Figure::missing("no log"),
+            work_wait: measures::work_wait(&found),
+            segments: Figure::Recorded { value: found },
+            builds: Figure::Recorded {
+                value: super::Builds {
+                    count: 2,
+                    ..super::Builds::default()
+                },
+            },
+            reviews: Figure::missing("none"),
+            tokens: tokens(
+                "T-1",
+                Err("no --tokens named"),
+                Err("no --live-since named"),
+            ),
+        }],
+        unavailable: vec![crate::flow::Unavailable {
+            source: "builds.jsonl".to_owned(),
+            reason: "gone".to_owned(),
+        }],
+    };
+    let json = serde_json::to_string(&report).unwrap();
+    let back: super::Report = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.tickets, report.tickets);
+    assert_eq!(back.unavailable, report.unavailable);
+    assert_eq!(serde_json::to_string(&back).unwrap(), json);
+}

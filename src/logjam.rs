@@ -7,8 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::logjam_facts::WaitFacts;
 use crate::model::{Issue, IssueId, PullRequestStatus, WorkflowStateType, WorkspaceSnapshot};
 use crate::scope_activity::{PAUSED_STATE, epoch, has_open_prerequisite, last_activity_at};
 
@@ -18,17 +19,21 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_STUCK_AFTER_SECONDS: u64 = 30 * 60;
 /// Text printed where a cause, action or owner has no structured source.
 pub const NOT_RECORDED: &str = "not recorded";
-/// Causes the report never reads: a stuck ticket they explain shows `not_recorded`.
-pub const CAUSES_NOT_READ: [&str; 3] = ["build_queue", "failing_main", "waiting_on_owner"];
 
 /// Why a ticket is stuck, from structured facts only.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cause {
     /// A direct prerequisite is not completed or canceled.
     Dependency,
     /// A linked pull request is open or a draft.
     Review,
+    /// The plan holds the ticket on the owner.
+    WaitingOnOwner,
+    /// The ticket has an ix-build request queued or admitted.
+    BuildQueue,
+    /// The main branch of a repository of the ticket fails its checks.
+    FailingMain,
     /// The shared Linear allowance is in a server cooldown.
     ApiLimit,
     /// No structured fact explains the wait.
@@ -36,7 +41,7 @@ pub enum Cause {
 }
 
 /// One stuck ticket.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Flag {
     /// Ticket identifier.
     pub ticket: String,
@@ -44,6 +49,8 @@ pub struct Flag {
     pub title: String,
     /// Seconds since the ticket's last activity.
     pub idle_seconds: u64,
+    /// Unix milliseconds the ticket became stuck: its last activity plus the threshold.
+    pub stuck_since_ms: i64,
     /// The cause of the wait.
     pub cause: Cause,
     /// What the cause names: blocker tickets or pull requests; empty when none.
@@ -55,7 +62,7 @@ pub struct Flag {
 }
 
 /// The logjam report.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LogjamReport {
     /// The report's schema version.
     pub schema_version: u32,
@@ -65,13 +72,16 @@ pub struct LogjamReport {
     pub snapshot_fetched_at: i64,
     /// The threshold in seconds.
     pub stuck_after_seconds: u64,
-    /// Causes this report does not read.
-    pub causes_not_read: Vec<&'static str>,
+    /// Causes whose source was not read, so a ticket they explain shows `not_recorded`.
+    pub causes_not_read: Vec<String>,
+    /// Why each of `causes_not_read` was not read.
+    pub not_read_reasons: BTreeMap<String, String>,
     /// Stuck tickets, longest idle first.
     pub flags: Vec<Flag>,
 }
 
 /// Everything the report reads.
+#[derive(Clone)]
 pub struct LogjamInput<'a> {
     /// The program name.
     pub program: &'a str,
@@ -85,6 +95,8 @@ pub struct LogjamInput<'a> {
     pub stuck_after_seconds: u64,
     /// End of the shared Linear server cooldown, Unix seconds, when one is active.
     pub api_limit_until: Option<i64>,
+    /// The plan's owner holds, the build queue and the state of main.
+    pub facts: &'a WaitFacts,
 }
 
 /// Flags every started leaf ticket of the program idle for longer than the threshold.
@@ -94,7 +106,10 @@ pub struct LogjamInput<'a> {
     "FR-085-AC-2",
     "FR-085-AC-3",
     "FR-085-AC-4",
-    "FR-085-AC-5"
+    "FR-085-AC-5",
+    "FR-085-AC-7",
+    "FR-085-AC-8",
+    "FR-085-AC-9"
 )]
 pub fn build(input: &LogjamInput<'_>) -> LogjamReport {
     let by_id: BTreeMap<IssueId, &Issue> = input
@@ -127,7 +142,7 @@ pub fn build(input: &LogjamInput<'_>) -> LogjamReport {
             let at = last_activity_at(issue).as_deref().and_then(epoch)?;
             (at < cutoff).then(|| {
                 let idle = u64::try_from(input.now.saturating_sub(at)).unwrap_or(0);
-                flag(issue, idle, &by_id, api_limited)
+                flag(issue, idle, &by_id, api_limited, input)
             })
         })
         .collect();
@@ -136,83 +151,200 @@ pub fn build(input: &LogjamInput<'_>) -> LogjamReport {
             .cmp(&a.idle_seconds)
             .then_with(|| a.ticket.cmp(&b.ticket))
     });
+    let not_read = if flags.is_empty() {
+        BTreeMap::new()
+    } else {
+        not_read(input.facts, &flags)
+    };
     LogjamReport {
         schema_version: SCHEMA_VERSION,
         program: input.program.to_owned(),
         snapshot_fetched_at: input.snapshot.fetched_at,
         stuck_after_seconds: input.stuck_after_seconds,
-        causes_not_read: CAUSES_NOT_READ.to_vec(),
+        causes_not_read: not_read.keys().cloned().collect(),
+        not_read_reasons: not_read,
         flags,
     }
 }
 
-fn flag(issue: &Issue, idle_seconds: u64, by_id: &BTreeMap<IssueId, &Issue>, api: bool) -> Flag {
+/// The causes whose source was not read for a flagged ticket, with why.
+fn not_read(facts: &WaitFacts, flags: &[Flag]) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    if let Err(reason) = &facts.build_queue {
+        found.insert("build_queue".to_owned(), reason.clone());
+    }
+    match &facts.failing_main {
+        Err(reason) => {
+            found.insert("failing_main".to_owned(), reason.clone());
+        }
+        Ok(_) => {
+            let unread = flags
+                .iter()
+                .find_map(|flag| facts.main_unread.get(&flag.ticket.to_ascii_uppercase()));
+            if let Some(reason) = unread {
+                found.insert("failing_main".to_owned(), reason.clone());
+            }
+        }
+    }
+    found
+}
+
+/// Builds the report with the owner holds alone, and when something is stuck reads the build
+/// queue and the checks of main once, for the flagged tickets only, and builds it again.
+#[must_use]
+#[implements("FR-085-AC-7", "FR-085-AC-8")]
+pub fn build_reading(
+    input: &LogjamInput<'_>,
+    read: impl FnOnce(&BTreeSet<String>) -> WaitFacts,
+) -> LogjamReport {
+    let first = build(input);
+    if first.flags.is_empty() {
+        return first;
+    }
+    let flagged = first
+        .flags
+        .iter()
+        .map(|flag| flag.ticket.to_ascii_uppercase())
+        .collect();
+    let facts = read(&flagged);
+    build(&LogjamInput {
+        facts: &facts,
+        ..input.clone()
+    })
+}
+
+/// Cause, evidence, action and owner of a stuck ticket.
+type Explained = (Cause, Vec<String>, String, String);
+
+fn flag(
+    issue: &Issue,
+    idle_seconds: u64,
+    by_id: &BTreeMap<IssueId, &Issue>,
+    api: bool,
+    input: &LogjamInput<'_>,
+) -> Flag {
     let assignee = || {
         issue
             .assignee_name
             .clone()
             .unwrap_or_else(|| NOT_RECORDED.to_owned())
     };
-    let (cause, evidence, action, owner) = if has_open_prerequisite(issue, by_id) {
-        let open: Vec<&Issue> = issue
-            .blocked_by
-            .iter()
-            .filter_map(|id| by_id.get(id).copied())
-            .filter(|blocker| {
-                !matches!(
-                    blocker.state_type,
-                    WorkflowStateType::Completed | WorkflowStateType::Canceled
+    let key = issue.identifier.to_ascii_uppercase();
+    let (cause, evidence, action, owner) = dependency(issue, by_id, &assignee)
+        .or_else(|| review(issue, &assignee))
+        .or_else(|| waiting_on_owner(&key, input.facts))
+        .or_else(|| build_queue(&key, input.facts, &assignee))
+        .or_else(|| failing_main(&key, input.facts, &assignee))
+        .or_else(|| {
+            api.then(|| {
+                (
+                    Cause::ApiLimit,
+                    Vec::new(),
+                    "wait for the Linear cooldown to end".to_owned(),
+                    assignee(),
                 )
             })
-            .collect();
-        let names: Vec<String> = open.iter().map(|b| b.identifier.clone()).collect();
-        let action = if names.is_empty() {
-            "find the unrecorded prerequisite".to_owned()
-        } else {
-            format!("finish or unblock {}", names.join(", "))
-        };
-        let owner = open
-            .iter()
-            .find_map(|blocker| blocker.assignee_name.clone())
-            .unwrap_or_else(assignee);
-        (Cause::Dependency, names, action, owner)
-    } else if let Some(pr) = issue.pull_requests.iter().find(|pr| {
-        matches!(
-            pr.status,
-            PullRequestStatus::Open | PullRequestStatus::Draft
-        )
-    }) {
-        let name = format!("{}#{}", pr.repo, pr.number);
-        let action = if pr.status == PullRequestStatus::Draft {
-            format!("mark {name} ready or close it")
-        } else {
-            format!("review and merge {name}")
-        };
-        (Cause::Review, vec![pr.url.clone()], action, assignee())
-    } else if api {
-        (
-            Cause::ApiLimit,
-            Vec::new(),
-            "wait for the Linear cooldown to end".to_owned(),
-            assignee(),
-        )
-    } else {
-        (
-            Cause::NotRecorded,
-            Vec::new(),
-            NOT_RECORDED.to_owned(),
-            assignee(),
-        )
-    };
+        })
+        .unwrap_or_else(|| {
+            (
+                Cause::NotRecorded,
+                Vec::new(),
+                NOT_RECORDED.to_owned(),
+                assignee(),
+            )
+        });
+    let last_activity = input
+        .now
+        .saturating_sub(i64::try_from(idle_seconds).unwrap_or(i64::MAX));
+    let threshold = i64::try_from(input.stuck_after_seconds).unwrap_or(i64::MAX);
     Flag {
         ticket: issue.identifier.clone(),
         title: issue.title.clone(),
         idle_seconds,
+        stuck_since_ms: last_activity.saturating_add(threshold).saturating_mul(1000),
         cause,
         evidence,
         action,
         owner,
     }
+}
+
+fn dependency(
+    issue: &Issue,
+    by_id: &BTreeMap<IssueId, &Issue>,
+    assignee: &dyn Fn() -> String,
+) -> Option<Explained> {
+    if !has_open_prerequisite(issue, by_id) {
+        return None;
+    }
+    let open: Vec<&Issue> = issue
+        .blocked_by
+        .iter()
+        .filter_map(|id| by_id.get(id).copied())
+        .filter(|blocker| {
+            !matches!(
+                blocker.state_type,
+                WorkflowStateType::Completed | WorkflowStateType::Canceled
+            )
+        })
+        .collect();
+    let names: Vec<String> = open.iter().map(|b| b.identifier.clone()).collect();
+    let action = if names.is_empty() {
+        "find the unrecorded prerequisite".to_owned()
+    } else {
+        format!("finish or unblock {}", names.join(", "))
+    };
+    let owner = open
+        .iter()
+        .find_map(|blocker| blocker.assignee_name.clone())
+        .unwrap_or_else(assignee);
+    Some((Cause::Dependency, names, action, owner))
+}
+
+fn review(issue: &Issue, assignee: &dyn Fn() -> String) -> Option<Explained> {
+    let pr = issue.pull_requests.iter().find(|pr| {
+        matches!(
+            pr.status,
+            PullRequestStatus::Open | PullRequestStatus::Draft
+        )
+    })?;
+    let name = format!("{}#{}", pr.repo, pr.number);
+    let action = if pr.status == PullRequestStatus::Draft {
+        format!("mark {name} ready or close it")
+    } else {
+        format!("review and merge {name}")
+    };
+    Some((Cause::Review, vec![pr.url.clone()], action, assignee()))
+}
+
+fn waiting_on_owner(key: &str, facts: &WaitFacts) -> Option<Explained> {
+    let reason = facts.owner_holds.get(key)?;
+    Some((
+        Cause::WaitingOnOwner,
+        vec![reason.clone()],
+        "the owner answers the plan hold, then release it".to_owned(),
+        crate::logjam_facts::OWNER.to_owned(),
+    ))
+}
+
+fn build_queue(key: &str, facts: &WaitFacts, assignee: &dyn Fn() -> String) -> Option<Explained> {
+    let requests = facts.build_queue.as_ref().ok()?.get(key)?;
+    Some((
+        Cause::BuildQueue,
+        requests.clone(),
+        "wait for ix-build to admit the queued request".to_owned(),
+        assignee(),
+    ))
+}
+
+fn failing_main(key: &str, facts: &WaitFacts, assignee: &dyn Fn() -> String) -> Option<Explained> {
+    let repos = facts.failing_main.as_ref().ok()?.get(key)?;
+    Some((
+        Cause::FailingMain,
+        repos.clone(),
+        format!("fix the failing checks of main in {}", repos.join(", ")),
+        assignee(),
+    ))
 }
 
 impl Cause {
@@ -222,6 +354,9 @@ impl Cause {
         match self {
             Self::Dependency => "dependency",
             Self::Review => "review",
+            Self::WaitingOnOwner => "waiting on the owner",
+            Self::BuildQueue => "build queue",
+            Self::FailingMain => "failing main",
             Self::ApiLimit => "api limit",
             Self::NotRecorded => NOT_RECORDED,
         }
@@ -231,11 +366,15 @@ impl Cause {
 /// Renders the report as text.
 #[must_use]
 pub fn render_text(report: &LogjamReport) -> String {
+    let not_read = if report.causes_not_read.is_empty() {
+        String::new()
+    } else {
+        format!("; not read: {}", report.causes_not_read.join(", "))
+    };
     let mut lines = vec![format!(
-        "Logjam of {} (idle over {}m; not read: {})",
+        "Logjam of {} (idle over {}m{not_read})",
         report.program,
         report.stuck_after_seconds / 60,
-        report.causes_not_read.join(", ")
     )];
     if report.flags.is_empty() {
         lines.push("  (nothing stuck)".to_owned());
@@ -327,6 +466,7 @@ mod tests {
             now: NOW,
             stuck_after_seconds: DEFAULT_STUCK_AFTER_SECONDS,
             api_limit_until: limit,
+            facts: &WaitFacts::default(),
         })
     }
 
@@ -407,7 +547,7 @@ mod tests {
         assert_eq!(flag.owner, NOT_RECORDED);
         let text = render_text(&report);
         assert!(text.contains("cause not recorded; action not recorded; owner not recorded"));
-        assert!(text.contains("waiting_on_owner"));
+        assert!(text.contains("not read: build_queue, failing_main"));
     }
 
     #[test]
@@ -464,6 +604,7 @@ mod tests {
             now: NOW,
             stuck_after_seconds: DEFAULT_STUCK_AFTER_SECONDS,
             api_limit_until: None,
+            facts: &WaitFacts::default(),
         });
         let tickets: Vec<_> = report.flags.iter().map(|f| f.ticket.as_str()).collect();
         assert_eq!(tickets, ["SWM-5"]);
@@ -513,5 +654,198 @@ mod tests {
         let report = run(vec![parent, child, older], None);
         let tickets: Vec<_> = report.flags.iter().map(|f| f.ticket.as_str()).collect();
         assert_eq!(tickets, ["SWM-3", "SWM-2"]);
+    }
+
+    fn with_facts(issues: Vec<Issue>, facts: &WaitFacts) -> LogjamReport {
+        let members = issues
+            .iter()
+            .map(|i| i.identifier.to_ascii_uppercase())
+            .collect();
+        let snapshot = WorkspaceSnapshot {
+            projects: Vec::new(),
+            issues,
+            fetched_at: NOW,
+        };
+        build(&LogjamInput {
+            program: "p",
+            snapshot: &snapshot,
+            members: &members,
+            now: NOW,
+            stuck_after_seconds: DEFAULT_STUCK_AFTER_SECONDS,
+            api_limit_until: Some(NOW + 60),
+            facts,
+        })
+    }
+
+    fn facts() -> WaitFacts {
+        WaitFacts {
+            owner_holds: BTreeMap::from([("SWM-1".to_owned(), "needs a decision".to_owned())]),
+            build_queue: Ok(BTreeMap::from([(
+                "SWM-2".to_owned(),
+                vec!["s:r1".to_owned()],
+            )])),
+            failing_main: Ok(BTreeMap::from([(
+                "SWM-3".to_owned(),
+                vec!["agent-ix/ix-board".to_owned()],
+            )])),
+            main_unread: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    #[trace("FR-085-AC-7")]
+    fn a_queued_build_is_the_build_queue_below_dependency_and_review() {
+        let mut reviewing = issue("SWM-2", 3600);
+        reviewing.pull_requests = vec![pr(PullRequestStatus::Open)];
+        let report = with_facts(vec![issue("SWM-2", 3600)], &facts());
+        assert_eq!(report.flags[0].cause, Cause::BuildQueue);
+        assert_eq!(report.flags[0].evidence, ["s:r1"]);
+        assert_eq!(report.flags[0].owner, "Ada");
+        let report = with_facts(vec![reviewing], &facts());
+        assert_eq!(report.flags[0].cause, Cause::Review);
+        let unread = WaitFacts {
+            build_queue: Err("ix-build: not found".to_owned()),
+            ..facts()
+        };
+        let report = with_facts(vec![issue("SWM-2", 3600)], &unread);
+        assert_eq!(report.flags[0].cause, Cause::ApiLimit);
+        assert!(report.causes_not_read.iter().any(|c| c == "build_queue"));
+        assert_eq!(
+            report.not_read_reasons["build_queue"],
+            "ix-build: not found"
+        );
+    }
+
+    #[test]
+    #[trace("FR-085-AC-8")]
+    fn a_failing_main_explains_a_ticket_after_the_causes_above_it() {
+        let report = with_facts(vec![issue("SWM-3", 3600)], &facts());
+        assert_eq!(report.flags[0].cause, Cause::FailingMain);
+        assert_eq!(report.flags[0].evidence, ["agent-ix/ix-board"]);
+        assert_eq!(
+            report.flags[0].action,
+            "fix the failing checks of main in agent-ix/ix-board"
+        );
+        let unread = WaitFacts {
+            failing_main: Err("rate limited".to_owned()),
+            ..facts()
+        };
+        let report = with_facts(vec![issue("SWM-3", 3600)], &unread);
+        assert_eq!(report.flags[0].cause, Cause::ApiLimit);
+        assert!(report.causes_not_read.iter().any(|c| c == "failing_main"));
+    }
+
+    #[test]
+    #[trace("FR-085-AC-9")]
+    fn a_plan_hold_on_the_owner_names_the_owner_as_the_party_awaited() {
+        let report = with_facts(vec![issue("SWM-1", 3600)], &facts());
+        let flag = &report.flags[0];
+        assert_eq!(flag.cause, Cause::WaitingOnOwner);
+        assert_eq!(flag.evidence, ["needs a decision"]);
+        assert_eq!(flag.owner, "owner");
+        assert_eq!(flag.cause.text(), "waiting on the owner");
+    }
+
+    #[test]
+    #[trace("FR-085-AC-11")]
+    fn the_stuck_mark_begins_when_the_limit_is_passed() {
+        let report = run(vec![issue("SWM-1", 3600)], None);
+        assert_eq!(report.flags[0].stuck_since_ms, (NOW - 3600 + 1800) * 1000);
+    }
+
+    #[test]
+    #[trace("FR-085-AC-7", "FR-085-AC-8")]
+    fn a_clean_run_lists_no_cause_as_not_read() {
+        let report = run(vec![issue("SWM-1", 60)], None);
+        assert!(report.flags.is_empty());
+        assert!(report.causes_not_read.is_empty());
+        assert!(report.not_read_reasons.is_empty());
+        let report = run(vec![issue("SWM-1", 3600)], None);
+        assert_eq!(report.causes_not_read, ["build_queue", "failing_main"]);
+    }
+
+    #[test]
+    #[trace("FR-085-AC-8")]
+    fn an_unreadable_repository_drops_failing_main_only_for_its_tickets() {
+        let facts = WaitFacts {
+            failing_main: Ok(BTreeMap::from([(
+                "SWM-3".to_owned(),
+                vec!["o/a".to_owned()],
+            )])),
+            main_unread: BTreeMap::from([("SWM-4".to_owned(), "o/b: boom".to_owned())]),
+            ..facts()
+        };
+        let report = with_facts(vec![issue("SWM-3", 3600), issue("SWM-4", 3500)], &facts);
+        assert_eq!(report.flags[0].cause, Cause::FailingMain);
+        assert_eq!(report.flags[1].cause, Cause::ApiLimit);
+        assert_eq!(report.not_read_reasons["failing_main"], "o/b: boom");
+        let report = with_facts(vec![issue("SWM-3", 3600)], &facts);
+        assert!(
+            report.causes_not_read.is_empty()
+                || !report.causes_not_read.iter().any(|c| c == "failing_main")
+        );
+    }
+
+    #[test]
+    #[trace("FR-085-AC-7", "FR-085-AC-8")]
+    fn the_build_queue_and_main_are_read_once_and_only_when_something_is_stuck() {
+        let members = BTreeSet::from(["SWM-1".to_owned(), "SWM-2".to_owned()]);
+        let owner_only = WaitFacts::default();
+        let run_with = |idles: [i64; 2], reads: &mut Vec<Vec<String>>| {
+            let snapshot = WorkspaceSnapshot {
+                projects: Vec::new(),
+                issues: vec![issue("SWM-1", idles[0]), issue("SWM-2", idles[1])],
+                fetched_at: NOW,
+            };
+            build_reading(
+                &LogjamInput {
+                    program: "p",
+                    snapshot: &snapshot,
+                    members: &members,
+                    now: NOW,
+                    stuck_after_seconds: DEFAULT_STUCK_AFTER_SECONDS,
+                    api_limit_until: None,
+                    facts: &owner_only,
+                },
+                |flagged| {
+                    reads.push(flagged.iter().cloned().collect());
+                    facts()
+                },
+            )
+        };
+        let mut reads = Vec::new();
+        let clean = run_with([60, 60], &mut reads);
+        assert!(reads.is_empty());
+        assert!(clean.flags.is_empty());
+        let report = run_with([60, 3600], &mut reads);
+        assert_eq!(reads, [["SWM-2"]]);
+        // The second pass has the facts: SWM-2 is in the build queue.
+        assert_eq!(report.flags[0].cause, Cause::BuildQueue);
+        assert!(report.causes_not_read.is_empty());
+    }
+
+    #[test]
+    #[trace("FR-085-AC-12")]
+    fn failing_main_is_listed_unread_with_the_reason_when_github_is_off() {
+        let off = WaitFacts {
+            failing_main: Err(crate::logjam_facts::GITHUB_OFF.to_owned()),
+            ..facts()
+        };
+        let report = with_facts(vec![issue("SWM-3", 3600)], &off);
+        assert_eq!(report.flags[0].cause, Cause::ApiLimit);
+        assert_eq!(report.causes_not_read, ["failing_main"]);
+        assert_eq!(
+            report.not_read_reasons["failing_main"],
+            "not read: GitHub reads off"
+        );
+    }
+
+    #[test]
+    #[trace("FR-085-AC-4")]
+    fn the_report_reads_back_as_the_same_value() {
+        let report = with_facts(vec![issue("SWM-1", 3600), issue("SWM-2", 3000)], &facts());
+        let json = serde_json::to_string(&report).unwrap();
+        let back: LogjamReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, report);
     }
 }

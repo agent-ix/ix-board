@@ -238,6 +238,10 @@ pub(super) struct RadiusSet {
     /// The tokens it took.
     #[arg(long, value_name = "N")]
     actual_tokens: Option<u64>,
+    /// A file the change changed, by its path in the repository, recorded when its ticket
+    /// closes; repeat for each. Replaces the recorded list.
+    #[arg(long = "actual-file", value_name = "PATH")]
+    actual_files: Vec<String>,
 }
 
 /// `name=N`.
@@ -310,6 +314,7 @@ impl RadiusSet {
             clear_estimate: self.clear_estimate,
             actual_time: self.actual_time,
             actual_tokens: self.actual_tokens,
+            actual_files: (!self.actual_files.is_empty()).then(|| self.actual_files.clone()),
         };
         Ok((id(&self.ticket), edit))
     }

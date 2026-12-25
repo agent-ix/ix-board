@@ -279,7 +279,7 @@ impl Observations for Live {
 }
 
 /// Runs `command`, a program and its arguments, without a shell, and returns what it printed.
-pub(super) fn run_command(command: &[String]) -> Result<String, String> {
+pub(crate) fn run_command(command: &[String]) -> Result<String, String> {
     let (program, arguments) = command
         .split_first()
         .ok_or_else(|| "the pack declares an empty command".to_owned())?;

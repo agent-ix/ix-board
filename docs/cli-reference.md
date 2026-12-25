@@ -603,6 +603,7 @@ ix-board flow ticket-report --ticket SWM-1078 \
 |------|---------|
 | `--ticket` | the ticket; repeat for more |
 | `--log`, `--lifecycle`, `--change TICKET=CHANGE` | stage time from an observation log; the log is by change, so each ticket names its changes |
+| `--change-pack` | the lifecycle that says which stages are working and which are waiting |
 | `--builds` | ix-build's `builds.jsonl`: count, queue wait, run time, failures, wait causes, hosts |
 | `--tokens` | the collector state file whose durable token records are read |
 | `--live-since` | also read this host's session files for that window: the live series, listed beside the durable records and not added to them |
@@ -611,6 +612,18 @@ ix-board flow ticket-report --ticket SWM-1078 \
 Exit 0 when every source named was read, 1 when one was not, 4 when an argument is
 invalid. With `--json` the report is one `flow-ticket-report/1` object.
 [FR-084](../spec/functional/FR-084-flow-ticket-report.md) gives the rules.
+
+### ix-board flow batch-report
+
+```bash
+ix-board flow batch-report --program P --change-pack DIR [--batch NAME] [--log FILE --change T=r#n] [--builds FILE] [--tokens FILE] [--reviews] [--json]
+```
+
+Per batch of the program's plan: its time (first member in work to last member ended), working and
+waiting time, and by risk level the plan's time, builds, tokens and files next to the recorded
+ones. A figure with no record prints `not recorded` and why. Record the files a change changed with
+`ix-board plan radius set TICKET --actual-file PATH`. See
+[FR-086](../spec/functional/FR-086-flow-measures.md).
 
 ## ix-board plan
 
@@ -656,7 +669,7 @@ and a move states what the caller did or saw.
 | `release <item>` | Ends the wait; the item returns to the state it left |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the rest go on |
 | `controller` | Makes the moves the landing group pack declares due, and lists those it could not make |
-| `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>] [--clear-depends-on] [--clear-repo] [--clear-files]` | Records parts of a change's blast radius; a list given replaces the recorded one, a clear flag empties it, parts not named stay |
+| `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>] [--clear-depends-on] [--clear-repo] [--clear-files] [--actual-file <path>]…` | Records parts of a change's blast radius, and with `--actual-file` the files it changed, once its ticket closes; a list given replaces the recorded one, a clear flag empties it, parts not named stay |
 | `radius show <ticket>` | Prints a change's blast radius and the earlier ones |
 
 ### Blast radius and risk
@@ -672,6 +685,8 @@ ix-board plan radius set TEAM-1 --depends-on TEAM-0 --repo example-org/example-r
 `pack.json`); `ix-board` knows no level by name. Each `radius set` adds an event
 to the history with the radius before in `from` and after in `to`, so the
 planned radius can be compared with what the change turned out to touch.
+`--actual-file <path>` (repeatable, replacing the list) records the files the change
+changed when its ticket closes; `flow batch-report` sets them beside the planned files.
 `plan show` prints each change's radius, and a change that is not finished and
 has none as `not recorded; needs blast radius before coding` (in JSON, under
 `radius_not_recorded`).

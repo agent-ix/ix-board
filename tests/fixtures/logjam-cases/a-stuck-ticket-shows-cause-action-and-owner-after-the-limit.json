@@ -1,0 +1,64 @@
+{
+  "case": "a-stuck-ticket-shows-cause-action-and-owner-after-the-limit",
+  "source": "A started ticket with an open pull request, replayed at idle times around the 30 minute limit. The mark begins after the limit and not before.",
+  "stuck_after_seconds": 1800,
+  "issue": {
+    "id": "id-SWM-1",
+    "identifier": "SWM-1",
+    "title": "a ticket in review",
+    "description": null,
+    "state": "In Progress",
+    "state_name": "In Progress",
+    "state_type": "started",
+    "parent_id": null,
+    "team_key": "SWM",
+    "assignee_id": null,
+    "assignee_name": "Ada",
+    "project_id": null,
+    "project_milestone_id": null,
+    "priority": 0.0,
+    "sort_order": 0.0,
+    "blocked_by": [],
+    "created_at": null,
+    "updated_at": null,
+    "attachment_urls": [],
+    "attachments_complete": true,
+    "started_at": null,
+    "completed_at": null,
+    "pull_requests": [
+      {
+        "url": "https://github.com/agent-ix/ix-board/pull/7",
+        "repo": "ix-board",
+        "number": 7,
+        "status": "open",
+        "draft": false,
+        "created_at": null,
+        "merged_at": null,
+        "updated_at": null
+      }
+    ],
+    "labels": [],
+    "labels_complete": true
+  },
+  "replay": [
+    { "idle_seconds": 60, "flagged": null },
+    { "idle_seconds": 1799, "flagged": null },
+    { "idle_seconds": 1800, "flagged": null },
+    {
+      "idle_seconds": 1801,
+      "flagged": {
+        "cause": "review",
+        "action": "review and merge ix-board#7",
+        "owner": "Ada"
+      }
+    },
+    {
+      "idle_seconds": 7200,
+      "flagged": {
+        "cause": "review",
+        "action": "review and merge ix-board#7",
+        "owner": "Ada"
+      }
+    }
+  ]
+}

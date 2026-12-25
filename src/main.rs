@@ -245,6 +245,9 @@ enum Command {
         /// Idle time past which a started ticket is stuck (for example 30m, 2h).
         #[arg(long, default_value = "30m", value_parser = ix_board::agents::parse_duration)]
         stuck_after: u64,
+        /// Do not read GitHub: the failing-main cause is not read.
+        #[arg(long)]
+        no_pull_requests: bool,
     },
     /// List unprojected open and completed tickets in the scope's project teams.
     Orphans {
@@ -3899,8 +3902,14 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         Command::Logjam {
             program,
             stuck_after,
-        } => logjam(&mut service, program.as_deref(), stuck_after)
-            .map(|report| Output::Logjam(Box::new(report))),
+            no_pull_requests,
+        } => logjam(
+            &mut service,
+            program.as_deref(),
+            stuck_after,
+            no_pull_requests,
+        )
+        .map(|report| Output::Logjam(Box::new(report))),
         Command::Scope {
             command: scope_cli::ScopeCommand::Blocks { program },
         } => scope_blocks(&mut service, program.as_deref())
@@ -5469,6 +5478,7 @@ fn logjam(
     service: &mut ReadService<LinearGraphQlSource>,
     program: Option<&str>,
     stuck_after_seconds: u64,
+    no_pull_requests: bool,
 ) -> Result<ix_board::logjam::LogjamReport, Error> {
     let definition = ix_board::program_registry::select_configured(program).map_err(Error::from)?;
     let snapshot = service.workspace_snapshot()?;
@@ -5486,14 +5496,23 @@ fn logjam(
         .map_or(0, |duration| {
             i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
         });
-    Ok(ix_board::logjam::build(&ix_board::logjam::LogjamInput {
-        program: definition.name(),
-        snapshot: &snapshot,
-        members: &members,
-        now,
-        stuck_after_seconds,
-        api_limit_until,
-    }))
+    let plan = &definition.scope().plan;
+    let owner_only = ix_board::logjam_facts::WaitFacts {
+        owner_holds: ix_board::logjam_facts::owner_holds(plan),
+        ..ix_board::logjam_facts::WaitFacts::default()
+    };
+    Ok(ix_board::logjam::build_reading(
+        &ix_board::logjam::LogjamInput {
+            program: definition.name(),
+            snapshot: &snapshot,
+            members: &members,
+            now,
+            stuck_after_seconds,
+            api_limit_until,
+            facts: &owner_only,
+        },
+        |flagged| ix_board::logjam_facts::read_live(plan, flagged, no_pull_requests),
+    ))
 }
 
 /// `scope blocks`: the program's Blocks from the snapshot labels, the roster lanes' relay

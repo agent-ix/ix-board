@@ -13,8 +13,11 @@ use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use super::log::Observation;
+use super::measures::{self, Segment, WorkWait};
 use super::pack::time_text;
 use super::{FlowCode, FlowError, Unavailable, log, print};
+use crate::plan::lifecycle::Lifecycle;
+use crate::project::samples;
 use crate::review::stats::{self, TicketStats};
 use crate::session_cost::{
     Counts, LocalRoots, SeriesKey, TokenRecord, TrackerKeys, read_local, read_token_records,
@@ -33,16 +36,27 @@ pub struct TicketReportArgs {
     /// Tracker ticket key, such as SWM-12; repeat for each ticket.
     #[arg(long = "ticket", required = true)]
     pub tickets: Vec<String>,
+    /// Where each figure is read from.
+    #[command(flatten)]
+    pub sources: SourceArgs,
+}
+
+/// The records the per-ticket figures are read from.
+#[derive(Args, Debug)]
+pub struct SourceArgs {
     /// The change a ticket's stage time is read from, `TICKET=repository#number`; repeatable. The
     /// observation log names changes, not tickets.
     #[arg(long = "change", value_name = "TICKET=CHANGE")]
     pub changes: Vec<String>,
     /// An observation log written by `flow history` or `flow watch`.
-    #[arg(long, value_name = "FILE", requires = "lifecycle")]
+    #[arg(long, value_name = "FILE")]
     pub log: Option<PathBuf>,
-    /// The pack's lifecycle, the name its log lines carry.
+    /// The pack's lifecycle, the name its log lines carry; the change pack's by default.
     #[arg(long)]
     pub lifecycle: Option<String>,
+    /// The change pack whose lifecycle says which states are working and which are waiting.
+    #[arg(long, value_name = "DIR", env = "IX_BOARD_PLAN_CHANGE_PACK")]
+    pub change_pack: Option<PathBuf>,
     /// The ix-build `builds.jsonl` of the host that ran the builds.
     #[arg(long, value_name = "FILE")]
     pub builds: Option<PathBuf>,
@@ -71,13 +85,12 @@ fn parse_window(text: &str) -> Result<u64, String> {
 }
 
 /// A figure with its record, or the reason it has none.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Figure<T> {
     /// Read from a record.
     Recorded {
         /// The figure.
-        #[serde(flatten)]
         value: T,
     },
     /// No record: a source was not named, not read, or holds nothing for the ticket.
@@ -88,7 +101,7 @@ pub enum Figure<T> {
 }
 
 impl<T> Figure<T> {
-    fn missing(reason: impl Into<String>) -> Self {
+    pub(crate) fn missing(reason: impl Into<String>) -> Self {
         Self::NotRecorded {
             reason: reason.into(),
         }
@@ -96,7 +109,7 @@ impl<T> Figure<T> {
 }
 
 /// Seconds in each state of a ticket's changes.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageTimes {
     /// Seconds in each state that was left, summed over the changes. A reading with no state
     /// counts under `unknown`.
@@ -107,7 +120,7 @@ pub struct StageTimes {
 }
 
 /// The last reading of one change.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Current {
     /// The state, or `unknown`.
     pub state: String,
@@ -116,7 +129,7 @@ pub struct Current {
 }
 
 /// The build figures of a ticket.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Builds {
     /// Finished requests recorded.
     pub count: usize,
@@ -135,7 +148,7 @@ pub struct Builds {
 }
 
 /// Tokens of one role and model.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TokenRow {
     /// Role of the agent, `unknown` when it was not told.
     pub role: String,
@@ -154,23 +167,27 @@ pub struct TokenRow {
 }
 
 /// The tokens of a ticket from the two kinds of source.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
     /// From the durable records of series the collector has retired.
     pub durable: Figure<Vec<TokenRow>>,
     /// From the live series: calls in session files on this host in the window.
     pub live: Figure<Vec<TokenRow>>,
     /// The two cover different spans and may overlap, so they are not added.
-    pub note: &'static str,
+    pub note: String,
 }
 
 /// One ticket's report.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TicketReport {
     /// The ticket.
     pub ticket: String,
     /// Time per stage.
     pub stages: Figure<StageTimes>,
+    /// Working and waiting time, by the lifecycle's states.
+    pub work_wait: Figure<WorkWait>,
+    /// Each stay as a timeline segment.
+    pub segments: Figure<Vec<Segment>>,
     /// Builds.
     pub builds: Figure<Builds>,
     /// Review methods, rounds and findings.
@@ -180,10 +197,10 @@ pub struct TicketReport {
 }
 
 /// The report over every ticket asked for.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     /// `flow-ticket-report/1`.
-    pub format: &'static str,
+    pub format: String,
     /// One entry per ticket, in the order asked.
     pub tickets: Vec<TicketReport>,
     /// Sources that were named and not read.
@@ -340,7 +357,7 @@ pub(crate) fn tokens(
             Ok(series) => rows_of(ticket, series.iter(), "the live session series"),
             Err(reason) => Figure::missing(reason),
         },
-        note: NOTE,
+        note: NOTE.to_owned(),
     }
 }
 
@@ -391,6 +408,7 @@ impl Report {
                 }
                 Figure::NotRecorded { reason } => format!("  stages: not recorded ({reason})"),
             });
+            lines.push(render_work_wait(&ticket.work_wait));
             lines.push(match &ticket.builds {
                 Figure::Recorded { value } => format!(
                     "  builds: {} (queue wait {}, run {}, {} failed)",
@@ -447,7 +465,32 @@ impl Report {
     }
 }
 
-fn duration(seconds: u64) -> String {
+fn render_work_wait(figure: &Figure<WorkWait>) -> String {
+    match figure {
+        Figure::Recorded { value } => {
+            let mut parts = vec![format!(
+                "working {}, waiting {}",
+                duration(value.working_seconds),
+                duration(value.waiting_seconds)
+            )];
+            for stage in &value.stages {
+                parts.push(match (&stage.kind, &stage.reason) {
+                    (measures::Kind::NotRecorded, reason) => format!(
+                        "{} not recorded ({})",
+                        stage.stage,
+                        reason.as_deref().unwrap_or("no reason")
+                    ),
+                    (kind, _) => format!("{} {kind:?} {}", stage.stage, duration(stage.seconds))
+                        .to_lowercase(),
+                });
+            }
+            format!("  working/waiting: {}", parts.join("; "))
+        }
+        Figure::NotRecorded { reason } => format!("  working/waiting: not recorded ({reason})"),
+    }
+}
+
+pub(super) fn duration(seconds: u64) -> String {
     match seconds {
         0..60 => format!("{seconds}s"),
         60..3600 => format!("{}m", seconds / 60),
@@ -479,9 +522,54 @@ pub(crate) fn reviews_of(
     }
 }
 
-/// Reads the named sources and prints the report; false when a source named was not read.
-#[implements("FR-084-AC-6")]
-pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError> {
+/// Everything the named sources gave, read once for any number of tickets.
+pub(super) struct Gathered {
+    lifecycle: Option<Lifecycle>,
+    changes: BTreeMap<String, BTreeSet<String>>,
+    log: Result<Vec<(i64, Observation)>, String>,
+    builds: Result<BTreeMap<String, Builds>, String>,
+    durable: Result<Vec<TokenRecord>, String>,
+    live: Result<BTreeMap<SeriesKey, Counts>, String>,
+    tracker: Result<Box<dyn Tracker>, String>,
+    /// Sources that were named and not read.
+    pub(super) unavailable: Vec<Unavailable>,
+}
+
+impl Gathered {
+    pub(super) fn lifecycle(&self) -> Option<&Lifecycle> {
+        self.lifecycle.as_ref()
+    }
+}
+
+fn gather_pack(
+    args: &SourceArgs,
+    note: &mut dyn FnMut(&str, &str),
+) -> (Option<Lifecycle>, Option<String>) {
+    let Some(dir) = &args.change_pack else {
+        return (None, None);
+    };
+    let loaded = super::pack::Pack::load(dir)
+        .map_err(|error| error.message)
+        .and_then(|pack| {
+            Lifecycle::load(&pack)
+                .map(|lifecycle| (lifecycle, pack.lifecycle))
+                .map_err(|error| error.to_string())
+        });
+    match loaded {
+        Ok((lifecycle, name)) => (Some(lifecycle), Some(name)),
+        Err(reason) => {
+            note("change pack", &reason);
+            (None, None)
+        }
+    }
+}
+
+/// Reads the named sources.
+///
+/// # Errors
+///
+/// A `--change` that is not `TICKET=CHANGE`.
+pub(super) fn gather(args: &SourceArgs, tickets: &[String]) -> Result<Gathered, FlowError> {
     let changes = changes_by_ticket(&args.changes)?;
     let mut unavailable = Vec::new();
     let mut note = |source: &str, reason: &str| {
@@ -490,22 +578,27 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
             reason: reason.to_owned(),
         });
     };
-
-    let lifecycle = args.lifecycle.as_deref().unwrap_or_default();
-    let log: Result<Vec<(i64, Observation)>, String> = match &args.log {
-        Some(path) => log::readings(path, lifecycle).map_err(|error| {
+    let (lifecycle, pack_lifecycle) = gather_pack(args, &mut note);
+    let lifecycle_name = args.lifecycle.clone().or(pack_lifecycle);
+    let log: Result<Vec<(i64, Observation)>, String> = match (&args.log, &lifecycle_name) {
+        (Some(path), Some(name)) => log::readings(path, name).map_err(|error| {
             note("observation log", &error.message);
             error.message
         }),
-        None => Err("no --log named".to_owned()),
+        (Some(_), None) => {
+            let reason = "--log needs --lifecycle or a --change-pack".to_owned();
+            note("observation log", &reason);
+            Err(reason)
+        }
+        (None, _) => Err("no --log named".to_owned()),
     };
     let build_text: Result<String, String> = match &args.builds {
         Some(path) => read_text(path).inspect_err(|reason| note("builds.jsonl", reason)),
         None => Err("no --builds named".to_owned()),
     };
-    let builds_read = build_text
+    let builds = build_text
         .as_ref()
-        .map(|text| builds(text, &args.tickets))
+        .map(|text| self::builds(text, tickets))
         .map_err(Clone::clone);
     let durable: Result<Vec<TokenRecord>, String> = match &args.tokens {
         Some(path) => match read_token_records(path) {
@@ -529,7 +622,7 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
             let until = super::sources::now();
             let since = until.saturating_sub(i64::try_from(window).unwrap_or(i64::MAX));
             let keys = TrackerKeys::new(
-                args.tickets
+                tickets
                     .iter()
                     .filter_map(|ticket| ticket.split('-').next().map(str::to_uppercase)),
             );
@@ -557,7 +650,107 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
     } else {
         Err("no --reviews named".to_owned())
     };
+    Ok(Gathered {
+        lifecycle,
+        changes,
+        log,
+        builds,
+        durable,
+        live,
+        tracker,
+        unavailable,
+    })
+}
 
+/// The report of one ticket. `journeys` are the stays the working/waiting split and the segments
+/// are read from, or the reason there are none.
+pub(super) fn ticket_of(
+    gathered: &mut Gathered,
+    key: &str,
+    journeys: Result<&[samples::Journey], String>,
+) -> TicketReport {
+    let upper = key.to_uppercase();
+    let stages = match (&gathered.log, gathered.changes.get(&upper)) {
+        (Err(reason), _) => Figure::missing(reason.clone()),
+        (Ok(_), None) => Figure::missing(format!(
+            "no --change names the change of {key}; the log is by change"
+        )),
+        (Ok(readings), Some(items)) => stage_times(readings, items),
+    };
+    let (work_wait, segments) = match journeys {
+        Err(reason) => (Figure::missing(reason.clone()), Figure::missing(reason)),
+        Ok(journeys) => {
+            let found =
+                measures::segments(journeys, gathered.lifecycle.as_ref(), super::sources::now());
+            if found.is_empty() {
+                let reason = format!("no stay of {key} is recorded");
+                (Figure::missing(reason.clone()), Figure::missing(reason))
+            } else {
+                (
+                    measures::work_wait(&found),
+                    Figure::Recorded { value: found },
+                )
+            }
+        }
+    };
+    let builds = match &gathered.builds {
+        Err(reason) => Figure::missing(reason.clone()),
+        Ok(found) => found.get(&upper).cloned().map_or_else(
+            || Figure::missing(format!("builds.jsonl holds no request of {key}")),
+            |value| Figure::Recorded { value },
+        ),
+    };
+    let reviews = match &gathered.tracker {
+        Err(reason) => Figure::missing(reason.clone()),
+        Ok(tracker) => {
+            let (figure, unread) = reviews_of(tracker.as_ref(), key);
+            if let Some(error) = unread {
+                gathered.unavailable.push(Unavailable {
+                    source: "review records".to_owned(),
+                    reason: format!("{key}: {error}"),
+                });
+            }
+            figure
+        }
+    };
+    let tokens = tokens(
+        key,
+        gathered.durable.as_deref().map_err(String::as_str),
+        gathered.live.as_ref().map_err(String::as_str),
+    );
+    TicketReport {
+        ticket: key.to_owned(),
+        stages,
+        work_wait,
+        segments,
+        builds,
+        reviews,
+        tokens,
+    }
+}
+
+/// The journeys of `ticket`'s changes in the log, or why there are none.
+pub(super) fn log_journeys(
+    gathered: &Gathered,
+    ticket: &str,
+) -> Result<Vec<samples::Journey>, String> {
+    let readings = gathered.log.as_ref().map_err(Clone::clone)?;
+    let items = gathered
+        .changes
+        .get(&ticket.to_uppercase())
+        .ok_or_else(|| format!("no --change names the change of {ticket}; the log is by change"))?;
+    let own: Vec<(i64, Observation)> = readings
+        .iter()
+        .filter(|(_, observation)| items.contains(&observation.item))
+        .cloned()
+        .collect();
+    Ok(samples::from_readings(&own, super::sources::now()))
+}
+
+/// Reads the named sources and prints the report; false when a source named was not read.
+#[implements("FR-084-AC-6")]
+pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError> {
+    let mut gathered = gather(&args.sources, &args.tickets)?;
     let mut tickets = Vec::new();
     let mut seen = BTreeSet::new();
     for key in args
@@ -565,48 +758,17 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
         .iter()
         .filter(|key| seen.insert(key.to_uppercase()))
     {
-        let upper = key.to_uppercase();
-        let stages = match (&log, changes.get(&upper)) {
-            (Err(reason), _) => Figure::missing(reason.clone()),
-            (Ok(_), None) => Figure::missing(format!(
-                "no --change names the change of {key}; the log is by change"
-            )),
-            (Ok(readings), Some(items)) => stage_times(readings, items),
-        };
-        let build_figure = match &builds_read {
-            Err(reason) => Figure::missing(reason.clone()),
-            Ok(found) => found.get(&upper).cloned().map_or_else(
-                || Figure::missing(format!("builds.jsonl holds no request of {key}")),
-                |value| Figure::Recorded { value },
-            ),
-        };
-        let reviews = match &tracker {
-            Err(reason) => Figure::missing(reason.clone()),
-            Ok(tracker) => {
-                let (figure, unread) = reviews_of(tracker.as_ref(), key);
-                if let Some(error) = unread {
-                    note("review records", &format!("{key}: {error}"));
-                }
-                figure
-            }
-        };
-        let tokens = tokens(
+        let journeys = log_journeys(&gathered, key);
+        tickets.push(ticket_of(
+            &mut gathered,
             key,
-            durable.as_deref().map_err(String::as_str),
-            live.as_ref().map_err(String::as_str),
-        );
-        tickets.push(TicketReport {
-            ticket: key.clone(),
-            stages,
-            builds: build_figure,
-            reviews,
-            tokens,
-        });
+            journeys.as_deref().map_err(Clone::clone),
+        ));
     }
     let report = Report {
-        format: "flow-ticket-report/1",
+        format: "flow-ticket-report/1".to_owned(),
         tickets,
-        unavailable,
+        unavailable: gathered.unavailable,
     };
     print(&report, report.render_text(), json);
     Ok(report.clean())
