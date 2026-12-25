@@ -15,7 +15,7 @@ use crate::model::{
 /// Default `--closed-since` window: 48 hours.
 pub const DEFAULT_CLOSED_SINCE_SECONDS: u64 = 48 * 60 * 60;
 /// Display name of the workflow state that parks a ticket: not blocked, stalled or ready.
-const PAUSED_STATE: &str = "Paused";
+pub(crate) const PAUSED_STATE: &str = "Paused";
 /// Default `--stalled-after` threshold: 4 hours.
 pub const DEFAULT_STALLED_AFTER_SECONDS: u64 = 4 * 60 * 60;
 const RECENTLY_CLOSED_CAP: usize = 50;
@@ -23,7 +23,7 @@ const ACTIVITY_CAP: usize = 200;
 /// Clock skew tolerated between Linear or GitHub timestamps and the local clock.
 const FORWARD_SKEW_SECONDS: i64 = 5 * 60;
 
-fn epoch(value: &str) -> Option<i64> {
+pub(crate) fn epoch(value: &str) -> Option<i64> {
     chrono::DateTime::parse_from_rfc3339(value)
         .ok()
         .map(|parsed| parsed.timestamp())
@@ -72,7 +72,7 @@ pub(crate) fn scope_issue_with_state(issue: &Issue, state: String) -> ScopeIssue
 /// Latest of the issue's update time and its pull requests' created, updated and merged
 /// times, as the text the source gave.
 #[implements("FR-070-AC-2")]
-fn last_activity_at(issue: &Issue) -> Option<String> {
+pub(crate) fn last_activity_at(issue: &Issue) -> Option<String> {
     issue
         .updated_at
         .iter()
@@ -123,7 +123,7 @@ pub(crate) fn blocked_count(
         .count()
 }
 
-fn has_open_prerequisite(issue: &Issue, by_id: &BTreeMap<IssueId, &Issue>) -> bool {
+pub(crate) fn has_open_prerequisite(issue: &Issue, by_id: &BTreeMap<IssueId, &Issue>) -> bool {
     issue.blocked_by.iter().any(|id| {
         by_id.get(id).is_none_or(|blocker| {
             !matches!(

@@ -26,6 +26,7 @@ mod hygiene;
 pub mod lead;
 mod linear;
 pub mod linear_summary;
+pub mod logjam;
 mod model;
 pub mod orphans;
 pub mod plan;
