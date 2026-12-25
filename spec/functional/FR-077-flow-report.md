@@ -7,7 +7,7 @@ relationships:
     type: satisfies
   - target: "ix://agent-ix/ix-board/FR-071"
     type: depends_on
-  - target: "ix://agent-ix/ix-board/FR-078"
+  - target: "ix://agent-ix/ix-board/FR-088"
     type: depends_on
 provenance:
   source: SWM-1030
@@ -16,7 +16,7 @@ provenance:
 
 ## Description
 
-`ix-board flow report --log <FILE> --pack <DIR>` SHALL read the observation log (FR-071, FR-078, FR-074) and print the pack's measures against their targets, the states where changes spent the most time, and the standing of each owner. It holds no measure, owner, source or target of its own: all come from the pack. Its output is printed and never stored by the command.
+`ix-board flow report --log <FILE> --pack <DIR>` SHALL read the observation log (FR-071, FR-088) and print the pack's measures against their targets, the states where changes spent the most time, and the standing of each owner. It holds no measure, owner, source or target of its own: all come from the pack. Its output is printed and never stored by the command.
 
 ## Behavior
 
@@ -73,4 +73,4 @@ A log holds a line only when something changed, so a change that rests in a stat
 ## Dependencies
 
 - [FR-071](./FR-071-flow-check.md), the log format and the pack.
-- [FR-078](./FR-078-flow-history.md), the past readings.
+- [FR-088](./FR-088-factory-event-log.md), the log the readings are replayed from.

@@ -7,7 +7,7 @@ relationships:
     type: satisfies
   - target: "ix://agent-ix/ix-board/FR-075"
     type: depends_on
-  - target: "ix://agent-ix/ix-board/FR-078"
+  - target: "ix://agent-ix/ix-board/FR-088"
     type: depends_on
 provenance:
   source: SWM-1078
@@ -26,7 +26,7 @@ The same projection is printed as JSON with `--json`: one type, `plan-projection
 
 ### Where the estimates come from
 
-A stage's duration for a ticket is the time the ticket spent in the state, revisits added, taken from the tickets that have left it. The tickets are those of the plan's history and of each observation log given (FR-071, `flow watch`, `flow history`). A state needs three tickets for an estimate: its median and the first and third quartile. Fewer give `no estimate` with the number found. The state a ticket is in is not part of any estimate, as it is not over.
+A stage's duration for a ticket is the time the ticket spent in the state, revisits added, taken from the tickets that have left it. The tickets are those of the plan's history and of each observation log given (FR-088). A state needs three tickets for an estimate: its median and the first and third quartile. Fewer give `no estimate` with the number found. The state a ticket is in is not part of any estimate, as it is not over.
 
 ### What is left of a ticket
 
@@ -44,7 +44,7 @@ The critical path is the chain of tickets, each waiting on the one before it for
 
 ### Backtest
 
-Each finished journey that reached the usual end is predicted from the first state it was seen in, with the estimates made from every other journey. The output gives their number, the median absolute error, the median signed error (positive is too slow) and how many fell inside the predicted range.
+There is none in this requirement. A forecast is scored only when it has been issued and its items have finished, against its unchanged range ([FR-091](./FR-091-forecasts-and-resource-scheduling.md)); a prediction made from other journeys that may include later evidence is not a score.
 
 ### Pull requests
 
@@ -67,10 +67,10 @@ A pull request belongs to a ticket of the plan when its title, branch or descrip
 | FR-083-AC-3 | Finish times follow the number of lanes: with one lane a queued ticket starts when the running one finishes, with two it starts now. The range is the same schedule on the quicker and slower quarter. | Test |
 | FR-083-AC-4 | A hold on a ticket of the plan delays the held ticket until that ticket is done; a hold on a person has no estimate and gives the hold's reason; no estimate passes to what waits on it. | Test |
 | FR-083-AC-5 | The critical path is the chain of waits, with the kind of each, that ends at the last ticket to finish. | Test |
-| FR-083-AC-6 | The backtest predicts each finished journey from the others and reports the sample size and the typical error; with too little history it says why instead. | Test |
+| FR-083-AC-6 | The projection reports no backtest; accuracy is the scoreboard of issued forecasts (FR-091). | Inspection |
 | FR-083-AC-7 | The JSON output is the `plan-projection/1` type and reads back as the same value. | Test |
 | FR-083-AC-8 | The command changes neither the plan nor the program. | Inspection |
 
 ## Dependencies
 
-FR-075 stores the plan. FR-071 and FR-078 write the observation logs the stages are read from.
+FR-075 stores the plan. FR-088 holds the events the stages are read from. [FR-091](./FR-091-forecasts-and-resource-scheduling.md) extends this schedule with resource limits and replaces the backtest.

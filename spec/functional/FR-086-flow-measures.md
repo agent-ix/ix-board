@@ -26,7 +26,7 @@ provenance:
 
 A stage is a state of the lifecycle the change pack declares (`--change-pack`, or `IX_BOARD_PLAN_CHANGE_PACK`). It is `waiting` when the lifecycle gives it an operation back to where it came from (FR-075: the declared wait) or is the lifecycle's start state, where nothing has begun, and `working` when it is neither that nor final. A state the lifecycle does not declare, a final state, and every state when no change pack is named, are `not_recorded` with the reason; their seconds are summed apart and never into working or waiting. Only stays that ended are summed. The stay in progress is a segment with no end.
 
-A ticket's stays come from the observation log (FR-078) for the changes `--change TICKET=CHANGE` names. `--lifecycle` defaults to the change pack's. `flow batch-report` takes a ticket's stays from the log when `--change` names its change and the log holds it, and otherwise from the plan's own history of the ticket, whose states are the same lifecycle.
+A ticket's stays come from the factory log (FR-088) for the changes `--change TICKET=CHANGE` names. `--lifecycle` defaults to the change pack's. `flow batch-report` takes a ticket's stays from the log when `--change` names its change and the log holds it, and otherwise from the plan's own history of the ticket, whose states are the same lifecycle.
 
 ### Segments
 

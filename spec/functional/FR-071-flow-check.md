@@ -107,7 +107,7 @@ Every open pull request of the program's repositories, and every one merged with
 
 With `--log <file>` a check also appends one JSON line per change, so state over time can be read back. A line has format `flow-observation/1`: `at`, the pack's `lifecycle`, the `item`, its `state`, its observed `facts` as a case file holds them, and in `findings` each rule that did not hold with `result` `violation` or `refusal` and, for a refusal, the `missing` fact. `state` is the one the pack names, or null when it is unknown or the pack has no `states`. A line with a null state says why in `state_reason`: the unread facts that decide it, with the reason each is missing, or that the pack names no state for the facts.
 
-[FR-078](./FR-078-flow-history.md) writes such lines for the past, and [FR-074](./FR-074-flow-watch.md) appends one when a change moves.
+[FR-088](./FR-088-factory-event-log.md) keeps the events these readings are derived from; the readings of the past and of a change that moves are a replay of it (`factory view --section readings`), and no second log of readings is written.
 
 ### Exit status
 

@@ -29,10 +29,16 @@ the review that `merge-ready` and the gate require to the level the pack declare
 [FR-071](./functional/FR-071-flow-check.md) reports which changes break a rule
 of a declared rule pack, with `flow check`, and replays the pack's recorded
 cases with `flow replay`.
-[FR-078](./functional/FR-078-flow-history.md) rebuilds the past states of the
-changes as a log with `flow history`, and
-[FR-074](./functional/FR-074-flow-watch.md) keeps the log current with
-`flow watch`.
+[FR-088](./functional/FR-088-factory-event-log.md) keeps one append-only log of
+typed events, rebuilds the past from the sources with `factory ingest --since`
+and replays it, and [FR-089](./functional/FR-089-factory-model-and-contracts.md)
+gives each concept one owner, one shared type and one versioned contract.
+[FR-090](./functional/FR-090-factory-read-models.md) derives the timeline,
+why-not-moving, merge queue and reports from that log,
+[FR-091](./functional/FR-091-forecasts-and-resource-scheduling.md) forecasts
+finish ranges under resource limits and scores each issued forecast unchanged, and
+[FR-092](./functional/FR-092-stalls-and-interventions.md) finds live stalls and
+records each intervention with its baseline and outcome.
 [FR-077](./functional/FR-077-flow-report.md) reports the pack's measures,
 bottlenecks and owners from the log with `flow report`.
 
@@ -137,8 +143,9 @@ with the last successful report for that scope.
 - Findings of a declared rule pack for a program's open and recently merged
   changes, and a replay of the pack's recorded cases (FR-071). ix-board observes
   the facts; the pack holds the rules and limits and `fsl` evaluates them.
-- A log of the states of a program's changes: rebuilt for the past (FR-078) and
-  appended to when a change moves (FR-074).
+- A log of the factory's events (FR-088), the model and contracts (FR-089), the
+  views derived from it (FR-090), forecasts and their scoring (FR-091), live
+  stalls and interventions (FR-092).
 - A stored plan per program: changes, batches and landing groups with their order,
   lanes, waits and history, changed by commands along declared moves (FR-075).
 - Guards of landing group moves checked on declared facts, and a controller that makes
