@@ -90,6 +90,7 @@ pub struct InterventionArgs {
     Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, clap::ValueEnum,
 )]
 #[serde(rename_all = "snake_case")]
+#[value(rename_all = "snake_case")]
 pub enum MeasureName {
     /// Seconds from the first working stage to the final state.
     TimeSeconds,
@@ -322,6 +323,13 @@ impl Intervention {
         if !fall.is_finite() || fall <= 0.0 {
             return Err(bad("needs an expected fall above zero"));
         }
+        let baseline = baseline(rows, measure, level);
+        if let Figure::NotRecorded { reason } = &baseline {
+            return Err(bad(&format!(
+                "has no baseline for {} at {level}: {reason}",
+                measure.label()
+            )));
+        }
         Ok(Some(Self {
             id: format!("r{number}-intervention-1"),
             action: action.trim().to_owned(),
@@ -329,7 +337,7 @@ impl Intervention {
             target: Target {
                 measure,
                 risk_level: level.to_owned(),
-                baseline: baseline(rows, measure, level),
+                baseline,
             },
             expected_fall: fall,
         }))
@@ -783,6 +791,7 @@ fn resolved(history: &[Round], from: u64, item: &str) -> bool {
     })
 }
 
+#[implements("FR-087-AC-10")]
 fn effects(plan: &Plan, history: &[Round], lines: &BTreeMap<&str, &TicketLine>) -> Vec<Effect> {
     let mut found = Vec::new();
     for round in history {

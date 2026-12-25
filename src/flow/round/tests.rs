@@ -768,3 +768,17 @@ fn a_later_round_judges_the_intervention_against_its_expected_fall_or_lacks_evid
     let later = round(&times(600, &[300]), std::slice::from_ref(&first), 2_000);
     assert!(later.render_text().contains("insufficient evidence"));
 }
+
+#[test]
+#[trace("FR-087-AC-10")]
+fn an_intervention_with_no_baseline_is_refused_not_stored_to_be_lost() {
+    let mut first = round(&slow(), &[], 1_000);
+    let error = first
+        .intervene(&InterventionArgs {
+            level: Some("hihg".to_owned()),
+            ..intervention_args(100.0)
+        })
+        .unwrap_err();
+    assert!(error.message.contains("no baseline"), "{error}");
+    assert!(first.interventions.is_empty());
+}

@@ -633,7 +633,7 @@ ones. A figure with no record prints `not recorded` and why. Record the files a 
 ### ix-board flow round
 
 ```bash
-ix-board flow round --program P --store FILE [--record] [the sources of flow batch-report] [--json]
+ix-board flow round --program P --store FILE [--record] [--intervene ACTION --owner WHO --measure M --level L --expect-fall N] [the sources of flow batch-report] [--json]
 ```
 
 One improvement round of the program: time, builds, review rounds and findings by risk level with
