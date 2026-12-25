@@ -9,9 +9,63 @@ fn fetch(host: &str, tail: &str) -> Result<String, String> {
     match (host, tail) {
         ("titan", ".ix/ix-build/state/builds.jsonl") => Ok("titan-builds\n".to_owned()),
         ("terra", ".ix/locked-build/state/builds.jsonl") => Ok("terra-builds\n".to_owned()),
-        (_, RECORDS_AT) if host != "draco" => Ok(format!("{host}-records\n")),
-        _ => Err(format!("{host}: {tail} not found")),
+        (_, RECORDS_AT) if host != "draco" && host != "luna" => Ok(format!("{host}-records\n")),
+        (_, STATE_AT) if host != "draco" => Ok(format!("{host}-state\n")),
+        ("luna", _) => Err(format!("cat: {tail}: No such file or directory")),
+        _ => Err(format!("{host}: {tail} unreachable")),
     }
+}
+
+#[test]
+#[trace("FR-087-AC-9")]
+fn the_live_state_is_fetched_and_a_missing_records_file_is_absent_not_failed() {
+    let cache = tempfile::tempdir().unwrap();
+    let hosts = ["luna".to_owned()];
+    let mut notes = Vec::new();
+    let gathered = gather(&hosts, cache.path(), &fetch, &mut |note| {
+        notes.push(note.to_owned());
+    })
+    .unwrap();
+    assert_eq!(
+        gathered.tokens,
+        vec![cache.path().join("luna/session-cost.json")]
+    );
+    assert_eq!(
+        std::fs::read_to_string(cache.path().join("luna/session-cost.json")).unwrap(),
+        "luna-state\n"
+    );
+    assert!(
+        !cache
+            .path()
+            .join("luna/session-cost.records.jsonl")
+            .exists()
+    );
+    assert!(
+        notes.iter().all(|note| !note.contains("token")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+#[trace("FR-087-AC-9")]
+fn a_host_with_no_token_file_at_all_says_none_exist_rather_than_a_failed_fetch() {
+    let cache = tempfile::tempdir().unwrap();
+    let absent = |_: &str, tail: &str| -> Result<String, String> {
+        if tail == RECORDS_AT || tail == STATE_AT {
+            Err(format!("cat: {tail}: No such file or directory"))
+        } else {
+            Ok("builds\n".to_owned())
+        }
+    };
+    let mut notes = Vec::new();
+    let gathered = gather(&["luna".to_owned()], cache.path(), &absent, &mut |note| {
+        notes.push(note.to_owned());
+    })
+    .unwrap();
+    assert!(gathered.tokens.is_empty());
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("no token files yet"), "{notes:?}");
+    assert!(!notes[0].contains("could be fetched"), "{notes:?}");
 }
 
 #[test]
@@ -62,7 +116,7 @@ fn an_unreachable_host_is_noted_and_the_others_are_still_read() {
         gathered.tokens,
         vec![cache.path().join("titan/session-cost.json")]
     );
-    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!(notes.len(), 3, "{notes:?}");
     assert!(
         notes.iter().all(|note| note.starts_with("draco:")),
         "{notes:?}"

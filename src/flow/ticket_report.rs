@@ -21,6 +21,7 @@ use crate::project::samples;
 use crate::review::stats::{self, TicketStats};
 use crate::session_cost::{
     Counts, LocalRoots, SeriesKey, TokenRecord, TrackerKeys, read_local, read_token_records,
+    read_token_state,
 };
 use crate::tracker::{LinearTracker, Tracker};
 
@@ -568,7 +569,13 @@ fn read_token_files(
     let mut at: HashMap<(SeriesKey, i64), usize> = HashMap::new();
     let mut failures = Vec::new();
     for path in paths {
-        match read_token_records(path) {
+        // The state file's live series and the records of the series that expired: a series
+        // that expired since is the same life (labels and `born`) and counts once.
+        let both = read_token_records(path).and_then(|mut found| {
+            found.extend(read_token_state(path)?);
+            Ok(found)
+        });
+        match both {
             // No record file is a collector that has retired nothing; with no state file either,
             // the path is a mistake.
             Ok(found) if found.is_empty() && !path.exists() => {

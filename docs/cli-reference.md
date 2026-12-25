@@ -605,7 +605,7 @@ ix-board flow ticket-report --ticket SWM-1078 \
 | `--log`, `--lifecycle`, `--change TICKET=CHANGE` | stage time from an observation log; the log is by change, so each ticket names its changes |
 | `--change-pack` | the lifecycle that says which stages are working and which are waiting |
 | `--builds` | ix-build's `builds.jsonl`: count, queue wait, run time, failures, wait causes, hosts; repeat it for each host, a request in two files counts once, and an unreadable file is named while the others are still used |
-| `--tokens` | a collector state file whose durable token records are read; repeat it for each host, and an unreadable file is named while the others are still used |
+| `--tokens` | a collector state file whose live series and durable token records are read, a series counted once when it later expires; repeat it for each host, and an unreadable file is named while the others are still used |
 | `--live-since` | also read this host's session files for that window: the live series, listed beside the durable records and not added to them |
 | `--reviews` | read the review records on each ticket from Linear, and show beside them the distinct reviewed heads: the (pull request, head) pairs the records and their dispositions name, each counted once. For one change that is the `review_rounds` of the change pack's `ReviewRoundsWithinLimit` rule; a ticket with several pull requests shows the sum. `flow batch-report` shows the same; `flow round` does not |
 
@@ -647,7 +647,7 @@ A source the command line leaves out is read from `[flow]` of `~/.config/ix-boar
 `log`, `builds`, `tokens`, and `pack` for the change pack, with `{program}` in a value standing for
 the program. Without a key, `builds` is `~/.ix/ix-build/state/builds.jsonl` and `tokens` is
 `~/.local/state/ix-team-exporter/session-cost.json`. `hosts = ["titan", "luna"]` names other
-hosts: the round fetches each one's `builds.jsonl` and token records over SSH into
+hosts: the round fetches each one's `builds.jsonl`, token state and token records over SSH into
 `~/.cache/ix-board/hosts/<host>/` and reads them too, unless both `--builds` and `--tokens` are
 given. A ticket is finished when the plan holds it
 in a final state or its stays reach one, so a change merged outside the plan counts. See

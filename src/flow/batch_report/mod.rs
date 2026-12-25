@@ -204,7 +204,11 @@ fn group_members(plan: &Plan) -> GroupMembers {
         .batches
         .iter()
         .map(|batch| {
-            let tickets = batch.members.iter().map(|ticket| ticket.to_uppercase()).collect();
+            let tickets = batch
+                .members
+                .iter()
+                .map(|ticket| ticket.to_uppercase())
+                .collect();
             (batch.name.to_uppercase(), tickets)
         })
         .collect();

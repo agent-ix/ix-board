@@ -232,7 +232,10 @@ fn a_batch_maps_to_its_own_tickets() {
         .iter()
         .map(|ticket| ticket.to_uppercase())
         .collect();
-    assert_eq!(group_members(&plan)[&plan.batches[0].name.to_uppercase()], want);
+    assert_eq!(
+        group_members(&plan)[&plan.batches[0].name.to_uppercase()],
+        want
+    );
 }
 
 #[test]
@@ -282,9 +285,17 @@ fn a_group_build_counts_once_in_the_batch_and_shows_against_each_member() {
         assert_eq!(actual(&batch.comparison.builds.actual), 1, "{submitted_as}");
         assert_eq!(batch.tickets.len(), 2, "{submitted_as}");
         for ticket in &batch.tickets {
-            assert_eq!(actual(&ticket.comparison.builds.actual), 1, "{submitted_as}");
+            assert_eq!(
+                actual(&ticket.comparison.builds.actual),
+                1,
+                "{submitted_as}"
+            );
         }
         let sources = report.build_sources.as_ref().unwrap();
-        assert_eq!((sources.matched, sources.unmatched), (1, 0), "{submitted_as}");
+        assert_eq!(
+            (sources.matched, sources.unmatched),
+            (1, 0),
+            "{submitted_as}"
+        );
     }
 }
