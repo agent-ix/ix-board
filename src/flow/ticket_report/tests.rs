@@ -5,7 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::trace;
 
-use super::{Figure, builds, reviews_of, stage_times, tokens};
+use super::{
+    Figure, GroupMembers, builds, read_build_files, read_token_files, reviews_of, stage_times,
+    tokens,
+};
 use crate::flow::log::Observation;
 use crate::session_cost::{Counts, Harness, Role, SeriesKey, TokenRecord, Usage};
 use crate::tracker::{LabelChange, Ticket, Tracker};
@@ -99,7 +102,12 @@ fn builds_are_counted_per_ticket_once_and_a_torn_line_is_skipped() {
         "{\"store_id\":\"s\",\"requ".to_owned(),
     ]
     .join("\n");
-    let found = builds(&text, &["SWM-1".to_owned(), "SWM-3".to_owned()]);
+    let found = builds(
+        &text,
+        &["SWM-1".to_owned(), "SWM-3".to_owned()],
+        &GroupMembers::new(),
+    )
+    .per_ticket;
     let one = &found["SWM-1"];
     assert_eq!(one.count, 2);
     assert_eq!(one.failures, 1);
@@ -272,6 +280,20 @@ fn the_ticket_report_reads_back_as_the_same_value() {
                 Err("no --live-since named"),
             ),
         }],
+        token_files: vec![super::TokenFileFreshness {
+            file: "t.json".to_owned(),
+            latest_last_grew: Some(4),
+        }],
+        build_sources: Some(super::BuildSources {
+            matched: 2,
+            unmatched: 1,
+            hosts: BTreeMap::from([("titan".to_owned(), 9)]),
+            files: vec![super::BuildFileFreshness {
+                file: "b.jsonl".to_owned(),
+                latest_ms: Some(9),
+                modified: None,
+            }],
+        }),
         unavailable: vec![crate::flow::Unavailable {
             source: "builds.jsonl".to_owned(),
             reason: "gone".to_owned(),
@@ -281,6 +303,8 @@ fn the_ticket_report_reads_back_as_the_same_value() {
     let back: super::Report = serde_json::from_str(&json).unwrap();
     assert_eq!(back.tickets, report.tickets);
     assert_eq!(back.unavailable, report.unavailable);
+    assert_eq!(back.build_sources, report.build_sources);
+    assert_eq!(back.token_files, report.token_files);
     assert_eq!(serde_json::to_string(&back).unwrap(), json);
 }
 
@@ -349,4 +373,232 @@ fn only_github_pull_request_urls_become_changes() {
         crate::tracker::pull_request_changes(urls),
         ["agent-ix/ix-board#12"]
     );
+}
+
+fn build_line_on(host: &str, request: &str, ticket: &str) -> String {
+    build_line(request, ticket, None, None).replace("\"titan\"", &format!("\"{host}\""))
+}
+
+fn write_builds(dir: &std::path::Path, name: &str, lines: &[String]) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    path
+}
+
+#[test]
+#[trace("FR-084-AC-3")]
+fn builds_files_of_two_hosts_are_counted_per_ticket_with_hosts_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let titan = write_builds(
+        dir.path(),
+        "titan.jsonl",
+        &[build_line_on("titan", "a", "SWM-1")],
+    );
+    let terra = write_builds(
+        dir.path(),
+        "terra.jsonl",
+        &[build_line_on("terra", "b", "SWM-1")],
+    );
+    let mut notes = Vec::new();
+    let files = read_build_files(&[titan, terra], &mut |s: &str, r: &str| {
+        notes.push((s.to_owned(), r.to_owned()));
+    })
+    .unwrap();
+    let text = super::joined(&files);
+    let found = builds(&text, &["SWM-1".to_owned()], &GroupMembers::new()).per_ticket;
+    assert_eq!(found["SWM-1"].count, 2);
+    assert_eq!(found["SWM-1"].hosts["titan"], 1);
+    assert_eq!(found["SWM-1"].hosts["terra"], 1);
+    assert!(notes.is_empty());
+}
+
+#[test]
+#[trace("FR-084-AC-3")]
+fn a_request_in_two_builds_files_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = build_line_on("titan", "a", "SWM-1");
+    let one = write_builds(dir.path(), "one.jsonl", std::slice::from_ref(&line));
+    let two = write_builds(dir.path(), "two.jsonl", &[line]);
+    let text = super::joined(&read_build_files(&[one, two], &mut |_: &str, _: &str| {}).unwrap());
+    assert_eq!(
+        builds(&text, &["SWM-1".to_owned()], &GroupMembers::new()).per_ticket["SWM-1"].count,
+        1
+    );
+}
+
+#[test]
+#[trace("FR-084-AC-11")]
+fn an_unreadable_builds_file_is_named_and_the_others_still_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = write_builds(
+        dir.path(),
+        "good.jsonl",
+        &[build_line_on("titan", "a", "SWM-1")],
+    );
+    let bad = dir.path().join("missing.jsonl");
+    let mut notes = Vec::new();
+    let files = read_build_files(&[bad.clone(), good], &mut |s: &str, r: &str| {
+        notes.push((s.to_owned(), r.to_owned()));
+    })
+    .unwrap();
+    let text = super::joined(&files);
+    assert_eq!(
+        builds(&text, &["SWM-1".to_owned()], &GroupMembers::new()).per_ticket["SWM-1"].count,
+        1
+    );
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].1.contains("missing.jsonl"), "{notes:?}");
+
+    let only = read_build_files(&[bad], &mut |_: &str, _: &str| {}).unwrap_err();
+    assert!(only.contains("missing.jsonl"), "{only}");
+}
+
+fn write_records(dir: &std::path::Path, name: &str, records: &[TokenRecord]) -> std::path::PathBuf {
+    let state = dir.join(format!("{name}.json"));
+    let lines: Vec<String> = records
+        .iter()
+        .map(|record| serde_json::to_string(record).unwrap())
+        .collect();
+    std::fs::write(dir.join(format!("{name}.records.jsonl")), lines.join("\n")).unwrap();
+    state
+}
+
+#[test]
+#[trace("FR-084-AC-4")]
+fn token_files_of_two_hosts_are_summed_and_a_missing_one_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = |input, born| TokenRecord {
+        series: series("SWM-1", Role::Coder, "m"),
+        counts: counts(input, 1, 1),
+        born,
+        last_grew: born + 1,
+    };
+    let titan = write_records(dir.path(), "titan", &[record(10, 0)]);
+    let terra = write_records(dir.path(), "terra", &[record(5, 100)]);
+    let gone = dir.path().join("gone.json");
+    let mut notes = Vec::new();
+    let records = read_token_files(&[titan, gone, terra], &mut |s: &str, r: &str| {
+        notes.push((s.to_owned(), r.to_owned()));
+    })
+    .unwrap();
+    let durable = recorded(tokens("swm-1", Ok(&records.records), Err("none")).durable);
+    assert_eq!(durable.len(), 1);
+    assert_eq!((durable[0].input, durable[0].calls), (15, 2));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].1.contains("gone.json"), "{notes:?}");
+}
+
+fn group_of(name: &str, members: &[&str]) -> GroupMembers {
+    GroupMembers::from([(
+        name.to_uppercase(),
+        members.iter().map(|ticket| (*ticket).to_owned()).collect(),
+    )])
+}
+
+#[test]
+#[trace("FR-084-AC-8")]
+fn a_group_build_shows_against_each_member_and_counts_once() {
+    let text = [
+        build_line_on("titan", "g", "L1"),
+        build_line_on("titan", "g", "L1"),
+        build_line_on("terra", "own", "SWM-1"),
+        build_line_on("terra", "other", "SWM-9"),
+        build_line_on("terra", "other-group", "L2"),
+    ]
+    .join("\n");
+    let tickets = ["SWM-1".to_owned(), "SWM-2".to_owned()];
+    let read = builds(
+        &text,
+        &tickets,
+        &group_of("l1", &["SWM-1", "SWM-2", "SWM-3"]),
+    );
+    assert_eq!(read.per_ticket["SWM-1"].count, 2);
+    assert_eq!(read.per_ticket["SWM-2"].count, 1);
+    assert_eq!((read.matched, read.unmatched), (2, 2));
+}
+
+#[test]
+#[trace("FR-084-AC-9")]
+fn a_retried_request_is_a_second_build_and_a_group_with_no_plan_is_unmatched() {
+    let text = [
+        build_line_on("titan", "first", "SWM-1"),
+        build_line_on("titan", "retry", "SWM-1"),
+        build_line_on("titan", "g", "L1"),
+    ]
+    .join("\n");
+    let read = builds(&text, &["SWM-1".to_owned()], &GroupMembers::new());
+    assert_eq!(read.per_ticket["SWM-1"].count, 2);
+    assert_eq!((read.matched, read.unmatched), (2, 1));
+}
+
+#[test]
+#[trace("FR-084-AC-10")]
+fn freshness_is_the_latest_record_per_host_and_per_file() {
+    let line = |host: &str, request: &str, ended: i64| {
+        build_line_on(host, request, "SWM-1")
+            .replace("\"ended_at_ms\":3", &format!("\"ended_at_ms\":{ended}"))
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let titan = write_builds(
+        dir.path(),
+        "titan.jsonl",
+        &[line("titan", "a", 50), line("titan", "b", 70)],
+    );
+    let terra = write_builds(dir.path(), "terra.jsonl", &[line("terra", "c", 60)]);
+    let files = read_build_files(&[titan, terra], &mut |_: &str, _: &str| {}).unwrap();
+    let read = builds(
+        &super::joined(&files),
+        &["SWM-1".to_owned()],
+        &GroupMembers::new(),
+    );
+    assert_eq!(read.hosts["titan"], 70);
+    assert_eq!(read.hosts["terra"], 60);
+    let fresh: Vec<_> = files.iter().map(super::BuildFile::freshness).collect();
+    assert_eq!(
+        (fresh[0].latest_ms, fresh[1].latest_ms),
+        (Some(70), Some(60))
+    );
+    assert!(fresh[0].modified.is_some());
+}
+
+#[test]
+#[trace("FR-084-AC-12")]
+fn the_same_token_file_given_twice_counts_once_and_the_later_record_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = |input, last_grew| TokenRecord {
+        series: series("SWM-1", Role::Coder, "m"),
+        counts: counts(input, 1, 1),
+        born: 5,
+        last_grew,
+    };
+    let titan = write_records(dir.path(), "titan", &[record(10, 6)]);
+    let terra = write_records(dir.path(), "terra", &[record(14, 9)]);
+    let read = read_token_files(
+        &[titan.clone(), titan.clone(), terra],
+        &mut |_: &str, _: &str| {},
+    )
+    .unwrap();
+    assert_eq!(read.records.len(), 1);
+    assert_eq!(read.records[0].counts.usage.input, 14);
+    let again = read_token_files(&[titan.clone(), titan], &mut |_: &str, _: &str| {}).unwrap();
+    assert_eq!(again.records.len(), 1);
+    assert_eq!(again.records[0].counts.usage.input, 10);
+}
+
+#[test]
+#[trace("FR-084-AC-10")]
+fn each_token_file_reports_the_latest_growth_of_its_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = |born, last_grew| TokenRecord {
+        series: series("SWM-1", Role::Coder, "m"),
+        counts: counts(1, 1, 1),
+        born,
+        last_grew,
+    };
+    let titan = write_records(dir.path(), "titan", &[record(0, 7), record(10, 30)]);
+    let terra = write_records(dir.path(), "terra", &[record(0, 12)]);
+    let read = read_token_files(&[titan, terra], &mut |_: &str, _: &str| {}).unwrap();
+    assert_eq!(read.files[0].latest_last_grew, Some(30));
+    assert_eq!(read.files[1].latest_last_grew, Some(12));
+    assert!(read.files[0].file.ends_with("titan.json"));
 }

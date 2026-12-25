@@ -4388,3 +4388,4 @@ fn merging_batches_whose_waits_would_close_a_cycle_is_refused() {
     desk.done("merge", |e| e.batch_merge("B2", "B3"));
     assert_eq!(desk.plan.batch("B1").unwrap().waits_on, ["B2"]);
 }
+mod why_tests;

@@ -79,6 +79,11 @@ pub(super) enum Action {
     /// Print the merge queue: landing groups in landing order with their batches in merge order,
     /// the batches that wait to be put in a group, and the builds with their state from ix-build.
     Queue,
+    /// Print why each open item is not moving, by the facts dispatch uses. Read-only.
+    Why {
+        /// A batch or ticket; by default every open one.
+        item: Option<String>,
+    },
     /// Print what a lane takes next.
     Next {
         /// Lane address server:workspace:tab; by default the caller's.
@@ -569,8 +574,8 @@ pub struct ShowReport {
     /// The waves of the batches that are not over, derived from what each waits on; empty when
     /// one item is shown.
     pub waves: Waves,
-    /// Why each open batch and change waits, by dispatch and by the projection, and where they
-    /// differ; empty when one item is shown.
+    /// Why `plan next` leaves each open batch and change out, and the waits it does not read;
+    /// empty when one item is shown.
     pub explain: Vec<Explained>,
 }
 
@@ -656,6 +661,7 @@ impl Action {
             Self::BuildState { .. } => "build-state",
             Self::Queue => "queue",
             Self::Next { .. } => "next",
+            Self::Why { .. } => "why",
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
                 BatchAction::Create { .. } => "batch create",
@@ -694,6 +700,7 @@ impl Action {
             Self::Show { .. }
             | Self::Queue
             | Self::Next { .. }
+            | Self::Why { .. }
             | Self::BuildState { .. }
             | Self::Project(_) => Ok(()),
             Self::Radius { action } => match action {
@@ -1147,6 +1154,34 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             lane,
         };
         print(&report, &render::next(&report), json);
+        return Ok(());
+    }
+    if let Action::Why { item } = &command.action {
+        let observed = super::why::Observed {
+            now_ms: now_ms(),
+            builds: super::observe::run_command(&["ix-build".to_owned(), "status".to_owned()])
+                .and_then(|status| crate::logjam_facts::queued_builds(&status)),
+            projection: crate::project::project(
+                &program,
+                command.packs.change_pack.as_deref(),
+                &crate::project::ProjectArgs {
+                    log: Vec::new(),
+                    lanes: None,
+                    merged_within: DEFAULT_MERGED_WITHIN_SECONDS,
+                    no_pull_requests: true,
+                },
+            )
+            .map_err(|error| error.to_string()),
+        };
+        let report = super::why::explain(
+            &program.scope().plan,
+            &rules,
+            program.name(),
+            program.revision(),
+            item.as_deref(),
+            &observed,
+        )?;
+        print(&report, &super::why::text(&report), json);
         return Ok(());
     }
     let by = program_registry::caller_address()

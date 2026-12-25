@@ -604,10 +604,15 @@ ix-board flow ticket-report --ticket SWM-1078 \
 | `--ticket` | the ticket; repeat for more |
 | `--log`, `--lifecycle`, `--change TICKET=CHANGE` | stage time from an observation log; the log is by change, so each ticket names its changes |
 | `--change-pack` | the lifecycle that says which stages are working and which are waiting |
-| `--builds` | ix-build's `builds.jsonl`: count, queue wait, run time, failures, wait causes, hosts |
-| `--tokens` | the collector state file whose durable token records are read |
+| `--builds` | ix-build's `builds.jsonl`: count, queue wait, run time, failures, wait causes, hosts; repeat it for each host, a request in two files counts once, and an unreadable file is named while the others are still used |
+| `--tokens` | a collector state file whose durable token records are read; repeat it for each host, and an unreadable file is named while the others are still used |
 | `--live-since` | also read this host's session files for that window: the live series, listed beside the durable records and not added to them |
 | `--reviews` | read the review records on each ticket from Linear |
+
+With `--builds` the report also gives `build_sources`: the requests matched to an asked ticket and
+those not, the latest record time of each host and of each file, and each file's modification
+time. `flow batch-report` also shows a build submitted with a landing group as its ticket against
+each member ticket, counted once in the matched total.
 
 Exit 0 when every source named was read, 1 when one was not, 4 when an argument is
 invalid. With `--json` the report is one `flow-ticket-report/1` object.
@@ -616,7 +621,7 @@ invalid. With `--json` the report is one `flow-ticket-report/1` object.
 ### ix-board flow batch-report
 
 ```bash
-ix-board flow batch-report --program P --change-pack DIR [--batch NAME] [--log FILE --change T=r#n] [--builds FILE] [--tokens FILE] [--reviews] [--json]
+ix-board flow batch-report --program P --change-pack DIR [--batch NAME] [--log FILE --change T=r#n] [--builds FILE]... [--tokens FILE]... [--reviews] [--json]
 ```
 
 Per batch of the program's plan: its time (first member in work to last member ended), working and
