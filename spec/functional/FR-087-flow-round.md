@@ -45,13 +45,15 @@ A measure `figure` is the batch-report `Figure` of a mean `{samples, mean}` over
 
 ### Store
 
-The store is a JSON-lines file; each line is one round. A missing file is an empty store. The next round reads the last line for `number`, `plan` and the deltas, and every line for the items it judges. A line that is not a round is an error with its line number. `--record` appends; nothing rewrites a line.
+The store is a JSON-lines file; each line is one round. Reading it refuses, with exit status 4, a line that is a round of another program. A missing file is an empty store. The next round reads the last line for `number`, `plan` and the deltas, and every line for the items it judges. A line that is not a round is an error with its line number. `--record` appends; nothing rewrites a line.
 
 ### Effects
 
-An earlier item is judged by the tickets finished since its round (not in that round's `finished_tickets`) at its target's risk level. The verdict is `not_yet_measurable` when fewer than `MIN_SAMPLES` (3) such tickets exist, or the baseline or the new figure is not recorded; else `helped` when the new mean is below the baseline mean and `did_not` when it is not. An item judged `helped` or `did_not` is not judged again; a `not_yet_measurable` one is judged again by the next round. The first round has no earlier round: `effects` is empty and `effects_note` says every effect is not yet measurable.
+An earlier item is judged by the tickets finished since its round (not in that round's `finished_tickets`) at its target's risk level. `samples` counts those tickets that have the measure recorded, not all that finished. The verdict is `no_baseline` when the item's baseline was not recorded when it was made; otherwise `not_yet_measurable` when `samples` is below `MIN_SAMPLES` (3) or the new figure is not recorded; otherwise `helped` when the new mean is below the baseline mean and `did_not` when it is not. An item judged `helped`, `did_not` or `no_baseline` is not judged again; a `not_yet_measurable` one is judged again by the next round. The first round has no earlier round: `effects` is empty and `effects_note` says every effect is not yet measurable.
 
 ### Proposals
+
+A round makes at most two proposals. (1) When some ticket waited in a waiting state, it proposes shortening or giving an owner to the longest wait (the first logjam), aimed at `time_seconds` at the risk level with the highest mean time, with the wait's seconds and that mean as evidence. (2) When a risk level's mean `review_rounds` is at least `REVIEW_ROUNDS_FLAG` (2.0), it proposes tightening what a change at that level must show before review, aimed at `review_rounds` there, with that mean and the level's mean findings (when recorded) as evidence. Each proposal's baseline is the target figure now.
 
 A rule-change proposal carries evidence: at least one `{measure, value}` naming the measure it was drawn from and its figure. A proposal with no evidence is refused with the exit status of a store error and is never printed or stored. Proposals only propose: nothing here edits a rule.
 
@@ -64,11 +66,11 @@ A rule-change proposal carries evidence: at least one `{measure, value}` naming 
 | ID | Criteria | Verification |
 |----|----------|--------------|
 | FR-087-AC-1 | The first round has number 1, no `previous_round`, no effects, and an `effects_note` saying effects are not yet measurable. | Test |
-| FR-087-AC-2 | A later round reports each earlier item of the store as `helped`, `did_not` or `not_yet_measurable` against its target's baseline, and is `not_yet_measurable` when fewer than `MIN_SAMPLES` tickets finished since. | Test |
+| FR-087-AC-2 | A later round reports each earlier item of the store as `helped`, `did_not`, `not_yet_measurable` or `no_baseline` against its target's baseline; it counts only tickets with the measure recorded, is `not_yet_measurable` below `MIN_SAMPLES`, is `no_baseline` when none was recorded, and does not judge a `helped`, `did_not` or `no_baseline` item again. | Test |
 | FR-087-AC-3 | A rule-change proposal with no evidence is refused and never stored. | Test |
-| FR-087-AC-4 | A round appended with `--record` reads back as the same value, and the next round numbers from the last line; without `--record` nothing is written. | Test |
+| FR-087-AC-4 | A round appended with `--record` reads back as the same value, and the next round numbers from the last line; without `--record` nothing is written, and a store holding a round of another program is refused. | Test |
 | FR-087-AC-5 | Measures by risk level carry the delta against the previous round, logjams list the longest waits first, and a batch whose members or state changed is reported as re-planned. | Test |
-| FR-087-AC-6 | `--json` carries the documented fields. | Test |
+| FR-087-AC-6 | `--json` carries the documented fields, including those of `measures`, `logjams`, `replanned`, `rule_changes`, `effects` and `plan`. | Test |
 
 ## Dependencies
 

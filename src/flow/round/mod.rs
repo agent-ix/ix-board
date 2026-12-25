@@ -35,7 +35,7 @@ pub const MIN_SAMPLES: u64 = 3;
 pub const LOGJAM_LIMIT: usize = 5;
 
 /// Mean review rounds at a risk level from which a round proposes a review rule change.
-const REVIEW_ROUNDS_FLAG: f64 = 2.0;
+pub const REVIEW_ROUNDS_FLAG: f64 = 2.0;
 
 /// The level of tickets whose plan records no risk level.
 pub const NOT_RECORDED_LEVEL: &str = "not recorded";
@@ -306,8 +306,12 @@ pub enum Verdict {
     Helped,
     /// The measure did not fall below its baseline.
     DidNot,
-    /// Too few tickets finished since, or a figure is not recorded.
+    /// Fewer than [`MIN_SAMPLES`] tickets with the figure recorded finished since, or the new
+    /// figure is not recorded. Judged again by the next round.
     NotYetMeasurable,
+    /// The item's baseline was not recorded when it was made, so there is nothing to compare
+    /// with. Judged once and not carried.
+    NoBaseline,
 }
 
 /// The judgement of one earlier item.
@@ -324,7 +328,7 @@ pub struct Effect {
     pub target: Target,
     /// The measure over the tickets finished since.
     pub now: Figure<Mean>,
-    /// Tickets finished since at the target's level.
+    /// Tickets finished since at the target's level that have the measure recorded.
     pub samples: u64,
     /// [`MIN_SAMPLES`].
     pub minimum: u64,
@@ -674,10 +678,11 @@ fn effects(plan: &Plan, history: &[Round], lines: &BTreeMap<&str, &TicketLine>) 
                         && level_of(l) == item.target.risk_level
                 })
                 .collect();
-            let samples = fresh.len() as u64;
             let now = mean(&fresh, item.target.measure);
+            let samples = recorded(&now).map_or(0, |new| new.samples);
             let verdict = match (recorded(&item.target.baseline), recorded(&now)) {
-                (Some(base), Some(new)) if samples >= MIN_SAMPLES => {
+                (None, _) => Verdict::NoBaseline,
+                (Some(base), Some(new)) if new.samples >= MIN_SAMPLES => {
                     if new.mean < base.mean {
                         Verdict::Helped
                     } else {
@@ -722,7 +727,7 @@ pub fn compute(
         .map(|line| (line.ticket.as_str(), line))
         .collect();
     let previous = history.last();
-    let number = previous.map_or(1, |p| p.number + 1);
+    let number = previous.map_or(1, |p| p.number.saturating_add(1));
     let measures = rows(plan, &lines, previous);
     let logjams = logjams(&lines);
     let current = snapshot(plan, &lines);
@@ -828,6 +833,18 @@ impl Round {
     }
 }
 
+/// Appends `round` to the store when `record` is set; otherwise writes nothing.
+///
+/// # Errors
+///
+/// The round carries a proposal with no evidence, or the store cannot be written.
+fn save(store: &std::path::Path, record: bool, round: &Round) -> Result<(), FlowError> {
+    if record {
+        store::append(store, round)?;
+    }
+    Ok(())
+}
+
 /// Builds the round, prints it and, with `--record`, appends it to the store; false when a source
 /// named was not read.
 ///
@@ -838,7 +855,7 @@ impl Round {
 pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     let program = resolve_program(&args.program)?;
     let plan = &program.scope().plan;
-    let history = store::read(&args.store)?;
+    let history = store::read(&args.store, &args.program)?;
     let report = batch_report::report_of(
         &BatchReportArgs {
             program: args.program.clone(),
@@ -850,9 +867,7 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     let now = crate::work_scope::now_ms().div_euclid(1000);
     let round = compute(&args.program, plan, &report, &history, now)?;
     print(&round, round.render_text(), json);
-    if args.record {
-        store::append(&args.store, &round)?;
-    }
+    save(&args.store, args.record, &round)?;
     Ok(round.unavailable.is_empty())
 }
 

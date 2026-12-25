@@ -21,7 +21,7 @@ fn status(state: &str, ended: bool) -> Status {
     }
 }
 
-fn change(ticket: &str, time_s: u64) -> Change {
+fn change(ticket: &str, time_s: Option<u64>) -> Change {
     Change {
         ticket: ticket.to_owned(),
         repository: "o/r".to_owned(),
@@ -30,7 +30,7 @@ fn change(ticket: &str, time_s: u64) -> Change {
                 level: "high".to_owned(),
                 reason: "why".to_owned(),
             }),
-            actuals: Some(Actuals {
+            actuals: time_s.map(|time_s| Actuals {
                 time_s: Some(time_s),
                 ..Actuals::default()
             }),
@@ -51,20 +51,31 @@ fn event(at_s: i64, item: &str, to: &str) -> Event {
 
 /// Finished tickets, each making, then asking (a wait), in one batch.
 fn plan(times: &[(&str, u64)]) -> Plan {
+    let entries: Vec<(&str, Option<u64>, i64)> =
+        times.iter().map(|(t, s)| (*t, Some(*s), 300)).collect();
+    plan_with(&entries)
+}
+
+/// Like [`plan`], with each ticket's time (none: no actual and no stay recorded) and the seconds
+/// it waited in Asked.
+fn plan_with(times: &[(&str, Option<u64>, i64)]) -> Plan {
     let mut history = Vec::new();
-    for (ticket, _) in times {
+    for (ticket, time, wait) in times {
+        if time.is_none() {
+            continue;
+        }
         history.push(event(100, ticket, "Making"));
         history.push(event(400, ticket, "Asked"));
-        history.push(event(700, ticket, "Checking"));
-        history.push(event(800, ticket, "Done"));
+        history.push(event(400 + wait, ticket, "Checking"));
+        history.push(event(500 + wait, ticket, "Done"));
     }
     Plan {
-        changes: times.iter().map(|(t, s)| change(t, *s)).collect(),
+        changes: times.iter().map(|(t, s, _)| change(t, *s)).collect(),
         batches: vec![Batch {
             name: "B".to_owned(),
             repository: "o/r".to_owned(),
             other_repositories: Vec::new(),
-            members: times.iter().map(|(t, _)| (*t).to_owned()).collect(),
+            members: times.iter().map(|(t, _, _)| (*t).to_owned()).collect(),
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
             status: status("Done", true),
@@ -202,18 +213,18 @@ fn a_proposal_without_evidence_is_refused_and_never_stored() {
 fn the_store_round_trips_and_the_next_round_numbers_from_the_last_line() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rounds.jsonl");
-    assert!(store::read(&path).unwrap().is_empty());
+    assert!(store::read(&path, "p").unwrap().is_empty());
     let first = round(&slow(), &[], 1_000);
     store::append(&path, &first).unwrap();
-    let read = store::read(&path).unwrap();
+    let read = store::read(&path, "p").unwrap();
     assert_eq!(read, vec![first.clone()]);
     let second = round(&slow(), &read, 2_000);
     store::append(&path, &second).unwrap();
-    let read = store::read(&path).unwrap();
+    let read = store::read(&path, "p").unwrap();
     assert_eq!(read.len(), 2);
     assert_eq!(read[1].number, 2);
     std::fs::write(&path, "not json\n").unwrap();
-    let error = store::read(&path).unwrap_err();
+    let error = store::read(&path, "p").unwrap_err();
     assert!(error.message.contains("line 1"), "{}", error.message);
 }
 
@@ -258,4 +269,186 @@ fn the_json_carries_the_documented_fields() {
         json["measures"][0]["builds"]["figure"]["status"],
         "not_recorded"
     );
+}
+
+fn times(first: u64, rest: &[u64]) -> Plan {
+    let mut entries = vec![("T-1".to_owned(), first)];
+    entries.extend(
+        rest.iter()
+            .enumerate()
+            .map(|(n, s)| (format!("T-{}", n + 2), *s)),
+    );
+    let refs: Vec<(&str, u64)> = entries.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+    plan(&refs)
+}
+
+fn measured(mean: f64) -> Measured {
+    Measured {
+        figure: Figure::Recorded {
+            value: Mean { samples: 4, mean },
+        },
+        delta: None,
+    }
+}
+
+fn row(review_rounds: f64) -> RiskRow {
+    RiskRow {
+        level: "high".to_owned(),
+        finished: 4,
+        time_seconds: measured(10.0),
+        builds: measured(1.0),
+        review_rounds: measured(review_rounds),
+        findings: measured(3.0),
+    }
+}
+
+#[test]
+#[trace("FR-087-AC-4")]
+fn without_record_nothing_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    let first = round(&slow(), &[], 1_000);
+    save(&path, false, &first).unwrap();
+    assert!(!path.exists());
+    save(&path, true, &first).unwrap();
+    assert_eq!(store::read(&path, "p").unwrap(), vec![first]);
+}
+
+#[test]
+#[trace("FR-087-AC-4")]
+fn a_store_holding_another_programs_round_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    store::append(&path, &round(&slow(), &[], 1_000)).unwrap();
+    let error = store::read(&path, "other").unwrap_err();
+    assert_eq!(error.code, FlowCode::Log);
+    assert_eq!(error.code.exit(), 4);
+    assert!(error.message.contains("program p"), "{}", error.message);
+}
+
+#[test]
+#[trace("FR-087-AC-5")]
+fn logjams_list_the_longest_wait_first() {
+    let plan = plan_with(&[
+        ("T-1", Some(1), 100),
+        ("T-2", Some(1), 500),
+        ("T-3", Some(1), 300),
+    ]);
+    let found = round(&plan, &[], 1_000).logjams;
+    let order: Vec<u64> = found.iter().map(|j| j.waiting_seconds).collect();
+    assert_eq!(order, vec![500, 300, 100]);
+    assert_eq!(found[0].ticket, "T-2");
+}
+
+#[test]
+#[trace("FR-087-AC-5")]
+fn a_batch_whose_state_changed_is_re_planned() {
+    let first = round(&slow(), &[], 1_000);
+    let mut moved = slow();
+    moved.batches[0].status.state = "Making".to_owned();
+    let second = round(&moved, std::slice::from_ref(&first), 2_000);
+    assert_eq!(second.replanned.len(), 1);
+    assert_eq!(second.replanned[0].change, ReplanKind::Changed);
+    assert!(second.replanned[0].detail.contains("state Done to Making"));
+}
+
+#[test]
+#[trace("FR-087-AC-5")]
+fn a_review_rounds_proposal_is_made_at_the_threshold_and_not_below() {
+    let at = proposals(1, &[row(REVIEW_ROUNDS_FLAG)], &[]).unwrap();
+    assert_eq!(at.len(), 1);
+    assert_eq!(at[0].target.measure, MeasureName::ReviewRounds);
+    assert!(at[0].evidence.len() >= 2);
+    assert!(
+        proposals(1, &[row(REVIEW_ROUNDS_FLAG - 0.1)], &[])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+#[trace("FR-087-AC-2")]
+fn a_judged_item_is_not_judged_again_but_a_not_yet_measurable_one_is() {
+    let first = round(&slow(), &[], 1_000);
+    let rule = first.rule_changes[0].id.clone();
+    let few = round(&times(600, &[300]), std::slice::from_ref(&first), 2_000);
+    assert_eq!(few.effects[0].verdict, Verdict::NotYetMeasurable);
+    let third = round(&times(600, &[300, 300, 300]), &[first.clone(), few], 3_000);
+    let judged = third.effects.iter().find(|e| e.item == rule).unwrap();
+    assert_eq!(judged.verdict, Verdict::Helped);
+    let fourth = round(
+        &times(600, &[300, 300, 300, 300]),
+        &[first, round(&slow(), &[], 1_500), third],
+        4_000,
+    );
+    assert!(fourth.effects.iter().all(|e| e.item != rule));
+}
+
+#[test]
+#[trace("FR-087-AC-2")]
+fn samples_count_tickets_with_the_figure_recorded() {
+    let first = round(&slow(), &[], 1_000);
+    let plan = plan_with(&[
+        ("T-1", Some(600), 300),
+        ("T-2", Some(300), 300),
+        ("T-3", Some(300), 300),
+        ("T-4", None, 300),
+    ]);
+    let second = round(&plan, std::slice::from_ref(&first), 2_000);
+    let effect = &second.effects[0];
+    assert_eq!(effect.samples, 2);
+    assert_eq!(effect.verdict, Verdict::NotYetMeasurable);
+}
+
+#[test]
+#[trace("FR-087-AC-2")]
+fn an_item_with_no_baseline_is_judged_once_and_not_carried() {
+    let mut first = round(&slow(), &[], 1_000);
+    let rule = first.rule_changes[0].id.clone();
+    first.rule_changes[0].target.baseline = Figure::missing("none recorded");
+    let second = round(&times(600, &[300]), std::slice::from_ref(&first), 2_000);
+    let effect = second.effects.iter().find(|e| e.item == rule).unwrap();
+    assert_eq!(effect.verdict, Verdict::NoBaseline);
+    let third = round(&times(600, &[300]), &[first, second], 3_000);
+    assert!(third.effects.iter().all(|e| e.item != rule));
+}
+
+#[test]
+#[trace("FR-087-AC-6")]
+fn the_json_carries_the_fields_of_effects_replans_logjams_and_plan() {
+    let first = round(&slow(), &[], 1_000);
+    let second = round(
+        &times(600, &[300, 300, 300]),
+        std::slice::from_ref(&first),
+        2_000,
+    );
+    let json = serde_json::to_value(&second).unwrap();
+    let has = |value: &serde_json::Value, keys: &[&str]| {
+        for key in keys {
+            assert!(value.get(key).is_some(), "{value} lacks {key}");
+        }
+    };
+    has(
+        &json["effects"][0],
+        &[
+            "item",
+            "from_round",
+            "kind",
+            "target",
+            "now",
+            "samples",
+            "minimum",
+            "verdict",
+        ],
+    );
+    has(
+        &json["replanned"][0],
+        &["id", "batch", "change", "detail", "target"],
+    );
+    has(
+        &json["replanned"][0]["target"],
+        &["measure", "risk_level", "baseline"],
+    );
+    has(&json["logjams"][0], &["ticket", "state", "waiting_seconds"]);
+    has(&json["plan"][0], &["name", "state", "members", "level"]);
 }

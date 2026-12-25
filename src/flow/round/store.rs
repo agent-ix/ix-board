@@ -22,22 +22,34 @@ fn failed(path: &Path, reason: impl std::fmt::Display) -> FlowError {
 ///
 /// # Errors
 ///
-/// [`FlowCode::Log`] when the file cannot be read or a line is not a round.
+/// [`FlowCode::Log`] when the file cannot be read, a line is not a round, or a line is a
+/// round of another program.
 #[implements("FR-087-AC-4")]
-pub fn read(path: &Path) -> Result<Vec<Round>, FlowError> {
+pub fn read(path: &Path, program: &str) -> Result<Vec<Round>, FlowError> {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(failed(path, error)),
     };
-    text.lines()
+    let rounds: Vec<Round> = text
+        .lines()
         .enumerate()
         .filter(|(_, line)| !line.trim().is_empty())
         .map(|(index, line)| {
             serde_json::from_str(line)
                 .map_err(|error| failed(path, format!("line {}: {error}", index + 1)))
         })
-        .collect()
+        .collect::<Result<_, _>>()?;
+    if let Some(last) = rounds.iter().rev().find(|round| round.program != program) {
+        return Err(failed(
+            path,
+            format!(
+                "it holds round {} of program {}, not {program}",
+                last.number, last.program
+            ),
+        ));
+    }
+    Ok(rounds)
 }
 
 /// Appends `round` as one line.
