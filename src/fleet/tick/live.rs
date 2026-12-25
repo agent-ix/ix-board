@@ -80,6 +80,51 @@ impl LiveSources {
     fn hosts(&self) -> Vec<String> {
         self.host_lane_counts.keys().cloned().collect()
     }
+
+    /// A Prometheus client for one source read. All its requests share half the source budget, so
+    /// a stalled Prometheus turns the rest of the reads into unavailable samples and leaves the
+    /// other half for the source's non-Prometheus reads, before the source deadline drops every
+    /// host's samples.
+    fn prometheus(&self, url: &str) -> Result<DeadlinePrometheus, SourceError> {
+        DeadlinePrometheus::new(url, Instant::now() + self.timeout / 2)
+    }
+}
+
+/// Prometheus over [`live::PromHttp`] where every request is bounded by the time left until one
+/// shared deadline; once it passes, requests fail at once.
+struct DeadlinePrometheus {
+    base: String,
+    deadline: Instant,
+}
+
+impl DeadlinePrometheus {
+    fn new(base: &str, deadline: Instant) -> Result<Self, SourceError> {
+        live::PromHttp::new(base, Duration::from_secs(1))?;
+        Ok(Self {
+            base: base.to_owned(),
+            deadline,
+        })
+    }
+
+    fn client(&self) -> Result<live::PromHttp, SourceError> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(SourceError(
+                "prometheus: source deadline reached".to_owned(),
+            ));
+        }
+        live::PromHttp::new(&self.base, left)
+    }
+}
+
+impl live::PromQuery for DeadlinePrometheus {
+    fn query(&self, expr: &str) -> Result<String, SourceError> {
+        self.client()?.query(expr)
+    }
+
+    fn query_at(&self, expr: &str, timestamp_ms: i64) -> Result<String, SourceError> {
+        self.client()?.query_at(expr, timestamp_ms)
+    }
 }
 
 impl TickSources for LiveSources {
@@ -175,38 +220,35 @@ impl TickSources for LiveSources {
             .config
             .prometheus_url
             .as_deref()
-            .map(|url| live::PromHttp::new(url, self.timeout));
-        self.hosts()
-            .iter()
-            .map(|host| {
-                let evidence = match prometheus.as_ref() {
-                    Some(Ok(query)) => crate::fleet::saturation::live_admission_blocked_share(
-                        query,
-                        host,
-                        interval_secs,
-                        self.config.push_interval.as_secs(),
-                    ),
-                    Some(Err(error)) => crate::fleet::saturation::Evidence::unavailable(
-                        "prometheus.ix_build_admission_blocked_seconds_total",
-                        error.to_string(),
-                        None,
-                    ),
-                    None => crate::fleet::saturation::Evidence::unavailable(
-                        "prometheus.ix_build_admission_blocked_seconds_total",
-                        "prometheus_url_unconfigured",
-                        None,
-                    ),
-                };
-                super::CapacityThrottleSample {
-                    host: host.to_lowercase(),
-                    at_ms,
+            .map(|url| self.prometheus(url));
+        per_host_concurrently(&self.hosts(), |host| {
+            let evidence = match prometheus.as_ref() {
+                Some(Ok(query)) => crate::fleet::saturation::live_admission_blocked_share(
+                    query,
+                    host,
                     interval_secs,
-                    share: evidence.value,
-                    coverage: evidence.coverage,
-                    unavailable_reason: evidence.reason,
-                }
-            })
-            .collect()
+                    self.config.push_interval.as_secs(),
+                ),
+                Some(Err(error)) => crate::fleet::saturation::Evidence::unavailable(
+                    "prometheus.ix_build_admission_blocked_seconds_total",
+                    error.to_string(),
+                    None,
+                ),
+                None => crate::fleet::saturation::Evidence::unavailable(
+                    "prometheus.ix_build_admission_blocked_seconds_total",
+                    "prometheus_url_unconfigured",
+                    None,
+                ),
+            };
+            super::CapacityThrottleSample {
+                host: host.to_lowercase(),
+                at_ms,
+                interval_secs,
+                share: evidence.value,
+                coverage: evidence.coverage,
+                unavailable_reason: evidence.reason,
+            }
+        })
     }
 
     #[implements("FR-041-AC-15")]
@@ -248,7 +290,8 @@ impl TickSources for LiveSources {
         let Some(url) = self.config.prometheus_url.as_deref() else {
             return Ok(completed);
         };
-        let query = live::PromHttp::new(url, self.timeout)
+        let query = self
+            .prometheus(url)
             .map_err(|error| Unread::Failed(SourceError(error.to_string())))?;
         for (host, lane) in current_drains {
             let evidence = crate::fleet::saturation::live_drain_done(
@@ -281,7 +324,7 @@ impl TickSources for LiveSources {
             .config
             .prometheus_url
             .as_deref()
-            .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
+            .and_then(|url| self.prometheus(url).ok());
         let source = LiveMeasurementSource {
             config: &self.config,
             github: Some(&self.github),
@@ -329,17 +372,7 @@ impl TickSources for LiveSources {
         };
         // Each host's window reads Linear and GitHub on its own; measure hosts concurrently so the
         // source finishes in the slowest host's time, not the sum.
-        let hosts = self.hosts();
-        std::thread::scope(|scope| {
-            let readers: Vec<_> = hosts
-                .iter()
-                .map(|host| scope.spawn(|| sample(host)))
-                .collect();
-            readers
-                .into_iter()
-                .filter_map(|reader| reader.join().ok())
-                .collect()
-        })
+        per_host_concurrently(&self.hosts(), sample)
     }
 
     #[implements("FR-041-AC-16")]
@@ -348,7 +381,7 @@ impl TickSources for LiveSources {
             .config
             .prometheus_url
             .as_deref()
-            .and_then(|url| live::PromHttp::new(url, self.timeout).ok());
+            .and_then(|url| self.prometheus(url).ok());
         overload_samples(
             &crate::fleet::capacity::LiveMeasurementSource {
                 config: &self.config,
@@ -410,8 +443,7 @@ fn overload_samples(
     at_ms: i64,
 ) -> Vec<super::OverloadEventSample> {
     let start_ms = at_ms.saturating_sub(300_000);
-    let mut events = Vec::new();
-    for host in hosts {
+    per_host_concurrently(hosts, |host| {
         let host = host.to_lowercase();
         let request = crate::fleet::capacity::WindowRequest {
             host: host.clone(),
@@ -420,8 +452,9 @@ fn overload_samples(
             end_ms: at_ms,
             rampup_end_ms: start_ms,
         };
+        let mut events = Vec::new();
         let Ok(headroom) = source.headroom(&request) else {
-            continue;
+            return events;
         };
         for (observation, cause, limit) in [
             (
@@ -447,8 +480,30 @@ fn overload_samples(
                 });
             }
         }
-    }
-    events
+        events
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Reads each host on its own thread, so a source finishes in the slowest host's time rather than
+/// the sum. A reader that panics panics the source, which the bounded read lists as unavailable.
+fn per_host_concurrently<T: Send>(hosts: &[String], read: impl Fn(&String) -> T + Sync) -> Vec<T> {
+    std::thread::scope(|scope| {
+        let readers: Vec<_> = hosts
+            .iter()
+            .map(|host| scope.spawn(|| read(host)))
+            .collect();
+        readers
+            .into_iter()
+            .map(|reader| {
+                reader
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
 }
 
 fn connect(timeout: Duration) -> Result<Relay, String> {

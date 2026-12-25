@@ -780,3 +780,61 @@ fn outside_the_ready_queue_the_need_read_is_complete_and_empty_without_projects(
         assert!(read.unavailable.is_empty());
     }
 }
+
+#[trace("FR-038-AC-25")]
+#[test]
+fn stalled_prometheus_fails_every_read_inside_one_shared_deadline() {
+    // Accepts connections and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let held = std::thread::spawn(move || {
+        let mut open = Vec::new();
+        while let Ok((stream, _)) = listener.accept() {
+            open.push(stream);
+        }
+    });
+    let prometheus =
+        DeadlinePrometheus::new(&url, Instant::now() + Duration::from_millis(800)).unwrap();
+    let started = Instant::now();
+    // A host's measurement issues six reads in a row; all fail within the one deadline.
+    for _ in 0..6 {
+        assert!(prometheus.query("up").is_err());
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(2_000),
+        "reads outlived the shared deadline: {:?}",
+        started.elapsed()
+    );
+    drop(held);
+}
+
+#[trace("FR-038-AC-25")]
+#[test]
+#[should_panic(expected = "host-b reader failed")]
+fn a_panicking_host_reader_fails_the_source() {
+    let hosts = vec!["host-a".to_owned(), "host-b".to_owned()];
+    per_host_concurrently(&hosts, |host| {
+        assert!(host != "host-b", "host-b reader failed");
+        host.clone()
+    });
+}
+
+#[trace("FR-038-AC-25")]
+#[test]
+fn hosts_are_read_concurrently_in_order() {
+    let hosts: Vec<String> = ["host-a", "host-b", "host-c"]
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    let started = Instant::now();
+    let read = per_host_concurrently(&hosts, |host| {
+        std::thread::sleep(Duration::from_millis(300));
+        host.to_uppercase()
+    });
+    assert_eq!(read, ["HOST-A", "HOST-B", "HOST-C"]);
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "hosts were read one after another: {:?}",
+        started.elapsed()
+    );
+}
