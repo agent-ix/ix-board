@@ -2146,7 +2146,8 @@ fn a_merged_change_whose_ticket_is_open_and_whose_pack_does_not_close_it_waits_f
 /// Runs one recorded sequence of plan commands against the fixture packs and the facts it says
 /// the sources give. A step names its command and may say what it expects: `refused` is words of
 /// the refusal and `code` its stable code. The case ends with the states it expects, and may list
-/// the facts the plan gives for tickets (`facts`).
+/// every batch of the plan with its members (`batches`) and the facts the plan gives for tickets
+/// (`facts`).
 fn replay_plan_case(case: &serde_json::Value) {
     let name = case["case"].as_str().unwrap();
     let sources = Sources::at("aaa");
@@ -2191,8 +2192,10 @@ fn replay_plan_case(case: &serde_json::Value) {
         let make = |e: &mut Editor<'_>| -> Result<(), PlanError> {
             match text("cmd").as_str() {
                 "add" => {
+                    let from = step["from"].as_u64().unwrap_or(1) as usize;
                     let count = step["count"].as_u64().unwrap() as usize;
-                    e.add(&tickets(1..=count), REPO)
+                    let repository = step["repository"].as_str().unwrap_or(REPO);
+                    e.add(&tickets(from..from + count), repository)
                 }
                 "batch create" => e.batch_create(
                     &text("name"),
@@ -2254,6 +2257,15 @@ fn replay_plan_case(case: &serde_json::Value) {
                 "{name}: submitted builds"
             );
         }
+    }
+    if let Some(batches) = case["batches"].as_object() {
+        let held = desk
+            .plan
+            .batches
+            .iter()
+            .map(|batch| (batch.name.clone(), serde_json::json!(batch.members)))
+            .collect::<serde_json::Map<_, _>>();
+        assert_eq!(&held, batches, "{name}: batches");
     }
     for (item, state) in case["state"].as_object().unwrap() {
         assert_eq!(desk.state(item), state.as_str().unwrap(), "{name}: {item}");
