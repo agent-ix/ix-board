@@ -890,13 +890,17 @@ fn with_defaults(
     if sources.log.is_none() {
         sources.log = declared(config, "log", program)?;
     }
-    if sources.builds.is_none() {
+    if sources.builds.is_empty() {
         sources.builds = declared(config, "builds", program)?
-            .or_else(|| under(".ix/ix-build/state/builds.jsonl"));
+            .or_else(|| under(".ix/ix-build/state/builds.jsonl"))
+            .into_iter()
+            .collect();
     }
-    if sources.tokens.is_none() {
+    if sources.tokens.is_empty() {
         sources.tokens = declared(config, "tokens", program)?
-            .or_else(|| under(".local/state/ix-team-exporter/session-cost.json"));
+            .or_else(|| under(".local/state/ix-team-exporter/session-cost.json"))
+            .into_iter()
+            .collect();
     }
     if sources.change_pack.is_none() {
         sources.change_pack = declared(config, "pack", program)?;

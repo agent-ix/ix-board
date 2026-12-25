@@ -93,8 +93,8 @@ fn sources() -> SourceArgs {
         change_pack: Some(
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs/change"),
         ),
-        builds: None,
-        tokens: None,
+        builds: Vec::new(),
+        tokens: Vec::new(),
         live_since: None,
         reviews: false,
     }
@@ -188,8 +188,8 @@ fn the_sources_the_caller_left_out_come_from_the_configuration_then_where_the_to
 
     let kept = SourceArgs {
         log: Some("/mine.jsonl".into()),
-        builds: Some("/mine-builds".into()),
-        tokens: Some("/mine-tokens".into()),
+        builds: vec!["/mine-builds".into()],
+        tokens: vec!["/mine-tokens".into()],
         change_pack: Some("/mine-pack".into()),
         ..bare.clone()
     };
@@ -205,10 +205,12 @@ fn the_sources_the_caller_left_out_come_from_the_configuration_then_where_the_to
     );
     let filled = with_defaults(bare.clone(), "FPC", Some(&config), Some(home)).unwrap();
     assert_eq!(filled.log, Some("/c/flow-FPC.jsonl".into()));
-    assert_eq!(filled.builds, Some("/c/b".into()));
+    assert_eq!(filled.builds, vec![PathBuf::from("/c/b")]);
     assert_eq!(
         filled.tokens,
-        Some("/h/.local/state/ix-team-exporter/session-cost.json".into())
+        vec![PathBuf::from(
+            "/h/.local/state/ix-team-exporter/session-cost.json"
+        )]
     );
     assert_eq!(filled.change_pack, Some("/c/pack".into()));
 
@@ -216,7 +218,7 @@ fn the_sources_the_caller_left_out_come_from_the_configuration_then_where_the_to
     assert_eq!(filled.log, None);
     assert_eq!(
         filled.builds,
-        Some("/h/.ix/ix-build/state/builds.jsonl".into())
+        vec![PathBuf::from("/h/.ix/ix-build/state/builds.jsonl")]
     );
     assert_eq!(filled.change_pack, None);
 

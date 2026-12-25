@@ -58,12 +58,13 @@ pub struct SourceArgs {
     /// The change pack whose lifecycle says which states are working and which are waiting.
     #[arg(long, value_name = "DIR", env = "IX_BOARD_PLAN_CHANGE_PACK")]
     pub change_pack: Option<PathBuf>,
-    /// The ix-build `builds.jsonl` of the host that ran the builds.
-    #[arg(long, value_name = "FILE")]
-    pub builds: Option<PathBuf>,
-    /// The session-cost collector state file whose durable token records are read.
-    #[arg(long, value_name = "FILE")]
-    pub tokens: Option<PathBuf>,
+    /// An ix-build `builds.jsonl`; repeatable, one per host that ran builds.
+    #[arg(long = "builds", value_name = "FILE")]
+    pub builds: Vec<PathBuf>,
+    /// A session-cost collector state file whose durable token records are read; repeatable, one
+    /// per host.
+    #[arg(long = "tokens", value_name = "FILE")]
+    pub tokens: Vec<PathBuf>,
     /// Also read this host's session files for the calls of this long ago until now, such as 7d
     /// or 36h: the live series.
     #[arg(long, value_name = "DURATION", value_parser = parse_window)]
@@ -386,6 +387,69 @@ fn read_text(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// The joined text of the `builds.jsonl` files that could be read. A file that cannot be read is
+/// noted by name and the rest are still used; the figure is missing only when none could be.
+fn read_build_files(
+    paths: &[PathBuf],
+    note: &mut impl FnMut(&str, &str),
+) -> Result<String, String> {
+    if paths.is_empty() {
+        return Err("no --builds named".to_owned());
+    }
+    let mut text = String::new();
+    let mut failures = Vec::new();
+    for path in paths {
+        match read_text(path) {
+            Ok(body) => {
+                text.push_str(&body);
+                text.push('\n');
+            }
+            Err(reason) => {
+                note("builds.jsonl", &reason);
+                failures.push(reason);
+            }
+        }
+    }
+    if failures.len() == paths.len() {
+        return Err(failures.join("; "));
+    }
+    Ok(text)
+}
+
+/// The durable token records of every state file that could be read, with the same per-file
+/// rule as [`read_build_files`].
+fn read_token_files(
+    paths: &[PathBuf],
+    note: &mut impl FnMut(&str, &str),
+) -> Result<Vec<TokenRecord>, String> {
+    if paths.is_empty() {
+        return Err("no --tokens named".to_owned());
+    }
+    let mut records = Vec::new();
+    let mut failures = Vec::new();
+    for path in paths {
+        match read_token_records(path) {
+            // No record file is a collector that has retired nothing; with no state file either,
+            // the path is a mistake.
+            Ok(found) if found.is_empty() && !path.exists() => {
+                let reason = format!("{} does not exist", path.display());
+                note("durable token records", &reason);
+                failures.push(reason);
+            }
+            Ok(found) => records.extend(found),
+            Err(error) => {
+                let reason = format!("{}: {error}", path.display());
+                note("durable token records", &reason);
+                failures.push(reason);
+            }
+        }
+    }
+    if failures.len() == paths.len() {
+        return Err(failures.join("; "));
+    }
+    Ok(records)
+}
+
 impl Report {
     fn clean(&self) -> bool {
         self.unavailable.is_empty()
@@ -616,31 +680,8 @@ pub(super) fn gather(args: &SourceArgs, tickets: &[String]) -> Result<Gathered, 
         }
         (None, _) => Err("no --log named".to_owned()),
     };
-    let build_text: Result<String, String> = match &args.builds {
-        Some(path) => read_text(path).inspect_err(|reason| note("builds.jsonl", reason)),
-        None => Err("no --builds named".to_owned()),
-    };
-    let builds = build_text
-        .as_ref()
-        .map(|text| self::builds(text, tickets))
-        .map_err(Clone::clone);
-    let durable: Result<Vec<TokenRecord>, String> = match &args.tokens {
-        Some(path) => match read_token_records(path) {
-            // No record file is a collector that has retired nothing; with no state file either,
-            // the path is a mistake.
-            Ok(records) if records.is_empty() && !path.exists() => {
-                let reason = format!("{} does not exist", path.display());
-                note("durable token records", &reason);
-                Err(reason)
-            }
-            Ok(records) => Ok(records),
-            Err(error) => {
-                note("durable token records", &error.to_string());
-                Err(error.to_string())
-            }
-        },
-        None => Err("no --tokens named".to_owned()),
-    };
+    let builds = read_build_files(&args.builds, &mut note).map(|text| self::builds(&text, tickets));
+    let durable = read_token_files(&args.tokens, &mut note);
     let live: Result<BTreeMap<SeriesKey, Counts>, String> = match args.live_since {
         Some(window) => {
             let until = super::sources::now();

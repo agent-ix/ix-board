@@ -79,8 +79,8 @@ fn sources() -> SourceArgs {
         log: None,
         lifecycle: None,
         change_pack: Some(pack()),
-        builds: None,
-        tokens: None,
+        builds: Vec::new(),
+        tokens: Vec::new(),
         live_since: None,
         reviews: false,
     }

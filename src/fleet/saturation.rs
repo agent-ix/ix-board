@@ -850,9 +850,7 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
             lane_capacity: source.lane_capacity,
             build_slots_busy: source.build_slots_busy,
             build_slots_configured: source.build_slots_configured,
-            no_engaged_lanes: source.no_engaged_lanes
-                && idle_host
-                && lanes_needed.value.is_none(),
+            no_engaged_lanes: source.no_engaged_lanes && idle_host && lanes_needed.value.is_none(),
             zero_duty: !source.no_engaged_lanes && idle_host && lanes_needed.value.is_none(),
             duty,
             lanes_needed,

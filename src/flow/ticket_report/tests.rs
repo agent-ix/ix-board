@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::trace;
 
-use super::{Figure, builds, reviews_of, stage_times, tokens};
+use super::{Figure, builds, read_build_files, read_token_files, reviews_of, stage_times, tokens};
 use crate::flow::log::Observation;
 use crate::session_cost::{Counts, Harness, Role, SeriesKey, TokenRecord, Usage};
 use crate::tracker::{LabelChange, Ticket, Tracker};
@@ -349,4 +349,109 @@ fn only_github_pull_request_urls_become_changes() {
         crate::tracker::pull_request_changes(urls),
         ["agent-ix/ix-board#12"]
     );
+}
+
+fn build_line_on(host: &str, request: &str, ticket: &str) -> String {
+    build_line(request, ticket, None, None).replace("\"titan\"", &format!("\"{host}\""))
+}
+
+fn write_builds(dir: &std::path::Path, name: &str, lines: &[String]) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    path
+}
+
+#[test]
+#[trace("FR-084-AC-3")]
+fn builds_files_of_two_hosts_are_counted_per_ticket_with_hosts_split() {
+    let dir = tempfile::tempdir().unwrap();
+    let titan = write_builds(
+        dir.path(),
+        "titan.jsonl",
+        &[build_line_on("titan", "a", "SWM-1")],
+    );
+    let terra = write_builds(
+        dir.path(),
+        "terra.jsonl",
+        &[build_line_on("terra", "b", "SWM-1")],
+    );
+    let mut notes = Vec::new();
+    let text = read_build_files(&[titan, terra], &mut |s: &str, r: &str| {
+        notes.push((s.to_owned(), r.to_owned()));
+    })
+    .unwrap();
+    let found = builds(&text, &["SWM-1".to_owned()]);
+    assert_eq!(found["SWM-1"].count, 2);
+    assert_eq!(found["SWM-1"].hosts["titan"], 1);
+    assert_eq!(found["SWM-1"].hosts["terra"], 1);
+    assert!(notes.is_empty());
+}
+
+#[test]
+#[trace("FR-084-AC-3")]
+fn a_request_in_two_builds_files_counts_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let line = build_line_on("titan", "a", "SWM-1");
+    let one = write_builds(dir.path(), "one.jsonl", std::slice::from_ref(&line));
+    let two = write_builds(dir.path(), "two.jsonl", &[line]);
+    let text = read_build_files(&[one, two], &mut |_: &str, _: &str| {}).unwrap();
+    assert_eq!(builds(&text, &["SWM-1".to_owned()])["SWM-1"].count, 1);
+}
+
+#[test]
+#[trace("FR-084-AC-3")]
+fn an_unreadable_builds_file_is_named_and_the_others_still_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = write_builds(
+        dir.path(),
+        "good.jsonl",
+        &[build_line_on("titan", "a", "SWM-1")],
+    );
+    let bad = dir.path().join("missing.jsonl");
+    let mut notes = Vec::new();
+    let text = read_build_files(&[bad.clone(), good], &mut |s: &str, r: &str| {
+        notes.push((s.to_owned(), r.to_owned()));
+    })
+    .unwrap();
+    assert_eq!(builds(&text, &["SWM-1".to_owned()])["SWM-1"].count, 1);
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].1.contains("missing.jsonl"), "{notes:?}");
+
+    let only = read_build_files(&[bad], &mut |_: &str, _: &str| {}).unwrap_err();
+    assert!(only.contains("missing.jsonl"), "{only}");
+}
+
+fn write_records(dir: &std::path::Path, name: &str, records: &[TokenRecord]) -> std::path::PathBuf {
+    let state = dir.join(format!("{name}.json"));
+    let lines: Vec<String> = records
+        .iter()
+        .map(|record| serde_json::to_string(record).unwrap())
+        .collect();
+    std::fs::write(dir.join(format!("{name}.records.jsonl")), lines.join("\n")).unwrap();
+    state
+}
+
+#[test]
+#[trace("FR-084-AC-4")]
+fn token_files_of_two_hosts_are_summed_and_a_missing_one_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = |input, born| TokenRecord {
+        series: series("SWM-1", Role::Coder, "m"),
+        counts: counts(input, 1, 1),
+        born,
+        last_grew: born + 1,
+    };
+    let titan = write_records(dir.path(), "titan", &[record(10, 0)]);
+    let terra = write_records(dir.path(), "terra", &[record(5, 100)]);
+    let gone = dir.path().join("gone.json");
+    let mut notes = Vec::new();
+    let records = read_token_files(&[titan, gone, terra], &mut |s: &str, r: &str| {
+        notes.push((s.to_owned(), r.to_owned()));
+    })
+    .unwrap();
+    let durable = recorded(tokens("swm-1", Ok(&records), Err("none")).durable);
+    assert_eq!(durable.len(), 1);
+    assert_eq!((durable[0].input, durable[0].calls), (15, 2));
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].1.contains("gone.json"), "{notes:?}");
 }
