@@ -382,6 +382,15 @@ mod tests {
 
     #[test]
     #[trace("FR-039-AC-13")]
+    fn a_relay_with_no_instrumentation_start_fails_the_read() {
+        let none = "no_instrumentation_start: requested_since_ms=1; the relay has not recorded receipts, so no send can be matched".to_owned();
+        let (result, rows) = sends_after_reading_with(vec![none]);
+        assert!(result.is_err());
+        assert_eq!(rows, 0);
+    }
+
+    #[test]
+    #[trace("FR-039-AC-13")]
     fn any_other_gap_fails_the_read_and_records_nothing() {
         let (result, rows) = sends_after_reading_with(vec![
             crate::fleet::live::retention_gap_text(1, 2),

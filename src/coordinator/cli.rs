@@ -498,7 +498,16 @@ fn supervise(program: &str, timeout: Duration) -> Result<Report, GuardError> {
     let executable =
         std::env::current_exe().map_err(|error| GuardError::Source(error.to_string()))?;
     let mut command = ProcessCommand::new(executable);
-    command.args([
+    command.args(worker_args(program, timeout));
+    command.env("IX_BOARD_COORDINATOR_ATTEMPT", attempt);
+    supervise_command(command, timeout)
+}
+
+/// The command line of the check worker the supervisor starts: its `--timeout` is the worker
+/// budget, not the supervisor's deadline.
+#[implements("FR-054-AC-8")]
+fn worker_args(program: &str, timeout: Duration) -> Vec<String> {
+    [
         "coordinator",
         "check",
         "--program",
@@ -507,9 +516,9 @@ fn supervise(program: &str, timeout: Duration) -> Result<Report, GuardError> {
         &format!("{}s", worker_budget(timeout).as_secs()),
         "--deadline-worker",
         "--json",
-    ]);
-    command.env("IX_BOARD_COORDINATOR_ATTEMPT", attempt);
-    supervise_command(command, timeout)
+    ]
+    .map(str::to_owned)
+    .to_vec()
 }
 
 /// The collection budget of the check worker: the supervisor's deadline less a reserve of a sixth
@@ -649,6 +658,13 @@ mod tests {
         assert_eq!(
             worker_budget(Duration::from_secs(1)),
             Duration::from_secs(1)
+        );
+        let args = worker_args("QSL", Duration::from_secs(30));
+        let at = args.iter().position(|arg| arg == "--timeout").unwrap();
+        assert_eq!(
+            args[at + 1],
+            "25s",
+            "the worker is not given the whole deadline"
         );
     }
 

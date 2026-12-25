@@ -501,13 +501,14 @@ pub fn run_job(
     })
 }
 
-/// Whether a finished job run counts as succeeded. `hygiene check` exits 1 for findings (an
-/// orphan build process, a prunable worktree): the check ran and reported, so the job did not
-/// fail. Only 2 (missing evidence), 3 (unsupported) or a signal fails it.
-#[implements("FR-048-AC-25")]
+/// Whether a finished job run counts as succeeded. `hygiene check` and `hygiene clean` exit 1
+/// for findings (an orphan build process, a prunable worktree): the command ran and reported, so
+/// the job did not fail. Only 2 (missing evidence), 3 (unsupported) or a signal fails it.
+#[implements("FR-049-AC-15")]
 fn job_succeeded(job: &Job, code: Option<i32>, success: bool) -> bool {
     let reports_findings = job.kind == JobKind::Hygiene
-        && matches!(job.command.as_slice(), [root, sub, ..] if root == "hygiene" && sub == "check");
+        && matches!(job.command.as_slice(), [root, sub, ..]
+            if root == "hygiene" && (sub == "check" || sub == "clean"));
     success || (reports_findings && code == Some(1))
 }
 
@@ -768,8 +769,12 @@ mod tests {
     use ix_trace_rs::trace;
 
     #[test]
-    #[trace("FR-048-AC-25")]
-    fn a_hygiene_check_that_reports_findings_is_a_succeeded_run() {
+    #[trace("FR-049-AC-15")]
+    fn a_hygiene_job_that_reports_findings_is_a_succeeded_run() {
+        let mut generated = job("hygiene-check");
+        generated.kind = JobKind::Hygiene;
+        generated.command = vec!["hygiene".into(), "clean".into(), "--apply".into()];
+        assert!(super::job_succeeded(&generated, Some(1), false));
         let mut check = job("hygiene-check");
         check.kind = JobKind::Hygiene;
         check.command = vec!["hygiene".into(), "check".into(), "--json".into()];

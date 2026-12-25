@@ -233,7 +233,11 @@ pub(super) fn collect(
     let (mut report, inventory_result) = std::thread::scope(|workers| {
         let inventory_read = workers.spawn(|| {
             let stage = Instant::now();
-            let result = inventory(scope, assignments.as_ref(), timeout);
+            let result = inventory(
+                scope,
+                assignments.as_ref(),
+                timeout.saturating_sub(started.elapsed()),
+            );
             timing("inventory", stage.elapsed());
             result
         });
