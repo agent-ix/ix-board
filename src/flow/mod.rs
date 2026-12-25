@@ -9,6 +9,7 @@
 //! ([`crate::plan::facts`]). Another source fills
 //! [`evaluate::Subject`]s and calls the same function.
 
+pub mod batch_report;
 pub mod check;
 pub mod evaluate;
 pub mod extract;
@@ -18,6 +19,7 @@ pub mod log;
 pub mod measured;
 #[cfg(test)]
 mod measured_tests;
+pub mod measures;
 pub(crate) mod observe;
 pub mod pack;
 mod past;
@@ -129,6 +131,9 @@ pub enum Command {
     /// Print each ticket's time per stage, builds, review rounds and tokens, with "not recorded" where there is no record.
     #[command(after_help = ticket_report::EXIT_HELP)]
     TicketReport(ticket_report::TicketReportArgs),
+    /// Print each batch of a program's plan: time, builds, reviews, tokens, files and risk level, planned next to actual.
+    #[command(after_help = batch_report::EXIT_HELP)]
+    BatchReport(batch_report::BatchReportArgs),
     /// Check saved Prometheus query results and nightly trace extracts against the pack's rules.
     #[command(after_help = EXIT_HELP)]
     Snapshot(SnapshotArgs),
@@ -408,6 +413,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::Watch(args) => watch::run(&args, json),
         Command::Report(args) => report::run(&args, json),
         Command::TicketReport(args) => ticket_report::run(&args, json),
+        Command::BatchReport(args) => batch_report::run(&args, json),
         Command::Snapshot(args) => check_snapshots(&args, json),
         Command::ExtractTraces(args) => extract_traces(&args),
     };

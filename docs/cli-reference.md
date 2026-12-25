@@ -603,6 +603,7 @@ ix-board flow ticket-report --ticket SWM-1078 \
 |------|---------|
 | `--ticket` | the ticket; repeat for more |
 | `--log`, `--lifecycle`, `--change TICKET=CHANGE` | stage time from an observation log; the log is by change, so each ticket names its changes |
+| `--change-pack` | the lifecycle that says which stages are working and which are waiting |
 | `--builds` | ix-build's `builds.jsonl`: count, queue wait, run time, failures, wait causes, hosts |
 | `--tokens` | the collector state file whose durable token records are read |
 | `--live-since` | also read this host's session files for that window: the live series, listed beside the durable records and not added to them |
@@ -611,6 +612,18 @@ ix-board flow ticket-report --ticket SWM-1078 \
 Exit 0 when every source named was read, 1 when one was not, 4 when an argument is
 invalid. With `--json` the report is one `flow-ticket-report/1` object.
 [FR-084](../spec/functional/FR-084-flow-ticket-report.md) gives the rules.
+
+### ix-board flow batch-report
+
+```bash
+ix-board flow batch-report --program P --change-pack DIR [--batch NAME] [--log FILE --change T=r#n] [--builds FILE] [--tokens FILE] [--reviews] [--json]
+```
+
+Per batch of the program's plan: its time (first member in work to last member ended), working and
+waiting time, and by risk level the plan's time, builds, tokens and files next to the recorded
+ones. A figure with no record prints `not recorded` and why. Record the files a change changed with
+`ix-board plan radius set TICKET --actual-file PATH`. See
+[FR-086](../spec/functional/FR-086-flow-measures.md).
 
 ## ix-board plan
 

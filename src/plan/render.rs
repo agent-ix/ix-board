@@ -132,6 +132,9 @@ fn radius_text(radius: &Radius) -> String {
             part(actuals.time_s, "s"),
             part(actuals.tokens, "tokens")
         );
+        if !actuals.files.is_empty() {
+            let _ = write!(text, ", {} files", actuals.files.len());
+        }
     }
     text
 }

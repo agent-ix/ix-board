@@ -67,6 +67,9 @@ findings per ticket from the review records.
 [FR-085](./functional/FR-085-logjam-flags.md) lists started tickets idle past a
 threshold with their cause, action and owner.
 
+[FR-086](./functional/FR-086-flow-measures.md) splits stage time into working and
+waiting, times a batch and sets planned against actual figures side by side.
+
 [FR-079](./functional/FR-079-review-schedule.md) reports which scheduled
 reviews are due or overdue from the declared review plans and results, and
 whether a role's declared obligations are done.

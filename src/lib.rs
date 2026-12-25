@@ -27,6 +27,7 @@ pub mod lead;
 mod linear;
 pub mod linear_summary;
 pub mod logjam;
+pub mod logjam_facts;
 mod model;
 pub mod orphans;
 pub mod plan;

@@ -5486,14 +5486,50 @@ fn logjam(
         .map_or(0, |duration| {
             i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
         });
-    Ok(ix_board::logjam::build(&ix_board::logjam::LogjamInput {
-        program: definition.name(),
-        snapshot: &snapshot,
-        members: &members,
+    let plan = &definition.scope().plan;
+    let owner_only = ix_board::logjam_facts::WaitFacts {
+        owner_holds: ix_board::logjam_facts::owner_holds(plan),
+        ..ix_board::logjam_facts::WaitFacts::default()
+    };
+    let build = |facts: &ix_board::logjam_facts::WaitFacts| {
+        logjam_report(
+            definition.name(),
+            &snapshot,
+            &members,
+            (now, stuck_after_seconds, api_limit_until),
+            facts,
+        )
+    };
+    let first = build(&owner_only);
+    if first.flags.is_empty() {
+        return Ok(first);
+    }
+    // The build queue and the checks of main are read once, and only for what is stuck.
+    let flagged = first
+        .flags
+        .iter()
+        .map(|flag| flag.ticket.to_ascii_uppercase())
+        .collect();
+    let facts = ix_board::logjam_facts::read_live(plan, &flagged);
+    Ok(build(&facts))
+}
+
+fn logjam_report(
+    program: &str,
+    snapshot: &ix_board::WorkspaceSnapshot,
+    members: &std::collections::BTreeSet<String>,
+    (now, stuck_after_seconds, api_limit_until): (i64, u64, Option<i64>),
+    facts: &ix_board::logjam_facts::WaitFacts,
+) -> ix_board::logjam::LogjamReport {
+    ix_board::logjam::build(&ix_board::logjam::LogjamInput {
+        program,
+        snapshot,
+        members,
         now,
         stuck_after_seconds,
         api_limit_until,
-    }))
+        facts,
+    })
 }
 
 /// `scope blocks`: the program's Blocks from the snapshot labels, the roster lanes' relay

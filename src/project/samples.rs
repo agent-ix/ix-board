@@ -122,21 +122,27 @@ pub fn from_plan(plan: &Plan) -> Vec<Journey> {
 pub fn from_log(path: &Path, lifecycle: &str, end: i64) -> Result<Vec<Journey>, ProjectError> {
     let readings =
         log::readings(path, lifecycle).map_err(|error| ProjectError::Log(error.message))?;
+    Ok(from_readings(&readings, end))
+}
+
+/// The journeys of the items of `readings`, read as of `end`.
+#[must_use]
+pub fn from_readings(readings: &[(i64, crate::flow::log::Observation)], end: i64) -> Vec<Journey> {
     let mut by_item = BTreeMap::<String, Vec<Visit>>::new();
-    for stay in report::stays(&readings, end) {
+    for stay in report::stays(readings, end) {
         by_item.entry(stay.item).or_default().push(Visit {
             end: (!stay.open).then_some(stay.start + stay.seconds),
             stage: stay.state,
             start: stay.start,
         });
     }
-    Ok(by_item
+    by_item
         .into_iter()
         .map(|(item, mut visits)| {
             visits.sort_by_key(|visit| visit.start);
             Journey { item, visits }
         })
-        .collect())
+        .collect()
 }
 
 #[cfg(test)]
