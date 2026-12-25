@@ -2927,6 +2927,31 @@ fn a_batch_gives_its_members_without_a_level_the_level_and_keeps_the_others() {
 }
 
 #[test]
+#[trace("FR-081-AC-8")]
+fn batch_create_takes_a_risk_only_with_its_reason_and_records_it_on_the_members() {
+    for refused in [
+        "batch create B1 EX-1 --risk routine",
+        "batch create B1 EX-1 --reason x",
+    ] {
+        let words = std::iter::once("plan").chain(refused.split_whitespace());
+        assert!(Cli::try_parse_from(words).is_err(), "{refused}");
+    }
+    let mut desk = Desk::with_jobs(2);
+    desk.line("batch create B1 EX-1 EX-2 --risk routine --reason one-repository")
+        .unwrap();
+    for ticket in ["EX-1", "EX-2"] {
+        let risk = desk
+            .plan
+            .change(ticket)
+            .and_then(|change| change.radius.as_ref())
+            .and_then(|radius| radius.risk.clone())
+            .unwrap();
+        assert_eq!(risk.level, "routine");
+        assert_eq!(risk.reason, "one-repository");
+    }
+}
+
+#[test]
 #[trace("FR-081-AC-2")]
 fn radius_set_records_the_parts_named_and_keeps_the_earlier_radius_in_the_history() {
     let mut desk = Desk::with_jobs(2);
