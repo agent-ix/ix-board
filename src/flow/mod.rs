@@ -15,6 +15,7 @@ pub mod evaluate;
 pub mod extract;
 pub mod fsl;
 pub mod history;
+mod hosts;
 pub mod log;
 pub mod measured;
 #[cfg(test)]
