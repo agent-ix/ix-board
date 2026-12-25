@@ -237,6 +237,15 @@ enum Command {
         #[arg(long, required_unless_present = "issue")]
         program: Option<String>,
     },
+    /// List started tickets idle past a threshold with their cause, action and owner.
+    Logjam {
+        /// Registered program whose scope is read; the caller's program by default.
+        #[arg(long)]
+        program: Option<String>,
+        /// Idle time past which a started ticket is stuck (for example 30m, 2h).
+        #[arg(long, default_value = "30m", value_parser = ix_board::agents::parse_duration)]
+        stuck_after: u64,
+    },
     /// List unprojected open and completed tickets in the scope's project teams.
     Orphans {
         /// Registered program whose scope defines the projects and their teams; the caller's
@@ -740,6 +749,7 @@ enum Output {
     ScopeStatus(ScopeStatus),
     ScopePlanChunk(ScopePlanChunk),
     ScopeBlocks(Box<ix_board::blocks_report::BlocksReport>),
+    Logjam(Box<ix_board::logjam::LogjamReport>),
     ScopeHygiene(Box<ScopeHygieneReport>),
     Search(Vec<SearchResult>),
     Issues(IssueBatch),
@@ -3886,6 +3896,11 @@ fn run_linear(command: Command) -> Result<Output, Error> {
                 &work_milestones,
             )
             .map(Output::ScopePlanChunk),
+        Command::Logjam {
+            program,
+            stuck_after,
+        } => logjam(&mut service, program.as_deref(), stuck_after)
+            .map(|report| Output::Logjam(Box::new(report))),
         Command::Scope {
             command: scope_cli::ScopeCommand::Blocks { program },
         } => scope_blocks(&mut service, program.as_deref())
@@ -4627,6 +4642,7 @@ fn render_human(output: &Output) -> String {
         Output::ScopeStatus(status) => render_scope_status(status),
         Output::ScopePlanChunk(chunk) => render_scope_plan_chunk(chunk),
         Output::ScopeBlocks(report) => render_scope_blocks(report),
+        Output::Logjam(report) => ix_board::logjam::render_text(report),
         Output::ScopeHygiene(report) => render_scope_hygiene(report),
         Output::Search(results) => results
             .iter()
@@ -5445,6 +5461,39 @@ fn render_scope_status(status: &ScopeStatus) -> String {
             .map(|item| format!("  {} — {} ({})", item.identifier, item.title, item.reason)),
     );
     join_with_warnings(lines, &status.warnings)
+}
+
+/// `logjam`: the program's started tickets idle past the threshold, with cause, action and owner.
+#[implements("FR-085-AC-6")]
+fn logjam(
+    service: &mut ReadService<LinearGraphQlSource>,
+    program: Option<&str>,
+    stuck_after_seconds: u64,
+) -> Result<ix_board::logjam::LogjamReport, Error> {
+    let definition = ix_board::program_registry::select_configured(program).map_err(Error::from)?;
+    let snapshot = service.workspace_snapshot()?;
+    let members = definition
+        .scope()
+        .scope
+        .as_ref()
+        .map(|program_scope| program_scope.members(&snapshot))
+        .unwrap_or_default();
+    let api_limit_until = ix_board::cache_status::read_status(&ix_board::default_cache_path()?)
+        .ok()
+        .and_then(|status| status.rate_limit_until);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_secs()).unwrap_or(i64::MAX)
+        });
+    Ok(ix_board::logjam::build(&ix_board::logjam::LogjamInput {
+        program: definition.name(),
+        snapshot: &snapshot,
+        members: &members,
+        now,
+        stuck_after_seconds,
+        api_limit_until,
+    }))
 }
 
 /// `scope blocks`: the program's Blocks from the snapshot labels, the roster lanes' relay
@@ -7398,6 +7447,21 @@ mod tests {
                 && selectors.issues == ["SWM-1"]
                 && work_milestones == ["M1"]
         ));
+    }
+
+    #[test]
+    #[trace("FR-085-AC-6")]
+    fn logjam_stuck_after_defaults_to_30m_and_accepts_a_duration() {
+        let stuck = |args: &[&str]| match Cli::try_parse_from(args).expect("parse logjam").command {
+            Command::Logjam { stuck_after, .. } => stuck_after,
+            other => panic!("not logjam: {other:?}"),
+        };
+        assert_eq!(stuck(&["ix-board", "logjam"]), 30 * 60);
+        assert_eq!(
+            stuck(&["ix-board", "logjam", "--stuck-after", "2h"]),
+            2 * 60 * 60
+        );
+        assert!(Cli::try_parse_from(["ix-board", "logjam", "--stuck-after", "soon"]).is_err());
     }
 
     #[test]
