@@ -189,7 +189,7 @@ How usage is attributed:
   or `disposition` in the first 300 characters make the role `fix_round` or `disposition`.
   With no role skill, a session addressed `You are <host>:<TEAM>:<lane>` is `lead` (or
   `coordinator` when the lane contains `plan`, `minder` or `coord`), and one whose first line
-  starts `COORDINATOR:` is `lead`. A Codex approval guardian is `guardian`. Anything else is
+  starts `COORDINATOR` followed by `:`, `,` or a space is `lead`. A Codex approval guardian is `guardian`. Anything else is
   `unknown`.
 - A series that has not grown within `retention_seconds` is appended to
   `<state stem>.records.jsonl` beside `state_path` before it is dropped: its labels, tokens by

@@ -380,7 +380,7 @@ pub fn role_from_text(text: &str) -> Role {
 
 /// The role of a lane session that names no role skill: a session addressed
 /// `You are <host>:<TEAM>:<lane>` is a lane lead, or a coordinator when the lane is a planner or
-/// minder, and one whose first line is a `COORDINATOR:` order is a lane lead taking orders.
+/// minder, and one whose first line is a `COORDINATOR` order (followed by `:`, `,` or a space) is a lane lead taking orders.
 fn lane_role(text: &str) -> Role {
     let first = text.trim_start().lines().next().unwrap_or_default();
     if first
