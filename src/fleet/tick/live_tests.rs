@@ -762,3 +762,46 @@ fn outside_the_ready_queue_the_need_read_is_complete_and_empty_without_projects(
         assert!(read.unavailable.is_empty());
     }
 }
+
+#[trace("FR-038-AC-25")]
+#[test]
+fn prometheus_requests_get_a_share_of_the_source_budget() {
+    let sources = LiveSources {
+        timeout: Duration::from_secs(16),
+        config: FleetConfig::default(),
+        report: Arc::new(empty_report()),
+        leases: None,
+        settings: TickSettings::default(),
+        host_busy: BTreeMap::new(),
+        lanes: Vec::new(),
+        classes: BTreeMap::new(),
+        host_lane_counts: BTreeMap::new(),
+        github: Arc::new(crate::fleet::github::PullRequestReads::new(
+            "http://127.0.0.1:9/graphql",
+            None,
+            Duration::from_secs(1),
+        )),
+    };
+    // A stalled request fails inside the source budget, leaving room for the host's other reads.
+    assert_eq!(sources.prometheus_timeout(), Duration::from_secs(4));
+}
+
+#[trace("FR-038-AC-25")]
+#[test]
+fn hosts_are_read_concurrently_in_order() {
+    let hosts: Vec<String> = ["host-a", "host-b", "host-c"]
+        .map(str::to_owned)
+        .into_iter()
+        .collect();
+    let started = Instant::now();
+    let read = per_host_concurrently(&hosts, |host| {
+        std::thread::sleep(Duration::from_millis(300));
+        host.to_uppercase()
+    });
+    assert_eq!(read, ["HOST-A", "HOST-B", "HOST-C"]);
+    assert!(
+        started.elapsed() < Duration::from_millis(800),
+        "hosts were read one after another: {:?}",
+        started.elapsed()
+    );
+}
