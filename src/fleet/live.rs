@@ -1035,6 +1035,20 @@ pub fn is_retention_gap(gap: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(':'))
 }
 
+/// Whether `gap` leaves every recorded receipt readable and only withholds receipts that do not
+/// exist yet or never existed: a delivery still unsettled, or an interval before the relay
+/// recorded receipts. The send of such an action is matched on a later read; a recording gap is
+/// not of this kind.
+#[must_use]
+pub fn is_unsettled_or_unrecorded_gap(gap: &str) -> bool {
+    ["observation_pending", "before_instrumentation"]
+        .iter()
+        .any(|lead| {
+            gap.strip_prefix(lead)
+                .is_some_and(|rest| rest.starts_with(':'))
+        })
+}
+
 /// The most pages the retained receipt history can fill: its event cap over the page size, plus
 /// the final partial page.
 const RECEIPT_MAX_PAGES: usize = RECEIPT_EVENT_CAP / RECEIPT_PAGE_CAP + 1;
