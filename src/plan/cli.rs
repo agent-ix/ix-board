@@ -3,6 +3,7 @@
 
 //! The `plan` command line and its revision-checked writes.
 
+use std::collections::BTreeMap;
 use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
@@ -274,7 +275,13 @@ fn amount_pair(text: &str) -> Result<(u64, u64), String> {
 impl RadiusSet {
     /// The ticket and what the command changes of its radius.
     #[implements("FR-081-AC-2")]
-    fn edit(&self) -> (String, RadiusEdit) {
+    ///
+    /// # Errors
+    ///
+    /// A `--size` or `--complexity` name is given twice.
+    fn edit(&self) -> Result<(String, RadiusEdit), PlanError> {
+        let size = once_each("--size", &self.size)?;
+        let complexity = once_each("--complexity", &self.complexity)?;
         let list = |given: Vec<String>, clear: bool| {
             if clear {
                 Some(Vec::new())
@@ -292,8 +299,8 @@ impl RadiusSet {
                 .zip(self.reason.clone())
                 .map(|(level, reason)| Risk { level, reason }),
             expected_builds: self.builds,
-            size: self.size.iter().cloned().collect(),
-            complexity: self.complexity.iter().cloned().collect(),
+            size,
+            complexity,
             consequence: self.consequence.clone(),
             estimate_time: self.estimate_time,
             estimate_tokens: self.estimate_tokens,
@@ -301,8 +308,22 @@ impl RadiusSet {
             actual_time: self.actual_time,
             actual_tokens: self.actual_tokens,
         };
-        (id(&self.ticket), edit)
+        Ok((id(&self.ticket), edit))
     }
+}
+
+/// `entries` by name, refusing a name given twice.
+fn once_each<T: Copy>(
+    flag: &str,
+    entries: &[(String, T)],
+) -> Result<BTreeMap<String, T>, PlanError> {
+    let mut named = BTreeMap::new();
+    for (name, value) in entries {
+        if named.insert(name.clone(), *value).is_some() {
+            return Err(PlanError::refused(format!("{flag} {name} is named twice")));
+        }
+    }
+    Ok(named)
 }
 
 #[derive(Debug, Subcommand)]
@@ -585,7 +606,7 @@ impl Action {
             Self::Show { .. } | Self::Next { .. } | Self::BuildState { .. } => Ok(()),
             Self::Radius { action } => match action {
                 RadiusAction::Set(set) => {
-                    let (ticket, edit) = set.edit();
+                    let (ticket, edit) = set.edit()?;
                     editor.radius_set(&ticket, edit)
                 }
                 RadiusAction::Show { .. } => Ok(()),

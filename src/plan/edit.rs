@@ -104,6 +104,7 @@ pub struct RadiusEdit {
     pub actual_tokens: Option<u64>,
 }
 
+#[cfg(test)]
 impl From<Radius> for RadiusEdit {
     /// The parts of `radius` that are given: its lists and maps that are not empty, and the rest.
     fn from(radius: Radius) -> Self {
@@ -1580,14 +1581,16 @@ impl<'a> Editor<'a> {
             serde_json::to_string(radius)
                 .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))
         };
+        // A radius with every part empty is no radius: the change needs one again.
+        let after = (after != Radius::default()).then_some(after);
         let event = Event {
             command: RADIUS_SET.to_owned(),
             from: before.as_ref().map(text).transpose()?,
-            to: Some(text(&after)?),
+            to: after.as_ref().map(text).transpose()?,
             ..self.event(ticket)
         };
         if let Some(change) = self.plan.changes.iter_mut().find(|c| c.ticket == ticket) {
-            change.radius = Some(after);
+            change.radius = after;
         }
         self.plan.history.push(event);
         Ok(())

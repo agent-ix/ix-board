@@ -2550,6 +2550,10 @@ fn a_risk_record_that_drops_a_required_method_or_is_malformed_fails_the_pack() {
             serde_json::json!({ "complexity_factors": ["a b"] }),
             "complexity_factors has the blank or spaced name",
         ),
+        (
+            serde_json::json!({ "size_input": ["files"] }),
+            "unknown field `size_input`",
+        ),
     ] {
         let mut record = serde_json::json!({ "levels": two_levels() });
         record

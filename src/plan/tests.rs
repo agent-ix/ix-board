@@ -3396,3 +3396,52 @@ fn radius_set_records_size_complexity_consequence_estimate_and_actuals_by_declar
         assert!(Cli::try_parse_from(words).is_err(), "{refused}");
     }
 }
+
+#[test]
+#[trace("FR-081-AC-2", "FR-081-AC-3")]
+fn a_radius_emptied_of_every_part_is_not_recorded_again() {
+    let mut desk = Desk::with_jobs(1);
+    desk.line("radius set EX-1 --file a").unwrap();
+    let events = desk.line("radius set EX-1 --clear-files").unwrap();
+    assert_eq!(desk.plan.change("EX-1").unwrap().radius, None);
+    assert!(events[0].from.is_some());
+    assert_eq!(events[0].to, None);
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = desk.plan.clone();
+    let program = program_registry::ProgramDefinition::new(2, scope);
+    let shown = show(&program, None).unwrap();
+    assert_eq!(
+        shown.radius_not_recorded,
+        [super::cli::Unrecorded {
+            ticket: "EX-1".to_owned(),
+            radius: "not recorded; needs blast radius before coding",
+        }]
+    );
+    let report = super::cli::radius(&program, "EX-1").unwrap();
+    assert_eq!(report.history.len(), 2);
+    assert_eq!(report.history[1].to, None);
+}
+
+#[test]
+#[trace("FR-081-AC-7")]
+fn a_size_or_complexity_name_given_twice_is_refused() {
+    let mut desk = Desk::with_jobs(1);
+    let error = desk
+        .line("radius set EX-1 --size files=1 --size files=2")
+        .unwrap_err();
+    assert_eq!(error.code, PlanCode::Refused);
+    assert!(
+        error.message.contains("--size files is named twice"),
+        "{error}"
+    );
+    let error = desk
+        .line("radius set EX-1 --complexity migration=true --complexity migration=false")
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("--complexity migration is named twice"),
+        "{error}"
+    );
+    assert_eq!(desk.plan.change("EX-1").unwrap().radius, None);
+}
