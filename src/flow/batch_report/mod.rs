@@ -132,8 +132,8 @@ fn comparison_lines(prefix: &str, c: &Comparison) -> Vec<String> {
         format!(
             "{prefix}reviews: {}",
             show(&c.reviews, |r| format!(
-                "{} records, {} rounds, {} findings, {} introduced by fixes",
-                r.reviews, r.rounds, r.findings, r.fix_introduced
+                "{} records, {} rounds, {} heads reviewed, {} findings, {} introduced by fixes",
+                r.reviews, r.rounds, r.heads, r.findings, r.fix_introduced
             ))
         ),
         format!("{prefix}quality: {}", show(&c.quality, u64::to_string)),

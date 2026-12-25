@@ -607,7 +607,7 @@ ix-board flow ticket-report --ticket SWM-1078 \
 | `--builds` | ix-build's `builds.jsonl`: count, queue wait, run time, failures, wait causes, hosts; repeat it for each host, a request in two files counts once, and an unreadable file is named while the others are still used |
 | `--tokens` | a collector state file whose durable token records are read; repeat it for each host, and an unreadable file is named while the others are still used |
 | `--live-since` | also read this host's session files for that window: the live series, listed beside the durable records and not added to them |
-| `--reviews` | read the review records on each ticket from Linear |
+| `--reviews` | read the review records on each ticket from Linear, and show beside them the distinct reviewed heads: the (pull request, head) pairs the records and their dispositions name, each counted once. For one change that is the `review_rounds` of the change pack's `ReviewRoundsWithinLimit` rule; a ticket with several pull requests shows the sum. `flow batch-report` shows the same; `flow round` does not |
 
 With `--builds` the report also gives `build_sources`: the requests matched to an asked ticket and
 those not, the latest record time of each host and of each file, and each file's modification
@@ -847,6 +847,17 @@ make install-plan-controller PROGRAM=<program>
 
 It copies `deploy/systemd-user/ix-board-plan-controller@.{service,timer}` to
 `~/.config/systemd/user/` and enables `ix-board-plan-controller@<program>.timer`.
+
+The repository also ships a daily timer that records a flow round, `ix-board flow round --program <program> --store ~/.local/state/ix-board/flow-round-<program>.jsonl --record`, with no wrapper. It reads
+the log, the change pack (`[flow] pack`) and the hosts from `[flow]` of `~/.config/ix-board/config.toml`, so set
+them there first. Once a day is enough, since `builds.jsonl` is refreshed daily:
+
+```bash
+make install-flow-round PROGRAM=<program>
+```
+
+It copies `deploy/systemd-user/ix-board-flow-round@.{service,timer}` to `~/.config/systemd/user/` and enables
+`ix-board-flow-round@<program>.timer`.
 
 The members of a batch or landing group change freely while it is in its start
 state. After that they change only by an operation its lifecycle declares, which

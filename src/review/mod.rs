@@ -292,7 +292,8 @@ cannot be read, or that lost its SR id to an earlier one, is listed under
 Output: one JSON object {\"tickets\":[{\"ticket\",\"reviews\":[{\"sr_id\",\"pr\",
 \"method\",\"findings\",\"rounds\",\"fix_introduced\"}],\"totals\",\"skipped\"}],
 \"totals\",\"unreadable\":[{\"ticket\",\"error\"}]}; 'totals' holds reviews, rounds,
-methods, findings and fix_introduced. Exit status: 0, or 4 when a ticket cannot
+heads (the distinct pull request heads the reviews and dispositions name, each once) and head_keys, methods, findings and
+fix_introduced. Exit status: 0, or 4 when a ticket cannot
 be read (the others are still reported).";
 
 /// `review stats` inputs.

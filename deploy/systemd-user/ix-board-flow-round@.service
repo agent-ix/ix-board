@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=ix-board flow round for program %i
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:%h/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+# The log, change pack and hosts come from [flow] of ~/.config/ix-board/config.toml.
+ExecStartPre=/usr/bin/mkdir -p %S/ix-board
+ExecStart=%h/.local/bin/ix-board flow round --program %i --store %S/ix-board/flow-round-%i.jsonl --record

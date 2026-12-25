@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+[Unit]
+Description=Record the ix-board flow round for program %i daily
+
+[Timer]
+OnCalendar=*-*-* 01:00:00 UTC
+Persistent=true
+Unit=ix-board-flow-round@%i.service
+
+[Install]
+WantedBy=timers.target
