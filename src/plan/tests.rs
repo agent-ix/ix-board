@@ -2899,7 +2899,11 @@ fn a_batch_gives_its_members_without_a_level_the_level_and_keeps_the_others() {
         level: "routine".to_owned(),
         reason: "one repository".to_owned(),
     };
-    desk.done("batch risk", |e| e.batch_risk("B1", &routine));
+    let events = desk.done("batch risk", |e| e.batch_risk("B1", &routine));
+    // One radius set event for each member that had none; EX-2 kept its level.
+    let mut items: Vec<&str> = events.iter().map(|event| event.item.as_str()).collect();
+    items.sort_unstable();
+    assert_eq!(items, ["EX-1", "EX-3"]);
     assert_eq!(level(&desk, 1), Some(routine.clone()));
     assert_eq!(level(&desk, 3), Some(routine));
     assert_eq!(level(&desk, 2).unwrap().level, "wide");

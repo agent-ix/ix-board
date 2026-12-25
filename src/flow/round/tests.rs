@@ -146,6 +146,33 @@ fn a_change_merged_outside_the_plan_is_finished_though_the_plan_holds_it_planned
     ));
 }
 
+#[test]
+#[trace("FR-087-AC-7")]
+fn setting_a_radius_does_not_finish_a_planned_change() {
+    let mut held = slow();
+    held.changes[0].status.state = "Planned".to_owned();
+    held.changes[0].status.ended = false;
+    held.history = vec![Event {
+        at_ms: 1_000_000,
+        item: "T-1".to_owned(),
+        command: "radius set".to_owned(),
+        to: Some("{\"risk\":{\"level\":\"high\",\"reason\":\"why\"}}".to_owned()),
+        ..Event::default()
+    }];
+    let report = batch_report::report_of(
+        &BatchReportArgs {
+            program: "p".to_owned(),
+            batches: Vec::new(),
+            sources: sources(),
+        },
+        &held,
+    )
+    .unwrap();
+    let line = &report.batches[0].tickets[0];
+    assert!(!line.ended);
+    assert!(!finished(&held, line));
+}
+
 fn flow_config(text: &str) -> toml::Value {
     toml::from_str(text).unwrap()
 }

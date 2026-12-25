@@ -233,7 +233,7 @@ fn a_finished_ticket_sets_planned_and_actual_files_and_risk_side_by_side() {
 }
 
 #[test]
-#[trace("FR-086-AC-4")]
+#[trace("FR-087-AC-7")]
 fn a_ticket_has_ended_when_its_stays_reach_a_final_state_whatever_the_plan_says() {
     let mut planned = change("A-1", Some("high"), &[], &[]);
     planned.status.ended = false;

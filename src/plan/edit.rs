@@ -32,7 +32,7 @@ const JOIN: &str = "join_landing";
 
 /// The command that records a blast radius, as the history names it. Its events hold a radius in
 /// `from` and `to`, not a state.
-pub(super) const RADIUS_SET: &str = "radius set";
+pub(crate) const RADIUS_SET: &str = "radius set";
 const LEAVE: &str = "leave_landing";
 
 /// The command that makes `operation` on an item of `kind`, when `plan move` must not.
