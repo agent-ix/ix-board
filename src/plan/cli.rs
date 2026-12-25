@@ -16,8 +16,8 @@ use super::edit::{Editor, Hold, Place, RADIUS_SET, RadiusEdit};
 use super::landing_test;
 use super::observe::Live;
 use super::queue::{Queue, next};
-use super::waves::{Explained, Waves, explain, queue, waves};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
+use super::waves::{Explained, Waves, explain, queue, waves};
 use super::{PlanCode, PlanError, render};
 use crate::program_registry::{self, ProgramDefinition, RegistryError};
 use crate::program_review::ProgramScope;
@@ -1095,7 +1095,12 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
                 .map_err(Clone::clone)
                 .and_then(|status| super::build_state::describe(status, request))
         };
-        let report = queue(&program.scope().plan, program.name(), program.revision(), &read);
+        let report = queue(
+            &program.scope().plan,
+            program.name(),
+            program.revision(),
+            &read,
+        );
         print(&report, &render::queue(&report), json);
         return Ok(());
     }

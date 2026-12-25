@@ -596,13 +596,8 @@ impl Editor<'_> {
             for operation in candidates {
                 match Self::due_by(&pack.operations[operation].when, &facts) {
                     Ok(true) => {
-                        match self.step_with(
-                            self.event(name),
-                            operation,
-                            None,
-                            None,
-                            Some(&facts),
-                        ) {
+                        match self.step_with(self.event(name), operation, None, None, Some(&facts))
+                        {
                             Ok(()) => {
                                 moved = true;
                                 break;

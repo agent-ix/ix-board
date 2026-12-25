@@ -8,8 +8,8 @@ use std::fmt::Write;
 use super::cli::{Changed, NO_BASIS, NOT_RECORDED, NextReport, RadiusReport, ShowReport};
 use super::document::{Event, Kind, Plan, Radius, Status};
 use super::edit::RADIUS_SET;
-use super::waves::{Constraint, QueueReport};
 use super::queue::{Withhold, members, repository};
+use super::waves::{Constraint, QueueReport};
 use crate::work_scope::rfc3339;
 
 fn status_text(status: &Status) -> String {
@@ -180,7 +180,8 @@ fn item_line(plan: &Plan, id: &str, status: &Status) -> String {
                 plan.targets.join(", "),
                 plan.review_methods.join(", "),
                 plan.review_scope.as_deref().unwrap_or("not recorded"),
-                plan.review_rounds.map_or_else(|| "not recorded".to_owned(), |n| n.to_string())
+                plan.review_rounds
+                    .map_or_else(|| "not recorded".to_owned(), |n| n.to_string())
             );
         }
     }
@@ -256,21 +257,36 @@ pub(super) fn show(report: &ShowReport) -> String {
             } else {
                 format!(", after {}", wave.waits_on.join(", "))
             };
-            lines.push(format!("  wave {}: {}{waits}", wave.wave, wave.batches.join(", ")));
+            lines.push(format!(
+                "  wave {}: {}{waits}",
+                wave.wave,
+                wave.batches.join(", ")
+            ));
         }
     }
     for batch in &report.waves.cyclic {
-        lines.push(format!("CYCLE: batch {batch} waits on itself, directly or through others"));
+        lines.push(format!(
+            "CYCLE: batch {batch} waits on itself, directly or through others"
+        ));
     }
     for external in &report.waves.external {
-        lines.push(format!("UNRESOLVED WAIT: {external}, which the plan does not hold"));
+        lines.push(format!(
+            "UNRESOLVED WAIT: {external}, which the plan does not hold"
+        ));
     }
-    for row in report.explain.iter().filter(|row| !row.dispatch.is_empty() || !row.projection.is_empty()) {
+    for row in report
+        .explain
+        .iter()
+        .filter(|row| !row.dispatch.is_empty() || !row.projection.is_empty())
+    {
         let list = |of: &[Constraint]| {
             if of.is_empty() {
                 "nothing".to_owned()
             } else {
-                of.iter().map(|c| format!("{} {}", c.kind, c.on)).collect::<Vec<_>>().join(", ")
+                of.iter()
+                    .map(|c| format!("{} {}", c.kind, c.on))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
         };
         lines.push(format!(
@@ -314,7 +330,11 @@ pub(super) fn queue(report: &QueueReport) -> String {
             group.repository,
             group.state,
             if group.ended { " (ended)" } else { "" },
-            if members.is_empty() { "no batch".to_owned() } else { members.join(", ") }
+            if members.is_empty() {
+                "no batch".to_owned()
+            } else {
+                members.join(", ")
+            }
         ));
     }
     for batch in &report.waiting {
@@ -328,7 +348,10 @@ pub(super) fn queue(report: &QueueReport) -> String {
             batch.batch,
             batch.repository,
             batch.state,
-            batch.lane.as_ref().map_or_else(String::new, |lane| format!(", lane {lane}"))
+            batch
+                .lane
+                .as_ref()
+                .map_or_else(String::new, |lane| format!(", lane {lane}"))
         ));
     }
     for build in &report.builds {
@@ -343,7 +366,10 @@ pub(super) fn queue(report: &QueueReport) -> String {
             "build of {} for {}{}: {state}",
             build.owner,
             build.purpose,
-            build.request.as_ref().map_or_else(String::new, |id| format!(" ({id})"))
+            build
+                .request
+                .as_ref()
+                .map_or_else(String::new, |id| format!(" ({id})"))
         ));
     }
     lines.join("\n")

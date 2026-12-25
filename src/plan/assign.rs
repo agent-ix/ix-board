@@ -208,10 +208,9 @@ fn batch_of(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanErro
         [None] => {
             let name = match &wanted.batch {
                 Some(name) => name.clone(),
-                None => editor.fresh_name(&format!(
-                    "batch-{}",
-                    wanted.tickets[0].to_ascii_lowercase()
-                )),
+                None => {
+                    editor.fresh_name(&format!("batch-{}", wanted.tickets[0].to_ascii_lowercase()))
+                }
             };
             editor.batch_create(&name, &wanted.tickets, None)?;
             Ok(name)
@@ -230,18 +229,16 @@ fn batch_of(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanErro
 ///
 /// The plan changed since, or the program store failed.
 #[implements("FR-075-AC-22")]
-pub fn undo(
-    store: &mut dyn ProgramStore,
-    by: &str,
-    recorded: &Recorded,
-) -> Result<(), PlanError> {
+pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Result<(), PlanError> {
     program_registry::edit(store, &recorded.program, by, |scope| {
         if scope.plan == recorded.after {
             scope.plan = recorded.before.clone();
             Ok(())
         } else {
-            Err("the plan changed after the assignment was recorded, so it was left as it is"
-                .to_owned())
+            Err(
+                "the plan changed after the assignment was recorded, so it was left as it is"
+                    .to_owned(),
+            )
         }
     })
     .map(|_| ())

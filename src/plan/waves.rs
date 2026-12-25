@@ -409,10 +409,14 @@ pub fn queue(
         })
         .collect();
     let batch_builds = plan.batches.iter().flat_map(|batch| {
-        batch
-            .builds
-            .iter()
-            .map(|build| (&batch.name, build.purpose.as_str(), &build.request, &build.failed))
+        batch.builds.iter().map(|build| {
+            (
+                &batch.name,
+                build.purpose.as_str(),
+                &build.request,
+                &build.failed,
+            )
+        })
     });
     let group_builds = plan
         .landing_groups

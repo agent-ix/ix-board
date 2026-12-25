@@ -8,8 +8,8 @@
 //! one function that changes a state is `Editor::step`. Nothing here knows a state, a guard or a
 //! limit by name.
 
-mod build_state;
 pub mod assign;
+mod build_state;
 pub mod cli;
 pub mod controller;
 pub mod document;
@@ -21,9 +21,9 @@ pub mod observe;
 pub mod queue;
 mod render;
 pub mod rules;
-pub mod waves;
 #[cfg(test)]
 mod tests;
+pub mod waves;
 
 pub use cli::{Command, run};
 use serde::Serialize;

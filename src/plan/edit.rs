@@ -1122,7 +1122,10 @@ impl<'a> Editor<'a> {
             ));
         }
         let batch = self.batch_mut(name)?;
-        let found = batch.builds.iter_mut().find(|build| build.purpose == purpose);
+        let found = batch
+            .builds
+            .iter_mut()
+            .find(|build| build.purpose == purpose);
         let said = match (found, request) {
             (Some(build), Some(request)) => {
                 if !targets.is_empty() {
@@ -1436,7 +1439,11 @@ impl<'a> Editor<'a> {
             repository: first.to_owned(),
             other_repositories: Vec::new(),
             members: taken,
-            waits_on: self.plan.batch(name).map(|old| old.waits_on.clone()).unwrap_or_default(),
+            waits_on: self
+                .plan
+                .batch(name)
+                .map(|old| old.waits_on.clone())
+                .unwrap_or_default(),
             builds: Vec::new(),
             dispatch: None,
             verification: None,

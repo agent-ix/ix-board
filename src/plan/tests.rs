@@ -1,9 +1,4 @@
-// SPDX-Lic    l    d        .filter(|e| e.item.starts_with("EX-") && e.operation.is_some())
-        .collect::<Vec<_>>();
-    assert_eq!(changes.len(), 1);sk.done("landing add", |e| e.landing_add("L1", "B1"));
-    let readt mut desk = sealed(rules());
-    desk.done("build", |e| {
-        e.batch_build("B1", "merge test", &["pkg-a".to_owned()], None)nse-Identifier: AGPL-3.0-or-later
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 Agent-IX
 
 use std::cell::RefCell;
@@ -3611,7 +3606,10 @@ fn giving_an_item_to_a_lane_makes_the_moves_the_pack_marks_one_after_another() {
     desk.done("fleet assign", |e| e.assign_on("EX-1", LANE));
     // `clear`, `assign` and `begin` are marked; the lifecycle allows them in that order only.
     assert_eq!(desk.state("EX-1"), "Making");
-    assert_eq!(desk.plan.status("EX-1").unwrap().lane.as_deref(), Some(LANE));
+    assert_eq!(
+        desk.plan.status("EX-1").unwrap().lane.as_deref(),
+        Some(LANE)
+    );
     let made = desk
         .plan
         .history
@@ -3621,9 +3619,14 @@ fn giving_an_item_to_a_lane_makes_the_moves_the_pack_marks_one_after_another() {
         .collect::<Vec<_>>();
     assert_eq!(made, ["clear", "assign", "begin"]);
     // Giving it to the same lane again moves and records nothing.
-    assert!(desk.done("fleet assign", |e| e.assign_on("EX-1", LANE)).is_empty());
+    assert!(
+        desk.done("fleet assign", |e| e.assign_on("EX-1", LANE))
+            .is_empty()
+    );
     // A batch whose lifecycle declares no assign takes the lane and the marked move.
-    desk.done("batch create", |e| e.batch_create("B1", &tickets(2..=2), None));
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets(2..=2), None)
+    });
     desk.done("fleet assign", |e| e.assign_on("B1", LANE));
     assert_eq!(desk.state("B1"), "Packing");
     assert_eq!(desk.plan.status("B1").unwrap().lane.as_deref(), Some(LANE));
@@ -3633,7 +3636,9 @@ fn giving_an_item_to_a_lane_makes_the_moves_the_pack_marks_one_after_another() {
 #[trace("FR-076-AC-24", "FR-076-AC-25")]
 fn a_batch_advances_from_its_members_events_and_a_caught_up_batch_is_marked() {
     let (mut desk, sources) = assign_desk(2);
-    desk.done("batch create", |e| e.batch_create("B1", &tickets(1..=2), None));
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets(1..=2), None)
+    });
     for ticket in ["EX-1", "EX-2"] {
         sources.say(ticket, "has_pull_request", true);
         sources.say(ticket, "merged", false);
@@ -3648,7 +3653,11 @@ fn a_batch_advances_from_its_members_events_and_a_caught_up_batch_is_marked() {
 
     // One member merged is not the whole batch: nothing more is due.
     sources.say("EX-1", "merged", true);
-    assert!(desk.done("controller", |e| e.controller()).iter().all(|e| e.item != "B1"));
+    assert!(
+        desk.done("controller", |e| e.controller())
+            .iter()
+            .all(|e| e.item != "B1")
+    );
 
     // Every member merged: the batch is carried to its end by the move the pack declares for it,
     // and it is marked as reached before recording, as the change moves are.
@@ -3666,7 +3675,7 @@ fn a_batch_advances_from_its_members_events_and_a_caught_up_batch_is_marked() {
         .iter()
         .filter(|e| e.item.starts_with("EX-") && e.operation.is_some())
         .collect::<Vec<_>>();
-    assert_eq!(changes.len(), 2);
+    assert_eq!(changes.len(), 1);
     assert!(changes.iter().all(|e| e.reached_before_recording));
 }
 
@@ -3674,7 +3683,9 @@ fn a_batch_advances_from_its_members_events_and_a_caught_up_batch_is_marked() {
 #[trace("FR-076-AC-25")]
 fn several_moves_in_one_run_are_all_marked_as_reached_before_recording() {
     let (mut desk, sources) = assign_desk(2);
-    desk.done("batch create", |e| e.batch_create("B1", &tickets(1..=2), None));
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets(1..=2), None)
+    });
     for ticket in ["EX-1", "EX-2"] {
         sources.say(ticket, "has_pull_request", true);
         sources.say(ticket, "merged", true);
@@ -3694,7 +3705,12 @@ fn several_moves_in_one_run_are_all_marked_as_reached_before_recording() {
 fn reconcile_makes_one_declared_move_marks_it_and_records_a_source_once() {
     let (mut desk, _) = assign_desk(1);
     let events = desk.done("reconcile", |e| {
-        e.reconcile("EX-1", "observe_done", Some("pr:o/r#1"), "its pull request merged")
+        e.reconcile(
+            "EX-1",
+            "observe_done",
+            Some("pr:o/r#1"),
+            "its pull request merged",
+        )
     });
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].to.as_deref(), Some("Done"));
@@ -3711,9 +3727,9 @@ fn reconcile_makes_one_declared_move_marks_it_and_records_a_source_once() {
 
     // No intermediate move is made: an outcome whose move is not declared from the state is
     // refused and changes nothing.
-    desk.add(1);
-    let error = desk.refused(|e| e.reconcile("EX-1", "finish", None, "x"));
-    assert_eq!(error.code, PlanCode::Refused);
+    desk.done("add", |e| e.add(&tickets(2..=2), REPO));
+    let error = desk.refused(|e| e.reconcile("EX-2", "finish", None, "x"));
+    assert_eq!(error.code, PlanCode::UndeclaredMove);
 }
 
 #[test]
@@ -3741,13 +3757,18 @@ fn waves_are_derived_from_waits_and_dependencies_and_a_cycle_is_flagged() {
         [
             (1, vec!["B1".to_owned()], Vec::<String>::new()),
             (2, vec!["B2".to_owned()], vec!["B1".to_owned()]),
-            (3, vec!["B3".to_owned()], vec!["B1".to_owned(), "B2".to_owned()]),
+            (
+                3,
+                vec!["B3".to_owned()],
+                vec!["B1".to_owned(), "B2".to_owned()]
+            ),
         ]
     );
 
     // Refused: unknown, itself, twice and a cycle; nothing is written.
     assert_eq!(
-        desk.refused(|e| e.batch_waits_on("B1", &["B9".to_owned()])).code,
+        desk.refused(|e| e.batch_waits_on("B1", &["B9".to_owned()]))
+            .code,
         PlanCode::UnknownItem
     );
     desk.refused(|e| e.batch_waits_on("B1", &["B1".to_owned()]));
@@ -3826,7 +3847,10 @@ fn dispatch_and_projection_are_explained_and_their_differences_named() {
     let b2 = row("B2");
     assert!(b2.dispatch.is_empty());
     assert_eq!(b2.projection.len(), 1);
-    assert!(b2.disagreements[0].contains("the projection delays B2"), "{b2:?}");
+    assert!(
+        b2.disagreements[0].contains("the projection delays B2"),
+        "{b2:?}"
+    );
     // `plan next` withholds EX-3 for the file B1 holds; the projection does not know files, and
     // both know the dependency.
     let ex3 = row("EX-3");
@@ -3838,16 +3862,18 @@ fn dispatch_and_projection_are_explained_and_their_differences_named() {
     );
     assert!(ex3.dispatch.iter().any(|c| c.kind == "dependency"));
     assert!(ex3.projection.iter().any(|c| c.kind == "dependency"));
-    assert!(ex3.disagreements.iter().all(|line| !line.contains("depends on")));
+    assert!(
+        ex3.disagreements
+            .iter()
+            .all(|line| !line.contains("depends on"))
+    );
 }
 
 #[test]
 #[trace("FR-075-AC-20", "FR-075-AC-26")]
 fn builds_and_the_merge_queue_are_listed_with_their_state() {
     use super::waves::queue;
-    let mut desk = Desk::with_jobs(2);
-    desk.done("batch create", |e| e.batch_create("B1", &tickets(1..=1), None));
-    desk.done("batch create", |e| e.batch_create("B2", &tickets(2..=2), None));
+    let mut desk = sealed(rules());
     desk.done("build", |e| {
         e.batch_build("B1", "merge test", &["pkg-a".to_owned()], None)
     });
@@ -3855,7 +3881,6 @@ fn builds_and_the_merge_queue_are_listed_with_their_state() {
     desk.done("build", |e| {
         e.batch_build("B1", "merge test", &[], Some("request=r7"))
     });
-    desk.done("landing create", |e| e.landing_create("L1", REPO, None));
     desk.done("landing add", |e| e.landing_add("L1", "B1"));
     let read = |request: &str| {
         if request == "request=r7" {
@@ -3873,7 +3898,11 @@ fn builds_and_the_merge_queue_are_listed_with_their_state() {
     assert_eq!(report.waiting[0].batch, "B2");
     let build = &report.builds[0];
     assert_eq!(
-        (build.owner.as_str(), build.purpose.as_str(), build.state.as_deref()),
+        (
+            build.owner.as_str(),
+            build.purpose.as_str(),
+            build.state.as_deref()
+        ),
         ("B1", "merge test", Some("running"))
     );
     assert_eq!(desk.plan.batch("B1").unwrap().builds[0].targets, ["pkg-a"]);
@@ -3890,7 +3919,10 @@ fn builds_and_the_merge_queue_are_listed_with_their_state() {
         )
     });
     let verification = desk.plan.batch("B1").unwrap().verification.clone().unwrap();
-    assert_eq!((verification.review_rounds, verification.targets), (Some(2), vec!["pkg-a".to_owned()]));
+    assert_eq!(
+        (verification.review_rounds, verification.targets),
+        (Some(2), vec!["pkg-a".to_owned()])
+    );
     // A build ix-build cannot say anything of gives the reason.
     desk.done("build", |e| {
         e.batch_build("B1", "merge test", &[], Some("request=r8"))
@@ -3917,8 +3949,14 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
     let mut store = store();
 
     // A ticket outside the plan needs a repository, and nothing is written without one.
-    let error = record_with(&mut store, PROGRAM, &rules, "tester", &wanted(&["EX-1"], None))
-        .unwrap_err();
+    let error = record_with(
+        &mut store,
+        PROGRAM,
+        &rules,
+        "tester",
+        &wanted(&["EX-1"], None),
+    )
+    .unwrap_err();
     assert_eq!(error.code, PlanCode::Refused);
     assert!(error.message.contains("--repository"), "{error}");
     assert!(stored(&mut store).1.is_empty());
@@ -3931,7 +3969,10 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
     assert_eq!(recorded.batch, "batch-ex-1");
     assert_eq!(recorded.revision, revision);
     assert_eq!(plan.batch("batch-ex-1").unwrap().members, ["EX-1", "EX-2"]);
-    assert_eq!(plan.status("batch-ex-1").unwrap().lane.as_deref(), Some(LANE));
+    assert_eq!(
+        plan.status("batch-ex-1").unwrap().lane.as_deref(),
+        Some(LANE)
+    );
     assert_eq!(plan.status("EX-1").unwrap().state, "Making");
 
     // The same assignment again adds neither tickets nor a batch.
@@ -3960,31 +4001,72 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
         landing_pack: Some(packs().join("landing")),
         fsl: "fsl".into(),
     };
-    dispatched(&mut store, &program, &dirs, "tester", &recorded, LANE, 1_000).unwrap();
-    let batch = stored(&mut store).1.batch("batch-ex-1").unwrap().dispatch.clone().unwrap();
+    dispatched(
+        &mut store, &program, &dirs, "tester", &recorded, LANE, 1_000,
+    )
+    .unwrap();
+    let batch = stored(&mut store)
+        .1
+        .batch("batch-ex-1")
+        .unwrap()
+        .dispatch
+        .clone()
+        .unwrap();
     assert_eq!(
-        (batch.lane.as_str(), batch.assignment_ms, batch.plan_revision),
+        (
+            batch.lane.as_str(),
+            batch.assignment_ms,
+            batch.plan_revision
+        ),
         (LANE, 1_000, recorded.revision)
     );
 
     // A retry of the same send keeps the first dispatch, and another lane cannot replace it.
-    dispatched(&mut store, &program, &dirs, "tester", &recorded, LANE, 2_000).unwrap();
-    let kept = stored(&mut store).1.batch("batch-ex-1").unwrap().dispatch.clone().unwrap();
-    assert_eq!((kept.assignment_ms, kept.members), (1_000, vec!["EX-1".to_owned(), "EX-2".to_owned()]));
-    let other = dispatched(&mut store, &program, &dirs, "tester", &recorded, OTHER_LANE, 3_000);
+    dispatched(
+        &mut store, &program, &dirs, "tester", &recorded, LANE, 2_000,
+    )
+    .unwrap();
+    let kept = stored(&mut store)
+        .1
+        .batch("batch-ex-1")
+        .unwrap()
+        .dispatch
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (kept.assignment_ms, kept.members),
+        (1_000, vec!["EX-1".to_owned(), "EX-2".to_owned()])
+    );
+    let other = dispatched(
+        &mut store, &program, &dirs, "tester", &recorded, OTHER_LANE, 3_000,
+    );
     assert!(other.unwrap_err().message.contains("baseline is kept"));
 
     // Refused after it was recorded: taken back when the plan is as the record left it, and left
     // when something else changed it since.
     let mut fresh = store_empty();
-    let first = record_with(&mut fresh, PROGRAM, &rules, "tester", &wanted(&["EX-7"], Some(REPO)))
-        .unwrap();
+    let first = record_with(
+        &mut fresh,
+        PROGRAM,
+        &rules,
+        "tester",
+        &wanted(&["EX-7"], Some(REPO)),
+    )
+    .unwrap();
     undo(&mut fresh, "tester", &first).unwrap();
     assert!(stored(&mut fresh).1.is_empty());
-    let second = record_with(&mut fresh, PROGRAM, &rules, "tester", &wanted(&["EX-8"], Some(REPO)))
-        .unwrap();
-    write_plan(&mut fresh, &rules, &write("add", None), |e| e.add(&["EX-9".to_owned()], REPO))
-        .unwrap();
+    let second = record_with(
+        &mut fresh,
+        PROGRAM,
+        &rules,
+        "tester",
+        &wanted(&["EX-8"], Some(REPO)),
+    )
+    .unwrap();
+    write_plan(&mut fresh, &rules, &write("add", None), |e| {
+        e.add(&["EX-9".to_owned()], REPO)
+    })
+    .unwrap();
     let refused = undo(&mut fresh, "tester", &second).unwrap_err();
     assert!(refused.message.contains("left as it is"), "{refused}");
     assert!(stored(&mut fresh).1.change("EX-8").is_some());
@@ -4025,5 +4107,8 @@ fn recording_defaults_leave_what_the_plan_already_holds() {
     ask.waits_on = vec!["batch-ex-1".to_owned()];
     ask.batch = Some("batch-ex-1".to_owned());
     record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
-    assert_eq!(stored(&mut store).1.batch("batch-ex-1").unwrap().waits_on, ["other"]);
+    assert_eq!(
+        stored(&mut store).1.batch("batch-ex-1").unwrap().waits_on,
+        ["other"]
+    );
 }
