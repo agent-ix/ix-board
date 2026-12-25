@@ -59,6 +59,8 @@ A rule-change proposal carries evidence: at least one `{measure, value}` naming 
 
 ### Exit status
 
+A source the caller names is read; one the caller leaves out takes the default of [FR-087-AC-8](#acceptance-criteria). A ticket is finished by [FR-087-AC-7](#acceptance-criteria), so a change merged outside the plan counts.
+
 A round always reads the tracker, for the pull requests attached to each ticket ([FR-084](./FR-084-flow-ticket-report.md)) and its review records, so the tracker is a source it names whether or not `--reviews` is given. 0 when every source named was read; 1 when one was not; 3 when the program is unknown; 4 when the store cannot be read or written or holds a malformed line, or a proposal has no evidence.
 
 ## Acceptance Criteria
@@ -71,6 +73,8 @@ A round always reads the tracker, for the pull requests attached to each ticket 
 | FR-087-AC-4 | A round appended with `--record` reads back as the same value, and the next round numbers from the last line; without `--record` nothing is written, and a store holding a round of another program is refused. | Test |
 | FR-087-AC-5 | Measures by risk level carry the delta against the previous round, logjams list the longest waits first, and a batch whose members or state changed is reported as re-planned. | Test |
 | FR-087-AC-6 | `--json` carries the documented fields, including those of `measures`, `logjams`, `replanned`, `rule_changes`, `effects` and `plan`. | Test |
+| FR-087-AC-7 | A ticket is finished when the plan holds its change in a final state or its stays, from the log or the plan's history, reach a final state of the lifecycle: a change merged outside the plan stays Planned there and is still finished. | Test |
+| FR-087-AC-8 | A source the caller leaves out is read from `[flow]` of the configuration file (`log`, `builds`, `tokens`, and `pack` for the change pack; `{program}` in a value is the program), else for `builds` and `tokens` from `~/.ix/ix-build/state/builds.jsonl` and `~/.local/state/ix-team-exporter/session-cost.json`; a flag wins. A `[flow]` key that is not text is an error. | Test |
 
 ## Dependencies
 

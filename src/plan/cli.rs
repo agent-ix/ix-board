@@ -346,6 +346,13 @@ pub(super) enum BatchAction {
         /// The lane that owns it.
         #[arg(long)]
         lane: Option<String>,
+        /// The risk level of each member that has none, one the change pack's risk record
+        /// declares; a round reads it. A member with a level keeps it.
+        #[arg(long, requires = "reason")]
+        risk: Option<String>,
+        /// Why the members are at that level.
+        #[arg(long, requires = "risk")]
+        reason: Option<String>,
     },
     /// Add changes at the end of a batch.
     Add {
@@ -631,7 +638,21 @@ impl Action {
                     name,
                     tickets,
                     lane,
-                } => editor.batch_create(name, &ids(tickets), lane.as_deref()),
+                    risk,
+                    reason,
+                } => {
+                    editor.batch_create(name, &ids(tickets), lane.as_deref())?;
+                    match (risk, reason) {
+                        (Some(level), Some(reason)) => editor.batch_risk(
+                            name,
+                            &Risk {
+                                level: level.clone(),
+                                reason: reason.clone(),
+                            },
+                        ),
+                        _ => Ok(()),
+                    }
+                }
                 BatchAction::Add { name, tickets } => editor.batch_add(name, &ids(tickets)),
                 BatchAction::Remove { name, tickets } => editor.batch_remove(name, &ids(tickets)),
                 BatchAction::Split {

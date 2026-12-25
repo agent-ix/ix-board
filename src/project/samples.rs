@@ -90,7 +90,12 @@ pub fn from_plan(plan: &Plan) -> Vec<Journey> {
                 .iter()
                 .filter(|event| event.item == change.ticket)
             {
-                let Some(to) = event.to.as_deref() else {
+                // A radius event holds the radius in `to`, not a state.
+                let Some(to) = event
+                    .to
+                    .as_deref()
+                    .filter(|_| event.command != crate::plan::edit::RADIUS_SET)
+                else {
                     continue;
                 };
                 let at = event.at_ms.div_euclid(1000);

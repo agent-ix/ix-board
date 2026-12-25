@@ -118,6 +118,114 @@ fn slow() -> Plan {
 }
 
 #[test]
+#[trace("FR-087-AC-7")]
+fn a_change_merged_outside_the_plan_is_finished_though_the_plan_holds_it_planned() {
+    let mut held = slow();
+    held.changes[0].status.state = "Planned".to_owned();
+    held.changes[0].status.ended = false;
+    let report = batch_report::report_of(
+        &BatchReportArgs {
+            program: "p".to_owned(),
+            batches: Vec::new(),
+            sources: sources(),
+        },
+        &held,
+    )
+    .unwrap();
+    let mut line = report.batches[0].tickets[0].clone();
+    line.ended = false;
+    assert!(!finished(&held, &line));
+    line.ended = true;
+    assert!(finished(&held, &line));
+    assert!(finished(
+        &slow(),
+        &TicketLine {
+            ended: false,
+            ..line
+        }
+    ));
+}
+
+#[test]
+#[trace("FR-087-AC-7")]
+fn setting_a_radius_does_not_finish_a_planned_change() {
+    let mut held = slow();
+    held.changes[0].status.state = "Planned".to_owned();
+    held.changes[0].status.ended = false;
+    held.history = vec![Event {
+        at_ms: 1_000_000,
+        item: "T-1".to_owned(),
+        command: "radius set".to_owned(),
+        to: Some("{\"risk\":{\"level\":\"high\",\"reason\":\"why\"}}".to_owned()),
+        ..Event::default()
+    }];
+    let report = batch_report::report_of(
+        &BatchReportArgs {
+            program: "p".to_owned(),
+            batches: Vec::new(),
+            sources: sources(),
+        },
+        &held,
+    )
+    .unwrap();
+    let line = &report.batches[0].tickets[0];
+    assert!(!line.ended);
+    assert!(!finished(&held, line));
+}
+
+fn flow_config(text: &str) -> toml::Value {
+    toml::from_str(text).unwrap()
+}
+
+#[test]
+#[trace("FR-087-AC-8")]
+fn the_sources_the_caller_left_out_come_from_the_configuration_then_where_the_tools_write() {
+    let home = Path::new("/h");
+    let bare = SourceArgs {
+        change_pack: None,
+        ..sources()
+    };
+
+    let kept = SourceArgs {
+        log: Some("/mine.jsonl".into()),
+        builds: Some("/mine-builds".into()),
+        tokens: Some("/mine-tokens".into()),
+        change_pack: Some("/mine-pack".into()),
+        ..bare.clone()
+    };
+    let config = flow_config("[flow]\nlog = \"/c/{program}.jsonl\"\nbuilds = \"/c/b\"\n");
+    let filled = with_defaults(kept.clone(), "FPC", Some(&config), Some(home)).unwrap();
+    assert_eq!(filled.log, kept.log);
+    assert_eq!(filled.builds, kept.builds);
+    assert_eq!(filled.tokens, kept.tokens);
+    assert_eq!(filled.change_pack, kept.change_pack);
+
+    let config = flow_config(
+        "[flow]\nlog = \"/c/flow-{program}.jsonl\"\nbuilds = \"/c/b\"\npack = \"/c/pack\"\n",
+    );
+    let filled = with_defaults(bare.clone(), "FPC", Some(&config), Some(home)).unwrap();
+    assert_eq!(filled.log, Some("/c/flow-FPC.jsonl".into()));
+    assert_eq!(filled.builds, Some("/c/b".into()));
+    assert_eq!(
+        filled.tokens,
+        Some("/h/.local/state/ix-team-exporter/session-cost.json".into())
+    );
+    assert_eq!(filled.change_pack, Some("/c/pack".into()));
+
+    let filled = with_defaults(bare.clone(), "FPC", None, Some(home)).unwrap();
+    assert_eq!(filled.log, None);
+    assert_eq!(
+        filled.builds,
+        Some("/h/.ix/ix-build/state/builds.jsonl".into())
+    );
+    assert_eq!(filled.change_pack, None);
+
+    let wrong = flow_config("[flow]\nlog = 3\n");
+    let error = with_defaults(bare, "FPC", Some(&wrong), Some(home)).unwrap_err();
+    assert!(error.message.contains("[flow] log"), "{error}");
+}
+
+#[test]
 #[trace("FR-087-AC-1")]
 fn the_first_round_has_no_previous_and_says_effects_are_not_yet_measurable() {
     let first = round(&slow(), &[], 1_000);

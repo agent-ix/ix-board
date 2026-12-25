@@ -106,6 +106,7 @@ A pack without a risk record reads no program, as before.
 | FR-081-AC-5 | A batch takes changes of several repositories; as its members change its `repository` is that of its first member and `other_repositories` lists the others. A batch with members in another repository does not join a landing group. | Test |
 | FR-081-AC-6 | `merge-ready` and the gate require the methods of the highest level a plan records for the change, on top of those every change needs, and name each one missing; a change in no plan or with no level needs only those; a program that cannot be read is an error for `merge-ready` and a refusal for the gate. | Test |
 | FR-081-AC-7 | `plan radius set` records size inputs, complexity factors, consequence, estimate and actuals by the parts named, keeping the rest, and `--clear-estimate` removes the estimate. A size input or complexity factor the risk record does not declare is refused naming the declared ones, and none is taken without a risk record. A radius without an estimate shows `no basis`; a radius without these parts writes none of them. | Test |
+| FR-081-AC-8 | `plan batch create … --risk <level> --reason <text>` records that level and reason as the risk level of each member that has none, one `radius set` event for each, and leaves a member that has a level as it was. A level the change pack does not declare, or a `--risk` without a `--reason`, is refused. | Test |
 
 ## Dependencies
 

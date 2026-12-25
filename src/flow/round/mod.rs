@@ -8,7 +8,7 @@
 mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::Args;
 use ix_trace_rs::implements;
@@ -433,9 +433,15 @@ fn recorded(figure: &Figure<Mean>) -> Option<&Mean> {
     }
 }
 
+/// A ticket is finished when the plan holds its change in a final state, or its stays reach one:
+/// a change merged outside the plan stays Planned there, because the lifecycle declares no move
+/// from Planned that a merge makes.
+#[implements("FR-087-AC-7")]
 fn finished(plan: &Plan, line: &TicketLine) -> bool {
-    plan.change(&line.ticket)
-        .is_some_and(|change| change.status.ended)
+    line.ended
+        || plan
+            .change(&line.ticket)
+            .is_some_and(|change| change.status.ended)
 }
 
 fn rows(
@@ -845,6 +851,59 @@ fn save(store: &std::path::Path, record: bool, round: &Round) -> Result<(), Flow
     Ok(())
 }
 
+/// A text key of the `[flow]` table of `config`, with `{program}` replaced.
+fn declared(
+    config: Option<&toml::Value>,
+    key: &str,
+    program: &str,
+) -> Result<Option<PathBuf>, FlowError> {
+    let Some(value) = config.and_then(|config| config.get("flow")?.get(key)) else {
+        return Ok(None);
+    };
+    value
+        .as_str()
+        .map(|text| Some(PathBuf::from(text.replace("{program}", program))))
+        .ok_or_else(|| {
+            FlowError::new(
+                FlowCode::Pack,
+                format!("[flow] {key} in the configuration file must be a file name"),
+            )
+        })
+}
+
+/// `sources` with each one the caller left out filled in, so a scheduled round reads the same
+/// figures a hand-run one does: the flag, else the `[flow]` key of the configuration file
+/// (`log`, `builds`, `tokens`, and `pack` for the change pack; `{program}` in a value is the
+/// program), else for `builds` and `tokens` where ix-build and ix-team-exporter write them.
+///
+/// # Errors
+///
+/// A `[flow]` key is not text.
+#[implements("FR-087-AC-8")]
+fn with_defaults(
+    mut sources: SourceArgs,
+    program: &str,
+    config: Option<&toml::Value>,
+    home: Option<&Path>,
+) -> Result<SourceArgs, FlowError> {
+    let under = |tail: &str| home.map(|home| home.join(tail));
+    if sources.log.is_none() {
+        sources.log = declared(config, "log", program)?;
+    }
+    if sources.builds.is_none() {
+        sources.builds = declared(config, "builds", program)?
+            .or_else(|| under(".ix/ix-build/state/builds.jsonl"));
+    }
+    if sources.tokens.is_none() {
+        sources.tokens = declared(config, "tokens", program)?
+            .or_else(|| under(".local/state/ix-team-exporter/session-cost.json"));
+    }
+    if sources.change_pack.is_none() {
+        sources.change_pack = declared(config, "pack", program)?;
+    }
+    Ok(sources)
+}
+
 /// Builds the round, prints it and, with `--record`, appends it to the store; false when a source
 /// named was not read.
 ///
@@ -861,7 +920,12 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     // what its risk figures are made of.
     let sources = SourceArgs {
         reviews: true,
-        ..args.sources.clone()
+        ..with_defaults(
+            args.sources.clone(),
+            &args.program,
+            super::declared_config()?.as_ref(),
+            std::env::home_dir().as_deref(),
+        )?
     };
     let report = batch_report::report_of(
         &BatchReportArgs {
