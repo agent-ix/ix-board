@@ -530,6 +530,23 @@ fn all_idle_host_is_not_a_ready_buffer_source_gap() {
 
 #[trace("FR-041-AC-5")]
 #[test]
+fn zero_duty_host_is_not_a_ready_buffer_source_gap() {
+    use crate::fleet::saturation::Evidence;
+    let report = saturation_with(vec![
+        saturation_host("terra", Evidence::available(0.0, "watcher", 1.0), false),
+        saturation_host("host-a", Evidence::available(0.5, "watcher", 1.0), false),
+    ]);
+    assert!(report.hosts[0].no_engaged_lanes);
+    assert_eq!(
+        report.hosts[0].lanes_needed.reason.as_deref(),
+        Some("zero_duty")
+    );
+    assert!(report.complete_apart_from_idle_hosts);
+    assert_eq!(need_ready_unavailable(&report), Vec::<String>::new());
+}
+
+#[trace("FR-041-AC-5")]
+#[test]
 fn invalid_duty_window_is_still_a_ready_buffer_source_gap() {
     use crate::fleet::saturation::Evidence;
     let report = saturation_with(vec![

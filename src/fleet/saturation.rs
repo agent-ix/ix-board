@@ -769,8 +769,10 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
         }
         active_hosts += 1;
         let duty = source.duty.clone();
-        // Demand is missing only because no lane is engaged: slots are known, duty has the gap.
-        let idle_host = source.no_engaged_lanes && value(&source.sustainable_slots).is_some();
+        // Demand is missing only because the host builds nothing: no lane is engaged, or every
+        // engaged lane compiled zero seconds over the window. Slots are known; duty has the gap.
+        let idle_host = (source.no_engaged_lanes || value(&duty) == Some(0.0))
+            && value(&source.sustainable_slots).is_some();
         let needed = match (value(&source.sustainable_slots), value(&duty)) {
             (Some(slots), Some(duty)) if duty > 0.0 => {
                 let count = (f64::from(slots) / duty).ceil() as u32;
