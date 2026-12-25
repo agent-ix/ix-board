@@ -48,7 +48,7 @@ The transcript queries `transcript.dialog_answers_missing_from_answer_log` and `
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-044-AC-1 | `fleet cycle start` then `end` writes one `cycle_event` with the session, both times and `interval_s` 600 by default and the given value with `--interval`. | Test |
+| FR-044-AC-1 | `fleet cycle start` then `end` writes one `cycle_event` with the session, both times and `interval_s` 1800 by default and the given value with `--interval`. | Test |
 | FR-044-AC-2 | A second `start` of the same session while a cycle is open closes the first with `ended_reason` `superseded` at the new start, a normal `end` records `ended_reason` `ended`, and another session's open cycle is untouched. | Test |
 | FR-044-AC-3 | An answer for an `answer_dialog` action whose standing order matches is recorded with the order id, the answer text, the lane class `BLOCKED(dialog)` and an empty `violation`. | Test |
 | FR-044-AC-4 | An answer with no order, or an order that does not match the dialog or the action, is recorded with `violation` `no_standing_order`, stores no text, stores `answer_len`, and appears in `dialog_answer_violations`; the command exits zero. | Test |
