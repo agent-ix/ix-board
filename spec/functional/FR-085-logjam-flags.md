@@ -1,5 +1,5 @@
 ---
-id: FR-084
+id: FR-085
 title: Flag started tickets that are stuck, with cause, action and owner
 type: FR
 relationships:
@@ -13,7 +13,7 @@ description: logjam lists the started tickets of a program idle past a threshold
 dependencies:
   - FR-070
 ---
-# FR-084: Flag started tickets that are stuck, with cause, action and owner
+# FR-085: Flag started tickets that are stuck, with cause, action and owner
 
 ## Description
 
@@ -29,7 +29,7 @@ A ticket is flagged when its workflow-state type is `started`, its state name is
 
 The first matching rule names the cause:
 
-1. `dependency`: a direct prerequisite is not completed or canceled. Evidence lists the open prerequisites.
+1. `dependency`: a direct prerequisite is not completed or canceled. Evidence lists the open prerequisites. A prerequisite missing from the snapshot counts as open but is not listed, and the action is to find the unrecorded prerequisite.
 2. `review`: a linked pull request is open or a draft. Evidence is its URL.
 3. `api limit`: the shared Linear allowance is in a server cooldown that has not ended.
 4. `not recorded`: nothing above applies.
@@ -48,12 +48,12 @@ Text prints one line per flag with ticket, idle minutes, cause, action and owner
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-084-AC-1 | Only started, non-Paused tickets idle longer than the threshold are flagged. | Test |
-| FR-084-AC-2 | An open prerequisite gives `dependency`, owned by that prerequisite's assignee; an open or draft pull request gives `review`; a merged pull request explains nothing. | Test |
-| FR-084-AC-3 | An unexpired cooldown gives `api limit` only when no dependency or review applies. | Test |
-| FR-084-AC-4 | With no structured cause, the cause and action print `not recorded`, and so does an unassigned owner. | Test |
-| FR-084-AC-5 | A parent ticket is not flagged and rows run longest idle first. | Test |
-| FR-084-AC-6 | `--stuck-after` defaults to 30 minutes and accepts a duration. | Test |
+| FR-085-AC-1 | Only started, non-Paused tickets idle longer than the threshold are flagged. | Test |
+| FR-085-AC-2 | An open prerequisite gives `dependency`, owned by that prerequisite's assignee; an open or draft pull request gives `review`; a merged pull request explains nothing. | Test |
+| FR-085-AC-3 | An unexpired cooldown gives `api limit` only when no dependency or review applies. | Test |
+| FR-085-AC-4 | With no structured cause, the cause and action print `not recorded`, and so does an unassigned owner. | Test |
+| FR-085-AC-5 | A parent ticket is not flagged and rows run longest idle first. | Test |
+| FR-085-AC-6 | `--stuck-after` defaults to 30 minutes and accepts a duration. | Test |
 
 ## Dependencies
 

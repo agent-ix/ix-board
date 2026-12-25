@@ -5463,10 +5463,8 @@ fn render_scope_status(status: &ScopeStatus) -> String {
     join_with_warnings(lines, &status.warnings)
 }
 
-/// `scope blocks`: the program's Blocks from the snapshot labels, the roster lanes' relay
-/// scopes and the open PRs, taken from the tick-written record while it is current and from
-/// one live scan otherwise.
-#[implements("FR-069-AC-5")]
+/// `logjam`: the program's started tickets idle past the threshold, with cause, action and owner.
+#[implements("FR-085-AC-6")]
 fn logjam(
     service: &mut ReadService<LinearGraphQlSource>,
     program: Option<&str>,
@@ -5498,6 +5496,10 @@ fn logjam(
     }))
 }
 
+/// `scope blocks`: the program's Blocks from the snapshot labels, the roster lanes' relay
+/// scopes and the open PRs, taken from the tick-written record while it is current and from
+/// one live scan otherwise.
+#[implements("FR-069-AC-5")]
 fn scope_blocks(
     service: &mut ReadService<LinearGraphQlSource>,
     program: Option<&str>,
@@ -7448,7 +7450,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-084-AC-6")]
+    #[trace("FR-085-AC-6")]
     fn logjam_stuck_after_defaults_to_30m_and_accepts_a_duration() {
         let stuck = |args: &[&str]| match Cli::try_parse_from(args).expect("parse logjam").command {
             Command::Logjam { stuck_after, .. } => stuck_after,

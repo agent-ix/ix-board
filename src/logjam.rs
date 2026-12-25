@@ -90,11 +90,11 @@ pub struct LogjamInput<'a> {
 /// Flags every started leaf ticket of the program idle for longer than the threshold.
 #[must_use]
 #[implements(
-    "FR-084-AC-1",
-    "FR-084-AC-2",
-    "FR-084-AC-3",
-    "FR-084-AC-4",
-    "FR-084-AC-5"
+    "FR-085-AC-1",
+    "FR-085-AC-2",
+    "FR-085-AC-3",
+    "FR-085-AC-4",
+    "FR-085-AC-5"
 )]
 pub fn build(input: &LogjamInput<'_>) -> LogjamReport {
     let by_id: BTreeMap<IssueId, &Issue> = input
@@ -174,7 +174,7 @@ fn flag(issue: &Issue, idle_seconds: u64, by_id: &BTreeMap<IssueId, &Issue>, api
         let owner = open
             .iter()
             .find_map(|blocker| blocker.assignee_name.clone())
-            .unwrap_or_else(|| NOT_RECORDED.to_owned());
+            .unwrap_or_else(assignee);
         (Cause::Dependency, names, action, owner)
     } else if let Some(pr) = issue.pull_requests.iter().find(|pr| {
         matches!(
@@ -331,7 +331,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-084-AC-1")]
+    #[trace("FR-085-AC-1")]
     fn only_started_tickets_idle_past_the_threshold_are_flagged() {
         let mut paused = issue("SWM-3", 7200);
         paused.state_name = PAUSED_STATE.to_owned();
@@ -347,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-084-AC-2")]
+    #[trace("FR-085-AC-2")]
     fn an_open_prerequisite_is_a_dependency_owned_by_the_blockers_assignee() {
         let mut blocker = issue("SWM-9", 10);
         blocker.assignee_name = Some("Grace".to_owned());
@@ -362,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-084-AC-2")]
+    #[trace("FR-085-AC-2")]
     fn an_open_pull_request_is_review_and_a_draft_asks_to_be_readied() {
         let mut open = issue("SWM-1", 3600);
         open.pull_requests = vec![pr(PullRequestStatus::Open)];
@@ -375,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-084-AC-2")]
+    #[trace("FR-085-AC-2")]
     fn a_merged_pull_request_explains_nothing() {
         let mut merged = issue("SWM-1", 3600);
         merged.pull_requests = vec![pr(PullRequestStatus::Merged)];
@@ -384,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-084-AC-3")]
+    #[trace("FR-085-AC-3")]
     fn an_active_cooldown_is_the_api_limit_only_when_nothing_more_specific_applies() {
         let mut reviewing = issue("SWM-1", 7200);
         reviewing.pull_requests = vec![pr(PullRequestStatus::Open)];
@@ -396,7 +396,7 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-084-AC-4")]
+    #[trace("FR-085-AC-4")]
     fn an_unexplained_wait_prints_not_recorded_and_unassigned_owner_too() {
         let mut bare = issue("SWM-1", 3600);
         bare.assignee_name = None;
@@ -411,7 +411,100 @@ mod tests {
     }
 
     #[test]
-    #[trace("FR-084-AC-5")]
+    #[trace("FR-085-AC-2")]
+    fn an_unassigned_prerequisite_falls_back_to_the_tickets_assignee() {
+        let mut blocker = issue("SWM-9", 10);
+        blocker.assignee_name = None;
+        let mut stuck = issue("SWM-1", 3600);
+        stuck.blocked_by = vec![blocker.id.clone()];
+        let report = run(vec![stuck, blocker], None);
+        assert_eq!(report.flags[0].cause, Cause::Dependency);
+        assert_eq!(report.flags[0].owner, "Ada");
+    }
+
+    #[test]
+    #[trace("FR-085-AC-2")]
+    fn a_prerequisite_missing_from_the_snapshot_is_a_dependency_with_no_evidence() {
+        let mut stuck = issue("SWM-1", 3600);
+        stuck.blocked_by = vec![IssueId("id-gone".to_owned())];
+        let report = run(vec![stuck], None);
+        let flag = &report.flags[0];
+        assert_eq!(flag.cause, Cause::Dependency);
+        assert!(flag.evidence.is_empty());
+        assert_eq!(flag.action, "find the unrecorded prerequisite");
+        assert_eq!(flag.owner, "Ada");
+    }
+
+    #[test]
+    #[trace("FR-085-AC-1")]
+    fn members_activity_boundary_and_pull_request_time_decide_who_is_flagged() {
+        let outside = issue("SWM-1", 3600);
+        let mut unknown = issue("SWM-2", 3600);
+        unknown.updated_at = None;
+        let mut recent_pr = issue("SWM-3", 3600);
+        let mut fact = pr(PullRequestStatus::Open);
+        fact.updated_at = Some(stamp(60));
+        recent_pr.pull_requests = vec![fact];
+        let exact = issue("SWM-4", 1800);
+        let just_over = issue("SWM-5", 1801);
+        let issues = vec![outside, unknown, recent_pr, exact, just_over];
+        let members = ["SWM-2", "SWM-3", "SWM-4", "SWM-5"]
+            .iter()
+            .map(|id| (*id).to_owned())
+            .collect();
+        let snapshot = WorkspaceSnapshot {
+            projects: Vec::new(),
+            issues,
+            fetched_at: NOW,
+        };
+        let report = build(&LogjamInput {
+            program: "p",
+            snapshot: &snapshot,
+            members: &members,
+            now: NOW,
+            stuck_after_seconds: DEFAULT_STUCK_AFTER_SECONDS,
+            api_limit_until: None,
+        });
+        let tickets: Vec<_> = report.flags.iter().map(|f| f.ticket.as_str()).collect();
+        assert_eq!(tickets, ["SWM-5"]);
+    }
+
+    #[test]
+    #[trace("FR-085-AC-4")]
+    fn json_and_text_carry_the_documented_fields() {
+        let report = run(vec![issue("SWM-1", 3600)], None);
+        let json = serde_json::to_value(&report).expect("json");
+        for key in [
+            "schema_version",
+            "program",
+            "snapshot_fetched_at",
+            "stuck_after_seconds",
+            "causes_not_read",
+            "flags",
+        ] {
+            assert!(json.get(key).is_some(), "missing {key}");
+        }
+        let flag = &json["flags"][0];
+        for key in [
+            "ticket",
+            "title",
+            "idle_seconds",
+            "cause",
+            "evidence",
+            "action",
+            "owner",
+        ] {
+            assert!(flag.get(key).is_some(), "missing {key}");
+        }
+        assert_eq!(flag["cause"], "not_recorded");
+        assert!(
+            render_text(&report)
+                .contains("  SWM-1 idle 60m: cause not recorded; action not recorded; owner Ada")
+        );
+    }
+
+    #[test]
+    #[trace("FR-085-AC-5")]
     fn a_parent_is_not_flagged_and_the_longest_idle_comes_first() {
         let mut child = issue("SWM-2", 1900);
         let parent = issue("SWM-1", 9000);
