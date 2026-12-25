@@ -172,7 +172,7 @@ fn a_ticket_takes_its_stays_from_the_log_when_a_change_names_it_else_from_the_pl
         changes: vec!["T-1=o/r#9".to_owned()],
         ..sources()
     };
-    let gathered = gather(&mapped, &tickets).unwrap();
+    let gathered = gather(&mapped, &tickets, &GroupMembers::new()).unwrap();
     let found = journeys_of(&gathered, "T-1", &plan_journeys).unwrap();
     assert_eq!(found[0].item, "o/r#9");
 
@@ -180,7 +180,7 @@ fn a_ticket_takes_its_stays_from_the_log_when_a_change_names_it_else_from_the_pl
         log: Some(log),
         ..sources()
     };
-    let gathered = gather(&unmapped, &tickets).unwrap();
+    let gathered = gather(&unmapped, &tickets, &GroupMembers::new()).unwrap();
     let found = journeys_of(&gathered, "T-1", &plan_journeys).unwrap();
     assert_eq!(found[0].item, "T-1");
 
@@ -197,4 +197,24 @@ fn the_batch_report_reads_back_as_the_same_value() {
     assert_eq!(back.format, report.format);
     assert_eq!(back.batches, report.batches);
     assert_eq!(serde_json::to_string(&back).unwrap(), json);
+}
+
+#[test]
+#[trace("FR-084-AC-3")]
+fn a_landing_group_maps_to_the_tickets_of_its_batches() {
+    let mut plan = plan();
+    let batch = plan.batches[0].name.clone();
+    let members = plan.batches[0].members.clone();
+    plan.landing_groups = vec![
+        serde_json::from_value(serde_json::json!({
+            "name": "l1", "repository": "o/r",
+            "members": [{"batch": batch, "joined_ms": 1}],
+            "status": serde_json::to_value(plan.batches[0].status.clone()).unwrap(),
+        }))
+        .unwrap(),
+    ];
+    let map = group_members(&plan);
+    let want: std::collections::BTreeSet<String> =
+        members.iter().map(|ticket| ticket.to_uppercase()).collect();
+    assert_eq!(map["L1"], want);
 }

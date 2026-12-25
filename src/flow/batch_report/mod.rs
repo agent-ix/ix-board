@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use super::measures::{
     self, BatchTime, Comparison, RiskGroup, TicketLine, WorkWait, aggregate, batch_time,
 };
-use super::ticket_report::{Figure, SourceArgs, duration, gather, log_journeys, ticket_of};
+use super::ticket_report::{
+    BuildSources, Figure, GroupMembers, SourceArgs, duration, gather, log_journeys,
+    render_build_sources, ticket_of,
+};
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
 use crate::plan::document::Plan;
 use crate::project::samples;
@@ -74,6 +77,9 @@ pub struct Report {
     pub program: String,
     /// One entry per batch.
     pub batches: Vec<BatchLine>,
+    /// The build records read: requests matched and not, and how fresh each host and file is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_sources: Option<BuildSources>,
     /// Sources that were named and not read.
     pub unavailable: Vec<Unavailable>,
 }
@@ -179,11 +185,29 @@ impl Report {
                 lines.extend(comparison_lines("    ", &ticket.comparison));
             }
         }
+        lines.extend(render_build_sources(self.build_sources.as_ref(), ""));
         for source in &self.unavailable {
             lines.push(format!("NOT READ {}: {}", source.source, source.reason));
         }
         lines.join("\n")
     }
+}
+
+/// The tickets of each landing group's batches, by upper-case group name, for the builds a group
+/// was submitted as.
+fn group_members(plan: &Plan) -> GroupMembers {
+    plan.landing_groups
+        .iter()
+        .map(|group| {
+            let tickets = group
+                .members
+                .iter()
+                .filter_map(|landing| plan.batch(&landing.batch))
+                .flat_map(|batch| batch.members.iter().map(|ticket| ticket.to_uppercase()))
+                .collect();
+            (group.name.to_uppercase(), tickets)
+        })
+        .collect()
 }
 
 /// The stays of a ticket: the log's when `--change` names its change and the log has them, else
@@ -255,7 +279,7 @@ pub(super) fn report_of(args: &BatchReportArgs, plan: &Plan) -> Result<Report, F
         .into_iter()
         .cloned()
         .collect();
-    let mut gathered = gather(&args.sources, &tickets)?;
+    let mut gathered = gather(&args.sources, &tickets, &group_members(plan))?;
     let plan_journeys = samples::from_plan(plan);
     let mut lines = Vec::new();
     for batch in batches {
@@ -298,6 +322,7 @@ pub(super) fn report_of(args: &BatchReportArgs, plan: &Plan) -> Result<Report, F
         format: "flow-batch-report/1".to_owned(),
         program: args.program.clone(),
         batches: lines,
+        build_sources: gathered.build_sources(),
         unavailable: gathered.unavailable,
     })
 }

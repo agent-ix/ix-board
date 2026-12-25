@@ -1,3 +1,4 @@
+| *build records* | with `--builds`, the report also gives the requests matched to an asked ticket and those not, the latest record of each host and each file, and the file's modification time; `flow batch-report` also shows a build submitted with a landing group as its ticket against each member ticket, counted once in the matched total (the `build_sources` field of the JSON) |
 ---
 type: reference
 ---
@@ -608,6 +609,11 @@ ix-board flow ticket-report --ticket SWM-1078 \
 | `--tokens` | a collector state file whose durable token records are read; repeat it for each host, and an unreadable file is named while the others are still used |
 | `--live-since` | also read this host's session files for that window: the live series, listed beside the durable records and not added to them |
 | `--reviews` | read the review records on each ticket from Linear |
+
+With `--builds` the report also gives `build_sources`: the requests matched to an asked ticket and
+those not, the latest record time of each host and of each file, and each file's modification
+time. `flow batch-report` also shows a build submitted with a landing group as its ticket against
+each member ticket, counted once in the matched total.
 
 Exit 0 when every source named was read, 1 when one was not, 4 when an argument is
 invalid. With `--json` the report is one `flow-ticket-report/1` object.

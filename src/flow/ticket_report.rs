@@ -205,6 +205,9 @@ pub struct Report {
     pub format: String,
     /// One entry per ticket, in the order asked.
     pub tickets: Vec<TicketReport>,
+    /// The build records read: requests matched and not, and how fresh each host and file is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_sources: Option<BuildSources>,
     /// Sources that were named and not read.
     pub unavailable: Vec<Unavailable>,
 }
@@ -269,37 +272,137 @@ struct BuildLine {
     run_seconds: f64,
     failure_code: Option<String>,
     wait_cause: Option<String>,
+    #[serde(default)]
+    queued_at_ms: Option<i64>,
+    #[serde(default)]
+    ended_at_ms: Option<i64>,
 }
 
-/// Build figures per ticket from the text of a `builds.jsonl`. A request written twice counts
-/// once; a line that does not parse is left out and counted nowhere.
+impl BuildLine {
+    /// When the request last moved: its end, else its queueing.
+    fn at_ms(&self) -> Option<i64> {
+        self.ended_at_ms.or(self.queued_at_ms)
+    }
+}
+
+/// The member tickets of each landing group, by upper-case group name: a build submitted with
+/// the group as its ticket belongs to each of them.
+pub type GroupMembers = BTreeMap<String, BTreeSet<String>>;
+
+/// What reading the build records found.
+#[derive(Debug, Default)]
+pub(crate) struct BuildRead {
+    /// The figures per asked ticket.
+    pub per_ticket: BTreeMap<String, Builds>,
+    /// Requests that belong to an asked ticket or to a group with an asked member, once each.
+    pub matched: usize,
+    /// Requests that belong to neither.
+    pub unmatched: usize,
+    /// The latest record time, unix milliseconds, of each host's requests.
+    pub hosts: BTreeMap<String, i64>,
+}
+
+/// Build figures per ticket from the text of the `builds.jsonl` files. A request written twice
+/// counts once; a line that does not parse is left out and counted nowhere. A request whose
+/// ticket is a landing group is shown against each asked member of the group and counts once in
+/// `matched`.
 #[implements("FR-084-AC-3")]
-pub(crate) fn builds(text: &str, tickets: &[String]) -> BTreeMap<String, Builds> {
+pub(crate) fn builds(text: &str, tickets: &[String], groups: &GroupMembers) -> BuildRead {
     let wanted: BTreeSet<String> = tickets.iter().map(|ticket| ticket.to_uppercase()).collect();
     let mut seen = BTreeSet::new();
-    let mut found: BTreeMap<String, Builds> = BTreeMap::new();
+    let mut read = BuildRead::default();
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let Ok(record) = serde_json::from_str::<BuildLine>(line) else {
             continue;
         };
-        let ticket = record.ticket.to_uppercase();
-        if !wanted.contains(&ticket) || !seen.insert((record.store_id, record.request_id)) {
+        if let Some(at) = record.at_ms() {
+            let latest = read.hosts.entry(record.host.clone()).or_insert(at);
+            *latest = (*latest).max(at);
+        }
+        if !seen.insert((record.store_id.clone(), record.request_id.clone())) {
             continue;
         }
-        let figure = found.entry(ticket).or_default();
-        figure.count += 1;
-        figure.queue_wait_seconds += record.queue_wait_seconds;
-        figure.run_seconds += record.run_seconds;
-        if let Some(code) = record.failure_code {
-            figure.failures += 1;
-            *figure.failure_codes.entry(code).or_default() += 1;
+        let ticket = record.ticket.to_uppercase();
+        let owners: Vec<String> = if wanted.contains(&ticket) {
+            vec![ticket]
+        } else {
+            groups.get(&ticket).map_or_else(Vec::new, |members| {
+                members.intersection(&wanted).cloned().collect()
+            })
+        };
+        if owners.is_empty() {
+            read.unmatched += 1;
+            continue;
         }
-        if let Some(cause) = record.wait_cause {
-            *figure.wait_causes.entry(cause).or_default() += 1;
+        read.matched += 1;
+        for owner in owners {
+            let figure = read.per_ticket.entry(owner).or_default();
+            figure.count += 1;
+            figure.queue_wait_seconds += record.queue_wait_seconds;
+            figure.run_seconds += record.run_seconds;
+            if let Some(code) = &record.failure_code {
+                figure.failures += 1;
+                *figure.failure_codes.entry(code.clone()).or_default() += 1;
+            }
+            if let Some(cause) = &record.wait_cause {
+                *figure.wait_causes.entry(cause.clone()).or_default() += 1;
+            }
+            *figure.hosts.entry(record.host.clone()).or_default() += 1;
         }
-        *figure.hosts.entry(record.host).or_default() += 1;
     }
-    found
+    read
+}
+
+/// Where the build records came from and how fresh they are.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildSources {
+    /// Requests that belong to an asked ticket or to a group with an asked member, once each.
+    pub matched: usize,
+    /// Requests that belong to neither.
+    pub unmatched: usize,
+    /// The latest record time of each host's requests, unix milliseconds.
+    pub hosts: BTreeMap<String, i64>,
+    /// Each file read.
+    pub files: Vec<BuildFileFreshness>,
+}
+
+/// One `builds.jsonl` read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildFileFreshness {
+    /// Its path.
+    pub file: String,
+    /// The latest record time in it, unix milliseconds; none when it holds no record.
+    pub latest_ms: Option<i64>,
+    /// When the file was last written, unix seconds.
+    pub modified: Option<i64>,
+}
+
+/// One `builds.jsonl` read.
+#[derive(Debug)]
+struct BuildFile {
+    path: PathBuf,
+    text: String,
+}
+
+impl BuildFile {
+    fn freshness(&self) -> BuildFileFreshness {
+        let modified = std::fs::metadata(&self.path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .and_then(|since| i64::try_from(since.as_secs()).ok());
+        let latest_ms = self
+            .text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<BuildLine>(line).ok())
+            .filter_map(|record| record.at_ms())
+            .max();
+        BuildFileFreshness {
+            file: self.path.display().to_string(),
+            latest_ms,
+            modified,
+        }
+    }
 }
 
 fn add_row(rows: &mut BTreeMap<(String, String), TokenRow>, key: &SeriesKey, counts: &Counts) {
@@ -387,23 +490,23 @@ fn read_text(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// The joined text of the `builds.jsonl` files that could be read. A file that cannot be read is
-/// noted by name and the rest are still used; the figure is missing only when none could be.
+/// The `builds.jsonl` files that could be read. A file that cannot be read is noted by name and
+/// the rest are still used; the figure is missing only when none could be.
 fn read_build_files(
     paths: &[PathBuf],
     note: &mut impl FnMut(&str, &str),
-) -> Result<String, String> {
+) -> Result<Vec<BuildFile>, String> {
     if paths.is_empty() {
         return Err("no --builds named".to_owned());
     }
-    let mut text = String::new();
+    let mut files = Vec::new();
     let mut failures = Vec::new();
     for path in paths {
         match read_text(path) {
-            Ok(body) => {
-                text.push_str(&body);
-                text.push('\n');
-            }
+            Ok(text) => files.push(BuildFile {
+                path: path.clone(),
+                text,
+            }),
             Err(reason) => {
                 note("builds.jsonl", &reason);
                 failures.push(reason);
@@ -413,7 +516,16 @@ fn read_build_files(
     if failures.len() == paths.len() {
         return Err(failures.join("; "));
     }
-    Ok(text)
+    Ok(files)
+}
+
+/// The text of `files`, one after the other.
+fn joined(files: &[BuildFile]) -> String {
+    files
+        .iter()
+        .map(|file| file.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The durable token records of every state file that could be read, with the same per-file
@@ -523,11 +635,38 @@ impl Report {
                 }
             }
         }
+        lines.extend(render_build_sources(self.build_sources.as_ref(), ""));
         for source in &self.unavailable {
             lines.push(format!("NOT READ {}: {}", source.source, source.reason));
         }
         lines.join("\n")
     }
+}
+
+/// The lines for the build records read, none when no file was read.
+pub(super) fn render_build_sources(sources: Option<&BuildSources>, prefix: &str) -> Vec<String> {
+    let Some(sources) = sources else {
+        return Vec::new();
+    };
+    let mut lines = vec![format!(
+        "{prefix}build records: {} matched, {} unmatched",
+        sources.matched, sources.unmatched
+    )];
+    for (host, at) in &sources.hosts {
+        lines.push(format!("{prefix}  host {host}: latest record {at} ms"));
+    }
+    for file in &sources.files {
+        let at = |value: Option<i64>, unit: &str| {
+            value.map_or_else(|| "none".to_owned(), |value| format!("{value} {unit}"))
+        };
+        lines.push(format!(
+            "{prefix}  file {}: latest record {}, modified {}",
+            file.file,
+            at(file.latest_ms, "ms"),
+            at(file.modified, "s")
+        ));
+    }
+    lines
 }
 
 fn render_work_wait(figure: &Figure<WorkWait>) -> String {
@@ -593,6 +732,7 @@ pub(super) struct Gathered {
     changes: BTreeMap<String, BTreeSet<String>>,
     log: Result<Vec<(i64, Observation)>, String>,
     builds: Result<BTreeMap<String, Builds>, String>,
+    build_sources: Option<BuildSources>,
     durable: Result<Vec<TokenRecord>, String>,
     live: Result<BTreeMap<SeriesKey, Counts>, String>,
     tracker: Result<Box<dyn Tracker>, String>,
@@ -603,6 +743,11 @@ pub(super) struct Gathered {
 impl Gathered {
     pub(super) fn lifecycle(&self) -> Option<&Lifecycle> {
         self.lifecycle.as_ref()
+    }
+
+    /// Where the build records came from, when any file was read.
+    pub(super) fn build_sources(&self) -> Option<BuildSources> {
+        self.build_sources.clone()
     }
 }
 
@@ -657,7 +802,11 @@ pub(super) fn derive_changes(
 /// # Errors
 ///
 /// A `--change` that is not `TICKET=CHANGE`.
-pub(super) fn gather(args: &SourceArgs, tickets: &[String]) -> Result<Gathered, FlowError> {
+pub(super) fn gather(
+    args: &SourceArgs,
+    tickets: &[String],
+    groups: &GroupMembers,
+) -> Result<Gathered, FlowError> {
     let mut changes = changes_by_ticket(&args.changes)?;
     let mut unavailable = Vec::new();
     let mut note = |source: &str, reason: &str| {
@@ -680,7 +829,17 @@ pub(super) fn gather(args: &SourceArgs, tickets: &[String]) -> Result<Gathered, 
         }
         (None, _) => Err("no --log named".to_owned()),
     };
-    let builds = read_build_files(&args.builds, &mut note).map(|text| self::builds(&text, tickets));
+    let mut build_sources = None;
+    let builds = read_build_files(&args.builds, &mut note).map(|files| {
+        let read = self::builds(&joined(&files), tickets, groups);
+        build_sources = Some(BuildSources {
+            matched: read.matched,
+            unmatched: read.unmatched,
+            hosts: read.hosts,
+            files: files.iter().map(BuildFile::freshness).collect(),
+        });
+        read.per_ticket
+    });
     let durable = read_token_files(&args.tokens, &mut note);
     let live: Result<BTreeMap<SeriesKey, Counts>, String> = match args.live_since {
         Some(window) => {
@@ -723,6 +882,7 @@ pub(super) fn gather(args: &SourceArgs, tickets: &[String]) -> Result<Gathered, 
         changes,
         log,
         builds,
+        build_sources,
         durable,
         live,
         tracker,
@@ -818,7 +978,7 @@ pub(super) fn log_journeys(
 /// Reads the named sources and prints the report; false when a source named was not read.
 #[implements("FR-084-AC-6")]
 pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError> {
-    let mut gathered = gather(&args.sources, &args.tickets)?;
+    let mut gathered = gather(&args.sources, &args.tickets, &GroupMembers::new())?;
     let mut tickets = Vec::new();
     let mut seen = BTreeSet::new();
     for key in args
@@ -836,6 +996,7 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
     let report = Report {
         format: "flow-ticket-report/1".to_owned(),
         tickets,
+        build_sources: gathered.build_sources(),
         unavailable: gathered.unavailable,
     };
     print(&report, report.render_text(), json);
