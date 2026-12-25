@@ -105,7 +105,7 @@ Every open pull request of the program's repositories, and every one merged with
 
 ### Readings
 
-A check writes no log. A reading of a change, as `factory view --section readings` gives it, is one JSON object of format `flow-observation/1`: `at`, the pack's `lifecycle`, the `item`, its `state`, its observed `facts` as a case file holds them, and in `findings` each rule that did not hold with `result` `violation` or `refusal` and, for a refusal, the `missing` fact. `state` is the one the pack names, or null when it is unknown or the pack has no `states`. A line with a null state says why in `state_reason`: the unread facts that decide it, with the reason each is missing, or that the pack names no state for the facts.
+A check writes no log. A reading of a change, as `factory view --section readings` gives it, is one JSON object of format `flow-observation/1`: `at`, the pack's `lifecycle`, the `item`, its `state`, its observed `facts` as a case file holds them, and in `findings` each rule that did not hold with `result` `violation` or `refusal` and, for a refusal, the `missing` fact. `state` is the one the pack names, or null when it is unknown or the pack has no `states`. A reading whose state is null says why in `state_reason`: the unread facts that decide it, with the reason each is missing, or that the pack names no state for the facts.
 
 [FR-088](./FR-088-factory-event-log.md) keeps the events these readings are derived from; the readings of the past and of a change that moves are a replay of it (`factory view --section readings`), and no second log of readings is written.
 
@@ -116,7 +116,7 @@ A check writes no log. A reading of a change, as `factory view --section reading
 | 0 | every result matched | every rule holds on every change and every source was read |
 | 1 | a result did not match | a rule is broken or cannot be told, or a source was not read |
 | 3 | the pack, a case, the program or the `fsl` binary is missing or invalid | the same |
-| 4 | an `fsl` run failed | an `fsl` run failed, no repository could be read, or the factory log could not be read |
+| 4 | an `fsl` run failed | an `fsl` run failed, no repository could be read |
 
 ## Acceptance Criteria
 

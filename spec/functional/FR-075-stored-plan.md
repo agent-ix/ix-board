@@ -33,6 +33,7 @@ The plan is the field `plan` of the program document ([FR-019](./FR-019-program-
 | `changes` | The ticket, which is the id, one repository, and its blast radius once one is recorded ([FR-081](./FR-081-blast-radius-and-risk.md)) |
 | `batches` | A name, the repository of its first member and the other repositories of its members ([FR-081](./FR-081-blast-radius-and-risk.md)), its member tickets in order, the batches it waits on and the builds it needs |
 | `landing_groups` | A name, one repository and its member batches in merge order, each with the time it joined |
+| `applied` | The command ids of the plan commands the plan has taken; the fold applies a plan event only when its command id is here |
 | (none) | The plan holds no history. Each command appends to the factory log one `plan` event per item it changed: when, who, the command, the item, the operation, `from` and `to` (the state before and after; for a `radius set`, the earlier and the new blast radius as JSON text, [FR-081](./FR-081-blast-radius-and-risk.md)), the other items, the reason, a guard that was not checked, and whether the state was reached before the plan recorded it (`reached_before_recording`) |
 
 Every item also has a `status`: the id of its lifecycle, its state, when it entered it, its lane, and while it waits the reason, what it waits on, since when, who recorded it and the state it returns to.
@@ -157,7 +158,7 @@ A ticket that is not in the plan, or a plan of another lifecycle, leaves the fac
 
 ### Writes
 
-A write names who made it: the caller's verified lane address, else the local user. Without `--revision` a command that meets a concurrent write reads the program again and repeats its checks. With `--revision <n>` it is refused unless the program is at that revision. A refused command writes nothing.
+A write names who made it: the caller's verified lane address, else the local user. Without `--revision` a command that meets a concurrent write reads the program again and repeats its checks. With `--revision <n>` it is refused unless the program is at that revision. A command refused before it appends writes nothing; one refused at the program write has appended events whose command id the plan does not hold, which the fold ignores ([FR-088](./FR-088-factory-event-log.md)), and a retry is a new command.
 
 | Exit | Meaning |
 |------|---------|
@@ -165,7 +166,7 @@ A write names who made it: the caller's verified lane address, else the local us
 | 2 | refused: the move, the limit, the revision or the plan does not allow it |
 | 1 | `landing test`: the group's test ran and failed; the failure is recorded |
 | 3 | an unknown item or program, a missing or malformed pack, or no evaluator |
-| 4 | the program store or a rule run failed |
+| 4 | the program store or a rule run failed, the factory log could not be locked, appended to or reached from this host ([FR-088](./FR-088-factory-event-log.md)) |
 
 ## Acceptance Criteria
 

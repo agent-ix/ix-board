@@ -62,7 +62,7 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 
 | Contract | Version | Writer | Reader | Rejects |
 |----------|---------|--------|--------|---------|
-| `factory-event` | 1 | ix-board ingest (source events), the plan commands (plan events), `plan project`, `plan cancel` and `flow round --record` (factory events) | ix-board folds | unknown field, kind, format |
+| `factory-event` | 1 | ix-board ingest (source events), the plan commands (plan events), `plan project` and `flow round --record` (factory events) | ix-board folds | unknown field, kind, format |
 | `plan-show` | 1 | ix-board | agents | unknown field, format |
 | `factory-view` | 1 | ix-board | ix-display | unknown field, format |
 | `forecast-issued`, `forecast-score` | 1 | ix-board | ix-board, ix-display | unknown field, format |

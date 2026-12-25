@@ -35,7 +35,7 @@ provenance:
 | `reports` | planned against actual for each batch and ticket: files, builds, test minutes, review methods and rounds, findings, tokens by role and model, time in each stage; an absent figure is `not recorded` with its reason |
 | `readings` | the newest reading of each change in `flow-observation/1` shape, for the process viewer |
 | `scoreboard` | issued forecasts scored ([FR-091](./FR-091-forecasts-and-resource-scheduling.md)) |
-| `stalls`, `interventions` | live stalls and the interventions of the round ([FR-092](./FR-092-stalls-and-interventions.md)) |
+| `stalls`, `interventions` | live stalls; the interventions of the round and the latest round's `effects[]` of kind `intervention` ([FR-092](./FR-092-stalls-and-interventions.md), [FR-087](./FR-087-flow-round.md)) |
 
 ### Disagreements
 
