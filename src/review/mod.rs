@@ -11,6 +11,7 @@ mod profile;
 pub(crate) mod ready;
 pub(crate) mod record;
 mod sr_file;
+mod stats;
 
 use std::{
     io::Write,
@@ -266,6 +267,31 @@ pub enum Command {
     /// Refuse a merge command whose pull request's review record does not allow it.
     #[command(long_about = gate::HELP)]
     Gate(GateArgs),
+    /// Count review methods, rounds and findings per ticket from the review records.
+    #[command(long_about = STATS_HELP)]
+    Stats(StatsArgs),
+}
+
+const STATS_HELP: &str = "\
+Count, for each ticket, the live review records (by method), the disposition
+rounds recorded for them, the findings they raised by severity and the findings
+the fix rounds introduced (`new_findings` of a dispositions record) by severity.
+Only the marker lines and data blocks of the records are read. A record that
+cannot be read, or that lost its SR id to an earlier one, is listed under
+'skipped' and counted nowhere.
+
+Output: one JSON object {\"tickets\":[{\"ticket\",\"reviews\":[{\"sr_id\",\"pr\",
+\"method\",\"findings\",\"rounds\",\"fix_introduced\"}],\"totals\",\"skipped\"}],
+\"totals\",\"unreadable\":[{\"ticket\",\"error\"}]}; 'totals' holds reviews, rounds,
+methods, findings and fix_introduced. Exit status: 0, or 4 when a ticket cannot
+be read (the others are still reported).";
+
+/// `review stats` inputs.
+#[derive(Args, Debug)]
+pub struct StatsArgs {
+    /// Tracker ticket key, such as TEAM-12; repeat for each ticket.
+    #[arg(long = "ticket", required = true)]
+    pub tickets: Vec<String>,
 }
 
 /// The primary language a method reviewed.
@@ -573,6 +599,21 @@ fn run_ready(args: ReadyArgs, env: &Env<'_>) -> Result<Readiness, ReviewError> {
     ready::merge_ready(&request, (env.tracker)()?.as_ref(), diff.as_ref())
 }
 
+fn run_stats(args: &StatsArgs, env: &Env<'_>, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    for key in &args.tickets {
+        if let Err(error) = post::check_ticket_key(key) {
+            return fail(out, err, &error);
+        }
+    }
+    let tracker = match (env.tracker)() {
+        Ok(tracker) => tracker,
+        Err(error) => return fail(out, err, &error),
+    };
+    let report = stats::report(tracker.as_ref(), &args.tickets);
+    emit(out, &report);
+    stats::exit_status(&report)
+}
+
 /// Run a parsed command against the given tracker and repository; JSON on `out`.
 #[implements(
     "FR-066-AC-7",
@@ -610,6 +651,7 @@ pub(crate) fn run_with(
             Err(error) => fail(out, err, &error),
         },
         Command::Gate(args) => (env.gate)(&args, err),
+        Command::Stats(args) => run_stats(&args, env, out, err),
     }
 }
 
