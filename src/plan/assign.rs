@@ -24,30 +24,7 @@ const COMMAND: &str = "fleet assign";
 
 /// What an assignment records.
 #[derive(Clone, Debug, Default)]
-pub struct Wanted    let rules = rules.with_observations(Box::new(live));
-    record_with(store, program.name(), &rules, by, wanted)
-}
-
-/// [`record`] with the rules already loaded.
-///
-/// # Errors
-///
-/// As [`record`].
-pub(super) fn record_with(
-    store: &mut dyn ProgramStore,
-    program: &str,
-    rules: &Rules,
-    by: &str,
-    wanted: &Wanted,
-) -> Result<Recorded, PlanError> {
-    let write = Write {
-        program,
-        command: COMMAND,
-        by,
-        revision: None,
-    };
-    let seen = RefCell::new(None);
-    let changed = write_plan(store, rules, &write, |editor| {
+pub struct Wanted {
     /// The tickets, in the order the lane works them.
     pub tickets: Vec<String>,
     /// The lane the work goes to.
@@ -118,14 +95,29 @@ pub fn record(
         i64::try_from(DEFAULT_MERGED_WITHIN_SECONDS).unwrap_or(i64::MAX),
     );
     let rules = rules.with_observations(Box::new(live));
+    record_with(store, program.name(), &rules, by, wanted)
+}
+
+/// [`record`] with the rules already loaded.
+///
+/// # Errors
+///
+/// As [`record`].
+pub(super) fn record_with(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    rules: &Rules,
+    by: &str,
+    wanted: &Wanted,
+) -> Result<Recorded, PlanError> {
     let write = Write {
-        program: program.name(),
+        program,
         command: COMMAND,
         by,
         revision: None,
     };
     let seen = RefCell::new(None);
-    let changed = write_plan(store, &rules, &write, |editor| {
+    let changed = write_plan(store, rules, &write, |editor| {
         let before = editor.plan.clone();
         let batch = record_in(editor, wanted)?;
         *seen.borrow_mut() = Some((before, editor.plan.clone(), batch));
