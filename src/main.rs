@@ -6314,6 +6314,7 @@ mod tests {
             actions: Vec::new(),
             suppressed: Vec::new(),
             unavailable: Vec::new(),
+            source_elapsed_ms: Default::default(),
         };
         assert_eq!(output_outcome(&Output::FleetTick(tick)).code(), 0);
     }
