@@ -58,6 +58,9 @@ record does not allow, as a hook that runs before the command.
 [FR-073](./functional/FR-073-flow-snapshot-check.md) checks saved metric and trace
 snapshots against a rule pack.
 
+[FR-082](./functional/FR-082-review-stats.md) counts review methods, rounds and
+findings per ticket from the review records.
+
 [FR-079](./functional/FR-079-review-schedule.md) reports which scheduled
 reviews are due or overdue from the declared review plans and results, and
 whether a role's declared obligations are done.
