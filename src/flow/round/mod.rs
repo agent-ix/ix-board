@@ -852,6 +852,7 @@ fn save(store: &std::path::Path, record: bool, round: &Round) -> Result<(), Flow
 ///
 /// The program is unknown, a batch figure's source is malformed, or the store cannot be read or
 /// written.
+#[implements("FR-084-AC-7")]
 pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     let program = resolve_program(&args.program)?;
     let plan = &program.scope().plan;

@@ -566,6 +566,7 @@ fn gather_pack(
 }
 
 /// Gives each ticket no `--change` names the pull requests attached to it in the tracker.
+#[implements("FR-084-AC-7")]
 pub(super) fn derive_changes(
     changes: &mut BTreeMap<String, BTreeSet<String>>,
     tracker: &dyn Tracker,
@@ -699,7 +700,7 @@ pub(super) fn ticket_of(
     let stages = match (&gathered.log, gathered.changes.get(&upper)) {
         (Err(reason), _) => Figure::missing(reason.clone()),
         (Ok(_), None) => Figure::missing(format!(
-            "no --change names the change of {key}; the log is by change"
+            "no --change names the change of {key} and no pull request is attached to it; the log is by change"
         )),
         (Ok(readings), Some(items)) => stage_times(readings, items),
     };
@@ -764,7 +765,7 @@ pub(super) fn log_journeys(
     let items = gathered
         .changes
         .get(&ticket.to_uppercase())
-        .ok_or_else(|| format!("no --change names the change of {ticket}; the log is by change"))?;
+        .ok_or_else(|| format!("no --change names the change of {ticket} and no pull request is attached to it; the log is by change"))?;
     let own: Vec<(i64, Observation)> = readings
         .iter()
         .filter(|(_, observation)| items.contains(&observation.item))

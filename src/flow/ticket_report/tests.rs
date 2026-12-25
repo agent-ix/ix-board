@@ -317,7 +317,7 @@ impl Tracker for Attached {
 }
 
 #[test]
-#[trace("FR-087-AC-1")]
+#[trace("FR-084-AC-7")]
 fn a_ticket_with_no_change_flag_takes_the_pull_requests_attached_to_it() {
     let mut changes = BTreeMap::from([("SWM-2".to_owned(), items(&["named#5"]))]);
     let mut unread = Vec::new();
@@ -337,7 +337,7 @@ fn a_ticket_with_no_change_flag_takes_the_pull_requests_attached_to_it() {
 }
 
 #[test]
-#[trace("FR-087-AC-1")]
+#[trace("FR-084-AC-7")]
 fn only_github_pull_request_urls_become_changes() {
     let urls = [
         "https://github.com/agent-ix/ix-board/pull/12",
