@@ -159,6 +159,7 @@ mod tests {
             changes: vec![Change {
                 ticket: "T-1".to_owned(),
                 repository: "o/r".to_owned(),
+                radius: None,
                 status: Status {
                     lifecycle: "L".to_owned(),
                     state: "Building".to_owned(),

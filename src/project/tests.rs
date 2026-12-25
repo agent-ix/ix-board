@@ -36,6 +36,7 @@ fn change(ticket: &str, state: &str, since_ms: i64, lane: Option<&str>) -> Chang
     Change {
         ticket: ticket.to_owned(),
         repository: "o/r".to_owned(),
+        radius: None,
         status: status(state, since_ms, lane),
     }
 }
@@ -44,6 +45,7 @@ fn batch(name: &str, members: &[&str]) -> Batch {
     Batch {
         name: name.to_owned(),
         repository: "o/r".to_owned(),
+        other_repositories: Vec::new(),
         members: members.iter().map(|m| (*m).to_owned()).collect(),
         facts: Default::default(),
         heads: Default::default(),
