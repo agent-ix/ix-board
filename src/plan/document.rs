@@ -346,7 +346,7 @@ pub struct Event {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_not_checked: Option<String>,
     /// The state `to` was reached before the plan recorded it, so `at_ms` is when it was seen and
-    /// not when it happened: the estimator leaves the stays this time bounds out.
+    /// not when it happened.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reached_before_recording: bool,
     /// The id the source gave the fact the event records, so that seeing it again records nothing.

@@ -45,6 +45,7 @@ pub struct Wanted {
 #[derive(Clone, Debug)]
 pub struct Recorded {
     program: String,
+    lane: String,
     /// The batch the tickets are in.
     pub batch: String,
     /// The program's revision with the record in it.
@@ -128,6 +129,7 @@ pub(super) fn record_with(
         .ok_or_else(|| PlanError::new(PlanCode::Store, "nothing was applied"))?;
     Ok(Recorded {
         program: program.to_owned(),
+        lane: wanted.lane.clone(),
         batch,
         revision: changed.revision,
         before,
@@ -263,14 +265,99 @@ pub fn dispatched(
     assignment_ms: i64,
 ) -> Result<(), PlanError> {
     let rules = Rules::load(dirs, Box::new(Fsl(dirs.fsl.clone())))?;
+    dispatched_with(
+        store,
+        program.name(),
+        &rules,
+        by,
+        recorded,
+        lane,
+        assignment_ms,
+    )
+}
+
+/// [`dispatched`] with the rules already loaded.
+///
+/// # Errors
+///
+/// As [`dispatched`].
+pub(super) fn dispatched_with(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    rules: &Rules,
+    by: &str,
+    recorded: &Recorded,
+    lane: &str,
+    assignment_ms: i64,
+) -> Result<(), PlanError> {
     let write = Write {
-        program: program.name(),
+        program,
         command: COMMAND,
         by,
         revision: None,
     };
-    write_plan(store, &rules, &write, |editor| {
+    write_plan(store, rules, &write, |editor| {
         editor.batch_dispatched(&recorded.batch, lane, assignment_ms, recorded.revision)
     })
     .map(|_| ())
+}
+
+/// What the relay did with an assignment whose plan record was made first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sent {
+    /// The relay committed it at this time, Unix milliseconds.
+    Committed(i64),
+    /// The relay or a check before it refused it, so that nothing was committed.
+    Refused,
+    /// The reply was lost or the relay failed: the lane may hold the work.
+    Unknown,
+}
+
+/// Brings the plan in line with what became of the assignment: a refused one takes its record
+/// back, a committed one links its time and revision to the batch, and one whose outcome is
+/// unknown keeps the record as it is.
+///
+/// # Errors
+///
+/// The record could not be taken back or linked.
+#[implements("FR-075-AC-22", "FR-075-AC-24")]
+pub fn settle(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    dirs: &PackDirs,
+    by: &str,
+    recorded: &Recorded,
+    sent: Sent,
+) -> Result<(), PlanError> {
+    match sent {
+        Sent::Refused => undo(store, by, recorded),
+        Sent::Unknown => Ok(()),
+        Sent::Committed(at_ms) => {
+            dispatched(store, program, dirs, by, recorded, &recorded.lane, at_ms)
+        }
+    }
+}
+
+/// What came of trying to record an assignment.
+#[derive(Debug)]
+pub enum Observed {
+    /// It is in the plan.
+    Recorded(Box<Recorded>),
+    /// It is not, for this reason, and the assignment goes on.
+    NotRecorded(String),
+}
+
+/// Applies the observation policy to the outcome of [`record`]: a record that cannot be made is
+/// a reason to warn, and with `require_plan` a reason to refuse.
+///
+/// # Errors
+///
+/// The reason, when `require_plan` is set and the assignment could not be recorded.
+#[implements("FR-075-AC-22")]
+pub fn observe(outcome: Result<Recorded, String>, require_plan: bool) -> Result<Observed, String> {
+    match outcome {
+        Ok(recorded) => Ok(Observed::Recorded(Box::new(recorded))),
+        Err(why) if require_plan => Err(why),
+        Err(why) => Ok(Observed::NotRecorded(why)),
+    }
 }

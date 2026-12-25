@@ -47,6 +47,62 @@ impl AssignCaller {
     }
 }
 
+/// Why the relay did not return a commit time for an assignment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SendFailure {
+    message: String,
+    refused: bool,
+}
+
+impl SendFailure {
+    /// The relay refused the assignment and committed nothing.
+    #[must_use]
+    pub fn refused(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            refused: true,
+        }
+    }
+
+    /// Whether the relay refused it, so that nothing was committed.
+    #[must_use]
+    pub fn is_refused(&self) -> bool {
+        self.refused
+    }
+}
+
+impl From<String> for SendFailure {
+    /// A failure whose outcome is unknown.
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            refused: false,
+        }
+    }
+}
+
+impl From<&str> for SendFailure {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
+impl std::fmt::Display for SendFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl From<SendFailure> for AssignError {
+    fn from(failure: SendFailure) -> Self {
+        if failure.refused {
+            Self::NotCommitted(failure.message)
+        } else {
+            Self::Send(failure.message)
+        }
+    }
+}
+
 /// A refusal or failure of `fleet assign`. Nothing was sent and the relay list is unchanged.
 #[derive(Debug, ThisError)]
 pub enum AssignError {
@@ -104,7 +160,11 @@ pub enum AssignError {
     /// A Block label could not be added; the labels added before are taken off again.
     #[error("block labels: {0}")]
     Labels(String),
-    /// The relay refused the assignment or the transaction result was lost.
+    /// The relay refused the assignment, as a lane revision conflict or a pause; nothing was
+    /// committed.
+    #[error("assignment refused by the relay: {0}")]
+    NotCommitted(String),
+    /// The transaction result was lost or the relay failed: whether it committed is unknown.
     #[error("assignment failed: {0}")]
     Send(String),
     /// The ledger path could not be resolved.
@@ -119,7 +179,11 @@ impl AssignError {
     pub fn operational(&self) -> bool {
         matches!(
             self,
-            Self::Relay(_) | Self::Send(_) | Self::Ledger(_) | Self::Labels(_)
+            Self::Relay(_)
+                | Self::Send(_)
+                | Self::NotCommitted(_)
+                | Self::Ledger(_)
+                | Self::Labels(_)
         )
     }
 }
@@ -452,14 +516,14 @@ pub trait AssignWriter: AssignBus {
     /// Reserve the scope and enqueue atomically, returning the original commit time on replay.
     ///
     /// # Errors
-    /// The relay refused the request or its reply was lost.
+    /// The relay refused the request ([`SendFailure::refused`]) or its reply was lost.
     fn assign(
         &mut self,
         lane: &str,
         scope: &Scope,
         msg: &Message,
         expected_revision: u64,
-    ) -> Result<i64, String>;
+    ) -> Result<i64, SendFailure>;
 
     /// Write the lane scope alone, with no message, and return what is stored.
     ///
@@ -486,10 +550,18 @@ impl AssignWriter for Relay {
         scope: &Scope,
         msg: &Message,
         expected_revision: u64,
-    ) -> Result<i64, String> {
+    ) -> Result<i64, SendFailure> {
         Relay::assign(self, lane, &scope.into(), msg, expected_revision)
             .map(|assigned| assigned.scope.set_at_ms)
-            .map_err(|error| error.to_string())
+            .map_err(|error| {
+                let message = error.to_string();
+                match error {
+                    relay_core::Error::Assign(_) | relay_core::Error::Scope(_) => {
+                        SendFailure::refused(message)
+                    }
+                    _ => SendFailure::from(message),
+                }
+            })
     }
 
     #[implements("FR-055-AC-26")]
@@ -974,7 +1046,7 @@ pub fn assign(
             &prepared.message,
             prepared.revision,
         )
-        .map_err(AssignError::Send)?;
+        .map_err(AssignError::from)?;
     Ok(record(ledger, prepared, set_at_ms))
 }
 

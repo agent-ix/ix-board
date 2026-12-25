@@ -134,7 +134,7 @@ pub(super) enum Action {
     },
     /// Record an outcome that was seen only after it happened, by the one move the item's
     /// lifecycle declares from its state. The time is when it was seen, the event is marked as
-    /// reached before recording, and the estimates leave it out. No intermediate move is made.
+    /// reached before recording. No intermediate move is made.
     Reconcile {
         /// A ticket, batch or landing group.
         item: String,
@@ -977,11 +977,7 @@ pub(super) fn show(
         } else {
             waves(&plan)
         },
-        explain: if item.is_some() {
-            Vec::new()
-        } else {
-            explain(&plan)
-        },
+        explain: Vec::new(),
         plan,
         radius_not_recorded,
     })
@@ -1083,7 +1079,16 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         None => program_registry::select_configured(None)?,
     };
     if let Action::Show { item } = &command.action {
-        let report = show(&program, item.as_deref())?;
+        let mut report = show(&program, item.as_deref())?;
+        if item.is_none() {
+            match Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone()))) {
+                Ok(rules) => match explain(&program.scope().plan, &rules) {
+                    Ok(rows) => report.explain = rows,
+                    Err(error) => eprintln!("plan show: why items wait is not shown: {error}"),
+                },
+                Err(error) => eprintln!("plan show: why items wait is not shown: {error}"),
+            }
+        }
         print(&report, &render::show(&report), json);
         return Ok(());
     }

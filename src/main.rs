@@ -2266,28 +2266,23 @@ fn run_fleet_assign(
         assign::assign(&mut relay, &mut sink, &request, &batch, &writer)
     };
     // A send whose outcome is unknown keeps the plan as recorded: the lane may hold the work.
-    let refused = sent
-        .as_ref()
-        .err()
-        .is_some_and(|error| !matches!(error, assign::AssignError::Send(_)));
     if let Some((store, recorded)) = recording.as_mut() {
-        if refused {
-            if let Err(error) = ix_board::plan::assign::undo(store, &writer.name, recorded) {
-                eprintln!("plan: the assignment was refused and its record stays: {error}");
-            }
-        } else if let Ok(report) = &sent {
-            match ix_board::plan::assign::dispatched(
-                store,
-                &program,
-                &plan.packs,
-                &writer.name,
-                recorded,
-                &request.lane,
-                report.sent_at_ms,
-            ) {
-                Ok(()) => eprintln!("plan: recorded in batch {}", recorded.batch),
-                Err(error) => eprintln!("plan: the dispatch was not linked to its batch: {error}"),
-            }
+        let outcome = match &sent {
+            Ok(report) => ix_board::plan::assign::Sent::Committed(report.sent_at_ms),
+            Err(assign::AssignError::Send(_)) => ix_board::plan::assign::Sent::Unknown,
+            Err(_) => ix_board::plan::assign::Sent::Refused,
+        };
+        match ix_board::plan::assign::settle(
+            store,
+            &program,
+            &plan.packs,
+            &writer.name,
+            recorded,
+            outcome,
+        ) {
+            Ok(()) if sent.is_ok() => eprintln!("plan: recorded in batch {}", recorded.batch),
+            Ok(()) => {}
+            Err(error) => eprintln!("plan: the record of the assignment is left as it is: {error}"),
         }
     }
     Ok(sent?)
@@ -2351,9 +2346,11 @@ fn record_in_plan(
         Ok(store) => store,
         Err(error) => return unrecorded(error.to_string()),
     };
-    match assign::record(&mut store, program, &plan.packs, by, &wanted) {
-        Ok(recorded) => Ok(Some((store, recorded))),
-        Err(error) => unrecorded(error.to_string()),
+    let outcome = assign::record(&mut store, program, &plan.packs, by, &wanted)
+        .map_err(|error| error.to_string());
+    match assign::observe(outcome, plan.require_plan) {
+        Ok(assign::Observed::Recorded(recorded)) => Ok(Some((store, *recorded))),
+        Ok(assign::Observed::NotRecorded(why)) | Err(why) => unrecorded(why),
     }
 }
 

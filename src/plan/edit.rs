@@ -1254,6 +1254,7 @@ impl<'a> Editor<'a> {
         {
             return Ok(());
         }
+        self.refuse_structural(id, operation)?;
         let event = Event {
             reason: Some(evidence.to_owned()),
             source: source.map(str::to_owned),
@@ -1477,6 +1478,7 @@ impl<'a> Editor<'a> {
                 "{into} cannot be merged with itself"
             )));
         }
+        self.refuse_merge_cycle(into, from)?;
         let moved = members(&self.plan, from);
         for (name, other) in [(from, into), (into, from)] {
             let event = Event {
@@ -1511,6 +1513,45 @@ impl<'a> Editor<'a> {
         self.batch_mut(into)?.members.extend(moved);
         self.follow_repositories(into)?;
         self.check_limits(into)
+    }
+
+    /// Refuses a merge after which the batches would wait on one another: what waited on `from`
+    /// waits on `into`, and `into` takes the waits of `from`.
+    fn refuse_merge_cycle(&self, into: &str, from: &str) -> Result<(), PlanError> {
+        let rewrite = |owner: &str, waits: &[String]| -> Vec<String> {
+            let mut seen = BTreeSet::new();
+            waits
+                .iter()
+                .map(|wait| if wait == from { into } else { wait.as_str() })
+                .filter(|wait| *wait != owner && seen.insert(*wait))
+                .map(str::to_owned)
+                .collect()
+        };
+        let mut taken = self
+            .plan
+            .batch(into)
+            .map(|batch| batch.waits_on.clone())
+            .unwrap_or_default();
+        taken.extend(
+            self.plan
+                .batch(from)
+                .map(|batch| batch.waits_on.clone())
+                .unwrap_or_default(),
+        );
+        let taken = rewrite(into, &taken);
+        let cycle = cycle_through(into, &taken, |node| {
+            self.plan
+                .batch(node)
+                .map(|batch| rewrite(node, &batch.waits_on))
+                .unwrap_or_default()
+        });
+        match cycle {
+            Some(cycle) => Err(PlanError::refused(format!(
+                "merging {from} into {into} would make {into} wait on itself through {}",
+                cycle.join(" -> ")
+            ))),
+            None => Ok(()),
+        }
     }
 
     /// Creates an empty landing group.
@@ -1687,6 +1728,13 @@ impl<'a> Editor<'a> {
         operation: &str,
         to: Option<&str>,
     ) -> Result<(), PlanError> {
+        self.refuse_structural(id, operation)?;
+        self.step(self.event(id), operation, to, None)
+    }
+
+    /// Refuses an operation that also changes the plan's data, or that its landing group makes,
+    /// for a move made by name.
+    fn refuse_structural(&self, id: &str, operation: &str) -> Result<(), PlanError> {
         let (kind, status) = item(&self.plan, id)?;
         let lifecycle = self.rules.lifecycle(kind, id, status)?;
         if !lifecycle.declared_from(operation).is_empty()
@@ -1717,7 +1765,7 @@ impl<'a> Editor<'a> {
                 "landing group {group} still holds {id}; {LEAVE} is for a group that has ended"
             )));
         }
-        self.step(self.event(id), operation, to, None)
+        Ok(())
     }
 
     /// Records the result of a landing group's test as `operation`, with `reason` in the history,

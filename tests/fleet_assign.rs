@@ -11,7 +11,7 @@ use ix_board::fleet::FleetConfig;
 use ix_board::fleet::assign::block::{assign_block, seed_block};
 use ix_board::fleet::assign::{
     AssignBus, AssignCaller, AssignError, AssignLedger, AssignReport, AssignRequest, AssignWriter,
-    NoLedger, RegistryView, assign, assignment_batch, assignment_text, render_text,
+    NoLedger, RegistryView, SendFailure, assign, assignment_batch, assignment_text, render_text,
 };
 use ix_board::fleet::ledger::AssignSink;
 use ix_board::fleet::observed::ObservedEvent;
@@ -220,14 +220,14 @@ impl AssignWriter for MemBus {
         scope: &Scope,
         msg: &Message,
         revision: u64,
-    ) -> Result<i64, String> {
+    ) -> Result<i64, SendFailure> {
         self.calls.push("assign");
         assert_eq!(revision, 7);
         if self.fail_send {
             return Err("injected send failure".into());
         }
         if self.fail_write {
-            return Err("stale scope revision".into());
+            return Err(SendFailure::refused("stale scope revision"));
         }
         self.sent.push(msg.clone());
         self.lists.insert(lane.to_owned(), scope.tickets());
@@ -439,6 +439,7 @@ fn a_competing_scope_edit_prevents_enqueue_and_the_ledger_write() {
         &orchestrator(),
     )
     .unwrap_err();
+    assert!(matches!(error, AssignError::NotCommitted(_)), "{error}");
     assert!(error.to_string().contains("stale scope revision"));
     assert!(error.operational());
     assert!(bus.sent.is_empty());
@@ -1039,7 +1040,7 @@ fn a_refused_commit_takes_off_only_the_labels_this_run_added() {
         &orchestrator(),
     )
     .unwrap_err();
-    assert!(matches!(error, AssignError::Send(_)), "{error}");
+    assert!(matches!(error, AssignError::NotCommitted(_)), "{error}");
     assert_eq!(tracker.labels_of("SWM-211"), ["block/limits"]);
     assert!(tracker.labels_of("SWM-212").is_empty());
     let calls = tracker.calls.borrow();

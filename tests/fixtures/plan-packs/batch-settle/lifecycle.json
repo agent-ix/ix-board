@@ -4,7 +4,7 @@
   "title": "Example crate",
   "states": ["Named", "Packing", "Weighing", "Sealed", "Loaded", "Shipped", "Shelved", "Emptied"],
   "moves": [
-    { "from": "Named", "to": "Packing", "operation": "pack", "guard": null },
+    { "from": "Named", "to": "Packing", "operation": "pack", "guard": "CrateNotTooFull" },
     { "from": "Packing", "to": "Packing", "operation": "split", "guard": null },
     { "from": "Packing", "to": "Weighing", "operation": "weigh", "guard": null },
     { "from": "Weighing", "to": "Packing", "operation": "reject", "guard": null },

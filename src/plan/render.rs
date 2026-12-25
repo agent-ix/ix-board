@@ -9,7 +9,7 @@ use super::cli::{Changed, NO_BASIS, NOT_RECORDED, NextReport, RadiusReport, Show
 use super::document::{Event, Kind, Plan, Radius, Status};
 use super::edit::RADIUS_SET;
 use super::queue::{Withhold, members, repository};
-use super::waves::{Constraint, QueueReport};
+use super::waves::QueueReport;
 use crate::work_scope::rfc3339;
 
 fn status_text(status: &Status) -> String {
@@ -274,29 +274,26 @@ pub(super) fn show(report: &ShowReport) -> String {
             "UNRESOLVED WAIT: {external}, which the plan does not hold"
         ));
     }
-    for row in report
-        .explain
-        .iter()
-        .filter(|row| !row.dispatch.is_empty() || !row.projection.is_empty())
-    {
-        let list = |of: &[Constraint]| {
-            if of.is_empty() {
-                "nothing".to_owned()
-            } else {
-                of.iter()
-                    .map(|c| format!("{} {}", c.kind, c.on))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        };
-        lines.push(format!(
-            "why {}: next withholds for {}; projection delays for {}",
-            row.item,
-            list(&row.dispatch),
-            list(&row.projection)
-        ));
-    }
     for row in &report.explain {
+        for why in &row.dispatch {
+            lines.push(match why {
+                Withhold::OpenDependency { ticket, state } => format!(
+                    "why {}: plan next withholds it, it depends on {ticket}, which is {state}",
+                    row.item
+                ),
+                Withhold::SharedFiles { with, files } => format!(
+                    "why {}: plan next withholds it, {with} also changes {}",
+                    row.item,
+                    files.join(", ")
+                ),
+            });
+        }
+        if let Some(wait) = &row.wait {
+            lines.push(format!(
+                "why {}: plan next lists it as waiting: {}",
+                row.item, wait.reason
+            ));
+        }
         for line in &row.disagreements {
             lines.push(format!("DISAGREE: {line}"));
         }

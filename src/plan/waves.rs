@@ -9,8 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use ix_trace_rs::implements;
 use serde::Serialize;
 
-use super::document::{Batch, Plan};
-use super::queue::Footprint;
+use super::PlanError;
+use super::document::{Batch, Kind, Plan, Wait};
+use super::queue::{Withhold, next};
+use super::rules::Rules;
 
 /// Batches that can run at the same time, and what the wave waits for.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -141,137 +143,98 @@ pub fn waves(plan: &Plan) -> Waves {
     }
 }
 
-/// One thing that holds an item back, as dispatch or as the projection sees it.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-pub struct Constraint {
-    /// `hold`, `batch_wait`, `dependency` or `shared_files`.
-    pub kind: String,
-    /// What it waits on or shares with.
-    pub on: String,
-}
-
-/// Why one open item waits, by `plan next` and by `plan project`, and where they differ.
+/// Why one open item is not offered by `plan next`, as `plan next` itself decides it.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Explained {
     /// A batch or a ticket.
     pub item: String,
-    /// What `plan next` withholds or lists as waiting it for.
-    pub dispatch: Vec<Constraint>,
-    /// What the projection delays its start for.
-    pub projection: Vec<Constraint>,
-    /// What one honors and the other does not, in words.
+    /// What `plan next` withholds it for.
+    pub dispatch: Vec<Withhold>,
+    /// The hold it is listed as waiting for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<Wait>,
+    /// What the plan records that `plan next` does not act on, in words.
     pub disagreements: Vec<String>,
 }
 
-fn constraint(kind: &str, on: &str) -> Constraint {
-    Constraint {
-        kind: kind.to_owned(),
-        on: on.to_owned(),
-    }
-}
+/// The lane name the unassigned items are read for: no lane holds an item under it.
+const NO_LANE: &str = "";
 
-/// Explains every open batch and change from the facts `plan next` and `plan project` each use.
+/// Explains every open item `plan next` leaves out, from the answers `plan next` gives: each
+/// item is read in the run of the lane that holds it, and an unheld one in a run for no lane.
 ///
-/// Dispatch (`plan next`) withholds an item that is not held by a lane yet for an open ticket its
-/// radius depends on and for files an item in progress also changes, and lists a held item as
-/// waiting; it ignores the batches a batch waits on. The projection delays a start for a hold,
-/// for the batches a batch waits on and for the open tickets a change depends on, and ignores
-/// shared files. The rows where these differ are the disagreements.
-#[must_use]
+/// A batch's `waits_on` is the plan's record of an order that `plan next` does not read. A batch
+/// that waits on a batch that is not final and that `plan next` offers is a disagreement, shown
+/// and not acted on.
+///
+/// # Errors
+///
+/// A pack of a kind the plan holds is not named or is for another lifecycle.
 #[implements("FR-075-AC-25")]
-pub fn explain(plan: &Plan) -> Vec<Explained> {
-    let busy: Vec<(String, Footprint)> = plan
+pub fn explain(plan: &Plan, rules: &Rules) -> Result<Vec<Explained>, PlanError> {
+    let lanes: BTreeSet<&str> = plan
         .batches
         .iter()
-        .filter(|batch| !batch.status.ended && batch.status.lane.is_some())
-        .map(|batch| (batch.name.clone(), Footprint::of(plan, &batch.name)))
+        .filter_map(|batch| batch.status.lane.as_deref())
         .chain(
             plan.changes
                 .iter()
-                .filter(|change| !change.status.ended && change.status.lane.is_some())
-                .map(|change| (change.ticket.clone(), Footprint::of(plan, &change.ticket))),
+                .filter_map(|change| change.status.lane.as_deref()),
         )
+        .chain([NO_LANE])
         .collect();
-    let items = plan
+    let mut runs = BTreeMap::new();
+    for lane in lanes {
+        runs.insert(lane.to_ascii_lowercase(), next(plan, rules, lane)?);
+    }
+    let run_of = |lane: Option<&str>| runs.get(&lane.unwrap_or(NO_LANE).to_ascii_lowercase());
+    let mut found = Vec::new();
+    let holders = plan
         .batches
         .iter()
-        .filter(|batch| !batch.status.ended)
-        .map(|batch| (batch.name.as_str(), &batch.status, true))
+        .map(|batch| (batch.name.as_str(), batch.status.lane.as_deref()))
         .chain(
             plan.changes
                 .iter()
-                .filter(|change| !change.status.ended)
-                .map(|change| (change.ticket.as_str(), &change.status, false)),
+                .map(|change| (change.ticket.as_str(), change.status.lane.as_deref())),
         );
-    items
-        .map(|(id, status, is_batch)| {
-            let footprint = Footprint::of(plan, id);
-            let open_dependencies: BTreeSet<_> = footprint
-                .tickets
-                .iter()
-                .filter_map(|ticket| plan.change(ticket)?.radius.as_ref())
-                .flat_map(|radius| &radius.depends_on)
-                .filter(|ticket| !footprint.tickets.contains(*ticket))
-                .filter(|ticket| plan.change(ticket).is_some_and(|c| !c.status.ended))
-                .collect();
-            let mut dispatch = Vec::new();
-            let mut projection = Vec::new();
-            for ticket in &open_dependencies {
-                // Dispatch withholds an unheld item; the projection delays the start always.
-                if status.lane.is_none() {
-                    dispatch.push(constraint("dependency", ticket));
-                }
-                projection.push(constraint("dependency", ticket));
-            }
-            if status.lane.is_none() {
-                for (with, other) in &busy {
-                    let files = footprint.shared(other);
-                    if with != id && !files.is_empty() {
-                        dispatch.push(constraint("shared_files", with));
-                    }
-                }
-            }
-            if let Some(wait) = &status.wait {
-                let on = wait.on.as_deref().unwrap_or("");
-                dispatch.push(constraint("hold", on));
-                projection.push(constraint("hold", on));
-            }
-            if is_batch && let Some(batch) = plan.batch(id) {
-                for other in waits_of(plan, batch) {
-                    if batch.waits_on.iter().any(|named| named == other) {
-                        projection.push(constraint("batch_wait", other));
-                    }
+    for (item, lane) in holders {
+        let Some(run) = run_of(lane) else { continue };
+        let mut explained = Explained {
+            item: item.to_owned(),
+            dispatch: Vec::new(),
+            wait: None,
+            disagreements: Vec::new(),
+        };
+        for withheld in run.withheld.iter().filter(|w| w.item == item) {
+            explained.dispatch.push(withheld.why.clone());
+        }
+        if let Some(waiting) = run.waiting.iter().find(|w| w.item == item) {
+            explained.wait.clone_from(&waiting.wait);
+        }
+        let offered = run.queue.iter().any(|t| t.item == item);
+        if let Some(batch) = plan.batch(item).filter(|_| offered) {
+            for other in &batch.waits_on {
+                let Some(waited) = plan.batch(other) else {
+                    continue;
+                };
+                let lifecycle = rules.lifecycle(Kind::Batch, other, &waited.status)?;
+                if !lifecycle.is_final(&waited.status.state) {
+                    explained.disagreements.push(format!(
+                        "{item} waits on batch {other}, which is not finished; plan next offers \
+                         {item} and does not read waits_on"
+                    ));
                 }
             }
-            dispatch.sort();
-            projection.sort();
-            let words = |on: &Constraint| match on.kind.as_str() {
-                "dependency" => format!("depends on open {}", on.on),
-                "shared_files" => format!("shares files with {} in progress", on.on),
-                "batch_wait" => format!("waits on batch {}", on.on),
-                _ => format!("held on {}", on.on),
-            };
-            let mut disagreements = Vec::new();
-            for only in dispatch.iter().filter(|c| !projection.contains(c)) {
-                disagreements.push(format!(
-                    "plan next withholds {id}: it {}; the projection does not delay it for that",
-                    words(only)
-                ));
-            }
-            for only in projection.iter().filter(|c| !dispatch.contains(c)) {
-                disagreements.push(format!(
-                    "the projection delays {id}: it {}; plan next does not hold it back for that",
-                    words(only)
-                ));
-            }
-            Explained {
-                item: id.to_owned(),
-                dispatch,
-                projection,
-                disagreements,
-            }
-        })
-        .collect()
+        }
+        if !explained.dispatch.is_empty()
+            || explained.wait.is_some()
+            || !explained.disagreements.is_empty()
+        {
+            found.push(explained);
+        }
+    }
+    Ok(found)
 }
 
 /// A build as the queue shows it.
