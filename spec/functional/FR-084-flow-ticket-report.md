@@ -21,6 +21,7 @@ provenance:
 ## Behavior
 
 - Stage time reads an observation log (FR-078) named by `--log` and `--lifecycle`. The log is by change, so `--change TICKET=repository#number` names the changes of a ticket. Time in a state is the time between a reading that enters it and the reading that leaves it; repeated readings of the same state do not split it. The state a change is in now is listed with its start and its time so far is not counted.
+- When the tracker is read (`--reviews`), a ticket with no `--change` takes the GitHub pull requests attached to it in the tracker as its changes, written `owner/name#number`; a `--change` for the ticket wins. A ticket with no attached pull request has no change.
 - Builds read ix-build's `builds.jsonl` named by `--builds`: finished requests, queue wait, run time, failures by code, wait causes and hosts. A request written twice counts once; a line that does not parse is left out.
 - Reviews read the review records on the ticket (FR-082) when `--reviews` is given.
 - Tokens read the durable token records of the collector state named by `--tokens` (FR-065) and, with `--live-since`, the live series read from this host's session files. The two are listed side by side and are not added, because they cover different spans and may overlap.
@@ -37,6 +38,7 @@ provenance:
 | FR-084-AC-4 | Tokens of a ticket are summed by role and model from the durable records and from the live series, listed apart. | Test |
 | FR-084-AC-5 | A token source that was not named, not read, or holds nothing for the ticket gives `not recorded` with the reason. | Test |
 | FR-084-AC-6 | The exit status is 0 when every named source was read and 1 when one was not. | Inspection |
+| FR-084-AC-7 | With the tracker read, a ticket no `--change` names takes the pull requests attached to it as its changes, a `--change` is kept over them, a ticket with none attached has no change, and a ticket the tracker cannot read is listed as unread. | Test |
 
 ## Dependencies
 

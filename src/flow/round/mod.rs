@@ -852,15 +852,22 @@ fn save(store: &std::path::Path, record: bool, round: &Round) -> Result<(), Flow
 ///
 /// The program is unknown, a batch figure's source is malformed, or the store cannot be read or
 /// written.
+#[implements("FR-084-AC-7")]
 pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     let program = resolve_program(&args.program)?;
     let plan = &program.scope().plan;
     let history = store::read(&args.store, &args.program)?;
+    // A round reads the tracker always: the pull requests of a ticket and its review records are
+    // what its risk figures are made of.
+    let sources = SourceArgs {
+        reviews: true,
+        ..args.sources.clone()
+    };
     let report = batch_report::report_of(
         &BatchReportArgs {
             program: args.program.clone(),
             batches: Vec::new(),
-            sources: args.sources.clone(),
+            sources,
         },
         plan,
     )?;

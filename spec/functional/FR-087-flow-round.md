@@ -59,7 +59,7 @@ A rule-change proposal carries evidence: at least one `{measure, value}` naming 
 
 ### Exit status
 
-0 when every source named was read; 1 when one was not; 3 when the program is unknown; 4 when the store cannot be read or written or holds a malformed line, or a proposal has no evidence.
+A round always reads the tracker, for the pull requests attached to each ticket ([FR-084](./FR-084-flow-ticket-report.md)) and its review records, so the tracker is a source it names whether or not `--reviews` is given. 0 when every source named was read; 1 when one was not; 3 when the program is unknown; 4 when the store cannot be read or written or holds a malformed line, or a proposal has no evidence.
 
 ## Acceptance Criteria
 
