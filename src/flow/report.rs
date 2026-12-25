@@ -166,20 +166,20 @@ impl Report {
 }
 
 /// A stay of one subject in one state.
-struct Stay {
-    item: String,
-    state: String,
+pub(crate) struct Stay {
+    pub(crate) item: String,
+    pub(crate) state: String,
     /// When the stay began, in Unix seconds.
-    start: i64,
-    seconds: i64,
-    open: bool,
+    pub(crate) start: i64,
+    pub(crate) seconds: i64,
+    pub(crate) open: bool,
 }
 
 type Readings = [(i64, Observation)];
 
 /// The stays of every subject. A reading with another state, or none, ends the stay before it; a
 /// stay that no reading ended lasts to `end`.
-fn stays(readings: &Readings, end: i64) -> Vec<Stay> {
+pub(crate) fn stays(readings: &Readings, end: i64) -> Vec<Stay> {
     let mut by_item = BTreeMap::<&str, Vec<&(i64, Observation)>>::new();
     for reading in readings {
         by_item.entry(&reading.1.item).or_default().push(reading);

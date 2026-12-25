@@ -14,6 +14,7 @@ fn main() {
         "ProbeResponse" => schemars::schema_for!(ix_board::agents::ProbeResponse),
         "Project" => schemars::schema_for!(Project),
         "ProjectChunk" => schemars::schema_for!(ProjectChunk),
+        "PlanProjection" => schemars::schema_for!(ix_board::project::Projection),
         "ReadyItem" => schemars::schema_for!(ReadyItem),
         "DriftReport" => schemars::schema_for!(DriftReport),
         "ScopeStatus" => schemars::schema_for!(ScopeStatus),
@@ -21,7 +22,7 @@ fn main() {
         "ScopePlanChunk" => schemars::schema_for!(ScopePlanChunk),
         _ => {
             eprintln!(
-                "usage: cargo run --example export_schema -- <Project|ProjectChunk|ReadyItem|DriftReport|ScopeStatus|ScopeHygieneReport|ScopePlanChunk|AgentsReport|ProbeResponse>"
+                "usage: cargo run --example export_schema -- <Project|ProjectChunk|ReadyItem|DriftReport|ScopeStatus|ScopeHygieneReport|ScopePlanChunk|AgentsReport|ProbeResponse|PlanProjection>"
             );
             std::process::exit(2);
         }

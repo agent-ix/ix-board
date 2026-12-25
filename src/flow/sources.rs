@@ -273,7 +273,7 @@ fn escalations(relay: &mut relay_core::Relay) -> Result<Vec<Escalation>, String>
 /// The open pull requests of `repositories` and those merged since, each with the time it was
 /// read. A repository that cannot be read is listed in `unavailable`.
 #[implements("FR-071-AC-9")]
-pub(super) fn listed(
+pub(crate) fn listed(
     github: &PullRequestReads,
     repositories: &[String],
     merged_since: i64,
@@ -441,7 +441,7 @@ pub(super) fn live(
 }
 
 /// GitHub with this process's credentials.
-pub(super) fn github() -> PullRequestReads {
+pub(crate) fn github() -> PullRequestReads {
     PullRequestReads::live(GITHUB_TIMEOUT)
 }
 

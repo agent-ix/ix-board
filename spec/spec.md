@@ -74,6 +74,9 @@ whether a role's declared obligations are done.
 [FR-080](./functional/FR-080-flow-extract-traces.md) writes the nightly trace
 extract of a coordinator from its check-in log for `flow snapshot`.
 
+[FR-083](./functional/FR-083-plan-project.md) projects when each batch of a
+program's plan starts and finishes, with a critical path and a backtest, read-only.
+
 [FR-064](./functional/FR-064-linear-duty-recovery.md) covers reviews and
 merge train handoffs recorded on Linear tickets.
 

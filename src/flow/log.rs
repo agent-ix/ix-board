@@ -179,7 +179,7 @@ pub(super) fn create(path: &Path, observations: &[Observation]) -> Result<(), Fl
 /// [`FlowCode::Log`] when the file cannot be read or a line is not an observation. A last line
 /// without a line end is left out.
 #[implements("FR-077-AC-1")]
-pub(super) fn readings(path: &Path, lifecycle: &str) -> Result<Vec<(i64, Observation)>, FlowError> {
+pub(crate) fn readings(path: &Path, lifecycle: &str) -> Result<Vec<(i64, Observation)>, FlowError> {
     let file = std::fs::File::open(path).map_err(|error| failed(path, error))?;
     let mut lines = BufReader::new(file);
     let mut line = Vec::new();

@@ -635,7 +635,7 @@ suggests `program delete`. Following that advice deletes the program and its
 plan, and the plan cannot be recovered. Do not delete a program on that advice;
 upgrade the `ix-board` instead.
 
-`plan` reads neither Linear nor GitHub. It does not check that a ticket exists,
+`plan` reads neither Linear nor GitHub, except `project`, which reads GitHub pull requests. It does not check that a ticket exists,
 and a move states what the caller did or saw.
 
 | Command | Does |
@@ -695,6 +695,26 @@ A batch may hold changes of several repositories. Its `repository` is that of
 its first member, and it lists the others under `other_repositories`; both
 follow every change of its members. A landing group lands in one repository and takes no such
 batch.
+
+### Project
+
+```bash
+ix-board plan project --program FPC --change-pack path/to/code-factory-change --log flow.jsonl
+ix-board plan project --program FPC --change-pack path/to/code-factory-change --log flow.jsonl --lanes 4 --json
+```
+
+Prints when each landing group, batch and ticket of the plan is projected to start
+and finish (the median, and a range from the quicker and slower quarter of each
+stage), with each ticket's pull requests, merge order, stage and waits, the
+critical path, and a backtest of the same method on finished journeys. Where the
+history is too thin it says `no estimate` and why. It writes nothing. `--json`
+is the `plan-projection/1` type the timeline draws.
+
+Stage times come from the plan's own history and each `--log` (a `flow watch` or
+`flow history` observation log); `--lanes` defaults to the program's lanes and
+slots; `--no-pull-requests` skips GitHub; `--merged-within` bounds the merged
+pull requests read. The change pack names the lifecycle. Dependencies are the
+plan's holds and merge order, not tracker blocked-by relations. See FR-083.
 
 ### Where states and limits come from
 
