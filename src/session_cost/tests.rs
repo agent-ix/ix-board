@@ -314,9 +314,178 @@ fn role_comes_from_the_role_line_and_the_opening_refines_it() {
             Role::Unknown,
         ),
         ("Audit the checker".to_owned(), Role::Unknown),
+        // A lane session names no role skill: its address or its first order names the role.
+        (
+            "You are terra:QSL:fsl-owner-2, a fresh Codex session".to_owned(),
+            Role::Lead,
+        ),
+        (
+            "You are titan:SWM:plan, the planner".to_owned(),
+            Role::Coordinator,
+        ),
+        (
+            "COORDINATOR: do not stop on QSL-4947".to_owned(),
+            Role::Lead,
+        ),
+        ("COORDINATOR, next task".to_owned(), Role::Lead),
+        ("COORDINATOR next task".to_owned(), Role::Lead),
+        (
+            "You are terra:QSL:minder-2, the minder".to_owned(),
+            Role::Coordinator,
+        ),
+        (
+            "You are luna:SWM:coord, the lane".to_owned(),
+            Role::Coordinator,
+        ),
+        ("COORDINATORS keep the list".to_owned(), Role::Unknown),
+        ("You are terra:QSL, a session".to_owned(), Role::Unknown),
+        ("You are a careful reviewer".to_owned(), Role::Unknown),
+        // A role skill still wins over the lane.
+        (
+            "You are terra:QSL:code-1. Your role is /coder.".to_owned(),
+            Role::Coder,
+        ),
     ] {
         assert_eq!(role_from_text(&text), role, "{text}");
     }
+}
+
+#[trace("FR-065-AC-4")]
+#[test]
+fn a_codex_lane_session_is_not_hidden_by_the_injected_instructions() {
+    let rig = Rig::new();
+    let mut collector = rig.open();
+    collector.pass(now()).unwrap();
+    let day = rig.codex.join("2026").join("12").join("14");
+    append(
+        &day.join("rollout-a-lane.jsonl"),
+        &[
+            codex_meta("T1", json!("cli")),
+            codex_model("gpt-6.1-sol"),
+            codex_user("# AGENTS.md instructions for /home/x\n<INSTRUCTIONS>\nFollow /coder rules"),
+            codex_user("<environment_context>\n<cwd>/x</cwd>\n</environment_context>"),
+            codex_user("COORDINATOR: finish QSL-4947 now"),
+            token_count(Some([100, 0, 0, 10])),
+        ],
+    );
+    collector.pass(now()).unwrap();
+    assert_eq!(
+        series(&collector).keys().collect::<Vec<_>>(),
+        [&key("QSL", "", Role::Lead, "gpt-6.1-sol", Harness::Codex)]
+    );
+}
+
+#[trace("FR-065-AC-4")]
+#[test]
+fn a_codex_approval_guardian_has_the_guardian_role_and_another_subagent_has_none() {
+    let rig = Rig::new();
+    let mut collector = rig.open();
+    collector.pass(now()).unwrap();
+    let day = rig.codex.join("2026").join("12").join("14");
+    append(
+        &day.join("rollout-a-guardian.jsonl"),
+        &[
+            codex_meta("T1", json!({"subagent": {"other": "guardian"}})),
+            codex_model("m"),
+            token_count(Some([30, 0, 0, 3])),
+        ],
+    );
+    append(
+        &day.join("rollout-b-other.jsonl"),
+        &[
+            codex_meta("T2", json!({"subagent": {"other": "memory"}})),
+            codex_model("m"),
+            token_count(Some([20, 0, 0, 2])),
+        ],
+    );
+    collector.pass(now()).unwrap();
+    let roles: BTreeSet<Role> = collector.series.keys().map(|k| k.role).collect();
+    assert_eq!(roles, BTreeSet::from([Role::Guardian, Role::Unknown]));
+}
+
+#[trace("FR-065-AC-16")]
+#[test]
+fn a_series_leaving_the_retention_is_kept_in_the_durable_record() {
+    let rig = Rig::new();
+    let main = rig.claude.join("proj").join("S1.jsonl");
+    let start = now();
+    let mut config = rig.config(4_000);
+    config.retention_seconds = MIN_RETENTION_SECS;
+    let mut collector = Collector::open(config.clone(), keys(), start).unwrap();
+    collector.pass(start).unwrap();
+    append(
+        &main,
+        &[user("/code-lead SWM-0"), assistant("A", "m", [1, 2, 3, 4])],
+    );
+    collector.pass(start).unwrap();
+    assert!(read_token_records(&config.state_path).unwrap().is_empty());
+
+    let later = start + MIN_RETENTION_SECS as i64 + 3_600;
+    collector.pass(later).unwrap();
+    assert!(collector.series.is_empty());
+    let records = read_token_records(&config.state_path).unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        records[0].series,
+        SeriesKey {
+            key: "SWM".to_owned(),
+            ticket: String::new(),
+            role: Role::Lead,
+            model: "m".to_owned(),
+            harness: Harness::Claude,
+        }
+    );
+    assert_eq!(records[0].counts.usage, usage(1, 2, 3, 4));
+    assert_eq!(records[0].last_grew, start);
+
+    // A line written twice, after a crash between the append and the state save, reads once.
+    let path = collector.records_path();
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}{text}")).unwrap();
+    assert_eq!(read_token_records(&config.state_path).unwrap().len(), 1);
+
+    // The same series life written again after it grew reads once, as the later record.
+    let mut grown = records[0].clone();
+    grown.counts.usage.input += 5;
+    grown.last_grew += 60;
+    let grown_line = serde_json::to_string(&grown).unwrap();
+    std::fs::write(&path, format!("{text}{grown_line}\n{text}")).unwrap();
+    assert_eq!(read_token_records(&config.state_path).unwrap(), [grown]);
+
+    // A line torn by a crash is skipped, and the next append starts on its own line.
+    std::fs::write(&path, format!("{text}{{\"series\":{{\"key\":\"SW")).unwrap();
+    assert_eq!(read_token_records(&config.state_path).unwrap(), records);
+    let mut next = records[0].clone();
+    next.born += 1;
+    collector
+        .append_records(std::slice::from_ref(&next))
+        .unwrap();
+    assert_eq!(
+        read_token_records(&config.state_path).unwrap(),
+        [records[0].clone(), next]
+    );
+}
+
+#[trace("FR-065-AC-16")]
+#[test]
+fn a_series_stays_when_its_record_cannot_be_written() {
+    let rig = Rig::new();
+    let main = rig.claude.join("proj").join("S1.jsonl");
+    let start = now();
+    let mut config = rig.config(4_000);
+    config.retention_seconds = MIN_RETENTION_SECS;
+    let mut collector = Collector::open(config, keys(), start).unwrap();
+    collector.pass(start).unwrap();
+    append(
+        &main,
+        &[user("/code-lead SWM-0"), assistant("A", "m", [1, 0, 0, 1])],
+    );
+    collector.pass(start).unwrap();
+    // A directory where the record file belongs cannot be appended to.
+    std::fs::create_dir_all(collector.records_path()).unwrap();
+    let later = start + MIN_RETENTION_SECS as i64 + 3_600;
+    assert!(collector.pass(later).is_err());
+    assert_eq!(collector.series.len(), 1);
 }
 
 fn token_count(totals: Option<[u64; 4]>) -> serde_json::Value {
@@ -414,7 +583,7 @@ fn codex_usage_is_the_sum_of_positive_cumulative_deltas() {
             key(
                 UNATTRIBUTED_KEY,
                 "",
-                Role::Unknown,
+                Role::Guardian,
                 "codex-auto-review",
                 Harness::Codex,
             ),

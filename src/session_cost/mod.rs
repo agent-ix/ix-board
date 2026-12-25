@@ -15,7 +15,9 @@ mod local;
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
-pub use collector::{Collector, SessionCostConfig, SessionCostError};
+pub use collector::{
+    Collector, SessionCostConfig, SessionCostError, TokenRecord, read_token_records,
+};
 pub use local::{LocalRoots, LocalUsage, read_local};
 
 /// Counter of tokens by kind.
@@ -82,6 +84,8 @@ pub enum Role {
     Lead,
     /// Program coordinator, minder or orchestrator.
     Coordinator,
+    /// Approval guardian: a Codex subagent that judges another agent's action.
+    Guardian,
     /// No rule matched.
     Unknown,
 }
@@ -96,6 +100,7 @@ impl Role {
             Self::Disposition => "disposition",
             Self::Lead => "lead",
             Self::Coordinator => "coordinator",
+            Self::Guardian => "guardian",
             Self::Unknown => "unknown",
         }
     }
@@ -109,6 +114,7 @@ impl Role {
             Self::Disposition,
             Self::Lead,
             Self::Coordinator,
+            Self::Guardian,
             Self::Unknown,
         ]
         .into_iter()
@@ -369,7 +375,47 @@ pub fn role_from_text(text: &str) -> Role {
             }
         }
     }
-    best.map_or(Role::Unknown, |(_, role)| role)
+    best.map_or_else(|| lane_role(text), |(_, role)| role)
+}
+
+/// The role of a lane session that names no role skill: a session addressed
+/// `You are <host>:<TEAM>:<lane>` is a lane lead, or a coordinator when the lane is a planner or
+/// minder, and one whose first line is a `COORDINATOR` order (followed by `:`, `,` or a space) is a lane lead taking orders.
+fn lane_role(text: &str) -> Role {
+    let first = text.trim_start().lines().next().unwrap_or_default();
+    if first
+        .strip_prefix("COORDINATOR")
+        .is_some_and(|rest| rest.starts_with([':', ',', ' ']))
+    {
+        return Role::Lead;
+    }
+    let opening: String = text.chars().take(ROLE_OPENING_CHARS).collect();
+    let Some(at) = opening.find("You are ") else {
+        return Role::Unknown;
+    };
+    let address = opening[at + "You are ".len()..]
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .next()
+        .unwrap_or_default();
+    let parts: Vec<&str> = address.split(':').collect();
+    let [host, team, lane] = parts.as_slice() else {
+        return Role::Unknown;
+    };
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+    if !(plain(host) && plain(team) && plain(lane)) {
+        return Role::Unknown;
+    }
+    let lane = lane.to_lowercase();
+    if ["plan", "minder", "coord"].iter().any(|w| lane.contains(w)) {
+        Role::Coordinator
+    } else {
+        Role::Lead
+    }
 }
 
 /// Largest dispatch text kept while waiting for a file's first own call.

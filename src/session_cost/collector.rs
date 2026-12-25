@@ -292,7 +292,7 @@ impl Collector {
     /// # Errors
     ///
     /// The state file cannot be written. Source failures mark the harness down instead.
-    #[implements("FR-065-AC-1", "FR-065-AC-5", "FR-065-AC-6")]
+    #[implements("FR-065-AC-1", "FR-065-AC-5", "FR-065-AC-6", "FR-065-AC-16")]
     pub fn pass(&mut self, now: i64) -> Result<(), SessionCostError> {
         let oldest = now.saturating_sub(self.retention_secs);
         let mut calls = Vec::new();
@@ -306,6 +306,15 @@ impl Collector {
                 complete.insert(harness, false);
             }
         }
+        // A series leaving the retention is appended to the durable record first; if that
+        // fails the series stays and the pass fails.
+        let expired: Vec<TokenRecord> = self
+            .series
+            .iter()
+            .filter(|(_, totals)| totals.grew_at < oldest)
+            .map(|(key, totals)| TokenRecord::of(key, totals))
+            .collect();
+        self.append_records(&expired)?;
         self.series.retain(|_, totals| totals.grew_at >= oldest);
         self.seen.retain(|_, request| request.at >= oldest);
         let hold = i64::try_from(self.config.down_hold_secs).unwrap_or(i64::MAX);
@@ -515,6 +524,52 @@ impl Collector {
         complete
     }
 
+    /// Where expired series are kept: beside the state file, `<state stem>.records.jsonl`.
+    pub fn records_path(&self) -> PathBuf {
+        records_path(&self.config.state_path)
+    }
+
+    /// Appends records to the durable file, one JSON line each.
+    #[implements("FR-065-AC-16")]
+    pub(super) fn append_records(&self, records: &[TokenRecord]) -> Result<(), SessionCostError> {
+        use std::io::Write as _;
+        if records.is_empty() {
+            return Ok(());
+        }
+        let path = self.records_path();
+        let io = |source| SessionCostError::Io {
+            path: path.clone(),
+            source,
+        };
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(io)?;
+        }
+        let mut text = String::new();
+        for record in records {
+            let line = serde_json::to_string(record).map_err(|source| SessionCostError::Json {
+                path: path.clone(),
+                source,
+            })?;
+            text.push_str(&line);
+            text.push('\n');
+        }
+        // A crash mid-write can leave a last line with no newline; end it so the new records
+        // start on their own line.
+        let torn = std::fs::read(&path)
+            .map(|bytes| bytes.last().is_some_and(|b| *b != b'\n'))
+            .unwrap_or(false);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(io)?;
+        if torn {
+            text.insert(0, '\n');
+        }
+        file.write_all(text.as_bytes()).map_err(io)?;
+        file.sync_data().map_err(io)
+    }
+
     fn save(&self, now: i64) -> Result<(), SessionCostError> {
         let path = &self.config.state_path;
         let io = |source| SessionCostError::Io {
@@ -616,6 +671,71 @@ impl Collector {
         }
         text
     }
+}
+
+/// The durable record of one series that left the collector's retention: the tokens a ticket,
+/// role and model used, kept after Prometheus and the collector state forget them.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TokenRecord {
+    /// The series labels.
+    pub series: SeriesKey,
+    /// Tokens by kind, model calls and dispatches.
+    pub counts: Counts,
+    /// Unix second the series began counting.
+    pub born: i64,
+    /// Unix second of the last pass in which the series grew.
+    pub last_grew: i64,
+}
+
+impl TokenRecord {
+    fn of(key: &SeriesKey, totals: &Totals) -> Self {
+        Self {
+            series: key.clone(),
+            counts: totals.counts.clone(),
+            born: totals.born,
+            last_grew: totals.grew_at,
+        }
+    }
+}
+
+fn records_path(state_path: &Path) -> PathBuf {
+    state_path.with_extension("records.jsonl")
+}
+
+/// Reads the durable token records next to a collector state file. A series life (its labels and
+/// `born`) written twice, after a crash between the append and the state save, is returned once,
+/// with the later record; a line torn by a crash is skipped.
+///
+/// # Errors
+///
+/// The file exists but cannot be read.
+#[implements("FR-065-AC-16")]
+pub fn read_token_records(state_path: &Path) -> Result<Vec<TokenRecord>, SessionCostError> {
+    let path = records_path(state_path);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(SessionCostError::Io { path, source }),
+    };
+    let mut records: Vec<TokenRecord> = Vec::new();
+    let mut at: HashMap<(SeriesKey, i64), usize> = HashMap::new();
+    for line in text.lines() {
+        // A line torn by a crash during an append does not parse and holds no complete record.
+        let Ok(record) = serde_json::from_str::<TokenRecord>(line) else {
+            continue;
+        };
+        match at.get(&(record.series.clone(), record.born)) {
+            // The same series life written again after it grew: the later record holds more.
+            Some(&index) if records[index].last_grew < record.last_grew => records[index] = record,
+            Some(_) => {}
+            None => {
+                at.insert((record.series.clone(), record.born), records.len());
+                records.push(record);
+            }
+        }
+    }
+    Ok(records)
 }
 
 fn escape(value: &str) -> String {
