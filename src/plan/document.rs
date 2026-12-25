@@ -181,6 +181,59 @@ impl Change {
     }
 }
 
+/// How a batch is tested and reviewed, recorded when it is planned so that what was planned can be
+/// compared with the builds and reviews that happened.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Verification {
+    /// The build and test targets, such as a package or a test filter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    /// The review methods, by the names the change pack's risk record gives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub review_methods: Vec<String>,
+    /// What the review covers, such as the files or members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_scope: Option<String>,
+    /// The most review rounds planned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_rounds: Option<u32>,
+}
+
+/// A build a batch needs: what it is for, and the ix-build request once it was submitted.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchBuild {
+    /// What the build is for, such as `merge test`; unique within the batch.
+    pub purpose: String,
+    /// The targets it builds or tests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<String>,
+    /// The id ix-build gave the submitted build; the build's state is read from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
+    /// What the build read back as when it ended without passing, kept because ix-build prunes
+    /// finished requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
+/// The assignment that gave a batch to a lane, kept so the plan it was made from can be compared
+/// with what came of it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Dispatch {
+    /// The lane.
+    pub lane: String,
+    /// When the relay committed the assignment, Unix milliseconds: the assignment's id.
+    pub assignment_ms: i64,
+    /// The program's revision with the batch recorded, before it was sent: what was planned is
+    /// read from the plan's history at this revision, so a later change does not replace it.
+    pub plan_revision: u64,
+    /// The batch's tickets in the order they were given, frozen at dispatch.
+    pub members: Vec<String>,
+}
+
 /// Tickets worked as one unit, of one repository or of several.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -194,6 +247,19 @@ pub struct Batch {
     pub other_repositories: Vec<String>,
     /// Its tickets, in order.
     pub members: Vec<String>,
+    /// The batches that must be finished before this one starts. A wave is the set of batches
+    /// whose waits are all over; waves are derived from this, never stored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits_on: Vec<String>,
+    /// The builds it needs, in the order they are needed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub builds: Vec<BatchBuild>,
+    /// How it is to be tested and reviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<Verification>,
+    /// The assignment that last gave it to a lane.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dispatch: Option<Dispatch>,
     /// The yes-or-no facts its operations set, by the pack's declaration.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub facts: BTreeMap<String, bool>,
@@ -279,6 +345,13 @@ pub struct Event {
     /// The guard the move names, which was not checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard_not_checked: Option<String>,
+    /// The state `to` was reached before the plan recorded it, so `at_ms` is when it was seen and
+    /// not when it happened.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reached_before_recording: bool,
+    /// The id the source gave the fact the event records, so that seeing it again records nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
 impl Event {

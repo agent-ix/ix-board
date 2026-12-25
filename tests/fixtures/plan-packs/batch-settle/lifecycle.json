@@ -1,0 +1,24 @@
+{
+  "format": "lifecycle/1",
+  "id": "EXAMPLE-CRATE",
+  "title": "Example crate",
+  "states": ["Named", "Packing", "Weighing", "Sealed", "Loaded", "Shipped", "Shelved", "Emptied"],
+  "moves": [
+    { "from": "Named", "to": "Packing", "operation": "pack", "guard": "CrateNotTooFull" },
+    { "from": "Packing", "to": "Packing", "operation": "split", "guard": null },
+    { "from": "Packing", "to": "Weighing", "operation": "weigh", "guard": null },
+    { "from": "Weighing", "to": "Packing", "operation": "reject", "guard": null },
+    { "from": "Weighing", "to": "Sealed", "operation": "seal", "guard": null },
+    { "from": "Sealed", "to": "Loaded", "operation": "join_landing", "guard": "LoadOnlySealed" },
+    { "from": "Loaded", "to": "Packing", "operation": "eject", "guard": null },
+    { "from": "Loaded", "to": "Sealed", "operation": "leave_landing", "guard": null },
+    { "from": "Loaded", "to": "Shipped", "operation": "ship", "guard": null },
+    { "from": "Packing", "to": "Shelved", "operation": "shelve", "guard": null },
+    { "from": "Sealed", "to": "Shelved", "operation": "shelve", "guard": null },
+    { "from": "Shelved", "to": "Packing", "operation": "unshelve", "guard": null },
+    { "from": "Shelved", "to": "Sealed", "operation": "unshelve", "guard": null },
+    { "from": "Named", "to": "Shipped", "operation": "observe_ship", "guard": null },
+    { "from": "Packing", "to": "Shipped", "operation": "observe_ship", "guard": null },
+    { "from": "Named", "to": "Emptied", "operation": "empty", "guard": null }
+  ]
+}

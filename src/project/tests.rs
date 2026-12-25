@@ -49,6 +49,10 @@ fn batch(name: &str, members: &[&str]) -> Batch {
         members: members.iter().map(|m| (*m).to_owned()).collect(),
         facts: Default::default(),
         heads: Default::default(),
+        waits_on: Vec::new(),
+        builds: Vec::new(),
+        dispatch: None,
+        verification: None,
         status: status("Listed", 0, None),
     }
 }

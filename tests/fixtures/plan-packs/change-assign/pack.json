@@ -1,0 +1,45 @@
+{
+  "format": "flow-rule-pack/1",
+  "lifecycle": "EXAMPLE-JOB",
+  "lifecycle_file": "lifecycle.json",
+  "process": "EXAMPLE-PROCESS",
+  "domain": "example/job",
+  "model": "model.fsl",
+  "rules_file": "rules.fsl",
+  "limits_file": "limits.json",
+  "risk_file": "risk.json",
+  "limit_type": "Bound",
+  "limit_population": "bounds",
+  "limit_field": "most",
+  "fact_types": { "boolean": "true or false", "integer": "whole number", "time": "RFC 3339, or null" },
+  "rules": [
+    {
+      "clause": "TakeOnlyCleared",
+      "title": "Only a cleared job is taken",
+      "type": "TakeOnlyClearedFacts",
+      "population": "takeOnlyCleared",
+      "facts": { "assigned": "boolean", "ticket_ready": "boolean" }
+    },
+    {
+      "clause": "FinishOnlyChecked",
+      "title": "Only a checked job is done",
+      "type": "FinishOnlyCheckedFacts",
+      "population": "finishOnlyChecked",
+      "facts": { "done": "boolean", "checked": "boolean" }
+    }
+  ],
+  "closes_ticket": { "checked": true, "closed": false },
+  "operations": {
+    "assign": { "on_assign": true },
+    "begin": { "on_assign": true },
+    "observe_done": { "observes": true, "when": { "merged": true } },
+    "finish": { "sets": { "done": true }, "when": { "checked": true, "reviewed": true, "closed": true } }
+  },
+  "states": {
+    "first_match": [
+      { "state": "Taken", "when": { "assigned": true } },
+      { "state": "Cleared", "when": { "ticket_ready": true } },
+      { "state": "Listed", "when": {} }
+    ]
+  }
+}

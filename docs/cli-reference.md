@@ -685,6 +685,11 @@ and a move states what the caller did or saw.
 | `batch add`, `batch remove <name> <ticket>…` | Changes the members of a batch |
 | `batch split <name> --into <new> <ticket>…` | Moves members to a new batch |
 | `batch merge <into> <from>` | Appends one batch to another |
+| `batch waits-on <name> [<batch>…]`, `batch create … --waits-on <batch>` | Records the batches a batch waits on, replacing the list; none clears it. Waves are derived from these and from the dependencies of the batches' changes, and a wait that leads back to its batch is refused |
+| `batch build <name> --purpose <text> [--target <target>]… [--request <id>]` | Records a build the batch needs, or the ix-build request once it was submitted |
+| `batch verify <name> [--target <target>]… [--review-method <method>]… [--review-scope <text>] [--review-rounds <n>]` | Records how the batch is tested and reviewed |
+| `queue` | Prints the merge queue: landing groups in landing order with their batches in merge order, the batches that wait to be put in a group, and every build with its state from `ix-build status` |
+| `reconcile <item> <operation> --evidence <text> [--source <id>]` | Records an outcome seen after it happened by the one move the lifecycle declares from the item's state; the event is marked `reached_before_recording`, and the same source id records nothing twice |
 | `landing create <name> --repository <owner/name> [--lane <lane>]` | Creates a landing group |
 | `landing add <group> <batch>` | Adds a batch to a landing group |
 | `landing order <group>`, `order <item>` with `--before <item>`, `--after <item>`, `--first` or `--last` | Moves an item within its queue |
@@ -696,6 +701,8 @@ and a move states what the caller did or saw.
 | `controller` | Makes the moves the landing group pack declares due, and lists those it could not make |
 | `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>] [--clear-depends-on] [--clear-repo] [--clear-files] [--actual-file <path>]…` | Records parts of a change's blast radius, and with `--actual-file` the files it changed, once its ticket closes; a list given replaces the recorded one, a clear flag empties it, parts not named stay |
 | `radius show <ticket>` | Prints a change's blast radius and the earlier ones |
+
+`plan show` also prints the waves (batches that may run together, and what each wave waits for; a batch in a cycle is listed as `CYCLE`, a dependency on a ticket the plan does not hold as `UNRESOLVED WAIT`) and, for each open batch and change `plan next` leaves out, why it does, and a `DISAGREE` line for a batch that waits on an unfinished batch while `plan next` offers it (`plan next` does not read `waits_on`). The packs declare the moves: `on_assign` makes an operation when an item is given to a lane, `observes` marks an operation that records what happened outside the plan, and `when` makes an operation due on observed facts. A move no pack declares is shown and never made.
 
 ### Blast radius and risk
 
@@ -2298,8 +2305,21 @@ Options:
       --diagnostics-format <FORMAT>  Diagnostic stream format on stderr [default: human]
       --color <WHEN>                 Colorize human diagnostics on stderr: auto (TTY only), always, or never [default: auto]
       --program <PROGRAM>            The program whose roster lists the lane; refused when it is another program
+      --repository <OWNER/NAME>      The repository of tickets not yet in the plan, owner/name; needed only for such a ticket
+      --batch <NAME>                 The batch the tickets are worked in; default `batch-` and the first ticket
+      --waits-on <BATCH>             A batch that must be finished before this one starts; repeat for each
+      --depends-on <TICKET>          A ticket the new tickets depend on; repeat for each
+      --risk <RISK>                  The risk level of tickets that have none, one the change pack's risk record declares
+      --reason <REASON>              Why the tickets are at that level
+      --require-plan                 Refuse an assignment that cannot be recorded in the plan (off by default)
+      --change-pack <DIR>            Rule pack directory of changes [env: IX_BOARD_PLAN_CHANGE_PACK]
+      --batch-pack <DIR>             Rule pack directory of batches [env: IX_BOARD_PLAN_BATCH_PACK]
+      --landing-pack <DIR>           Rule pack directory of landing groups [env: IX_BOARD_PLAN_LANDING_PACK]
+      --fsl <PATH>                   The fsl binary that checks the limits [env: IX_BOARD_FSL] [default: fsl]
   -h, --help                         Print help
 ```
+
+When the program has a plan or names a change or batch pack, `fleet assign` first records the assignment in the plan (observation): tickets not yet in it are added (`--repository`), the tickets go into one batch in the order given with its `--waits-on`, `--depends-on` and `--risk`, and the ticket and batch go through the moves the packs mark `on_assign` where their lifecycle declares them from the state they are in. Assignment approves nothing: a change still waiting for approval stays where it is and a note names the moves open from there. What the plan already holds is kept: a batch, risk levels and waits are supplied only where missing. A record that cannot be made is a warning on stderr and the assignment goes on; `--require-plan` refuses it instead, before anything is sent. A refused assignment takes its record back when the plan is as the record left it. After the send the batch keeps the lane, the relay's commit time as the assignment's id, the plan revision and the ordered tickets as its `dispatch`, once: a retry changes nothing.
 
 Resolves each argument to a scope reference as `scope set` does (names, `kind:value` refs or ticket identifiers). Reads each ticket reference (identifier, title, state, description with its acceptance criteria) from the Linear cache and sends the exact text when it fits. Above 4096 bytes the message carries ordered reference keys. The recipient must verify the stored scope and read the full tickets before acting. The relay checks the lane revision, verified session and operator pause, then stores the references and queues the message together. Omitting `--description` keeps the lane description and `--description ""` clears it. The fleet ledger records one `assignment_history` row per assignment. It then prints `sent` and exits. It does not wait for the lane and reads no receipt. Reference order describes the assignment. Fleet evidence schema 4 reports observed activity independently. A later `assign` replaces the lane scope; the ledger keeps the earlier tickets. Nothing is written to `PLAN-*.md`.
 

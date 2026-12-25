@@ -31,9 +31,9 @@ The plan is the field `plan` of the program document ([FR-019](./FR-019-program-
 | Part | Holds |
 |------|-------|
 | `changes` | The ticket, which is the id, one repository, and its blast radius once one is recorded ([FR-081](./FR-081-blast-radius-and-risk.md)) |
-| `batches` | A name, the repository of its first member and the other repositories of its members ([FR-081](./FR-081-blast-radius-and-risk.md)), and its member tickets in order |
+| `batches` | A name, the repository of its first member and the other repositories of its members ([FR-081](./FR-081-blast-radius-and-risk.md)), its member tickets in order, the batches it waits on and the builds it needs |
 | `landing_groups` | A name, one repository and its member batches in merge order, each with the time it joined |
-| `history` | One event per item a command changed: when, who, the command, the item, the operation, `from` and `to` (the state before and after; for a `radius set`, the earlier and the new blast radius as JSON text, [FR-081](./FR-081-blast-radius-and-risk.md)), the other items, the reason, and a guard that was not checked |
+| `history` | One event per item a command changed: when, who, the command, the item, the operation, `from` and `to` (the state before and after; for a `radius set`, the earlier and the new blast radius as JSON text, [FR-081](./FR-081-blast-radius-and-risk.md)), the other items, the reason, a guard that was not checked, and whether the state was reached before the plan recorded it (`reached_before_recording`) |
 
 Every item also has a `status`: the id of its lifecycle, its state, when it entered it, its lane, and while it waits the reason, what it waits on, since when, who recorded it and the state it returns to.
 
@@ -105,10 +105,27 @@ When the members of a container change, the operation must be declared from the 
 | `release <item>` | Makes the declared move back to the state the item waited from |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the others stay in order |
 | `radius set <ticket>`, `radius show <ticket>` | Records or prints a change's blast radius ([FR-081](./FR-081-blast-radius-and-risk.md)) |
+| `batch waits-on <name> [<batch>...]`, `batch create --waits-on <batch>` | Records the batches a batch waits on, replacing the list; none clears it |
+| `batch build <name> --purpose <text> [--request <id>]` | Records a build the batch needs, or the ix-build request once it was submitted |
+| `queue` | The merge queue and the builds |
+| `batch verify <name> [--target]… [--review-method]… [--review-scope] [--review-rounds]` | Records how the batch is tested and reviewed |
+| `reconcile <item> <operation> --evidence <text> [--source <id>]` | Records an outcome seen after it happened by one declared move, marked as reached before recording |
 
 A ticket is in one batch that is not final, and a batch in one landing group that is not final. A batch keeps at least one member. The members of a batch in such a landing group do not change.
 
 A wait entered from a wait keeps the state the first one is to return to.
+
+### Waves, builds and the merge queue
+
+A batch records the batches it waits on (`waits_on`) and the builds it needs (`builds`: a purpose, the ix-build request once submitted, and what it read back when it ended without passing). A wave is derived from the waits and never stored: wave 1 is the batches that wait on no batch that is not over, and a batch is in the wave after the last wave of any open batch it waits on. `show` lists the waves with what each waits for. A wait that names no batch of the plan, the batch itself, a batch twice, or a cycle is refused. A change's recorded dependency on a ticket of another batch counts as that batch's wait, one edge for any number of tickets; a batch that is never placed because its waits lead back to itself is listed as cyclic, and a dependency on a ticket the plan does not hold is listed as unresolved and holds nothing back.
+
+`queue` prints the landing groups in landing order, each with its batches in merge order, the open batches that are in no open group and so wait to merge, and every recorded build with its state read from `ix-build status`; a build that cannot be read says why, and one that failed keeps what it read.
+
+### Recording an assignment
+
+`fleet assign` records the assignment in the plan before it sends anything, when the program has a plan or a change or batch pack is named. This is observation: a record that cannot be made is a warning and the assignment goes on. `--require-plan` refuses such an assignment instead; it is off by default. A ticket that is not in the plan is added (it needs `--repository`); the tickets are put in one batch, in the order given, named by `--batch` or from the first ticket, with `--waits-on` batches, `--depends-on` tickets recorded as radius dependencies, and a `--risk` with `--reason` for tickets that have no level. The ticket, the batch and their lane go through the moves a pack marks `on_assign`, one after another from the item's state, each only where its lifecycle declares it; ix-board names no state. What the plan already holds is reused: a batch, risk levels, waits and dependencies are supplied only where missing. An assignment that the relay or the lane checks then refuse takes its record back when the plan is as the record left it. A send whose outcome is unknown keeps the record. After a send the batch keeps the lane, the relay's commit time as the assignment's id and the plan revision it was sent from (`dispatch`); the first dispatch is the baseline: a retried send, or a replan, does not replace it.
+
+A state the plan sees only after it happened is recorded by `reconcile`, which makes the one move the lifecycle declares from the item's state, marks the event `reached_before_recording`, names the evidence and the source id (seeing the same id again records nothing), and makes no intermediate move. A lifecycle that declares no such move must declare one first. `show` also explains each open batch and change that `plan next` leaves out, from the answers `plan next` itself gives (an item is read in the run of the lane that holds it, held items included), and shows where the plan records a wait that `plan next` does not read: a batch that waits on an unfinished batch and is still offered. It shows that and moves nothing.
 
 ### Queues
 
@@ -172,6 +189,14 @@ A write names who made it: the caller's verified lane address, else the local us
 | FR-075-AC-16 | `show` prints the plan or one item with its events as text and as JSON, without a pack. | Test |
 | FR-075-AC-17 | A write that would leave less than the reserve of the document bound is refused. | Test |
 | FR-075-AC-18 | A change whose state no move leaves is stored as `ended` and printed so by `show --json`, so a reader of the plan needs no lifecycle to tell finished work from planned work. | Test |
+| FR-075-AC-19 | A batch's waits give waves: batches that wait on no open batch are wave 1, a batch is in the wave after the last wave of the open batches it waits on, and a batch that waits on one that ended is not held by it. `show` prints and returns the waves. A wait on an unknown batch, on itself, twice, or in a cycle is refused and nothing is written; merging batches moves waits on the removed batch to the one that stays, and a merge after which the batches would wait on one another is refused. | Test |
+| FR-075-AC-20 | `batch build` records a build need and later its request; `queue` lists landing groups in landing order with members in merge order, open batches in no open group, and each build with the state `ix-build status` gives, or why it could not be read. | Test |
+| FR-075-AC-21 | Recording an assignment adds the tickets that are not in the plan (refused without a repository), puts them in one batch in the given order with its waits, dependencies and risk, and sets the lane on the batch and on each ticket whose lifecycle lets it take one; recording the same assignment again adds nothing. | Test |
+| FR-075-AC-22 | An assignment that cannot be recorded (a ticket outside the plan without a repository, tickets in several batches, a missing pack, a refused move) writes nothing and is a warning, and with `--require-plan` is refused before any send; a record whose assignment the relay or a check then refused, including a Block send confirmed not committed, is taken back when the plan is unchanged since, and left, with the reason, when it is not; a send whose outcome is unknown keeps it. | Test |
+| FR-075-AC-23 | Operations a pack marks `on_assign` are made on the ticket and the batch when they are given to a lane, in the order the lifecycle allows from the state they are in, each only when declared from that state; a move whose guard refuses refuses the assignment. Assignment never approves: an item that is in a state from which no such move is declared is recorded and stays there, with a note naming the moves open from it. | Test |
+| FR-075-AC-24 | After a send the batch records the lane, the relay's commit time, the plan revision and its ordered tickets: the first dispatch is the baseline, a retry of the same send changes nothing and another lane cannot replace it. | Test |
+| FR-075-AC-26 | `batch build --target` and `batch verify` record a build's targets and a batch's test targets, review methods, review scope and review rounds; `show` prints them. A `verify` that names nothing is refused. | Test |
+| FR-075-AC-25 | `show` lists for each open batch and change what `plan next` withholds it for or lists it as waiting for, taken from `plan next` and not modelled again, and names a batch that waits on an unfinished batch while `plan next` offers it; it makes no move and reads no projection. | Test |
 
 ## Dependencies
 

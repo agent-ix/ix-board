@@ -1,0 +1,399 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Recording an assignment in the plan: the tickets a lane is given are put in the plan, in a
+//! batch for the lane with its order, what it waits on and its risk, and carried through the
+//! moves its packs declare for an assignment.
+
+use std::cell::RefCell;
+
+use ix_trace_rs::implements;
+
+use super::cli::{DEFAULT_MERGED_WITHIN_SECONDS, Write, write_plan};
+use super::document::{Kind, Plan, Risk};
+use super::edit::{Editor, RadiusEdit};
+use super::observe::Live;
+use super::queue::container;
+use super::rules::{Fsl, PackDirs, Rules};
+use super::{PlanCode, PlanError};
+use crate::program_registry::{self, ProgramDefinition};
+use crate::program_store::ProgramStore;
+
+/// The command the plan's history names an assignment by.
+const COMMAND: &str = "fleet assign";
+
+/// What an assignment records.
+#[derive(Clone, Debug, Default)]
+pub struct Wanted {
+    /// The tickets, in the order the lane works them.
+    pub tickets: Vec<String>,
+    /// The lane the work goes to.
+    pub lane: String,
+    /// The repository of the tickets that are not in the plan yet, `owner/name`.
+    pub repository: Option<String>,
+    /// The batch they are worked in; derived from the first ticket when not given.
+    pub batch: Option<String>,
+    /// The batches that must be finished before this one starts.
+    pub waits_on: Vec<String>,
+    /// The tickets each new ticket depends on.
+    pub depends_on: Vec<String>,
+    /// The risk of every ticket that has no level.
+    pub risk: Option<Risk>,
+}
+
+/// What a recording changed, kept so that a refused assignment can take it back.
+#[derive(Clone, Debug)]
+pub struct Recorded {
+    program: String,
+    lane: String,
+    /// The batch the tickets are in.
+    pub batch: String,
+    /// The program's revision with the record in it.
+    pub revision: u64,
+    /// What the assignment left waiting for a move it does not make, in words.
+    pub notes: Vec<String>,
+    before: Plan,
+    after: Plan,
+}
+
+/// Whether the program has a plan or packs, so that an assignment must be recorded in it.
+#[must_use]
+pub fn configured(program: &ProgramDefinition, dirs: &PackDirs) -> bool {
+    !program.scope().plan.is_empty() || dirs.change_pack.is_some() || dirs.batch_pack.is_some()
+}
+
+/// Records `wanted` in the plan of `program`, in one revision-checked write.
+///
+/// # Errors
+///
+/// A ticket is not in the plan and no repository was given, the tickets are in several batches,
+/// a pack is missing, or a move the packs declare for an assignment is refused. Nothing is
+/// written.
+#[implements("FR-075-AC-21", "FR-075-AC-22")]
+pub fn record(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    dirs: &PackDirs,
+    by: &str,
+    wanted: &Wanted,
+) -> Result<Recorded, PlanError> {
+    let rules = Rules::load(dirs, Box::new(Fsl(dirs.fsl.clone())))?;
+    for kind in [Kind::Change, Kind::Batch] {
+        rules.of(kind).map_err(|_| {
+            PlanError::new(
+                PlanCode::Rules,
+                format!(
+                    "the plan records {}s and no rule pack of them is named: pass --{}-pack",
+                    kind.as_str(),
+                    kind.as_str()
+                ),
+            )
+        })?;
+    }
+    let live = Live::new(
+        program.name().to_owned(),
+        program.repositories(),
+        rules.of(Kind::Change).ok().map(|kind| kind.pack.clone()),
+        program.scope().plan.clone(),
+        i64::try_from(DEFAULT_MERGED_WITHIN_SECONDS).unwrap_or(i64::MAX),
+    );
+    let rules = rules.with_observations(Box::new(live));
+    record_with(store, program.name(), &rules, by, wanted)
+}
+
+/// [`record`] with the rules already loaded.
+///
+/// # Errors
+///
+/// As [`record`].
+pub(super) fn record_with(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    rules: &Rules,
+    by: &str,
+    wanted: &Wanted,
+) -> Result<Recorded, PlanError> {
+    let write = Write {
+        program,
+        command: COMMAND,
+        by,
+        revision: None,
+    };
+    let seen = RefCell::new(None);
+    let changed = write_plan(store, rules, &write, |editor| {
+        let before = editor.plan.clone();
+        let (batch, notes) = record_in(editor, wanted)?;
+        *seen.borrow_mut() = Some((before, editor.plan.clone(), batch, notes));
+        Ok(())
+    })?;
+    let (before, after, batch, notes) = seen
+        .into_inner()
+        .ok_or_else(|| PlanError::new(PlanCode::Store, "nothing was applied"))?;
+    Ok(Recorded {
+        program: program.to_owned(),
+        lane: wanted.lane.clone(),
+        batch,
+        revision: changed.revision,
+        notes,
+        before,
+        after,
+    })
+}
+
+/// The edits of one recording, on a copy of the plan.
+fn record_in(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<(String, Vec<String>), PlanError> {
+    let missing = wanted
+        .tickets
+        .iter()
+        .filter(|ticket| editor.plan.change(ticket).is_none())
+        .cloned()
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        let repository = wanted.repository.as_deref().ok_or_else(|| {
+            PlanError::refused(format!(
+                "{} not in the plan: give --repository <owner/name> so the assignment can record \
+                 {}",
+                if missing.len() == 1 {
+                    format!("{} is", missing[0])
+                } else {
+                    format!("{} are", missing.join(", "))
+                },
+                if missing.len() == 1 { "it" } else { "them" }
+            ))
+        })?;
+        editor.add(&missing, repository)?;
+        if !wanted.depends_on.is_empty() {
+            for ticket in &missing {
+                editor.radius_set(
+                    ticket,
+                    RadiusEdit {
+                        depends_on: Some(wanted.depends_on.clone()),
+                        ..RadiusEdit::default()
+                    },
+                )?;
+            }
+        }
+    }
+    let batch = batch_of(editor, wanted)?;
+    if let Some(risk) = &wanted.risk {
+        editor.batch_risk(&batch, risk)?;
+    }
+    // What the plan already has is kept: an assignment supplies only what is missing.
+    let waits = editor
+        .plan
+        .batch(&batch)
+        .is_some_and(|found| found.waits_on.is_empty());
+    if !wanted.waits_on.is_empty() && waits {
+        editor.batch_waits_on(&batch, &wanted.waits_on)?;
+    }
+    let mut notes = Vec::new();
+    for id in wanted.tickets.iter().chain([&batch]) {
+        let before = editor
+            .plan
+            .status(id)
+            .map(|status| (status.state.clone(), status.lane.is_some()));
+        editor.assign_on(id, &wanted.lane)?;
+        let first = before.as_ref().is_some_and(|(_, laned)| !laned);
+        let state = before.as_ref().map(|(state, _)| state.as_str());
+        if let Some(note) = first.then(|| waiting_note(editor, id, state)).flatten() {
+            notes.push(note);
+        }
+    }
+    Ok((batch, notes))
+}
+
+/// Says that `id` stayed in its state because no move the pack makes on assignment is declared
+/// from there, and which moves its lifecycle does declare from there.
+fn waiting_note(editor: &Editor<'_>, id: &str, before: Option<&str>) -> Option<String> {
+    let status = editor.plan.status(id)?;
+    if before != Some(status.state.as_str()) || status.wait.is_some() {
+        return None;
+    }
+    let kind = if editor.plan.change(id).is_some() {
+        Kind::Change
+    } else {
+        Kind::Batch
+    };
+    let lifecycle = editor.rules().lifecycle(kind, id, status).ok()?;
+    if lifecycle.is_final(&status.state) {
+        return None;
+    }
+    let open = lifecycle.operations(&status.state);
+    Some(format!(
+        "{id} stays {}: assignment makes no move from there; moves open from it: {}",
+        status.state,
+        open.join(", ")
+    ))
+}
+
+/// The batch the tickets are worked in: the one they are all in, else a new one holding them.
+fn batch_of(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanError> {
+    let rules = editor.rules();
+    let mut holders = Vec::new();
+    for ticket in &wanted.tickets {
+        let holder = container(&editor.plan, rules, ticket)?.map(|(_, name)| name);
+        if !holders.contains(&holder) {
+            holders.push(holder);
+        }
+    }
+    match holders.as_slice() {
+        [Some(existing)] => match &wanted.batch {
+            Some(named) if named != existing => Err(PlanError::refused(format!(
+                "the tickets are already in batch {existing}, not {named}"
+            ))),
+            _ => Ok(existing.clone()),
+        },
+        [None] => {
+            let name = match &wanted.batch {
+                Some(name) => name.clone(),
+                None => {
+                    editor.fresh_name(&format!("batch-{}", wanted.tickets[0].to_ascii_lowercase()))
+                }
+            };
+            editor.batch_create(&name, &wanted.tickets, None)?;
+            Ok(name)
+        }
+        _ => Err(PlanError::refused(
+            "the tickets are in different batches, or only some are in one: an assignment is \
+             worked as one batch",
+        )),
+    }
+}
+
+/// Takes the recording back when the plan is still as the recording left it; otherwise leaves it
+/// and says so.
+///
+/// # Errors
+///
+/// The plan changed since, or the program store failed.
+#[implements("FR-075-AC-22")]
+pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Result<(), PlanError> {
+    program_registry::edit(store, &recorded.program, by, |scope| {
+        if scope.plan == recorded.after {
+            scope.plan = recorded.before.clone();
+            Ok(())
+        } else {
+            Err(
+                "the plan changed after the assignment was recorded, so it was left as it is"
+                    .to_owned(),
+            )
+        }
+    })
+    .map(|_| ())
+    .map_err(PlanError::from)
+}
+
+/// Records on the batch of `recorded` that `lane` was given it by the assignment the relay
+/// committed at `assignment_ms`, with the plan revision it was made from. Recording the same
+/// assignment again only replaces the link, so a retried send does not duplicate it.
+///
+/// # Errors
+///
+/// A pack is missing or the program store failed.
+#[implements("FR-075-AC-24")]
+pub fn dispatched(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    dirs: &PackDirs,
+    by: &str,
+    recorded: &Recorded,
+    lane: &str,
+    assignment_ms: i64,
+) -> Result<(), PlanError> {
+    let rules = Rules::load(dirs, Box::new(Fsl(dirs.fsl.clone())))?;
+    dispatched_with(
+        store,
+        program.name(),
+        &rules,
+        by,
+        recorded,
+        lane,
+        assignment_ms,
+    )
+}
+
+/// [`dispatched`] with the rules already loaded.
+///
+/// # Errors
+///
+/// As [`dispatched`].
+pub(super) fn dispatched_with(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    rules: &Rules,
+    by: &str,
+    recorded: &Recorded,
+    lane: &str,
+    assignment_ms: i64,
+) -> Result<(), PlanError> {
+    let write = Write {
+        program,
+        command: COMMAND,
+        by,
+        revision: None,
+    };
+    write_plan(store, rules, &write, |editor| {
+        editor.batch_dispatched(&recorded.batch, lane, assignment_ms, recorded.revision)
+    })
+    .map(|_| ())
+}
+
+/// What the relay did with an assignment whose plan record was made first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Sent {
+    /// The relay committed it at this time, Unix milliseconds.
+    Committed(i64),
+    /// The relay or a check before it refused it, so that nothing was committed.
+    Refused,
+    /// The reply was lost or the relay failed: the lane may hold the work.
+    Unknown,
+}
+
+/// Brings the plan in line with what became of the assignment: a refused one takes its record
+/// back, a committed one links its time and revision to the batch, and one whose outcome is
+/// unknown keeps the record as it is.
+///
+/// # Errors
+///
+/// The record could not be taken back or linked.
+#[implements("FR-075-AC-22", "FR-075-AC-24")]
+pub fn settle(
+    store: &mut dyn ProgramStore,
+    program: &ProgramDefinition,
+    dirs: &PackDirs,
+    by: &str,
+    recorded: &Recorded,
+    sent: Sent,
+) -> Result<(), PlanError> {
+    match sent {
+        Sent::Refused => undo(store, by, recorded),
+        Sent::Unknown => Ok(()),
+        Sent::Committed(at_ms) => {
+            dispatched(store, program, dirs, by, recorded, &recorded.lane, at_ms)
+        }
+    }
+}
+
+/// What came of trying to record an assignment.
+#[derive(Debug)]
+pub enum Observed {
+    /// It is in the plan.
+    Recorded(Box<Recorded>),
+    /// It is not, for this reason, and the assignment goes on.
+    NotRecorded(String),
+}
+
+/// Applies the observation policy to the outcome of [`record`]: a record that cannot be made is
+/// a reason to warn, and with `require_plan` a reason to refuse.
+///
+/// # Errors
+///
+/// The reason, when `require_plan` is set and the assignment could not be recorded.
+#[implements("FR-075-AC-22")]
+pub fn observe(outcome: Result<Recorded, String>, require_plan: bool) -> Result<Observed, String> {
+    match outcome {
+        Ok(recorded) => Ok(Observed::Recorded(Box::new(recorded))),
+        Err(why) if require_plan => Err(why),
+        Err(why) => Ok(Observed::NotRecorded(why)),
+    }
+}

@@ -54,6 +54,10 @@ fn plan() -> Plan {
             members: vec!["T-1".to_owned()],
             facts: BTreeMap::new(),
             heads: BTreeMap::new(),
+            waits_on: Vec::new(),
+            builds: Vec::new(),
+            dispatch: None,
+            verification: None,
             status: status("Done", true),
         }],
         history: vec![

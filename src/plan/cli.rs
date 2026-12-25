@@ -11,12 +11,13 @@ use ix_trace_rs::implements;
 use serde::Serialize;
 
 use super::controller::{Request, Skipped};
-use super::document::{Event, Kind, Plan, Radius, Risk};
+use super::document::{Event, Kind, Plan, Radius, Risk, Verification};
 use super::edit::{Editor, Hold, Place, RADIUS_SET, RadiusEdit};
 use super::landing_test;
 use super::observe::Live;
 use super::queue::{Queue, next};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
+use super::waves::{Explained, Waves, explain, queue, waves};
 use super::{PlanCode, PlanError, render};
 use crate::program_registry::{self, ProgramDefinition, RegistryError};
 use crate::program_review::ProgramScope;
@@ -27,7 +28,7 @@ use crate::work_scope::now_ms;
 const RESERVE_BYTES: usize = 32 * 1024;
 
 /// How long ago a pull request may have merged and still be read, when a command does not say.
-const DEFAULT_MERGED_WITHIN_SECONDS: u64 = 7 * 24 * 3600;
+pub(super) const DEFAULT_MERGED_WITHIN_SECONDS: u64 = 7 * 24 * 3600;
 
 const EXIT_HELP: &str = "\
 Exit status:
@@ -75,6 +76,9 @@ pub(super) enum Action {
     /// Project when each batch of the plan starts and finishes, from the stays that finished.
     /// Read-only. Needs the change pack; `--json` is the `plan-projection/1` the timeline draws.
     Project(crate::project::ProjectArgs),
+    /// Print the merge queue: landing groups in landing order with their batches in merge order,
+    /// the batches that wait to be put in a group, and the builds with their state from ix-build.
+    Queue,
     /// Print why each open item is not moving, by the facts dispatch uses. Read-only.
     Why {
         /// A batch or ticket; by default every open one.
@@ -132,6 +136,21 @@ pub(super) enum Action {
         /// The state to end in, when the operation is declared to several.
         #[arg(long)]
         to: Option<String>,
+    },
+    /// Record an outcome that was seen only after it happened, by the one move the item's
+    /// lifecycle declares from its state. The time is when it was seen, the event is marked as
+    /// reached before recording. No intermediate move is made.
+    Reconcile {
+        /// A ticket, batch or landing group.
+        item: String,
+        /// The operation, as the lifecycle names it.
+        operation: String,
+        /// What shows the outcome, such as the merged pull request.
+        #[arg(long)]
+        evidence: String,
+        /// The id the source gave it; seeing the same id again records nothing.
+        #[arg(long)]
+        source: Option<String>,
     },
     /// Put an item in a wait its lifecycle declares.
     Hold {
@@ -358,6 +377,48 @@ pub(super) enum BatchAction {
         /// Why the members are at that level.
         #[arg(long, requires = "risk")]
         reason: Option<String>,
+        /// A batch that must be finished before this one starts; repeat for each.
+        #[arg(long = "waits-on", value_name = "BATCH")]
+        waits_on: Vec<String>,
+    },
+    /// Record the batches a batch waits on, replacing the recorded list; none clears it. Waves
+    /// are derived from these.
+    WaitsOn {
+        /// The batch.
+        name: String,
+        /// The batches that must be finished first.
+        on: Vec<String>,
+    },
+    /// Record a build a batch needs, or the ix-build request once it was submitted.
+    Build {
+        /// The batch.
+        name: String,
+        /// What the build is for, such as `merge test`.
+        #[arg(long)]
+        purpose: String,
+        /// A target the build builds or tests; repeat for each.
+        #[arg(long = "target", value_name = "TARGET")]
+        targets: Vec<String>,
+        /// The id ix-build printed when the build was submitted.
+        #[arg(long)]
+        request: Option<String>,
+    },
+    /// Record how a batch is tested and reviewed, replacing what was recorded.
+    Verify {
+        /// The batch.
+        name: String,
+        /// A build or test target; repeat for each.
+        #[arg(long = "target", value_name = "TARGET")]
+        targets: Vec<String>,
+        /// A review method; repeat for each.
+        #[arg(long = "review-method", value_name = "METHOD")]
+        review_methods: Vec<String>,
+        /// What the review covers.
+        #[arg(long)]
+        review_scope: Option<String>,
+        /// The most review rounds planned.
+        #[arg(long)]
+        review_rounds: Option<u32>,
     },
     /// Add changes at the end of a batch.
     Add {
@@ -510,6 +571,12 @@ pub struct ShowReport {
     pub plan: Plan,
     /// The changes shown that are not finished and have no blast radius.
     pub radius_not_recorded: Vec<Unrecorded>,
+    /// The waves of the batches that are not over, derived from what each waits on; empty when
+    /// one item is shown.
+    pub waves: Waves,
+    /// Why `plan next` leaves each open batch and change out, and the waits it does not read;
+    /// empty when one item is shown.
+    pub explain: Vec<Explained>,
 }
 
 /// One recorded blast radius of a change, as `radius set` left it.
@@ -592,6 +659,7 @@ impl Action {
             Self::Show { .. } => "show",
             Self::Project(_) => "project",
             Self::BuildState { .. } => "build-state",
+            Self::Queue => "queue",
             Self::Next { .. } => "next",
             Self::Why { .. } => "why",
             Self::Add { .. } => "add",
@@ -601,6 +669,9 @@ impl Action {
                 BatchAction::Remove { .. } => "batch remove",
                 BatchAction::Split { .. } => "batch split",
                 BatchAction::Merge { .. } => "batch merge",
+                BatchAction::WaitsOn { .. } => "batch waits-on",
+                BatchAction::Build { .. } => "batch build",
+                BatchAction::Verify { .. } => "batch verify",
             },
             Self::Landing { action } => match action {
                 LandingAction::Create { .. } => "landing create",
@@ -611,6 +682,7 @@ impl Action {
             Self::Order { .. } => "order",
             Self::Assign { .. } => "assign",
             Self::Move { .. } => "move",
+            Self::Reconcile { .. } => "reconcile",
             Self::Hold { .. } => "hold",
             Self::Release { .. } => "release",
             Self::Eject { .. } => "eject",
@@ -626,6 +698,7 @@ impl Action {
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
             Self::Show { .. }
+            | Self::Queue
             | Self::Next { .. }
             | Self::Why { .. }
             | Self::BuildState { .. }
@@ -648,8 +721,12 @@ impl Action {
                     lane,
                     risk,
                     reason,
+                    waits_on,
                 } => {
                     editor.batch_create(name, &ids(tickets), lane.as_deref())?;
+                    if !waits_on.is_empty() {
+                        editor.batch_waits_on(name, waits_on)?;
+                    }
                     match (risk, reason) {
                         (Some(level), Some(reason)) => editor.batch_risk(
                             name,
@@ -669,6 +746,28 @@ impl Action {
                     tickets,
                 } => editor.batch_split(name, into, &ids(tickets)),
                 BatchAction::Merge { into, from } => editor.batch_merge(into, from),
+                BatchAction::WaitsOn { name, on } => editor.batch_waits_on(name, on),
+                BatchAction::Build {
+                    name,
+                    purpose,
+                    targets,
+                    request,
+                } => editor.batch_build(name, purpose, targets, request.as_deref()),
+                BatchAction::Verify {
+                    name,
+                    targets,
+                    review_methods,
+                    review_scope,
+                    review_rounds,
+                } => editor.batch_verify(
+                    name,
+                    Verification {
+                        targets: targets.clone(),
+                        review_methods: review_methods.clone(),
+                        review_scope: review_scope.clone(),
+                        review_rounds: *review_rounds,
+                    },
+                ),
             },
             Self::Landing { action } => match action {
                 LandingAction::Create {
@@ -705,6 +804,12 @@ impl Action {
                 },
             ),
             Self::Release { item } => editor.release(&id(item)),
+            Self::Reconcile {
+                item,
+                operation,
+                evidence,
+                source,
+            } => editor.reconcile(&id(item), operation, source.as_deref(), evidence),
             Self::Eject { item, reason } => editor.eject(&id(item), reason),
             Self::Controller { .. } => editor.controller(),
         }
@@ -874,6 +979,12 @@ pub(super) fn show(
         format: "plan-show/1",
         program: program.name().to_owned(),
         revision: program.revision(),
+        waves: if item.is_some() {
+            Waves::default()
+        } else {
+            waves(&plan)
+        },
+        explain: Vec::new(),
         plan,
         radius_not_recorded,
     })
@@ -975,8 +1086,34 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         None => program_registry::select_configured(None)?,
     };
     if let Action::Show { item } = &command.action {
-        let report = show(&program, item.as_deref())?;
+        let mut report = show(&program, item.as_deref())?;
+        if item.is_none() {
+            match Rules::load(&command.packs, Box::new(Fsl(command.packs.fsl.clone()))) {
+                Ok(rules) => match explain(&program.scope().plan, &rules) {
+                    Ok(rows) => report.explain = rows,
+                    Err(error) => eprintln!("plan show: why items wait is not shown: {error}"),
+                },
+                Err(error) => eprintln!("plan show: why items wait is not shown: {error}"),
+            }
+        }
         print(&report, &render::show(&report), json);
+        return Ok(());
+    }
+    if matches!(command.action, Action::Queue) {
+        let status = super::observe::run_command(&["ix-build".to_owned(), "status".to_owned()]);
+        let read = |request: &str| {
+            status
+                .as_ref()
+                .map_err(Clone::clone)
+                .and_then(|status| super::build_state::describe(status, request))
+        };
+        let report = queue(
+            &program.scope().plan,
+            program.name(),
+            program.revision(),
+            &read,
+        );
+        print(&report, &render::queue(&report), json);
         return Ok(());
     }
     if let Action::Radius {

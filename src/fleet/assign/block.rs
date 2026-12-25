@@ -315,6 +315,13 @@ fn commit(
         prepared.revision,
     ) {
         Ok(set_at_ms) => Ok(set_at_ms),
+        Err(error) if error.is_refused() => {
+            let left = labels.undo();
+            Err(AssignError::NotCommitted(format!(
+                "{error}{}",
+                left_behind(&left)
+            )))
+        }
         Err(error) => {
             // The reply may be lost after a commit: the held scope decides. When it cannot be
             // read the outcome is unknown, and the labels stay: labels without a lane are a
@@ -345,7 +352,10 @@ fn commit(
                 Some(scope) => Ok(scope.set_at_ms),
                 None => {
                     let left = labels.undo();
-                    Err(AssignError::Send(format!("{error}{}", left_behind(&left))))
+                    Err(AssignError::NotCommitted(format!(
+                        "{error}{}",
+                        left_behind(&left)
+                    )))
                 }
             }
         }
