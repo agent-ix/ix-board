@@ -940,6 +940,39 @@ fn with_defaults(
     Ok(sources)
 }
 
+/// The records of the hosts `[flow] hosts` lists, fetched and added to the `builds` and `tokens`
+/// the caller did not name by flag.
+///
+/// # Errors
+///
+/// `[flow] hosts` is not a list of plain host names, or the cache cannot be written.
+#[implements("FR-087-AC-9")]
+fn add_host_files(
+    sources: &mut SourceArgs,
+    flags: &SourceArgs,
+    config: Option<&toml::Value>,
+    home: Option<&Path>,
+) -> Result<(), FlowError> {
+    let hosts: Vec<String> = declared_list(config, "hosts", "")?
+        .iter()
+        .map(|host| host.to_string_lossy().into_owned())
+        .collect();
+    let (Some(home), false) = (home, hosts.is_empty()) else {
+        return Ok(());
+    };
+    let cache = home.join(".cache/ix-board/hosts");
+    let gathered = super::hosts::gather(&hosts, &cache, &super::hosts::ssh_cat, &mut |note| {
+        eprintln!("flow round: {note}")
+    })?;
+    if flags.builds.is_empty() {
+        sources.builds.extend(gathered.builds);
+    }
+    if flags.tokens.is_empty() {
+        sources.tokens.extend(gathered.tokens);
+    }
+    Ok(())
+}
+
 /// Builds the round, prints it and, with `--record`, appends it to the store; false when a source
 /// named was not read.
 ///
@@ -954,15 +987,23 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
     let history = store::read(&args.store, &args.program)?;
     // A round reads the tracker always: the pull requests of a ticket and its review records are
     // what its risk figures are made of.
-    let sources = SourceArgs {
+    let config = super::declared_config()?;
+    let home = std::env::home_dir();
+    let mut sources = SourceArgs {
         reviews: true,
         ..with_defaults(
             args.sources.clone(),
             &args.program,
-            super::declared_config()?.as_ref(),
-            std::env::home_dir().as_deref(),
+            config.as_ref(),
+            home.as_deref(),
         )?
     };
+    add_host_files(
+        &mut sources,
+        &args.sources,
+        config.as_ref(),
+        home.as_deref(),
+    )?;
     let report = batch_report::report_of(
         &BatchReportArgs {
             program: args.program.clone(),
