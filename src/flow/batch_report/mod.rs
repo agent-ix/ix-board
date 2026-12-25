@@ -197,21 +197,27 @@ impl Report {
     }
 }
 
-/// The tickets of each landing group's batches, by upper-case group name, for the builds a group
-/// was submitted as.
+/// The tickets of each landing group's batches and of each batch, by upper-case name, for the
+/// builds a group or a batch was submitted as. A group wins over a batch of the same name.
 fn group_members(plan: &Plan) -> GroupMembers {
-    plan.landing_groups
+    let mut map: GroupMembers = plan
+        .batches
         .iter()
-        .map(|group| {
-            let tickets = group
-                .members
-                .iter()
-                .filter_map(|landing| plan.batch(&landing.batch))
-                .flat_map(|batch| batch.members.iter().map(|ticket| ticket.to_uppercase()))
-                .collect();
-            (group.name.to_uppercase(), tickets)
+        .map(|batch| {
+            let tickets = batch.members.iter().map(|ticket| ticket.to_uppercase()).collect();
+            (batch.name.to_uppercase(), tickets)
         })
-        .collect()
+        .collect();
+    for group in &plan.landing_groups {
+        let tickets = group
+            .members
+            .iter()
+            .filter_map(|landing| plan.batch(&landing.batch))
+            .flat_map(|batch| batch.members.iter().map(|ticket| ticket.to_uppercase()))
+            .collect();
+        map.insert(group.name.to_uppercase(), tickets);
+    }
+    map
 }
 
 /// The stays of a ticket: the log's when `--change` names its change and the log has them, else
