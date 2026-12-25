@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 
 pub use collector::{
     Collector, SessionCostConfig, SessionCostError, TokenRecord, read_token_records,
+    read_token_state,
 };
 pub use local::{LocalRoots, LocalUsage, read_local};
 

@@ -405,6 +405,34 @@ fn a_codex_approval_guardian_has_the_guardian_role_and_another_subagent_has_none
 
 #[trace("FR-065-AC-16")]
 #[test]
+fn a_live_series_reads_from_the_state_and_matches_its_record_once_expired() {
+    let rig = Rig::new();
+    let main = rig.claude.join("proj").join("S1.jsonl");
+    let start = now();
+    let mut config = rig.config(4_000);
+    config.retention_seconds = MIN_RETENTION_SECS;
+    assert!(read_token_state(&config.state_path).unwrap().is_empty());
+    let mut collector = Collector::open(config.clone(), keys(), start).unwrap();
+    collector.pass(start).unwrap();
+    append(
+        &main,
+        &[user("/code-lead SWM-0"), assistant("A", "m", [1, 2, 3, 4])],
+    );
+    collector.pass(start).unwrap();
+    let live = read_token_state(&config.state_path).unwrap();
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].counts.usage, usage(1, 2, 3, 4));
+    assert!(read_token_records(&config.state_path).unwrap().is_empty());
+
+    collector
+        .pass(start + MIN_RETENTION_SECS as i64 + 3_600)
+        .unwrap();
+    assert!(read_token_state(&config.state_path).unwrap().is_empty());
+    assert_eq!(read_token_records(&config.state_path).unwrap(), live);
+}
+
+#[trace("FR-065-AC-16")]
+#[test]
 fn a_series_leaving_the_retention_is_kept_in_the_durable_record() {
     let rig = Rig::new();
     let main = rig.claude.join("proj").join("S1.jsonl");

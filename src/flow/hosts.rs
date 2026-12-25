@@ -19,6 +19,8 @@ const BUILDS_AT: [&str; 2] = [
 ];
 /// The collector's durable token records.
 const RECORDS_AT: &str = ".local/state/ix-team-exporter/session-cost.records.jsonl";
+/// The collector's state: the live series.
+const STATE_AT: &str = ".local/state/ix-team-exporter/session-cost.json";
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 const FETCH_LIMIT: usize = 256 * 1024 * 1024;
 
@@ -38,6 +40,12 @@ fn plain_target(host: &str) -> bool {
         && host
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '@'))
+}
+
+/// Whether a fetch failed because the file does not exist, as opposed to the host being
+/// unreachable or the file unreadable.
+fn is_absent(reason: &str) -> bool {
+    reason.contains("No such file or directory")
 }
 
 /// `cat` of `$HOME/<tail>` on `host` over SSH.
@@ -96,18 +104,51 @@ pub(super) fn gather(
                 reasons.join("; ")
             )),
         }
-        match fetch(host, RECORDS_AT) {
-            Ok(text) => {
-                keep("session-cost.records.jsonl", text)?;
-                // The records are read by the name of the state file they sit next to; only the
-                // name is used, so the file is left empty.
-                gathered
-                    .tokens
-                    .push(keep("session-cost.json", String::new())?);
+        // The state file holds the live series; the records file holds the series that expired.
+        // Either may be absent (nothing expired yet, or the collector has not saved), which is
+        // not a failed fetch.
+        let records = fetch(host, RECORDS_AT);
+        let state = fetch(host, STATE_AT);
+        let mut present = false;
+        // The cache outlives a round: a file this round did not fetch must not be read from an
+        // earlier one.
+        for name in ["session-cost.records.jsonl", "session-cost.json"] {
+            let stale = dir.join(name);
+            match std::fs::remove_file(&stale) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io(&stale, &error)),
             }
-            Err(reason) => note(&format!(
-                "{host}: no token records could be fetched: {reason}"
-            )),
+        }
+        for (name, label, result) in [
+            (
+                "session-cost.records.jsonl",
+                "expired token records",
+                &records,
+            ),
+            ("session-cost.json", "live token state", &state),
+        ] {
+            match result {
+                Ok(text) => {
+                    keep(name, text.clone())?;
+                    present = true;
+                }
+                Err(reason) if is_absent(reason) => {}
+                Err(reason) => note(&format!("{host}: no {label} could be fetched: {reason}")),
+            }
+        }
+        if present {
+            // The records are read by the name of the state file they sit next to, so the state
+            // file always exists beside them, empty when the host has none.
+            let state_file = dir.join("session-cost.json");
+            if !state_file.exists() {
+                keep("session-cost.json", String::new())?;
+            }
+            gathered.tokens.push(state_file);
+        } else if matches!((&records, &state), (Err(a), Err(b)) if is_absent(a) && is_absent(b)) {
+            note(&format!(
+                "{host}: no token files yet: neither the live state nor expired records exist"
+            ));
         }
     }
     Ok(gathered)

@@ -585,6 +585,50 @@ fn the_same_token_file_given_twice_counts_once_and_the_later_record_wins() {
     assert_eq!(again.records[0].counts.usage.input, 10);
 }
 
+fn write_state(dir: &std::path::Path, name: &str, live: &[TokenRecord]) -> std::path::PathBuf {
+    let series: Vec<_> = live
+        .iter()
+        .map(|record| {
+            serde_json::json!({
+                "key": record.series,
+                "totals": {"counts": record.counts, "grew_at": record.last_grew, "born": record.born},
+            })
+        })
+        .collect();
+    let state = dir.join(format!("{name}.json"));
+    let saved = serde_json::json!({
+        "version": 2, "counting_since": 0, "saved_at": 0, "series": series,
+        "files": {}, "seen": {}, "down_until": {},
+    });
+    std::fs::write(&state, saved.to_string()).unwrap();
+    state
+}
+
+#[test]
+#[trace("FR-084-AC-14")]
+fn a_live_series_counts_once_when_it_later_expires_into_the_records() {
+    let dir = tempfile::tempdir().unwrap();
+    let record = |input, last_grew| TokenRecord {
+        series: series("SWM-1", Role::Coder, "m"),
+        counts: counts(input, 1, 1),
+        born: 5,
+        last_grew,
+    };
+    // Live only: no records file beside the state file.
+    let live = write_state(dir.path(), "live", &[record(10, 6)]);
+    let read = read_token_files(&[live], &mut |_: &str, _: &str| {}).unwrap();
+    assert_eq!(read.records.len(), 1);
+    assert_eq!(read.records[0].counts.usage.input, 10);
+    assert_eq!(read.files[0].latest_last_grew, Some(6));
+
+    // The same life live on one read and expired on the next: once, the later record.
+    let both = write_state(dir.path(), "both", &[record(10, 6)]);
+    write_records(dir.path(), "both", &[record(14, 9)]);
+    let read = read_token_files(&[both], &mut |_: &str, _: &str| {}).unwrap();
+    assert_eq!(read.records.len(), 1);
+    assert_eq!(read.records[0].counts.usage.input, 14);
+}
+
 #[test]
 #[trace("FR-084-AC-10")]
 fn each_token_file_reports_the_latest_growth_of_its_records() {

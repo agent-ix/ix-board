@@ -738,6 +738,47 @@ pub fn read_token_records(state_path: &Path) -> Result<Vec<TokenRecord>, Session
     Ok(records)
 }
 
+/// Reads the live series a collector state file holds, as the records they become when they
+/// leave retention. A series life read here and later in the durable records has the same labels
+/// and `born`, so a reader that keys on both counts it once. A missing or empty file holds none.
+///
+/// # Errors
+///
+/// The file exists but cannot be read, is invalid, or has another version.
+#[implements("FR-065-AC-16")]
+pub fn read_token_state(state_path: &Path) -> Result<Vec<TokenRecord>, SessionCostError> {
+    let bytes = match std::fs::read(state_path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(SessionCostError::Io {
+                path: state_path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Vec::new());
+    }
+    let json = |source| SessionCostError::Json {
+        path: state_path.to_path_buf(),
+        source,
+    };
+    let version: SavedVersion = serde_json::from_slice(&bytes).map_err(json)?;
+    if version.version != STATE_VERSION {
+        return Err(SessionCostError::Version {
+            path: state_path.to_path_buf(),
+            found: version.version,
+        });
+    }
+    let saved: Saved = serde_json::from_slice(&bytes).map_err(json)?;
+    Ok(saved
+        .series
+        .iter()
+        .map(|series| TokenRecord::of(&series.key, &series.totals))
+        .collect())
+}
+
 fn escape(value: &str) -> String {
     value
         .replace('\\', "\\\\")
