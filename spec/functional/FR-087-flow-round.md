@@ -35,7 +35,8 @@ The round is a `flow-round/1` object:
 | `logjams[]` | tickets and states with the longest waiting time: `ticket`, `state`, `waiting_seconds` (at most 5, longest first) |
 | `replanned[]` | batches added, removed or changed since the previous round: `id`, `batch`, `change` (`added`, `removed`, `changed`), `detail`, `target` |
 | `rule_changes[]` | proposals: `id`, `rule`, `proposal`, `evidence[]` (`measure`, `value`), `target` |
-| `effects[]` | one per earlier proposal or re-plan not yet judged: `item`, `from_round`, `kind` (`rule_change`, `replan`), `target`, `now`, `samples`, `minimum`, `verdict` |
+| `interventions[]` | the intervention made at this round, at most one: `id`, `action`, `owner`, `target`, `expected_fall` |
+| `effects[]` | one per earlier proposal, re-plan or intervention not yet judged: `item`, `from_round`, `kind` (`rule_change`, `replan`, `intervention`), `target`, `now`, `samples`, `minimum`, `verdict` |
 | `effects_note` | a sentence that says whether there was an earlier round to check |
 | `plan[]` | the plan's batches as of this round: `name`, `state`, `members[]`, `level` |
 | `finished_tickets[]` | the tickets finished as of this round |
@@ -50,6 +51,10 @@ The store is a JSON-lines file; each line is one round. Reading it refuses, with
 ### Effects
 
 An earlier item is judged by the tickets finished since its round (not in that round's `finished_tickets`) at its target's risk level. `samples` counts those tickets that have the measure recorded, not all that finished. The verdict is `no_baseline` when the item's baseline was not recorded when it was made; otherwise `not_yet_measurable` when `samples` is below `MIN_SAMPLES` (3) or the new figure is not recorded; otherwise `helped` when the new mean is below the baseline mean and `did_not` when it is not. An item judged `helped`, `did_not` or `no_baseline` is not judged again; a `not_yet_measurable` one is judged again by the next round. The first round has no earlier round: `effects` is empty and `effects_note` says every effect is not yet measurable.
+
+### Intervention
+
+`--intervene <ACTION> --owner <WHO> --measure <M> --level <L> --expect-fall <N>` makes one intervention at the round. The round stores the action, the owner, and a `target` whose baseline is the measure's figure at that level in this round, with `expected_fall`, the fall in the mean the change is expected to bring. The flags are all required together; a blank action, owner or level, or an expected fall that is not above zero, is refused with the exit status of a store error. A later round judges it by [Effects](#effects) with one difference: it is `helped` when the baseline mean minus the new mean is at least `expected_fall`, `did_not` when it is less. While fewer than `MIN_SAMPLES` finished tickets have the figure, the verdict is `not_yet_measurable`, which the printed round shows as `insufficient evidence`, and a later round judges it again.
 
 ### Proposals
 
@@ -76,6 +81,7 @@ A round always reads the tracker, for the pull requests attached to each ticket 
 | FR-087-AC-7 | A ticket is finished when the plan holds its change in a final state or its stays, from the log or the plan's history, reach a final state of the lifecycle: a change merged outside the plan stays Planned there and is still finished. | Test |
 | FR-087-AC-8 | A source the caller leaves out is read from `[flow]` of the configuration file (`log`, `builds`, `tokens`, and `pack` for the change pack; `{program}` in a value is the program), else for `builds` and `tokens` from `~/.ix/ix-build/state/builds.jsonl` and `~/.local/state/ix-team-exporter/session-cost.json`; `builds` and `tokens` may each be one file or a list of files, one per host; a flag wins. A `[flow]` key that is not text (for `builds` and `tokens`, text or a list of text) is an error. | Test |
 | FR-087-AC-9 | `[flow] hosts` lists SSH targets; before the round reads its sources, each host's `builds.jsonl` (`~/.ix/ix-build/state/` or, where that is absent, `~/.ix/locked-build/state/`) and live token state (`~/.local/state/ix-team-exporter/session-cost.json`) and expired token records (`session-cost.records.jsonl` beside it) are fetched over SSH into `~/.cache/ix-board/hosts/<host>/` and read as further `builds` and `tokens` files. A host that cannot be reached, or a file that cannot be fetched, is noted on stderr with the reason and the other files are still read; a token file that does not exist is absent, not a failed fetch, and is noted only when both token files are absent; a file not fetched in this round is never read from an earlier round's cache; a host name is an error unless it starts with a letter or digit and holds only letters, digits and `.`, `-`, `_`, `@` (so `user@host` is allowed; a port, an IPv6 address, `.` and `..` are not). A `--builds` flag leaves `builds` to the flags and a `--tokens` flag leaves `tokens` to the flags, so no host file of that kind is added; with both given no host is contacted. | Test |
+| FR-087-AC-10 | An intervention records its action, owner, baseline and expected fall at one round; a later round judges it `helped` only when the mean fell by at least the expected fall, `did_not` otherwise, and `not_yet_measurable` (printed as insufficient evidence) below `MIN_SAMPLES`; an incomplete intervention is refused. | Test |
 
 ## Dependencies
 

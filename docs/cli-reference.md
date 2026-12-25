@@ -643,6 +643,12 @@ helped, did not, or is not yet measurable (fewer than 3 tickets finished since).
 `--record` it only prints; with it the round is appended as one JSON line to `FILE`, and the next
 round reads that file. Nothing edits a rule. `--json` is the `flow-round/1` record.
 
+`--intervene ACTION --owner WHO --measure M --level L --expect-fall N` records one intervention:
+the action, its owner, the measure's figure at that level now as the baseline, and the fall in the
+mean it is expected to bring. A later round judges it helped when the mean fell by at least `N`,
+did not when it fell less, and prints `insufficient evidence` while fewer than 3 tickets have
+finished since.
+
 A source the command line leaves out is read from `[flow]` of `~/.config/ix-board/config.toml`:
 `log`, `builds`, `tokens`, and `pack` for the change pack, with `{program}` in a value standing for
 the program. Without a key, `builds` is `~/.ix/ix-build/state/builds.jsonl` and `tokens` is

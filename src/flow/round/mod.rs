@@ -52,13 +52,43 @@ pub struct RoundArgs {
     /// Append the round to the store; without it the round is only printed.
     #[arg(long)]
     pub record: bool,
+    /// One intervention to make at this round, judged by a later round.
+    #[command(flatten)]
+    pub intervention: InterventionArgs,
     /// Where the recorded figures are read from, as for `flow batch-report`.
     #[command(flatten)]
     pub sources: SourceArgs,
 }
 
+/// The one intervention a round records: what is changed, who owns it, and the fall in a measure
+/// it is expected to bring. The baseline is the measure's figure at the level in this round.
+#[derive(Args, Clone, Debug, Default)]
+pub struct InterventionArgs {
+    /// The change being made.
+    #[arg(
+        long,
+        value_name = "ACTION",
+        requires_all = ["owner", "measure", "level", "expect_fall"]
+    )]
+    pub intervene: Option<String>,
+    /// Who carries the intervention out.
+    #[arg(long, requires = "intervene")]
+    pub owner: Option<String>,
+    /// The measure it should lower.
+    #[arg(long, value_enum, requires = "intervene")]
+    pub measure: Option<MeasureName>,
+    /// The risk level it is judged at, as the round's measures name it.
+    #[arg(long, requires = "intervene")]
+    pub level: Option<String>,
+    /// The fall in the measure's mean it is expected to bring, in the measure's unit.
+    #[arg(long, value_name = "AMOUNT", requires = "intervene")]
+    pub expect_fall: Option<f64>,
+}
+
 /// A measure a round tracks. Lower is better for each.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, clap::ValueEnum,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum MeasureName {
     /// Seconds from the first working stage to the final state.
@@ -246,6 +276,66 @@ impl RuleChange {
     }
 }
 
+/// One change made at a round: its action and owner, the baseline it starts from and the fall in
+/// the measure it is expected to bring. A later round judges it, or says the evidence is
+/// insufficient.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Intervention {
+    /// `r<round>-intervention-<n>`.
+    pub id: String,
+    /// The change being made.
+    pub action: String,
+    /// Who carries it out.
+    pub owner: String,
+    /// The measure, the level and the baseline figure at this round.
+    pub target: Target,
+    /// The fall in the target's mean expected.
+    pub expected_fall: f64,
+}
+
+impl Intervention {
+    /// An intervention at round `number`, its baseline read from `rows`.
+    ///
+    /// # Errors
+    ///
+    /// The action or owner is blank, or the expected fall is not a positive number.
+    #[implements("FR-087-AC-10")]
+    pub fn new(
+        number: u64,
+        args: &InterventionArgs,
+        rows: &[RiskRow],
+    ) -> Result<Option<Self>, FlowError> {
+        let Some(action) = args.intervene.as_deref() else {
+            return Ok(None);
+        };
+        let bad = |why: &str| FlowError::new(FlowCode::Log, format!("intervention {why}"));
+        let owner = args.owner.as_deref().unwrap_or_default().trim();
+        let level = args.level.as_deref().unwrap_or_default().trim();
+        let fall = args.expect_fall.unwrap_or(f64::NAN);
+        let (Some(measure), true) = (args.measure, !action.trim().is_empty()) else {
+            return Err(bad("needs an action and a measure"));
+        };
+        if owner.is_empty() || level.is_empty() {
+            return Err(bad("needs an owner and a risk level"));
+        }
+        if !fall.is_finite() || fall <= 0.0 {
+            return Err(bad("needs an expected fall above zero"));
+        }
+        Ok(Some(Self {
+            id: format!("r{number}-intervention-1"),
+            action: action.trim().to_owned(),
+            owner: owner.to_owned(),
+            target: Target {
+                measure,
+                risk_level: level.to_owned(),
+                baseline: baseline(rows, measure, level),
+            },
+            expected_fall: fall,
+        }))
+    }
+}
+
 /// How a batch differs from the previous round's plan.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -296,6 +386,8 @@ pub enum ItemKind {
     RuleChange,
     /// A re-plan.
     Replan,
+    /// An intervention made at a round.
+    Intervention,
 }
 
 /// What became of an earlier item.
@@ -359,6 +451,9 @@ pub struct Round {
     pub replanned: Vec<Replan>,
     /// Proposals to change a rule.
     pub rule_changes: Vec<RuleChange>,
+    /// The intervention made at this round, if any.
+    #[serde(default)]
+    pub interventions: Vec<Intervention>,
     /// Earlier items and what became of them.
     pub effects: Vec<Effect>,
     /// Says whether there was an earlier round to check.
@@ -375,6 +470,8 @@ struct Item<'a> {
     id: &'a str,
     kind: ItemKind,
     target: &'a Target,
+    /// The fall in the mean the item must bring to count as helping; any fall when absent.
+    expected_fall: Option<f64>,
 }
 
 impl Round {
@@ -392,13 +489,32 @@ impl Round {
             id: &r.id,
             kind: ItemKind::RuleChange,
             target: &r.target,
+            expected_fall: None,
         });
         let plans = self.replanned.iter().map(|r| Item {
             id: &r.id,
             kind: ItemKind::Replan,
             target: &r.target,
+            expected_fall: None,
         });
-        rules.chain(plans)
+        let interventions = self.interventions.iter().map(|i| Item {
+            id: &i.id,
+            kind: ItemKind::Intervention,
+            target: &i.target,
+            expected_fall: Some(i.expected_fall),
+        });
+        rules.chain(plans).chain(interventions)
+    }
+
+    /// Adds the intervention `args` names, its baseline read from this round's measures.
+    ///
+    /// # Errors
+    ///
+    /// The intervention is incomplete or its expected fall is not above zero.
+    pub fn intervene(&mut self, args: &InterventionArgs) -> Result<(), FlowError> {
+        self.interventions
+            .extend(Intervention::new(self.number, args, &self.measures)?);
+        Ok(())
     }
 }
 
@@ -689,7 +805,11 @@ fn effects(plan: &Plan, history: &[Round], lines: &BTreeMap<&str, &TicketLine>) 
             let verdict = match (recorded(&item.target.baseline), recorded(&now)) {
                 (None, _) => Verdict::NoBaseline,
                 (Some(base), Some(new)) if new.samples >= MIN_SAMPLES => {
-                    if new.mean < base.mean {
+                    let helped = match item.expected_fall {
+                        Some(fall) => base.mean - new.mean >= fall,
+                        None => new.mean < base.mean,
+                    };
+                    if helped {
                         Verdict::Helped
                     } else {
                         Verdict::DidNot
@@ -765,6 +885,7 @@ pub fn compute(
         logjams,
         replanned,
         rule_changes,
+        interventions: Vec::new(),
         effects,
         effects_note,
         plan: current,
@@ -825,11 +946,27 @@ impl Round {
                 lines.push(format!("  evidence {}: {}", e.measure, e.value));
             }
         }
+        for i in &self.interventions {
+            lines.push(format!(
+                "intervention {}: {} (owner {}); {} at {} from {}, expected fall {}",
+                i.id,
+                i.action,
+                i.owner,
+                i.target.measure.label(),
+                i.target.risk_level,
+                figure_text(&i.target.baseline),
+                i.expected_fall
+            ));
+        }
         lines.push(format!("effects: {}", self.effects_note));
         for effect in &self.effects {
+            let verdict = match effect.verdict {
+                Verdict::NotYetMeasurable => "insufficient evidence".to_owned(),
+                other => format!("{other:?}"),
+            };
             lines.push(format!(
-                "  {} (round {}): {:?}, {} of {} tickets since",
-                effect.item, effect.from_round, effect.verdict, effect.samples, effect.minimum
+                "  {} (round {}): {verdict}, {} of {} tickets since",
+                effect.item, effect.from_round, effect.samples, effect.minimum
             ));
         }
         for source in &self.unavailable {
@@ -1019,7 +1156,8 @@ pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
         plan,
     )?;
     let now = crate::work_scope::now_ms().div_euclid(1000);
-    let round = compute(&args.program, plan, &report, &history, now)?;
+    let mut round = compute(&args.program, plan, &report, &history, now)?;
+    round.intervene(&args.intervention)?;
     print(&round, round.render_text(), json);
     save(&args.store, args.record, &round)?;
     Ok(round.unavailable.is_empty())

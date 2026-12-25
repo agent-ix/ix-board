@@ -679,3 +679,92 @@ fn a_bad_hosts_entry_is_an_error() {
         assert!(error.message.contains("hosts"), "{error}");
     }
 }
+
+fn intervention_args(fall: f64) -> InterventionArgs {
+    InterventionArgs {
+        intervene: Some("give Asked an owner".to_owned()),
+        owner: Some("code-lead".to_owned()),
+        measure: Some(MeasureName::TimeSeconds),
+        level: Some("high".to_owned()),
+        expect_fall: Some(fall),
+    }
+}
+
+fn with_intervention(fall: f64) -> Round {
+    let mut first = round(&slow(), &[], 1_000);
+    first.intervene(&intervention_args(fall)).unwrap();
+    first
+}
+
+#[test]
+#[trace("FR-087-AC-10")]
+fn an_intervention_records_action_owner_baseline_and_expected_fall() {
+    let first = with_intervention(200.0);
+    let made = &first.interventions[0];
+    assert_eq!(made.id, "r1-intervention-1");
+    assert_eq!(made.owner, "code-lead");
+    assert_eq!(made.expected_fall, 200.0);
+    assert_eq!(made.target.measure, MeasureName::TimeSeconds);
+    assert_eq!(
+        made.target.baseline,
+        Figure::Recorded {
+            value: Mean {
+                samples: 1,
+                mean: 600.0
+            }
+        }
+    );
+    assert!(first.render_text().contains("owner code-lead"));
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    store::append(&path, &first).unwrap();
+    assert_eq!(store::read(&path, "p").unwrap(), vec![first]);
+}
+
+#[test]
+#[trace("FR-087-AC-10")]
+fn an_incomplete_intervention_is_refused() {
+    let mut first = round(&slow(), &[], 1_000);
+    for bad in [
+        InterventionArgs {
+            expect_fall: Some(0.0),
+            ..intervention_args(1.0)
+        },
+        InterventionArgs {
+            owner: Some(" ".to_owned()),
+            ..intervention_args(1.0)
+        },
+        InterventionArgs {
+            intervene: Some(" ".to_owned()),
+            ..intervention_args(1.0)
+        },
+    ] {
+        assert!(first.intervene(&bad).is_err());
+    }
+    first.intervene(&InterventionArgs::default()).unwrap();
+    assert!(first.interventions.is_empty());
+}
+
+#[test]
+#[trace("FR-087-AC-10")]
+fn a_later_round_judges_the_intervention_against_its_expected_fall_or_lacks_evidence() {
+    let first = with_intervention(200.0);
+    let id = &first.interventions[0].id;
+    let judge = |rest: &[u64]| {
+        let later = round(&times(600, rest), std::slice::from_ref(&first), 2_000);
+        later.effects.into_iter().find(|e| &e.item == id).unwrap()
+    };
+
+    let helped = judge(&[300, 300, 300]);
+    assert_eq!(helped.kind, ItemKind::Intervention);
+    assert_eq!(helped.verdict, Verdict::Helped);
+
+    // A fall of 100 is a fall, but not the 200 expected.
+    assert_eq!(judge(&[500, 500, 500]).verdict, Verdict::DidNot);
+
+    let thin = judge(&[300]);
+    assert_eq!(thin.verdict, Verdict::NotYetMeasurable);
+    let later = round(&times(600, &[300]), std::slice::from_ref(&first), 2_000);
+    assert!(later.render_text().contains("insufficient evidence"));
+}
