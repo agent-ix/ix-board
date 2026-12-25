@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use ix_trace_rs::trace;
+
+use super::*;
+use crate::flow::batch_report::BatchReportArgs;
+use crate::plan::document::{Actuals, Batch, Change, Event, Radius, Risk, Status};
+
+fn status(state: &str, ended: bool) -> Status {
+    Status {
+        lifecycle: "EXAMPLE-JOB".to_owned(),
+        state: state.to_owned(),
+        since_ms: 0,
+        lane: None,
+        wait: None,
+        ended,
+    }
+}
+
+fn change(ticket: &str, time_s: Option<u64>) -> Change {
+    Change {
+        ticket: ticket.to_owned(),
+        repository: "o/r".to_owned(),
+        radius: Some(Radius {
+            risk: Some(Risk {
+                level: "high".to_owned(),
+                reason: "why".to_owned(),
+            }),
+            actuals: time_s.map(|time_s| Actuals {
+                time_s: Some(time_s),
+                ..Actuals::default()
+            }),
+            ..Radius::default()
+        }),
+        status: status("Done", true),
+    }
+}
+
+fn event(at_s: i64, item: &str, to: &str) -> Event {
+    Event {
+        at_ms: at_s * 1000,
+        item: item.to_owned(),
+        to: Some(to.to_owned()),
+        ..Event::default()
+    }
+}
+
+/// Finished tickets, each making, then asking (a wait), in one batch.
+fn plan(times: &[(&str, u64)]) -> Plan {
+    let entries: Vec<(&str, Option<u64>, i64)> =
+        times.iter().map(|(t, s)| (*t, Some(*s), 300)).collect();
+    plan_with(&entries)
+}
+
+/// Like [`plan`], with each ticket's time (none: no actual and no stay recorded) and the seconds
+/// it waited in Asked.
+fn plan_with(times: &[(&str, Option<u64>, i64)]) -> Plan {
+    let mut history = Vec::new();
+    for (ticket, time, wait) in times {
+        if time.is_none() {
+            continue;
+        }
+        history.push(event(100, ticket, "Making"));
+        history.push(event(400, ticket, "Asked"));
+        history.push(event(400 + wait, ticket, "Checking"));
+        history.push(event(500 + wait, ticket, "Done"));
+    }
+    Plan {
+        changes: times.iter().map(|(t, s, _)| change(t, *s)).collect(),
+        batches: vec![Batch {
+            name: "B".to_owned(),
+            repository: "o/r".to_owned(),
+            other_repositories: Vec::new(),
+            members: times.iter().map(|(t, _, _)| (*t).to_owned()).collect(),
+            facts: BTreeMap::new(),
+            heads: BTreeMap::new(),
+            status: status("Done", true),
+        }],
+        history,
+        ..Plan::default()
+    }
+}
+
+fn sources() -> SourceArgs {
+    SourceArgs {
+        changes: Vec::new(),
+        log: None,
+        lifecycle: None,
+        change_pack: Some(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan-packs/change"),
+        ),
+        builds: None,
+        tokens: None,
+        live_since: None,
+        reviews: false,
+    }
+}
+
+fn round(plan: &Plan, history: &[Round], now: i64) -> Round {
+    let report = batch_report::report_of(
+        &BatchReportArgs {
+            program: "p".to_owned(),
+            batches: Vec::new(),
+            sources: sources(),
+        },
+        plan,
+    )
+    .unwrap();
+    compute("p", plan, &report, history, now).unwrap()
+}
+
+fn slow() -> Plan {
+    plan(&[("T-1", 600)])
+}
+
+#[test]
+#[trace("FR-087-AC-1")]
+fn the_first_round_has_no_previous_and_says_effects_are_not_yet_measurable() {
+    let first = round(&slow(), &[], 1_000);
+    assert_eq!(first.number, 1);
+    assert_eq!(first.previous_round, None);
+    assert!(first.effects.is_empty());
+    assert!(first.effects_note.contains("not yet measurable"));
+    assert_eq!(first.measures[0].level, "high");
+    assert_eq!(first.measures[0].time_seconds.delta, None);
+    // The wait in Asked is the logjam, and the proposal built on it carries its figures.
+    assert_eq!(first.logjams[0].state, "Asked");
+    assert_eq!(first.logjams[0].waiting_seconds, 300);
+    assert!(!first.rule_changes.is_empty());
+    assert!(!first.rule_changes[0].evidence.is_empty());
+}
+
+#[test]
+#[trace("FR-087-AC-2", "FR-087-AC-5")]
+fn the_second_round_judges_the_first_rounds_items_and_shows_the_delta() {
+    let first = round(&slow(), &[], 1_000);
+    let times: Vec<(String, u64)> = (1..=1 + MIN_SAMPLES)
+        .map(|n| (format!("T-{n}"), if n == 1 { 600 } else { 300 }))
+        .collect();
+    let refs: Vec<(&str, u64)> = times.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+    let second = round(&plan(&refs), std::slice::from_ref(&first), 2_000);
+
+    assert_eq!(second.number, 2);
+    assert_eq!(second.previous_round, Some(1));
+    let rule = &first.rule_changes[0].id;
+    let effect = second.effects.iter().find(|e| &e.item == rule).unwrap();
+    assert_eq!(effect.samples, MIN_SAMPLES);
+    assert_eq!(effect.verdict, Verdict::Helped);
+    // mean(600, 300 x3) = 375 against 600.
+    assert!((second.measures[0].time_seconds.delta.unwrap() + 225.0).abs() < 1e-9);
+    // The batch gained members: re-planned, judged by the same rule once enough finished.
+    let replan = &second.replanned[0];
+    assert_eq!(replan.change, ReplanKind::Changed);
+    assert!(!second.effects.iter().any(|e| e.item == replan.id));
+}
+
+#[test]
+#[trace("FR-087-AC-2")]
+fn too_few_tickets_since_is_not_yet_measurable_and_a_slower_one_did_not_help() {
+    let first = round(&slow(), &[], 1_000);
+    let few = round(
+        &plan(&[("T-1", 600), ("T-2", 300)]),
+        std::slice::from_ref(&first),
+        2_000,
+    );
+    let rule = &first.rule_changes[0].id;
+    let effect = few.effects.iter().find(|e| &e.item == rule).unwrap();
+    assert_eq!(effect.samples, 1);
+    assert_eq!(effect.verdict, Verdict::NotYetMeasurable);
+
+    let times: Vec<(String, u64)> = (1..=1 + MIN_SAMPLES)
+        .map(|n| (format!("T-{n}"), if n == 1 { 600 } else { 900 }))
+        .collect();
+    let refs: Vec<(&str, u64)> = times.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+    let worse = round(&plan(&refs), std::slice::from_ref(&first), 2_000);
+    let effect = worse.effects.iter().find(|e| &e.item == rule).unwrap();
+    assert_eq!(effect.verdict, Verdict::DidNot);
+}
+
+#[test]
+#[trace("FR-087-AC-3")]
+fn a_proposal_without_evidence_is_refused_and_never_stored() {
+    let target = Target {
+        measure: MeasureName::Builds,
+        risk_level: "high".to_owned(),
+        baseline: Figure::missing("none"),
+    };
+    let refused = RuleChange::new(
+        "r1-rule-1".to_owned(),
+        "rule".to_owned(),
+        "do it".to_owned(),
+        Vec::new(),
+        target,
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, FlowCode::Log);
+    assert!(refused.message.contains("no evidence"));
+
+    let mut bad = round(&slow(), &[], 1_000);
+    bad.rule_changes[0].evidence.clear();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    assert!(store::append(&path, &bad).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+#[trace("FR-087-AC-4")]
+fn the_store_round_trips_and_the_next_round_numbers_from_the_last_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    assert!(store::read(&path, "p").unwrap().is_empty());
+    let first = round(&slow(), &[], 1_000);
+    store::append(&path, &first).unwrap();
+    let read = store::read(&path, "p").unwrap();
+    assert_eq!(read, vec![first.clone()]);
+    let second = round(&slow(), &read, 2_000);
+    store::append(&path, &second).unwrap();
+    let read = store::read(&path, "p").unwrap();
+    assert_eq!(read.len(), 2);
+    assert_eq!(read[1].number, 2);
+    std::fs::write(&path, "not json\n").unwrap();
+    let error = store::read(&path, "p").unwrap_err();
+    assert!(error.message.contains("line 1"), "{}", error.message);
+}
+
+#[test]
+#[trace("FR-087-AC-6")]
+fn the_json_carries_the_documented_fields() {
+    let json = serde_json::to_value(round(&slow(), &[], 1_000)).unwrap();
+    for key in [
+        "format",
+        "program",
+        "number",
+        "at",
+        "measures",
+        "logjams",
+        "replanned",
+        "rule_changes",
+        "effects",
+        "effects_note",
+        "plan",
+        "finished_tickets",
+        "unavailable",
+    ] {
+        assert!(json.get(key).is_some(), "round lacks {key}");
+    }
+    assert_eq!(json["format"], "flow-round/1");
+    assert_eq!(json["at"], "1970-01-01T00:16:40Z");
+    let rule = &json["rule_changes"][0];
+    for key in ["id", "rule", "proposal", "evidence", "target"] {
+        assert!(rule.get(key).is_some(), "rule change lacks {key}");
+    }
+    for key in [
+        "level",
+        "finished",
+        "time_seconds",
+        "builds",
+        "review_rounds",
+        "findings",
+    ] {
+        assert!(json["measures"][0].get(key).is_some(), "row lacks {key}");
+    }
+    assert_eq!(
+        json["measures"][0]["builds"]["figure"]["status"],
+        "not_recorded"
+    );
+}
+
+fn times(first: u64, rest: &[u64]) -> Plan {
+    let mut entries = vec![("T-1".to_owned(), first)];
+    entries.extend(
+        rest.iter()
+            .enumerate()
+            .map(|(n, s)| (format!("T-{}", n + 2), *s)),
+    );
+    let refs: Vec<(&str, u64)> = entries.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+    plan(&refs)
+}
+
+fn measured(mean: f64) -> Measured {
+    Measured {
+        figure: Figure::Recorded {
+            value: Mean { samples: 4, mean },
+        },
+        delta: None,
+    }
+}
+
+fn row(review_rounds: f64) -> RiskRow {
+    RiskRow {
+        level: "high".to_owned(),
+        finished: 4,
+        time_seconds: measured(10.0),
+        builds: measured(1.0),
+        review_rounds: measured(review_rounds),
+        findings: measured(3.0),
+    }
+}
+
+#[test]
+#[trace("FR-087-AC-4")]
+fn without_record_nothing_is_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    let first = round(&slow(), &[], 1_000);
+    save(&path, false, &first).unwrap();
+    assert!(!path.exists());
+    save(&path, true, &first).unwrap();
+    assert_eq!(store::read(&path, "p").unwrap(), vec![first]);
+}
+
+#[test]
+#[trace("FR-087-AC-4")]
+fn a_store_holding_another_programs_round_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rounds.jsonl");
+    store::append(&path, &round(&slow(), &[], 1_000)).unwrap();
+    let error = store::read(&path, "other").unwrap_err();
+    assert_eq!(error.code, FlowCode::Log);
+    assert_eq!(error.code.exit(), 4);
+    assert!(error.message.contains("program p"), "{}", error.message);
+}
+
+#[test]
+#[trace("FR-087-AC-5")]
+fn logjams_list_the_longest_wait_first() {
+    let plan = plan_with(&[
+        ("T-1", Some(1), 100),
+        ("T-2", Some(1), 500),
+        ("T-3", Some(1), 300),
+    ]);
+    let found = round(&plan, &[], 1_000).logjams;
+    let order: Vec<u64> = found.iter().map(|j| j.waiting_seconds).collect();
+    assert_eq!(order, vec![500, 300, 100]);
+    assert_eq!(found[0].ticket, "T-2");
+}
+
+#[test]
+#[trace("FR-087-AC-5")]
+fn a_batch_whose_state_changed_is_re_planned() {
+    let first = round(&slow(), &[], 1_000);
+    let mut moved = slow();
+    moved.batches[0].status.state = "Making".to_owned();
+    let second = round(&moved, std::slice::from_ref(&first), 2_000);
+    assert_eq!(second.replanned.len(), 1);
+    assert_eq!(second.replanned[0].change, ReplanKind::Changed);
+    assert!(second.replanned[0].detail.contains("state Done to Making"));
+}
+
+#[test]
+#[trace("FR-087-AC-5")]
+fn a_review_rounds_proposal_is_made_at_the_threshold_and_not_below() {
+    let at = proposals(1, &[row(REVIEW_ROUNDS_FLAG)], &[]).unwrap();
+    assert_eq!(at.len(), 1);
+    assert_eq!(at[0].target.measure, MeasureName::ReviewRounds);
+    assert!(at[0].evidence.len() >= 2);
+    assert!(
+        proposals(1, &[row(REVIEW_ROUNDS_FLAG - 0.1)], &[])
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+#[trace("FR-087-AC-2")]
+fn a_judged_item_is_not_judged_again_but_a_not_yet_measurable_one_is() {
+    let first = round(&slow(), &[], 1_000);
+    let rule = first.rule_changes[0].id.clone();
+    let few = round(&times(600, &[300]), std::slice::from_ref(&first), 2_000);
+    assert_eq!(few.effects[0].verdict, Verdict::NotYetMeasurable);
+    let third = round(&times(600, &[300, 300, 300]), &[first.clone(), few], 3_000);
+    let judged = third.effects.iter().find(|e| e.item == rule).unwrap();
+    assert_eq!(judged.verdict, Verdict::Helped);
+    let fourth = round(
+        &times(600, &[300, 300, 300, 300]),
+        &[first, round(&slow(), &[], 1_500), third],
+        4_000,
+    );
+    assert!(fourth.effects.iter().all(|e| e.item != rule));
+}
+
+#[test]
+#[trace("FR-087-AC-2")]
+fn samples_count_tickets_with_the_figure_recorded() {
+    let first = round(&slow(), &[], 1_000);
+    let plan = plan_with(&[
+        ("T-1", Some(600), 300),
+        ("T-2", Some(300), 300),
+        ("T-3", Some(300), 300),
+        ("T-4", None, 300),
+    ]);
+    let second = round(&plan, std::slice::from_ref(&first), 2_000);
+    let effect = &second.effects[0];
+    assert_eq!(effect.samples, 2);
+    assert_eq!(effect.verdict, Verdict::NotYetMeasurable);
+}
+
+#[test]
+#[trace("FR-087-AC-2")]
+fn an_item_with_no_baseline_is_judged_once_and_not_carried() {
+    let mut first = round(&slow(), &[], 1_000);
+    let rule = first.rule_changes[0].id.clone();
+    first.rule_changes[0].target.baseline = Figure::missing("none recorded");
+    let second = round(&times(600, &[300]), std::slice::from_ref(&first), 2_000);
+    let effect = second.effects.iter().find(|e| e.item == rule).unwrap();
+    assert_eq!(effect.verdict, Verdict::NoBaseline);
+    let third = round(&times(600, &[300]), &[first, second], 3_000);
+    assert!(third.effects.iter().all(|e| e.item != rule));
+}
+
+#[test]
+#[trace("FR-087-AC-6")]
+fn the_json_carries_the_fields_of_effects_replans_logjams_and_plan() {
+    let first = round(&slow(), &[], 1_000);
+    let second = round(
+        &times(600, &[300, 300, 300]),
+        std::slice::from_ref(&first),
+        2_000,
+    );
+    let json = serde_json::to_value(&second).unwrap();
+    let has = |value: &serde_json::Value, keys: &[&str]| {
+        for key in keys {
+            assert!(value.get(key).is_some(), "{value} lacks {key}");
+        }
+    };
+    has(
+        &json["effects"][0],
+        &[
+            "item",
+            "from_round",
+            "kind",
+            "target",
+            "now",
+            "samples",
+            "minimum",
+            "verdict",
+        ],
+    );
+    has(
+        &json["replanned"][0],
+        &["id", "batch", "change", "detail", "target"],
+    );
+    has(
+        &json["replanned"][0]["target"],
+        &["measure", "risk_level", "baseline"],
+    );
+    has(&json["logjams"][0], &["ticket", "state", "waiting_seconds"]);
+    has(&json["plan"][0], &["name", "state", "members", "level"]);
+}

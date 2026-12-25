@@ -25,6 +25,7 @@ pub mod pack;
 mod past;
 pub mod replay;
 pub mod report;
+pub mod round;
 pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
@@ -134,6 +135,9 @@ pub enum Command {
     /// Print each batch of a program's plan: time, builds, reviews, tokens, files and risk level, planned next to actual.
     #[command(after_help = batch_report::EXIT_HELP)]
     BatchReport(batch_report::BatchReportArgs),
+    /// Make one improvement round of a program: measures by risk level, logjams, re-plans and rule-change proposals with their evidence, and the effect of the earlier round's; append it to the store with --record.
+    #[command(after_help = round::EXIT_HELP)]
+    Round(round::RoundArgs),
     /// Check saved Prometheus query results and nightly trace extracts against the pack's rules.
     #[command(after_help = EXIT_HELP)]
     Snapshot(SnapshotArgs),
@@ -414,6 +418,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::Report(args) => report::run(&args, json),
         Command::TicketReport(args) => ticket_report::run(&args, json),
         Command::BatchReport(args) => batch_report::run(&args, json),
+        Command::Round(args) => round::run(&args, json),
         Command::Snapshot(args) => check_snapshots(&args, json),
         Command::ExtractTraces(args) => extract_traces(&args),
     };

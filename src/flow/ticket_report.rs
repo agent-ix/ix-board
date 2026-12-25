@@ -42,7 +42,7 @@ pub struct TicketReportArgs {
 }
 
 /// The records the per-ticket figures are read from.
-#[derive(Args, Debug)]
+#[derive(Args, Clone, Debug)]
 pub struct SourceArgs {
     /// The change a ticket's stage time is read from, `TICKET=repository#number`; repeatable. The
     /// observation log names changes, not tickets.

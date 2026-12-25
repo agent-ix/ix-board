@@ -1,0 +1,875 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! `flow round`: one improvement round of a program, stored as a line of a JSON-lines file, which
+//! the next round reads to show the change in each measure and to judge the earlier round's
+//! proposals and re-plans (FR-087).
+
+mod store;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+
+use clap::Args;
+use ix_trace_rs::implements;
+use serde::{Deserialize, Serialize};
+
+use super::batch_report::{self, BatchReportArgs};
+use super::measures::{Kind, TicketLine};
+use super::pack::time_text;
+use super::ticket_report::{Figure, SourceArgs, duration};
+use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
+use crate::plan::document::Plan;
+
+pub(super) const EXIT_HELP: &str = "\
+Exit status:
+  0  every source named was read
+  1  a source named was not read; its figures say \"not recorded\" with the reason
+  3  the program is unknown
+  4  the store could not be read or written, or a proposal has no evidence";
+
+/// Finished tickets needed since an item was made before its effect is judged.
+pub const MIN_SAMPLES: u64 = 3;
+
+/// The longest waits a round lists.
+pub const LOGJAM_LIMIT: usize = 5;
+
+/// Mean review rounds at a risk level from which a round proposes a review rule change.
+pub const REVIEW_ROUNDS_FLAG: f64 = 2.0;
+
+/// The level of tickets whose plan records no risk level.
+pub const NOT_RECORDED_LEVEL: &str = "not recorded";
+
+/// `flow round` inputs.
+#[derive(Args, Debug)]
+pub struct RoundArgs {
+    /// The program whose plan the round measures.
+    #[arg(long)]
+    pub program: String,
+    /// The JSON-lines file of rounds: the last line is the previous round.
+    #[arg(long, value_name = "FILE")]
+    pub store: PathBuf,
+    /// Append the round to the store; without it the round is only printed.
+    #[arg(long)]
+    pub record: bool,
+    /// Where the recorded figures are read from, as for `flow batch-report`.
+    #[command(flatten)]
+    pub sources: SourceArgs,
+}
+
+/// A measure a round tracks. Lower is better for each.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasureName {
+    /// Seconds from the first working stage to the final state.
+    TimeSeconds,
+    /// Finished builds.
+    Builds,
+    /// Review disposition rounds.
+    ReviewRounds,
+    /// Review findings raised.
+    Findings,
+}
+
+impl MeasureName {
+    const ALL: [Self; 4] = [
+        Self::TimeSeconds,
+        Self::Builds,
+        Self::ReviewRounds,
+        Self::Findings,
+    ];
+
+    fn of(self, line: &TicketLine) -> Option<f64> {
+        let c = &line.comparison;
+        let count = |figure: &Figure<u64>| match figure {
+            Figure::Recorded { value } => Some(*value as f64),
+            Figure::NotRecorded { .. } => None,
+        };
+        let review = |f: fn(&super::measures::ReviewSum) -> u64| match &c.reviews {
+            Figure::Recorded { value } => Some(f(value) as f64),
+            Figure::NotRecorded { .. } => None,
+        };
+        match self {
+            Self::TimeSeconds => count(&c.time_seconds.actual),
+            Self::Builds => count(&c.builds.actual),
+            Self::ReviewRounds => review(|r| r.rounds),
+            Self::Findings => review(|r| r.findings),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::TimeSeconds => "time_seconds",
+            Self::Builds => "builds",
+            Self::ReviewRounds => "review_rounds",
+            Self::Findings => "findings",
+        }
+    }
+}
+
+/// The mean of a measure over the tickets that have it recorded.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mean {
+    /// Tickets the mean is over.
+    pub samples: u64,
+    /// The mean.
+    pub mean: f64,
+}
+
+/// A measure's figure and its change against the previous stored round.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Measured {
+    /// The mean, or why there is none.
+    pub figure: Figure<Mean>,
+    /// This mean minus the previous round's, when both are recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<f64>,
+}
+
+/// The measures of the finished tickets at one risk level.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RiskRow {
+    /// The level, as the plan records it; `not recorded` for tickets with none.
+    pub level: String,
+    /// Finished tickets at the level.
+    pub finished: u64,
+    /// Seconds from first work to the final state.
+    pub time_seconds: Measured,
+    /// Finished builds.
+    pub builds: Measured,
+    /// Review disposition rounds.
+    pub review_rounds: Measured,
+    /// Review findings raised.
+    pub findings: Measured,
+}
+
+impl RiskRow {
+    fn measured(&self, measure: MeasureName) -> &Measured {
+        match measure {
+            MeasureName::TimeSeconds => &self.time_seconds,
+            MeasureName::Builds => &self.builds,
+            MeasureName::ReviewRounds => &self.review_rounds,
+            MeasureName::Findings => &self.findings,
+        }
+    }
+}
+
+/// A wait: a ticket's time in a waiting state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Logjam {
+    /// The ticket.
+    pub ticket: String,
+    /// The waiting state.
+    pub state: String,
+    /// Seconds it waited there, over the stays that ended.
+    pub waiting_seconds: u64,
+}
+
+/// What an item aims at and where it started.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Target {
+    /// The measure.
+    pub measure: MeasureName,
+    /// The risk level it is judged at.
+    pub risk_level: String,
+    /// The measure's figure at that level when the item was made.
+    pub baseline: Figure<Mean>,
+}
+
+/// One figure a proposal rests on.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Evidence {
+    /// The measure it was drawn from.
+    pub measure: String,
+    /// Its value.
+    pub value: f64,
+}
+
+/// A proposal to change a rule. It only proposes: nothing here edits a rule.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleChange {
+    /// `r<round>-rule-<n>`.
+    pub id: String,
+    /// What the rule is.
+    pub rule: String,
+    /// What to change.
+    pub proposal: String,
+    /// The figures behind it; never empty.
+    pub evidence: Vec<Evidence>,
+    /// The measure it targets.
+    pub target: Target,
+}
+
+impl RuleChange {
+    /// A proposal with its evidence.
+    ///
+    /// # Errors
+    ///
+    /// `evidence` is empty or names no measure.
+    #[implements("FR-087-AC-3")]
+    pub fn new(
+        id: String,
+        rule: String,
+        proposal: String,
+        evidence: Vec<Evidence>,
+        target: Target,
+    ) -> Result<Self, FlowError> {
+        let change = Self {
+            id,
+            rule,
+            proposal,
+            evidence,
+            target,
+        };
+        change.validate()?;
+        Ok(change)
+    }
+
+    fn validate(&self) -> Result<(), FlowError> {
+        if self.evidence.is_empty() || self.evidence.iter().any(|e| e.measure.trim().is_empty()) {
+            return Err(FlowError::new(
+                FlowCode::Log,
+                format!(
+                    "rule change {} has no evidence: a proposal names the measure and value behind it",
+                    self.id
+                ),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// How a batch differs from the previous round's plan.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplanKind {
+    /// The batch is new.
+    Added,
+    /// The batch is gone.
+    Removed,
+    /// Its members or its state differ.
+    Changed,
+}
+
+/// A batch re-planned since the previous round.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Replan {
+    /// `r<round>-replan-<batch>`.
+    pub id: String,
+    /// The batch.
+    pub batch: String,
+    /// How it differs.
+    pub change: ReplanKind,
+    /// What differs.
+    pub detail: String,
+    /// The measure it targets: the time at the level of its members.
+    pub target: Target,
+}
+
+/// A batch as the plan held it at a round.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BatchSnapshot {
+    /// Its name.
+    pub name: String,
+    /// Its state.
+    pub state: String,
+    /// Its tickets, in order.
+    pub members: Vec<String>,
+    /// The risk level most of its tickets have.
+    pub level: String,
+}
+
+/// The kind of item an effect judges.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    /// A rule-change proposal.
+    RuleChange,
+    /// A re-plan.
+    Replan,
+}
+
+/// What became of an earlier item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    /// The measure fell below its baseline.
+    Helped,
+    /// The measure did not fall below its baseline.
+    DidNot,
+    /// Fewer than [`MIN_SAMPLES`] tickets with the figure recorded finished since, or the new
+    /// figure is not recorded. Judged again by the next round.
+    NotYetMeasurable,
+    /// The item's baseline was not recorded when it was made, so there is nothing to compare
+    /// with. Judged once and not carried.
+    NoBaseline,
+}
+
+/// The judgement of one earlier item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Effect {
+    /// The item's id.
+    pub item: String,
+    /// The round that made it.
+    pub from_round: u64,
+    /// Its kind.
+    pub kind: ItemKind,
+    /// Its target and baseline.
+    pub target: Target,
+    /// The measure over the tickets finished since.
+    pub now: Figure<Mean>,
+    /// Tickets finished since at the target's level that have the measure recorded.
+    pub samples: u64,
+    /// [`MIN_SAMPLES`].
+    pub minimum: u64,
+    /// The verdict.
+    pub verdict: Verdict,
+}
+
+/// One improvement round: the `flow-round/1` record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Round {
+    /// `flow-round/1`.
+    pub format: String,
+    /// The program.
+    pub program: String,
+    /// 1 for the first, else the previous number plus 1.
+    pub number: u64,
+    /// RFC 3339 time of the round.
+    pub at: String,
+    /// The previous stored round's number; absent for the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_round: Option<u64>,
+    /// Measures by risk level.
+    pub measures: Vec<RiskRow>,
+    /// The longest waits.
+    pub logjams: Vec<Logjam>,
+    /// Batches re-planned since the previous round.
+    pub replanned: Vec<Replan>,
+    /// Proposals to change a rule.
+    pub rule_changes: Vec<RuleChange>,
+    /// Earlier items and what became of them.
+    pub effects: Vec<Effect>,
+    /// Says whether there was an earlier round to check.
+    pub effects_note: String,
+    /// The plan's batches now.
+    pub plan: Vec<BatchSnapshot>,
+    /// The tickets finished now.
+    pub finished_tickets: Vec<String>,
+    /// Sources named and not read.
+    pub unavailable: Vec<Unavailable>,
+}
+
+struct Item<'a> {
+    id: &'a str,
+    kind: ItemKind,
+    target: &'a Target,
+}
+
+impl Round {
+    /// Refuses a round carrying a proposal with no evidence.
+    ///
+    /// # Errors
+    ///
+    /// [`FlowCode::Log`] naming the proposal.
+    pub fn validate(&self) -> Result<(), FlowError> {
+        self.rule_changes.iter().try_for_each(RuleChange::validate)
+    }
+
+    fn items(&self) -> impl Iterator<Item = Item<'_>> {
+        let rules = self.rule_changes.iter().map(|r| Item {
+            id: &r.id,
+            kind: ItemKind::RuleChange,
+            target: &r.target,
+        });
+        let plans = self.replanned.iter().map(|r| Item {
+            id: &r.id,
+            kind: ItemKind::Replan,
+            target: &r.target,
+        });
+        rules.chain(plans)
+    }
+}
+
+fn level_of(line: &TicketLine) -> String {
+    match &line.risk {
+        Figure::Recorded { value } => value.clone(),
+        Figure::NotRecorded { .. } => NOT_RECORDED_LEVEL.to_owned(),
+    }
+}
+
+fn mean(lines: &[&TicketLine], measure: MeasureName) -> Figure<Mean> {
+    let values: Vec<f64> = lines.iter().filter_map(|l| measure.of(l)).collect();
+    if values.is_empty() {
+        return Figure::missing(format!(
+            "no finished ticket has {} recorded",
+            measure.label()
+        ));
+    }
+    let samples = values.len() as u64;
+    Figure::Recorded {
+        value: Mean {
+            samples,
+            mean: values.iter().sum::<f64>() / values.len() as f64,
+        },
+    }
+}
+
+fn recorded(figure: &Figure<Mean>) -> Option<&Mean> {
+    match figure {
+        Figure::Recorded { value } => Some(value),
+        Figure::NotRecorded { .. } => None,
+    }
+}
+
+fn finished(plan: &Plan, line: &TicketLine) -> bool {
+    plan.change(&line.ticket)
+        .is_some_and(|change| change.status.ended)
+}
+
+fn rows(
+    plan: &Plan,
+    lines: &BTreeMap<&str, &TicketLine>,
+    previous: Option<&Round>,
+) -> Vec<RiskRow> {
+    let levels: BTreeSet<String> = lines.values().map(|l| level_of(l)).collect();
+    levels
+        .into_iter()
+        .map(|level| {
+            let done: Vec<&TicketLine> = lines
+                .values()
+                .copied()
+                .filter(|l| level_of(l) == level && finished(plan, l))
+                .collect();
+            let before = previous.and_then(|p| p.measures.iter().find(|r| r.level == level));
+            let measured = |measure: MeasureName| {
+                let figure = mean(&done, measure);
+                let delta = before
+                    .and_then(|row| recorded(&row.measured(measure).figure))
+                    .zip(recorded(&figure))
+                    .map(|(was, now)| now.mean - was.mean);
+                Measured { figure, delta }
+            };
+            RiskRow {
+                finished: done.len() as u64,
+                time_seconds: measured(MeasureName::TimeSeconds),
+                builds: measured(MeasureName::Builds),
+                review_rounds: measured(MeasureName::ReviewRounds),
+                findings: measured(MeasureName::Findings),
+                level,
+            }
+        })
+        .collect()
+}
+
+fn logjams(lines: &BTreeMap<&str, &TicketLine>) -> Vec<Logjam> {
+    let mut found: Vec<Logjam> = lines
+        .values()
+        .filter_map(|line| match &line.work_wait {
+            Figure::Recorded { value } => Some((line, value)),
+            Figure::NotRecorded { .. } => None,
+        })
+        .flat_map(|(line, split)| {
+            split
+                .stages
+                .iter()
+                .filter(|stage| stage.kind == Kind::Waiting && stage.seconds > 0)
+                .map(|stage| Logjam {
+                    ticket: line.ticket.clone(),
+                    state: stage.stage.clone(),
+                    waiting_seconds: stage.seconds,
+                })
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        b.waiting_seconds
+            .cmp(&a.waiting_seconds)
+            .then_with(|| a.ticket.cmp(&b.ticket))
+            .then_with(|| a.state.cmp(&b.state))
+    });
+    found.truncate(LOGJAM_LIMIT);
+    found
+}
+
+fn dominant_level(members: &[String], lines: &BTreeMap<&str, &TicketLine>) -> String {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for line in members.iter().filter_map(|m| lines.get(m.as_str())) {
+        *counts.entry(level_of(line)).or_default() += 1;
+    }
+    let mut best: Option<(String, usize)> = None;
+    for (level, count) in counts {
+        if best.as_ref().is_none_or(|(_, top)| count > *top) {
+            best = Some((level, count));
+        }
+    }
+    best.map_or_else(|| NOT_RECORDED_LEVEL.to_owned(), |(level, _)| level)
+}
+
+fn snapshot(plan: &Plan, lines: &BTreeMap<&str, &TicketLine>) -> Vec<BatchSnapshot> {
+    plan.batches
+        .iter()
+        .map(|batch| BatchSnapshot {
+            name: batch.name.clone(),
+            state: batch.status.state.clone(),
+            members: batch.members.clone(),
+            level: dominant_level(&batch.members, lines),
+        })
+        .collect()
+}
+
+fn baseline(rows: &[RiskRow], measure: MeasureName, level: &str) -> Figure<Mean> {
+    rows.iter().find(|r| r.level == level).map_or_else(
+        || Figure::missing(format!("no ticket at risk level {level}")),
+        |row| row.measured(measure).figure.clone(),
+    )
+}
+
+fn replans(
+    number: u64,
+    now: &[BatchSnapshot],
+    before: &[BatchSnapshot],
+    rows: &[RiskRow],
+) -> Vec<Replan> {
+    let target = |level: &str| Target {
+        measure: MeasureName::TimeSeconds,
+        risk_level: level.to_owned(),
+        baseline: baseline(rows, MeasureName::TimeSeconds, level),
+    };
+    let make = |batch: &BatchSnapshot, change, detail: String| Replan {
+        id: format!("r{number}-replan-{}", batch.name),
+        batch: batch.name.clone(),
+        change,
+        detail,
+        target: target(&batch.level),
+    };
+    let mut found = Vec::new();
+    for batch in now {
+        match before.iter().find(|b| b.name == batch.name) {
+            None => found.push(make(batch, ReplanKind::Added, "new batch".to_owned())),
+            Some(was) if was.state != batch.state || was.members != batch.members => {
+                let mut parts = Vec::new();
+                if was.state != batch.state {
+                    parts.push(format!("state {} to {}", was.state, batch.state));
+                }
+                if was.members != batch.members {
+                    parts.push(format!(
+                        "members {} to {}",
+                        was.members.join(","),
+                        batch.members.join(",")
+                    ));
+                }
+                found.push(make(batch, ReplanKind::Changed, parts.join("; ")));
+            }
+            Some(_) => {}
+        }
+    }
+    for was in before
+        .iter()
+        .filter(|b| !now.iter().any(|n| n.name == b.name))
+    {
+        found.push(make(was, ReplanKind::Removed, "batch gone".to_owned()));
+    }
+    found
+}
+
+fn max_row(rows: &[RiskRow], measure: MeasureName) -> Option<(&RiskRow, f64)> {
+    rows.iter()
+        .filter_map(|r| recorded(&r.measured(measure).figure).map(|m| (r, m.mean)))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
+fn proposals(
+    number: u64,
+    rows: &[RiskRow],
+    logjams: &[Logjam],
+) -> Result<Vec<RuleChange>, FlowError> {
+    let mut found = Vec::new();
+    let id = |found: &Vec<RuleChange>| format!("r{number}-rule-{}", found.len() + 1);
+    let target = |measure, level: &str| Target {
+        measure,
+        risk_level: level.to_owned(),
+        baseline: baseline(rows, measure, level),
+    };
+    if let (Some(jam), Some((row, mean))) =
+        (logjams.first(), max_row(rows, MeasureName::TimeSeconds))
+    {
+        found.push(RuleChange::new(
+            id(&found),
+            format!("wait in state {}", jam.state),
+            format!(
+                "shorten or give an owner to the wait in {}: {} waited {} there",
+                jam.state,
+                jam.ticket,
+                duration(jam.waiting_seconds)
+            ),
+            vec![
+                Evidence {
+                    measure: format!("logjam waiting_seconds {} {}", jam.ticket, jam.state),
+                    value: jam.waiting_seconds as f64,
+                },
+                Evidence {
+                    measure: format!("time_seconds mean at {}", row.level),
+                    value: mean,
+                },
+            ],
+            target(MeasureName::TimeSeconds, &row.level),
+        )?);
+    }
+    if let Some((row, rounds)) = max_row(rows, MeasureName::ReviewRounds)
+        && rounds >= REVIEW_ROUNDS_FLAG
+    {
+        let mut evidence = vec![Evidence {
+            measure: format!("review_rounds mean at {}", row.level),
+            value: rounds,
+        }];
+        if let Some(findings) = recorded(&row.findings.figure) {
+            evidence.push(Evidence {
+                measure: format!("findings mean at {}", row.level),
+                value: findings.mean,
+            });
+        }
+        found.push(RuleChange::new(
+            id(&found),
+            format!("review at risk level {}", row.level),
+            format!(
+                "tighten what a change at risk level {} must show before review: it takes {rounds:.1} rounds on average",
+                row.level
+            ),
+            evidence,
+            target(MeasureName::ReviewRounds, &row.level),
+        )?);
+    }
+    Ok(found)
+}
+
+fn resolved(history: &[Round], from: u64, item: &str) -> bool {
+    history.iter().filter(|r| r.number > from).any(|r| {
+        r.effects
+            .iter()
+            .any(|e| e.item == item && e.verdict != Verdict::NotYetMeasurable)
+    })
+}
+
+fn effects(plan: &Plan, history: &[Round], lines: &BTreeMap<&str, &TicketLine>) -> Vec<Effect> {
+    let mut found = Vec::new();
+    for round in history {
+        let seen: BTreeSet<&str> = round.finished_tickets.iter().map(String::as_str).collect();
+        for item in round
+            .items()
+            .filter(|i| !resolved(history, round.number, i.id))
+        {
+            let fresh: Vec<&TicketLine> = lines
+                .values()
+                .copied()
+                .filter(|l| {
+                    finished(plan, l)
+                        && !seen.contains(l.ticket.as_str())
+                        && level_of(l) == item.target.risk_level
+                })
+                .collect();
+            let now = mean(&fresh, item.target.measure);
+            let samples = recorded(&now).map_or(0, |new| new.samples);
+            let verdict = match (recorded(&item.target.baseline), recorded(&now)) {
+                (None, _) => Verdict::NoBaseline,
+                (Some(base), Some(new)) if new.samples >= MIN_SAMPLES => {
+                    if new.mean < base.mean {
+                        Verdict::Helped
+                    } else {
+                        Verdict::DidNot
+                    }
+                }
+                _ => Verdict::NotYetMeasurable,
+            };
+            found.push(Effect {
+                item: item.id.to_owned(),
+                from_round: round.number,
+                kind: item.kind,
+                target: item.target.clone(),
+                now,
+                samples,
+                minimum: MIN_SAMPLES,
+                verdict,
+            });
+        }
+    }
+    found
+}
+
+/// The round of `program` now: `report` is the batch report over all its batches, `history` the
+/// stored rounds oldest first, `now` Unix seconds.
+///
+/// # Errors
+///
+/// A proposal was made without evidence.
+#[implements("FR-087-AC-1", "FR-087-AC-2", "FR-087-AC-5")]
+pub fn compute(
+    program: &str,
+    plan: &Plan,
+    report: &batch_report::Report,
+    history: &[Round],
+    now: i64,
+) -> Result<Round, FlowError> {
+    let lines: BTreeMap<&str, &TicketLine> = report
+        .batches
+        .iter()
+        .flat_map(|batch| &batch.tickets)
+        .map(|line| (line.ticket.as_str(), line))
+        .collect();
+    let previous = history.last();
+    let number = previous.map_or(1, |p| p.number.saturating_add(1));
+    let measures = rows(plan, &lines, previous);
+    let logjams = logjams(&lines);
+    let current = snapshot(plan, &lines);
+    let replanned =
+        previous.map_or_else(Vec::new, |p| replans(number, &current, &p.plan, &measures));
+    let rule_changes = proposals(number, &measures, &logjams)?;
+    let effects = effects(plan, history, &lines);
+    let effects_note = match previous {
+        None => "first round: there is no earlier round, so every effect is not yet measurable"
+            .to_owned(),
+        Some(p) => format!(
+            "{} earlier items checked against round {} and before",
+            effects.len(),
+            p.number
+        ),
+    };
+    let finished_tickets = lines
+        .values()
+        .filter(|l| finished(plan, l))
+        .map(|l| l.ticket.clone())
+        .collect();
+    let round = Round {
+        format: "flow-round/1".to_owned(),
+        program: program.to_owned(),
+        number,
+        at: time_text(now),
+        previous_round: previous.map(|p| p.number),
+        measures,
+        logjams,
+        replanned,
+        rule_changes,
+        effects,
+        effects_note,
+        plan: current,
+        finished_tickets,
+        unavailable: report.unavailable.clone(),
+    };
+    round.validate()?;
+    Ok(round)
+}
+
+fn figure_text(figure: &Figure<Mean>) -> String {
+    match figure {
+        Figure::Recorded { value } => format!("{:.1} (over {})", value.mean, value.samples),
+        Figure::NotRecorded { reason } => format!("not recorded ({reason})"),
+    }
+}
+
+fn measured_text(measured: &Measured) -> String {
+    match measured.delta {
+        Some(delta) => format!("{} change {delta:+.1}", figure_text(&measured.figure)),
+        None => figure_text(&measured.figure),
+    }
+}
+
+impl Round {
+    fn render_text(&self) -> String {
+        let mut lines = vec![format!(
+            "round {} of {} at {}",
+            self.number, self.program, self.at
+        )];
+        for row in &self.measures {
+            lines.push(format!("risk {}: {} finished", row.level, row.finished));
+            for measure in MeasureName::ALL {
+                lines.push(format!(
+                    "  {}: {}",
+                    measure.label(),
+                    measured_text(row.measured(measure))
+                ));
+            }
+        }
+        for jam in &self.logjams {
+            lines.push(format!(
+                "logjam {} in {}: waited {}",
+                jam.ticket,
+                jam.state,
+                duration(jam.waiting_seconds)
+            ));
+        }
+        for replan in &self.replanned {
+            lines.push(format!(
+                "re-planned {} ({:?}): {}",
+                replan.batch, replan.change, replan.detail
+            ));
+        }
+        for rule in &self.rule_changes {
+            lines.push(format!("proposal {}: {}", rule.id, rule.proposal));
+            for e in &rule.evidence {
+                lines.push(format!("  evidence {}: {}", e.measure, e.value));
+            }
+        }
+        lines.push(format!("effects: {}", self.effects_note));
+        for effect in &self.effects {
+            lines.push(format!(
+                "  {} (round {}): {:?}, {} of {} tickets since",
+                effect.item, effect.from_round, effect.verdict, effect.samples, effect.minimum
+            ));
+        }
+        for source in &self.unavailable {
+            lines.push(format!("NOT READ {}: {}", source.source, source.reason));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Appends `round` to the store when `record` is set; otherwise writes nothing.
+///
+/// # Errors
+///
+/// The round carries a proposal with no evidence, or the store cannot be written.
+fn save(store: &std::path::Path, record: bool, round: &Round) -> Result<(), FlowError> {
+    if record {
+        store::append(store, round)?;
+    }
+    Ok(())
+}
+
+/// Builds the round, prints it and, with `--record`, appends it to the store; false when a source
+/// named was not read.
+///
+/// # Errors
+///
+/// The program is unknown, a batch figure's source is malformed, or the store cannot be read or
+/// written.
+pub(super) fn run(args: &RoundArgs, json: bool) -> Result<bool, FlowError> {
+    let program = resolve_program(&args.program)?;
+    let plan = &program.scope().plan;
+    let history = store::read(&args.store, &args.program)?;
+    let report = batch_report::report_of(
+        &BatchReportArgs {
+            program: args.program.clone(),
+            batches: Vec::new(),
+            sources: args.sources.clone(),
+        },
+        plan,
+    )?;
+    let now = crate::work_scope::now_ms().div_euclid(1000);
+    let round = compute(&args.program, plan, &report, &history, now)?;
+    print(&round, round.render_text(), json);
+    save(&args.store, args.record, &round)?;
+    Ok(round.unavailable.is_empty())
+}
+
+#[cfg(test)]
+mod tests;

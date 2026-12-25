@@ -625,6 +625,20 @@ ones. A figure with no record prints `not recorded` and why. Record the files a 
 `ix-board plan radius set TICKET --actual-file PATH`. See
 [FR-086](../spec/functional/FR-086-flow-measures.md).
 
+### ix-board flow round
+
+```bash
+ix-board flow round --program P --store FILE [--record] [the sources of flow batch-report] [--json]
+```
+
+One improvement round of the program: time, builds, review rounds and findings by risk level with
+the change since the previous stored round, the longest waits, the batches re-planned since, rule
+changes proposed with the figures behind each, and whether each earlier proposal or re-plan
+helped, did not, or is not yet measurable (fewer than 3 tickets finished since). Without
+`--record` it only prints; with it the round is appended as one JSON line to `FILE`, and the next
+round reads that file. Nothing edits a rule. `--json` is the `flow-round/1` record. See
+[FR-087](../spec/functional/FR-087-flow-round.md).
+
 ## ix-board plan
 
 Show and change the stored plan of a program: its changes, batches and landing
