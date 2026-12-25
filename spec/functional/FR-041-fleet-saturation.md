@@ -81,8 +81,10 @@ The command family `ix-board fleet capacity` SHALL also record capacity discover
   `WORKING` or `WAITING`, duty is unavailable with reason `no_engaged_lane`, whatever classes
   its other lanes have. That is a known fleet state, not a source defect: when the host's
   build slots are known, its missing demand adds no source gap to the ready-buffer read and so
-  no `fix_source` ([FR-038](./FR-038-fleet-tick.md)); every other incomplete input is still
-  a gap. A zero window or push interval is reported as `invalid_window` and remains a source
+  no `fix_source` ([FR-038](./FR-038-fleet-tick.md)). The same holds when the host has engaged
+  lanes but every one compiled nothing over the window: duty is 0 and `lanes_needed` is
+  unavailable with reason `zero_duty`, reported as `zero_duty` and not as `no_engaged_lanes`.
+  Every other incomplete input is still a gap. A zero window or push interval is reported as `invalid_window` and remains a source
   gap. A stale host contributes zero supply
   and demand. `UNREACHABLE` lanes are excluded from demand and from the mean.
 - **Ready buffer**: the count of ready, unassigned and unstarted tickets

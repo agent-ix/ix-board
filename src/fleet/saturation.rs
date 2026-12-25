@@ -98,6 +98,10 @@ pub struct HostSaturation {
     /// Whether `lanes_needed` is unavailable only because no lane on the host is engaged; the
     /// idle lanes are routed as idle lanes, not reported as a source defect.
     pub no_engaged_lanes: bool,
+    /// Whether `lanes_needed` is unavailable only because every engaged lane compiled nothing
+    /// over the window (duty 0); the host builds nothing, so its missing demand is not a source
+    /// defect either.
+    pub zero_duty: bool,
     /// Active reachable lanes counted from the relay.
     pub active_lanes: u32,
     /// Reachable lanes with at least one unfinished assigned ticket.
@@ -750,6 +754,7 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
                     None,
                 ),
                 no_engaged_lanes: false,
+                zero_duty: false,
                 active_lanes: 0,
                 supplied_lanes: source.assignment_evidence_available.then_some(0),
                 unsupplied_lanes: source.assignment_evidence_available.then_some(0),
@@ -845,7 +850,10 @@ pub fn evaluate(input: SaturationInput) -> SaturationReport {
             lane_capacity: source.lane_capacity,
             build_slots_busy: source.build_slots_busy,
             build_slots_configured: source.build_slots_configured,
-            no_engaged_lanes: idle_host && lanes_needed.value.is_none(),
+            no_engaged_lanes: source.no_engaged_lanes
+                && idle_host
+                && lanes_needed.value.is_none(),
+            zero_duty: !source.no_engaged_lanes && idle_host && lanes_needed.value.is_none(),
             duty,
             lanes_needed,
             active_lanes: source.active_lanes,

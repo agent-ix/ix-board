@@ -536,7 +536,8 @@ fn zero_duty_host_is_not_a_ready_buffer_source_gap() {
         saturation_host("terra", Evidence::available(0.0, "watcher", 1.0), false),
         saturation_host("host-a", Evidence::available(0.5, "watcher", 1.0), false),
     ]);
-    assert!(report.hosts[0].no_engaged_lanes);
+    assert!(report.hosts[0].zero_duty);
+    assert!(!report.hosts[0].no_engaged_lanes);
     assert_eq!(
         report.hosts[0].lanes_needed.reason.as_deref(),
         Some("zero_duty")

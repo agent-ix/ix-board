@@ -364,7 +364,8 @@ impl TickSources for LiveSources {
 }
 
 /// Source gaps behind an incomplete ready-buffer deficit. A host with no WORKING or WAITING lane
-/// has no duty by definition, so its missing demand is not a source gap.
+/// has no duty by definition, and a host whose engaged lanes compiled nothing has duty 0, so
+/// neither host's missing demand is a source gap.
 #[implements("FR-041-AC-5")]
 fn need_ready_unavailable(report: &crate::fleet::saturation::SaturationReport) -> Vec<String> {
     if report.complete {
@@ -373,7 +374,7 @@ fn need_ready_unavailable(report: &crate::fleet::saturation::SaturationReport) -
     let mut reasons = report
         .hosts
         .iter()
-        .filter(|host| !host.no_engaged_lanes)
+        .filter(|host| !host.no_engaged_lanes && !host.zero_duty)
         .filter_map(|host| {
             host.lanes_needed
                 .reason
