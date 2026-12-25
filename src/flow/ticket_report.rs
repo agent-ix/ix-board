@@ -212,7 +212,8 @@ pub(crate) fn stage_times(
                 // A change stays in its state across readings that repeat it.
                 Some((since, held)) if held == state => entered = Some((since, held)),
                 Some((since, held)) => {
-                    *seconds.entry(held).or_default() += u64::try_from(at - since).unwrap_or(0);
+                    // `readings` is sorted by time, so `at >= since`.
+                    *seconds.entry(held).or_default() += (at - since).cast_unsigned();
                     entered = Some((*at, state));
                 }
                 None => entered = Some((*at, state)),
@@ -252,16 +253,14 @@ struct BuildLine {
 }
 
 /// Build figures per ticket from the text of a `builds.jsonl`. A request written twice counts
-/// once; a line that does not parse is left out and counted in the second value.
+/// once; a line that does not parse is left out and counted nowhere.
 #[implements("FR-084-AC-3")]
-pub(crate) fn builds(text: &str, tickets: &[String]) -> (BTreeMap<String, Builds>, usize) {
+pub(crate) fn builds(text: &str, tickets: &[String]) -> BTreeMap<String, Builds> {
     let wanted: BTreeSet<String> = tickets.iter().map(|ticket| ticket.to_uppercase()).collect();
     let mut seen = BTreeSet::new();
     let mut found: BTreeMap<String, Builds> = BTreeMap::new();
-    let mut skipped = 0;
     for line in text.lines().filter(|line| !line.trim().is_empty()) {
         let Ok(record) = serde_json::from_str::<BuildLine>(line) else {
-            skipped += 1;
             continue;
         };
         let ticket = record.ticket.to_uppercase();
@@ -281,7 +280,7 @@ pub(crate) fn builds(text: &str, tickets: &[String]) -> (BTreeMap<String, Builds
         }
         *figure.hosts.entry(record.host).or_default() += 1;
     }
-    (found, skipped)
+    found
 }
 
 fn add_row(rows: &mut BTreeMap<(String, String), TokenRow>, key: &SeriesKey, counts: &Counts) {
@@ -456,6 +455,30 @@ fn duration(seconds: u64) -> String {
     }
 }
 
+/// A ticket's review figures from the tracker, and the tracker's error when the ticket could not
+/// be read. A ticket that holds no review record is not recorded, never a zero.
+#[implements("FR-084-AC-6")]
+pub(crate) fn reviews_of(
+    tracker: &dyn Tracker,
+    key: &str,
+) -> (Figure<TicketStats>, Option<String>) {
+    let mut report = stats::report(tracker, &[key.to_owned()]);
+    match report.tickets.pop() {
+        Some(value) if value.totals.reviews == 0 => (
+            Figure::missing(format!("{key} holds no review record")),
+            None,
+        ),
+        Some(value) => (Figure::Recorded { value }, None),
+        None => {
+            let error = report
+                .unreadable
+                .pop()
+                .map_or_else(|| "not read".to_owned(), |u| u.error);
+            (Figure::missing(error.clone()), Some(error))
+        }
+    }
+}
+
 /// Reads the named sources and prints the report; false when a source named was not read.
 #[implements("FR-084-AC-6")]
 pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError> {
@@ -485,10 +508,20 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
         .map(|text| builds(text, &args.tickets))
         .map_err(Clone::clone);
     let durable: Result<Vec<TokenRecord>, String> = match &args.tokens {
-        Some(path) => read_token_records(path).map_err(|error| {
-            note("durable token records", &error.to_string());
-            error.to_string()
-        }),
+        Some(path) => match read_token_records(path) {
+            // No record file is a collector that has retired nothing; with no state file either,
+            // the path is a mistake.
+            Ok(records) if records.is_empty() && !path.exists() => {
+                let reason = format!("{} does not exist", path.display());
+                note("durable token records", &reason);
+                Err(reason)
+            }
+            Ok(records) => Ok(records),
+            Err(error) => {
+                note("durable token records", &error.to_string());
+                Err(error.to_string())
+            }
+        },
         None => Err("no --tokens named".to_owned()),
     };
     let live: Result<BTreeMap<SeriesKey, Counts>, String> = match args.live_since {
@@ -542,7 +575,7 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
         };
         let build_figure = match &builds_read {
             Err(reason) => Figure::missing(reason.clone()),
-            Ok((found, _)) => found.get(&upper).cloned().map_or_else(
+            Ok(found) => found.get(&upper).cloned().map_or_else(
                 || Figure::missing(format!("builds.jsonl holds no request of {key}")),
                 |value| Figure::Recorded { value },
             ),
@@ -550,16 +583,11 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
         let reviews = match &tracker {
             Err(reason) => Figure::missing(reason.clone()),
             Ok(tracker) => {
-                let mut report = stats::report(tracker.as_ref(), std::slice::from_ref(key));
-                match report.tickets.pop() {
-                    Some(value) => Figure::Recorded { value },
-                    None => Figure::missing(
-                        report
-                            .unreadable
-                            .pop()
-                            .map_or_else(|| "not read".to_owned(), |u| u.error),
-                    ),
+                let (figure, unread) = reviews_of(tracker.as_ref(), key);
+                if let Some(error) = unread {
+                    note("review records", &format!("{key}: {error}"));
                 }
+                figure
             }
         };
         let tokens = tokens(

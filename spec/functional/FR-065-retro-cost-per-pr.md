@@ -65,8 +65,8 @@ files for a stated window, without Prometheus or collector state.
   `output_tokens`. The model is the latest `turn_context` model. A thread whose
   first `session_meta` source is `cli` is a main session; a `thread_spawn`
   thread is a subagent whose dispatch description is its agent path; any other
-  subagent source (such as an approval guardian, role `guardian`) has no ticket
-  and key `unattributed`; its role is `unknown` unless it is a guardian. A spawned thread's own items start at its first
+  subagent source (such as an approval guardian) has no ticket and key `unattributed`; its role is `guardian` for an
+  approval guardian and `unknown` otherwise. A spawned thread's own items start at its first
   `agent_message` whose `recipient` is the thread's own agent path: totals
   before it are a base and are not counted, and user messages before it are
   inherited and are not dispatch text. Inherited `agent_message` items

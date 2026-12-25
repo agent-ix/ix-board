@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::trace;
 
-use super::{Figure, builds, stage_times, tokens};
+use super::{Figure, builds, reviews_of, stage_times, tokens};
 use crate::flow::log::Observation;
 use crate::session_cost::{Counts, Harness, Role, SeriesKey, TokenRecord, Usage};
+use crate::tracker::{LabelChange, Ticket, Tracker};
 
 fn reading(at: i64, item: &str, state: Option<&str>) -> (i64, Observation) {
     (
@@ -98,7 +99,7 @@ fn builds_are_counted_per_ticket_once_and_a_torn_line_is_skipped() {
         "{\"store_id\":\"s\",\"requ".to_owned(),
     ]
     .join("\n");
-    let (found, skipped) = builds(&text, &["SWM-1".to_owned(), "SWM-3".to_owned()]);
+    let found = builds(&text, &["SWM-1".to_owned(), "SWM-3".to_owned()]);
     let one = &found["SWM-1"];
     assert_eq!(one.count, 2);
     assert_eq!(one.failures, 1);
@@ -109,7 +110,6 @@ fn builds_are_counted_per_ticket_once_and_a_torn_line_is_skipped() {
     assert_eq!(one.hosts["titan"], 2);
     assert!(!found.contains_key("SWM-2"));
     assert!(!found.contains_key("SWM-3"));
-    assert_eq!(skipped, 1);
 }
 
 fn series(ticket: &str, role: Role, model: &str) -> SeriesKey {
@@ -183,4 +183,57 @@ fn a_source_that_was_not_read_or_holds_nothing_for_the_ticket_is_not_recorded() 
         }
     );
     assert!(matches!(joined.live, Figure::NotRecorded { .. }));
+}
+
+/// A tracker that holds one ticket with no comments, or fails every read.
+struct Stub {
+    down: bool,
+}
+
+impl Tracker for Stub {
+    fn ticket(&self, key: &str) -> Result<Ticket, String> {
+        if self.down {
+            return Err(format!("no such issue {key}"));
+        }
+        Ok(Ticket {
+            id: "id".into(),
+            identifier: key.into(),
+            team_id: "team".into(),
+            labels: vec![],
+            comments: vec![],
+        })
+    }
+    fn post_comment(&self, _: &str, _: &str) -> Result<String, String> {
+        unreachable!()
+    }
+    fn comment_body(&self, _: &str) -> Result<String, String> {
+        unreachable!()
+    }
+    fn ensure_label(&self, _: &Ticket, _: &str) -> Result<LabelChange, String> {
+        unreachable!()
+    }
+    fn remove_label(&self, _: &Ticket, _: &str) -> Result<(), String> {
+        unreachable!()
+    }
+}
+
+#[test]
+#[trace("FR-084-AC-6")]
+fn a_ticket_the_tracker_cannot_read_is_reported_unread() {
+    let (figure, unread) = reviews_of(&Stub { down: true }, "SWM-1");
+    assert!(matches!(figure, Figure::NotRecorded { .. }));
+    assert!(unread.unwrap().contains("no such issue"));
+}
+
+#[test]
+#[trace("FR-084-AC-6")]
+fn a_ticket_with_no_review_record_is_not_recorded_rather_than_zero() {
+    let (figure, unread) = reviews_of(&Stub { down: false }, "SWM-1");
+    assert_eq!(
+        figure,
+        Figure::NotRecorded {
+            reason: "SWM-1 holds no review record".into()
+        }
+    );
+    assert_eq!(unread, None);
 }
