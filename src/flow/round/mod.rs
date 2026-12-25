@@ -1054,7 +1054,7 @@ fn declared_list(
 ///
 /// A `[flow]` key is not text.
 #[implements("FR-087-AC-8")]
-fn with_defaults(
+pub(super) fn with_defaults(
     mut sources: SourceArgs,
     program: &str,
     config: Option<&toml::Value>,
@@ -1083,6 +1083,51 @@ fn with_defaults(
     if sources.change_pack.is_none() {
         sources.change_pack = declared(config, "pack", program)?;
     }
+    Ok(sources)
+}
+
+/// `sources` for `flow ticket-report` and `flow batch-report`: as `with_defaults` fills them, but a
+/// default location that holds no file is left out rather than reported unread, so a host that
+/// keeps no records still exits 0. The `[flow]` keys fill only when a program is known, since
+/// their `{program}` placeholder has no value otherwise.
+///
+/// # Errors
+///
+/// A `[flow]` key is not text.
+#[implements("FR-084-AC-6")]
+pub(super) fn report_sources(
+    flags: SourceArgs,
+    program: Option<&str>,
+) -> Result<SourceArgs, FlowError> {
+    let config = match program {
+        Some(_) => super::declared_config()?,
+        None => None,
+    };
+    report_sources_in(
+        flags,
+        program,
+        config.as_ref(),
+        std::env::home_dir().as_deref(),
+    )
+}
+
+/// `report_sources` with the configuration and home directory given.
+fn report_sources_in(
+    flags: SourceArgs,
+    program: Option<&str>,
+    config: Option<&toml::Value>,
+    home: Option<&Path>,
+) -> Result<SourceArgs, FlowError> {
+    let default_builds = home.map(|home| home.join(".ix/ix-build/state/builds.jsonl"));
+    let default_tokens =
+        home.map(|home| home.join(".local/state/ix-team-exporter/session-cost.json"));
+    let mut sources = with_defaults(flags, program.unwrap_or_default(), config, home)?;
+    sources
+        .builds
+        .retain(|path| Some(path) != default_builds.as_ref() || path.exists());
+    sources
+        .tokens
+        .retain(|path| Some(path) != default_tokens.as_ref() || path.exists());
     Ok(sources)
 }
 

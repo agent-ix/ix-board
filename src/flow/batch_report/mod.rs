@@ -261,7 +261,12 @@ pub(super) fn journeys_of(
 /// The program is unknown, a batch named is not in its plan, or a `--change` is malformed.
 pub(super) fn run(args: &BatchReportArgs, json: bool) -> Result<bool, FlowError> {
     let program = resolve_program(&args.program)?;
-    let report = report_of(args, &program.scope().plan)?;
+    let filled = BatchReportArgs {
+        program: args.program.clone(),
+        batches: args.batches.clone(),
+        sources: super::round::report_sources(args.sources.clone(), Some(&args.program))?,
+    };
+    let report = report_of(&filled, &program.scope().plan)?;
     print(&report, report.render_text(), json);
     Ok(report.unavailable.is_empty())
 }

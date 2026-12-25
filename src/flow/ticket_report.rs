@@ -1058,7 +1058,8 @@ pub(super) fn log_journeys(
 /// Reads the named sources and prints the report; false when a source named was not read.
 #[implements("FR-084-AC-6")]
 pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError> {
-    let mut gathered = gather(&args.sources, &args.tickets, &GroupMembers::new())?;
+    let sources = super::round::report_sources(args.sources.clone(), None)?;
+    let mut gathered = gather(&sources, &args.tickets, &GroupMembers::new())?;
     let mut tickets = Vec::new();
     let mut seen = BTreeSet::new();
     for key in args

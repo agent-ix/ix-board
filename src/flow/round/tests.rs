@@ -680,6 +680,82 @@ fn a_bad_hosts_entry_is_an_error() {
     }
 }
 
+#[trace("FR-084-AC-6")]
+#[test]
+fn a_report_leaves_out_a_default_file_the_host_does_not_have_and_needs_a_program_for_config() {
+    let home = tempfile::tempdir().unwrap();
+    let builds = home.path().join(".ix/ix-build/state/builds.jsonl");
+    let bare = SourceArgs {
+        changes: Vec::new(),
+        log: None,
+        lifecycle: None,
+        change_pack: None,
+        builds: Vec::new(),
+        tokens: Vec::new(),
+        live_since: None,
+        reviews: false,
+    };
+    let none = report_sources_in(bare.clone(), Some("FPC"), None, Some(home.path())).unwrap();
+    assert!(none.builds.is_empty() && none.tokens.is_empty());
+
+    std::fs::create_dir_all(builds.parent().unwrap()).unwrap();
+    std::fs::write(&builds, "").unwrap();
+    let found = report_sources_in(bare.clone(), Some("FPC"), None, Some(home.path())).unwrap();
+    assert_eq!(found.builds, vec![builds]);
+
+    let config = flow_config("[flow]\nlog = \"/c/flow-{program}.jsonl\"\n");
+    let with = report_sources_in(bare.clone(), Some("FPC"), Some(&config), None).unwrap();
+    assert_eq!(with.log, Some("/c/flow-FPC.jsonl".into()));
+    let without = report_sources_in(bare, None, None, None).unwrap();
+    assert_eq!(without.log, None);
+}
+
+#[trace("FR-084-AC-5")]
+#[trace("FR-084-AC-6")]
+#[test]
+fn a_report_keeps_a_named_or_configured_file_that_is_missing_and_drops_only_the_home_default() {
+    let home = tempfile::tempdir().unwrap();
+    let bare = SourceArgs {
+        changes: Vec::new(),
+        log: None,
+        lifecycle: None,
+        change_pack: None,
+        builds: Vec::new(),
+        tokens: Vec::new(),
+        live_since: None,
+        reviews: false,
+    };
+
+    let named = SourceArgs {
+        builds: vec!["/no/such/builds.jsonl".into()],
+        tokens: vec!["/no/such/tokens.json".into()],
+        ..bare.clone()
+    };
+    let kept = report_sources_in(named, Some("FPC"), None, Some(home.path())).unwrap();
+    assert_eq!(
+        kept.builds,
+        vec![std::path::PathBuf::from("/no/such/builds.jsonl")]
+    );
+    assert_eq!(
+        kept.tokens,
+        vec![std::path::PathBuf::from("/no/such/tokens.json")]
+    );
+
+    let config = flow_config(
+        "[flow]\nbuilds = [\"/no/such/configured-builds.jsonl\"]\ntokens = [\"/no/such/configured-tokens.json\"]\n",
+    );
+    let configured =
+        report_sources_in(bare, Some("FPC"), Some(&config), Some(home.path())).unwrap();
+    assert_eq!(
+        configured.builds,
+        vec![std::path::PathBuf::from("/no/such/configured-builds.jsonl")]
+    );
+    assert_eq!(
+        configured.tokens,
+        vec![std::path::PathBuf::from("/no/such/configured-tokens.json")]
+    );
+}
+
 fn intervention_args(fall: f64) -> InterventionArgs {
     InterventionArgs {
         intervene: Some("give Asked an owner".to_owned()),
