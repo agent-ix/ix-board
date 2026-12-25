@@ -13,12 +13,14 @@ use serde::Serialize;
 use super::controller::{Request, Skipped};
 use super::document::{Event, Kind, Plan, Radius, Risk, Verification};
 use super::edit::{Editor, Hold, Place, RADIUS_SET, RadiusEdit};
+use super::events::append_events;
 use super::landing_test;
 use super::observe::Live;
 use super::queue::{Queue, next};
 use super::rules::{Fsl, PackDirs, Rules, Untold};
 use super::waves::{Explained, Waves, explain, queue, waves};
 use super::{PlanCode, PlanError, render};
+use crate::factory::log::{FactoryConfig, FactoryLog};
 use crate::program_registry::{self, ProgramDefinition, RegistryError};
 use crate::program_review::ProgramScope;
 use crate::program_store::{ProgramStore, StoreError};
@@ -823,6 +825,9 @@ pub(super) struct Write<'a> {
     pub command: &'a str,
     pub by: &'a str,
     pub revision: Option<u64>,
+    /// The factory log the command's plan events are appended to before the program document is
+    /// written; without one the command records none.
+    pub log: Option<&'a FactoryLog>,
 }
 
 /// Applies `change` to the program's plan and writes it with the revision check. Without a named
@@ -835,13 +840,25 @@ pub(super) fn write_plan(
     change: impl Fn(&mut Editor<'_>) -> Result<(), PlanError>,
 ) -> Result<Changed, PlanError> {
     let mut outcome = Err(PlanError::new(PlanCode::Store, "nothing was applied"));
-    let mut edit = |scope: &mut ProgramScope| -> Result<(), String> {
-        outcome = applied(scope, rules, write, &change);
+    // Every writer of the log holds its lock from the revision check to the document write, so
+    // a plan change never lacks its events and an event never moves what the plan did not take.
+    let mut log = write
+        .log
+        .map(FactoryLog::lock)
+        .transpose()
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
+    let mut edit = |scope: &mut ProgramScope, revision: u64| -> Result<(), String> {
+        outcome = applied(scope, rules, write, &change).and_then(|applied| {
+            if let Some(log) = log.as_mut() {
+                append_events(log, write, revision, &scope.plan, rules, &applied.events)?;
+            }
+            Ok(applied)
+        });
         outcome.as_ref().map(|_| ()).map_err(ToString::to_string)
     };
     let written = match write.revision {
         None => {
-            program_registry::edit(store, write.program, write.by, &mut edit).map_err(|error| {
+            program_registry::edit_at(store, write.program, write.by, &mut edit).map_err(|error| {
                 match error {
                     RegistryError::Entry { .. } => {
                         PlanError::new(PlanCode::Store, error.to_string())
@@ -921,7 +938,7 @@ fn write_at(
     store: &mut dyn ProgramStore,
     write: &Write<'_>,
     revision: u64,
-    edit: &mut dyn FnMut(&mut ProgramScope) -> Result<(), String>,
+    edit: &mut dyn FnMut(&mut ProgramScope, u64) -> Result<(), String>,
 ) -> Result<ProgramDefinition, PlanError> {
     let stale = |current: u64| {
         PlanError::new(
@@ -938,7 +955,7 @@ fn write_at(
         return Err(stale(current.revision()));
     }
     let mut scope = current.scope().clone();
-    edit(&mut scope).map_err(failed)?;
+    edit(&mut scope, revision + 1).map_err(failed)?;
     let body = scope.to_body().map_err(|error| failed(error.to_string()))?;
     match store.put(write.program, Some(revision), &body, write.by) {
         Ok(record) => Ok(ProgramDefinition::new(record.revision, scope)),
@@ -1187,6 +1204,9 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         print(&report, &super::why::text(&report), json);
         return Ok(());
     }
+    let log = FactoryConfig::load(program.name())
+        .map(|config| config.open())
+        .map_err(|error| PlanError::new(PlanCode::Store, error.to_string()))?;
     let by = program_registry::caller_address()
         .unwrap_or_else(|_| std::env::var("USER").unwrap_or_else(|_| "unknown".to_owned()));
     let write = Write {
@@ -1194,6 +1214,7 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
         command: command.action.name(),
         by: &by,
         revision: command.target.revision,
+        log: Some(&log),
     };
     if let Action::Landing {
         action:

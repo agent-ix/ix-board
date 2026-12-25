@@ -911,6 +911,22 @@ pub fn edit(
     updated_by: &str,
     mut change: impl FnMut(&mut ProgramScope) -> Result<(), String>,
 ) -> Result<ProgramDefinition, RegistryError> {
+    edit_at(store, program, updated_by, |scope, _| change(scope))
+}
+
+/// [`edit`] for a change that needs the revision its write will reach, which is the one after the
+/// revision it read.
+///
+/// # Errors
+///
+/// As [`edit`].
+#[implements("FR-055-AC-3", "FR-055-AC-17", "FR-055-AC-19")]
+pub fn edit_at(
+    store: &mut dyn ProgramStore,
+    program: &str,
+    updated_by: &str,
+    mut change: impl FnMut(&mut ProgramScope, u64) -> Result<(), String>,
+) -> Result<ProgramDefinition, RegistryError> {
     for attempt in 0..EDIT_ATTEMPTS {
         if attempt > 0 {
             std::thread::sleep(backoff(attempt));
@@ -922,7 +938,7 @@ pub fn edit(
             message,
         };
         let mut scope = current.scope().clone();
-        change(&mut scope).map_err(entry)?;
+        change(&mut scope, current.revision() + 1).map_err(entry)?;
         let body = scope.to_body().map_err(|error| entry(error.to_string()))?;
         match store.put(&name, Some(current.revision()), &body, updated_by) {
             Ok(record) => return Ok(ProgramDefinition::new(record.revision, scope)),

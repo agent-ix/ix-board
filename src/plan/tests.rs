@@ -1016,6 +1016,7 @@ fn write<'a>(command: &'a str, revision: Option<u64>) -> Write<'a> {
         command,
         by: "tester",
         revision,
+        log: None,
     }
 }
 

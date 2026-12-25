@@ -11,7 +11,7 @@
 mod assign_rows;
 pub mod capacity;
 mod cycle;
-mod lock;
+pub(crate) mod lock;
 mod note;
 mod role_metrics;
 mod schema;

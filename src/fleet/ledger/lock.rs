@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The exclusive writer lock; released when dropped.
-pub(super) struct WriterLock {
+pub(crate) struct WriterLock {
     #[cfg(unix)]
     _file: std::fs::File,
     #[cfg(not(unix))]
@@ -27,7 +27,7 @@ pub(super) fn lock_path(ledger: &Path) -> PathBuf {
 
 impl WriterLock {
     #[cfg(unix)]
-    pub(super) fn acquire(ledger: &Path, wait: Duration) -> Result<Self, LedgerError> {
+    pub(crate) fn acquire(ledger: &Path, wait: Duration) -> Result<Self, LedgerError> {
         use rustix::fs::{FlockOperation, flock};
         let path = lock_path(ledger);
         let file = std::fs::OpenOptions::new()
@@ -63,7 +63,7 @@ impl WriterLock {
     }
 
     #[cfg(not(unix))]
-    pub(super) fn acquire(ledger: &Path, wait: Duration) -> Result<Self, LedgerError> {
+    pub(crate) fn acquire(ledger: &Path, wait: Duration) -> Result<Self, LedgerError> {
         use std::io::Write;
         let path = lock_path(ledger);
         let started = Instant::now();

@@ -14,6 +14,7 @@ pub mod cli;
 pub mod controller;
 pub mod document;
 pub mod edit;
+mod events;
 pub mod facts;
 mod landing_test;
 pub mod lifecycle;

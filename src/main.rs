@@ -89,6 +89,8 @@ enum Command {
     },
     /// Show and change the stored plan of a program: its changes, batches and landing groups.
     Plan(ix_board::plan::Command),
+    /// Append the facts of the factory's sources to the program's event log, print it, or replay it.
+    Factory(ix_board::factory::cli::Command),
     /// Check scoped coordinator obligations and bounded Claude Stop reminders.
     Coordinator {
         #[command(subcommand)]
@@ -944,6 +946,7 @@ fn main() -> std::process::ExitCode {
         Command::Flow { command } => return ix_board::flow::run(command, cli.json),
         Command::Schedule { command } => return ix_board::schedule::run(command, cli.json),
         Command::Plan(command) => return ix_board::plan::run(&command, cli.json),
+        Command::Factory(command) => return ix_board::factory::cli::run(&command, cli.json),
         Command::Coordinator { command } => {
             return ix_board::coordinator::cli::run(command, cli.json);
         }
@@ -3940,7 +3943,8 @@ fn run_linear(command: Command) -> Result<Output, Error> {
         | Command::Problem { .. }
         | Command::Schedule { .. }
         | Command::Flow { .. }
-        | Command::Plan(_) => {
+        | Command::Plan(_)
+        | Command::Factory(_) => {
             unreachable!("guards are handled before network dispatch")
         }
         Command::Cache { .. } => unreachable!("cache commands are handled before Linear dispatch"),

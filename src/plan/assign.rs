@@ -118,6 +118,7 @@ pub(super) fn record_with(
         command: COMMAND,
         by,
         revision: None,
+        log: None,
     };
     let seen = RefCell::new(None);
     let changed = write_plan(store, rules, &write, |editor| {
@@ -331,6 +332,7 @@ pub(super) fn dispatched_with(
         command: COMMAND,
         by,
         revision: None,
+        log: None,
     };
     write_plan(store, rules, &write, |editor| {
         editor.batch_dispatched(&recorded.batch, lane, assignment_ms, recorded.revision)

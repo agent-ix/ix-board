@@ -1,0 +1,1328 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! The replay fold (FR-088): the events of a log folded, in time order, into the state of every
+//! subject that has a lifecycle. Nothing here names a state, a move or a guard; each is read
+//! from the lifecycle and the rule pack of the subject's kind.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ix_trace_rs::implements;
+use serde::Serialize;
+
+use super::error::FactoryErrorCode;
+use super::event::{
+    BuildOutcome, BuildSubject, BuildSubjectKind, Event, EventId, Origin, Payload, ReviewVerdict,
+};
+use super::model::{
+    CommitId, EventKind, PullRequestRef, Source, Subject, Ticket, TimeQuality, Timestamp,
+};
+use crate::flow::fsl::Verdict;
+use crate::flow::pack::{FactValue, Operation};
+use crate::plan::document::Plan;
+use crate::plan::lifecycle::Move;
+use crate::plan::rules::{KindRules, RuleRunner};
+
+/// The kinds of subject that have a lifecycle.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FoldKind {
+    /// A change.
+    Change,
+    /// A batch.
+    Batch,
+    /// A landing group.
+    LandingGroup,
+    /// A build.
+    Build,
+    /// A review.
+    Review,
+    /// A forecast.
+    Forecast,
+    /// An intervention.
+    Intervention,
+}
+
+/// The pack and lifecycle of each kind of subject.
+#[derive(Debug, Default)]
+pub struct FoldRules {
+    kinds: BTreeMap<FoldKind, KindRules>,
+}
+
+impl FoldRules {
+    /// Rules with no pack.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds the pack of `kind`.
+    #[must_use]
+    pub fn with(mut self, kind: FoldKind, rules: KindRules) -> Self {
+        self.kinds.insert(kind, rules);
+        self
+    }
+
+    fn of(&self, kind: FoldKind) -> Option<&KindRules> {
+        self.kinds.get(&kind)
+    }
+}
+
+/// What a replay reads besides the events.
+pub struct Replay<'a> {
+    /// The lifecycles and packs.
+    pub rules: &'a FoldRules,
+    /// The plan: which tickets a batch holds and which batches a group holds.
+    pub plan: &'a Plan,
+    /// The revision the plan is at. A plan event naming a later one never moved the plan.
+    pub plan_revision: u64,
+    /// Runs the rules a guard names.
+    pub runner: &'a dyn RuleRunner,
+}
+
+/// Which events a replay takes.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Cut {
+    /// Events whose `event_time` is not after this.
+    pub at: Option<Timestamp>,
+    /// Events the log had appended by this time; without it, all.
+    pub known_at: Option<Timestamp>,
+}
+
+/// The identity of a subject with a lifecycle.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+pub struct ItemKey {
+    /// Its kind.
+    pub kind: FoldKind,
+    /// Its id.
+    pub id: String,
+}
+
+fn key(kind: FoldKind, id: &str) -> ItemKey {
+    ItemKey {
+        kind,
+        id: id.to_owned(),
+    }
+}
+
+/// One stay in a state.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Stay {
+    /// The state.
+    pub state: String,
+    /// When it was entered; null for the starting state and for an event with no time.
+    pub entered: Option<Timestamp>,
+    /// When it was left; null while the stay is open.
+    pub left: Option<Timestamp>,
+    /// Whole seconds of a closed stay whose both times are known and that is not incomplete;
+    /// the only figure a duration sample may take.
+    pub seconds: Option<i64>,
+    /// Whether a source that could have ended it had a gap during it.
+    pub incomplete: bool,
+    /// Whether the move that entered it was seen after the fact.
+    pub observed_after: bool,
+}
+
+/// A subject at the end of the replay.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ItemReport {
+    /// Its kind.
+    pub kind: FoldKind,
+    /// Its id.
+    pub id: String,
+    /// Its state.
+    pub state: String,
+    /// The facts it holds, derived ones included.
+    pub facts: BTreeMap<String, bool>,
+    /// Its stays, oldest first.
+    pub stays: Vec<Stay>,
+}
+
+/// A move the fold made.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct MoveRecord {
+    /// The event that made it.
+    pub event: EventId,
+    /// The subject.
+    pub item: ItemKey,
+    /// The operation.
+    pub operation: String,
+    /// The state left.
+    pub from: String,
+    /// The state reached.
+    pub to: String,
+    /// The event's time.
+    pub at: Option<Timestamp>,
+    /// Whether it is a late discovery.
+    pub observed_after: bool,
+}
+
+/// An event that made no move, and why.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct NoMoveRecord {
+    /// The event.
+    pub event: EventId,
+    /// The subject, when the event reached one.
+    pub item: Option<ItemKey>,
+    /// The stable code.
+    pub code: FactoryErrorCode,
+    /// The reason.
+    pub reason: String,
+}
+
+/// A late event that changed a result.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct LateRecord {
+    /// The event.
+    pub event: EventId,
+    /// How much earlier than an event of the same subject already in the log it happened.
+    pub delay_seconds: i64,
+}
+
+/// A rule the state a late discovery reached breaks.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Finding {
+    /// The subject.
+    pub item: ItemKey,
+    /// The event.
+    pub event: EventId,
+    /// The rule's clause.
+    pub rule: String,
+    /// What the rule says.
+    pub title: String,
+}
+
+/// A merge the sources show and the lifecycle's moves do not.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct Disagreement {
+    /// The subject.
+    pub item: ItemKey,
+    /// The event.
+    pub event: EventId,
+    /// The state the fold holds.
+    pub state: String,
+    /// What the source shows.
+    pub observed: String,
+}
+
+/// The result of a replay.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ReplayReport {
+    /// `factory-replay/1`.
+    pub format: &'static str,
+    /// Every subject, by kind then id.
+    pub items: Vec<ItemReport>,
+    /// The moves, in the order they were made.
+    pub moves: Vec<MoveRecord>,
+    /// The events that made none, with their reasons.
+    pub no_moves: Vec<NoMoveRecord>,
+    /// The late events that changed a result.
+    pub late_events: Vec<LateRecord>,
+    /// The plan events that name a revision the plan never reached.
+    pub unapplied: Vec<EventId>,
+    /// The rules broken by a late discovery.
+    pub findings: Vec<Finding>,
+    /// The merges no declared move covers.
+    pub disagreements: Vec<Disagreement>,
+}
+
+#[derive(Clone, Debug)]
+struct ReviewAt {
+    head: CommitId,
+    resolved: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Item {
+    state: String,
+    resumes_to: Option<String>,
+    facts: BTreeMap<String, bool>,
+    entered: Option<Timestamp>,
+    entered_after: bool,
+    stays: Vec<Stay>,
+    head: Option<CommitId>,
+    review: Option<ReviewAt>,
+    tested: BTreeMap<String, CommitId>,
+    forecast_items: Vec<String>,
+    review_ref: Option<(PullRequestRef, CommitId)>,
+}
+
+impl Item {
+    fn new(state: &str) -> Self {
+        Self {
+            state: state.to_owned(),
+            resumes_to: None,
+            facts: BTreeMap::new(),
+            entered: None,
+            entered_after: false,
+            stays: Vec::new(),
+            head: None,
+            review: None,
+            tested: BTreeMap::new(),
+            forecast_items: Vec::new(),
+            review_ref: None,
+        }
+    }
+}
+
+struct Gap {
+    source: Source,
+    from: Timestamp,
+    until: Option<Timestamp>,
+}
+
+struct Fold<'a> {
+    input: &'a Replay<'a>,
+    items: BTreeMap<ItemKey, Item>,
+    pr_ticket: BTreeMap<PullRequestRef, Ticket>,
+    merged: BTreeSet<PullRequestRef>,
+    closed: BTreeSet<String>,
+    gaps: Vec<Gap>,
+    report: ReplayReport,
+}
+
+fn sort_key(event: &Event) -> (bool, Timestamp, Timestamp, &EventId) {
+    (
+        event.event_time.is_none(),
+        event.event_time.unwrap_or(Timestamp::from_millis(0)),
+        event.observed_time,
+        &event.id,
+    )
+}
+
+/// Folds `events` into the state of every subject.
+#[must_use]
+#[implements("FR-088-AC-4", "FR-088-AC-5", "FR-088-AC-7")]
+pub fn replay(input: &Replay<'_>, events: &[Event], cut: Cut) -> ReplayReport {
+    let taken: Vec<&Event> = events
+        .iter()
+        .filter(|event| cut.known_at.is_none_or(|known| event.observed_time <= known))
+        .filter(|event| match (cut.at, event.event_time) {
+            (Some(at), Some(time)) => time <= at,
+            (Some(at), None) => event.observed_time <= at,
+            (None, _) => true,
+        })
+        .collect();
+    let late = lateness(&taken);
+    let mut ordered = taken;
+    ordered.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    let mut fold = Fold::start(input);
+    fold.collect_gaps(&ordered);
+    for event in ordered {
+        let delay = late.get(&event.id).copied();
+        fold.step(event, delay);
+    }
+    fold.finish()
+}
+
+/// The events that happened before an event of the same subject that was appended earlier,
+/// with the delay in whole seconds.
+#[implements("FR-088-AC-5")]
+fn lateness(events: &[&Event]) -> BTreeMap<EventId, i64> {
+    let mut newest: BTreeMap<&Subject, Timestamp> = BTreeMap::new();
+    let mut late = BTreeMap::new();
+    for event in events {
+        let Some(time) = event.event_time else { continue };
+        match newest.get(&event.subject) {
+            Some(seen) if time < *seen => {
+                late.insert(event.id.clone(), (seen.millis() - time.millis()) / 1000);
+            }
+            _ => {
+                newest.insert(&event.subject, time);
+            }
+        }
+    }
+    late
+}
+
+impl<'a> Fold<'a> {
+    fn start(input: &'a Replay<'a>) -> Self {
+        let mut items = BTreeMap::new();
+        let plan = input.plan;
+        for (kind, ids) in [
+            (
+                FoldKind::Change,
+                plan.changes.iter().map(|c| c.ticket.clone()).collect::<Vec<_>>(),
+            ),
+            (
+                FoldKind::Batch,
+                plan.batches.iter().map(|b| b.name.clone()).collect(),
+            ),
+            (
+                FoldKind::LandingGroup,
+                plan.landing_groups.iter().map(|g| g.name.clone()).collect(),
+            ),
+        ] {
+            if let Some(rules) = input.rules.of(kind) {
+                for id in ids {
+                    items.insert(key(kind, &id), Item::new(rules.lifecycle.start()));
+                }
+            }
+        }
+        Self {
+            input,
+            items,
+            pr_ticket: BTreeMap::new(),
+            merged: BTreeSet::new(),
+            closed: BTreeSet::new(),
+            gaps: Vec::new(),
+            report: ReplayReport {
+                format: "factory-replay/1",
+                items: Vec::new(),
+                moves: Vec::new(),
+                no_moves: Vec::new(),
+                late_events: Vec::new(),
+                unapplied: Vec::new(),
+                findings: Vec::new(),
+                disagreements: Vec::new(),
+            },
+        }
+    }
+
+    fn collect_gaps(&mut self, ordered: &[&Event]) {
+        for event in ordered {
+            let at = event.event_time.unwrap_or(event.observed_time);
+            match &event.payload {
+                Payload::LogSourceGap(gap) => {
+                    if !self
+                        .gaps
+                        .iter()
+                        .any(|open| open.source == gap.source && open.until.is_none())
+                    {
+                        self.gaps.push(Gap {
+                            source: gap.source,
+                            from: gap.since,
+                            until: None,
+                        });
+                    }
+                }
+                Payload::LogSourceResumed(resumed) => {
+                    if let Some(open) = self
+                        .gaps
+                        .iter_mut()
+                        .find(|open| open.source == resumed.source && open.until.is_none())
+                    {
+                        open.until = Some(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn finish(mut self) -> ReplayReport {
+        let items = std::mem::take(&mut self.items);
+        let mut out = Vec::new();
+        for (key, item) in &items {
+            let mut stays = item.stays.clone();
+            stays.push(Stay {
+                state: item.state.clone(),
+                entered: item.entered,
+                left: None,
+                seconds: None,
+                incomplete: false,
+                observed_after: item.entered_after,
+            });
+            for stay in &mut stays {
+                self.judge_stay(key.kind, stay);
+            }
+            let mut facts = item.facts.clone();
+            for (name, value) in self.derived(&items, key, item) {
+                if let FactValue::Boolean(value) = value {
+                    facts.insert(name, value);
+                }
+            }
+            out.push(ItemReport {
+                kind: key.kind,
+                id: key.id.clone(),
+                state: item.state.clone(),
+                facts,
+                stays,
+            });
+        }
+        self.report.items = out;
+        self.report
+    }
+
+    /// Marks a stay incomplete when a source that could end it had a gap during it, and gives a
+    /// closed complete stay its duration.
+    #[implements("FR-088-AC-6", "FR-088-AC-10")]
+    fn judge_stay(&self, kind: FoldKind, stay: &mut Stay) {
+        let Some(entered) = stay.entered else { return };
+        if let Some(rules) = self.input.rules.of(kind) {
+            let sources = ending_sources(rules, &stay.state);
+            let end = stay.left.map(Timestamp::millis);
+            stay.incomplete = self.gaps.iter().any(|gap| {
+                sources.contains(&gap.source)
+                    && gap.until.is_none_or(|until| until > entered)
+                    && end.is_none_or(|end| gap.from.millis() < end)
+            });
+        }
+        stay.seconds = match stay.left {
+            Some(left) if !stay.incomplete => Some((left.millis() - entered.millis()) / 1000),
+            _ => None,
+        };
+    }
+
+    fn ticket_batch(&self, ticket: &str) -> Option<&'a str> {
+        self.input
+            .plan
+            .batches
+            .iter()
+            .find(|batch| batch.members.iter().any(|member| member == ticket))
+            .map(|batch| batch.name.as_str())
+    }
+
+    fn batch_group(&self, batch: &str) -> Option<&'a str> {
+        self.input
+            .plan
+            .landing_groups
+            .iter()
+            .find(|group| group.members.iter().any(|member| member.batch == batch))
+            .map(|group| group.name.as_str())
+    }
+
+    fn members_of(&self, key: &ItemKey) -> Vec<String> {
+        let plan = self.input.plan;
+        match key.kind {
+            FoldKind::Batch => plan
+                .batch(&key.id)
+                .map(|batch| batch.members.clone())
+                .unwrap_or_default(),
+            FoldKind::LandingGroup => plan
+                .landing_group(&key.id)
+                .into_iter()
+                .flat_map(|group| &group.members)
+                .filter_map(|member| plan.batch(&member.batch))
+                .flat_map(|batch| batch.members.clone())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn ticket_merged(&self, ticket: &str) -> bool {
+        self.pr_ticket
+            .iter()
+            .any(|(pr, owner)| owner.as_str() == ticket && self.merged.contains(pr))
+    }
+
+    /// The facts the fold derives from the log and the plan, as they are now.
+    fn derived(
+        &self,
+        items: &BTreeMap<ItemKey, Item>,
+        key: &ItemKey,
+        item: &Item,
+    ) -> BTreeMap<String, FactValue> {
+        let mut facts = BTreeMap::new();
+        let mut put = |name: &str, value: bool| {
+            facts.insert(name.to_owned(), FactValue::Boolean(value));
+        };
+        match key.kind {
+            FoldKind::Change => {
+                let review = review_now(item);
+                put("merged", self.ticket_merged(&key.id));
+                put("closed", self.closed.contains(&key.id));
+                put("review_recorded", review.is_some());
+                put("findings_resolved", review.is_some_and(|at| at.resolved));
+            }
+            FoldKind::Batch | FoldKind::LandingGroup => {
+                let members = self.members_of(key);
+                let changes: Vec<Option<&Item>> = members
+                    .iter()
+                    .map(|member| items.get(&self::key(FoldKind::Change, member)))
+                    .collect();
+                let all = |test: &dyn Fn(&Item) -> bool| {
+                    !members.is_empty() && changes.iter().all(|change| change.is_some_and(test))
+                };
+                put(
+                    "all_members_merged",
+                    !members.is_empty() && members.iter().all(|member| self.ticket_merged(member)),
+                );
+                put("review_recorded", all(&|change| review_now(change).is_some()));
+                put(
+                    "findings_resolved",
+                    all(&|change| review_now(change).is_some_and(|at| at.resolved)),
+                );
+                put(
+                    "tested_head",
+                    !members.is_empty()
+                        && members.iter().zip(&changes).all(|(member, change)| {
+                            change
+                                .and_then(|change| change.head.as_ref())
+                                .is_some_and(|head| item.tested.get(member) == Some(head))
+                        }),
+                );
+                facts.insert(
+                    "members".to_owned(),
+                    FactValue::Integer(i64::try_from(members.len()).unwrap_or(i64::MAX)),
+                );
+            }
+            FoldKind::Forecast => {
+                let ended = !item.forecast_items.is_empty()
+                    && item
+                        .forecast_items
+                        .iter()
+                        .all(|id| self.plan_item_final(items, id));
+                put("all_items_ended", ended);
+            }
+            FoldKind::Build | FoldKind::Review | FoldKind::Intervention => {}
+        }
+        facts
+    }
+
+    fn plan_item_final(&self, items: &BTreeMap<ItemKey, Item>, id: &str) -> bool {
+        [FoldKind::Change, FoldKind::Batch, FoldKind::LandingGroup]
+            .into_iter()
+            .any(|kind| {
+                items.get(&key(kind, id)).is_some_and(|item| {
+                    self.input
+                        .rules
+                        .of(kind)
+                        .is_some_and(|rules| rules.lifecycle.is_final(&item.state))
+                })
+            })
+    }
+
+    fn no_move(&mut self, event: &Event, item: Option<ItemKey>, code: FactoryErrorCode, why: String) {
+        self.report.no_moves.push(NoMoveRecord {
+            event: event.id.clone(),
+            item,
+            code,
+            reason: why,
+        });
+    }
+
+    /// Handles one event: the facts it states, the subjects it reaches, the moves it makes.
+    fn step(&mut self, event: &Event, delay: Option<i64>) {
+        if plan_revision(&event.payload).is_some_and(|named| named > self.input.plan_revision) {
+            self.report.unapplied.push(event.id.clone());
+            return;
+        }
+        let before = delay.map(|_| self.snapshot());
+        let moves_before = self.report.moves.len();
+        self.update_facts(event);
+        let reached = self.route(event);
+        for target in &reached {
+            self.attempt(event, target);
+        }
+        if reached.is_empty() && reaches_lifecycles(event) {
+            self.no_move(event, None, FactoryErrorCode::NoMove, "no subject".to_owned());
+        }
+        if let (Some(delay), Some(before)) = (delay, before) {
+            if self.report.moves.len() > moves_before || self.snapshot() != before {
+                self.report.late_events.push(LateRecord {
+                    event: event.id.clone(),
+                    delay_seconds: delay,
+                });
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Vec<(ItemKey, String, BTreeMap<String, FactValue>)> {
+        self.items
+            .iter()
+            .map(|(key, item)| {
+                let mut facts = item.facts.iter().map(|(k, v)| (k.clone(), FactValue::Boolean(*v))).collect::<BTreeMap<_, _>>();
+                facts.extend(self.derived(&self.items, key, item));
+                (key.clone(), item.state.clone(), facts)
+            })
+            .collect()
+    }
+
+    fn ticket_of(&self, event: &Event, pr: &PullRequestRef) -> Option<Ticket> {
+        self.pr_ticket.get(pr).cloned().or_else(|| {
+            event.related.iter().find_map(|subject| match subject {
+                Subject::Change(ticket) => Some(ticket.clone()),
+                _ => None,
+            })
+        })
+    }
+
+    /// Records what an event states that is not a move.
+    fn update_facts(&mut self, event: &Event) {
+        let pr_of = |subject: &Subject| match subject {
+            Subject::PullRequest(pr) => Some(pr.clone()),
+            _ => None,
+        };
+        match &event.payload {
+            Payload::RepoPullOpened(opened) => {
+                if let Some(pr) = pr_of(&event.subject) {
+                    let ticket = opened.ticket.clone().or_else(|| self.ticket_of(event, &pr));
+                    if let Some(ticket) = ticket {
+                        self.change_mut(&ticket).head = Some(opened.head.clone());
+                        self.pr_ticket.insert(pr, ticket);
+                    }
+                }
+            }
+            Payload::RepoPushed(pushed) => {
+                if let Some(pr) = pr_of(&event.subject)
+                    && let Some(ticket) = self.ticket_of(event, &pr)
+                {
+                    self.pr_ticket.insert(pr, ticket.clone());
+                    self.change_mut(&ticket).head = Some(pushed.head.clone());
+                }
+            }
+            Payload::RepoPullMerged(_) => {
+                if let Some(pr) = pr_of(&event.subject) {
+                    if let Some(ticket) = self.ticket_of(event, &pr) {
+                        self.pr_ticket.insert(pr.clone(), ticket);
+                    }
+                    self.merged.insert(pr);
+                }
+            }
+            Payload::ControllerMergeObserved(observed) => {
+                if let Some(ticket) = self.ticket_of(event, &observed.pull_request) {
+                    self.pr_ticket.insert(observed.pull_request.clone(), ticket);
+                }
+                self.merged.insert(observed.pull_request.clone());
+            }
+            Payload::TrackerTicketClosed(_) => {
+                if let Subject::Change(ticket) = &event.subject {
+                    self.closed.insert(ticket.as_str().to_owned());
+                }
+            }
+            Payload::ControllerCloseObserved(observed) => {
+                self.closed.insert(observed.ticket.as_str().to_owned());
+            }
+            Payload::ReviewRecorded(recorded) => {
+                if let Some(ticket) = self.ticket_of(event, &recorded.pull_request) {
+                    self.pr_ticket.insert(recorded.pull_request.clone(), ticket.clone());
+                    let change = self.change_mut(&ticket);
+                    if change.head.is_none() {
+                        change.head = Some(recorded.head.clone());
+                    }
+                    if change.head.as_ref() == Some(&recorded.head) {
+                        change.review = Some(ReviewAt {
+                            head: recorded.head.clone(),
+                            resolved: recorded.verdict == ReviewVerdict::Clean,
+                        });
+                    }
+                }
+            }
+            Payload::ReviewDispositionRecorded(disposed) => {
+                if let Some(ticket) = self.ticket_of(event, &disposed.pull_request) {
+                    let change = self.change_mut(&ticket);
+                    if let Some(review) = change.review.as_mut()
+                        && review.head == disposed.head
+                    {
+                        review.resolved = disposed.resolved;
+                    }
+                }
+            }
+            Payload::FactoryForecastIssued(issued) => {
+                if let Subject::Forecast(id) = &event.subject {
+                    let rules = self.input.rules.of(FoldKind::Forecast);
+                    let start = rules.map(|rules| rules.lifecycle.start().to_owned());
+                    if let Some(start) = start {
+                        let item = self
+                            .items
+                            .entry(key(FoldKind::Forecast, id.as_str()))
+                            .or_insert_with(|| Item::new(&start));
+                        item.forecast_items =
+                            issued.items.iter().map(|id| id.as_str().to_owned()).collect();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn change_mut(&mut self, ticket: &Ticket) -> &mut Item {
+        let start = self
+            .input
+            .rules
+            .of(FoldKind::Change)
+            .map_or("", |rules| rules.lifecycle.start());
+        self.items
+            .entry(key(FoldKind::Change, ticket.as_str()))
+            .or_insert_with(|| Item::new(start))
+    }
+
+    /// The subjects with a lifecycle an event reaches, by the route table of FR-088.
+    #[implements("FR-088-AC-15")]
+    fn route(&mut self, event: &Event) -> Vec<ItemKey> {
+        let mut reached: Vec<ItemKey> = Vec::new();
+        let add = |reached: &mut Vec<ItemKey>, key: ItemKey| {
+            if !reached.contains(&key) {
+                reached.push(key);
+            }
+        };
+        match &event.subject {
+            Subject::PullRequest(pr) => {
+                if let Some(ticket) = self.ticket_of(event, pr) {
+                    self.add_ticket_chain(&mut reached, ticket.as_str());
+                }
+                if matches!(event.payload, Payload::RepoPushed(_)) {
+                    for (key, item) in &self.items {
+                        if key.kind == FoldKind::Review
+                            && item.review_ref.as_ref().is_some_and(|(owner, _)| owner == pr)
+                        {
+                            reached.push(key.clone());
+                        }
+                    }
+                }
+            }
+            Subject::Build(build) => {
+                let id = format!("{}/{}", build.store_id, build.request_id);
+                if let Some(start) = self
+                    .input
+                    .rules
+                    .of(FoldKind::Build)
+                    .map(|rules| rules.lifecycle.start().to_owned())
+                {
+                    self.items
+                        .entry(key(FoldKind::Build, &id))
+                        .or_insert_with(|| Item::new(&start));
+                    add(&mut reached, key(FoldKind::Build, &id));
+                }
+                if let Some(subjects) = build_subjects(&event.payload) {
+                    self.add_served(&mut reached, event, subjects);
+                }
+            }
+            Subject::Review(review) => {
+                let id = format!(
+                    "{}#{}@{}:{}:{}",
+                    review.repository, review.number, review.head, review.method, review.record_id
+                );
+                if let Some(start) = self
+                    .input
+                    .rules
+                    .of(FoldKind::Review)
+                    .map(|rules| rules.lifecycle.start().to_owned())
+                {
+                    let item = self
+                        .items
+                        .entry(key(FoldKind::Review, &id))
+                        .or_insert_with(|| Item::new(&start));
+                    item.review_ref = Some((review.pull_request(), review.head.clone()));
+                    add(&mut reached, key(FoldKind::Review, &id));
+                }
+                if let Some(ticket) = self.ticket_of(event, &review.pull_request()) {
+                    let ticket = ticket.as_str().to_owned();
+                    add(&mut reached, key(FoldKind::Change, &ticket));
+                    if let Some(batch) = self.ticket_batch(&ticket) {
+                        add(&mut reached, key(FoldKind::Batch, batch));
+                    }
+                }
+            }
+            Subject::Change(ticket) => add(&mut reached, key(FoldKind::Change, ticket.as_str())),
+            Subject::Batch(batch) => add(&mut reached, key(FoldKind::Batch, batch.as_str())),
+            Subject::LandingGroup(group) => {
+                add(&mut reached, key(FoldKind::LandingGroup, group.as_str()));
+            }
+            Subject::Forecast(id) => {
+                if let Some(start) = self
+                    .input
+                    .rules
+                    .of(FoldKind::Forecast)
+                    .map(|rules| rules.lifecycle.start().to_owned())
+                {
+                    self.items
+                        .entry(key(FoldKind::Forecast, id.as_str()))
+                        .or_insert_with(|| Item::new(&start));
+                    add(&mut reached, key(FoldKind::Forecast, id.as_str()));
+                }
+            }
+            Subject::Intervention(id) => {
+                if let Some(start) = self
+                    .input
+                    .rules
+                    .of(FoldKind::Intervention)
+                    .map(|rules| rules.lifecycle.start().to_owned())
+                {
+                    self.items
+                        .entry(key(FoldKind::Intervention, id.as_str()))
+                        .or_insert_with(|| Item::new(&start));
+                    add(&mut reached, key(FoldKind::Intervention, id.as_str()));
+                }
+            }
+            Subject::Program(_) | Subject::Lane(_) | Subject::Host(_) => {}
+        }
+        // The plan's own events about an item reach it even when it was named by a related
+        // change; keep only subjects the fold holds.
+        reached.retain(|key| self.items.contains_key(key));
+        for forecast in self.forecasts_naming(event) {
+            if !reached.contains(&forecast) {
+                reached.push(forecast);
+            }
+        }
+        reached
+    }
+
+    fn add_ticket_chain(&self, reached: &mut Vec<ItemKey>, ticket: &str) {
+        reached.push(key(FoldKind::Change, ticket));
+        if let Some(batch) = self.ticket_batch(ticket) {
+            reached.push(key(FoldKind::Batch, batch));
+            if let Some(group) = self.batch_group(batch) {
+                reached.push(key(FoldKind::LandingGroup, group));
+            }
+        }
+    }
+
+    /// The subjects a build served whose named head is the head held now.
+    #[implements("FR-088-AC-15", "FR-088-AC-17")]
+    fn add_served(&mut self, reached: &mut Vec<ItemKey>, event: &Event, subjects: &[BuildSubject]) {
+        let succeeded = matches!(
+            &event.payload,
+            Payload::BuildEnded(ended) if ended.outcome == BuildOutcome::Succeeded
+        );
+        let heads_now = |this: &Self, ticket: &str| {
+            this.items
+                .get(&key(FoldKind::Change, ticket))
+                .and_then(|change| change.head.clone())
+        };
+        for subject in subjects {
+            match subject.kind {
+                BuildSubjectKind::Ticket => {
+                    let ticket = subject.id.as_str();
+                    if subject.head.is_some() && subject.head == heads_now(self, ticket) {
+                        reached.push(key(FoldKind::Change, ticket));
+                    }
+                }
+                BuildSubjectKind::Batch | BuildSubjectKind::LandingGroup => {
+                    let kind = if subject.kind == BuildSubjectKind::Batch {
+                        FoldKind::Batch
+                    } else {
+                        FoldKind::LandingGroup
+                    };
+                    let target = key(kind, subject.id.as_str());
+                    let members = self.members_of(&target);
+                    // A batch or group has no commit of its own: it is covered when the build
+                    // names every member ticket at the head the change holds now.
+                    let covered: Option<BTreeMap<String, CommitId>> = (!members.is_empty()
+                        && subject.head.is_some())
+                    .then(|| {
+                        members
+                            .iter()
+                            .map(|member| {
+                                let named = subjects.iter().find(|other| {
+                                    other.kind == BuildSubjectKind::Ticket
+                                        && other.id.as_str() == member
+                                });
+                                let head = named.and_then(|named| named.head.clone())?;
+                                (heads_now(self, member).as_ref() == Some(&head))
+                                    .then(|| (member.clone(), head))
+                            })
+                            .collect()
+                    })
+                    .flatten();
+                    if let Some(covered) = covered
+                        && self.items.contains_key(&target)
+                    {
+                        if succeeded && let Some(item) = self.items.get_mut(&target) {
+                            item.tested = covered;
+                        }
+                        reached.push(target);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The open forecasts that name the item a plan move or a merge is about.
+    fn forecasts_naming(&self, event: &Event) -> Vec<ItemKey> {
+        let named: Vec<String> = match &event.payload {
+            Payload::PlanMoved(moved) if moved.r#final => vec![moved.item.as_str().to_owned()],
+            Payload::RepoPullMerged(_) => match &event.subject {
+                Subject::PullRequest(pr) => self
+                    .pr_ticket
+                    .get(pr)
+                    .map(|ticket| vec![ticket.as_str().to_owned()])
+                    .unwrap_or_default(),
+                _ => Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        let Some(rules) = self.input.rules.of(FoldKind::Forecast) else {
+            return Vec::new();
+        };
+        self.items
+            .iter()
+            .filter(|(key, item)| {
+                key.kind == FoldKind::Forecast
+                    && !rules.lifecycle.is_final(&item.state)
+                    && item.forecast_items.iter().any(|id| named.contains(id))
+            })
+            .map(|(key, _)| key.clone())
+            .collect()
+    }
+
+    /// Makes the one move `event` calls for on `target`, or records why not. Whether a move was
+    /// made is returned.
+    #[implements("FR-088-AC-7", "FR-088-AC-8", "FR-088-AC-14", "FR-088-AC-16", "FR-088-AC-9")]
+    fn attempt(&mut self, event: &Event, target: &ItemKey) -> bool {
+        let Some(rules) = self.input.rules.of(target.kind) else {
+            return false;
+        };
+        let Some(item) = self.items.get(target) else {
+            return false;
+        };
+        let state = item.state.clone();
+        let trigger = event.kind().trigger();
+        let payload = event.payload.to_value();
+        let own_plan_move = match &event.payload {
+            Payload::PlanMoved(moved)
+                if matches!(
+                    target.kind,
+                    FoldKind::Change | FoldKind::Batch | FoldKind::LandingGroup
+                ) =>
+            {
+                Some(moved)
+            }
+            _ => None,
+        };
+        if let Some(moved) = own_plan_move {
+            if moved.origin == Origin::Advance {
+                return false;
+            }
+            if moved.item.as_str() != target.id {
+                return false;
+            }
+        }
+        let facts = self.fact_map(target);
+        let item = &self.items[target];
+        // The operations the event calls for, in the lifecycle's order.
+        let (candidates, command): (Vec<String>, bool) = match own_plan_move {
+            Some(moved) => (vec![moved.operation.clone()], true),
+            None => (
+                rules
+                    .lifecycle
+                    .operations(&state)
+                    .into_iter()
+                    .filter(|operation| {
+                        rules
+                            .pack
+                            .operations
+                            .get(*operation)
+                            .is_some_and(|declared| {
+                                declared.on.iter().any(|on| on.matches(&trigger, &payload))
+                            })
+                    })
+                    .map(str::to_owned)
+                    .collect(),
+                false,
+            ),
+        };
+        let mut refusal: Option<(FactoryErrorCode, String)> = None;
+        for operation in &candidates {
+            let declared = rules.pack.operations.get(operation);
+            let moves: Vec<&Move> = rules.lifecycle.moves(&state, operation).collect();
+            if moves.is_empty() {
+                refusal = Some((
+                    FactoryErrorCode::NoMove,
+                    format!("{operation} is not declared from {state}"),
+                ));
+                continue;
+            }
+            if !command
+                && let Some(declared) = declared
+                && let Some((name, _)) = declared.when.iter().find(|(name, wanted)| {
+                    facts.get(*name) != Some(&FactValue::Boolean(**wanted))
+                })
+            {
+                refusal = Some((
+                    FactoryErrorCode::NoMove,
+                    format!("{operation} waits for {name}, which does not hold"),
+                ));
+                continue;
+            }
+            let returns = declared.is_some_and(|declared| declared.returns_to_previous);
+            let step = match pick(&moves, returns, item.resumes_to.as_deref()) {
+                Ok(step) => step,
+                Err(reason) => {
+                    refusal = Some((FactoryErrorCode::NoMove, reason));
+                    continue;
+                }
+            };
+            if !command
+                && let Some(clause) = &step.guard
+            {
+                let mut after = facts.clone();
+                if let Some(declared) = declared {
+                    for (name, value) in &declared.sets {
+                        after.insert(name.clone(), FactValue::Boolean(*value));
+                    }
+                }
+                if let Some(reason) = self.guard_fails(rules, clause, &after) {
+                    refusal = Some((FactoryErrorCode::Guard, reason));
+                    continue;
+                }
+            }
+            let sets = declared.map(|declared| declared.sets.clone()).unwrap_or_default();
+            let to = step.to.clone();
+            self.apply(event, target, operation, &to, &sets, false);
+            return true;
+        }
+        self.after_refusal(event, target, rules, &facts, &state, refusal)
+    }
+
+    /// With no declared move, makes the late discovery the pack declares, if it applies.
+    #[implements("FR-088-AC-8", "FR-088-AC-16")]
+    fn after_refusal(
+        &mut self,
+        event: &Event,
+        target: &ItemKey,
+        rules: &KindRules,
+        facts: &BTreeMap<String, FactValue>,
+        state: &str,
+        refusal: Option<(FactoryErrorCode, String)>,
+    ) -> bool {
+        let trigger = event.kind().trigger();
+        let payload = event.payload.to_value();
+        let late = rules.pack.late_discovery.iter().find(|entry| {
+            entry.from.iter().any(|from| from == state)
+                && entry.on.iter().any(|on| on.matches(&trigger, &payload))
+                && entry
+                    .when
+                    .iter()
+                    .all(|(name, wanted)| facts.get(name) == Some(&FactValue::Boolean(*wanted)))
+        });
+        if let Some(entry) = late {
+            let sets = entry.sets.clone();
+            let (operation, to) = (entry.operation.clone(), entry.to.clone());
+            self.apply(event, target, &operation, &to, &sets, true);
+            self.find_findings(event, target, rules);
+            return true;
+        }
+        let merge_seen = matches!(
+            event.kind(),
+            EventKind::RepoPullMerged | EventKind::ControllerMergeObserved
+        );
+        let covers_all = match target.kind {
+            FoldKind::Change => true,
+            FoldKind::Batch | FoldKind::LandingGroup => {
+                facts.get("all_members_merged") == Some(&FactValue::Boolean(true))
+            }
+            _ => false,
+        };
+        if merge_seen && covers_all && rules.pack.late_discovery.is_empty() {
+            self.report.disagreements.push(Disagreement {
+                item: target.clone(),
+                event: event.id.clone(),
+                state: state.to_owned(),
+                observed: "merged".to_owned(),
+            });
+        }
+        let (code, reason) = refusal.unwrap_or_else(|| {
+            (
+                FactoryErrorCode::NoMove,
+                format!("no move from {state} for {trigger}"),
+            )
+        });
+        self.no_move(event, Some(target.clone()), code, reason);
+        false
+    }
+
+    /// The facts of a subject as a rule reads them: the ones moves set, then the derived ones.
+    fn fact_map(&self, target: &ItemKey) -> BTreeMap<String, FactValue> {
+        let item = &self.items[target];
+        let mut facts: BTreeMap<String, FactValue> = item
+            .facts
+            .iter()
+            .map(|(name, value)| (name.clone(), FactValue::Boolean(*value)))
+            .collect();
+        facts.extend(self.derived(&self.items, target, item));
+        facts
+    }
+
+    /// Why the guard `clause` does not hold on `facts`, or `None` when it does.
+    fn guard_fails(
+        &self,
+        rules: &KindRules,
+        clause: &str,
+        facts: &BTreeMap<String, FactValue>,
+    ) -> Option<String> {
+        let Some(rule) = rules.pack.rules.iter().find(|rule| rule.clause == clause) else {
+            return Some(format!("the pack has no rule {clause}"));
+        };
+        let read: BTreeMap<String, FactValue> = facts
+            .iter()
+            .filter(|(name, _)| rule.facts.contains_key(*name))
+            .map(|(name, value)| (name.clone(), *value))
+            .collect();
+        let missing: Vec<&String> = rule.facts.keys().filter(|fact| !read.contains_key(*fact)).collect();
+        if !missing.is_empty() {
+            return Some(format!(
+                "guard {clause} cannot be told: the fold has no fact {}",
+                missing.iter().map(|m| m.as_str()).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        let job = crate::flow::fsl::Job {
+            rule,
+            facts: &read,
+        };
+        match self.input.runner.run(&rules.pack, &[job]) {
+            Ok(answers) => match answers.first().map(|answer| answer.verdict) {
+                Some(Verdict::Holds) => None,
+                Some(Verdict::Broken) => Some(format!("guard {clause} did not hold")),
+                _ => Some(format!("guard {clause} could not be told")),
+            },
+            Err(error) => Some(format!("guard {clause} could not be run: {error}")),
+        }
+    }
+
+    /// The rules the state a late discovery reached breaks.
+    fn find_findings(&mut self, event: &Event, target: &ItemKey, rules: &KindRules) {
+        let facts = self.fact_map(target);
+        for rule in rules.pack.rules.iter().filter(|rule| rule.limit.is_none()) {
+            if rule.facts.keys().all(|fact| facts.contains_key(fact)) {
+                let read: BTreeMap<String, FactValue> = facts
+                    .iter()
+                    .filter(|(name, _)| rule.facts.contains_key(*name))
+                    .map(|(name, value)| (name.clone(), *value))
+                    .collect();
+                let job = crate::flow::fsl::Job { rule, facts: &read };
+                let broken = self
+                    .input
+                    .runner
+                    .run(&rules.pack, &[job])
+                    .ok()
+                    .and_then(|answers| answers.first().map(|answer| answer.verdict))
+                    == Some(Verdict::Broken);
+                if broken {
+                    self.report.findings.push(Finding {
+                        item: target.clone(),
+                        event: event.id.clone(),
+                        rule: rule.clause.clone(),
+                        title: rule.title.clone(),
+                    });
+                }
+            }
+        }
+    }
+
+    fn apply(
+        &mut self,
+        event: &Event,
+        target: &ItemKey,
+        operation: &str,
+        to: &str,
+        sets: &BTreeMap<String, bool>,
+        observed_after: bool,
+    ) {
+        let waits = self
+            .input
+            .rules
+            .of(target.kind)
+            .is_some_and(|rules| rules.lifecycle.return_operation(to).is_some());
+        let at = event.event_time;
+        let Some(item) = self.items.get_mut(target) else { return };
+        let from = item.state.clone();
+        item.stays.push(Stay {
+            state: from.clone(),
+            entered: item.entered,
+            left: at,
+            seconds: None,
+            incomplete: false,
+            observed_after: item.entered_after,
+        });
+        item.resumes_to = waits.then(|| from.clone());
+        item.state = to.to_owned();
+        item.entered = at;
+        item.entered_after = observed_after || event.time_quality == TimeQuality::ObservedAfter;
+        for (name, value) in sets {
+            item.facts.insert(name.clone(), *value);
+        }
+        self.report.moves.push(MoveRecord {
+            event: event.id.clone(),
+            item: target.clone(),
+            operation: operation.to_owned(),
+            from,
+            to: to.to_owned(),
+            at,
+            observed_after,
+        });
+    }
+}
+
+fn review_now(item: &Item) -> Option<&ReviewAt> {
+    item.review
+        .as_ref()
+        .filter(|review| item.head.as_ref() == Some(&review.head))
+}
+
+fn plan_revision(payload: &Payload) -> Option<u64> {
+    match payload {
+        Payload::PlanItemAdded(p) => Some(p.revision),
+        Payload::PlanMoved(p) => Some(p.revision),
+        Payload::PlanAssigned(p) => Some(p.revision),
+        Payload::PlanOrderSet(p) => Some(p.revision),
+        Payload::PlanWaitsSet(p) => Some(p.revision),
+        Payload::PlanRadiusSet(p) => Some(p.revision),
+        Payload::PlanVerifySet(p) => Some(p.revision),
+        Payload::PlanDispatchRecorded(p) => Some(p.revision),
+        Payload::PlanReconciled(p) => Some(p.revision),
+        Payload::PlanHoldSet(p) => Some(p.revision),
+        Payload::PlanHoldReleased(p) => Some(p.revision),
+        _ => None,
+    }
+}
+
+fn build_subjects(payload: &Payload) -> Option<&[BuildSubject]> {
+    match payload {
+        Payload::BuildQueued(p) => Some(&p.subjects),
+        Payload::BuildAdmitted(p) => Some(&p.subjects),
+        Payload::BuildStarted(p) => Some(&p.subjects),
+        Payload::BuildEnded(p) => Some(&p.subjects),
+        _ => None,
+    }
+}
+
+/// Whether an event is one that is meant to reach a subject with a lifecycle, so that reaching
+/// none is worth saying.
+fn reaches_lifecycles(event: &Event) -> bool {
+    !matches!(
+        event.source(),
+        Source::Token | Source::Lane | Source::Log
+    ) && event.kind() != EventKind::BuildCapacitySampled
+}
+
+/// The one move of `moves` an operation makes: its only one, or the one that returns to where
+/// the item waited from.
+fn pick<'m>(
+    moves: &[&'m Move],
+    returns_to_previous: bool,
+    resumes_to: Option<&str>,
+) -> Result<&'m Move, String> {
+    match (moves, returns_to_previous) {
+        ([only], false) => Ok(only),
+        (_, true) => resumes_to
+            .and_then(|previous| moves.iter().copied().find(|step| step.to == previous))
+            .ok_or_else(|| "it returns to the state before the wait, and none is recorded".to_owned()),
+        _ => Err("the operation leads to several states and nothing picks one".to_owned()),
+    }
+}
+
+/// The sources whose events could end a stay in `state`.
+fn ending_sources(rules: &KindRules, state: &str) -> BTreeSet<Source> {
+    let mut sources = BTreeSet::new();
+    let mut from = |declared: &Operation| {
+        for trigger in &declared.on {
+            if let Some((name, _)) = trigger.event().split_once('.')
+                && let Some(source) = Source::parse(name)
+            {
+                sources.insert(source);
+            }
+        }
+    };
+    for operation in rules.lifecycle.operations(state) {
+        if let Some(declared) = rules.pack.operations.get(operation) {
+            from(declared);
+        }
+    }
+    for entry in rules
+        .pack
+        .late_discovery
+        .iter()
+        .filter(|entry| entry.from.iter().any(|name| name == state))
+    {
+        for trigger in &entry.on {
+            if let Some((name, _)) = trigger.event().split_once('.')
+                && let Some(source) = Source::parse(name)
+            {
+                sources.insert(source);
+            }
+        }
+    }
+    sources
+}
