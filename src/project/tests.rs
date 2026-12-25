@@ -438,3 +438,35 @@ fn a_saved_range_is_scored_unchanged_against_the_later_finish() {
     });
     assert!(missed);
 }
+
+#[test]
+fn a_plan_projection_issues_ranges_and_a_later_build_of_the_finished_plan_scores_them() {
+    let path = history_file("end-to-end");
+    let issued = project(&plan_of_two(), four_finished(), 1);
+    super::forecast::update(&path, &issued).unwrap();
+    let done = Plan {
+        changes: vec![
+            change("X-1", "Done", NOW_MS - 20_000, None),
+            change("X-2", "Done", NOW_MS - 10_000, None),
+        ],
+        batches: vec![batch("b", &["X-1", "X-2"])],
+        ..Plan::default()
+    };
+    let finished = project(&done, four_finished(), 1);
+    assert!(matches!(
+        finished.finish,
+        Instant::Estimate { actual: true, .. }
+    ));
+    let update = super::forecast::update(&path, &finished).unwrap();
+    assert_eq!((update.scored, update.saved), (2, 0));
+}
+
+#[test]
+fn the_same_revision_with_a_newer_observation_is_a_new_forecast() {
+    let path = history_file("cutoff");
+    let projection = project(&plan_of_two(), four_finished(), 1);
+    super::forecast::update(&path, &projection).unwrap();
+    let mut newer = projection.clone();
+    newer.inputs.observation_cutoff_ms = projection.inputs.observation_cutoff_ms.map(|ms| ms + 1);
+    assert_eq!(super::forecast::update(&path, &newer).unwrap().saved, 2);
+}

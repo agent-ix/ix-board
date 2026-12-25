@@ -303,7 +303,7 @@ pub fn summarize(history: &[Entry], program: &str) -> Summary {
     let absolute = scores.iter().map(|(e, _)| e.abs()).collect::<Vec<_>>();
     Summary {
         scored: scores.len(),
-        open: forecasts.len() - scores.len(),
+        open: forecasts.len().saturating_sub(scores.len()),
         median_abs_error_seconds: median(&absolute),
         within_range: scores.iter().filter(|(_, within)| *within).count(),
     }
