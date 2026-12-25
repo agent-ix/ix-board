@@ -26,3 +26,7 @@ While a code lead is idle, a reviewer can return a verdict or a team can post a 
 ## Operational bounds
 
 Each check can make one three-second Linear request covering up to 32 assigned tickets and 100 matching comments. Queue verification considers up to 32 PRs. An incomplete read cannot nominate an item. A queue with no verified item cannot fall back to an unconditional batch request. Existing explicit single-PR requests retain their original semantics.
+
+## Dependencies
+
+- FR-057 and FR-062, declared in the frontmatter relationships.

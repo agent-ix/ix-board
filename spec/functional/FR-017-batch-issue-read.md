@@ -33,3 +33,7 @@ and exit non-zero.
 | FR-017-AC-2 | Unknown selectors are reported once in request order while found issues are returned; an ambiguous selector fails without partial output. | Test |
 | FR-017-AC-3 | Text shows exact state names and missing selectors; JSON retains the structured issue records and completeness flag. | Inspection |
 | FR-017-AC-4 | When every selector is missing, the CLI emits the missing list and exits non-zero; a partial result exits successfully. | Test |
+
+## Dependencies
+
+- The cached Linear workspace snapshot of [FR-030](FR-030-incremental-linear-cache.md).
