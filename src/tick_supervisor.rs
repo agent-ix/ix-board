@@ -58,6 +58,7 @@ pub(super) fn run(timeout: Duration, json: bool) -> ExitCode {
                     reason,
                     unwired: false,
                 }],
+                source_elapsed_ms: Default::default(),
             };
             if json {
                 let _ = serde_json::to_writer(std::io::stdout().lock(), &output);
