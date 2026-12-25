@@ -81,16 +81,51 @@ impl LiveSources {
         self.host_lane_counts.keys().cloned().collect()
     }
 
-    /// The bound on one Prometheus request. A host reads a few series one after another, so each
-    /// request gets a share of the source budget: a stalled Prometheus then fails the request
-    /// into an unavailable sample before the source deadline drops every host's samples.
-    fn prometheus_timeout(&self) -> Duration {
-        (self.timeout / PROMETHEUS_REQUESTS_PER_BUDGET).max(Duration::from_millis(1))
+    /// A Prometheus client for one source read. All its requests share half the source budget, so
+    /// a stalled Prometheus turns the rest of the reads into unavailable samples and leaves the
+    /// other half for the source's non-Prometheus reads, before the source deadline drops every
+    /// host's samples.
+    fn prometheus(&self, url: &str) -> Result<DeadlinePrometheus, SourceError> {
+        DeadlinePrometheus::new(url, Instant::now() + self.timeout / 2)
     }
 }
 
-/// Prometheus requests one host's source read may issue in sequence within the source budget.
-const PROMETHEUS_REQUESTS_PER_BUDGET: u32 = 4;
+/// Prometheus over [`live::PromHttp`] where every request is bounded by the time left until one
+/// shared deadline; once it passes, requests fail at once.
+struct DeadlinePrometheus {
+    base: String,
+    deadline: Instant,
+}
+
+impl DeadlinePrometheus {
+    fn new(base: &str, deadline: Instant) -> Result<Self, SourceError> {
+        live::PromHttp::new(base, Duration::from_secs(1))?;
+        Ok(Self {
+            base: base.to_owned(),
+            deadline,
+        })
+    }
+
+    fn client(&self) -> Result<live::PromHttp, SourceError> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(SourceError(
+                "prometheus: source deadline reached".to_owned(),
+            ));
+        }
+        live::PromHttp::new(&self.base, left)
+    }
+}
+
+impl live::PromQuery for DeadlinePrometheus {
+    fn query(&self, expr: &str) -> Result<String, SourceError> {
+        self.client()?.query(expr)
+    }
+
+    fn query_at(&self, expr: &str, timestamp_ms: i64) -> Result<String, SourceError> {
+        self.client()?.query_at(expr, timestamp_ms)
+    }
+}
 
 impl TickSources for LiveSources {
     #[implements("FR-038-AC-35")]
@@ -185,7 +220,7 @@ impl TickSources for LiveSources {
             .config
             .prometheus_url
             .as_deref()
-            .map(|url| live::PromHttp::new(url, self.prometheus_timeout()));
+            .map(|url| self.prometheus(url));
         per_host_concurrently(&self.hosts(), |host| {
             let evidence = match prometheus.as_ref() {
                 Some(Ok(query)) => crate::fleet::saturation::live_admission_blocked_share(
@@ -255,7 +290,8 @@ impl TickSources for LiveSources {
         let Some(url) = self.config.prometheus_url.as_deref() else {
             return Ok(completed);
         };
-        let query = live::PromHttp::new(url, self.prometheus_timeout())
+        let query = self
+            .prometheus(url)
             .map_err(|error| Unread::Failed(SourceError(error.to_string())))?;
         for (host, lane) in current_drains {
             let evidence = crate::fleet::saturation::live_drain_done(
@@ -288,7 +324,7 @@ impl TickSources for LiveSources {
             .config
             .prometheus_url
             .as_deref()
-            .and_then(|url| live::PromHttp::new(url, self.prometheus_timeout()).ok());
+            .and_then(|url| self.prometheus(url).ok());
         let source = LiveMeasurementSource {
             config: &self.config,
             github: Some(&self.github),
@@ -345,7 +381,7 @@ impl TickSources for LiveSources {
             .config
             .prometheus_url
             .as_deref()
-            .and_then(|url| live::PromHttp::new(url, self.prometheus_timeout()).ok());
+            .and_then(|url| self.prometheus(url).ok());
         overload_samples(
             &crate::fleet::capacity::LiveMeasurementSource {
                 config: &self.config,
@@ -451,7 +487,7 @@ fn overload_samples(
 }
 
 /// Reads each host on its own thread, so a source finishes in the slowest host's time rather than
-/// the sum. A reader that panics drops only its host.
+/// the sum. A reader that panics panics the source, which the bounded read lists as unavailable.
 fn per_host_concurrently<T: Send>(hosts: &[String], read: impl Fn(&String) -> T + Sync) -> Vec<T> {
     std::thread::scope(|scope| {
         let readers: Vec<_> = hosts
@@ -460,7 +496,11 @@ fn per_host_concurrently<T: Send>(hosts: &[String], read: impl Fn(&String) -> T 
             .collect();
         readers
             .into_iter()
-            .filter_map(|reader| reader.join().ok())
+            .map(|reader| {
+                reader
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
             .collect()
     })
 }

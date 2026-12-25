@@ -765,25 +765,40 @@ fn outside_the_ready_queue_the_need_read_is_complete_and_empty_without_projects(
 
 #[trace("FR-038-AC-25")]
 #[test]
-fn prometheus_requests_get_a_share_of_the_source_budget() {
-    let sources = LiveSources {
-        timeout: Duration::from_secs(16),
-        config: FleetConfig::default(),
-        report: Arc::new(empty_report()),
-        leases: None,
-        settings: TickSettings::default(),
-        host_busy: BTreeMap::new(),
-        lanes: Vec::new(),
-        classes: BTreeMap::new(),
-        host_lane_counts: BTreeMap::new(),
-        github: Arc::new(crate::fleet::github::PullRequestReads::new(
-            "http://127.0.0.1:9/graphql",
-            None,
-            Duration::from_secs(1),
-        )),
-    };
-    // A stalled request fails inside the source budget, leaving room for the host's other reads.
-    assert_eq!(sources.prometheus_timeout(), Duration::from_secs(4));
+fn stalled_prometheus_fails_every_read_inside_one_shared_deadline() {
+    // Accepts connections and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let held = std::thread::spawn(move || {
+        let mut open = Vec::new();
+        while let Ok((stream, _)) = listener.accept() {
+            open.push(stream);
+        }
+    });
+    let prometheus =
+        DeadlinePrometheus::new(&url, Instant::now() + Duration::from_millis(800)).unwrap();
+    let started = Instant::now();
+    // A host's measurement issues six reads in a row; all fail within the one deadline.
+    for _ in 0..6 {
+        assert!(prometheus.query("up").is_err());
+    }
+    assert!(
+        started.elapsed() < Duration::from_millis(2_000),
+        "reads outlived the shared deadline: {:?}",
+        started.elapsed()
+    );
+    drop(held);
+}
+
+#[trace("FR-038-AC-25")]
+#[test]
+#[should_panic(expected = "host-b reader failed")]
+fn a_panicking_host_reader_fails_the_source() {
+    let hosts = vec!["host-a".to_owned(), "host-b".to_owned()];
+    per_host_concurrently(&hosts, |host| {
+        assert!(host != "host-b", "host-b reader failed");
+        host.clone()
+    });
 }
 
 #[trace("FR-038-AC-25")]
