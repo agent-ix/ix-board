@@ -641,6 +641,14 @@ the first `radius set`.
 A dependency that leads back to the change, directly or through recorded
 dependencies, is refused and the chain is named.
 
+The radius also stores, each only once given: `--size name=N` and
+`--complexity name=true|false` (repeatable, by the names the risk record
+declares under `size_inputs` and `complexity_factors`), `--consequence <text>`,
+`--estimate-time LIKELY,HIGH` (seconds) and `--estimate-tokens LIKELY,HIGH`,
+`--clear-estimate`, and `--actual-time S` and `--actual-tokens N` when the
+ticket closes. `ix-board` computes no estimate; a radius without one shows
+`no basis`.
+
 A batch may hold changes of several repositories. Its `repository` is that of
 its first member, and it lists the others under `other_repositories`; both
 follow every change of its members. A landing group lands in one repository and takes no such
