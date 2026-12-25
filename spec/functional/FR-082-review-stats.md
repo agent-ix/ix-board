@@ -29,3 +29,8 @@ provenance:
 | FR-082-AC-2 | Rounds are the distinct rounds of the bound dispositions records; a fix-introduced finding repeated in a later round counts once. | Test |
 | FR-082-AC-3 | An unreadable record and an SR id collision loser are listed as skipped and not counted. | Test |
 | FR-082-AC-4 | A ticket that cannot be read is listed as unreadable and does not stop the others. | Test |
+| FR-082-AC-5 | The exit status is 0 when every ticket was read and 4 when one was not; a ticket named twice is counted once. | Test |
+
+## Dependencies
+
+- [FR-066](./FR-066-review-post.md), the review records it reads and the SR id ownership rule.

@@ -611,7 +611,7 @@ fn run_stats(args: &StatsArgs, env: &Env<'_>, out: &mut dyn Write, err: &mut dyn
     };
     let report = stats::report(tracker.as_ref(), &args.tickets);
     emit(out, &report);
-    if report.unreadable.is_empty() { 0 } else { 4 }
+    stats::exit_status(&report)
 }
 
 /// Run a parsed command against the given tracker and repository; JSON on `out`.

@@ -257,6 +257,22 @@ the chain to the merge head.
 The JSON is on stdout whether ready or not. Exit status follows the table under
 `review post`.
 
+## ix-board review stats
+
+Count review figures per ticket from the review records on the ticket.
+
+```bash
+ix-board review stats --ticket SWM-1078 --ticket SWM-1077
+```
+
+For each ticket the JSON has the live reviews (`sr_id`, `pr`, `method`), their
+findings by severity, the disposition rounds recorded for them and the findings
+the fix rounds introduced (`new_findings`), then `totals` with the reviews by
+method. A record that cannot be read, or that lost its SR id, is listed under
+`skipped` and counted nowhere. Only the marker lines and data blocks are read.
+Exit status 0, or 4 when a ticket cannot be read (the others are still reported
+and the failed ones are under `unreadable`).
+
 ## ix-board review gate
 
 Refuse a shell command that merges a pull request whose review record does not

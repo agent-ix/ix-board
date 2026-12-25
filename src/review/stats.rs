@@ -73,6 +73,16 @@ pub struct Totals {
 }
 
 impl Totals {
+    fn merge(&mut self, other: &Self) {
+        self.reviews += other.reviews;
+        self.rounds += other.rounds;
+        for (method, n) in &other.methods {
+            *self.methods.entry(method.clone()).or_default() += n;
+        }
+        self.findings.sum(other.findings);
+        self.fix_introduced.sum(other.fix_introduced);
+    }
+
     fn add(&mut self, review: &ReviewStats) {
         self.reviews += 1;
         self.rounds += review.rounds;
@@ -178,24 +188,16 @@ pub(crate) fn ticket_stats(ticket: &str, records: &Records) -> TicketStats {
     }
 }
 
-/// Read each ticket's review records and report the figures.
-#[implements("FR-082-AC-4")]
+/// Read each ticket's review records and report the figures. A ticket named twice is read once.
+#[implements("FR-082-AC-4", "FR-082-AC-5")]
 pub(crate) fn report(tracker: &dyn Tracker, tickets: &[String]) -> Report {
     let mut report = Report::default();
-    for key in tickets {
+    let mut seen = BTreeSet::new();
+    for key in tickets.iter().filter(|key| seen.insert(key.as_str())) {
         match tracker.ticket(key) {
             Ok(ticket) => {
                 let stats = ticket_stats(&ticket.identifier, &record::read(&ticket.comments));
-                report.totals.reviews += stats.totals.reviews;
-                report.totals.rounds += stats.totals.rounds;
-                for (method, n) in &stats.totals.methods {
-                    *report.totals.methods.entry(method.clone()).or_default() += n;
-                }
-                report.totals.findings.sum(stats.totals.findings);
-                report
-                    .totals
-                    .fix_introduced
-                    .sum(stats.totals.fix_introduced);
+                report.totals.merge(&stats.totals);
                 report.tickets.push(stats);
             }
             Err(error) => report.unreadable.push(Unreadable {
@@ -205,6 +207,12 @@ pub(crate) fn report(tracker: &dyn Tracker, tickets: &[String]) -> Report {
         }
     }
     report
+}
+
+/// 0 when every ticket was read, 4 otherwise.
+#[implements("FR-082-AC-5")]
+pub(crate) fn exit_status(report: &Report) -> u8 {
+    if report.unreadable.is_empty() { 0 } else { 4 }
 }
 
 #[cfg(test)]
@@ -362,6 +370,7 @@ mod tests {
                 vec![finding("FND-003", Severity::Medium)],
             ),
             comment("c5", 5, "Prose: three high findings, ten rounds.".into()),
+            round("c4b", 4, "SR-001", 1, vec![]),
         ]
     }
 
@@ -428,5 +437,17 @@ mod tests {
         assert_eq!(report.tickets.len(), 1);
         assert_eq!(report.totals.reviews, 2);
         assert_eq!(report.totals.findings.high, 1);
+    }
+
+    #[trace("FR-082-AC-5")]
+    #[test]
+    fn exit_is_4_only_when_a_ticket_was_unreadable_and_a_repeat_counts_once() {
+        let tickets = vec!["EX-1".to_owned(), "EX-1".to_owned()];
+        let ok = report(&Fake(comments()), &tickets);
+        assert_eq!(ok.tickets.len(), 1);
+        assert_eq!(ok.totals.reviews, 2);
+        assert_eq!(exit_status(&ok), 0);
+        let bad = report(&Fake(comments()), &["EX-404".to_owned()]);
+        assert_eq!(exit_status(&bad), 4);
     }
 }
