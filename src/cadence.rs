@@ -800,6 +800,9 @@ mod tests {
         ledger
             .cadence_start("QSL", "qsl", "hygiene-check", 30)
             .unwrap();
+        let running = super::cleanup_job(&manifest, &ledger, 35).unwrap();
+        assert!(!running.failed, "a run in progress is not a failure");
+        assert_eq!(running.last_outcome.as_deref(), Some("running"));
         ledger
             .cadence_finish("QSL", "qsl", "hygiene-check", 40, true, None)
             .unwrap();
