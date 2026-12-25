@@ -1897,7 +1897,8 @@ bound in `discovery_incomplete`, exits 2, and `--apply` removes nothing.
 
 `hygiene check --json` adds `cleanup_job`: whether a local cadence job of kind `hygiene` is
 configured, its `id` and `interval_secs`, `last_run_ms` and `last_outcome`, and `overdue`,
-true when no run is recorded or the last is older than twice the interval.
+true when no run is recorded or the last is older than twice the interval, and `failed`, true
+when the last run failed.
 
 Example policy:
 
