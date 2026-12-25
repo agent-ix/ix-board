@@ -675,6 +675,19 @@ fn remaining_budget(timeout: Duration, deadline: Option<Instant>) -> Option<Dura
     (!left.is_zero()).then_some(left.min(timeout))
 }
 
+/// The read policy for a snapshot that must finish by `deadline`; refused once it has passed.
+#[implements("FR-038-AC-25")]
+fn snapshot_policy(deadline: Instant) -> Result<crate::ReadPolicy, crate::Error> {
+    let left =
+        remaining_budget(Duration::MAX, Some(deadline)).ok_or(crate::Error::ReadTimeout {
+            deadline: Duration::ZERO,
+        })?;
+    Ok(crate::ReadPolicy {
+        max_age: Duration::from_secs(crate::CACHE_TTL_SECONDS.unsigned_abs()),
+        deadline: left,
+    })
+}
+
 /// The workspace snapshot, read within the time left before `deadline`; unbounded by it when none.
 #[implements("FR-038-AC-25")]
 pub(crate) fn workspace_snapshot_within(
@@ -684,15 +697,7 @@ pub(crate) fn workspace_snapshot_within(
     let Some(deadline) = deadline else {
         return service.workspace_snapshot();
     };
-    let policy = crate::ReadPolicy {
-        max_age: Duration::from_secs(u64::try_from(crate::CACHE_TTL_SECONDS).unwrap_or(300)),
-        deadline: remaining_budget(Duration::MAX, Some(deadline)).ok_or(
-            crate::Error::ReadTimeout {
-                deadline: Duration::ZERO,
-            },
-        )?,
-    };
-    service.workspace_snapshot_bounded(&policy)
+    service.workspace_snapshot_bounded(&snapshot_policy(deadline)?)
 }
 
 #[implements("FR-041-AC-10")]
@@ -1369,5 +1374,17 @@ mod deadline_tests {
         );
         let passed = Instant::now();
         assert_eq!(remaining_budget(timeout, Some(passed)), None);
+    }
+
+    #[test]
+    #[trace("FR-038-AC-25")]
+    fn a_snapshot_read_after_the_deadline_is_refused_and_one_before_it_carries_the_time_left() {
+        assert!(matches!(
+            snapshot_policy(Instant::now()),
+            Err(crate::Error::ReadTimeout { .. })
+        ));
+        let policy = snapshot_policy(Instant::now() + Duration::from_secs(5)).unwrap();
+        assert!(policy.deadline <= Duration::from_secs(5));
+        assert!(policy.validate().is_ok());
     }
 }
