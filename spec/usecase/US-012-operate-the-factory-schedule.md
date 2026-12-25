@@ -27,7 +27,7 @@ delays the finish, and trust a date only when the evidence supports it.
 
 ## Acceptance Examples (Illustrative)
 
-- A change merged on GitHub while the plan still says Planned shows both, with the times, and moves nothing.
+- A change merged on GitHub while the plan still says Planned shows both, with the times; the fold makes only the one late-discovery move the lifecycle declares and counts the missing review as a finding.
 - A ticket waiting on one prerequisite is offered as soon as that prerequisite is done, and the view names the holds of the others.
 - A forecast issued on Monday is scored on Friday against the range it gave on Monday, however the plan changed.
 - An intervention applied at one wake is judged at the next, or says there was not enough evidence.

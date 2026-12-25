@@ -27,7 +27,7 @@ States are never defined here or in ix-board. A lifecycle is a record of the kno
 | Concept | Owner | Identity | Lifecycle (kb) | Kept, replaced or new |
 |---------|-------|----------|----------------|------------------------|
 | Program | ix-board program document ([FR-019](./FR-019-program-scope-check.md)) | `ProgramId` | none | kept |
-| Plan | the program document | program and revision | none | kept; the plan keeps the intent, and its commands append the plan's events to the log: the plan holds no history and no states ([FR-088](./FR-088-factory-event-log.md)) |
+| Plan | the program document | program and revision | none | kept; the plan keeps the intent, and its commands append the plan's events to the log: the plan holds no history and no states; `eligibility` and `flow batch-report` read plan events from the log ([FR-088](./FR-088-factory-event-log.md)) |
 | Change (one ticket in one repository) | the plan | `Ticket` | `SM-CODE-FACTORY-CHANGE` | kept; gains triggers |
 | Batch | the plan | `BatchName` | `SM-CODE-FACTORY-BATCH` | kept; gains triggers |
 | Landing group (merge queue) | the plan | `GroupName` | `SM-CODE-FACTORY-LANDING-GROUP` | kept; gains triggers |
@@ -62,7 +62,7 @@ The ix-board library owns the types of every contract it reads or writes, in `fa
 
 | Contract | Version | Writer | Reader | Rejects |
 |----------|---------|--------|--------|---------|
-| `factory-event` | 1 | ix-board ingest | ix-board folds | unknown field, kind, format |
+| `factory-event` | 1 | ix-board ingest (source events), the plan commands (plan events), `plan project`, `plan cancel` and `flow round --record` (factory events) | ix-board folds | unknown field, kind, format |
 | `plan-show` | 1 | ix-board | agents | unknown field, format |
 | `factory-view` | 1 | ix-board | ix-display | unknown field, format |
 | `forecast-issued`, `forecast-score` | 1 | ix-board | ix-board, ix-display | unknown field, format |
