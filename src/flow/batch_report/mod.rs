@@ -8,13 +8,14 @@ use std::collections::BTreeSet;
 
 use clap::Args;
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::measures::{
     self, BatchTime, Comparison, RiskGroup, TicketLine, WorkWait, aggregate, batch_time,
 };
 use super::ticket_report::{Figure, SourceArgs, duration, gather, log_journeys, ticket_of};
 use super::{FlowCode, FlowError, Unavailable, print, resolve_program};
+use crate::plan::document::Plan;
 use crate::project::samples;
 
 pub(super) const EXIT_HELP: &str = "\
@@ -39,7 +40,7 @@ pub struct BatchReportArgs {
 }
 
 /// One batch.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct BatchLine {
     /// Its name.
     pub name: String,
@@ -65,10 +66,10 @@ pub struct BatchLine {
 }
 
 /// The report over the batches asked for.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     /// `flow-batch-report/1`.
-    pub format: &'static str,
+    pub format: String,
     /// The program.
     pub program: String,
     /// One entry per batch.
@@ -187,7 +188,7 @@ impl Report {
 
 /// The stays of a ticket: the log's when `--change` names its change and the log has them, else
 /// the plan's own history.
-fn journeys_of(
+pub(super) fn journeys_of(
     gathered: &super::ticket_report::Gathered,
     ticket: &str,
     plan_journeys: &[samples::Journey],
@@ -220,10 +221,20 @@ fn journeys_of(
 /// # Errors
 ///
 /// The program is unknown, a batch named is not in its plan, or a `--change` is malformed.
-#[implements("FR-086-AC-3", "FR-086-AC-4", "FR-086-AC-6")]
 pub(super) fn run(args: &BatchReportArgs, json: bool) -> Result<bool, FlowError> {
     let program = resolve_program(&args.program)?;
-    let plan = &program.scope().plan;
+    let report = report_of(args, &program.scope().plan)?;
+    print(&report, report.render_text(), json);
+    Ok(report.unavailable.is_empty())
+}
+
+/// The report of `plan`, the plan of the program `args` names.
+///
+/// # Errors
+///
+/// A batch named is not in the plan, or a `--change` is malformed.
+#[implements("FR-086-AC-3", "FR-086-AC-4", "FR-086-AC-6")]
+pub(super) fn report_of(args: &BatchReportArgs, plan: &Plan) -> Result<Report, FlowError> {
     let mut batches = Vec::new();
     if args.batches.is_empty() {
         batches.extend(plan.batches.iter());
@@ -283,12 +294,13 @@ pub(super) fn run(args: &BatchReportArgs, json: bool) -> Result<bool, FlowError>
             tickets,
         });
     }
-    let report = Report {
-        format: "flow-batch-report/1",
+    Ok(Report {
+        format: "flow-batch-report/1".to_owned(),
         program: args.program.clone(),
         batches: lines,
         unavailable: gathered.unavailable,
-    };
-    print(&report, report.render_text(), json);
-    Ok(report.unavailable.is_empty())
+    })
 }
+
+#[cfg(test)]
+mod tests;

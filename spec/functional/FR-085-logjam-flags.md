@@ -17,7 +17,7 @@ dependencies:
 
 ## Description
 
-`ix-board logjam [--program <name>] [--stuck-after <duration>]` SHALL list every started leaf ticket of the program's scope whose last activity is older than the threshold. It is read-only. Ticket prose never decides a cause.
+`ix-board logjam [--program <name>] [--stuck-after <duration>] [--no-pull-requests]` SHALL list every started leaf ticket of the program's scope whose last activity is older than the threshold. It is read-only. Ticket prose never decides a cause.
 
 ## Behavior
 
@@ -37,7 +37,7 @@ The first matching rule names the cause:
 6. `api limit`: the shared Linear allowance is in a server cooldown that has not ended.
 7. `not recorded`: nothing above applies.
 
-The build queue and the checks of main are read once per run and only when a ticket is flagged: `ix-build status` once, and one GraphQL request per repository of the flagged tickets' changes, never one per pull request. A cause whose source could not be read is listed in `causes_not_read`, with the reason in `not_read_reasons`, and a ticket it would explain shows `not recorded`. The plan's holds are always read.
+The build queue and the checks of main are read once per run and only when a ticket is flagged: `ix-build status` once, and one GraphQL request per repository of the flagged tickets' changes, never one per pull request. A cause whose source could not be read for a flagged ticket is listed in `causes_not_read`, with the reason in `not_read_reasons`, and a ticket it would explain shows `not recorded`. A run that flags nothing lists none. A repository whose checks cannot be read drops `failing main` only for the tickets of that repository. The plan's holds are always read. `--no-pull-requests` skips the checks of main: no GitHub request is made.
 
 ### Action and owner
 
@@ -59,8 +59,10 @@ Text prints one line per flag with ticket, idle minutes, cause, action and owner
 | FR-085-AC-6 | `--stuck-after` defaults to 30 minutes and accepts a duration. | Test |
 | FR-085-AC-7 | A ticket with a queued or admitted ix-build request is `build queue` when no dependency, review or owner hold applies; a finished request, or one of another ticket, is not; an unreadable status lists `build_queue` in `causes_not_read` with the reason. | Test |
 | FR-085-AC-8 | A ticket whose plan repository's main checks are `FAILURE` or `ERROR` is `failing main` after the causes above it; `SUCCESS`, `PENDING` and no checks are not; unreadable checks list `failing_main` in `causes_not_read`. | Test |
-| FR-085-AC-9 | A plan hold on `owner`, of the ticket or of its batch, is `waiting on the owner` with owner `owner`; a hold on anything else is not. | Test |
+| FR-085-AC-9 | A plan hold on `owner`, of the ticket or of its batch, even when the other holds on something else, is `waiting on the owner` with owner `owner`; a hold on anything else is not. | Test |
 | FR-085-AC-10 | A replayed stuck ticket shows no flag at or before the limit, and cause, action and owner just after it. | Test |
+| FR-085-AC-11 | A flag's `stuck_since_ms` is its last activity plus the threshold, in Unix milliseconds. | Test |
+| FR-085-AC-12 | With `--no-pull-requests` the checks of main are not read and no GitHub request is made; `failing_main` is listed in `causes_not_read` with the reason `not read: GitHub reads off`. | Test |
 
 ## Dependencies
 

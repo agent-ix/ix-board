@@ -85,7 +85,7 @@ fn parse_window(text: &str) -> Result<u64, String> {
 }
 
 /// A figure with its record, or the reason it has none.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Figure<T> {
     /// Read from a record.
@@ -109,7 +109,7 @@ impl<T> Figure<T> {
 }
 
 /// Seconds in each state of a ticket's changes.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StageTimes {
     /// Seconds in each state that was left, summed over the changes. A reading with no state
     /// counts under `unknown`.
@@ -120,7 +120,7 @@ pub struct StageTimes {
 }
 
 /// The last reading of one change.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Current {
     /// The state, or `unknown`.
     pub state: String,
@@ -129,7 +129,7 @@ pub struct Current {
 }
 
 /// The build figures of a ticket.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Builds {
     /// Finished requests recorded.
     pub count: usize,
@@ -148,7 +148,7 @@ pub struct Builds {
 }
 
 /// Tokens of one role and model.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct TokenRow {
     /// Role of the agent, `unknown` when it was not told.
     pub role: String,
@@ -167,18 +167,18 @@ pub struct TokenRow {
 }
 
 /// The tokens of a ticket from the two kinds of source.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tokens {
     /// From the durable records of series the collector has retired.
     pub durable: Figure<Vec<TokenRow>>,
     /// From the live series: calls in session files on this host in the window.
     pub live: Figure<Vec<TokenRow>>,
     /// The two cover different spans and may overlap, so they are not added.
-    pub note: &'static str,
+    pub note: String,
 }
 
 /// One ticket's report.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TicketReport {
     /// The ticket.
     pub ticket: String,
@@ -197,10 +197,10 @@ pub struct TicketReport {
 }
 
 /// The report over every ticket asked for.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Report {
     /// `flow-ticket-report/1`.
-    pub format: &'static str,
+    pub format: String,
     /// One entry per ticket, in the order asked.
     pub tickets: Vec<TicketReport>,
     /// Sources that were named and not read.
@@ -357,7 +357,7 @@ pub(crate) fn tokens(
             Ok(series) => rows_of(ticket, series.iter(), "the live session series"),
             Err(reason) => Figure::missing(reason),
         },
-        note: NOTE,
+        note: NOTE.to_owned(),
     }
 }
 
@@ -766,7 +766,7 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
         ));
     }
     let report = Report {
-        format: "flow-ticket-report/1",
+        format: "flow-ticket-report/1".to_owned(),
         tickets,
         unavailable: gathered.unavailable,
     };

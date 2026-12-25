@@ -826,6 +826,35 @@ mod tests {
         )
     }
 
+    fn rollup(state: Option<&str>) -> String {
+        serde_json::json!({"data": {"repository": {"defaultBranchRef": {"target": {
+            "statusCheckRollup": state.map(|state| serde_json::json!({"state": state}))
+        }}}}})
+        .to_string()
+    }
+
+    #[trace("FR-085-AC-8")]
+    #[test]
+    fn the_check_state_of_main_is_one_request_and_no_checks_is_none() {
+        let bodies = vec![
+            rollup(Some("FAILURE")),
+            rollup(Some("ERROR")),
+            rollup(Some("SUCCESS")),
+            rollup(None),
+            serde_json::json!({"errors": [{"message": "rate limited"}]}).to_string(),
+        ];
+        let (address, server) = fixture::serve(bodies);
+        let reads = reads(address);
+        let state = |reads: &PullRequestReads| reads.main_check_state("agent-ix/ix-board");
+        assert_eq!(state(&reads).unwrap(), "FAILURE");
+        assert_eq!(state(&reads).unwrap(), "ERROR");
+        assert_eq!(state(&reads).unwrap(), "SUCCESS");
+        assert_eq!(state(&reads).unwrap(), "NONE");
+        assert!(state(&reads).unwrap_err().contains("rate limited"));
+        assert!(reads.main_check_state("not-a-repository").is_err());
+        assert_eq!(server.join().unwrap().len(), 5);
+    }
+
     #[trace("FR-041-AC-25")]
     #[test]
     fn one_batched_query_answers_several_pull_requests_once_per_tick() {

@@ -60,6 +60,7 @@ The radius may also hold the change's size, complexity factors, consequence, est
 | `--estimate-time <likely>,<high>`, `--estimate-tokens <likely>,<high>` | The estimated seconds and tokens; likely is not above high |
 | `--clear-estimate` | Removes the estimate; not together with the estimate flags |
 | `--actual-time <s>`, `--actual-tokens <n>` | The seconds and tokens the change took, recorded when its ticket closes |
+| `--actual-file <path>`, repeated | The files the change changed, recorded when its ticket closes; replaces the recorded list ([FR-086](./FR-086-flow-measures.md)) |
 
 A size input or complexity factor must be a name the change pack's risk record declares; the refusal lists the declared ones, and with no risk record none can be named. ix-board computes no estimate and gives none by default: a radius without one shows `no basis` in `plan radius show` (`estimate_note` in JSON) and `plan show`.
 

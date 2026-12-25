@@ -36,7 +36,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use fsl::Evaluator;
 use pack::Pack;
@@ -91,7 +91,7 @@ impl FlowError {
 }
 
 /// A source that could not be read.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Unavailable {
     /// The source.
     pub source: String,

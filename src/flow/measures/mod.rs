@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::ticket_report::{Builds, Figure, TicketReport, Tokens};
 use crate::plan::document::Change;
@@ -16,7 +16,7 @@ use crate::plan::lifecycle::Lifecycle;
 use crate::project::samples::Journey;
 
 /// Whether a stage is time at work or time waiting.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// A state of the lifecycle that is neither a wait nor final.
@@ -58,7 +58,7 @@ pub fn classify(lifecycle: Option<&Lifecycle>, state: &str) -> (Kind, Option<Str
 }
 
 /// One stay of a change or ticket in a state: a bar of the timeline.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
     /// The change of the log, or the ticket of the plan's history.
     pub item: String,
@@ -106,7 +106,7 @@ pub fn segments(journeys: &[Journey], lifecycle: Option<&Lifecycle>, now: i64) -
 }
 
 /// Seconds of one stage.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct StageSplit {
     /// The state.
     pub stage: String,
@@ -120,7 +120,7 @@ pub struct StageSplit {
 }
 
 /// The time of finished stays split into working and waiting.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct WorkWait {
     /// Seconds in working stages.
     pub working_seconds: u64,
@@ -206,7 +206,7 @@ pub fn span(journeys: &[Journey], lifecycle: Option<&Lifecycle>) -> Span {
 }
 
 /// A batch's time.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BatchTime {
     /// Unix milliseconds the first member entered work.
     pub start_ms: i64,
@@ -247,7 +247,7 @@ pub fn batch_time(members: &[(&str, Option<Span>)]) -> Figure<BatchTime> {
 }
 
 /// A planned and an actual figure side by side.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Side<T> {
     /// What the plan recorded before the work.
     pub planned: Figure<T>,
@@ -256,7 +256,7 @@ pub struct Side<T> {
 }
 
 /// Tokens: planned, and the actual of each source, which are not added.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TokenSide {
     /// The plan's likely tokens.
     pub planned: Figure<u64>,
@@ -267,7 +267,7 @@ pub struct TokenSide {
 }
 
 /// Files: what the plan named, what was recorded, and how they differ when both are known.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Files {
     /// The files the plan's radius names.
     pub planned: Figure<Vec<String>>,
@@ -280,7 +280,7 @@ pub struct Files {
 }
 
 /// Review figures summed.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReviewSum {
     /// Review records.
     pub reviews: u64,
@@ -293,7 +293,7 @@ pub struct ReviewSum {
 }
 
 /// What is measured of a ticket or of a batch.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Comparison {
     /// Seconds: the likely estimate against the time recorded or measured.
     pub time_seconds: Side<u64>,
@@ -312,7 +312,7 @@ pub struct Comparison {
 }
 
 /// One ticket of a batch.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TicketLine {
     /// The ticket.
     pub ticket: String,
@@ -602,7 +602,7 @@ pub fn aggregate(lines: &[&TicketLine]) -> Comparison {
 }
 
 /// The tickets at one risk level and what they add up to.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RiskGroup {
     /// The level, as the plan records it.
     pub level: String,

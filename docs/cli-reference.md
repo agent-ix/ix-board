@@ -669,7 +669,7 @@ and a move states what the caller did or saw.
 | `release <item>` | Ends the wait; the item returns to the state it left |
 | `eject <item> --reason <text>` | Takes a member out of its batch or landing group; the rest go on |
 | `controller` | Makes the moves the landing group pack declares due, and lists those it could not make |
-| `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>] [--clear-depends-on] [--clear-repo] [--clear-files]` | Records parts of a change's blast radius; a list given replaces the recorded one, a clear flag empties it, parts not named stay |
+| `radius set <ticket> [--depends-on <ticket>]… [--repo <owner/name>]… [--file <path>]… [--risk <level> --reason <text>] [--builds <n>] [--clear-depends-on] [--clear-repo] [--clear-files] [--actual-file <path>]…` | Records parts of a change's blast radius, and with `--actual-file` the files it changed, once its ticket closes; a list given replaces the recorded one, a clear flag empties it, parts not named stay |
 | `radius show <ticket>` | Prints a change's blast radius and the earlier ones |
 
 ### Blast radius and risk
@@ -685,6 +685,8 @@ ix-board plan radius set TEAM-1 --depends-on TEAM-0 --repo example-org/example-r
 `pack.json`); `ix-board` knows no level by name. Each `radius set` adds an event
 to the history with the radius before in `from` and after in `to`, so the
 planned radius can be compared with what the change turned out to touch.
+`--actual-file <path>` (repeatable, replacing the list) records the files the change
+changed when its ticket closes; `flow batch-report` sets them beside the planned files.
 `plan show` prints each change's radius, and a change that is not finished and
 has none as `not recorded; needs blast radius before coding` (in JSON, under
 `radius_not_recorded`).

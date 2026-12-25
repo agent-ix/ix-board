@@ -8,13 +8,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::record::{self, Records, Severity};
 use crate::tracker::Tracker;
 
 /// Findings counted by severity.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BySeverity {
     /// Findings of severity `high`.
     pub high: u64,
@@ -41,7 +41,7 @@ impl BySeverity {
 }
 
 /// One live review record and the fix rounds bound to it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewStats {
     /// `SR-NNN`.
     pub sr_id: String,
@@ -58,7 +58,7 @@ pub struct ReviewStats {
 }
 
 /// The sums over a set of reviews.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Totals {
     /// Live review records.
     pub reviews: u64,
@@ -93,7 +93,7 @@ impl Totals {
 }
 
 /// A record that was not counted.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
     /// The tracker comment.
     pub comment_id: String,
@@ -102,7 +102,7 @@ pub struct Skipped {
 }
 
 /// One ticket's review figures.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TicketStats {
     /// The ticket identifier.
     pub ticket: String,

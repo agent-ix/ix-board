@@ -198,7 +198,7 @@ fn report(builds: Option<usize>) -> TicketReport {
         tokens: Tokens {
             durable: missing(),
             live: missing(),
-            note: "",
+            note: String::new(),
         },
     }
 }
