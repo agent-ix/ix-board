@@ -75,6 +75,11 @@ pub(super) enum Action {
     /// Project when each batch of the plan starts and finishes, from the stays that finished.
     /// Read-only. Needs the change pack; `--json` is the `plan-projection/1` the timeline draws.
     Project(crate::project::ProjectArgs),
+    /// Print why each open item is not moving, by the facts dispatch uses. Read-only.
+    Why {
+        /// A batch or ticket; by default every open one.
+        item: Option<String>,
+    },
     /// Print what a lane takes next.
     Next {
         /// Lane address server:workspace:tab; by default the caller's.
@@ -588,6 +593,7 @@ impl Action {
             Self::Project(_) => "project",
             Self::BuildState { .. } => "build-state",
             Self::Next { .. } => "next",
+            Self::Why { .. } => "why",
             Self::Add { .. } => "add",
             Self::Batch { action } => match action {
                 BatchAction::Create { .. } => "batch create",
@@ -619,9 +625,11 @@ impl Action {
     /// Makes the command's change. `show` and `next` change nothing.
     pub(super) fn apply(&self, editor: &mut Editor<'_>) -> Result<(), PlanError> {
         match self {
-            Self::Show { .. } | Self::Next { .. } | Self::BuildState { .. } | Self::Project(_) => {
-                Ok(())
-            }
+            Self::Show { .. }
+            | Self::Next { .. }
+            | Self::Why { .. }
+            | Self::BuildState { .. }
+            | Self::Project(_) => Ok(()),
             Self::Radius { action } => match action {
                 RadiusAction::Set(set) => {
                     let (ticket, edit) = set.edit()?;
@@ -1009,6 +1017,34 @@ fn execute(command: &Command, json: bool) -> Result<(), PlanError> {
             lane,
         };
         print(&report, &render::next(&report), json);
+        return Ok(());
+    }
+    if let Action::Why { item } = &command.action {
+        let observed = super::why::Observed {
+            now_ms: now_ms(),
+            builds: super::observe::run_command(&["ix-build".to_owned(), "status".to_owned()])
+                .and_then(|status| crate::logjam_facts::queued_builds(&status)),
+            projection: crate::project::project(
+                &program,
+                command.packs.change_pack.as_deref(),
+                &crate::project::ProjectArgs {
+                    log: Vec::new(),
+                    lanes: None,
+                    merged_within: DEFAULT_MERGED_WITHIN_SECONDS,
+                    no_pull_requests: true,
+                },
+            )
+            .map_err(|error| error.to_string()),
+        };
+        let report = super::why::explain(
+            &program.scope().plan,
+            &rules,
+            program.name(),
+            program.revision(),
+            item.as_deref(),
+            &observed,
+        )?;
+        print(&report, &super::why::text(&report), json);
         return Ok(());
     }
     let by = program_registry::caller_address()

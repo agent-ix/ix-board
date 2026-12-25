@@ -201,15 +201,15 @@ pub struct Queue {
 
 /// The tickets, repositories and files an item reaches, by the blast radius of its changes.
 #[derive(Clone, Debug, Default)]
-struct Footprint {
-    tickets: BTreeSet<String>,
-    repositories: BTreeSet<String>,
-    files: BTreeSet<String>,
+pub(super) struct Footprint {
+    pub(super) tickets: BTreeSet<String>,
+    pub(super) repositories: BTreeSet<String>,
+    pub(super) files: BTreeSet<String>,
 }
 
 impl Footprint {
     /// What the changes of `id` reach: the change itself, or the members of a batch.
-    fn of(plan: &Plan, id: &str) -> Self {
+    pub(super) fn of(plan: &Plan, id: &str) -> Self {
         let tickets = if plan.change(id).is_some() {
             vec![id.to_owned()]
         } else {
@@ -230,7 +230,7 @@ impl Footprint {
 
     /// The files both change in a repository both change; none for items that share a change,
     /// which are one piece of work.
-    fn shared(&self, other: &Self) -> Vec<String> {
+    pub(super) fn shared(&self, other: &Self) -> Vec<String> {
         if !self.tickets.is_disjoint(&other.tickets)
             || self.repositories.is_disjoint(&other.repositories)
         {
@@ -240,35 +240,51 @@ impl Footprint {
     }
 }
 
-/// The first ticket an item's changes depend on that the plan holds and that is not in a final
-/// state, with its state. A ticket the plan does not hold is not judged.
+/// Every ticket an item's changes depend on that the plan holds and that is not in a final
+/// state, with its state, in the order the radii name them. A ticket the plan does not hold is
+/// not judged.
 #[implements("FR-081-AC-4")]
-fn open_dependency(
+pub(super) fn open_dependencies(
     plan: &Plan,
     rules: &Rules,
     footprint: &Footprint,
-) -> Result<Option<(String, String)>, PlanError> {
+) -> Result<Vec<(String, String)>, PlanError> {
     let depends_on = footprint
         .tickets
         .iter()
         .filter_map(|ticket| plan.change(ticket)?.radius.as_ref())
         .flat_map(|radius| &radius.depends_on)
         .filter(|ticket| !footprint.tickets.contains(*ticket));
+    let mut open = Vec::new();
     for ticket in depends_on {
         let Some(change) = plan.change(ticket) else {
             continue;
         };
         let lifecycle = rules.lifecycle(Kind::Change, ticket, &change.status)?;
         if !lifecycle.is_final(&change.status.state) {
-            return Ok(Some((ticket.clone(), change.status.state.clone())));
+            open.push((ticket.clone(), change.status.state.clone()));
         }
     }
-    Ok(None)
+    Ok(open)
+}
+
+/// The first of [`open_dependencies`].
+fn open_dependency(
+    plan: &Plan,
+    rules: &Rules,
+    footprint: &Footprint,
+) -> Result<Option<(String, String)>, PlanError> {
+    Ok(open_dependencies(plan, rules, footprint)?
+        .into_iter()
+        .next())
 }
 
 /// The changes and batches in progress, with what they reach: not in a final state, and held
 /// by a lane or by a landing group that is not.
-fn in_progress(plan: &Plan, rules: &Rules) -> Result<Vec<(String, Footprint)>, PlanError> {
+pub(super) fn in_progress(
+    plan: &Plan,
+    rules: &Rules,
+) -> Result<Vec<(String, Footprint)>, PlanError> {
     let mut busy = Vec::new();
     for kind in [Kind::Batch, Kind::Change] {
         for id in plan.ids(kind) {

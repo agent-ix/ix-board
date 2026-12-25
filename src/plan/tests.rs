@@ -3578,3 +3578,5 @@ fn a_size_or_complexity_name_given_twice_is_refused() {
     );
     assert_eq!(desk.plan.change("EX-1").unwrap().radius, None);
 }
+
+mod why_tests;

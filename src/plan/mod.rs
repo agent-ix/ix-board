@@ -22,6 +22,7 @@ mod render;
 pub mod rules;
 #[cfg(test)]
 mod tests;
+pub mod why;
 
 pub use cli::{Command, run};
 use serde::Serialize;
