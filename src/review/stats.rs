@@ -64,9 +64,11 @@ pub struct Totals {
     pub reviews: u64,
     /// Disposition rounds over all reviews.
     pub rounds: u64,
-    /// Distinct heads the reviews and their dispositions name: the review rounds a change pack
-    /// counts.
+    /// Distinct (pull request, head) pairs the reviews and their dispositions name: the
+    /// `review_rounds` a change pack counts, one count per change.
     pub heads: u64,
+    /// Those pairs, `repo:pr@head`, so tickets that share a pull request count its heads once.
+    pub head_keys: BTreeSet<String>,
     /// Review records by method.
     pub methods: BTreeMap<String, u64>,
     /// Findings the reviews raised, by severity.
@@ -79,7 +81,8 @@ impl Totals {
     fn merge(&mut self, other: &Self) {
         self.reviews += other.reviews;
         self.rounds += other.rounds;
-        self.heads += other.heads;
+        self.head_keys.extend(other.head_keys.iter().cloned());
+        self.heads = self.head_keys.len() as u64;
         for (method, n) in &other.methods {
             *self.methods.entry(method.clone()).or_default() += n;
         }
@@ -139,19 +142,20 @@ pub struct Report {
 }
 
 /// One ticket's figures from its parsed records.
-#[implements("FR-082-AC-1", "FR-082-AC-2", "FR-082-AC-3")]
+#[implements("FR-082-AC-1", "FR-082-AC-2", "FR-082-AC-3", "FR-084-AC-13")]
 pub(crate) fn ticket_stats(ticket: &str, records: &Records) -> TicketStats {
     let mut reviews = Vec::new();
     let mut totals = Totals::default();
-    let mut heads: BTreeSet<&str> = BTreeSet::new();
+    let mut heads: BTreeSet<String> = BTreeSet::new();
     for review in &records.reviews {
         let mut findings = BySeverity::default();
         for f in &review.data.findings {
             findings.add(f.severity);
         }
         let bound = record::bound(records, review);
-        heads.insert(review.head.as_str());
-        heads.extend(bound.iter().map(|d| d.head.as_str()));
+        let at = |head: &str| format!("{}:{}@{head}", review.repo, review.pr);
+        heads.insert(at(&review.head));
+        heads.extend(bound.iter().map(|d| at(&d.head)));
         let rounds: BTreeSet<u64> = bound.iter().map(|d| d.round).collect();
         // A finding id repeated in a later round counts once.
         let mut introduced: BTreeMap<&str, Severity> = BTreeMap::new();
@@ -176,6 +180,7 @@ pub(crate) fn ticket_stats(ticket: &str, records: &Records) -> TicketStats {
         reviews.push(stats);
     }
     totals.heads = heads.len() as u64;
+    totals.head_keys = heads;
     let mut skipped: Vec<Skipped> = records
         .invalid
         .iter()
@@ -310,6 +315,17 @@ mod tests {
     }
 
     fn round(id: &str, minute: u32, sr: &str, n: u64, introduced: Vec<Finding>) -> MarkerComment {
+        round_at(id, minute, sr, n, introduced, HEAD)
+    }
+
+    fn round_at(
+        id: &str,
+        minute: u32,
+        sr: &str,
+        n: u64,
+        introduced: Vec<Finding>,
+        head: &str,
+    ) -> MarkerComment {
         let kind = MarkerKind::Dispositions {
             pr: "example-repo#7",
             round: n,
@@ -326,7 +342,7 @@ mod tests {
         };
         let body = format!(
             "{}\n\n{}",
-            marker(&provenance(), sr, HEAD, &kind).unwrap(),
+            marker(&provenance(), sr, head, &kind).unwrap(),
             data_section(&data).unwrap()
         );
         comment(id, minute, body)
@@ -427,14 +443,19 @@ mod tests {
     #[test]
     fn heads_are_the_distinct_heads_reviewed() {
         const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-        let all = vec![
+        const THIRD: &str = "cccccccccccccccccccccccccccccccccccccccc";
+        let mut all = vec![
             review("c1", 1, "SR-001", "code-review", vec![]),
             review("c2", 2, "SR-002", "gap-analysis", vec![]),
             review_at("c3", 3, "SR-003", "code-review", vec![], OTHER),
         ];
+        assert_eq!(ticket_stats("EX-1", &record::read(&all)).totals.heads, 2);
+        all.push(round_at("c4", 4, "SR-001", 1, vec![], THIRD));
         let stats = ticket_stats("EX-1", &record::read(&all));
         assert_eq!(stats.totals.reviews, 3);
-        assert_eq!(stats.totals.heads, 2);
+        assert_eq!(stats.totals.heads, 3);
+        let both = report(&Fake(all), &["EX-1".to_owned(), "EX-2".to_owned()]);
+        assert_eq!(both.totals.heads, 3);
     }
 
     #[trace("FR-082-AC-3")]

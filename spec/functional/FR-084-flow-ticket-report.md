@@ -1,4 +1,3 @@
-| FR-084-AC-13 | A ticket's reviews are reported with the count of distinct heads its review records and dispositions name, the review rounds a change pack counts, beside the review records; two reviews at one head and one at another give 2. | Test |
 ---
 id: FR-084
 title: Report each ticket's stage time, builds, review rounds and tokens
@@ -25,7 +24,7 @@ provenance:
 - When the tracker is read (`--reviews`), a ticket with no `--change` takes the GitHub pull requests attached to it in the tracker as its changes, written `owner/name#number`; a `--change` for the ticket wins. A ticket with no attached pull request has no change.
 - Builds read the ix-build `builds.jsonl` files named by `--builds`, one per host: finished requests, queue wait, run time, failures by code, wait causes and hosts. A request written twice, in one file or two, counts once; a line that does not parse is left out. A file that cannot be read is named in the unavailable sources and the others are still used; a figure is missing only when no file could be read.
 - A build whose ticket is a batch or a landing group of the plan (`flow batch-report`, `flow round`) is shown against each asked member ticket of the group and counts once in the report's matched total. A request of no asked ticket or group is unmatched. The report gives the matched and unmatched request counts, the latest record time of each host and the latest record time and modification time of each file.
-- Reviews read the review records on the ticket (FR-082) when `--reviews` is given. A ticket report and a batch report show, beside the review records, the number of distinct heads reviewed: the heads named by the review records and their dispositions, which is the `review_rounds` figure the change pack's `ReviewRoundsWithinLimit` rule reads.
+- Reviews read the review records on the ticket (FR-082) when `--reviews` is given. A ticket report and a batch report show, beside the review records, the number of distinct (pull request, head) pairs the review records and their dispositions name, counted once for a pull request shared by tickets; for a ticket with several pull requests it is the sum over them, not a per-change figure. For one change it is the `review_rounds` figure the change pack's `ReviewRoundsWithinLimit` rule reads.
 - Tokens read the durable token records of the collector state files named by `--tokens`, one per host (FR-065); a series life found in several files counts once, and with `--live-since` the live series is read from this host's session files. The two are listed side by side and are not added, because they cover different spans and may overlap.
 - With `--change-pack` the stages are also split into working and waiting time and listed as segments, as [FR-086](./FR-086-flow-measures.md) says.
 - Build records are reported with the requests matched to an asked ticket or landing group and those not, the latest record time of each host and each file, and each file's modification time; token files with the latest record growth of each. A build submitted with a batch or a landing group as its ticket is shown against each asked member and counts once, also in a batch's total.
@@ -47,6 +46,7 @@ provenance:
 | FR-084-AC-10 | The report gives the latest record time of each builds host and file, each builds file's modification time, and the latest record growth of each token state file. | Test |
 | FR-084-AC-11 | A builds or token file that cannot be read is named in `unavailable` and the others are still used; the figure is missing only when no file could be read. | Test |
 | FR-084-AC-12 | A token record found in several files with the same series and `born` counts once, as the one that grew last. | Test |
+| FR-084-AC-13 | The reports give, beside the review records, the number of distinct (pull request, head) pairs the review records and their dispositions name: one count per change, the `review_rounds` of a change pack; the same pull request head on two tickets counts once, and two reviews at one head and one at another give 2. | Test |
 
 ## Dependencies
 

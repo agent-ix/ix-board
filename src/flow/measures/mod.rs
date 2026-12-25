@@ -286,8 +286,10 @@ pub struct ReviewSum {
     pub reviews: u64,
     /// Disposition rounds.
     pub rounds: u64,
-    /// Distinct heads reviewed.
+    /// Distinct (pull request, head) pairs reviewed.
     pub heads: u64,
+    /// Those pairs, so a pull request shared by two tickets counts its heads once.
+    pub head_keys: BTreeSet<String>,
     /// Findings raised.
     pub findings: u64,
     /// Findings the fix rounds introduced.
@@ -370,6 +372,7 @@ fn review_sum(figure: &Figure<crate::review::stats::TicketStats>) -> Figure<Revi
                     reviews: value.totals.reviews,
                     rounds: value.totals.rounds,
                     heads: value.totals.heads,
+                    head_keys: value.totals.head_keys.clone(),
                     findings: findings(&value.totals.findings),
                     fix_introduced: findings(&value.totals.fix_introduced),
                 },
@@ -564,7 +567,8 @@ fn sum_reviews(lines: &[&TicketLine]) -> Figure<ReviewSum> {
             Figure::Recorded { value } => {
                 total.reviews += value.reviews;
                 total.rounds += value.rounds;
-                total.heads += value.heads;
+                total.head_keys.extend(value.head_keys.iter().cloned());
+                total.heads = total.head_keys.len() as u64;
                 total.findings += value.findings;
                 total.fix_introduced += value.fix_introduced;
             }
