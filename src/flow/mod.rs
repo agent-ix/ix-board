@@ -26,6 +26,7 @@ pub mod report;
 pub(crate) mod sources;
 #[cfg(test)]
 mod tests;
+pub mod ticket_report;
 pub mod watch;
 
 use std::path::PathBuf;
@@ -125,6 +126,9 @@ pub enum Command {
     /// Print the pack's measures against their targets, the bottlenecks and each owner's standing from a log.
     #[command(after_help = report::EXIT_HELP)]
     Report(report::ReportArgs),
+    /// Print each ticket's time per stage, builds, review rounds and tokens, with "not recorded" where there is no record.
+    #[command(after_help = ticket_report::EXIT_HELP)]
+    TicketReport(ticket_report::TicketReportArgs),
     /// Check saved Prometheus query results and nightly trace extracts against the pack's rules.
     #[command(after_help = EXIT_HELP)]
     Snapshot(SnapshotArgs),
@@ -403,6 +407,7 @@ pub fn run(command: Command, json: bool) -> ExitCode {
         Command::History(args) => history::run(&args, json),
         Command::Watch(args) => watch::run(&args, json),
         Command::Report(args) => report::run(&args, json),
+        Command::TicketReport(args) => ticket_report::run(&args, json),
         Command::Snapshot(args) => check_snapshots(&args, json),
         Command::ExtractTraces(args) => extract_traces(&args),
     };
