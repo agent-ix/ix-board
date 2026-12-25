@@ -1,6 +1,8 @@
 {
   "source": "EXAMPLE-PROCESS",
   "about": "Two example levels, lowest first.",
+  "size_inputs": ["files", "diff_lines"],
+  "complexity_factors": ["migration", "concurrency"],
   "levels": [
     {
       "name": "routine",

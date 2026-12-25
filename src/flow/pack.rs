@@ -246,7 +246,7 @@ pub struct RiskLevel {
     pub reviewer: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RiskFile {
     /// The record the levels are copied from; prose for the reader of the pack.
@@ -256,16 +256,38 @@ struct RiskFile {
     #[serde(default, rename = "about")]
     _about: Option<String>,
     levels: Vec<RiskLevel>,
+    /// The names a change's size is recorded by.
+    #[serde(default)]
+    size_inputs: Vec<String>,
+    /// The names of a change's yes-or-no complexity factors.
+    #[serde(default)]
+    complexity_factors: Vec<String>,
+}
+
+/// Refuses a blank, spaced or repeated name in a list of the risk record.
+fn check_names(list: &str, names: &[String]) -> Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for name in names {
+        if name.is_empty() || name.contains(char::is_whitespace) {
+            return Err(format!("{list} has the blank or spaced name {name:?}"));
+        }
+        if !seen.insert(name.as_str()) {
+            return Err(format!("{list} lists {name} twice"));
+        }
+    }
+    Ok(())
 }
 
 impl RiskFile {
-    /// The levels, or what is wrong with them. A level may add review methods to the ones every
+    /// The record, or what is wrong with it. A level may add review methods to the ones every
     /// change needs, never leave one out.
     #[implements("FR-081-AC-1")]
-    fn checked(self, floor: &[String]) -> Result<Vec<RiskLevel>, String> {
+    fn checked(self, floor: &[String]) -> Result<Self, String> {
         if self.levels.is_empty() {
             return Err("it declares no risk level".to_owned());
         }
+        check_names("size_inputs", &self.size_inputs)?;
+        check_names("complexity_factors", &self.complexity_factors)?;
         let mut names = BTreeSet::new();
         for level in &self.levels {
             if level.name.is_empty() || level.name.contains(char::is_whitespace) {
@@ -300,7 +322,7 @@ impl RiskFile {
                 ));
             }
         }
-        Ok(self.levels)
+        Ok(self)
     }
 }
 
@@ -507,6 +529,11 @@ pub struct Pack {
     pub required_reviews: Vec<String>,
     /// The risk levels of a change, lowest first; empty when the pack names no risk record.
     pub risk_levels: Vec<RiskLevel>,
+    /// The names a change's size is recorded by, from the risk record; empty without one.
+    pub size_inputs: Vec<String>,
+    /// The names of a change's yes-or-no complexity factors, from the risk record; empty without
+    /// one.
+    pub complexity_factors: Vec<String>,
     /// The states of the lifecycle file that no move leaves; empty without a lifecycle file.
     pub final_states: BTreeSet<String>,
     /// The measures the report reads; empty when the pack declares none.
@@ -626,14 +653,14 @@ impl Pack {
             .transpose()
             .map_err(|reason| invalid(&path, reason))?
             .unwrap_or_default();
-        let risk_levels = match &file.risk_file {
+        let risk = match &file.risk_file {
             Some(name) => {
                 let path = dir.join(name);
                 read_json::<RiskFile>(&path)?
                     .checked(&required_reviews)
                     .map_err(|reason| invalid(&path, reason))?
             }
-            None => Vec::new(),
+            None => RiskFile::default(),
         };
         let measures = match &file.measures_file {
             Some(name) => {
@@ -717,7 +744,9 @@ impl Pack {
             states,
             entered_as,
             required_reviews,
-            risk_levels,
+            risk_levels: risk.levels,
+            size_inputs: risk.size_inputs,
+            complexity_factors: risk.complexity_factors,
             measures,
             operations: file.operations,
             formation: file.formation,

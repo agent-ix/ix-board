@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 
-use super::cli::{Changed, NOT_RECORDED, NextReport, RadiusReport, ShowReport};
+use super::cli::{Changed, NO_BASIS, NOT_RECORDED, NextReport, RadiusReport, ShowReport};
 use super::document::{Event, Kind, Plan, Radius, Status};
 use super::edit::RADIUS_SET;
 use super::queue::{Withhold, members, repository};
@@ -82,12 +82,58 @@ fn radius_text(radius: &Radius) -> String {
     let builds = radius
         .expected_builds
         .map_or_else(|| "not recorded".to_owned(), |builds| builds.to_string());
-    format!(
+    let mut text = format!(
         "depends on {}; repositories {}; files {}; risk {risk}; expected builds {builds}",
         list(&radius.depends_on),
         list(&radius.repositories),
         list(&radius.files),
-    )
+    );
+    if !radius.size.is_empty() {
+        let size = radius
+            .size
+            .iter()
+            .map(|(name, amount)| format!("{name}={amount}"))
+            .collect::<Vec<_>>();
+        let _ = write!(text, "; size {}", size.join(", "));
+    }
+    if !radius.complexity.is_empty() {
+        let factors = radius
+            .complexity
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect::<Vec<_>>();
+        let _ = write!(text, "; complexity {}", factors.join(", "));
+    }
+    if let Some(consequence) = &radius.consequence {
+        let _ = write!(text, "; consequence: {consequence}");
+    }
+    let range = |likely: Option<u64>, high: Option<u64>, unit: &str| match (likely, high) {
+        (Some(likely), Some(high)) => format!("{likely}-{high} {unit}"),
+        _ => format!("{unit} {NO_BASIS}"),
+    };
+    let estimate = radius.estimate.as_ref().map_or_else(
+        || NO_BASIS.to_owned(),
+        |estimate| {
+            format!(
+                "{}, {}",
+                range(estimate.time_likely_s, estimate.time_high_s, "s"),
+                range(estimate.tokens_likely, estimate.tokens_high, "tokens")
+            )
+        },
+    );
+    let _ = write!(text, "; estimate {estimate}");
+    if let Some(actuals) = &radius.actuals {
+        let part = |value: Option<u64>, unit: &str| {
+            value.map_or_else(|| format!("{unit} not recorded"), |v| format!("{v} {unit}"))
+        };
+        let _ = write!(
+            text,
+            "; actual {}, {}",
+            part(actuals.time_s, "s"),
+            part(actuals.tokens, "tokens")
+        );
+    }
+    text
 }
 
 fn item_line(plan: &Plan, id: &str, status: &Status) -> String {

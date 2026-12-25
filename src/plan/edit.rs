@@ -16,7 +16,7 @@ use super::queue::{container, item, members, queue_of, repository};
 use super::rules::{Rules, Untold};
 use super::{PlanCode, PlanError};
 use crate::flow::fsl::Verdict;
-use crate::flow::pack::FactValue;
+use crate::flow::pack::{FactValue, Pack};
 
 /// The operations a command makes together with its change of the plan's data. They are matched
 /// with the lifecycle's by name; a lifecycle that declares none of them loses nothing but the
@@ -86,18 +86,44 @@ pub struct RadiusEdit {
     pub risk: Option<Risk>,
     /// The builds it is expected to take.
     pub expected_builds: Option<u32>,
+    /// Size inputs to set, by name; the others stay.
+    pub size: BTreeMap<String, u64>,
+    /// Complexity factors to set, by name; the others stay.
+    pub complexity: BTreeMap<String, bool>,
+    /// What breaks, and for whom.
+    pub consequence: Option<String>,
+    /// Likely and high seconds of the estimate.
+    pub estimate_time: Option<(u64, u64)>,
+    /// Likely and high tokens of the estimate.
+    pub estimate_tokens: Option<(u64, u64)>,
+    /// Remove the estimate, so it has no basis again.
+    pub clear_estimate: bool,
+    /// The seconds it took.
+    pub actual_time: Option<u64>,
+    /// The tokens it took.
+    pub actual_tokens: Option<u64>,
 }
 
 impl From<Radius> for RadiusEdit {
-    /// The parts of `radius` that are given: its lists that are not empty, and the rest.
+    /// The parts of `radius` that are given: its lists and maps that are not empty, and the rest.
     fn from(radius: Radius) -> Self {
         let given = |list: Vec<String>| (!list.is_empty()).then_some(list);
+        let estimate = radius.estimate.unwrap_or_default();
+        let actuals = radius.actuals.unwrap_or_default();
         Self {
             depends_on: given(radius.depends_on),
             repositories: given(radius.repositories),
             files: given(radius.files),
             risk: radius.risk,
             expected_builds: radius.expected_builds,
+            size: radius.size,
+            complexity: radius.complexity,
+            consequence: radius.consequence,
+            estimate_time: estimate.time_likely_s.zip(estimate.time_high_s),
+            estimate_tokens: estimate.tokens_likely.zip(estimate.tokens_high),
+            clear_estimate: false,
+            actual_time: actuals.time_s,
+            actual_tokens: actuals.tokens,
         }
     }
 }
@@ -1427,8 +1453,8 @@ impl<'a> Editor<'a> {
     ///
     /// The ticket is not a change of the plan, `edit` names nothing or nothing new, a part is
     /// malformed, a dependency leads back to the ticket, or the risk level is not one the change
-    /// pack declares.
-    #[implements("FR-081-AC-2")]
+    /// pack declares, or a size input or complexity factor is not one its risk record declares.
+    #[implements("FR-081-AC-2", "FR-081-AC-7")]
     pub fn radius_set(
         &mut self,
         ticket: &str,
@@ -1443,8 +1469,7 @@ impl<'a> Editor<'a> {
         })?;
         if edit == RadiusEdit::default() {
             return Err(PlanError::refused(
-                "name a part of the radius: --depends-on, --repo, --file, --risk, --builds or a \
-                 --clear flag",
+                "name a part of the radius; `ix-board plan radius set --help` lists them",
             ));
         }
         let none = Vec::new();
@@ -1471,6 +1496,34 @@ impl<'a> Editor<'a> {
         if let Some(risk) = &edit.risk {
             self.check_risk(risk)?;
         }
+        self.check_declared("size input", "--size", edit.size.keys(), |pack| {
+            &pack.size_inputs
+        })?;
+        self.check_declared(
+            "complexity factor",
+            "--complexity",
+            edit.complexity.keys(),
+            |pack| &pack.complexity_factors,
+        )?;
+        if edit
+            .consequence
+            .as_ref()
+            .is_some_and(|text| text.trim().is_empty())
+        {
+            return Err(PlanError::refused("the --consequence is blank"));
+        }
+        for (flag, pair) in [
+            ("--estimate-time", edit.estimate_time),
+            ("--estimate-tokens", edit.estimate_tokens),
+        ] {
+            if let Some((likely, high)) = pair
+                && likely > high
+            {
+                return Err(PlanError::refused(format!(
+                    "{flag} {likely},{high}: the likely amount is above the high one"
+                )));
+            }
+        }
         let before = change.radius.clone();
         let mut after = before.clone().unwrap_or_default();
         if let Some(depends_on) = edit.depends_on {
@@ -1487,6 +1540,30 @@ impl<'a> Editor<'a> {
         }
         if edit.expected_builds.is_some() {
             after.expected_builds = edit.expected_builds;
+        }
+        after.size.extend(edit.size);
+        after.complexity.extend(edit.complexity);
+        if edit.consequence.is_some() {
+            after.consequence = edit.consequence;
+        }
+        if edit.clear_estimate {
+            after.estimate = None;
+        }
+        if let Some((likely, high)) = edit.estimate_time {
+            let estimate = after.estimate.get_or_insert_default();
+            estimate.time_likely_s = Some(likely);
+            estimate.time_high_s = Some(high);
+        }
+        if let Some((likely, high)) = edit.estimate_tokens {
+            let estimate = after.estimate.get_or_insert_default();
+            estimate.tokens_likely = Some(likely);
+            estimate.tokens_high = Some(high);
+        }
+        if edit.actual_time.is_some() {
+            after.actuals.get_or_insert_default().time_s = edit.actual_time;
+        }
+        if edit.actual_tokens.is_some() {
+            after.actuals.get_or_insert_default().tokens = edit.actual_tokens;
         }
         if before.clone().unwrap_or_default() == after {
             return Err(PlanError::refused(format!(
@@ -1513,6 +1590,40 @@ impl<'a> Editor<'a> {
             change.radius = Some(after);
         }
         self.plan.history.push(event);
+        Ok(())
+    }
+
+    /// Refuses a name of `kind` that the change pack's risk record does not declare in the list
+    /// `declared` reads, and any name when the pack names no risk record.
+    fn check_declared<'n>(
+        &self,
+        kind: &str,
+        flag: &str,
+        names: impl IntoIterator<Item = &'n String>,
+        declared: fn(&Pack) -> &[String],
+    ) -> Result<(), PlanError> {
+        let mut names = names.into_iter().peekable();
+        if names.peek().is_none() {
+            return Ok(());
+        }
+        let pack = &self.rules.of(Kind::Change)?.pack;
+        if pack.risk_levels.is_empty() {
+            return Err(PlanError::refused(format!(
+                "the change pack {} names no risk record, so no {kind} can be named with {flag}",
+                pack.dir.display()
+            )));
+        }
+        let list = declared(pack);
+        if let Some(name) = names.find(|name| !list.contains(*name)) {
+            return Err(PlanError::refused(format!(
+                "{name} is not a {kind} the change pack's risk record declares; it declares {}",
+                if list.is_empty() {
+                    "none".to_owned()
+                } else {
+                    list.join(", ")
+                }
+            )));
+        }
         Ok(())
     }
 

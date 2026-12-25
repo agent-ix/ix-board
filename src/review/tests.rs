@@ -2541,7 +2541,34 @@ fn a_risk_record_that_drops_a_required_method_or_is_malformed_fails_the_pack() {
         assert!(error.message.contains("risk.json"), "{error}");
     }
     let dir = risk_pack(&two_levels());
+    for (lists, words) in [
+        (
+            serde_json::json!({ "size_inputs": ["files", "files"] }),
+            "size_inputs lists files twice",
+        ),
+        (
+            serde_json::json!({ "complexity_factors": ["a b"] }),
+            "complexity_factors has the blank or spaced name",
+        ),
+    ] {
+        let mut record = serde_json::json!({ "levels": two_levels() });
+        record
+            .as_object_mut()
+            .unwrap()
+            .extend(lists.as_object().unwrap().clone());
+        std::fs::write(dir.path().join("risk.json"), record.to_string()).unwrap();
+        let error = crate::flow::pack::Pack::load(dir.path()).unwrap_err();
+        assert!(error.message.contains(words), "{words}: {error}");
+    }
+    let record = serde_json::json!({
+        "levels": two_levels(),
+        "size_inputs": ["files", "diff_lines"],
+        "complexity_factors": ["migration"],
+    });
+    std::fs::write(dir.path().join("risk.json"), record.to_string()).unwrap();
     let loaded = crate::flow::pack::Pack::load(dir.path()).unwrap();
+    assert_eq!(loaded.size_inputs, ["files", "diff_lines"]);
+    assert_eq!(loaded.complexity_factors, ["migration"]);
     let names = loaded
         .risk_levels
         .iter()

@@ -210,6 +210,65 @@ pub(super) struct RadiusSet {
     /// How many builds it is expected to take.
     #[arg(long)]
     builds: Option<u32>,
+    /// A size input and its amount, name=N, by a name the risk record declares; repeat for each.
+    #[arg(long = "size", value_name = "NAME=N", value_parser = named_amount)]
+    size: Vec<(String, u64)>,
+    /// A complexity factor, name=true|false, by a name the risk record declares; repeat for each.
+    #[arg(long = "complexity", value_name = "NAME=BOOL", value_parser = named_flag)]
+    complexity: Vec<(String, bool)>,
+    /// What breaks, and for whom, if it goes wrong.
+    #[arg(long)]
+    consequence: Option<String>,
+    /// The estimated seconds, likely and high.
+    #[arg(long, value_name = "LIKELY,HIGH", value_parser = amount_pair)]
+    estimate_time: Option<(u64, u64)>,
+    /// The estimated tokens, likely and high.
+    #[arg(long, value_name = "LIKELY,HIGH", value_parser = amount_pair)]
+    estimate_tokens: Option<(u64, u64)>,
+    /// Remove the estimate: it has no basis.
+    #[arg(long, conflicts_with_all = ["estimate_time", "estimate_tokens"])]
+    clear_estimate: bool,
+    /// The seconds it took.
+    #[arg(long, value_name = "S")]
+    actual_time: Option<u64>,
+    /// The tokens it took.
+    #[arg(long, value_name = "N")]
+    actual_tokens: Option<u64>,
+}
+
+/// `name=N`.
+fn named_amount(text: &str) -> Result<(String, u64), String> {
+    let (name, amount) = text
+        .split_once('=')
+        .ok_or_else(|| format!("{text:?} is not name=N"))?;
+    let amount = amount
+        .parse()
+        .map_err(|_| format!("{amount:?} in {text:?} is not a whole number"))?;
+    Ok((name.to_owned(), amount))
+}
+
+/// `name=true` or `name=false`.
+fn named_flag(text: &str) -> Result<(String, bool), String> {
+    let (name, value) = text
+        .split_once('=')
+        .ok_or_else(|| format!("{text:?} is not name=true or name=false"))?;
+    let value = value
+        .parse()
+        .map_err(|_| format!("{value:?} in {text:?} is neither true nor false"))?;
+    Ok((name.to_owned(), value))
+}
+
+/// `LIKELY,HIGH`.
+fn amount_pair(text: &str) -> Result<(u64, u64), String> {
+    let (likely, high) = text
+        .split_once(',')
+        .ok_or_else(|| format!("{text:?} is not LIKELY,HIGH"))?;
+    let whole = |part: &str| {
+        part.trim()
+            .parse::<u64>()
+            .map_err(|_| format!("{part:?} in {text:?} is not a whole number"))
+    };
+    Ok((whole(likely)?, whole(high)?))
 }
 
 impl RadiusSet {
@@ -233,6 +292,14 @@ impl RadiusSet {
                 .zip(self.reason.clone())
                 .map(|(level, reason)| Risk { level, reason }),
             expected_builds: self.builds,
+            size: self.size.iter().cloned().collect(),
+            complexity: self.complexity.iter().cloned().collect(),
+            consequence: self.consequence.clone(),
+            estimate_time: self.estimate_time,
+            estimate_tokens: self.estimate_tokens,
+            clear_estimate: self.clear_estimate,
+            actual_time: self.actual_time,
+            actual_tokens: self.actual_tokens,
         };
         (id(&self.ticket), edit)
     }
@@ -377,6 +444,9 @@ fn ids(texts: &[String]) -> Vec<String> {
 /// What `plan show` says of a change that has no blast radius.
 pub const NOT_RECORDED: &str = "not recorded; needs blast radius before coding";
 
+/// What `plan radius show` says of a radius with no estimate.
+pub const NO_BASIS: &str = "no basis";
+
 /// A change that is not finished and has no blast radius.
 #[derive(Debug, Eq, PartialEq, Serialize)]
 pub struct Unrecorded {
@@ -430,6 +500,9 @@ pub struct RadiusReport {
     /// [`NOT_RECORDED`], when it has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<&'static str>,
+    /// [`NO_BASIS`], when a radius is recorded and has no estimate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub estimate_note: Option<&'static str>,
     /// Every radius recorded for it, oldest first.
     pub history: Vec<RadiusChange>,
 }
@@ -776,6 +849,11 @@ pub(super) fn radius(program: &ProgramDefinition, ticket: &str) -> Result<Radius
         program: program.name().to_owned(),
         revision: program.revision(),
         note: change.radius.is_none().then_some(NOT_RECORDED),
+        estimate_note: change
+            .radius
+            .as_ref()
+            .is_some_and(|radius| radius.estimate.is_none())
+            .then_some(NO_BASIS),
         radius: change.radius.clone(),
         ticket,
         history,

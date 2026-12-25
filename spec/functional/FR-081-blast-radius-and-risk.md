@@ -36,9 +36,13 @@ The pack's `pack.json` may name a `risk_file`. That file holds `levels`, lowest 
 | `review_methods` | The review method ids a change at the level must have a record of; no blank, no repeat |
 | `coder`, `reviewer` | Who works and reviews a change at the level; words for the lead, not checked |
 
+The record may also hold `size_inputs` and `complexity_factors`: the names a change's size is recorded by (such as files, diff_lines) and the names of its yes-or-no complexity factors. A blank, spaced or repeated name fails the pack.
+
 A level that leaves out a method of the pack's `required_reviews` makes the pack fail to load, as does an empty list, a blank or repeated name and an unknown field. A level adds methods; it never removes one every change needs.
 
 ### The blast radius
+
+The radius may also hold the change's size, complexity factors, consequence, estimate and actuals, each left out until it is given.
 
 `plan radius set <ticket>` records the parts it names and keeps the others:
 
@@ -50,6 +54,14 @@ A level that leaves out a method of the pack's `required_reviews` makes the pack
 | `--risk <level> --reason <text>`, together | The risk level, one the change pack's risk record declares, and why |
 | `--builds <n>` | Builds the change is expected to take |
 | `--clear-depends-on`, `--clear-repo`, `--clear-files` | Empties that list; not together with the flag that gives it |
+| `--size <name>=<n>`, repeated | One size input; the others recorded stay |
+| `--complexity <name>=true\|false`, repeated | One complexity factor; the others recorded stay |
+| `--consequence <text>` | What breaks, and for whom |
+| `--estimate-time <likely>,<high>`, `--estimate-tokens <likely>,<high>` | The estimated seconds and tokens; likely is not above high |
+| `--clear-estimate` | Removes the estimate; not together with the estimate flags |
+| `--actual-time <s>`, `--actual-tokens <n>` | The seconds and tokens the change took, recorded when its ticket closes |
+
+A size input or complexity factor must be a name the change pack's risk record declares; the refusal lists the declared ones, and with no risk record none can be named. ix-board computes no estimate and gives none by default: a radius without one shows `no basis` in `plan radius show` (`estimate_note` in JSON) and `plan show`.
 
 A list that is given replaces the recorded one. A ticket that is not a change of the plan, a malformed part, a repeated entry, a dependency that leads back to the ticket (itself, or a chain of recorded dependencies, named in the refusal), a level the change pack does not declare (or a change pack with no risk record) and a set that names nothing or nothing new are refused, and nothing is written. Every set appends one event to the history with the radius before in `from` (none for the first) and the radius after in `to`, as JSON text, so what was planned can be compared with what was done.
 
@@ -86,12 +98,13 @@ A pack without a risk record reads no program, as before.
 
 | ID | Criteria | Verification |
 |----|----------|--------------|
-| FR-081-AC-1 | The pack reads its levels from `risk_file`, lowest first. A level that leaves out a `required_reviews` method, an empty list, a repeated or blank name or method, and an unknown field make the pack fail to load. Editing the record changes the methods `merge-ready` requires with no change of code. | Test |
+| FR-081-AC-1 | The pack reads its levels from `risk_file`, lowest first. A level that leaves out a `required_reviews` method, an empty list, a repeated or blank name or method, a repeated or blank size input or complexity factor, and an unknown field make the pack fail to load. Editing the record changes the methods `merge-ready` requires with no change of code. | Test |
 | FR-081-AC-2 | `plan radius set` records the parts named, empties a list a clear flag names, and keeps the rest; each set appends one event with the radius before in `from` and after in `to`. A level the change pack does not declare, a pack with no risk record, a dependency that leads back to the ticket, a malformed part and a set that changes nothing are refused and nothing is written. A plan document without a radius or other repositories reads and writes back unchanged. | Test |
 | FR-081-AC-3 | `plan show` prints a change's files, dependencies, risk with reason and expected builds; a change that is not finished and has none shows `not recorded; needs blast radius before coding` in text and JSON. `plan radius show` prints the radius and its earlier values. | Test |
 | FR-081-AC-4 | `plan next` withholds an item whose dependency the plan holds and is not final, and offers two batches that share a file of a repository one at a time and two that share none together. | Test |
 | FR-081-AC-5 | A batch takes changes of several repositories; as its members change its `repository` is that of its first member and `other_repositories` lists the others. A batch with members in another repository does not join a landing group. | Test |
 | FR-081-AC-6 | `merge-ready` and the gate require the methods of the highest level a plan records for the change, on top of those every change needs, and name each one missing; a change in no plan or with no level needs only those; a program that cannot be read is an error for `merge-ready` and a refusal for the gate. | Test |
+| FR-081-AC-7 | `plan radius set` records size inputs, complexity factors, consequence, estimate and actuals by the parts named, keeping the rest, and `--clear-estimate` removes the estimate. A size input or complexity factor the risk record does not declare is refused naming the declared ones, and none is taken without a risk record. A radius without an estimate shows `no basis`; a radius without these parts writes none of them. | Test |
 
 ## Dependencies
 

@@ -2853,6 +2853,7 @@ fn radius_set_records_the_parts_named_and_keeps_the_earlier_radius_in_the_histor
             reason: "one repository".to_owned(),
         }),
         expected_builds: Some(2),
+        ..Radius::default()
     };
     let events = desk.done("radius set", |e| e.radius_set("EX-1", first.clone()));
     assert_eq!(events.len(), 1);
@@ -2914,7 +2915,7 @@ fn radius_set_records_the_parts_named_and_keeps_the_earlier_radius_in_the_histor
 }
 
 #[test]
-#[trace("FR-081-AC-2")]
+#[trace("FR-081-AC-2", "FR-081-AC-7")]
 fn a_change_pack_without_a_risk_record_takes_no_risk_level() {
     let root = tempfile::tempdir().unwrap();
     for kind in ["change", "batch", "landing"] {
@@ -2935,12 +2936,19 @@ fn a_change_pack_without_a_risk_record_takes_no_risk_level() {
     desk.add(1);
     let error = desk.refused(|e| e.radius_set("EX-1", wide("x")));
     assert!(error.message.contains("names no risk record"), "{error}");
+    let error = desk.line("radius set EX-1 --size files=2").unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("names no risk record, so no size input can be named"),
+        "{error}"
+    );
     // The rest of a radius needs no risk record.
     desk.done("radius set", |e| e.radius_set("EX-1", radius(&["a"])));
 }
 
 #[test]
-#[trace("FR-081-AC-2")]
+#[trace("FR-081-AC-2", "FR-081-AC-7")]
 fn a_document_without_radius_or_other_repositories_writes_back_unchanged() {
     let text = concat!(
         r#"{"changes":[{"ticket":"EX-1","repository":"example-org/parcels","#,
@@ -2961,6 +2969,10 @@ fn a_document_without_radius_or_other_repositories_writes_back_unchanged() {
     let written = serde_json::to_string(&desk.plan).unwrap();
     assert!(!written.contains("radius"), "{written}");
     assert!(!written.contains("other_repositories"), "{written}");
+    // A radius with no size, complexity, consequence, estimate or actuals writes none of them.
+    desk.done("radius set", |e| e.radius_set("EX-5", radius(&["a"])));
+    let written = serde_json::to_string(&desk.plan.change("EX-5").unwrap().radius).unwrap();
+    assert_eq!(written, r#"{"files":["a"]}"#);
 }
 
 #[test]
@@ -3188,6 +3200,7 @@ fn radius_set_runs_from_the_command_line_and_clears_a_list() {
                 reason: "format".to_owned(),
             }),
             expected_builds: Some(4),
+            ..Radius::default()
         }
     );
 
@@ -3269,4 +3282,117 @@ fn a_batch_takes_the_repository_of_its_first_remaining_member() {
     });
     desk.done("landing add", |e| e.landing_add("L2", "Mixed"));
     assert_eq!(desk.state("Mixed"), "Loaded");
+}
+
+#[test]
+#[trace("FR-081-AC-7")]
+fn radius_set_records_size_complexity_consequence_estimate_and_actuals_by_declared_names() {
+    let mut desk = Desk::with_jobs(1);
+    desk.line(
+        "radius set EX-1 --size files=3 --size diff_lines=120 --complexity migration=true \
+         --consequence parsers --file src/a.rs",
+    )
+    .unwrap();
+    let radius = desk.plan.change("EX-1").unwrap().radius.clone().unwrap();
+    assert_eq!(
+        radius.size,
+        BTreeMap::from([("diff_lines".to_owned(), 120), ("files".to_owned(), 3)])
+    );
+    assert_eq!(
+        radius.complexity,
+        BTreeMap::from([("migration".to_owned(), true)])
+    );
+    assert_eq!(radius.consequence.as_deref(), Some("parsers"));
+    assert_eq!(radius.estimate, None);
+
+    // Without an estimate there is no basis, and it says so.
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = desk.plan.clone();
+    let program = program_registry::ProgramDefinition::new(2, scope);
+    let report = super::cli::radius(&program, "EX-1").unwrap();
+    assert_eq!(report.estimate_note, Some("no basis"));
+    assert_eq!(
+        serde_json::to_value(&report).unwrap()["estimate_note"],
+        "no basis"
+    );
+    let text = render::radius(&report);
+    assert!(text.contains("; estimate no basis"), "{text}");
+
+    // Named parts only: one size input changes, the other stays; the event keeps both radii.
+    let events = desk
+        .line(
+            "radius set EX-1 --size files=4 --complexity concurrency=false --estimate-time \
+             600,1800 --estimate-tokens 1000,5000",
+        )
+        .unwrap();
+    let from: Radius = serde_json::from_str(events[0].from.as_deref().unwrap()).unwrap();
+    assert_eq!(from, radius);
+    let after = desk.plan.change("EX-1").unwrap().radius.clone().unwrap();
+    assert_eq!(after.size["files"], 4);
+    assert_eq!(after.size["diff_lines"], 120);
+    assert_eq!(after.complexity.len(), 2);
+    assert_eq!(
+        after.estimate,
+        Some(super::document::Estimate {
+            time_likely_s: Some(600),
+            time_high_s: Some(1800),
+            tokens_likely: Some(1000),
+            tokens_high: Some(5000),
+        })
+    );
+    desk.line("radius set EX-1 --actual-time 900 --actual-tokens 2000")
+        .unwrap();
+    let actuals = desk
+        .plan
+        .change("EX-1")
+        .unwrap()
+        .radius
+        .clone()
+        .unwrap()
+        .actuals
+        .unwrap();
+    assert_eq!((actuals.time_s, actuals.tokens), (Some(900), Some(2000)));
+    desk.line("radius set EX-1 --clear-estimate").unwrap();
+    assert_eq!(
+        desk.plan
+            .change("EX-1")
+            .unwrap()
+            .radius
+            .as_ref()
+            .unwrap()
+            .estimate,
+        None
+    );
+
+    // A name the risk record does not declare is refused, naming the declared ones.
+    let error = desk.line("radius set EX-1 --size modules=2").unwrap_err();
+    assert!(
+        error.message.contains(
+            "modules is not a size input the change pack's risk record declares; it declares \
+             files, diff_lines"
+        ),
+        "{error}"
+    );
+    let error = desk
+        .line("radius set EX-1 --complexity unknown=true")
+        .unwrap_err();
+    assert!(
+        error.message.contains("declares migration, concurrency"),
+        "{error}"
+    );
+    let error = desk
+        .line("radius set EX-1 --estimate-time 900,600")
+        .unwrap_err();
+    assert!(error.message.contains("likely amount is above"), "{error}");
+    for refused in [
+        "radius set EX-1 --size files",
+        "radius set EX-1 --size files=many",
+        "radius set EX-1 --complexity migration=maybe",
+        "radius set EX-1 --estimate-time 600",
+        "radius set EX-1 --estimate-tokens 1,x",
+        "radius set EX-1 --clear-estimate --estimate-time 1,2",
+    ] {
+        let words = std::iter::once("plan").chain(refused.split_whitespace());
+        assert!(Cli::try_parse_from(words).is_err(), "{refused}");
+    }
 }

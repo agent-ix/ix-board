@@ -101,6 +101,52 @@ pub struct Radius {
     /// How many builds it is expected to take.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_builds: Option<u32>,
+    /// Its size, by the inputs the change pack's risk record declares, such as files.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub size: BTreeMap<String, u64>,
+    /// Its yes-or-no complexity factors, by the names the risk record declares.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub complexity: BTreeMap<String, bool>,
+    /// What breaks, and for whom, if it goes wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consequence: Option<String>,
+    /// The time and tokens it is estimated to take; absent while there is no basis for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate: Option<Estimate>,
+    /// The time and tokens it took, recorded when its ticket closes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actuals: Option<Actuals>,
+}
+
+/// The time and tokens a change is estimated to take: the likely amount and a high one. A part
+/// that was never given is left out.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Estimate {
+    /// Likely seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_likely_s: Option<u64>,
+    /// High seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_high_s: Option<u64>,
+    /// Likely tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_likely: Option<u64>,
+    /// High tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_high: Option<u64>,
+}
+
+/// The time and tokens a change took. A part that was never given is left out.
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Actuals {
+    /// Seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_s: Option<u64>,
+    /// Tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
 }
 
 /// One ticket and its pull request in one repository.
