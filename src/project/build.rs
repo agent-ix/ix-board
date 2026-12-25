@@ -345,7 +345,9 @@ fn all_of(instants: &[(&str, &Instant)], latest: bool) -> Instant {
     }
     Instant::Estimate {
         span: earliest_latest(&spans, latest),
-        actual: false,
+        actual: instants
+            .iter()
+            .all(|(_, instant)| matches!(instant, Instant::Estimate { actual: true, .. })),
     }
 }
 
@@ -587,7 +589,21 @@ pub fn build(input: &Input<'_>) -> Projection {
         .filter_map(|ticket| projected.remove(ticket))
         .collect::<Vec<_>>();
 
-    let finish = overall(&scheduled, &open_ids);
+    let finish = if open_ids.is_empty() {
+        let recorded = batches
+            .iter()
+            .flat_map(|batch| &batch.tickets)
+            .chain(&unbatched)
+            .map(|ticket| (ticket.ticket.as_str(), &ticket.finish))
+            .collect::<Vec<_>>();
+        if recorded.is_empty() {
+            overall(&scheduled, &open_ids)
+        } else {
+            all_of(&recorded, true)
+        }
+    } else {
+        overall(&scheduled, &open_ids)
+    };
     let critical_path = CriticalPath {
         no_estimate: steps.is_empty().then(|| {
             if open_ids.is_empty() {
@@ -641,6 +657,15 @@ pub fn build(input: &Input<'_>) -> Projection {
         inputs: Inputs {
             log_stays: count(&input.log_journeys),
             history_stays: count(&input.plan_journeys),
+            observation_cutoff_ms: input
+                .log_journeys
+                .iter()
+                .chain(&input.plan_journeys)
+                .flat_map(|journey| &journey.visits)
+                .flat_map(|visit| [Some(visit.start), visit.end])
+                .flatten()
+                .max()
+                .map(|seconds| seconds * 1000),
             pull_requests: matched,
             lanes: input.lanes,
             lanes_source: input.lanes_source.to_owned(),

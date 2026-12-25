@@ -24,3 +24,7 @@ evaluate current scoped evidence. Historical events only trigger a recheck.
 | FR-058-AC-2 | Only an idle, unpaused lane with a closed turn, verified work inactivity, empty input, current session, exact ticket assignment and an actionable decision can receive one reminder. Recheck the scope and session before the request. Observation cannot spend a claim. A queued outcome does not establish delivery. | Test |
 | FR-058-AC-3 | `lead recover` reconciles an explicit program or lane. `--watch` anchors its work-event cursor before the initial read, coalesces a batch, and reconciles on the fleet tick interval for transitions without an event. `fleet tick --recovery` uses the same evaluation and requires an explicit program. Only explicit enforcement permits a wake. Preserve unknown evidence and handle replay without repeating a duty. | Test |
 | FR-058-AC-4 | Anchor work and coordination streams before reading live state. Coalesce relevant lane events and refresh only affected roster members. Discard raw tool chatter, foreign programs and unsupported event versions. Program changes, reconnects and the independent periodic deadline trigger full reconciliation. Events cannot authorize a wake. | Test |
+
+## Dependencies
+
+- FR-057 and FR-059, declared in the frontmatter relationships.

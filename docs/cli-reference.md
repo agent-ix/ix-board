@@ -637,7 +637,7 @@ ones. A figure with no record prints `not recorded` and why. Record the files a 
 ### ix-board flow round
 
 ```bash
-ix-board flow round --program P --store FILE [--record] [the sources of flow batch-report] [--json]
+ix-board flow round --program P --store FILE [--record] [--intervene ACTION --owner WHO --measure M --level L --expect-fall N] [the sources of flow batch-report] [--json]
 ```
 
 One improvement round of the program: time, builds, review rounds and findings by risk level with
@@ -646,6 +646,12 @@ changes proposed with the figures behind each, and whether each earlier proposal
 helped, did not, or is not yet measurable (fewer than 3 tickets finished since). Without
 `--record` it only prints; with it the round is appended as one JSON line to `FILE`, and the next
 round reads that file. Nothing edits a rule. `--json` is the `flow-round/1` record.
+
+`--intervene ACTION --owner WHO --measure M --level L --expect-fall N` records one intervention:
+the action, its owner, the measure's figure at that level now as the baseline, and the fall in the
+mean it is expected to bring. A later round judges it helped when the mean fell by at least `N`,
+did not when it fell less, and prints `insufficient evidence` while fewer than 3 tickets have
+finished since.
 
 A source the command line leaves out is read from `[flow]` of `~/.config/ix-board/config.toml`:
 `log`, `builds`, `tokens`, and `pack` for the change pack, with `{program}` in a value standing for
