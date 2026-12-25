@@ -562,3 +562,29 @@ fn the_json_carries_the_fields_of_effects_replans_logjams_and_plan() {
     has(&json["logjams"][0], &["ticket", "state", "waiting_seconds"]);
     has(&json["plan"][0], &["name", "state", "members", "level"]);
 }
+
+#[test]
+#[trace("FR-087-AC-8")]
+fn builds_and_tokens_in_the_configuration_may_be_lists_one_per_host() {
+    let home = Path::new("/h");
+    let bare = SourceArgs {
+        change_pack: None,
+        ..sources()
+    };
+    let config = flow_config(
+        "[flow]\nbuilds = [\"/titan/{program}.jsonl\", \"/gone/b.jsonl\"]\ntokens = \"/t/one.json\"\n",
+    );
+    let filled = with_defaults(bare.clone(), "FPC", Some(&config), Some(home)).unwrap();
+    assert_eq!(
+        filled.builds,
+        vec![
+            PathBuf::from("/titan/FPC.jsonl"),
+            PathBuf::from("/gone/b.jsonl")
+        ]
+    );
+    assert_eq!(filled.tokens, vec![PathBuf::from("/t/one.json")]);
+
+    let wrong = flow_config("[flow]\ntokens = [\"/a\", 3]\n");
+    let error = with_defaults(bare, "FPC", Some(&wrong), Some(home)).unwrap_err();
+    assert!(error.message.contains("[flow] tokens"), "{error}");
+}

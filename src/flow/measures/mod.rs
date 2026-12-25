@@ -329,6 +329,10 @@ pub struct TicketLine {
     /// Planned against actual.
     #[serde(flatten)]
     pub comparison: Comparison,
+    /// The build requests behind `builds.actual`, so a request shown against two tickets counts
+    /// once where tickets are added up.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub build_requests: BTreeSet<String>,
 }
 
 const NO_DEFECT_RECORD: &str = "no record of defects after merge exists";
@@ -483,6 +487,10 @@ pub fn ticket_line(
             reviews: review_sum(&report.reviews),
             quality: Figure::missing(NO_DEFECT_RECORD),
         },
+        build_requests: match &report.builds {
+            Figure::Recorded { value } => value.requests.clone(),
+            Figure::NotRecorded { .. } => BTreeSet::new(),
+        },
     }
 }
 
@@ -568,6 +576,22 @@ fn sum_reviews(lines: &[&TicketLine]) -> Figure<ReviewSum> {
     }
 }
 
+/// The builds of a set of tickets: the requests behind them, each once, where every ticket has a
+/// figure; `summed` says what is missing when one has not. A request shown against two tickets
+/// is one build.
+fn distinct_builds(lines: &[&TicketLine], summed: Figure<u64>) -> Figure<u64> {
+    match summed {
+        Figure::Recorded { .. } => Figure::Recorded {
+            value: lines
+                .iter()
+                .flat_map(|line| &line.build_requests)
+                .collect::<BTreeSet<_>>()
+                .len() as u64,
+        },
+        missing => missing,
+    }
+}
+
 /// The comparison of a set of tickets: each figure is the sum over all of them, or not recorded
 /// naming the tickets that lack it.
 #[must_use]
@@ -593,7 +617,7 @@ pub fn aggregate(lines: &[&TicketLine]) -> Comparison {
         planned_time_high_seconds: pick(|c| &c.planned_time_high_seconds),
         builds: Side {
             planned: pick(|c| &c.builds.planned),
-            actual: pick(|c| &c.builds.actual),
+            actual: distinct_builds(lines, pick(|c| &c.builds.actual)),
         },
         tokens: TokenSide {
             planned: pick(|c| &c.tokens.planned),

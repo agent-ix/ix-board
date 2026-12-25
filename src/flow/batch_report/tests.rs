@@ -218,3 +218,54 @@ fn a_landing_group_maps_to_the_tickets_of_its_batches() {
         members.iter().map(|ticket| ticket.to_uppercase()).collect();
     assert_eq!(map["L1"], want);
 }
+
+#[test]
+#[trace("FR-084-AC-8")]
+fn a_group_build_counts_once_in_the_batch_and_shows_against_each_member() {
+    let mut plan = plan();
+    plan.changes = ["SWM-1", "SWM-2"]
+        .map(|ticket| Change {
+            ticket: ticket.to_owned(),
+            ..plan.changes[0].clone()
+        })
+        .to_vec();
+    plan.batches[0].members = vec!["SWM-1".to_owned(), "SWM-2".to_owned()];
+    plan.landing_groups = vec![
+        serde_json::from_value(serde_json::json!({
+            "name": "L1", "repository": "o/r",
+            "members": [{"batch": "B", "joined_ms": 1}],
+            "status": serde_json::to_value(plan.batches[0].status.clone()).unwrap(),
+        }))
+        .unwrap(),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("builds.jsonl");
+    let line = serde_json::json!({
+        "store_id": "s", "request_id": "r1", "ticket": "L1", "host": "titan",
+        "queue_wait_seconds": 1.0, "run_seconds": 2.0, "failure_code": null,
+        "wait_cause": null, "queued_at_ms": 1, "ended_at_ms": 3,
+    });
+    std::fs::write(&file, line.to_string()).unwrap();
+    let report = report_of(
+        &args(
+            &[],
+            SourceArgs {
+                builds: vec![file],
+                ..sources()
+            },
+        ),
+        &plan,
+    )
+    .unwrap();
+    let batch = &report.batches[0];
+    let actual = |figure: &Figure<u64>| match figure {
+        Figure::Recorded { value } => *value,
+        Figure::NotRecorded { reason } => panic!("not recorded: {reason}"),
+    };
+    assert_eq!(actual(&batch.comparison.builds.actual), 1);
+    for ticket in &batch.tickets {
+        assert_eq!(actual(&ticket.comparison.builds.actual), 1);
+    }
+    let sources = report.build_sources.as_ref().unwrap();
+    assert_eq!((sources.matched, sources.unmatched), (1, 0));
+}

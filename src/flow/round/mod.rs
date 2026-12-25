@@ -871,6 +871,34 @@ fn declared(
         })
 }
 
+/// The `[flow]` key `key` as file names: one text or a list of them, with `{program}` replaced.
+/// Empty when the key is absent.
+fn declared_list(
+    config: Option<&toml::Value>,
+    key: &str,
+    program: &str,
+) -> Result<Vec<PathBuf>, FlowError> {
+    let Some(value) = config.and_then(|config| config.get("flow")?.get(key)) else {
+        return Ok(Vec::new());
+    };
+    let bad = || {
+        FlowError::new(
+            FlowCode::Pack,
+            format!("[flow] {key} in the configuration file must be a file name or a list of them"),
+        )
+    };
+    let path = |value: &toml::Value| {
+        value
+            .as_str()
+            .map(|text| PathBuf::from(text.replace("{program}", program)))
+            .ok_or_else(bad)
+    };
+    match value.as_array() {
+        Some(list) => list.iter().map(path).collect(),
+        None => path(value).map(|path| vec![path]),
+    }
+}
+
 /// `sources` with each one the caller left out filled in, so a scheduled round reads the same
 /// figures a hand-run one does: the flag, else the `[flow]` key of the configuration file
 /// (`log`, `builds`, `tokens`, and `pack` for the change pack; `{program}` in a value is the
@@ -891,16 +919,20 @@ fn with_defaults(
         sources.log = declared(config, "log", program)?;
     }
     if sources.builds.is_empty() {
-        sources.builds = declared(config, "builds", program)?
-            .or_else(|| under(".ix/ix-build/state/builds.jsonl"))
-            .into_iter()
-            .collect();
+        sources.builds = declared_list(config, "builds", program)?;
+        if sources.builds.is_empty() {
+            sources
+                .builds
+                .extend(under(".ix/ix-build/state/builds.jsonl"));
+        }
     }
     if sources.tokens.is_empty() {
-        sources.tokens = declared(config, "tokens", program)?
-            .or_else(|| under(".local/state/ix-team-exporter/session-cost.json"))
-            .into_iter()
-            .collect();
+        sources.tokens = declared_list(config, "tokens", program)?;
+        if sources.tokens.is_empty() {
+            sources
+                .tokens
+                .extend(under(".local/state/ix-team-exporter/session-cost.json"));
+        }
     }
     if sources.change_pack.is_none() {
         sources.change_pack = declared(config, "pack", program)?;

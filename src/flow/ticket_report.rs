@@ -5,7 +5,7 @@
 //! tokens, each read from its own record. A figure with no record prints "not recorded" and the
 //! reason; nothing is guessed or defaulted to zero (FR-084).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use clap::Args;
@@ -147,6 +147,10 @@ pub struct Builds {
     pub wait_causes: BTreeMap<String, usize>,
     /// Requests per host.
     pub hosts: BTreeMap<String, usize>,
+    /// The requests counted, as `store_id/request_id`: a request shown against two tickets is
+    /// counted once where tickets are added up.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub requests: BTreeSet<String>,
 }
 
 /// Tokens of one role and model.
@@ -208,6 +212,9 @@ pub struct Report {
     /// The build records read: requests matched and not, and how fresh each host and file is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_sources: Option<BuildSources>,
+    /// The token state files read and the latest record growth in each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub token_files: Vec<TokenFileFreshness>,
     /// Sources that were named and not read.
     pub unavailable: Vec<Unavailable>,
 }
@@ -348,6 +355,9 @@ pub(crate) fn builds(text: &str, tickets: &[String], groups: &GroupMembers) -> B
                 *figure.wait_causes.entry(cause.clone()).or_default() += 1;
             }
             *figure.hosts.entry(record.host.clone()).or_default() += 1;
+            figure
+                .requests
+                .insert(format!("{}/{}", record.store_id, record.request_id));
         }
     }
     read
@@ -528,16 +538,34 @@ fn joined(files: &[BuildFile]) -> String {
         .join("\n")
 }
 
+/// One token state file read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenFileFreshness {
+    /// Its path.
+    pub file: String,
+    /// The latest `last_grew` of its durable records; none when it holds none.
+    pub latest_last_grew: Option<i64>,
+}
+
+/// The durable token records of the state files read.
+#[derive(Debug, Default)]
+struct TokenRead {
+    records: Vec<TokenRecord>,
+    files: Vec<TokenFileFreshness>,
+}
+
 /// The durable token records of every state file that could be read, with the same per-file
-/// rule as [`read_build_files`].
+/// rule as [`read_build_files`]. A series life (its labels and `born`) found in two files counts
+/// once, with the record that grew later.
 fn read_token_files(
     paths: &[PathBuf],
     note: &mut impl FnMut(&str, &str),
-) -> Result<Vec<TokenRecord>, String> {
+) -> Result<TokenRead, String> {
     if paths.is_empty() {
         return Err("no --tokens named".to_owned());
     }
-    let mut records = Vec::new();
+    let mut read = TokenRead::default();
+    let mut at: HashMap<(SeriesKey, i64), usize> = HashMap::new();
     let mut failures = Vec::new();
     for path in paths {
         match read_token_records(path) {
@@ -548,7 +576,25 @@ fn read_token_files(
                 note("durable token records", &reason);
                 failures.push(reason);
             }
-            Ok(found) => records.extend(found),
+            Ok(found) => {
+                read.files.push(TokenFileFreshness {
+                    file: path.display().to_string(),
+                    latest_last_grew: found.iter().map(|record| record.last_grew).max(),
+                });
+                for record in found {
+                    let key = (record.series.clone(), record.born);
+                    match at.get(&key) {
+                        Some(&index) if read.records[index].last_grew < record.last_grew => {
+                            read.records[index] = record;
+                        }
+                        Some(_) => {}
+                        None => {
+                            at.insert(key, read.records.len());
+                            read.records.push(record);
+                        }
+                    }
+                }
+            }
             Err(error) => {
                 let reason = format!("{}: {error}", path.display());
                 note("durable token records", &reason);
@@ -559,7 +605,7 @@ fn read_token_files(
     if failures.len() == paths.len() {
         return Err(failures.join("; "));
     }
-    Ok(records)
+    Ok(read)
 }
 
 impl Report {
@@ -636,11 +682,27 @@ impl Report {
             }
         }
         lines.extend(render_build_sources(self.build_sources.as_ref(), ""));
+        lines.extend(render_token_files(&self.token_files, ""));
         for source in &self.unavailable {
             lines.push(format!("NOT READ {}: {}", source.source, source.reason));
         }
         lines.join("\n")
     }
+}
+
+/// The lines for the token state files read.
+pub(super) fn render_token_files(files: &[TokenFileFreshness], prefix: &str) -> Vec<String> {
+    files
+        .iter()
+        .map(|file| {
+            format!(
+                "{prefix}token file {}: latest record grew {}",
+                file.file,
+                file.latest_last_grew
+                    .map_or_else(|| "never".to_owned(), |at| at.to_string())
+            )
+        })
+        .collect()
 }
 
 /// The lines for the build records read, none when no file was read.
@@ -733,6 +795,7 @@ pub(super) struct Gathered {
     log: Result<Vec<(i64, Observation)>, String>,
     builds: Result<BTreeMap<String, Builds>, String>,
     build_sources: Option<BuildSources>,
+    token_files: Vec<TokenFileFreshness>,
     durable: Result<Vec<TokenRecord>, String>,
     live: Result<BTreeMap<SeriesKey, Counts>, String>,
     tracker: Result<Box<dyn Tracker>, String>,
@@ -748,6 +811,11 @@ impl Gathered {
     /// Where the build records came from, when any file was read.
     pub(super) fn build_sources(&self) -> Option<BuildSources> {
         self.build_sources.clone()
+    }
+
+    /// The token state files read and how fresh each is.
+    pub(super) fn token_files(&self) -> Vec<TokenFileFreshness> {
+        self.token_files.clone()
     }
 }
 
@@ -840,7 +908,10 @@ pub(super) fn gather(
         });
         read.per_ticket
     });
-    let durable = read_token_files(&args.tokens, &mut note);
+    let (durable, token_files) = match read_token_files(&args.tokens, &mut note) {
+        Ok(read) => (Ok(read.records), read.files),
+        Err(reason) => (Err(reason), Vec::new()),
+    };
     let live: Result<BTreeMap<SeriesKey, Counts>, String> = match args.live_since {
         Some(window) => {
             let until = super::sources::now();
@@ -883,6 +954,7 @@ pub(super) fn gather(
         log,
         builds,
         build_sources,
+        token_files,
         durable,
         live,
         tracker,
@@ -997,6 +1069,7 @@ pub(super) fn run(args: &TicketReportArgs, json: bool) -> Result<bool, FlowError
         format: "flow-ticket-report/1".to_owned(),
         tickets,
         build_sources: gathered.build_sources(),
+        token_files: gathered.token_files(),
         unavailable: gathered.unavailable,
     };
     print(&report, report.render_text(), json);

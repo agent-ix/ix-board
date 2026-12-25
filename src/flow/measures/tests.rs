@@ -182,6 +182,15 @@ fn missing<T>() -> Figure<T> {
     Figure::missing("none")
 }
 
+/// A request id no other call returns, so tickets built apart share no request.
+fn unique_request() -> String {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    format!(
+        "s/{}",
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 fn report(builds: Option<usize>) -> TicketReport {
     TicketReport {
         ticket: "T".to_owned(),
@@ -191,6 +200,7 @@ fn report(builds: Option<usize>) -> TicketReport {
         builds: builds.map_or_else(missing::<Builds>, |count| Figure::Recorded {
             value: Builds {
                 count,
+                requests: (0..count).map(|_| unique_request()).collect(),
                 ..Builds::default()
             },
         }),

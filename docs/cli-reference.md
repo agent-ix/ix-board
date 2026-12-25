@@ -1,4 +1,3 @@
-| *build records* | with `--builds`, the report also gives the requests matched to an asked ticket and those not, the latest record of each host and each file, and the file's modification time; `flow batch-report` also shows a build submitted with a landing group as its ticket against each member ticket, counted once in the matched total (the `build_sources` field of the JSON) |
 ---
 type: reference
 ---
