@@ -16,7 +16,9 @@ provenance:
 
 ## Description
 
-`ix-board plan project --program <P> --change-pack <DIR> [--log <FILE>]… [--lanes <N>]` SHALL print, for the program's stored plan (FR-075), its landing groups, batches and tickets with the pull requests of each ticket, each one's merge order, its current stage, what it waits for, and when it is projected to start and finish, as a median and a range. It writes nothing: not the plan, not the program, not a log.
+`ix-board plan project --program <P> [--change-pack <DIR>] [--log <FILE>]… [--lanes <N>] [--no-pull-requests] [--merged-within <T>]` SHALL print, for the program's stored plan (FR-075), its landing groups, batches and tickets with the pull requests of each ticket, each one's merge order, its current stage, what it waits for, and when it is projected to start and finish, as a median and a range. It writes nothing: not the plan, not the program, not a log.
+
+`--change-pack` may be given as `IX_BOARD_PLAN_CHANGE_PACK`. `--no-pull-requests` skips the GitHub read, and `--merged-within` bounds the merged pull requests read. The projection reports where its lanes came from as `lanes_source`: `flag`, `roster`, or `assumed` when the program names no lanes.
 
 The same projection is printed as JSON with `--json`: one type, `plan-projection/1`, which a timeline draws. The estimates are made here and nowhere else.
 
@@ -28,11 +30,11 @@ A stage's duration for a ticket is the time the ticket spent in the state, revis
 
 ### What is left of a ticket
 
-The stages left are the shortest run of declared moves from its state to the state most finished changes ended in. Time off that run, such as a fix after review or a block, is added as `rework`: the median and quartiles of what finished changes spent off the run. Stages at the start of the run that no stay was ever recorded in are the wait for a lane, which the schedule models, and count as zero. The time already spent in the current stage is taken off.
+The stages left are the shortest run of declared moves from its state to the state most finished changes ended in. Time off that run, such as a fix after review or a block, is added as `rework`: the median and quartiles of what finished changes spent off the run. Stages at the start of the run that no stay was ever recorded in are the wait for a lane, which the schedule models, and count as zero. The time already spent in the current stage is taken off that stage alone, so a stage that has overrun its estimate leaves the later stages whole. A stage with one or two stays is thin history, reported as `no estimate`; only a stage with no stay at all counts as zero. A ticket now in a stage off the run has that stage's remaining time on its run and also the rework allowance, which is conservative. A final state is taken as the end whatever it is called; a cancelled state is not told apart until packs declare one.
 
 ### Schedule
 
-Tickets are scheduled in landing order on `--lanes` lanes, else the program's lanes with their slots. A ticket a lane already holds keeps its lane until it finishes. Another starts when a lane is free and every ticket it waits on is done. A hold on a ticket or batch of the plan is a wait on it; a hold on anything else, or none named, gives `no estimate` with the hold's reason. A ticket does not finish before the ticket merged before it, within its batch and its landing group. A ticket that waits on a ticket without an estimate has none and says so. The schedule is run for the median stages and for the quicker and the slower quarter, which give the range.
+Tickets are scheduled in landing order on `--lanes` lanes, else the program's lanes with their slots. A ticket a lane already holds keeps its lane until its own work is done; a ticket delayed by merge order frees its lane then, not at its merge-ordered finish. Only a ticket's own lane counts: a batch's lane is not given to its members. Another starts when a lane is free and every ticket it waits on is done. A hold on a ticket or batch of the plan is a wait on it. A batch's own hold is in the batch's states, so its members wait on what it names and are routed from their own states; a hold on anything else, or none named, gives `no estimate` with the hold's reason. A ticket does not finish before the ticket merged before it, within its batch and its landing group. A ticket that waits on a ticket without an estimate has none and says so. The schedule is run for the median stages and for the quicker and the slower quarter, which give the range.
 
 Dependencies are the plan's holds and merge order. Tracker blocked-by relations are not read.
 

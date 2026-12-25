@@ -132,7 +132,7 @@ fn one_lane_queues_the_second_ticket_behind_the_running_one() {
     // Making has stays 100..130 (median 115): 85 s left of it, then Checking 40 s.
     let first = finish_of(&projection, "X-1").span().unwrap();
     assert_eq!(first.median_ms, NOW_MS + 125_000);
-    // The second starts when the lane frees. It has sat 5 s in Listed, so it needs 5+20+30+115+40.
+    // The second starts when the lane frees. It has sat 5 s in Listed, so it needs (10+20+30+115+40) - 5.
     let second = finish_of(&projection, "X-2").span().unwrap();
     assert_eq!(second.median_ms, NOW_MS + 125_000 + 210_000);
     assert!(second.low_ms < second.median_ms && second.median_ms < second.high_ms);
@@ -213,6 +213,11 @@ fn thin_history_is_no_estimate_not_a_guess() {
     assert!(reason.contains("needs 3"), "{reason}");
     assert!(projection.backtest.no_estimate.is_some());
     assert!(projection.critical_path.no_estimate.is_some());
+    let json = serde_json::to_string(&projection).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Projection>(&json).unwrap(),
+        projection
+    );
 }
 
 #[test]
@@ -224,7 +229,9 @@ fn the_backtest_predicts_each_finished_journey_from_the_others() {
     // Actual times are 100 + making; each is predicted by the median of the other three, so the errors are 20, 10, 10 and 20 seconds.
     assert_eq!(test.median_abs_error_seconds, Some(15));
     assert_eq!(test.median_signed_error_seconds, Some(0));
-    assert!(test.within_range <= 4);
+    // Of the four, the predicted ranges (low to high) hold the actual 210 and 220 s of the
+    // journeys with 110 and 120 s in Making, and miss 200 and 230.
+    assert_eq!(test.within_range, 2);
 }
 
 #[test]
@@ -283,4 +290,69 @@ fn the_json_is_one_type_that_reads_back() {
     let back: Projection = serde_json::from_str(&json).unwrap();
     assert_eq!(back, projection);
     assert!(json.contains("\"format\":\"plan-projection/1\""));
+}
+
+#[test]
+#[implements("FR-083-AC-3")]
+fn an_overrun_stage_leaves_the_later_stages_whole() {
+    let plan = Plan {
+        changes: vec![change("X-1", "Making", NOW_MS - 300_000, Some("lane-a"))],
+        batches: vec![batch("b", &["X-1"])],
+        ..Plan::default()
+    };
+    let projection = project(&plan, four_finished(), 1);
+    // Making (median 115 s) has run 300 s: it is due now, and Checking (40 s) is still ahead.
+    let span = finish_of(&projection, "X-1").span().unwrap();
+    assert_eq!(span.median_ms, NOW_MS + 40_000);
+    assert_eq!(span.low_ms, NOW_MS + 40_000);
+    assert_eq!(span.high_ms, NOW_MS + 40_000);
+}
+
+#[test]
+#[implements("FR-083-AC-4")]
+fn a_batch_hold_makes_members_wait_on_it_without_routing_through_the_batch_state() {
+    let mut plan = plan_of_two();
+    plan.batches[0].status.state = "Frozen".to_owned();
+    plan.batches[0].status.wait = Some(Wait {
+        reason: "batch waits for X-1".to_owned(),
+        on: Some("X-1".to_owned()),
+        since_ms: NOW_MS,
+        by: "me".to_owned(),
+        resumes_to: "Frozen".to_owned(),
+    });
+    let projection = project(&plan, four_finished(), 4);
+    let ticket = |id: &str| {
+        projection.batches[0]
+            .tickets
+            .iter()
+            .find(|t| t.ticket == id)
+            .unwrap()
+    };
+    // X-2 starts after X-1's finish
+    // and keeps its own state: 5 s of Listed taken off, then the rest of the path.
+    let second = ticket("X-2");
+    assert!(second.finish.reason().is_none(), "{:?}", second.finish);
+    assert!(second.waits_for.iter().any(|w| w.kind == "hold"));
+    assert_eq!(
+        second.finish.span().unwrap().median_ms,
+        NOW_MS + 125_000 + 210_000
+    );
+}
+
+#[test]
+#[implements("FR-083-AC-3")]
+fn a_batch_lane_does_not_make_every_member_run() {
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Making", NOW_MS - 30_000, None),
+            change("X-2", "Making", NOW_MS - 30_000, None),
+        ],
+        batches: vec![batch("b", &["X-1", "X-2"])],
+        ..Plan::default()
+    };
+    plan.batches[0].status.lane = Some("lane-a".to_owned());
+    let projection = project(&plan, four_finished(), 1);
+    let first = finish_of(&projection, "X-1").span().unwrap();
+    let second = finish_of(&projection, "X-2").span().unwrap();
+    assert!(first.median_ms < second.median_ms);
 }

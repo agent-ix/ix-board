@@ -73,11 +73,13 @@ fn layout(plan: &Plan) -> Layout<'_> {
     let mut batches = Vec::new();
     let mut seen = BTreeSet::new();
     for group in &plan.landing_groups {
-        for (index, member) in group.members.iter().enumerate() {
+        let mut position = 0;
+        for member in &group.members {
             if let Some(batch) = plan.batch(&member.batch)
                 && seen.insert(batch.name.as_str())
             {
-                batches.push((batch, Some(group.name.as_str()), Some(index + 1)));
+                position += 1;
+                batches.push((batch, Some(group.name.as_str()), Some(position)));
             }
         }
     }
@@ -287,10 +289,14 @@ fn remaining(
             no_estimate: None,
         });
     }
+    // The elapsed time comes off the current stage only, so a stage that has overrun its
+    // estimate leaves the later stages whole.
+    let current = stages.first();
+    let spent = |stage: Option<i64>| elapsed.min(stage.unwrap_or_default());
     let result = Remaining {
-        low: (total.low - elapsed).max(0) + allowance_low,
-        median: (total.median - elapsed).max(0) + allowance_median,
-        high: (total.high - elapsed).max(0) + allowance_high,
+        low: total.low - spent(current.and_then(|s| s.low_seconds)) + allowance_low,
+        median: total.median - spent(current.and_then(|s| s.median_seconds)) + allowance_median,
+        high: total.high - spent(current.and_then(|s| s.high_seconds)) + allowance_high,
     };
     (stages, Ok(result))
 }
@@ -383,17 +389,23 @@ pub fn build(input: &Input<'_>) -> Projection {
     for ticket in &order {
         let place = &layout.places[ticket];
         let change = place.change;
-        let wait = change
-            .status
-            .wait
-            .as_ref()
-            .or_else(|| place.batch.and_then(|batch| batch.status.wait.as_ref()));
-        let lane = change
-            .status
-            .lane
-            .as_ref()
-            .or_else(|| place.batch.and_then(|batch| batch.status.lane.as_ref()));
-        let (stages, left) = remaining(input, &known, end.as_deref(), change, wait, rework);
+        // A ticket's own hold decides where its route starts. A batch's hold is in the batch's
+        // own states, so a member only waits on what the batch waits on and keeps its own state.
+        // A lane belongs to the ticket that holds it, never to the batch.
+        let own_wait = change.status.wait.as_ref();
+        let batch_wait = place
+            .batch
+            .and_then(|batch| batch.status.wait.as_ref())
+            .filter(|_| own_wait.is_none());
+        let wait = own_wait.or(batch_wait);
+        let lane = change.status.lane.as_ref();
+        let (stages, mut left) = remaining(input, &known, end.as_deref(), change, own_wait, rework);
+        if let Some(batch_wait) = batch_wait
+            && left.is_ok()
+            && held_on(input.plan, batch_wait).is_none()
+        {
+            left = Err(hold_text(batch_wait));
+        }
         stages_of.insert(ticket, stages);
         let mut after = wait
             .and_then(|wait| held_on(input.plan, wait))

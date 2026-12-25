@@ -114,10 +114,7 @@ pub fn path_total(
         .iter()
         .map(|stage| of(known, stage))
         .collect::<Vec<_>>();
-    let queued = stages
-        .iter()
-        .take_while(|stage| stage.median_seconds.is_none())
-        .count();
+    let queued = stages.iter().take_while(|stage| stage.samples == 0).count();
     if queued > 0 && queued == stages.len() {
         return Err(stages[0].no_estimate.clone().unwrap_or_default());
     }
@@ -245,5 +242,39 @@ mod tests {
         ];
         assert_eq!(stages(&stays, Some("D"))["S"].median_seconds, Some(2));
         assert_eq!(median(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use ix_trace_rs::implements;
+
+    use super::*;
+
+    fn stays_of(stage: &str, seconds: &[i64]) -> Vec<Stay> {
+        seconds
+            .iter()
+            .enumerate()
+            .map(|(at, seconds)| Stay {
+                item: format!("{stage}{at}"),
+                stage: stage.to_owned(),
+                seconds: *seconds,
+            })
+            .collect()
+    }
+
+    #[test]
+    #[implements("FR-083-AC-2")]
+    fn a_leading_stage_with_thin_history_is_no_estimate_and_one_never_seen_is_the_lane_wait() {
+        let path = vec!["A".to_owned(), "B".to_owned()];
+        let mut stays = stays_of("B", &[10, 20, 30]);
+        // No stay was ever recorded in A: it is the wait for a lane and counts as zero.
+        let known = stages(&stays, None);
+        let total = path_total(&known, &path).unwrap();
+        assert_eq!((total.queued, total.median), (1, 20));
+        // Two stays in A is thin history and is reported, not projected as zero.
+        stays.extend(stays_of("A", &[5, 6]));
+        let reason = path_total(&stages(&stays, None), &path).unwrap_err();
+        assert!(reason.contains("2 finished stay(s) in A"), "{reason}");
     }
 }
