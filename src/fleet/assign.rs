@@ -819,7 +819,7 @@ fn prepare(
         }
         (Some(orchestrator), caller) => {
             return Err(AssignError::NotOrchestrator(format!(
-                "the program orchestrator is {orchestrator}; the caller is {}",
+                "the program assigner (orchestrator, else coordinator) is {orchestrator}; the caller is {}",
                 caller
                     .as_ref()
                     .map_or_else(|| "unknown".to_owned(), ToString::to_string)

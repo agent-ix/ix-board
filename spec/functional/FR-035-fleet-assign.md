@@ -30,7 +30,7 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 3. When the exact text fits, the command sends one relay message whose body contains, per ticket in order, the
    identifier, title, state, description and acceptance criteria exactly as read,
    plus the queue position. The message carries no deadline and asks for no receipt.
-4. The command writes the lane scope through relay-core. ix-board accepts the write only from the caller that is the `orchestrator` of a registered program whose roster lists the lane (an accidental-write guard, not authentication); the relay refuses a lane on a stale host with `host_registry_stale`. The command SHALL check both conditions before sending, report a refusal and exit non-zero without sending.
+4. The command writes the lane scope through relay-core. ix-board accepts the write only from the caller that is the `orchestrator` (the `coordinator` when the program names no orchestrator) of a registered program whose roster lists the lane (an accidental-write guard, not authentication); the relay refuses a lane on a stale host with `host_registry_stale`. The command SHALL check both conditions before sending, report a refusal and exit non-zero without sending.
 5. The relay reserves tickets and queues the message to the verified, unpaused lane
    in one transaction against the observed lane revision. A rejected transaction
    leaves the previous scope unchanged and records no ledger row. Repeating the
@@ -79,7 +79,7 @@ The command SHALL NOT store assignments in `PLAN-*.md` or any prose file.
 | FR-035-AC-4 | A ticket in another lane's assignment is refused with that lane named and no send; when that lane is on no program roster the refusal says so and names `scope clear --lane`; an unreadable, Done, Canceled or merged ticket fails before any send. | Test |
 | FR-035-AC-5 | A successful `assign` prints `sent` and exits 0 without waiting and without reading any receipt. | Test |
 | FR-035-AC-7 | A second `assign` replaces the stored list and the ledger retains both lists with timestamps. A replay of the current assignment retains its original row. Distinct claims for the same lane and millisecond retain separate rows even when both ticket lists are empty. | Test |
-| FR-035-AC-8 | A caller that is not the program's `orchestrator`, and a lane the relay marks stale (`host_registry_stale`), each make the command exit non-zero before any send and write no list. | Test |
+| FR-035-AC-8 | A caller that is not the program's `orchestrator` (else its `coordinator`), and a lane the relay marks stale (`host_registry_stale`), each make the command exit non-zero before any send and write no list. | Test |
 | FR-035-AC-9 | A first ticket id of 65 bytes fails before any send. | Test |
 | FR-035-AC-13 | A compact reference over 4096 bytes, ticket text with an unsafe character, the caller's own lane and a lane with several registered sessions are each refused before any send. | Test |
 | FR-035-AC-14 | A ledger write failure after enqueue prints `queued, ledger_unwritable` and exits 4. The exit codes follow behavior 12. | Test |

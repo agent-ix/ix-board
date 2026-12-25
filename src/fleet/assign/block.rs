@@ -374,7 +374,7 @@ pub fn seed_block(
         .is_some_and(|(orchestrator, caller)| same_lane(orchestrator, &caller.to_string()))
     {
         return Err(AssignError::NotOrchestrator(
-            "only the program orchestrator seeds a Block".into(),
+            "only the program assigner (orchestrator, else coordinator) seeds a Block".into(),
         ));
     }
     let issues = validate_tickets(request, batch)?;
