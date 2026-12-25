@@ -110,6 +110,16 @@ pub(super) fn gather(
         let records = fetch(host, RECORDS_AT);
         let state = fetch(host, STATE_AT);
         let mut present = false;
+        // The cache outlives a round: a file this round did not fetch must not be read from an
+        // earlier one.
+        for name in ["session-cost.records.jsonl", "session-cost.json"] {
+            let stale = dir.join(name);
+            match std::fs::remove_file(&stale) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(io(&stale, &error)),
+            }
+        }
         for (name, label, result) in [
             (
                 "session-cost.records.jsonl",

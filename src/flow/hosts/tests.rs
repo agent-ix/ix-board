@@ -132,3 +132,38 @@ fn a_host_name_that_could_be_an_ssh_option_is_refused() {
         assert!(error.message.contains("[flow] hosts"), "{error}");
     }
 }
+
+#[test]
+#[trace("FR-087-AC-9")]
+fn a_token_file_not_fetched_this_round_is_not_read_from_the_last_one() {
+    let cache = tempfile::tempdir().unwrap();
+    let hosts = ["titan".to_owned()];
+    gather(&hosts, cache.path(), &fetch, &mut |_| {}).unwrap();
+    assert!(cache.path().join("titan/session-cost.json").exists());
+
+    let records_only = |host: &str, tail: &str| {
+        if tail == STATE_AT {
+            Err(format!("cat: {tail}: No such file or directory"))
+        } else {
+            fetch(host, tail)
+        }
+    };
+    let gathered = gather(&hosts, cache.path(), &records_only, &mut |_| {}).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cache.path().join("titan/session-cost.json")).unwrap(),
+        ""
+    );
+    assert_eq!(gathered.tokens.len(), 1);
+
+    let nothing = |_: &str, tail: &str| -> Result<String, String> {
+        Err(format!("cat: {tail}: No such file or directory"))
+    };
+    let gathered = gather(&hosts, cache.path(), &nothing, &mut |_| {}).unwrap();
+    assert!(gathered.tokens.is_empty());
+    assert!(
+        !cache
+            .path()
+            .join("titan/session-cost.records.jsonl")
+            .exists()
+    );
+}
