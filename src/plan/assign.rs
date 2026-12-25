@@ -50,6 +50,8 @@ pub struct Recorded {
     pub batch: String,
     /// The program's revision with the record in it.
     pub revision: u64,
+    /// What the assignment left waiting for a move it does not make, in words.
+    pub notes: Vec<String>,
     before: Plan,
     after: Plan,
 }
@@ -120,11 +122,11 @@ pub(super) fn record_with(
     let seen = RefCell::new(None);
     let changed = write_plan(store, rules, &write, |editor| {
         let before = editor.plan.clone();
-        let batch = record_in(editor, wanted)?;
-        *seen.borrow_mut() = Some((before, editor.plan.clone(), batch));
+        let (batch, notes) = record_in(editor, wanted)?;
+        *seen.borrow_mut() = Some((before, editor.plan.clone(), batch, notes));
         Ok(())
     })?;
-    let (before, after, batch) = seen
+    let (before, after, batch, notes) = seen
         .into_inner()
         .ok_or_else(|| PlanError::new(PlanCode::Store, "nothing was applied"))?;
     Ok(Recorded {
@@ -132,13 +134,14 @@ pub(super) fn record_with(
         lane: wanted.lane.clone(),
         batch,
         revision: changed.revision,
+        notes,
         before,
         after,
     })
 }
 
 /// The edits of one recording, on a copy of the plan.
-fn record_in(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanError> {
+fn record_in(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<(String, Vec<String>), PlanError> {
     let missing = wanted
         .tickets
         .iter()
@@ -183,11 +186,44 @@ fn record_in(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanErr
     if !wanted.waits_on.is_empty() && waits {
         editor.batch_waits_on(&batch, &wanted.waits_on)?;
     }
-    for ticket in &wanted.tickets {
-        editor.assign_on(ticket, &wanted.lane)?;
+    let mut notes = Vec::new();
+    for id in wanted.tickets.iter().chain([&batch]) {
+        let before = editor
+            .plan
+            .status(id)
+            .map(|status| (status.state.clone(), status.lane.is_some()));
+        editor.assign_on(id, &wanted.lane)?;
+        let first = before.as_ref().is_some_and(|(_, laned)| !laned);
+        let state = before.as_ref().map(|(state, _)| state.as_str());
+        if let Some(note) = first.then(|| waiting_note(editor, id, state)).flatten() {
+            notes.push(note);
+        }
     }
-    editor.assign_on(&batch, &wanted.lane)?;
-    Ok(batch)
+    Ok((batch, notes))
+}
+
+/// Says that `id` stayed in its state because no move the pack makes on assignment is declared
+/// from there, and which moves its lifecycle does declare from there.
+fn waiting_note(editor: &Editor<'_>, id: &str, before: Option<&str>) -> Option<String> {
+    let status = editor.plan.status(id)?;
+    if before != Some(status.state.as_str()) || status.wait.is_some() {
+        return None;
+    }
+    let kind = if editor.plan.change(id).is_some() {
+        Kind::Change
+    } else {
+        Kind::Batch
+    };
+    let lifecycle = editor.rules().lifecycle(kind, id, status).ok()?;
+    if lifecycle.is_final(&status.state) {
+        return None;
+    }
+    let open = lifecycle.operations(&status.state);
+    Some(format!(
+        "{id} stays {}: assignment makes no move from there; moves open from it: {}",
+        status.state,
+        open.join(", ")
+    ))
 }
 
 /// The batch the tickets are worked in: the one they are all in, else a new one holding them.

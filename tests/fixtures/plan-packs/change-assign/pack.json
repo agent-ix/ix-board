@@ -30,7 +30,6 @@
   ],
   "closes_ticket": { "checked": true, "closed": false },
   "operations": {
-    "clear": { "on_assign": true },
     "assign": { "on_assign": true },
     "begin": { "on_assign": true },
     "observe_done": { "observes": true, "when": { "merged": true } },

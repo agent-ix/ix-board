@@ -1298,15 +1298,24 @@ impl<'a> Editor<'a> {
             }
             made.insert(operation);
         }
-        if !laned
-            && self
-                .plan
-                .status(id)
-                .is_some_and(|status| status.lane.as_deref() != Some(lane.as_str()))
-        {
+        // An item whose lifecycle declares assigning only from another state is recorded and
+        // takes the lane when it gets there.
+        if !laned && self.may_take_lane(id, &lane)? {
             self.assign(id, Some(&lane))?;
         }
         Ok(())
+    }
+
+    /// Whether `id` does not hold `lane` yet and its lifecycle lets the lane be set from its state:
+    /// it declares no assigning, or declares it from the state the item is in.
+    fn may_take_lane(&self, id: &str, lane: &str) -> Result<bool, PlanError> {
+        let (kind, status) = item(&self.plan, id)?;
+        if status.lane.as_deref() == Some(lane) {
+            return Ok(false);
+        }
+        let lifecycle = self.rules.lifecycle(kind, id, status)?;
+        Ok(lifecycle.declared_from(ASSIGN).is_empty()
+            || lifecycle.moves(&status.state, ASSIGN).next().is_some())
     }
 
     /// The operation in `wanted`, not yet `made`, that the lifecycle declares from the item's

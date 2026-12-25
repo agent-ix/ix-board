@@ -2280,7 +2280,12 @@ fn run_fleet_assign(
             recorded,
             outcome,
         ) {
-            Ok(()) if sent.is_ok() => eprintln!("plan: recorded in batch {}", recorded.batch),
+            Ok(()) if sent.is_ok() => {
+                eprintln!("plan: recorded in batch {}", recorded.batch);
+                for note in &recorded.notes {
+                    eprintln!("plan: {note}");
+                }
+            }
             Ok(()) => {}
             Err(error) => eprintln!("plan: the record of the assignment is left as it is: {error}"),
         }

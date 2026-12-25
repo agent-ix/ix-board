@@ -3603,8 +3603,14 @@ fn assign_desk(count: usize) -> (Desk, Sources) {
 #[trace("FR-075-AC-23")]
 fn giving_an_item_to_a_lane_makes_the_moves_the_pack_marks_one_after_another() {
     let (mut desk, _) = assign_desk(2);
+    // Assignment approves nothing: a change that is not cleared is recorded, stays where it is
+    // and takes no lane.
+    desk.done("fleet assign", |e| e.assign_on("EX-2", LANE));
+    assert_eq!(desk.state("EX-2"), "Listed");
+    assert_eq!(desk.plan.status("EX-2").unwrap().lane, None);
+    // Once cleared, `assign` and `begin` are marked; the lifecycle allows them in that order only.
+    desk.moves("EX-1", &["clear"]);
     desk.done("fleet assign", |e| e.assign_on("EX-1", LANE));
-    // `clear`, `assign` and `begin` are marked; the lifecycle allows them in that order only.
     assert_eq!(desk.state("EX-1"), "Making");
     assert_eq!(
         desk.plan.status("EX-1").unwrap().lane.as_deref(),
@@ -3618,6 +3624,13 @@ fn giving_an_item_to_a_lane_makes_the_moves_the_pack_marks_one_after_another() {
         .map(|e| e.operation.as_deref().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(made, ["clear", "assign", "begin"]);
+    let marked = desk
+        .plan
+        .history
+        .iter()
+        .filter(|e| e.item == "EX-1" && e.command == "fleet assign" && e.operation.is_some())
+        .count();
+    assert_eq!(marked, 2);
     // Giving it to the same lane again moves and records nothing.
     assert!(
         desk.done("fleet assign", |e| e.assign_on("EX-1", LANE))
@@ -3967,7 +3980,7 @@ fn an_assignment_is_recorded_once_undone_when_refused_and_linked_when_sent() {
         plan.status("batch-ex-1").unwrap().lane.as_deref(),
         Some(LANE)
     );
-    assert_eq!(plan.status("EX-1").unwrap().state, "Making");
+    assert_eq!(plan.status("EX-1").unwrap().state, "Listed");
 
     // The same assignment again adds neither tickets nor a batch.
     let again = record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
@@ -4142,6 +4155,14 @@ fn a_recorded_assignment_carries_its_waits_dependencies_and_risk() {
         reason: "a format another tool reads".to_owned(),
     });
     let recorded = record_with(&mut store, PROGRAM, &rules, "tester", &ask).unwrap();
+    assert!(
+        recorded
+            .notes
+            .iter()
+            .any(|note| note.contains("EX-1 stays Listed")),
+        "{:?}",
+        recorded.notes
+    );
     let plan = stored(&mut store).1;
     let batch = plan.batch(&recorded.batch).unwrap();
     assert_eq!(batch.members, ["EX-1", "EX-2"]);
@@ -4150,7 +4171,8 @@ fn a_recorded_assignment_carries_its_waits_dependencies_and_risk() {
         let radius = plan.change(ticket).unwrap().radius.as_ref().unwrap();
         assert_eq!(radius.depends_on, ["EX-5"]);
         assert_eq!(radius.risk.as_ref().unwrap().level, "wide");
-        assert_eq!(plan.status(ticket).unwrap().lane.as_deref(), Some(LANE));
+        assert_eq!(plan.status(ticket).unwrap().lane, None);
+        assert_eq!(plan.status(ticket).unwrap().state, "Listed");
     }
     assert_eq!(
         plan.status(&recorded.batch).unwrap().lane.as_deref(),
@@ -4285,9 +4307,10 @@ fn a_guard_that_refuses_an_assignment_move_refuses_the_assignment() {
     let sources = Sources::at("aaa");
     let mut desk = Desk::new(assign_rules_saying(&sources, Verdict::Broken));
     desk.add(1);
+    desk.moves("EX-1", &["clear"]);
     let error = desk.refused(|e| e.assign_on("EX-1", LANE));
     assert!(error.message.contains("TakeOnlyCleared"), "{error}");
-    assert_eq!(desk.state("EX-1"), "Listed");
+    assert_eq!(desk.state("EX-1"), "Cleared");
     assert_eq!(desk.plan.status("EX-1").unwrap().lane, None);
 }
 
