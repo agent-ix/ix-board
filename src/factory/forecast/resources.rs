@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright (C) 2026 Agent-IX
+
+//! Derive the stage reservations once, before the bootstrap runs.
+
+use std::collections::BTreeMap;
+
+use ix_trace_rs::implements;
+
+use super::{Availability, Constraint};
+use crate::factory::event::{Event, Payload};
+use crate::factory::model::{Coverage, Resource, Subject};
+use crate::plan::document::{Batch, Plan};
+use crate::program_review::{DutyRole, LaneRef};
+
+#[derive(Clone, Debug)]
+pub(super) struct Demand {
+    pub index: usize,
+    pub amount: u64,
+    pub capacity: u64,
+    pub kind: Constraint,
+    pub name: String,
+}
+
+/// All requirements in one choice are simultaneous. Different choices are alternatives.
+pub(super) type Choices = Vec<Vec<Demand>>;
+
+#[derive(Clone, Default)]
+struct Build {
+    units: u64,
+    memory: u64,
+}
+
+#[derive(Default)]
+pub(super) struct Resources {
+    pub report: Vec<Availability>,
+    lanes: BTreeMap<String, u64>,
+    reviewers: BTreeMap<String, u64>,
+    hosts: BTreeMap<String, (u64, Option<u64>)>,
+    targets: BTreeMap<String, Build>,
+    tokens: Vec<String>,
+}
+
+fn targets_of(batch: &Batch) -> impl Iterator<Item = &String> {
+    batch
+        .verification
+        .iter()
+        .flat_map(|v| &v.targets)
+        .chain(batch.builds.iter().flat_map(|build| &build.targets))
+}
+
+impl Resources {
+    #[implements("FR-091-AC-3", "FR-091-AC-4", "FR-089-AC-5")]
+    pub(super) fn new(plan: &Plan, lanes: &[LaneRef], events: &[Event]) -> Self {
+        let mut result = Self::default();
+        for lane in lanes {
+            let slots = u64::from(lane.slots.unwrap_or(1));
+            match &lane.binding {
+                Some(binding) if binding.role == DutyRole::Reviewer => {
+                    *result.reviewers.entry(binding.domain.clone()).or_default() += slots;
+                }
+                None => {
+                    result.lanes.insert(lane.address.clone(), slots);
+                }
+                Some(_) => {}
+            }
+        }
+        let mut samples = BTreeMap::new();
+        for event in events {
+            match (&event.payload, &event.subject) {
+                (Payload::BuildCapacitySampled(sample), Subject::Host(host)) => {
+                    let at = event.event_time.unwrap_or(event.observed_time);
+                    let last = samples.entry(host.as_str()).or_insert(at);
+                    if at >= *last {
+                        *last = at;
+                        result.hosts.insert(
+                            host.to_string(),
+                            (
+                                u64::from(sample.units_total.saturating_sub(sample.units_used)),
+                                sample
+                                    .memory_total
+                                    .zip(sample.memory_used)
+                                    .map(|(total, used)| total.saturating_sub(used)),
+                            ),
+                        );
+                    }
+                }
+                (Payload::BuildQueued(request), Subject::Build(build)) => {
+                    // The build wire names subjects and request ids. Resolve targets from
+                    // that request in the plan, never from a command string.
+                    let targets = plan
+                        .batches
+                        .iter()
+                        .flat_map(|b| &b.builds)
+                        .filter(|b| b.request.as_deref() == Some(build.request_id.as_str()))
+                        .flat_map(|b| &b.targets);
+                    for target in targets {
+                        let demand = result.targets.entry(target.clone()).or_default();
+                        demand.units = demand.units.max(u64::from(request.units));
+                        demand.memory = demand.memory.max(request.memory_bytes);
+                    }
+                }
+                (Payload::TokenUsageRecorded(usage), _) => {
+                    let name = format!("{}/{}", usage.role, usage.model);
+                    if !result.tokens.contains(&name) {
+                        result.tokens.push(name);
+                    }
+                }
+                _ => {}
+            }
+        }
+        // usage_recorded has no limit or reset. A token count is not a budget.
+        if result.tokens.is_empty() {
+            result.tokens.push("token budget".into());
+        }
+        for name in result.tokens.clone() {
+            result.demand(
+                Resource::TokenBudget,
+                &name,
+                None,
+                "no observed budget with reset",
+                1,
+            );
+        }
+        result
+    }
+
+    fn demand(
+        &mut self,
+        resource: Resource,
+        name: &str,
+        capacity: Option<u64>,
+        source: &str,
+        amount: u64,
+    ) -> Vec<Demand> {
+        let entry = Availability {
+            resource,
+            name: name.into(),
+            coverage: capacity.map_or(Coverage::Unknown, Coverage::Known),
+            source: source.into(),
+        };
+        let index = self
+            .report
+            .iter()
+            .position(|r| *r == entry)
+            .unwrap_or_else(|| {
+                self.report.push(entry);
+                self.report.len() - 1
+            });
+        let kind = match resource {
+            Resource::Lane => Constraint::Lane,
+            Resource::HostUnits | Resource::HostMemory => Constraint::Host,
+            Resource::Reviewer => Constraint::Reviewer,
+            Resource::MergeSlot => Constraint::MergeSlot,
+            Resource::TokenBudget => Constraint::Hold,
+        };
+        capacity
+            .map(|capacity| Demand {
+                index,
+                amount,
+                capacity,
+                kind,
+                name: name.into(),
+            })
+            .into_iter()
+            .collect()
+    }
+
+    fn build(&mut self, batch: Option<&Batch>) -> Choices {
+        let targets: Vec<_> = batch.into_iter().flat_map(targets_of).collect();
+        let history: Vec<_> = targets
+            .iter()
+            .filter_map(|target| self.targets.get(*target))
+            .collect();
+        let observed = !history.is_empty() && history.len() == targets.len();
+        let units = history.iter().map(|d| d.units).max().unwrap_or_default();
+        let memory = history.iter().map(|d| d.memory).max().unwrap_or_default();
+        let mut hosts = self.hosts.clone();
+        if hosts.is_empty() {
+            hosts.insert("unobserved host".into(), (0, None));
+        }
+        let mut choices = Vec::new();
+        for (host, (free, bytes)) in hosts {
+            let known = observed && self.hosts.contains_key(&host);
+            let mut demands = self.demand(
+                Resource::HostUnits,
+                &host,
+                known.then_some(free),
+                "capacity sample and target history",
+                units,
+            );
+            demands.extend(self.demand(
+                Resource::HostMemory,
+                &host,
+                bytes.filter(|_| observed && memory > 0),
+                "capacity sample and target history",
+                memory,
+            ));
+            choices.push(demands);
+        }
+        choices
+    }
+
+    #[implements("FR-091-AC-3", "FR-091-AC-4", "FR-091-AC-5")]
+    pub(super) fn stage(
+        &mut self,
+        state: &str,
+        batch: Option<&Batch>,
+        lane: Option<&str>,
+        repo: &str,
+    ) -> Choices {
+        let state = state.to_ascii_lowercase();
+        let landing = state.contains("landing")
+            || state.contains("mergetest")
+            || state.contains("merge_test");
+        if landing
+            || state.contains("test")
+            || state.contains("build") && batch.is_some_and(|b| targets_of(b).next().is_some())
+        {
+            let mut choices = self.build(batch);
+            if landing {
+                let slot = self.demand(
+                    Resource::MergeSlot,
+                    repo,
+                    Some(1),
+                    "one landing test per repository",
+                    1,
+                );
+                for demands in &mut choices {
+                    demands.extend_from_slice(&slot);
+                }
+            }
+            return choices;
+        }
+        if state.contains("review") {
+            return vec![self.demand(
+                Resource::Reviewer,
+                repo,
+                self.reviewers.get(repo).copied(),
+                "reviewer roster",
+                1,
+            )];
+        }
+        if [
+            "cod",
+            "implement",
+            "develop",
+            "fix",
+            "work",
+            "build",
+            "progress",
+        ]
+        .iter()
+        .any(|word| state.contains(word))
+        {
+            if let Some(name) = lane {
+                return vec![self.demand(
+                    Resource::Lane,
+                    name,
+                    self.lanes.get(name).copied(),
+                    "lane roster",
+                    1,
+                )];
+            }
+            if self.lanes.is_empty() {
+                return vec![self.demand(
+                    Resource::Lane,
+                    "unassigned",
+                    None,
+                    "no coding roster",
+                    1,
+                )];
+            }
+            return self
+                .lanes
+                .clone()
+                .into_iter()
+                .map(|(name, capacity)| {
+                    self.demand(Resource::Lane, &name, Some(capacity), "lane roster", 1)
+                })
+                .collect();
+        }
+        vec![Vec::new()]
+    }
+}

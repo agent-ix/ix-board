@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use std::{collections::BTreeSet, path::PathBuf};
 
 use clap::{Args, Subcommand};
+use ix_trace_rs::implements;
 
 use super::error::{FactoryError, FactoryErrorCode};
 use super::fold::{Cut, FoldKind, FoldRules, Replay, check_unambiguous, replay};
@@ -48,6 +49,31 @@ enum Action {
     Log(LogArgs),
     /// Fold the log into the state of every subject, as of a time.
     Replay(ReplayArgs),
+    /// Schedule the open work and optionally save the forecast as issued.
+    Forecast(ForecastArgs),
+}
+
+#[derive(Args, Debug)]
+struct ForecastArgs {
+    /// The program.
+    #[arg(long)]
+    program: String,
+    /// Save the immutable forecast and append its id to the log.
+    #[arg(long, conflicts_with = "order")]
+    issue: bool,
+    /// Replay a priority order (a JSON list of item ids). Repeat for alternatives.
+    #[arg(long, value_name = "FILE")]
+    order: Vec<PathBuf>,
+    /// Seed of the bootstrap.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Number of replays.
+    #[arg(long,default_value_t=super::forecast::RUNS,value_parser=clap::value_parser!(u32).range(1000..))]
+    runs: u32,
+    #[command(flatten)]
+    packs: PackDirs,
+    #[command(flatten)]
+    more: FactoryPacks,
 }
 
 #[derive(Args, Debug)]
@@ -166,6 +192,7 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
         Action::Ingest(args) => ingest_command(args, json),
         Action::Log(args) => log_command(args),
         Action::Replay(args) => replay_command(args),
+        Action::Forecast(args) => forecast_command(args),
     }
 }
 
@@ -505,6 +532,71 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure>
             "no rule pack is named: use --change-pack and the like",
         ))
     }
+}
+
+#[implements("FR-091-AC-8", "FR-091-AC-12", "FR-091-AC-13")]
+fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
+    use super::forecast::{forecast, issue};
+    use super::model::ItemId;
+    let rules = rules_of(&args.packs, &args.more)?;
+    let program_id = ProgramId::new(args.program.as_str())?;
+    let mut store = relay()?;
+    let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
+    let runner = Fsl(args.packs.fsl.clone());
+    let input = Replay {
+        rules: &rules,
+        plan: &program.scope().plan,
+        program: program.name(),
+        plan_revision: program.revision(),
+        runner: &runner,
+    };
+    let mut log = FactoryLog::new(&mut store, &program_id);
+    let events = log.read()?;
+    let as_of = events
+        .iter()
+        .filter(|event| event.source() != Source::Factory)
+        .map(|event| event.observed_time)
+        .max()
+        .unwrap_or(Timestamp::EPOCH);
+    let now = Timestamp::from_millis(now_ms())?;
+    let mut orders = Vec::new();
+    for path in &args.order {
+        let bytes = std::fs::read(path)
+            .map_err(|err| FactoryError::store(format!("{}: {err}", path.display())))?;
+        let order = serde_json::from_slice::<Vec<ItemId>>(&bytes)
+            .map_err(|err| Failure::unknown(format!("{}: {err}", path.display())))?;
+        orders.push(order);
+    }
+    if orders.is_empty() {
+        orders.push(Vec::new());
+    }
+    let mut records = Vec::new();
+    for order in orders {
+        let record = forecast(
+            &input,
+            &program.scope().lanes,
+            &events,
+            as_of,
+            args.seed,
+            args.runs,
+            &order,
+        )?;
+        if args.issue {
+            let path = crate::project::forecast::default_path()
+                .map_err(|err| FactoryError::store(err.to_string()))?;
+            issue(&mut log, &path, &record, now)?;
+        }
+        records.push(record);
+    }
+    let output = match records.as_slice() {
+        [one] => serde_json::to_string_pretty(one),
+        _ => serde_json::to_string_pretty(&records),
+    };
+    println!(
+        "{}",
+        output.map_err(|err| FactoryError::store(err.to_string()))?
+    );
+    Ok(0)
 }
 
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
