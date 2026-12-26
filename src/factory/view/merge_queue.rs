@@ -2,9 +2,11 @@
 // Copyright (C) 2026 Agent-IX
 
 //! Landing order with evidence from the stream, including work outside it (FR-090).
+use std::collections::BTreeMap;
+
 use super::Context;
 use crate::factory::event::BuildOutcome;
-use crate::factory::model::BuildRef;
+use crate::factory::model::{BuildRef, Subject};
 use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
@@ -44,6 +46,18 @@ pub struct MergeQueue {
 
 #[implements("FR-090-AC-10")]
 pub(super) fn merge_queue(cx: &Context<'_>) -> MergeQueue {
+    // Request totals retain every group ever served. Use the subjects from the latest
+    // observation of each request to decide which test belongs in the current slot.
+    let subjects: BTreeMap<_, _> = cx
+        .events
+        .iter()
+        .filter_map(|event| {
+            let Subject::Build(request) = &event.subject else {
+                return None;
+            };
+            Some((request, event.payload.build_subjects()?))
+        })
+        .collect();
     let mut groups = Vec::new();
     for group in cx.plan.landing_groups.iter().filter(|g| !g.status.ended) {
         let test = cx
@@ -51,7 +65,9 @@ pub(super) fn merge_queue(cx: &Context<'_>) -> MergeQueue {
             .requests
             .iter()
             .filter(|b| {
-                b.groups.contains(&group.name)
+                subjects
+                    .get(&b.request)
+                    .is_some_and(|named| named.iter().any(|subject| subject.tests_group(group)))
                     && group
                         .submitted
                         .as_ref()

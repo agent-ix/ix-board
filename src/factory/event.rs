@@ -3,6 +3,7 @@
 
 //! `factory-event/1` (FR-088): one JSON object on one line, with a typed payload for each kind.
 
+use ix_trace_rs::implements;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -13,7 +14,7 @@ use super::model::{
     PullRequestRef, Repository, RequestId, ReviewMethod, Source, StoreId, Subject, Ticket,
     TimeQuality, Timestamp, TokenSeries,
 };
-use crate::plan::document::{Kind as ItemKind, Radius, Verification};
+use crate::plan::document::{Kind as ItemKind, LandingGroup, Radius, Verification};
 
 /// The format of an event.
 pub const EVENT_FORMAT: &str = "factory-event/1";
@@ -349,6 +350,21 @@ pub struct BuildSubject {
     pub base: Option<CommitId>,
 }
 
+impl BuildSubject {
+    #[implements("FR-088-AC-15", "FR-088-AC-17", "FR-090-AC-10")]
+    pub(super) fn tests_group(&self, group: &LandingGroup) -> bool {
+        let Some(base) = group.base.as_deref() else {
+            return false;
+        };
+        self.kind == BuildSubjectKind::LandingGroup
+            && self.id.as_str() == group.name
+            && self
+                .base
+                .as_ref()
+                .is_some_and(|tested| tested.as_str() == base)
+    }
+}
+
 payloads! {
     /// A payload with no field.
     Empty {}
@@ -601,6 +617,16 @@ fn typed<T: DeserializeOwned + Fields>(value: Value) -> Result<T, FactoryError> 
 }
 
 impl Payload {
+    pub(super) fn build_subjects(&self) -> Option<&[BuildSubject]> {
+        match self {
+            Self::BuildQueued(p) => Some(&p.subjects),
+            Self::BuildAdmitted(p) => Some(&p.subjects),
+            Self::BuildStarted(p) => Some(&p.subjects),
+            Self::BuildEnded(p) => Some(&p.subjects),
+            _ => None,
+        }
+    }
+
     /// The kind of event this payload belongs to.
     #[must_use]
     pub fn kind(&self) -> EventKind {
