@@ -500,7 +500,7 @@ fn has_matching_branch(
     })
 }
 
-pub(crate) fn contains_identifier(value: &str, identifier: &str) -> bool {
+fn contains_identifier(value: &str, identifier: &str) -> bool {
     let value = value.to_ascii_lowercase();
     let identifier = identifier.to_ascii_lowercase();
     value.match_indices(&identifier).any(|(start, _)| {

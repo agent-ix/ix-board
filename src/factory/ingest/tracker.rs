@@ -35,6 +35,14 @@ impl TrackerEvents {
 
     /// Resolves the configured Linear credential and creates an adapter.
     pub fn from_env(tickets: Vec<Ticket>, scope: Option<crate::work_scope::Scope>) -> Self {
+        if tickets.is_empty() && !scope_selects_project_or_initiative(scope.as_ref()) {
+            return Self {
+                source: None,
+                unavailable: None,
+                tickets,
+                scope,
+            };
+        }
         match LinearGraphQlSource::from_env() {
             Ok(source) => Self::new(source, tickets, scope.clone()),
             Err(error) => Self {
@@ -46,11 +54,11 @@ impl TrackerEvents {
         }
     }
 
-    /// Lists the ticket identifiers selected by project and initiative scope references.
-    pub fn scope_ticket_candidates(&self) -> Result<Vec<Ticket>, Unreadable> {
-        let Some(scope) = self.scope.as_ref() else {
+    /// Reads the Linear issues that can route a scoped repository pull request.
+    pub fn repo_issue_candidates(&self) -> Result<Vec<crate::Issue>, Unreadable> {
+        if self.tickets.is_empty() && !scope_selects_project_or_initiative(self.scope.as_ref()) {
             return Ok(Vec::new());
-        };
+        }
         let source = self.source.as_ref().ok_or_else(|| {
             Unreadable(
                 self.unavailable
@@ -61,14 +69,23 @@ impl TrackerEvents {
         let snapshot = source
             .fetch_workspace()
             .map_err(|error| Unreadable(error.to_string()))?;
-        snapshot
+        let wanted = self
+            .tickets
+            .iter()
+            .map(|ticket| ticket.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        Ok(snapshot
             .issues
             .iter()
-            .filter(|issue| issue_in_scope(issue, &snapshot, scope))
-            .map(|issue| {
-                Ticket::new(issue.identifier.clone()).map_err(|error| Unreadable(error.to_string()))
+            .filter(|issue| {
+                wanted.contains(issue.identifier.as_str())
+                    || self
+                        .scope
+                        .as_ref()
+                        .is_some_and(|scope| issue_in_scope(issue, &snapshot, scope))
             })
-            .collect()
+            .cloned()
+            .collect())
     }
 }
 
@@ -78,6 +95,9 @@ impl Adapter for TrackerEvents {
     }
 
     fn read(&self, since: Option<Timestamp>) -> Result<Facts, Unreadable> {
+        if self.tickets.is_empty() && !scope_selects_project_or_initiative(self.scope.as_ref()) {
+            return Ok(Facts::default());
+        }
         let source = self.source.as_ref().ok_or_else(|| {
             Unreadable(
                 self.unavailable
@@ -211,6 +231,18 @@ fn issue_in_scope(
             })
 }
 
+fn scope_selects_project_or_initiative(scope: Option<&crate::work_scope::Scope>) -> bool {
+    scope.is_some_and(|scope| {
+        scope.refs.iter().any(|reference| {
+            matches!(
+                reference.kind,
+                crate::work_scope::ScopeRefKind::Project
+                    | crate::work_scope::ScopeRefKind::Initiative
+            )
+        })
+    })
+}
+
 fn emit_blocker(
     facts: &mut Facts,
     ticket: &Ticket,
@@ -296,5 +328,11 @@ mod tests {
         assert_eq!(facts.facts[0].kind().as_str(), "blocker_added");
         assert_eq!(facts.facts[1].kind().as_str(), "blocker_removed");
         assert_ne!(facts.facts[0].id, facts.facts[1].id);
+    }
+
+    #[test]
+    fn empty_tracker_selection_needs_no_linear_source() {
+        let adapter = TrackerEvents::from_env(Vec::new(), None);
+        assert!(adapter.read(None).unwrap().facts.is_empty());
     }
 }

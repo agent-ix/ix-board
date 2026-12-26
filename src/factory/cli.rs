@@ -336,24 +336,25 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
         .map(Ticket::new)
         .collect::<Result<Vec<_>, _>>()?;
     let scope = definition.scope().scope.clone();
-    let needs_scope_candidates = wanted.contains(&Source::Repo)
-        && scope.as_ref().is_some_and(|scope| {
-            scope.refs.iter().any(|reference| {
-                matches!(
-                    reference.kind,
-                    crate::work_scope::ScopeRefKind::Project
-                        | crate::work_scope::ScopeRefKind::Initiative
-                )
-            })
-        });
-    let tracker_events = (wanted.contains(&Source::Tracker) || needs_scope_candidates)
+    let needs_repo_issue_candidates = wanted.contains(&Source::Repo)
+        && (!tickets.is_empty()
+            || scope.as_ref().is_some_and(|scope| {
+                scope.refs.iter().any(|reference| {
+                    matches!(
+                        reference.kind,
+                        crate::work_scope::ScopeRefKind::Project
+                            | crate::work_scope::ScopeRefKind::Initiative
+                    )
+                })
+            }));
+    let tracker_events = (wanted.contains(&Source::Tracker) || needs_repo_issue_candidates)
         .then(|| TrackerEvents::from_env(tickets.clone(), scope.clone()));
-    let mut repo_tickets = tickets.clone();
+    let mut repo_issues = Vec::new();
     let mut repo_unavailable = None;
-    if needs_scope_candidates {
+    if needs_repo_issue_candidates {
         match tracker_events.as_ref() {
-            Some(adapter) => match adapter.scope_ticket_candidates() {
-                Ok(candidates) => repo_tickets.extend(candidates),
+            Some(adapter) => match adapter.repo_issue_candidates() {
+                Ok(candidates) => repo_issues = candidates,
                 Err(error) => repo_unavailable = Some(error.0),
             },
             None => {
@@ -362,7 +363,7 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
             }
         }
     }
-    let mut repo_events = RepoEvents::new(repositories, repo_tickets);
+    let mut repo_events = RepoEvents::new(repositories, repo_issues);
     if let Some(reason) = repo_unavailable {
         repo_events = repo_events.with_unavailable(reason);
     }
