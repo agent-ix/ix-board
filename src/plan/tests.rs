@@ -4530,6 +4530,8 @@ fn discovery_rules(sources: &Sources) -> Rules {
         serde_json::json!([
             {"operation":"observe_merge", "from":["Checking"], "to":"Done",
              "on":["repo.pull_merged"], "sets":{"merged":true}},
+            {"operation":"confirm_merge", "from":["Listed"], "to":"Done",
+             "on":["repo.pull_merged"], "when":{"merged":true}, "sets":{"merged":true}},
             {"operation":"clear", "from":["Listed"], "to":"Done", "on":["repo.pull_merged"]},
             {"operation":"bad_target", "from":["Listed"], "to":"Missing", "on":["repo.pull_merged"]}
         ]),
@@ -4583,6 +4585,30 @@ fn reconcile_uses_a_late_discovery_only_from_its_state_after_lifecycle_moves() {
         e.reconcile("EX-1", "observe_merge", Some("pr:o/r#1"), "again")
     });
     assert!(again.is_empty());
+}
+
+#[test]
+#[trace("FR-076-AC-26")]
+fn reconcile_checks_a_changes_observed_facts_before_recording_a_late_merge() {
+    let sources = Sources::default();
+    let mut desk = Desk::new(discovery_rules(&sources));
+    desk.add(1);
+    let observe =
+        |e: &mut Editor<'_>| e.reconcile("EX-1", "confirm_merge", Some("pr:o/r#1"), "merged=true");
+    desk.refused(observe);
+    sources.say("EX-1", "has_pull_request", true);
+    desk.refused(observe);
+    sources.say("EX-1", "merged", false);
+    desk.refused(observe);
+
+    sources.say("EX-1", "merged", true);
+    let events = desk.done("reconcile", observe);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].source.as_deref(), Some("pr:o/r#1"));
+    assert_eq!(events[0].reason.as_deref(), Some("merged=true"));
+    assert_eq!(desk.state("EX-1"), "Done");
+    sources.say("EX-1", "merged", false);
+    assert!(desk.done("reconcile", observe).is_empty());
 }
 
 #[test]
