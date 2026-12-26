@@ -135,7 +135,7 @@ pub(super) fn collect(
         .activity
         .linear_users
         .retain(|lane, _| lane_names.contains(&lane.to_lowercase()));
-    let relay_snapshot = live::read_relay(config.host_timeout);
+    let relay_snapshot = live::read_relay(remaining_timeout(started, timeout)?);
     timing("relay", started.elapsed());
     let relay_now = relay_snapshot
         .as_ref()
@@ -147,7 +147,7 @@ pub(super) fn collect(
             "relay/local clock skew exceeds two minutes".into(),
         ));
     }
-    let mut relay = connect(config.host_timeout)?;
+    let mut relay = connect(remaining_timeout(started, timeout)?)?;
     let agents = relay
         .agents()
         .map_err(|error| GuardError::Source(format!("coordinator binding: {error}")))?;
@@ -229,6 +229,9 @@ pub(super) fn collect(
     let scopes = scopes.unwrap_or_default();
     timing("binding_and_assignments", started.elapsed());
     let independent = Instant::now();
+    config.host_timeout = config
+        .host_timeout
+        .min(remaining_timeout(started, timeout)?);
     // The one fleet engine collects and classifies the scoped lanes while the inventory reads.
     let (mut report, inventory_result) = std::thread::scope(|workers| {
         let inventory_read = workers.spawn(|| {
@@ -236,7 +239,7 @@ pub(super) fn collect(
             let result = inventory(
                 scope,
                 assignments.as_ref(),
-                timeout.saturating_sub(started.elapsed()),
+                remaining_timeout(started, timeout)?,
             );
             timing("inventory", stage.elapsed());
             result
@@ -262,7 +265,7 @@ pub(super) fn collect(
         &mut report,
         scope,
         snapshot,
-        timeout.saturating_sub(started.elapsed()),
+        remaining_timeout(started, timeout)?,
         crate::lead::Freshness::Decision,
     );
     faults.extend(scoped_faults(&report, &lane_names, &pauses));
@@ -300,6 +303,7 @@ pub(super) fn collect(
             unavailable: vec![bounded(&error.to_string(), 1000)],
         },
     };
+    remaining_timeout(started, timeout)?;
     timing("total", started.elapsed());
     Ok(Observation {
         observed_ms: super::now_ms(),
@@ -310,6 +314,14 @@ pub(super) fn collect(
         faults,
         assignment: scope.assignment,
     })
+}
+
+/// Remaining budget for a stage of one coordinator source check.
+fn remaining_timeout(started: Instant, timeout: Duration) -> Result<Duration, GuardError> {
+    timeout
+        .checked_sub(started.elapsed())
+        .filter(|remaining| !remaining.is_zero())
+        .ok_or_else(|| GuardError::Source("check deadline exceeded; sources incomplete".into()))
 }
 
 /// Fleet defects that concern the scoped lanes. A paused lane is parked: its own defects, and
@@ -713,6 +725,19 @@ mod tests {
     use crate::reconcile::ReconcileEvidence;
     use crate::{Issue, Project, ProjectId, TeamKey, WorkspaceSnapshot};
     use ix_trace_rs::trace;
+
+    #[test]
+    #[trace("FR-054-AC-8")]
+    fn source_check_budget_expires_before_another_stage_can_start() {
+        let started = Instant::now() - Duration::from_secs(2);
+        assert!(matches!(
+            remaining_timeout(started, Duration::from_secs(1)),
+            Err(GuardError::Source(reason)) if reason == "check deadline exceeded; sources incomplete"
+        ));
+        let remaining = remaining_timeout(Instant::now(), Duration::from_secs(1))
+            .expect("fresh source check has remaining time");
+        assert!(remaining > Duration::ZERO && remaining <= Duration::from_secs(1));
+    }
 
     struct EventBus(Vec<crate::fleet::observed::ObservedEvent>);
 
