@@ -468,6 +468,58 @@ fn projected_starts_reserve_shared_files_like_dispatch() {
             .median_ms,
         NOW_MS
     );
+
+    plan.changes[1].radius = plan.changes[0].radius.clone();
+    plan.changes[1].repository = "o/other".to_owned();
+    plan.batches[1].repository = "o/other".to_owned();
+    assert_eq!(next(&plan, &rules, "lane-a").unwrap().queue.len(), 2);
+    let separate = project(&plan, four_finished(), 2);
+    assert_eq!(
+        separate.batches[1].tickets[0].start.span(),
+        first.start.span()
+    );
+}
+
+#[test]
+#[trace("FR-081-AC-4", "FR-083-AC-3", "FR-090-AC-5")]
+fn projected_offers_release_a_batch_together_and_reserve_again() {
+    let mut plan = Plan {
+        changes: vec![
+            change("X-1", "Listed", NOW_MS, None),
+            change("X-2", "Making", NOW_MS, None),
+            change("X-3", "Listed", NOW_MS, None),
+            change("X-4", "Listed", NOW_MS, None),
+        ],
+        batches: vec![
+            batch("first", &["X-1", "X-2"]),
+            batch("second", &["X-3"]),
+            batch("third", &["X-4"]),
+        ],
+        ..Plan::default()
+    };
+    for ticket in &mut plan.changes[1..] {
+        ticket.radius = Some(crate::plan::document::Radius {
+            files: vec!["src/lib.rs".to_owned()],
+            ..Default::default()
+        });
+    }
+    let projection = project(&plan, four_finished(), 4);
+    let first = &projection.batches[0].tickets;
+    let second = &projection.batches[1].tickets[0];
+    let third = &projection.batches[2].tickets[0];
+    assert_eq!(first[0].start.span(), first[1].start.span());
+    assert_eq!(second.start.span(), first[0].finish.span());
+    assert_eq!(third.start.span(), second.finish.span());
+
+    // A dependency reverses the order of offers without creating a file wait in both directions.
+    plan.batches[0].waits_on.push("second".to_owned());
+    let reversed = project(&plan, four_finished(), 4);
+    let holder = &reversed.batches[1].tickets[0];
+    assert_eq!(holder.start.span().unwrap().median_ms, NOW_MS);
+    assert_eq!(
+        reversed.batches[0].tickets[0].start.span(),
+        holder.finish.span()
+    );
 }
 
 #[test]

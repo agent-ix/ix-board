@@ -3913,6 +3913,54 @@ fn waves_are_derived_from_waits_and_dependencies_and_a_cycle_is_flagged() {
 }
 
 #[test]
+#[trace("FR-075-AC-25", "FR-090-AC-5")]
+fn show_explains_a_tracker_only_blocker_on_the_assigned_lane() {
+    use crate::factory::event::{Blocker, NewEvent, Payload};
+    use crate::factory::log::FactoryLog;
+    use crate::factory::model::{ProgramId, Source, Subject, Ticket, Timestamp};
+    use crate::factory::view::Hold;
+
+    let mut desk = Desk::with_jobs(2);
+    desk.moves("EX-1", &["clear"]);
+    desk.done("assign", |e| e.assign("EX-1", Some(LANE)));
+    let mut store = store();
+    let program_id = ProgramId::new(PROGRAM).unwrap();
+    let event = NewEvent::exact(
+        "tracker-blocker",
+        Timestamp::EPOCH,
+        Subject::Change(Ticket::new("EX-1").unwrap()),
+        Payload::TrackerBlockerAdded(Blocker {
+            blocker: Ticket::new("EX-2").unwrap(),
+        }),
+    )
+    .unwrap();
+    FactoryLog::new(&mut store, &program_id)
+        .append(vec![event], Timestamp::EPOCH)
+        .unwrap();
+    let mut scope = ProgramScope::new(PROGRAM);
+    scope.plan = desk.plan.clone();
+    let program = program_registry::ProgramDefinition::new(1, scope);
+    let evidence = super::cli::dispatch_evidence(&mut store, &program).unwrap();
+    let rows = super::waves::explain_with_evidence(&desk.plan, &desk.rules, &evidence).unwrap();
+    let row = rows.iter().find(|row| row.item == "EX-1").unwrap();
+    assert!(row.dispatch.iter().any(|why| matches!(
+        why,
+        queue::Withhold::Evidence {
+            hold: Hold::DependencyOpen { ticket, source: Source::Tracker, .. }
+        } if ticket == "EX-2"
+    )));
+    let next = queue::next_with_evidence(&desk.plan, &desk.rules, LANE, &evidence).unwrap();
+    assert_eq!(
+        row.dispatch,
+        next.withheld
+            .into_iter()
+            .filter(|w| w.item == "EX-1")
+            .map(|w| w.why)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 #[trace("FR-075-AC-25")]
 fn why_an_item_waits_is_what_plan_next_says_including_recorded_batch_waits() {
     use super::waves::explain;

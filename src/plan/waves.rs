@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use super::PlanError;
 use super::document::{Batch, Plan, Wait};
-use super::queue::{Withhold, next};
+use super::queue::{Withhold, next_with_evidence};
 use super::rules::Rules;
+use crate::factory::view::Evidence;
 
 /// Batches that can run at the same time, and what the wave waits for.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -170,6 +171,15 @@ const NO_LANE: &str = "";
 /// A pack of a kind the plan holds is not named or is for another lifecycle.
 #[implements("FR-075-AC-25")]
 pub fn explain(plan: &Plan, rules: &Rules) -> Result<Vec<Explained>, PlanError> {
+    explain_with_evidence(plan, rules, &Evidence::default())
+}
+
+#[implements("FR-075-AC-25", "FR-090-AC-5")]
+pub(super) fn explain_with_evidence(
+    plan: &Plan,
+    rules: &Rules,
+    evidence: &Evidence,
+) -> Result<Vec<Explained>, PlanError> {
     let lanes: BTreeSet<&str> = plan
         .batches
         .iter()
@@ -183,7 +193,10 @@ pub fn explain(plan: &Plan, rules: &Rules) -> Result<Vec<Explained>, PlanError> 
         .collect();
     let mut runs = BTreeMap::new();
     for lane in lanes {
-        runs.insert(lane.to_ascii_lowercase(), next(plan, rules, lane)?);
+        runs.insert(
+            lane.to_ascii_lowercase(),
+            next_with_evidence(plan, rules, lane, evidence)?,
+        );
     }
     let run_of = |lane: Option<&str>| runs.get(&lane.unwrap_or(NO_LANE).to_ascii_lowercase());
     let mut found = Vec::new();

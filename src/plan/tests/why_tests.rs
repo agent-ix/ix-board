@@ -189,6 +189,42 @@ fn projected(desk: &Desk, lanes: u32, source: &'static str) -> crate::project::P
 }
 
 #[test]
+#[trace("FR-083-AC-4", "FR-090-AC-5")]
+fn manual_batch_hold_compares_the_batch_with_dispatch() {
+    let mut desk = desk_with(&[]);
+    for (name, job) in [("B1", 1), ("B2", 2)] {
+        desk.done("batch create", |e| {
+            e.batch_create(name, &tickets([job]), None)
+        });
+    }
+    desk.plan.batches[1].status.wait = Some(crate::plan::document::Wait {
+        reason: "needs B1".to_owned(),
+        on: Some("B1".to_owned()),
+        since_ms: desk.now_ms,
+        by: "me".to_owned(),
+        resumes_to: "Named".to_owned(),
+    });
+    let projection = projected(&desk, 2, "flag");
+    let held = &projection.batches[1].tickets[0];
+    assert!(
+        held.waits_for
+            .iter()
+            .any(|wait| wait.kind == "hold" && wait.on.as_deref() == Some("B1"))
+    );
+    let observed = Observed {
+        now_ms: desk.now_ms,
+        builds: Ok(BTreeMap::new()),
+        projection: Ok(projection),
+    };
+    let report = why(&desk, &observed);
+    assert!(
+        report.disagreements.is_empty(),
+        "{:?}",
+        report.disagreements
+    );
+}
+
+#[test]
 fn a_full_roster_blocks_an_unassigned_item_and_an_assumed_one_does_not() {
     let mut desk = desk_with(&[]);
     desk.done("assign", |e| e.assign("EX-1", Some(LANE)));

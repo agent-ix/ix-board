@@ -4,7 +4,9 @@
 //! When each ticket starts and finishes if `lanes` tickets work at once: list scheduling in plan
 //! order, run for the median stays and for the quicker and slower quarters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use ix_trace_rs::implements;
 
 use super::model::{PathStep, Span};
 
@@ -50,18 +52,27 @@ pub struct Scheduled {
 #[derive(Clone, Debug)]
 struct Slot {
     start: i64,
+    work_done: i64,
     finish: i64,
     bound: Option<(String, &'static str)>,
 }
 
 type Run = BTreeMap<String, Result<Slot, String>>;
+pub(super) type FileHolders<'a> = BTreeMap<&'a str, BTreeSet<String>>;
 
 fn pick(variant: usize, remaining: Remaining) -> i64 {
     [remaining.low, remaining.median, remaining.high][variant]
 }
 
 /// One run of the variant: 0 low, 1 median, 2 high.
-fn run(tasks: &[Task], lanes: usize, now_ms: i64, variant: usize) -> Run {
+#[implements("FR-083-AC-3", "FR-081-AC-4")]
+fn run(
+    tasks: &[Task],
+    lanes: usize,
+    now_ms: i64,
+    variant: usize,
+    holders: &FileHolders<'_>,
+) -> Run {
     let mut done = Run::new();
     for task in tasks {
         if let Some(at) = task.done_ms {
@@ -69,6 +80,7 @@ fn run(tasks: &[Task], lanes: usize, now_ms: i64, variant: usize) -> Run {
                 task.id.clone(),
                 Ok(Slot {
                     start: at,
+                    work_done: at,
                     finish: at,
                     bound: None,
                 }),
@@ -87,7 +99,11 @@ fn run(tasks: &[Task], lanes: usize, now_ms: i64, variant: usize) -> Run {
         let next = pending.iter().position(|task| {
             task.merges_after.iter().all(|id| done.contains_key(id))
                 && (task.running_since_ms.is_some()
-                    || task.after.iter().all(|id| done.contains_key(id)))
+                    || task
+                        .after
+                        .iter()
+                        .chain(holders.get(task.id.as_str()).into_iter().flatten())
+                        .all(|id| done.contains_key(id)))
         });
         let Some(index) = next else {
             for task in pending.drain(..) {
@@ -99,18 +115,27 @@ fn run(tasks: &[Task], lanes: usize, now_ms: i64, variant: usize) -> Run {
             break;
         };
         let task = pending.remove(index);
-        let result = place(task, &done, &mut free, now_ms, variant);
+        let result = place(
+            task,
+            &done,
+            &mut free,
+            now_ms,
+            variant,
+            holders.get(task.id.as_str()),
+        );
         done.insert(task.id.clone(), result);
     }
     done
 }
 
+#[implements("FR-083-AC-3", "FR-081-AC-4")]
 fn place(
     task: &Task,
     done: &Run,
     free: &mut [(i64, Option<String>)],
     now_ms: i64,
     variant: usize,
+    holders: Option<&BTreeSet<String>>,
 ) -> Result<Slot, String> {
     let blocked_by = |id: &String| match done.get(id) {
         Some(Err(reason)) => Some(format!("it waits on {id}, which has no estimate: {reason}")),
@@ -121,7 +146,12 @@ fn place(
     if let Some(reason) = task
         .merges_after
         .iter()
-        .chain(if queued { task.after.iter() } else { [].iter() })
+        .chain(
+            task.after
+                .iter()
+                .chain(holders.into_iter().flatten())
+                .filter(|_| queued),
+        )
         .find_map(blocked_by)
     {
         return Err(reason);
@@ -148,6 +178,15 @@ fn place(
                 bound = Some((id.clone(), "dependency"));
             }
         }
+        // The files are free when the holder's work ends, even if merge order delays its finish.
+        for id in holders.into_iter().flatten() {
+            if let Some(Ok(slot)) = done.get(id)
+                && slot.work_done > start
+            {
+                start = slot.work_done;
+                bound = Some((id.clone(), "file_conflict"));
+            }
+        }
         if slot_free > start {
             start = slot_free;
             bound = holder.map(|holder| (holder, "lane"));
@@ -168,6 +207,7 @@ fn place(
     free[lane] = (own, Some(task.id.clone()));
     Ok(Slot {
         start,
+        work_done: own,
         finish,
         bound,
     })
@@ -180,7 +220,17 @@ pub fn schedule(
     lanes: usize,
     now_ms: i64,
 ) -> BTreeMap<String, Result<Scheduled, String>> {
-    let [low, median, high] = [0, 1, 2].map(|variant| run(tasks, lanes, now_ms, variant));
+    schedule_with_files(tasks, lanes, now_ms, &FileHolders::new())
+}
+
+#[implements("FR-081-AC-4", "FR-083-AC-3")]
+pub(super) fn schedule_with_files(
+    tasks: &[Task],
+    lanes: usize,
+    now_ms: i64,
+    holders: &FileHolders<'_>,
+) -> BTreeMap<String, Result<Scheduled, String>> {
+    let [low, median, high] = [0, 1, 2].map(|variant| run(tasks, lanes, now_ms, variant, holders));
     median
         .into_iter()
         .map(|(id, slot)| {
@@ -246,7 +296,7 @@ pub fn critical_path(
 
 #[cfg(test)]
 mod tests {
-    use ix_trace_rs::implements;
+    use ix_trace_rs::{implements, trace};
 
     use super::*;
 
@@ -295,6 +345,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             [("A", None), ("B", Some("dependency"))]
         );
+    }
+
+    #[test]
+    #[trace("FR-081-AC-4", "FR-083-AC-3")]
+    fn a_file_reservation_ends_with_work_even_when_merge_is_delayed() {
+        let mut quick = task("B", 10);
+        quick.merges_after = Some("A".to_owned());
+        let holders = FileHolders::from([("C", BTreeSet::from(["B".to_owned()]))]);
+        let scheduled =
+            schedule_with_files(&[task("A", 100), quick, task("C", 20)], 3, 0, &holders);
+        let holder = scheduled["B"].as_ref().unwrap();
+        let next = scheduled["C"].as_ref().unwrap();
+        assert_eq!(holder.finish.median_ms, 100_000);
+        assert_eq!(next.start.median_ms, 10_000);
+        assert_eq!(next.bound, Some(("B".to_owned(), "file_conflict")));
     }
 
     #[test]
