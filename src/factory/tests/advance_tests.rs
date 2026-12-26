@@ -145,12 +145,16 @@ fn advance_records_the_fold_once_through_the_plan_and_uses_the_shared_contracts(
     assert!(status.ended);
     assert!(status.lane.is_none());
     let events = log(&mut store);
-    assert_eq!(events.len(), 6);
-    for (entry, event) in changed.events.iter().zip(&events[3..5]) {
-        let typed = Event::parse(&event.line().unwrap()).unwrap();
-        let Payload::PlanMoved(moved) = &typed.payload else {
-            panic!("expected plan move")
-        };
+    assert_eq!(events.len(), 8);
+    let moved = events
+        .iter()
+        .filter_map(|event| match &event.payload {
+            Payload::PlanMoved(moved) => Some(moved),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(moved.len(), 2);
+    for (entry, moved) in changed.events.iter().zip(moved) {
         assert_eq!(moved.origin, Origin::Advance);
         assert_eq!(moved.revision, changed.revision);
         assert_eq!(entry.operation.as_ref(), Some(&moved.operation));
@@ -158,7 +162,7 @@ fn advance_records_the_fold_once_through_the_plan_and_uses_the_shared_contracts(
         assert_eq!(entry.to.as_ref(), Some(&moved.to));
     }
     assert!(
-        matches!(&events[5].payload,Payload::FactoryForecastVoided(ForecastVoided{item}) if item.as_str()=="T-1")
+        matches!(events.last().map(|event| &event.payload),Some(Payload::FactoryForecastVoided(ForecastVoided{item})) if item.as_str()=="T-1")
     );
     let rules = crate::factory::cli::rules_of(&args.packs, &args.more, true).unwrap();
     let input = Replay {

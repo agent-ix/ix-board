@@ -276,7 +276,11 @@ fn batch_of(editor: &mut Editor<'_>, wanted: &Wanted) -> Result<String, PlanErro
 #[implements("FR-075-AC-22")]
 pub fn undo(store: &mut dyn ProgramStore, by: &str, recorded: &Recorded) -> Result<(), PlanError> {
     program_registry::edit_events(store, &recorded.program, by, |_, scope, revision| {
-        if scope.plan != recorded.after {
+        let mut current = scope.plan.clone();
+        current.history.clear();
+        let mut after = recorded.after.clone();
+        after.history.clear();
+        if current != after {
             return Err(
                 "the plan changed after the assignment was recorded, so it was left as it is"
                     .to_owned(),

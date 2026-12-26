@@ -1048,6 +1048,7 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
             };
             view.gantt = Some(super::view::gantt::details(
                 input.plan,
+                &events,
                 builds,
                 snapshot.as_ref().map_err(String::as_str),
             ));

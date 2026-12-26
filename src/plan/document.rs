@@ -414,7 +414,23 @@ impl Plan {
     /// with its edit so older program readers can still open the document.
     #[must_use]
     pub fn release_activities(&self, batch: &str) -> Vec<ReleaseActivity> {
-        self.history
+        self.release_activities_from(batch, &self.history)
+    }
+
+    /// Tags and releases recorded for a batch in the supplied durable activity history.
+    #[must_use]
+    pub(crate) fn release_activities_from(
+        &self,
+        batch: &str,
+        history: &[Event],
+    ) -> Vec<ReleaseActivity> {
+        let mut combined = self.history.clone();
+        for event in history {
+            if !combined.contains(event) {
+                combined.push(event.clone());
+            }
+        }
+        combined
             .iter()
             .rev()
             .find(|event| event.item == batch && event.command == RELEASE_ACTIVITY)

@@ -1367,7 +1367,7 @@ fn a_plan_leaves_room_for_the_rest_of_the_program() {
         &mut store,
         &rules,
         &write("hold", None),
-        hold(&long.repeat(2)),
+        hold(&long.repeat(3)),
     )
     .unwrap_err();
     assert_eq!(error.code, PlanCode::Refused);
@@ -3243,7 +3243,12 @@ fn a_document_without_radius_or_other_repositories_writes_back_unchanged() {
         r#""history":[{"at_ms":1,"by":"tester","command":"add","item":"EX-1","to":"Listed"}]}"#
     );
     let plan: Plan = serde_json::from_str(text).unwrap();
-    assert_eq!(serde_json::to_string(&plan).unwrap(), text);
+    let written = serde_json::to_value(&plan).unwrap();
+    assert!(written.get("history").is_none());
+    assert_eq!(
+        written["changes"],
+        serde_json::from_str::<serde_json::Value>(text).unwrap()["changes"]
+    );
 
     // A plan the commands build without a radius writes neither field either.
     let mut desk = batched();
@@ -3275,7 +3280,7 @@ fn show_prints_the_radius_and_flags_a_change_without_one() {
     })
     .unwrap();
     let program = program_registry::fetch(&mut store, PROGRAM).unwrap();
-    let all = show(&program, None).unwrap();
+    let all = show_with_events(&program, None, &plan_log(&mut store)).unwrap();
     let text = render::show(&all);
     for line in [
         "radius: depends on EX-2; repositories none; files src/a.rs; risk wide (a stored \
@@ -3299,7 +3304,7 @@ fn show_prints_the_radius_and_flags_a_change_without_one() {
     );
     assert_eq!(json["plan"]["changes"][0]["radius"]["expected_builds"], 6);
 
-    let report = super::cli::radius(&program, "ex-1").unwrap();
+    let report = super::cli::radius_with_events(&program, "ex-1", &plan_log(&mut store)).unwrap();
     assert_eq!(report.history.len(), 1);
     assert_eq!(report.history[0].from, None);
     assert_eq!(report.history[0].to.as_ref(), report.radius.as_ref());
@@ -4809,7 +4814,12 @@ fn a_write_that_meets_another_writer_is_applied_again_and_keeps_only_the_events_
     // reached.
     assert_eq!(
         plan_ids(&mut contended.0),
-        [format!("plan:{PROGRAM}:2:0"), format!("plan:{PROGRAM}:4:0")]
+        [
+            format!("plan:{PROGRAM}:2:0"),
+            format!("plan:{PROGRAM}:2:1"),
+            format!("plan:{PROGRAM}:4:0"),
+            format!("plan:{PROGRAM}:4:1")
+        ]
     );
 }
 
@@ -4888,14 +4898,17 @@ fn a_step_that_was_committed_but_not_acknowledged_keeps_its_document_and_its_eve
     assert_eq!(revision, 2);
     assert_eq!(plan.ids(Kind::Change), ["EX-1"]);
     // No event is above the document, and none is missing: the next command is not wedged.
-    assert_eq!(plan_ids(&mut lost.0), [format!("plan:{PROGRAM}:2:0")]);
+    assert_eq!(
+        plan_ids(&mut lost.0),
+        [format!("plan:{PROGRAM}:2:0"), format!("plan:{PROGRAM}:2:1")]
+    );
     let mut store = lost.0;
     let next = write_plan(&mut store, &rules, &with_events("add", None), |e| {
         e.add(&tickets([2]), REPO)
     })
     .unwrap();
     assert_eq!(next.revision, 3);
-    assert_eq!(plan_ids(&mut store).len(), 2);
+    assert_eq!(plan_ids(&mut store).len(), 4);
 }
 
 #[test]
@@ -5001,7 +5014,7 @@ fn an_ingest_on_one_host_and_a_plan_command_on_another_land_in_one_log() {
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(unique.len(), ids.len(), "each event is once");
-    assert_eq!(ids.len(), 60, "the events of both hosts are in one log");
+    assert_eq!(ids.len(), 80, "the events of both hosts are in one log");
 }
 
 #[test]

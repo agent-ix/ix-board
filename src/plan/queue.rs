@@ -293,7 +293,13 @@ fn withhold(
             continue;
         }
         let footprint = Footprint::of(plan, &takeable.item);
-        let holds = eligibility(plan, &takeable.item, &busy, evidence);
+        let holds = eligibility(plan, &takeable.item, &busy, evidence)
+            .into_iter()
+            .filter(|hold| {
+                !(takeable.assigned
+                    && matches!(hold, Hold::LaneBusy { lane: held_lane, .. } if held_lane.eq_ignore_ascii_case(lane)))
+            })
+            .collect::<Vec<_>>();
         if holds.is_empty() {
             busy.push((takeable.item.clone(), footprint));
             offered.push(takeable);

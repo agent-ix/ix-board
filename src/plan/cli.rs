@@ -880,8 +880,7 @@ pub(crate) fn write_plan_checked(
      -> Result<EventBatch, String> {
         let mut made = EventBatch::default();
         let log = if write.events {
-            let program = ProgramId::new(write.program)
-                .map_err(|error| error.to_string())?;
+            let program = ProgramId::new(write.program).map_err(|error| error.to_string())?;
             FactoryLog::new(store, &program)
                 .read()
                 .map_err(|error| error.to_string())?
@@ -1100,7 +1099,7 @@ pub(super) fn radius(program: &ProgramDefinition, ticket: &str) -> Result<Radius
     radius_with_events(program, ticket, &[])
 }
 
-fn radius_with_events(
+pub(super) fn radius_with_events(
     program: &ProgramDefinition,
     ticket: &str,
     events: &[crate::factory::event::Event],

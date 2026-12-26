@@ -453,13 +453,19 @@ impl Editor<'_> {
         );
         // Said once for each state the change is in, whatever else was recorded since.
         let opening = format!("its pull requests merged while the change is {state}");
-        let said = self.plan.history.iter().any(|event| {
-            event.item == ticket
-                && event
-                    .reason
-                    .as_deref()
-                    .is_some_and(|said| said.starts_with(&opening))
-        });
+        let activities = crate::plan::events::activities(&self.factory_events);
+        let said = self
+            .plan
+            .history
+            .iter()
+            .chain(activities.iter())
+            .any(|event| {
+                event.item == ticket
+                    && event
+                        .reason
+                        .as_deref()
+                        .is_some_and(|said| said.starts_with(&opening))
+            });
         if !said {
             self.plan.history.push(Event {
                 reason: Some(reason),

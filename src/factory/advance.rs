@@ -178,7 +178,13 @@ fn missing<'a>(
     let mut recorded = BTreeMap::<&str, VecDeque<_>>::new();
     let mut sources = BTreeMap::new();
     let mut legacy_sources = BTreeMap::<&str, VecDeque<Option<&str>>>::new();
-    for entry in &input.plan.history {
+    let mut legacy_history = input.plan.history.clone();
+    for activity in crate::plan::events::activities(events) {
+        if !legacy_history.contains(&activity) {
+            legacy_history.push(activity);
+        }
+    }
+    for entry in &legacy_history {
         if entry.command == "factory advance" {
             legacy_sources
                 .entry(entry.item.as_str())
@@ -230,10 +236,14 @@ fn missing<'a>(
             return Err(Failure::refused(format!("inconsistent replay of {id}")));
         }
         if let Some((event, moved)) = recorded.get_mut(id).and_then(VecDeque::pop_front) {
-            let legacy_source = legacy_sources
-                .get_mut(id)
-                .and_then(VecDeque::pop_front)
-                .flatten();
+            let legacy_source = if moved.origin == Origin::Advance && moved.source.is_none() {
+                legacy_sources
+                    .get_mut(id)
+                    .and_then(VecDeque::pop_front)
+                    .flatten()
+            } else {
+                None
+            };
             let same_source = match moved.origin {
                 Origin::Command => *event == step.event,
                 Origin::Advance => {
