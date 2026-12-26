@@ -927,10 +927,17 @@ fn recorded_interventions_append_application_and_judgement_events() {
     );
 
     save_and_append_intervention_events(&path, true, "p", &first, None, Some(&mut store)).unwrap();
-    // A recovery retry after the round store was written is an idempotent duplicate.
-    append_intervention_events_to(&mut store, "p", &first, None).unwrap();
-    assert_eq!(store::read(&path, "p").unwrap(), vec![first.clone()]);
     let program = ProgramId::new("p").unwrap();
+    let recorded_events = FactoryLog::new(&mut store, &program).read().unwrap();
+    assert_eq!(recorded_events.len(), 1);
+    assert!(matches!(
+        &recorded_events[0].payload,
+        Payload::FactoryInterventionApplied(_)
+    ));
+    let saved = store::read(&path, "p").unwrap();
+    append_intervention_events_to(&mut store, "p", saved.last().unwrap(), None).unwrap();
+    // Recovery from the persisted round retries the exact event, which is idempotent.
+    assert_eq!(store::read(&path, "p").unwrap(), vec![first.clone()]);
     let applied = FactoryLog::new(&mut store, &program).read().unwrap();
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0].id.as_str(), "factory:r1-intervention-1:applied");
@@ -995,6 +1002,77 @@ fn recorded_interventions_append_application_and_judgement_events() {
             verdict: InterventionVerdict::DidNot
         })
     ));
+
+    // Replay the persisted application with each stored verdict in isolation, as the lifecycle
+    // does: not_yet_measurable leaves the intervention Applied for another judgement.
+    let replay_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        replay_dir.path().join("lifecycle.json"),
+        serde_json::json!({
+            "format": "lifecycle/1",
+            "id": "test-intervention",
+            "title": "Test intervention",
+            "states": ["Applied", "Helped", "DidNotHelp"],
+            "moves": [
+                {"from": "Applied", "to": "Helped", "operation": "helped", "guard": null},
+                {"from": "Applied", "to": "DidNotHelp", "operation": "did_not", "guard": null},
+                {"from": "Applied", "to": "Applied", "operation": "not_yet", "guard": null}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        replay_dir.path().join("pack.json"),
+        serde_json::json!({
+            "format": "flow-rule-pack/2",
+            "lifecycle": "test-intervention",
+            "lifecycle_file": "lifecycle.json",
+            "process": "PROC",
+            "domain": "test/intervention",
+            "operations": {
+                "helped": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "helped"}}]},
+                "did_not": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "did_not"}}]},
+                "not_yet": {"on": [{"event": "factory.intervention_outcome", "payload": {"verdict": "not_yet_measurable"}}]}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let pack = crate::flow::pack::Pack::load(replay_dir.path()).unwrap();
+    let lifecycle = crate::plan::lifecycle::Lifecycle::load(&pack).unwrap();
+    let rules = crate::plan::rules::KindRules { pack, lifecycle };
+    let replay_rules = crate::factory::fold::FoldRules::new()
+        .with(crate::factory::fold::FoldKind::Intervention, rules);
+    let replay_runner = crate::plan::rules::Fsl(PathBuf::new());
+    for (verdict, expected) in [
+        (InterventionVerdict::Helped, "Helped"),
+        (InterventionVerdict::NotYetMeasurable, "Applied"),
+        (InterventionVerdict::DidNot, "DidNotHelp"),
+    ] {
+        let outcome_event = outcome
+            .iter()
+            .find(|event| {
+                matches!(
+                    event.payload,
+                    Payload::FactoryInterventionOutcome(ref payload) if payload.verdict == verdict
+                )
+            })
+            .unwrap();
+        let report = crate::factory::fold::replay(
+            &crate::factory::fold::Replay {
+                rules: &replay_rules,
+                plan: &Plan::default(),
+                program: "p",
+                plan_revision: 0,
+                runner: &replay_runner,
+            },
+            &[applied[0].clone(), outcome_event.clone()],
+            crate::factory::fold::Cut::default(),
+        );
+        assert_eq!(report.items.len(), 1);
+        assert_eq!(report.items[0].state, expected);
+    }
 
     let no_baseline = round(
         &times(600, &[300, 300, 300]),
