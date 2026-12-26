@@ -1578,6 +1578,7 @@ impl<'a> Editor<'a> {
         if reason.trim().is_empty() {
             return Err(PlanError::refused("lane demand requires a reason"));
         }
+        self.open_as(name, Kind::Batch)?;
         let batch = self.batch_mut(name)?;
         let old = std::mem::replace(&mut batch.planning.requested_lanes, lanes);
         let count = |n: Option<u16>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
@@ -1599,6 +1600,7 @@ impl<'a> Editor<'a> {
         args: &super::analysis::AnalysisArgs,
     ) -> Result<(), PlanError> {
         use super::analysis::{Record, basis};
+        self.open_as(&args.name, Kind::Batch)?;
         let event = self.event(&args.name);
         if [
             &args.inputs,

@@ -5,6 +5,7 @@
 
 use std::collections::BTreeSet;
 
+use ix_trace_rs::implements;
 use serde::{Deserialize, Serialize};
 
 use crate::WorkspaceSnapshot;
@@ -63,7 +64,7 @@ pub(super) fn read(program: &ProgramDefinition) -> Unplanned {
 }
 
 /// Identify loose changes and open tracker tickets, using just one scope snapshot.
-#[ix_trace_rs::implements("FR-055-AC-4", "FR-075-AC-16", "FR-090-AC-4")]
+#[implements("FR-055-AC-4", "FR-075-AC-16", "FR-090-AC-4")]
 pub(crate) fn from_snapshot(
     program: &ProgramDefinition,
     snapshot: Result<&WorkspaceSnapshot, &str>,

@@ -587,6 +587,31 @@ mod source_tests {
     use ix_trace_rs::trace;
 
     #[test]
+    #[trace("FR-090-AC-1", "FR-090-AC-12")]
+    fn planning_evidence_cli_only_accepts_the_live_view() {
+        use super::Action;
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Factory {
+            #[command(subcommand)]
+            action: Action,
+        }
+        let base = ["factory", "view", "--program", "P", "--planning-details"];
+        let Action::View(view) = Factory::try_parse_from(base).unwrap().action else {
+            unreachable!()
+        };
+        assert!(view.planning_details);
+        assert!(!view.gantt_details);
+        for flag in ["--at", "--known-at"] {
+            let err =
+                Factory::try_parse_from(base.into_iter().chain([flag, "2026-12-26T00:00:00Z"]))
+                    .err()
+                    .unwrap();
+            assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        }
+    }
+
+    #[test]
     #[trace("FR-088-AC-11")]
     fn ingest_accepts_seven_days_as_one_week() {
         use super::Action;

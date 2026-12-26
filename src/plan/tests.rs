@@ -472,6 +472,10 @@ fn planning_evidence_expires_at_the_cut_and_survives_document_round_trip() {
     );
     assert!(desk.plan.batch("B1").unwrap().planning.is_empty());
     let expiry = desk.now_ms + 5000;
+    let pull = format!("{REPO}#42");
+    desk.plan.batches[0]
+        .heads
+        .insert(pull.clone(), "original".into());
     let date = crate::factory::model::Timestamp::from_millis(expiry).unwrap();
     desk.line(&format!("{base} --valid-until {date}")).unwrap();
     let mut scope = ProgramScope::new(PROGRAM);
@@ -485,11 +489,20 @@ fn planning_evidence_expires_at_the_cut_and_survives_document_round_trip() {
     assert_eq!(progress(&loaded.plan, expiry), Progress::Stale);
     loaded.plan.batches[0].planning.requested_lanes = Some(2);
     assert_eq!(progress(&loaded.plan, expiry - 1), Progress::Done);
-    loaded.plan.batches[0]
-        .heads
-        .insert("EX-1".into(), "changed".into());
+    loaded.plan.batches[0].heads.insert(pull, "changed".into());
     assert_eq!(progress(&loaded.plan, expiry - 1), Progress::Stale);
     let report = show(&loaded.plan, expiry - 1);
+    let program = crate::program_registry::ProgramDefinition::new(9, loaded);
+    let single = super::cli::show(&program, Some("B1")).unwrap();
+    assert!(single.planning.unplanned.is_none());
+    assert_eq!(single.planning.batches.len(), 1);
+    assert!(render::show(&single).contains("impact: stale"));
+    assert!(render::show(&single).contains("evidence pr:7"));
+    let json = serde_json::to_value(&single).unwrap();
+    assert_eq!(
+        json["planning"]["batches"]["B1"]["analyses"]["impact"]["status"],
+        "stale"
+    );
     let bytes = serde_json::to_vec(&report).unwrap();
     assert_eq!(
         serde_json::from_slice::<PlanningReport>(&bytes).unwrap(),
@@ -554,6 +567,30 @@ fn planning_evidence_includes_open_scope_and_loose_changes_once() {
     );
     assert!(result.tickets.iter().all(|row| !row.plan_only));
     assert!(super::unplanned::render(&result).contains("EX-7"));
+}
+
+#[test]
+#[trace("FR-075-AC-11", "FR-075-AC-14", "FR-075-AC-16")]
+fn planning_evidence_rejects_final_batch_edits_and_avoids_double_counting_reused_members() {
+    let mut desk = batched();
+    desk.moves("B1", &["empty"]);
+    let before = desk.plan.clone();
+    assert!(
+        desk.line("batch demand B1 --lanes 1 --reason rejected")
+            .is_err()
+    );
+    assert!(desk.line("batch analysis B1 estimate --inputs v1 --evidence r:1 --finding ready --owner lead --next check --reason late").is_err());
+    assert_eq!(desk.plan, before);
+    desk.done("batch create", |e| {
+        e.batch_create("B2", &tickets([1]), Some(LANE))
+    });
+    let activity = BTreeMap::from([("EX-1".into(), BTreeMap::from([(LANE.into(), 7)]))]);
+    let report = super::analysis::report(&desk.plan, None, Ok(&activity), None, 8);
+    assert!(!report.batches.contains_key("B1"));
+    assert_eq!(
+        report.batches["B2"].lanes.observed.as_ref().unwrap()[0].lane,
+        LANE
+    );
 }
 
 fn members(desk: &Desk, name: &str) -> Vec<String> {

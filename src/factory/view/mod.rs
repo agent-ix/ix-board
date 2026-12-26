@@ -289,8 +289,15 @@ pub(crate) fn lane_turns(
     revision: u64,
     now: i64,
 ) -> Result<BTreeMap<String, BTreeMap<String, i64>>, &'static str> {
-    let (events, late) = ordered(log, Cut::default(), revision);
     let at = Timestamp::from_millis(now).map_err(|_| "unavailable clock")?;
+    let (events, late) = ordered(
+        log,
+        Cut {
+            at: Some(at),
+            known_at: Some(at),
+        },
+        revision,
+    );
     let report = coverage::coverage(&events, &late, at);
     match report.sources[&Source::Lane].freshness {
         Freshness::Unavailable => return Err("lane source missing or interrupted"),
@@ -301,8 +308,6 @@ pub(crate) fn lane_turns(
     stalls::assigned_activity(events.into_iter(), |id, event| {
         if let (Subject::Lane(lane), Payload::LaneTurnEnded(_), Some(when)) =
             (&event.subject, &event.payload, event.event_time)
-            && when <= at
-            && event.observed_time <= at
             && now.abs_diff(when.millis()) <= report.fresh_for_seconds * 1000
         {
             turns

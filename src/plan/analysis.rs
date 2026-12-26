@@ -240,8 +240,7 @@ pub(super) fn basis(plan: &Plan, batch: &Batch, kind: Analysis) -> Result<String
                 Analysis::Impact => serde_json::json!((
                     id,
                     member.map(|c| &c.repository),
-                    radius.map(|r| (&r.repositories, &r.files, &r.risk, &r.consequence)),
-                    batch.heads.get(id)
+                    radius.map(|r| (&r.repositories, &r.files, &r.risk, &r.consequence))
                 )),
                 Analysis::Staffing => {
                     serde_json::json!((id, member.map(|c| (&c.status.lane, c.status.ended))))
@@ -253,7 +252,9 @@ pub(super) fn basis(plan: &Plan, batch: &Batch, kind: Analysis) -> Result<String
     let waits = (kind == Analysis::Dependencies).then_some(&batch.waits_on);
     let staff = (kind == Analysis::Staffing)
         .then(|| (batch.planning.requested_lanes, assigned(plan, batch)));
-    let data = serde_json::to_vec(&(kind, inputs, waits, staff))
+    // Heads are keyed by repository and pull number, independent of ticket ids.
+    let heads = (kind == Analysis::Impact).then_some(&batch.heads);
+    let data = serde_json::to_vec(&(kind, inputs, waits, staff, heads))
         .map_err(|error| PlanError::refused(error.to_string()))?;
     Ok(format!("{:x}", Sha256::digest(data)))
 }
@@ -313,7 +314,7 @@ pub(crate) fn report(
     for batch in plan
         .batches
         .iter()
-        .filter(|b| item.is_none_or(|id| b.name == id))
+        .filter(|b| !b.status.ended && item.is_none_or(|id| b.name == id))
     {
         let analyses = Analysis::ALL
             .into_iter()
