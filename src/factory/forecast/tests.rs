@@ -43,6 +43,33 @@ use crate::plan::rules::Fsl;
 use crate::program_review::LaneRef;
 use crate::program_store::MemoryStore;
 
+#[test]
+#[ix_trace_rs::trace("FR-090-AC-5", "FR-083-AC-4")]
+fn recorded_wait_kinds_are_not_assumed_to_clear_when_an_item_with_the_same_name_finishes() {
+    use super::schedule::predecessors;
+    use crate::plan::document::{Wait, WaitKind};
+    let mut plan = crate::factory::tests::plan();
+    let id = plan.changes[0].ticket.clone();
+    let clearer = plan.changes[1].ticket.clone();
+    plan.changes[0].status.wait = Some(Wait {
+        kind: Some(WaitKind::ClockTime),
+        reason: "validator opens at 16:00 PT".into(),
+        on: Some(clearer.clone()),
+        by: "lead".into(),
+        since_ms: 20,
+        resumes_to: "Coding".into(),
+    });
+    let Finish::NoEstimate { reason, .. } = predecessors(&plan, &id).unwrap_err() else {
+        panic!("a recorded gate needs evidence of release");
+    };
+    assert!(
+        reason.contains("16:00 PT") && reason.contains(&clearer),
+        "{reason}"
+    );
+    plan.changes[0].status.wait = None;
+    assert!(predecessors(&plan, &id).unwrap().is_empty());
+}
+
 fn id(text: &str) -> ItemId {
     ItemId::new(text).unwrap()
 }

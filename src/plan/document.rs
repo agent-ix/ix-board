@@ -35,13 +35,58 @@ impl Kind {
     }
 }
 
+/// The recorded gate. Only the declared release operation removes it.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Deserialize,
+    Eq,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+    clap::ValueEnum,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitKind {
+    /// A decision reserved to the owner.
+    OwnerDecision,
+    /// An action refused for lack of permission or on safety grounds.
+    PermissionOrSafetyRefusal,
+    /// A clock or calendar condition.
+    ClockTime,
+    /// A capability that requires a new upstream release.
+    UpstreamRelease,
+    /// Earlier work must land first.
+    LandingOrder,
+}
+
+impl WaitKind {
+    /// The label used by the plan and the wire format.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OwnerDecision => "owner_decision",
+            Self::PermissionOrSafetyRefusal => "permission_or_safety_refusal",
+            Self::ClockTime => "clock_time",
+            Self::UpstreamRelease => "upstream_release",
+            Self::LandingOrder => "landing_order",
+        }
+    }
+}
+
 /// Why an item waits and where it goes when the wait ends.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wait {
+    /// The recorded gate, absent for a free-form hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<WaitKind>,
     /// Why.
     pub reason: String,
-    /// The person, ticket or item waited on.
+    /// Who clears a typed wait, or the target of a free-form hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
     /// Unix milliseconds the wait began.
@@ -50,6 +95,26 @@ pub struct Wait {
     pub by: String,
     /// The state the item left and returns to.
     pub resumes_to: String,
+}
+
+impl Wait {
+    /// A typed wait names who clears it, even if that name also identifies work.
+    #[must_use]
+    pub fn target(&self) -> Option<&str> {
+        self.on.as_deref().filter(|_| self.kind.is_none())
+    }
+
+    /// How the plan describes this gate to a lane.
+    #[must_use]
+    pub fn description(&self) -> String {
+        match (self.kind, &self.on) {
+            (Some(kind), Some(on)) => {
+                format!("{}: {} (cleared by {on})", kind.as_str(), self.reason)
+            }
+            (_, Some(on)) => format!("{} (on {on})", self.reason),
+            _ => self.reason.clone(),
+        }
+    }
 }
 
 /// Where an item is in its lifecycle, and who has it.
@@ -345,6 +410,9 @@ pub struct LandingGroup {
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event {
+    /// The kind recorded by a hold command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_kind: Option<WaitKind>,
     /// Unix milliseconds.
     pub at_ms: i64,
     /// Who ran the command.

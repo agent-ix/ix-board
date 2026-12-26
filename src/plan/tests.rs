@@ -25,6 +25,8 @@ use crate::program_review::ProgramScope;
 use crate::program_store::{MemoryStore, ProgramStore, StoreError};
 use crate::tracker::Completion;
 
+mod recorded_waits;
+
 const PROGRAM: &str = "DEMO";
 const REPO: &str = "example-org/parcels";
 const LANE: &str = "host-a:demo:one";
@@ -172,6 +174,7 @@ fn tickets(numbers: impl IntoIterator<Item = usize>) -> Vec<String> {
 
 fn waits(reason: &str) -> Hold {
     Hold {
+        kind: None,
         reason: reason.to_owned(),
         on: Some("EX-99".to_owned()),
     }
@@ -2450,6 +2453,7 @@ fn a_ticket_that_cannot_be_closed_is_listed_and_tried_again_and_a_held_change_is
             "EX-2",
             Some("pause"),
             Hold {
+                kind: None,
                 reason: "waits".to_owned(),
                 on: None,
             },

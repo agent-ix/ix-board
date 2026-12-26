@@ -400,7 +400,11 @@ payloads! {
     /// `plan.reconciled`.
     Reconciled { revision: u64, item: ItemId, operation: String, source: Option<String> }
     /// `plan.hold_set`.
-    HoldSet { revision: u64, item: ItemId, reason: String, on: Option<String> }
+    HoldSet {
+        revision: u64, item: ItemId, reason: String, on: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<crate::plan::document::WaitKind>
+    }
     /// `plan.hold_released`.
     HoldReleased { revision: u64, item: ItemId }
     /// `plan.record_taken_back`: `fleet assign` took back the record of an assignment that was

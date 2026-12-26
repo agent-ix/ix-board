@@ -155,11 +155,14 @@ pub(super) enum Action {
     Hold {
         /// A ticket, batch or landing group.
         item: String,
+        /// What prevents progress. A typed wait needs --on to name who clears it.
+        #[arg(long, value_enum, requires = "on")]
+        kind: Option<super::document::WaitKind>,
         /// Why it waits.
         #[arg(long)]
         reason: String,
-        /// The person, ticket or item it waits on.
-        #[arg(long)]
+        /// Who clears the typed wait, or the person, ticket or item waited on.
+        #[arg(long, visible_alias = "cleared-by")]
         on: Option<String>,
         /// The operation, when its state has several that lead to a wait.
         #[arg(long)]
@@ -842,6 +845,7 @@ impl Action {
             } => editor.move_item(&id(item), operation, to.as_deref()),
             Self::Hold {
                 item,
+                kind,
                 reason,
                 on,
                 operation,
@@ -849,6 +853,7 @@ impl Action {
                 &id(item),
                 operation.as_deref(),
                 Hold {
+                    kind: *kind,
                     reason: reason.clone(),
                     on: on.clone(),
                 },

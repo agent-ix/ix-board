@@ -19,5 +19,5 @@ pub mod model;
 pub mod stream;
 #[cfg(test)]
 #[allow(clippy::bool_assert_comparison)]
-mod tests;
+pub(crate) mod tests;
 pub mod view;

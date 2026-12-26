@@ -83,6 +83,8 @@ pub enum Place {
 /// What `hold` records.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Hold {
+    /// The gate, when the caller names one.
+    pub kind: Option<super::document::WaitKind>,
     /// Why the item waits.
     pub reason: String,
     /// What it waits on.
@@ -473,6 +475,7 @@ impl<'a> Editor<'a> {
         let wait = match (waits, hold) {
             (false, None) => None,
             (true, Some(hold)) => Some(Wait {
+                kind: hold.kind,
                 reason: hold.reason,
                 on: hold.on,
                 since_ms: self.base.at_ms,
@@ -2171,6 +2174,7 @@ impl<'a> Editor<'a> {
             ..self.event(id)
         };
         let hold = lifecycle.return_operation(&step.to).map(|_| Hold {
+            kind: None,
             reason: step.event.as_str().to_owned(),
             on: None,
         });
@@ -2278,6 +2282,14 @@ impl<'a> Editor<'a> {
     /// The state has no such move, or several and `operation` names none.
     #[implements("FR-075-AC-6")]
     pub fn hold(&mut self, id: &str, operation: Option<&str>, hold: Hold) -> Result<(), PlanError> {
+        if hold.kind.is_some()
+            && (hold.reason.trim().is_empty()
+                || hold.on.as_deref().is_none_or(|on| on.trim().is_empty()))
+        {
+            return Err(PlanError::refused(
+                "a typed wait needs --reason and --on naming who clears it",
+            ));
+        }
         let (_, lifecycle) = self.open(id)?;
         let state = item(&self.plan, id)?.1.state.clone();
         let into_wait = |operation: &&str| {
@@ -2312,6 +2324,7 @@ impl<'a> Editor<'a> {
             }
         };
         let event = Event {
+            wait_kind: hold.kind,
             other: hold.on.clone(),
             reason: Some(hold.reason.clone()),
             ..self.event(id)
