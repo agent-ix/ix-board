@@ -800,7 +800,9 @@ fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
                 || args.sections.iter().any(|s| {
                     matches!(
                         s,
-                        super::view::Section::Timeline | super::view::Section::Scoreboard
+                        super::view::Section::Timeline
+                            | super::view::Section::Scoreboard
+                            | super::view::Section::ForecastScores
                     )
                 })) {
             crate::project::forecast::default_path()

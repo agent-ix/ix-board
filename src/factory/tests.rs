@@ -1911,7 +1911,11 @@ mod view_tests {
                 &current,
                 &log,
                 Cut::default(),
-                &[Section::Timeline, Section::Scoreboard],
+                &[
+                    Section::Timeline,
+                    Section::Scoreboard,
+                    Section::ForecastScores,
+                ],
                 history,
             )
         };
@@ -1921,6 +1925,36 @@ mod view_tests {
                 .forecast
                 .contains("revision not recorded")
         );
+        assert!(matches!(
+            unknown.forecast_scores,
+            Some(SectionResult::Unavailable {
+                code: FactoryErrorCode::NoEstimate,
+                ..
+            })
+        ));
+        let mut partial_log = log.to_vec();
+        partial_log.push(event(
+            "issued-unmatched",
+            11,
+            Subject::Forecast(crate::factory::model::ForecastId::new("missing").unwrap()),
+            Payload::FactoryForecastIssued(ForecastIssued {
+                items: record.items.keys().cloned().collect(),
+            }),
+        ));
+        let partial = derive_with_history(
+            &current,
+            &partial_log,
+            Cut::default(),
+            &[Section::ForecastScores],
+            Ok(std::slice::from_ref(&record)),
+        );
+        assert!(matches!(
+            partial.forecast_scores,
+            Some(SectionResult::Unavailable {
+                code: FactoryErrorCode::NoEstimate,
+                ..
+            })
+        ));
         let mismatch = read(Ok(std::slice::from_ref(&record)));
         assert!(
             data(&mismatch.timeline).batches[0]
@@ -1931,6 +1965,7 @@ mod view_tests {
             data(&mismatch.scoreboard).as_slice(),
             std::slice::from_ref(&record)
         );
+        assert!(data(&mismatch.forecast_scores).scores.is_empty());
         let failed = read(Err("offline"));
         assert!(
             data(&failed.timeline).batches[0]
@@ -1941,6 +1976,112 @@ mod view_tests {
             failed.scoreboard,
             Some(SectionResult::Unavailable { .. })
         ));
+    }
+
+    #[test]
+    #[trace("FR-091-AC-9", "FR-091-AC-10", "FR-091-AC-11")]
+    fn forecast_scores_only_an_exact_post_cutoff_final_stay() {
+        use crate::factory::event::ForecastIssued;
+        use crate::factory::forecast::{Finish, forecast};
+        use crate::factory::view::derive_with_history;
+        use crate::project::model::Span;
+
+        let world = world();
+        let input = Replay {
+            rules: &world.rules,
+            plan: &world.plan,
+            program: "p",
+            plan_revision: 9,
+            runner: &Guards,
+        };
+        let observed = plan_move("plan:p:1", 10, "T-1", "approve_queue", "Planned", "Ready");
+        let mut record = forecast(
+            &input,
+            &[],
+            std::slice::from_ref(&observed),
+            secs(11),
+            17,
+            1000,
+            &[],
+        )
+        .unwrap();
+        let item = ItemId::new("T-1").unwrap();
+        let cancelled = ItemId::new("T-2").unwrap();
+        let range = Span {
+            low_ms: 40_000,
+            median_ms: 45_000,
+            high_ms: 60_000,
+        };
+        record.items.insert(
+            item.clone(),
+            Finish::Range {
+                range,
+                samples: 3,
+                chain: Vec::new(),
+            },
+        );
+        record.items.insert(
+            cancelled.clone(),
+            Finish::Range {
+                range,
+                samples: 3,
+                chain: Vec::new(),
+            },
+        );
+        let log = [
+            observed,
+            event(
+                "issued",
+                11,
+                Subject::Forecast(record.id.clone()),
+                Payload::FactoryForecastIssued(ForecastIssued {
+                    items: record.items.keys().cloned().collect(),
+                }),
+            ),
+            plan_move("plan:p:2", 20, "T-1", "start_build", "Ready", "Building"),
+            plan_move(
+                "plan:p:3",
+                30,
+                "T-1",
+                "freeze_for_review",
+                "Building",
+                "InReview",
+            ),
+            plan_move("plan:p:4", 40, "T-1", "merge", "InReview", "Merged"),
+            plan_move("plan:p:5", 50, "T-1", "close", "Merged", "Closed"),
+            plan_move("plan:p:6", 20, "T-2", "approve_queue", "Planned", "Ready"),
+            plan_move("plan:p:7", 30, "T-2", "start_build", "Ready", "Building"),
+            plan_move(
+                "plan:p:8",
+                40,
+                "T-2",
+                "freeze_for_review",
+                "Building",
+                "InReview",
+            ),
+            plan_move("plan:p:9", 50, "T-2", "merge", "InReview", "Merged"),
+            plan_move("plan:p:10", 60, "T-2", "close", "Merged", "Closed"),
+            event(
+                "voided",
+                61,
+                Subject::Forecast(record.id.clone()),
+                Payload::FactoryForecastVoided(crate::factory::event::ForecastVoided {
+                    item: cancelled,
+                }),
+            ),
+        ];
+        let view = derive_with_history(
+            &input,
+            &log,
+            Cut::default(),
+            &[Section::ForecastScores],
+            Ok(std::slice::from_ref(&record)),
+        );
+        let board = data(&view.forecast_scores);
+        assert_eq!(board.scores.len(), 1);
+        assert_eq!(board.scores[0].item, item);
+        assert_eq!(board.scores[0].cutoff, secs(10));
+        assert_eq!(board.scores[0].actual_ms, 50_000);
     }
 
     #[test]

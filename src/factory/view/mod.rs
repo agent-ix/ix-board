@@ -59,6 +59,8 @@ pub enum Section {
     Readings,
     /// Forecast scoring.
     Scoreboard,
+    /// Derived scores for matured forecast items.
+    ForecastScores,
     /// Live stall evidence.
     Stalls,
     /// Latest interventions.
@@ -141,9 +143,12 @@ pub struct FactoryView {
     /// Viewer observations.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readings: Option<SectionResult<Vec<Observation>>>,
-    /// Forecast scoring, supplied by FR-091.
+    /// Issued forecast ranges, supplied by FR-091.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scoreboard: Option<SectionResult<Vec<super::forecast::Issued>>>,
+    /// Derived scores, selected explicitly to preserve the default factory-view/1 bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forecast_scores: Option<SectionResult<super::forecast::Scoreboard>>,
     /// Stall evidence, supplied by FR-092.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stalls: Option<SectionResult<Vec<stalls::Stall>>>,
@@ -190,6 +195,9 @@ impl FactoryView {
             readings: selected(Section::Readings)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             scoreboard: selected(Section::Scoreboard)
+                .then(|| SectionResult::missing(error.code, &error.message)),
+            forecast_scores: sections
+                .contains(&Section::ForecastScores)
                 .then(|| SectionResult::missing(error.code, &error.message)),
             stalls: selected(Section::Stalls)
                 .then(|| SectionResult::missing(error.code, &error.message)),
@@ -319,6 +327,11 @@ pub fn derive_with_history(
             _ => None,
         })
         .collect::<Vec<_>>();
+    let issuance_count = events
+        .iter()
+        .filter(|event| matches!(event.payload, Payload::FactoryForecastIssued(_)))
+        .count();
+    let history_complete = issued.len() == issuance_count;
     // Event revisions identify individual writes. The current document's
     // revision cannot identify a snapshot that excludes one of those writes.
     let revision = if cut.at.is_some() || cut.known_at.is_some() {
@@ -411,6 +424,23 @@ pub fn derive_with_history(
             }
             Ok(_) => section(issued.clone(), &coverage, &[Factory, Intent]),
         }),
+        forecast_scores: sections
+            .contains(&Section::ForecastScores)
+            .then(|| match history {
+                Err(reason) => SectionResult::missing(FactoryErrorCode::SourceUnreadable, reason),
+                Ok(_) if issued.is_empty() => SectionResult::missing(
+                    FactoryErrorCode::NoEstimate,
+                    "no recorded forecast range",
+                ),
+                Ok(_) if !history_complete => SectionResult::missing(
+                    FactoryErrorCode::NoEstimate,
+                    "issued forecast history is incomplete",
+                ),
+                Ok(_) => match forecast_scoreboard(&issued, &fold, input.rules, &events) {
+                    Ok(board) => section(board, &coverage, &[Factory, Intent]),
+                    Err(error) => SectionResult::missing(error.code, &error.message),
+                },
+            }),
         stalls: selected(Section::Stalls).then(|| live_stalls(&projection, &cx, &coverage)),
         interventions: selected(Section::Interventions).then(|| {
             let last = events.iter().rev().find_map(|e| match &e.payload {
@@ -429,6 +459,55 @@ pub fn derive_with_history(
             section(verdicts, &coverage, &[Factory])
         }),
     }
+}
+
+fn forecast_scoreboard(
+    issued: &[super::forecast::Issued],
+    fold: &ReplayReport,
+    rules: &super::fold::FoldRules,
+    events: &[&Event],
+) -> Result<super::forecast::Scoreboard, FactoryError> {
+    use super::fold::FoldKind;
+    use super::forecast::{score, scoreboard};
+
+    let mut scores = Vec::new();
+    for forecast in issued {
+        for item_id in forecast.items.keys() {
+            let voided = events.iter().any(|event| {
+                event.subject == Subject::Forecast(forecast.id.clone())
+                    && matches!(
+                        &event.payload,
+                        Payload::FactoryForecastVoided(voided) if voided.item == *item_id
+                    )
+            });
+            if voided {
+                continue;
+            }
+            let Some(item) = fold.items.iter().find(|item| {
+                item.id == item_id.as_str()
+                    && matches!(item.kind, FoldKind::Change | FoldKind::Batch)
+                    && rules
+                        .of(item.kind)
+                        .is_some_and(|kind| kind.lifecycle.is_final(&item.state))
+            }) else {
+                continue;
+            };
+            let Some(actual) = item
+                .stays
+                .iter()
+                .rev()
+                .find(|stay| stay.state == item.state && !stay.observed_after && !stay.incomplete)
+                .and_then(|stay| stay.entered)
+                .filter(|actual| *actual > forecast.cutoff)
+            else {
+                continue;
+            };
+            if let Some(score) = score(forecast, item_id, actual)? {
+                scores.push(score);
+            }
+        }
+    }
+    Ok(scoreboard(scores))
 }
 
 fn live_stalls(
