@@ -955,7 +955,7 @@ mod bounded_collection_tests {
             "pull request listing",
         )
         .expect_err("a stalled GitHub source is bounded");
-        assert!(error.to_string().contains("timed out"));
+        assert!(error.to_string().contains("did not finish within"));
     }
 
     #[test]
