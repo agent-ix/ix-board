@@ -36,49 +36,79 @@ fn the_manifest_claims_board_and_passes_everything_through() {
     assert_eq!(platforms, PLATFORMS);
 }
 
-/// The lines of the recipe of `target`, with its continuation lines joined.
-fn recipe(target: &str) -> String {
-    MAKEFILE
-        .replace("\\\n", " ")
-        .lines()
-        .skip_while(|line| !line.starts_with(&format!("{target}:")))
-        .skip(1)
-        .take_while(|line| line.starts_with('\t'))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 #[test]
 #[trace("FR-093-AC-2")]
-fn module_package_packages_one_binary_for_each_platform() {
-    let recipe = recipe("module-package");
-    let revision = MAKEFILE
-        .lines()
-        .find_map(|line| line.strip_prefix("IX_MODULE_RELEASE_REV ?= "))
-        .expect("the tool is pinned");
-    assert_eq!(revision.len(), 40, "a full commit: {revision}");
-    assert!(revision.chars().all(|digit| digit.is_ascii_hexdigit()));
-    assert!(
-        recipe.contains("--rev $(IX_MODULE_RELEASE_REV)"),
-        "{recipe}"
-    );
-    assert!(recipe.contains("test -n \"$(VERSION)\""), "{recipe}");
-
-    let packaged: Vec<_> = recipe
-        .split_whitespace()
-        .filter_map(|word| word.split_once('='))
-        .filter(|(platform, _)| platform.contains('/'))
-        .collect();
-    assert_eq!(
-        packaged
-            .iter()
-            .map(|(platform, _)| *platform)
-            .collect::<Vec<_>>(),
-        PLATFORMS
-    );
-    for (platform, binary) in packaged {
-        assert!(binary.ends_with("/ix-board"), "{platform}: {binary}");
+fn module_package_requires_a_version_and_packages_each_platform()
+-> Result<(), Box<dyn std::error::Error>> {
+    let work = tempfile::tempdir()?;
+    let root = work.path();
+    fs::write(root.join("Makefile"), MAKEFILE)?;
+    fs::create_dir_all(root.join("tools/bin"))?;
+    // Both tools record their actual arguments, in invocation order, without network access.
+    fs::write(
+        root.join("record.rs"),
+        r#"
+fn main() -> std::io::Result<()> {
+    use std::io::Write;
+    let mut log = std::fs::File::options().append(true).create(true).open("calls")?;
+    for arg in std::env::args() {
+        writeln!(log, "{arg}")?;
     }
+    Ok(())
+}
+"#,
+    )?;
+    let compiler = std::process::Command::new("rustc")
+        .current_dir(root)
+        .args(["record.rs", "-o", "cargo"])
+        .status()?;
+    assert!(compiler.success());
+    fs::hard_link(root.join("cargo"), root.join("tools/bin/ix-module-release"))?;
+
+    let mut make = std::process::Command::new("make");
+    make.current_dir(root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .args(["module-package", "CARGO=./cargo", "MODULE_TOOLS=tools"]);
+    let calls = root.join("calls");
+    let missing = make.output()?;
+    assert!(!missing.status.success());
+    assert!(!calls.exists(), "a tool ran without a version");
+
+    let output = make.arg("VERSION=1.2.3").output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = fs::read_to_string(calls)?;
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        [
+            "./cargo",
+            "install",
+            "--locked",
+            "--git",
+            "https://github.com/agent-ix/quire-cli",
+            "--rev",
+            "43875f49eb78bfbe218fc6be475a1fdb9847a0f2",
+            "--root",
+            "tools",
+            "ix-module-release",
+            "tools/bin/ix-module-release",
+            "package",
+            "--version",
+            "1.2.3",
+            "--module",
+            "module",
+            "--out",
+            "dist/ix-module",
+            "linux/x86_64=dist/bin/x86_64-unknown-linux-gnu/ix-board",
+            "linux/aarch64=dist/bin/aarch64-unknown-linux-gnu/ix-board",
+            "macos/aarch64=dist/bin/aarch64-apple-darwin/ix-board",
+        ]
+    );
+    Ok(())
 }
 
 #[test]
