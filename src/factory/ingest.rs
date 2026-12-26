@@ -422,17 +422,18 @@ pub(super) fn source_changes(
     Ok(extra)
 }
 
-/// Whether the newest gap or resume of `source` in the log is a gap.
+/// Use replay order. A slower host can append a resume dated before the gap.
+#[implements("FR-088-AC-6")]
 fn gap_open(events: &[super::event::Event], source: Source) -> bool {
     events
         .iter()
-        .rev()
-        .find_map(|event| match &event.payload {
-            Payload::LogSourceGap(gap) if gap.source == source => Some(true),
-            Payload::LogSourceResumed(resumed) if resumed.source == source => Some(false),
-            _ => None,
+        .filter(|event| match &event.payload {
+            Payload::LogSourceGap(gap) => gap.source == source,
+            Payload::LogSourceResumed(resumed) => resumed.source == source,
+            _ => false,
         })
-        .unwrap_or(false)
+        .max_by_key(|event| super::fold::sort_key(event))
+        .is_some_and(|event| matches!(event.payload, Payload::LogSourceGap(_)))
 }
 
 fn log_event(
