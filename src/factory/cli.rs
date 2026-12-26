@@ -335,8 +335,10 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
         .into_iter()
         .map(Ticket::new)
         .collect::<Result<Vec<_>, _>>()?;
-    let repo_events = RepoEvents::new(repositories);
-    let tracker_events = TrackerEvents::from_env(tickets);
+    let repo_events = RepoEvents::new(repositories, tickets.clone());
+    let tracker_events = wanted
+        .contains(&Source::Tracker)
+        .then(|| TrackerEvents::from_env(tickets, definition.scope().scope.clone()));
     let mut adapters: Vec<&dyn Adapter> = Vec::new();
     for source in &wanted {
         if *source == Source::Build {
@@ -367,7 +369,9 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
         } else if *source == Source::Repo {
             adapters.push(&repo_events);
         } else if *source == Source::Tracker {
-            adapters.push(&tracker_events);
+            if let Some(adapter) = tracker_events.as_ref() {
+                adapters.push(adapter);
+            }
         }
     }
     let now = Timestamp::from_millis(now_ms())?;

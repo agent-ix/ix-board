@@ -129,7 +129,10 @@ query IssueHistory($id: String!, $first: Int!, $after: String) {
   issue(id: $id) {
     id
     history(first: $first, after: $after) {
-      nodes { id createdAt fromState { name type } toState { name type } }
+      nodes {
+        id createdAt fromState { name type } toState { name type }
+        relationChanges { identifier type }
+      }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -1075,6 +1078,57 @@ impl LinearGraphQlSource {
                     at,
                     from: event.from_state.map(|state| state.name),
                     to: event.to_state.map(|state| state.name),
+                })
+            })
+            .collect()
+    }
+
+    /// Reads dated state and blocker relation transitions used by the factory event log.
+    #[implements("FR-088-AC-2", "FR-088-AC-11")]
+    pub fn fetch_factory_issue_history(
+        &self,
+        issue_id: &str,
+    ) -> Result<Vec<FactoryIssueHistory>, String> {
+        let events = crate::retro::sources::read_all_pages(|after| {
+            let data: IssueHistoryData = self
+                .request(
+                    ISSUE_HISTORY_QUERY,
+                    IssueHistoryVariables {
+                        id: issue_id.to_owned(),
+                        first: HISTORY_PAGE_SIZE,
+                        after: after.map(str::to_owned),
+                    },
+                )
+                .map_err(|error| error.to_string())?;
+            let history = data
+                .issue
+                .ok_or_else(|| format!("issue {issue_id} not found"))?
+                .history;
+            Ok(crate::retro::sources::Page {
+                items: history.nodes,
+                has_next: history.page_info.has_next_page,
+                cursor: history.page_info.end_cursor,
+            })
+        })?;
+        events
+            .into_iter()
+            .map(|event| {
+                let at = crate::drift::timestamp_epoch(&event.created_at)
+                    .map_err(|error| error.to_string())?;
+                Ok(FactoryIssueHistory {
+                    at,
+                    to_state: event.to_state.map(|state| NamedWorkflowState {
+                        name: state.name,
+                        state_type: state.status_type,
+                    }),
+                    relations: event
+                        .relation_changes
+                        .into_iter()
+                        .map(|change| NamedRelationChange {
+                            identifier: change.identifier,
+                            change: change.change,
+                        })
+                        .collect(),
                 })
             })
             .collect()
@@ -2761,6 +2815,35 @@ pub struct NamedStateChange {
     pub to: Option<String>,
 }
 
+/// One native workflow state recorded by an issue history row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedWorkflowState {
+    /// Linear state display name.
+    pub name: String,
+    /// Linear workflow category.
+    pub state_type: WorkflowStateType,
+}
+
+/// One native blocker relation change recorded by an issue history row.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedRelationChange {
+    /// Ticket identifier on the other end of the relation.
+    pub identifier: String,
+    /// Linear's relation change code (`ab`, `rb`, `ax`, or `rx` for blockers).
+    pub change: String,
+}
+
+/// The state and relation changes recorded at one tracker event time.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FactoryIssueHistory {
+    /// Unix seconds of the history row.
+    pub at: f64,
+    /// Workflow state entered, if the row records a transition.
+    pub to_state: Option<NamedWorkflowState>,
+    /// Relations changed by the row.
+    pub relations: Vec<NamedRelationChange>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LabeledIssueData {
@@ -2868,6 +2951,17 @@ struct RawIssueHistoryEvent {
     created_at: String,
     from_state: Option<RawState>,
     to_state: Option<RawState>,
+    #[serde(default)]
+    relation_changes: Vec<RawRelationChange>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
+struct RawRelationChange {
+    identifier: String,
+    #[serde(rename = "type")]
+    change: String,
 }
 
 #[derive(Deserialize)]

@@ -5,7 +5,7 @@
 
 use crate::{LinearGraphQlSource, WorkspaceSource};
 
-use super::super::event::{Blocker, Empty, EventId, NewEvent, Payload};
+use super::super::event::{Empty, EventId, NewEvent, Payload};
 use super::super::model::{Source, Subject, Ticket, Timestamp};
 use super::{Adapter, Facts, Unreadable};
 
@@ -14,27 +14,34 @@ pub struct TrackerEvents {
     source: Option<LinearGraphQlSource>,
     unavailable: Option<String>,
     tickets: Vec<Ticket>,
+    scope: Option<crate::work_scope::Scope>,
 }
 
 impl TrackerEvents {
     /// Reads `tickets` using the configured Linear credential.
     #[must_use]
-    pub fn new(source: LinearGraphQlSource, tickets: Vec<Ticket>) -> Self {
+    pub fn new(
+        source: LinearGraphQlSource,
+        tickets: Vec<Ticket>,
+        scope: Option<crate::work_scope::Scope>,
+    ) -> Self {
         Self {
             source: Some(source),
             unavailable: None,
             tickets,
+            scope,
         }
     }
 
     /// Resolves the configured Linear credential and creates an adapter.
-    pub fn from_env(tickets: Vec<Ticket>) -> Self {
+    pub fn from_env(tickets: Vec<Ticket>, scope: Option<crate::work_scope::Scope>) -> Self {
         match LinearGraphQlSource::from_env() {
-            Ok(source) => Self::new(source, tickets),
+            Ok(source) => Self::new(source, tickets, scope.clone()),
             Err(error) => Self {
                 source: None,
                 unavailable: Some(error.to_string()),
                 tickets,
+                scope,
             },
         }
     }
@@ -61,48 +68,76 @@ impl Adapter for TrackerEvents {
             .iter()
             .map(|ticket| ticket.as_str())
             .collect::<std::collections::BTreeSet<_>>();
+        let selected_projects = self
+            .scope
+            .as_ref()
+            .into_iter()
+            .flat_map(|scope| &scope.refs)
+            .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Project)
+            .map(|reference| reference.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        let selected_initiatives = self
+            .scope
+            .as_ref()
+            .into_iter()
+            .flat_map(|scope| &scope.refs)
+            .filter(|reference| reference.kind == crate::work_scope::ScopeRefKind::Initiative)
+            .map(|reference| reference.id.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
         let issues = snapshot
             .issues
             .iter()
-            .filter(|issue| wanted.contains(issue.identifier.as_str()))
+            .filter(|issue| {
+                wanted.contains(issue.identifier.as_str())
+                    || issue
+                        .project_id
+                        .as_ref()
+                        .is_some_and(|project| selected_projects.contains(project.0.as_str()))
+                    || issue
+                        .project_id
+                        .as_ref()
+                        .and_then(|project| {
+                            snapshot
+                                .projects
+                                .iter()
+                                .find(|candidate| candidate.id == *project)
+                        })
+                        .is_some_and(|project| {
+                            project.initiatives.iter().any(|initiative| {
+                                selected_initiatives.contains(initiative.id.as_str())
+                            })
+                        })
+            })
             .collect::<Vec<_>>();
-        let by_id = snapshot
-            .issues
-            .iter()
-            .map(|issue| (issue.id.0.as_str(), issue.identifier.as_str()))
-            .collect::<std::collections::BTreeMap<_, _>>();
         let mut facts = Facts::default();
         for issue in issues {
             let ticket = Ticket::new(issue.identifier.clone())
                 .map_err(|error| Unreadable(error.to_string()))?;
             let history = source
-                .fetch_named_state_changes(&issue.id.0)
+                .fetch_factory_issue_history(&issue.id.0)
                 .map_err(|error| Unreadable(error.to_string()))?;
-            for change in history {
-                let Some(state) = change.to else { continue };
+            for change in &history {
                 let at = unix_seconds(change.at).map_err(Unreadable)?;
                 if since.is_some_and(|cut| at < cut) {
                     continue;
                 }
-                let id = EventId::ticket_state_changed(&ticket, &state, at)
-                    .map_err(|error| Unreadable(error.to_string()))?;
-                facts.facts.push(
-                    NewEvent::exact(
-                        raw_event_id(&id)?,
-                        at,
-                        Subject::Change(ticket.clone()),
-                        Payload::TrackerTicketStateChanged(
-                            super::super::event::TicketStateChanged { state },
-                        ),
-                    )
-                    .map_err(|error| Unreadable(error.to_string()))?,
-                );
-            }
-            if issue.state_type == crate::WorkflowStateType::Completed {
-                if let Some(updated_at) = issue.updated_at.as_deref() {
-                    let at = Timestamp::parse(updated_at)
+                if let Some(state) = &change.to_state {
+                    let id = EventId::ticket_state_changed(&ticket, &state.name, at)
                         .map_err(|error| Unreadable(error.to_string()))?;
-                    if since.is_none_or(|cut| at >= cut) {
+                    facts.facts.push(
+                        NewEvent::exact(
+                            raw_event_id(&id)?,
+                            at,
+                            Subject::Change(ticket.clone()),
+                            Payload::TrackerTicketStateChanged(
+                                super::super::event::TicketStateChanged {
+                                    state: state.name.clone(),
+                                },
+                            ),
+                        )
+                        .map_err(|error| Unreadable(error.to_string()))?,
+                    );
+                    if state.state_type == crate::WorkflowStateType::Completed {
                         facts.facts.push(
                             NewEvent::exact(
                                 &format!("{}:ticket_closed:{at}", ticket.as_str()),
@@ -114,34 +149,74 @@ impl Adapter for TrackerEvents {
                         );
                     }
                 }
-            }
-            if let Some(updated_at) = issue.updated_at.as_deref() {
-                let at =
-                    Timestamp::parse(updated_at).map_err(|error| Unreadable(error.to_string()))?;
-                if since.is_none_or(|cut| at >= cut) {
-                    for blocker_id in &issue.blocked_by {
-                        let Some(blocker_name) = by_id.get(blocker_id.0.as_str()) else {
+                for relation in &change.relations {
+                    let (subject_ticket, blocker, added) = match relation.change.as_str() {
+                        "ab" => (&ticket, Ticket::new(relation.identifier.clone()), true),
+                        "rb" => (&ticket, Ticket::new(relation.identifier.clone()), false),
+                        "ax" => {
+                            let subject = Ticket::new(relation.identifier.clone())
+                                .map_err(|error| Unreadable(error.to_string()))?;
+                            let blocker = ticket.clone();
+                            emit_blocker(&mut facts, &subject, &blocker, true, at)?;
                             continue;
-                        };
-                        let blocker = Ticket::new((*blocker_name).to_owned())
-                            .map_err(|error| Unreadable(error.to_string()))?;
-                        let id = EventId::blocker_added(&ticket, &blocker, at)
-                            .map_err(|error| Unreadable(error.to_string()))?;
-                        facts.facts.push(
-                            NewEvent::exact(
-                                raw_event_id(&id)?,
-                                at,
-                                Subject::Change(ticket.clone()),
-                                Payload::TrackerBlockerAdded(Blocker { blocker }),
-                            )
-                            .map_err(|error| Unreadable(error.to_string()))?,
-                        );
-                    }
+                        }
+                        "rx" => {
+                            let subject = Ticket::new(relation.identifier.clone())
+                                .map_err(|error| Unreadable(error.to_string()))?;
+                            let blocker = ticket.clone();
+                            emit_blocker(&mut facts, &subject, &blocker, false, at)?;
+                            continue;
+                        }
+                        _ => continue,
+                    };
+                    let blocker = blocker.map_err(|error| Unreadable(error.to_string()))?;
+                    emit_blocker(&mut facts, subject_ticket, &blocker, added, at)?;
                 }
             }
         }
         Ok(facts)
     }
+}
+
+fn emit_blocker(
+    facts: &mut Facts,
+    ticket: &Ticket,
+    blocker: &Ticket,
+    added: bool,
+    at: Timestamp,
+) -> Result<(), Unreadable> {
+    let id = if added {
+        EventId::blocker_added(ticket, blocker, at)
+            .map_err(|error| Unreadable(error.to_string()))?
+    } else {
+        EventId::new(
+            Source::Tracker,
+            &format!(
+                "{}:blocker_removed:{}:{at}",
+                ticket.as_str(),
+                blocker.as_str()
+            ),
+        )
+        .map_err(|error| Unreadable(error.to_string()))?
+    };
+    facts.facts.push(
+        NewEvent::exact(
+            raw_event_id(&id)?,
+            at,
+            Subject::Change(ticket.clone()),
+            if added {
+                Payload::TrackerBlockerAdded(super::super::event::Blocker {
+                    blocker: blocker.clone(),
+                })
+            } else {
+                Payload::TrackerBlockerRemoved(super::super::event::Blocker {
+                    blocker: blocker.clone(),
+                })
+            },
+        )
+        .map_err(|error| Unreadable(error.to_string()))?,
+    );
+    Ok(())
 }
 
 fn raw_event_id(id: &EventId) -> Result<&str, Unreadable> {
@@ -173,5 +248,20 @@ mod tests {
         let next_state = EventId::ticket_state_changed(&ticket, "Done", at).unwrap();
         assert_eq!(first, repeated);
         assert_ne!(first, next_state);
+    }
+
+    /// Trace: FR-088-AC-2, FR-088-AC-11.
+    #[test]
+    fn blocker_history_keeps_add_and_remove_as_distinct_events() {
+        let ticket = Ticket::new("SWM-1167").unwrap();
+        let blocker = Ticket::new("SWM-1166").unwrap();
+        let at = Timestamp::parse("2026-01-01T00:00:00Z").unwrap();
+        let mut facts = Facts::default();
+        emit_blocker(&mut facts, &ticket, &blocker, true, at).unwrap();
+        emit_blocker(&mut facts, &ticket, &blocker, false, at).unwrap();
+        assert_eq!(facts.facts.len(), 2);
+        assert_eq!(facts.facts[0].kind().as_str(), "blocker_added");
+        assert_eq!(facts.facts[1].kind().as_str(), "blocker_removed");
+        assert_ne!(facts.facts[0].id, facts.facts[1].id);
     }
 }
