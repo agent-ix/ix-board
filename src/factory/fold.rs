@@ -320,7 +320,7 @@ struct Fold<'a> {
     report: ReplayReport,
 }
 
-fn sort_key(event: &Event) -> (bool, Timestamp, Timestamp, &EventId) {
+pub(super) fn sort_key(event: &Event) -> (bool, Timestamp, Timestamp, &EventId) {
     (
         event.event_time.is_none(),
         event.event_time.unwrap_or(Timestamp::EPOCH),
@@ -377,7 +377,7 @@ fn fold_all(input: &Replay<'_>, mut ordered: Vec<&Event>) -> ReplayReport {
 /// The events that happened before an event of the same subject that was appended earlier,
 /// with the delay in whole seconds.
 #[implements("FR-088-AC-5")]
-fn lateness(events: &[&Event]) -> BTreeMap<EventId, i64> {
+pub(super) fn lateness(events: &[&Event]) -> BTreeMap<EventId, i64> {
     let mut newest: BTreeMap<&Subject, Timestamp> = BTreeMap::new();
     let mut late = BTreeMap::new();
     for event in events {
@@ -1320,7 +1320,7 @@ fn review_now(item: &Item) -> Option<&ReviewAt> {
         .filter(|review| item.head.as_ref() == Some(&review.head))
 }
 
-fn plan_revision(payload: &Payload) -> Option<u64> {
+pub(super) fn plan_revision(payload: &Payload) -> Option<u64> {
     match payload {
         Payload::PlanItemAdded(p) => Some(p.revision),
         Payload::PlanMoved(p) => Some(p.revision),

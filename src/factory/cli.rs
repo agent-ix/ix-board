@@ -49,6 +49,8 @@ enum Action {
     Log(LogArgs),
     /// Fold the log into the state of every subject, as of a time.
     Replay(ReplayArgs),
+    /// Read the plan, waves and event evidence without changing the program.
+    View(ViewArgs),
     /// Schedule the open work and optionally save the forecast as issued.
     Forecast(ForecastArgs),
 }
@@ -109,6 +111,15 @@ struct LogArgs {
     /// Only the events of this source.
     #[arg(long, value_name = "NAME")]
     source: Option<String>,
+}
+
+#[derive(Args, Debug)]
+struct ViewArgs {
+    #[command(flatten)]
+    replay: ReplayArgs,
+    /// Limit the view to named sections. Repeat to combine.
+    #[arg(long = "section", value_name = "NAME")]
+    sections: Vec<super::view::Section>,
 }
 
 #[derive(Args, Debug)]
@@ -192,6 +203,7 @@ fn execute(command: &Command, json: bool) -> Result<u8, Failure> {
         Action::Ingest(args) => ingest_command(args, json),
         Action::Log(args) => log_command(args),
         Action::Replay(args) => replay_command(args),
+        Action::View(args) => view_command(args, json),
         Action::Forecast(args) => forecast_command(args),
     }
 }
@@ -402,7 +414,7 @@ fn ingest_command(args: &IngestArgs, json: bool) -> Result<u8, Failure> {
             }
             if let Some(adapter) = build_records
                 .as_ref()
-                .filter(|adapter| args.build_records.is_some() || !explicit_build_sources)
+                .filter(|_| args.build_records.is_some() || !explicit_build_sources)
             {
                 adapters.push(adapter);
             }
@@ -508,7 +520,7 @@ fn pack_of(dir: &Option<PathBuf>) -> Result<Option<KindRules>, Failure> {
 }
 
 /// The lifecycles and packs the directories name.
-fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure> {
+fn rules_of(packs: &PackDirs, more: &FactoryPacks, required: bool) -> Result<FoldRules, Failure> {
     let mut rules = FoldRules::new();
     let mut any = false;
     for (kind, dir) in [
@@ -525,7 +537,7 @@ fn rules_of(packs: &PackDirs, more: &FactoryPacks) -> Result<FoldRules, Failure>
             any = true;
         }
     }
-    if any {
+    if any || !required {
         Ok(rules)
     } else {
         Err(Failure::unknown(
@@ -559,7 +571,7 @@ pub(crate) fn round_stalls(
         forecast_pack: env_path("IX_BOARD_FACTORY_FORECAST_PACK"),
         intervention_pack: env_path("IX_BOARD_FACTORY_INTERVENTION_PACK"),
     };
-    let rules = rules_of(&packs, &more).map_err(|failure| failure.error.to_string())?;
+    let rules = rules_of(&packs, &more, true).map_err(|failure| failure.error.to_string())?;
     let mut timers = Vec::new();
     for (kind, dir) in [
         (FoldKind::Change, &packs.change_pack),
@@ -629,7 +641,7 @@ pub(crate) fn round_stalls(
 fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
     use super::forecast::{forecast, issue};
     use super::model::ItemId;
-    let rules = rules_of(&args.packs, &args.more)?;
+    let rules = rules_of(&args.packs, &args.more, true)?;
     let program_id = ProgramId::new(args.program.as_str())?;
     let mut store = relay()?;
     let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
@@ -693,7 +705,7 @@ fn forecast_command(args: &ForecastArgs) -> Result<u8, Failure> {
 fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
     let at = time_arg(args.at.as_ref())?;
     let known_at = time_arg(args.known_at.as_ref())?;
-    let rules = rules_of(&args.packs, &args.more)?;
+    let rules = rules_of(&args.packs, &args.more, true)?;
     let program_id = ProgramId::new(args.program.as_str())?;
     let mut store = relay()?;
     let program = program_registry::fetch(&mut store, &args.program).map_err(lookup_failure)?;
@@ -716,4 +728,78 @@ fn replay_command(args: &ReplayArgs) -> Result<u8, Failure> {
             .map_err(|error| FactoryError::store(error.to_string()))?
     );
     Ok(0)
+}
+
+#[implements("FR-090-AC-14")]
+fn view_command(args: &ViewArgs, json: bool) -> Result<u8, Failure> {
+    use super::view::{FactoryView, derive_with_history};
+    let opts = &args.replay;
+    let cut = Cut {
+        at: time_arg(opts.at.as_ref())?,
+        known_at: time_arg(opts.known_at.as_ref())?,
+    };
+    let id = ProgramId::new(opts.program.as_str())?;
+    let read = || -> Result<FactoryView, Failure> {
+        let mut store = relay()?;
+        let program = program_registry::fetch(&mut store, &opts.program).map_err(lookup_failure)?;
+        let events = FactoryLog::new(&mut store, &id).read()?;
+        let rules = rules_of(&opts.packs, &opts.more, false)?;
+        let runner = Fsl(opts.packs.fsl.clone());
+        let input = Replay {
+            rules: &rules,
+            plan: &program.scope().plan,
+            program: program.name(),
+            plan_revision: program.revision(),
+            runner: &runner,
+        };
+        let history = if events
+            .iter()
+            .any(|e| matches!(e.payload, super::event::Payload::FactoryForecastIssued(_)))
+            && (args.sections.is_empty()
+                || args.sections.iter().any(|s| {
+                    matches!(
+                        s,
+                        super::view::Section::Timeline | super::view::Section::Scoreboard
+                    )
+                })) {
+            crate::project::forecast::default_path()
+                .and_then(|path| crate::project::forecast::read(&path))
+                .map(|entries| {
+                    entries
+                        .into_iter()
+                        .filter_map(|entry| match entry {
+                            crate::project::forecast::Entry::Issued { forecast } => Some(*forecast),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .map_err(|error| error.to_string())
+        } else {
+            Ok(Vec::new())
+        };
+        Ok(derive_with_history(
+            &input,
+            &events,
+            cut,
+            &args.sections,
+            history.as_deref().map_err(String::as_str),
+        ))
+    };
+    let (view, exit) = match read() {
+        Ok(view) => (view, 0),
+        Err(failure) => (
+            FactoryView::failed(&opts.program, &args.sections, &failure.error),
+            failure.exit,
+        ),
+    };
+    let output = if json {
+        serde_json::to_string(&view)
+    } else {
+        serde_json::to_string_pretty(&view)
+    };
+    println!(
+        "{}",
+        output.map_err(|error| FactoryError::store(error.to_string()))?
+    );
+    Ok(exit)
 }

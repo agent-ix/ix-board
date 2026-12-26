@@ -5111,3 +5111,53 @@ fn the_assignment_of_a_batch_its_dispatch_and_its_taking_back_are_plan_events() 
         "the taking back is an event"
     );
 }
+
+/// The queue and the view both apply the same dependency to the member that names it.
+#[test]
+#[trace("FR-090-AC-5", "FR-090-AC-6")]
+fn factory_dispatch_and_view_offer_the_independent_member() {
+    use crate::factory::fold::FoldRules;
+    use crate::factory::view::{Evidence, Hold, why_not_moving};
+    let mut desk = Desk::with_jobs(3);
+    for ticket in tickets(1..=3) {
+        desk.moves(&ticket, &["clear"]);
+    }
+    desk.done("batch create", |e| {
+        e.batch_create("B1", &tickets(1..=2), None)
+    });
+    desk.done("radius set", |e| {
+        e.radius_set(
+            "EX-1",
+            Radius {
+                depends_on: vec!["EX-3".to_owned()],
+                ..Radius::default()
+            },
+        )
+    });
+    let next = queue::next(&desk.plan, &desk.rules, LANE).unwrap();
+    assert!(next.queue.iter().any(|row| row.item == "EX-2"));
+    assert!(!next.queue.iter().any(|row| row.item == "EX-1"));
+    let holds = why_not_moving::explain(&desk.plan, &Evidence::default(), &FoldRules::new());
+    assert!(!holds.contains_key("EX-2"));
+    assert!(
+        holds["EX-1"]
+            .iter()
+            .any(|h| matches!(h,Hold::DependencyOpen{ticket,..} if ticket=="EX-3"))
+    );
+    assert!(next.withheld.iter().any(|item| item.item == "EX-1"
+        && matches!(&item.why,queue::Withhold::OpenDependency{ticket,..} if ticket=="EX-3")));
+    desk.done("radius set", |e| {
+        e.radius_set(
+            "EX-1",
+            RadiusEdit {
+                depends_on: Some(Vec::new()),
+                ..RadiusEdit::default()
+            },
+        )
+    });
+    assert!(desk.queue(LANE).contains(&"B1".to_string()));
+    assert!(
+        !why_not_moving::explain(&desk.plan, &Evidence::default(), &FoldRules::new())
+            .contains_key("EX-1")
+    );
+}

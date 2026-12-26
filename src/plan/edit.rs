@@ -29,7 +29,7 @@ const REMOVE: &str = "remove";
 const SPLIT: &str = "split";
 const MERGE: &str = "merge";
 const EJECT: &str = "eject";
-const JOIN: &str = "join_landing";
+pub(crate) const JOIN: &str = "join_landing";
 
 /// The command that records a blast radius, as the history names it. Its events hold a radius in
 /// `from` and `to`, not a state.

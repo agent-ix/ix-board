@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ix_trace_rs::implements;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::PlanError;
 use super::document::{Batch, Kind, Plan, Wait};
@@ -15,7 +15,8 @@ use super::queue::{Withhold, next};
 use super::rules::Rules;
 
 /// Batches that can run at the same time, and what the wave waits for.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Wave {
     /// 1 for the first wave.
     pub wave: usize,
@@ -26,7 +27,8 @@ pub struct Wave {
 }
 
 /// The waves of a plan, and what could not be placed in one.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Waves {
     /// The waves, first first.
     pub waves: Vec<Wave>,
@@ -40,7 +42,7 @@ pub struct Waves {
 
 /// The open batches `batch` waits on: the batches it names, and the batches that hold the open
 /// tickets its changes depend on, collapsed to one edge each.
-fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str> {
+pub(crate) fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str> {
     let named = batch
         .waits_on
         .iter()
@@ -58,9 +60,8 @@ fn waits_of<'a>(plan: &'a Plan, batch: &'a Batch) -> BTreeSet<&'a str> {
         })
         .map(|other| &other.name);
     named
-        .chain(depended)
+        .chain(depended.filter(|other| **other != batch.name))
         .map(String::as_str)
-        .filter(|other| *other != batch.name)
         .collect()
 }
 
